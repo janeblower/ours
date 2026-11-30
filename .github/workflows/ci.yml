@@ -1,6 +1,6 @@
 # Checks of the repository: build, tests, Clippy, the static musl binary, the oldest supported
-# Rust, an aarch64 cross build, dependencies against deny.toml, a short run of every fuzz target
-# and the end-to-end scenarios in Docker.
+# Rust, an aarch64 cross build, dependencies against deny.toml, a short run of the fuzz targets the
+# change reaches and the end-to-end scenarios in Docker.
 #
 # The e2e job is the long one (Docker images, a musl build, about fifty scenarios twice); it can
 # be left to a schedule instead (`schedule: [{cron: "0 3 * * *"}]`) or limited with `if:`.
@@ -47,7 +47,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: python3 tests/layers.py
       - run: python3 tests/tracked.py
-      - run: python3 -m unittest discover -s tests -p test_runner.py
+      - run: python3 -m unittest discover -s tests -p 'test_*.py'
         env:
           PYTHONDONTWRITEBYTECODE: "1"
       - uses: Swatinem/rust-cache@v2
@@ -150,22 +150,50 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Only the fuzz crates whose code or dependencies the change touches; a manual run, a new
+      # branch or a base that is gone fuzzes them all.
+      - name: Pick the fuzz crates the change reaches
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+            pull_request) base="origin/$BASE_REF" ;;
+            push) base="$BEFORE" ;;
+            *) base="" ;;
+          esac
+          if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+            python3 tests/fuzz_affected.py "$base" > "$RUNNER_TEMP/fuzz-crates"
+          else
+            python3 tests/fuzz_affected.py > "$RUNNER_TEMP/fuzz-crates"
+          fi
+          echo "$(wc -l < "$RUNNER_TEMP/fuzz-crates") fuzz crates:"
+          cat "$RUNNER_TEMP/fuzz-crates"
+          [ -s "$RUNNER_TEMP/fuzz-crates" ] && echo "any=true" >> "$GITHUB_OUTPUT" || echo "any=false" >> "$GITHUB_OUTPUT"
       # cargo-fuzz builds with sanitizers, which take nightly flags.
-      - run: rustup toolchain install nightly --profile minimal
+      - if: steps.pick.outputs.any == 'true'
+        run: rustup toolchain install nightly --profile minimal
       # cargo-fuzz has no prebuilt binaries; building it takes minutes, so the binary is kept.
-      - uses: actions/cache@v4
+      - if: steps.pick.outputs.any == 'true'
+        uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cargo-fuzz
           key: cargo-fuzz-0.13.2
-      - run: command -v cargo-fuzz || cargo +nightly install cargo-fuzz --version 0.13.2 --locked
-      # Every target: the inputs it once failed on, then 15 seconds from the committed seeds
+      - if: steps.pick.outputs.any == 'true'
+        run: command -v cargo-fuzz || cargo +nightly install cargo-fuzz --version 0.13.2 --locked
+      # Each target: the inputs it once failed on, then 15 seconds from the committed seeds
       # (fuzz/corpus is gitignored, so it only collects what the run finds). With about a hundred
       # targets a minute each would outlast the job. One target dir for every fuzz crate, so the
       # sanitized dependencies are built once.
-      - name: Fuzz every target
+      - name: Fuzz the picked targets
+        if: steps.pick.outputs.any == 'true'
         run: |
           set -euo pipefail
-          for fuzz in $(git ls-files '*/fuzz/Cargo.toml' | xargs -n1 dirname); do
+          for fuzz in $(cat "$RUNNER_TEMP/fuzz-crates"); do
             cd "$GITHUB_WORKSPACE/$(dirname "$fuzz")"
             for target in $(cargo +nightly fuzz list); do
               if [ -d "fuzz/regressions/$target" ]; then
