@@ -14,7 +14,7 @@ use ours_http_config::HTTPClient;
 use ours_tls_options::Tls;
 use tracing::{debug, error, info, warn};
 
-use crate::rule_set::{Content, Format, TAG_PLACEHOLDER};
+use crate::rule_set::{Content, Format, TAG_PLACEHOLDER, hash};
 
 /// sing-box's default `update_interval`.
 const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -259,13 +259,6 @@ impl Remote {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(hash(rules));
     }
-}
-
-/// FNV-1a.
-fn hash(content: &[u8]) -> u64 {
-    content.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
 }
 
 /// The HTTP clients of the configuration being built, which the router's unit publishes for its

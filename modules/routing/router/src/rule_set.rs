@@ -10,6 +10,8 @@ use std::any::Any;
 use std::collections::HashMap;
 #[cfg(feature = "rule-set-local")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "rule-set-local")]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 #[cfg(feature = "rule-set-remote")]
 use std::time::Duration;
@@ -71,6 +73,9 @@ enum Source {
         path: PathBuf,
         format: Format,
         foreign: Foreign,
+        /// The hash of the file whose rules are loaded: writing the same bytes again changes
+        /// nothing.
+        hash: AtomicU64,
     },
     #[cfg(feature = "rule-set-remote")]
     Remote(Remote),
@@ -350,12 +355,22 @@ async fn watch(rule_set: Weak<RuleSet>, mut watcher: Watcher, updated: Updated) 
             path,
             format,
             foreign,
+            hash,
         } = &rule_set.source
         else {
             return;
         };
-        match load_file(path, format, foreign).and_then(|content| rule_set.replace(content)) {
-            Ok(()) => updated(),
+        let loaded = file_hash(path).and_then(|new| {
+            if new == hash.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+            rule_set.replace(load_file(path, format, foreign)?)?;
+            hash.store(new, Ordering::Relaxed);
+            Ok(true)
+        });
+        match loaded {
+            Ok(true) => updated(),
+            Ok(false) => {}
             Err(error) => error!("reload rule-set {}: {error}", rule_set.tag),
         }
     }
@@ -460,18 +475,7 @@ pub fn build_from_options(
         "local" => {
             let path = options.local_options.path.replace(TAG_PLACEHOLDER, _tag);
             let path = std::path::absolute(&path).map_err(|error| format!("{path}: {error}"))?;
-            let foreign = Foreign::of(_cx);
-            let format = Format::of(options);
-            let content = load_file(&path, &format, &foreign)?;
-            Ok(RuleSet::new(
-                _tag,
-                content,
-                Source::Local {
-                    path,
-                    format,
-                    foreign,
-                },
-            ))
+            local(_tag, path, Format::of(options), Foreign::of(_cx))
         }
         // Empty until started.
         #[cfg(feature = "rule-set-remote")]
@@ -492,12 +496,75 @@ pub fn build_from_options(
 }
 
 #[cfg(feature = "rule-set-local")]
+fn local(
+    tag: &str,
+    path: PathBuf,
+    format: Format,
+    foreign: Foreign,
+) -> Result<Arc<dyn ours_api::RuleSet>, String> {
+    let hash = file_hash(&path)?;
+    let content = load_file(&path, &format, &foreign)?;
+    Ok(RuleSet::new(
+        tag,
+        content,
+        Source::Local {
+            path,
+            format,
+            foreign,
+            hash: AtomicU64::new(hash),
+        },
+    ))
+}
+
+#[cfg(feature = "rule-set-local")]
 fn load_file(path: &Path, format: &Format, foreign: &Foreign) -> Result<Content, String> {
     let file =
         std::fs::File::open(path).map_err(|error| format!("open {}: {error}", path.display()))?;
     let content = Content::read(std::io::BufReader::new(file), format, foreign);
     ours_alloc::purge();
     content
+}
+
+/// The FNV-1a hash of a file, read a piece at a time.
+#[cfg(feature = "rule-set-local")]
+fn file_hash(path: &Path) -> Result<u64, String> {
+    let mut hash = Fnv::default();
+    std::fs::File::open(path)
+        .and_then(|mut file| std::io::copy(&mut file, &mut hash))
+        .map_err(|error| format!("open {}: {error}", path.display()))?;
+    Ok(hash.0)
+}
+
+/// FNV-1a: tells whether rules read or downloaded again are the ones already loaded.
+#[cfg(any(feature = "rule-set-local", feature = "rule-set-remote"))]
+struct Fnv(u64);
+
+#[cfg(any(feature = "rule-set-local", feature = "rule-set-remote"))]
+impl Default for Fnv {
+    fn default() -> Fnv {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+#[cfg(any(feature = "rule-set-local", feature = "rule-set-remote"))]
+impl std::io::Write for Fnv {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = bytes.iter().fold(self.0, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(feature = "rule-set-remote")]
+pub(crate) fn hash(content: &[u8]) -> u64 {
+    let mut hash = Fnv::default();
+    std::io::Write::write_all(&mut hash, content).expect("a hash takes any bytes");
+    hash.0
 }
 
 impl Content {
@@ -1114,3 +1181,48 @@ pub const AVAILABLE: &[&str] = &[
     #[cfg(feature = "rule-set-remote")]
     "remote",
 ];
+
+#[cfg(all(test, feature = "rule-set-local"))]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_same_bytes_written_again_are_not_an_update() {
+        let dir =
+            std::env::temp_dir().join(format!("ours-router-rule-set-hash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.json");
+        let rules = |suffix: &str| {
+            format!(r#"{{"version": 3, "rules": [{{"domain_suffix": "{suffix}"}}]}}"#)
+        };
+        std::fs::write(&path, rules("a.example")).unwrap();
+        let format = Format {
+            name: "source".to_string(),
+            ..Default::default()
+        };
+        let rule_set = local("s", path.clone(), format, Foreign::default()).unwrap();
+        let updates = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&updates);
+        Arc::clone(&rule_set)
+            .start(Arc::new(move || {
+                counted.fetch_add(1, Ordering::Relaxed);
+            }))
+            .await
+            .unwrap();
+        for (suffix, want) in [("a.example", 0), ("b.example", 1), ("b.example", 1)] {
+            std::fs::write(&path, rules(suffix)).unwrap();
+            // Past the watcher's quiet time.
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            assert_eq!(
+                updates.load(Ordering::Relaxed),
+                want,
+                "after writing {suffix}"
+            );
+        }
+        rule_set.close();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

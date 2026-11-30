@@ -58,8 +58,8 @@ rule_sets:
 ### `file`
 
 A file on disk: `file: <path>` or a block `file: {path, format, category}`. When the file changes
-the set is reread without reloading the configuration; if the new content cannot be read, the
-previous rules stay.
+the set is reread without reloading the configuration; a file rewritten with the same bytes is not
+an update. If the new content cannot be read, the previous rules stay.
 
 ### `remote`
 
