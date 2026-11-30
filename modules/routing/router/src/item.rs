@@ -797,7 +797,17 @@ impl Item {
         probe: &crate::bypass::Probe<'_>,
         scope: Scope,
     ) -> crate::bypass::Truth {
-        use crate::bypass::{DomainProbe, Truth};
+        use crate::bypass::DomainProbe;
+        #[cfg(any(
+            feature = "rule-metadata",
+            feature = "rule-ip",
+            feature = "rule-domain",
+            feature = "rule-dns",
+            feature = "rule-port",
+            feature = "rule-network",
+            feature = "rule-neighbor"
+        ))]
+        use crate::bypass::Truth;
         let _ = (probe, scope);
         #[cfg(any(
             feature = "rule-ip",

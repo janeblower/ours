@@ -78,7 +78,7 @@ enum Source {
         hash: AtomicU64,
     },
     #[cfg(feature = "rule-set-remote")]
-    Remote(Remote),
+    Remote(Box<Remote>),
 }
 
 /// The conditions other modules add, which a rule-set's rules name by the keys sing-box's
@@ -482,7 +482,7 @@ pub fn build_from_options(
         "remote" => Ok(RuleSet::new(
             _tag,
             Content::new(Vec::new()),
-            Source::Remote(Remote::new(_tag, options, _outbounds, _cx)?),
+            Source::Remote(Box::new(Remote::new(_tag, options, _outbounds, _cx)?)),
         )),
         other => Err(format!(
             "rule-set type `{other}` is unavailable in this build; available: {}",
