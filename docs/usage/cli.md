@@ -334,7 +334,7 @@ An error is printed to stderr as a single `FATAL …` line. An error in the file
 column, including one found only when a component is built: at the entity or rule it is about:
 
 ```
-FATAL decode config at config.yaml: 12:7: no outbound `prxy`, did you mean `proxy`?
+FATAL config.yaml: 12:7: no outbound `prxy`, did you mean `proxy`?
 FATAL config.yaml: 6:3: outbound `proxy`: a `tls` block is required
 ```
 

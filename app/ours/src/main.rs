@@ -260,10 +260,9 @@ fn read_config_at(path: String) -> Result<Loaded, String> {
             "{path}: the configuration is a YAML file (.yaml or .yml)"
         ));
     }
-    let text = std::str::from_utf8(&source)
-        .map_err(|error| format!("decode config at {path}: {error}"))?;
-    let loaded = subscriptions::load(text)
-        .map_err(|error| format!("decode config at {path}: {}", error.located(&source)))?;
+    let text = std::str::from_utf8(&source).map_err(|error| format!("{path}: {error}"))?;
+    let loaded =
+        subscriptions::load(text).map_err(|error| format!("{path}: {}", error.located(&source)))?;
     Ok(Loaded {
         path,
         source,

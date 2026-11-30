@@ -8,8 +8,8 @@ use crate::Loaded;
 
 pub fn run(loaded: &[Loaded], write: bool) -> Result<(), String> {
     for file in loaded {
-        let text = std::str::from_utf8(&file.source)
-            .map_err(|error| format!("decode config at {}: {error}", file.path))?;
+        let text =
+            std::str::from_utf8(&file.source).map_err(|error| format!("{}: {error}", file.path))?;
         let tidied = tidy(text);
         let output = if same_document(text, &tidied)? {
             tidied
