@@ -42,7 +42,7 @@ jobs:
       # SDKs this job never uses give back about 25 GB more.
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The toolchain, its components and the musl target come from rust-toolchain.toml.
       - run: rustup toolchain install
       # What needs no build first, so that a formatting slip fails in a minute, not an hour.
@@ -52,7 +52,7 @@ jobs:
       - run: python3 -m unittest discover -s tests -p 'test_*.py'
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       # kTLS tests skip themselves without the `tls` module; with it they run.
@@ -62,7 +62,7 @@ jobs:
       # kTLS is unstable and out of the default build; its tests run apart so it does not rot.
       - run: python3 tests/run.py -- cargo test -p ours-mod-tls -p ours-tls13 -p ours-relay -p ours-mod-vless -p ours-mod-http --features unstable-ktls
       - run: python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
-      - uses: taiki-e/install-action@v2.90.11
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-hack
       - run: python3 tests/run.py -- python3 tests/features.py --crates
@@ -71,7 +71,7 @@ jobs:
       - run: python3 tests/run.py -- python3 tests/dashboard/test_demo.py
       - name: Keep the logs
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: check-logs
           path: /tmp/ours-check-*.log
@@ -81,17 +81,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: python3 tests/run.py -- cargo build -p ours --profile dist --target x86_64-unknown-linux-musl
       - run: target/x86_64-unknown-linux-musl/dist/ours version
       # The binary links third-party code whose licenses ask for their texts to go with it.
       - run: python3 dist/third-party-licenses.py --target x86_64-unknown-linux-musl -o THIRD-PARTY-LICENSES.txt
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ours-x86_64-unknown-linux-musl
           path: |
@@ -105,13 +105,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the toolchain of rust-version
         run: |
           msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
           rustup toolchain install "$msrv" --profile minimal
           echo "MSRV=$msrv" >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo +"$MSRV" check --workspace --all-targets
@@ -127,10 +127,10 @@ jobs:
       CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
       AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
       - run: rustup toolchain install && rustup target add aarch64-unknown-linux-gnu
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: python3 tests/run.py -- cargo build -p ours --release --target aarch64-unknown-linux-gnu
@@ -142,9 +142,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # A prebuilt binary: the cargo-deny action pulls a container image on every run.
-      - uses: taiki-e/install-action@v2.90.11
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny
       - run: cargo deny check advisories licenses bans sources
@@ -160,7 +160,7 @@ jobs:
       # A fixed nightly, so the cached sanitized dependencies stay valid between runs.
       FUZZ_TOOLCHAIN: nightly-2026-11-02
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       # Only the fuzz crates whose code or dependencies the change touches; a manual run, a new
@@ -192,7 +192,7 @@ jobs:
         run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
       # cargo-fuzz has no prebuilt binaries; building it takes minutes, so the binary is kept.
       - if: steps.pick.outputs.any == 'true'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-fuzz
           key: cargo-fuzz-0.13.2
@@ -201,7 +201,7 @@ jobs:
       # The sanitized third-party dependencies of every fuzz crate, built once. A cache entry is
       # immutable, so each save is a new one and a run restores the newest for its toolchain.
       - if: steps.pick.outputs.any == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -230,7 +230,7 @@ jobs:
           done
           du -sh target/fuzz
       - if: steps.prune.outcome == 'success'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -239,7 +239,7 @@ jobs:
           key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ github.run_id }}
       - name: Keep the crashes
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-artifacts
           path: '**/fuzz/artifacts/'
@@ -259,15 +259,15 @@ jobs:
       FUZZ_TOOLCHAIN: nightly-2026-11-02
       FUZZ_SECONDS: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 tests/fuzz_affected.py > "$RUNNER_TEMP/fuzz-crates"
       - run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-fuzz
           key: cargo-fuzz-0.13.2
       - run: command -v cargo-fuzz || cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --version 0.13.2 --locked
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -316,14 +316,14 @@ jobs:
             [ ! -d "$fuzz/corpus" ] || echo "$fuzz/corpus"
           done | tar -czf "$RUNNER_TEMP/fuzz-corpus.tgz" -T -
       - if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-corpus
           path: ${{ runner.temp }}/fuzz-corpus.tgz
           retention-days: 90
       - name: Keep the crashes
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-artifacts
           path: '**/fuzz/artifacts/'
@@ -338,17 +338,17 @@ jobs:
         # ours, and the reference: a check that fails on sing-box is a wrong check.
         proxy: [ours, sing-box]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # PROXY=ours builds ours for musl; with either proxy the dns-quic scenario builds its musl
       # QUIC endpoint, whose ring needs a musl C compiler.
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       # compose.yaml names interfaces (interface_name), which needs Docker Engine 28.1; the
       # runner image ships an older one.
-      - uses: docker/setup-docker-action@v5
+      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
         with:
           version: v28.5.2
       # run.sh loads the nftables modules the containers share with the host itself.
@@ -357,7 +357,7 @@ jobs:
           PROXY: ${{ matrix.proxy }}
       - name: Keep the logs
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-logs-${{ matrix.proxy }}
           path: /tmp/ours-check-*.log
