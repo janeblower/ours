@@ -54,8 +54,10 @@ pub fn convert_adguard(text: &str) -> Result<(Vec<u8>, usize, usize), String> {
 /// `rule-set convert --type dat`: categories of a geosite or geoip file as a binary rule-set.
 #[cfg(feature = "rule-set-dat")]
 pub fn convert_dat(data: &[u8], categories: &[String]) -> Result<Vec<u8>, String> {
-    let rules = crate::dat::rules(data, categories)?;
-    write(&rules, downgrade(ours_srs::VERSION_CURRENT, &rules))
+    let mut out = Vec::new();
+    // The lowest version: dat rules have nothing a later one added.
+    ours_srs::write(&mut out, &crate::dat::rules(data, categories)?, 2)?;
+    Ok(out)
 }
 
 #[cfg(not(feature = "rule-set-dat"))]

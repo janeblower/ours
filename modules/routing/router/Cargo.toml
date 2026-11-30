@@ -55,7 +55,7 @@ rule-set-local = []
 rule-set-remote = ["dep:ours-http", "dep:ours-tls-options"]
 rule-set-binary = ["dep:ours-srs", "ours-srs/binary"]
 # V2Ray/Xray geosite.dat and geoip.dat as rule-set files (`format: dat`).
-rule-set-dat = ["dep:ours-geodat"]
+rule-set-dat = ["dep:ours-geodat", "rule-set-binary"]
 
 rule-conditions = ["rule-metadata", "rule-ip", "rule-domain", "rule-dns", "rule-port", "rule-network", "rule-neighbor"]
 rule-metadata = []

@@ -510,7 +510,10 @@ impl Content {
             #[cfg(not(feature = "rule-set-binary"))]
             "binary" => Err("binary rule-sets are not built in (feature `rule-set-binary`)".into()),
             #[cfg(feature = "rule-set-dat")]
-            "dat" => Content::from_source(&crate::dat::rules(bytes, &format.category)?, foreign),
+            "dat" => {
+                let rules = crate::dat::rules(bytes, &format.category)?;
+                Content::from_binary(ours_srs::RuleSet { version: 2, rules }, foreign)
+            }
             #[cfg(not(feature = "rule-set-dat"))]
             "dat" => Err("dat rule-sets are not built in (feature `rule-set-dat`)".into()),
             _ => {

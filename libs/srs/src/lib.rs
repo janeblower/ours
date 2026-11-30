@@ -108,6 +108,14 @@ impl IpSet {
         IpSet::from_ranges(ranges)
     }
 
+    /// Prefixes as an address and a length no longer than it.
+    pub fn from_prefixes(prefixes: impl IntoIterator<Item = (IpAddr, u8)>) -> IpSet {
+        let ranges = prefixes
+            .into_iter()
+            .map(|(address, bits)| prefix_range(address, u32::from(bits)));
+        IpSet::from_ranges(ranges).expect("a prefix is a range in one family")
+    }
+
     /// Ranges from first to last address. One that starts in one family and ends in the other
     /// is refused: netipx never writes one.
     pub fn from_ranges(
