@@ -143,6 +143,8 @@ impl Running {
             .args(["run", "-c"])
             .arg(config)
             .args(["--dashboard", &api.to_string()])
+            // Under systemd (a CI runner is a service) ours keeps the token out of the journal.
+            .env_remove("JOURNAL_STREAM")
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
