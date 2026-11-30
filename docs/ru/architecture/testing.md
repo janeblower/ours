@@ -70,12 +70,15 @@ cargo deny check
 
 ## CI
 
-`.github/workflows/ci.yml` запускается на push в `master`, на pull request'ы и вручную (`workflow_dispatch`). Он
-собирает workspace, гоняет `cargo test --workspace`, Clippy, `tests/layers.py`, `tests/tracked.py`, тесты runner и
-дашборда, собирает статический musl-бинарь, проверяет сборку самой старой поддерживаемой версией Rust
-(`rust-version`) и кросс-сборку aarch64, проверяет зависимости по `deny.toml`, проверяет каждую цель фаззинга на сохранённых
-вводах (`fuzz/regressions/`) и 15 секунд с пустого корпуса и проходит E2E на `ours` и `sing-box`.
+`.github/workflows/ci.yml` запускается на push в `master`, на релизные теги `v*`, на pull request'ы и вручную
+(`workflow_dispatch`). Он проверяет форматирование, собирает workspace, гоняет `cargo test --workspace`, Clippy,
+`tests/layers.py`, `tests/tracked.py`, Python-тесты из `tests/` и тесты дашборда, собирает статический
+musl-бинарь, проверяет сборку самой старой поддерживаемой версией Rust (`rust-version`) и кросс-сборку aarch64,
+проверяет зависимости по `deny.toml`, фаззит и проходит E2E на `ours` и `sing-box`.
 
-Пока триггеров нет, у коммитов нет статуса проверок: состояние ветки подтверждает только
-локальный прогон. Что заведомо не проходит и поэтому не входит в CI: `cargo fmt --check` (дерево
-не отформатировано).
+Фаззинг гоняет каждую цель на сохранённых вводах (`fuzz/regressions/`), затем от закоммиченных сидов: в pull
+request'е и push в `master` — только fuzz-крейты, чей код или зависимости внутри workspace затронуты
+изменением (`tests/fuzz_affected.py`), по 15 секунд; на релизном теге — все цели, по 60 секунд. Изменение
+`Cargo.lock`, корневого `Cargo.toml`, toolchain'а или CI и ручной запуск фаззят всё. Nightly закреплён в
+`ci.yml` (`FUZZ_TOOLCHAIN`), чтобы кэш сторонних зависимостей с санитайзерами, который сохраняют прогоны
+`master`, собравшие все fuzz-крейты, оставался годным.

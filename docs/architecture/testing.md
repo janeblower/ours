@@ -70,12 +70,15 @@ decide whether it is compatible with the GPL and to add it to `allow`; the licen
 
 ## CI
 
-`.github/workflows/ci.yml` runs on pushes to `master`, on pull requests and manually (`workflow_dispatch`). It
-builds the workspace, runs `cargo test --workspace`, Clippy, `tests/layers.py`, `tests/tracked.py`, the runner and
-dashboard tests, builds a static musl binary, checks the build with the oldest supported Rust version
-(`rust-version`) and the aarch64 cross build, checks dependencies against `deny.toml`, checks every fuzzing target on saved
-inputs (`fuzz/regressions/`) and for 15 seconds from an empty corpus, and runs E2E on `ours` and `sing-box`.
+`.github/workflows/ci.yml` runs on pushes to `master`, on `v*` release tags, on pull requests and manually
+(`workflow_dispatch`). It checks formatting, builds the workspace, runs `cargo test --workspace`, Clippy,
+`tests/layers.py`, `tests/tracked.py`, the Python tests in `tests/` and the dashboard tests, builds a static musl
+binary, checks the build with the oldest supported Rust version (`rust-version`) and the aarch64 cross build,
+checks dependencies against `deny.toml`, fuzzes and runs E2E on `ours` and `sing-box`.
 
-While there are no triggers, commits have no check status: the state of a branch is confirmed only by
-a local run. What is known not to pass and is therefore not in CI: `cargo fmt --check` (the tree
-is not formatted).
+Fuzzing runs each target on its saved inputs (`fuzz/regressions/`) and then from the committed seeds: in a pull
+request or a push to `master` only the fuzz crates whose code or workspace dependencies the change touches
+(`tests/fuzz_affected.py`), 15 seconds each; on a release tag every target, 60 seconds each. A change to
+`Cargo.lock`, the root `Cargo.toml`, the toolchain or CI, and a manual run, fuzz everything. The nightly is
+pinned in `ci.yml` (`FUZZ_TOOLCHAIN`) so that the cache of sanitized third-party dependencies, saved by
+`master` runs that built every fuzz crate, stays valid.
