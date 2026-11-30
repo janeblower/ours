@@ -1,7 +1,7 @@
 use ours_api::options::UDPNATBehavior;
 use ours_codec::Options;
 use ours_codec::types::{Addr, Listable, Prefix};
-use ours_config::options::{FwMark, UDPTimeoutCompat};
+use ours_config::options::{FwMark, UDPTimeout};
 
 /// sing-box's `TunInboundOptions`; the UDP NAT fields come from the `nat` block.
 #[derive(Options, Clone, Debug, Default, PartialEq)]
@@ -38,7 +38,7 @@ pub struct TunInboundOptions {
     pub exclude_uid_range: Listable<String>,
     pub include_mac_address: Listable<String>,
     pub exclude_mac_address: Listable<String>,
-    pub udp_timeout: UDPTimeoutCompat,
+    pub udp_timeout: UDPTimeout,
     pub udp_mapping: UDPNATBehavior,
     pub udp_filtering: UDPNATBehavior,
     pub udp_nat_max: u32,

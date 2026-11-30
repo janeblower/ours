@@ -70,10 +70,13 @@ pub fn listener_block() -> Value {
     ])
 }
 
-/// A `dial` block: `DialerOptions` without `without`, as `config::dial_members` reads it.
+/// A `dial` block: `DialerOptions` without `without`, as `config::dial_members` reads it, and
+/// without `protect_path`, which the `dial` module refuses.
 pub fn dial(without: &[&str]) -> Value {
+    let mut names = fields_of::<crate::options::DialerOptions>(without);
+    names.retain(|name| name != "protect_path");
     let part = block(renamed(
-        fields_of::<crate::options::DialerOptions>(without),
+        names,
         &[("bind_interface", "interface"), ("routing_mark", "fwmark")],
     ));
     let part = grouped(part, "interfaces", crate::INTERFACES, false);
@@ -210,6 +213,23 @@ pub fn grouped(mut part: Value, block: &str, fields: &[(&str, &str)], shorthand:
     {
         properties.retain(|member| !fields.iter().any(|(_, name)| *name == member.key));
         properties.push(Member::new(block, value));
+    }
+    part
+}
+
+/// `part` without the members `remove`: fields its option type carries that the build refuses.
+pub fn without(mut part: Value, remove: &[&str]) -> Value {
+    if let Value::Object(members) = &mut part
+        && let Some(Member {
+            value:
+                ours_json::Node {
+                    value: Value::Object(properties),
+                    ..
+                },
+            ..
+        }) = members.iter_mut().find(|member| member.key == "properties")
+    {
+        properties.retain(|member| !remove.contains(&member.key.as_str()));
     }
     part
 }
@@ -366,10 +386,28 @@ pub fn one_of(choices: Vec<Value>) -> Value {
     )])
 }
 
+/// Conditions the rule types carry from sing-box that the router refuses on this platform or does
+/// not implement: a rule that names one fails to load.
+const REFUSED_CONDITIONS: &[&str] = &[
+    "clash_mode",
+    "network_is_expensive",
+    "network_is_constrained",
+    "wifi_ssid",
+    "wifi_bssid",
+    "interface_address",
+    "network_interface_address",
+    "default_interface_address",
+    "preferred_by",
+    "package_name",
+    "package_name_regex",
+];
+
 /// A `match`: the fields of a rule and the conditions modules add, or `any`/`all`/`not` of more.
 pub fn condition(mut fields: Vec<String>, added: &[(&str, Value)]) -> Value {
+    fields.retain(|name| !REFUSED_CONDITIONS.contains(&name.as_str()));
     fields.extend(["geoip", "geosite"].map(String::from));
     let mut blocks = added.to_vec();
+    blocks.retain(|(name, _)| !REFUSED_CONDITIONS.contains(name));
     blocks.extend([
         ("any", list_of(any())),
         ("all", list_of(any())),

@@ -1,4 +1,5 @@
 # A local HTTP/SOCKS client for examples/server.yaml.
+version: 1
 inbounds:
   local:
     mixed:

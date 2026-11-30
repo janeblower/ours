@@ -62,8 +62,9 @@ file does not matter.
 version: 1
 ```
 
-An optional top-level field: the format version the file is written for. Without it the file is
-read as the current version, currently `1`. A version newer than the build understands is an error
+An optional top-level field: the format version the file is written for, currently `1`. Without it
+the file is read as version `1`, also after the format moves on, so an old file is brought to the
+current version rather than read as it. A version newer than the build understands is an error
 even before the rest of the file is parsed: ``configuration format version 2 is newer than this
 build reads (1): update ours``. How ours reads previous versions and previous section names is in
 [Format migration](../migration.md#format-version-and-renames).
@@ -94,7 +95,7 @@ are equivalent.
 
 | What | How it is written |
 |---|---|
-| Duration | A string with a unit: `300ms`, `30s`, `5m`, `1h30m`, `1d`. Units `ns`, `us`, `ms`, `s`, `m`, `h`, `d`. Negative durations are invalid. Use a unit except for `listener.udp.timeout`, which also accepts an integer in seconds |
+| Duration | A string with a unit: `300ms`, `30s`, `5m`, `1h30m`, `1d`. Units `ns`, `us`, `ms`, `s`, `m`, `h`, `d`. Negative durations are invalid. The unit is required everywhere: `timeout: 30` is an error |
 | Address | One `host:port` string: `de.example.com:443`, `[2001:db8::1]:443`, `127.0.0.1:1080`. There are no `server` + `server_port` and `listen` + `listen_port` pairs |
 | List | A YAML list. For protocol fields and rule conditions a single value can be written without brackets: `port: 443` instead of `port: [443]`; a group's `members` is a list or a single `match:` element |
 
@@ -126,8 +127,9 @@ Name restrictions:
 
 An inbound and an outbound have exactly one protocol block, a key with the protocol's name
 (`vless:`, `mixed:`, …). A block that depends on its neighbor is nested in it: not every protocol
-has `tls`, `transport` and `mux`, so they are written inside the protocol block. `dial` and
-`reload` do not depend on the protocol and stand next to it, at the level of the entity:
+has `tls`, `transport` and `mux`, so they are written inside the protocol block. `dial`,
+`listener` and `reload` do not depend on the protocol and stand next to it, at the level of the
+entity:
 
 | Block | Where | Description |
 |---|---|---|
@@ -135,6 +137,7 @@ has `tls`, `transport` and `mux`, so they are written inside the protocol block.
 | `transport` | inside the protocol of an inbound or outbound | [Transports](../transports/README.md); the kind is the key: `transport: {ws: …}` |
 | `mux` | inside the protocol of an inbound or outbound | [mux](../blocks/mux.md) |
 | `dial` | outbound | [dial](../blocks/dial.md) |
+| `listener` | inbound | [listener](../blocks/listen.md): the socket of an inbound, as `dial` is for an outbound |
 | `reload` | inbound, outbound, group | [reload](../blocks/reload.md) |
 
 Which blocks a protocol takes is decided by its module: an extra block is an error like
@@ -177,8 +180,8 @@ Where only one kind of entity is possible, just the name is written: a group's `
 `inbound` in conditions.
 
 A reference to an outbound, group, rule-set or upstream that does not exist is an error with the
-position of the reference. An inbound name that does not exist in an `inbound` condition is a build
-error without a position (``dns names inbound `typo`, which is not in the configuration``). A
+position of the reference. An inbound name that does not exist in an `inbound` condition is an
+error too, at the name (``route names inbound `typo`, which is not in the configuration``). A
 subscription server cannot be referenced directly, only through a group (more in
 [Subscriptions](subscriptions/README.md)).
 

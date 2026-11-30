@@ -14,14 +14,17 @@
 
 | Ключ | Кто читает |
 | --- | --- |
-| `log`, `reload` | ядро (`own`) |
-| `ntp`, `certificate`, `network_namespaces`, `http_clients`, `cache`, `dns`, `subscriptions` | модуль секции (`Provide::Section`) |
+| `version` | загрузчик: вынимается раньше всего остального (`version::migrate`) |
+| `log`, `reload`, `runtime` | ядро (`own`) |
+| `ntp`, `certificate`, `network_namespaces`, `http_clients`, `cache`, `dns`, `adblock`, `subscriptions` | модуль секции (`Provide::Section`) |
+| `admin` | Admin API (`app/ui`) |
 | `inbounds`, `outbounds`, `endpoints`, `groups` | загрузчик: по сущности, блоки — модулям |
 | `rule_sets` | загрузчик: имя и источник, тело — модулю (`Provide::RuleSet`) |
 | `route` | загрузчик + модули: `route.rules` и `route.<ключ>` — модулям, остаток — ядру |
 
 Новый ключ верхнего уровня модуль добавить не может: он отклоняется `root.finish` как
-«unknown field». Открыты только подключи `route` (см. [секции](sections.md)).
+«unknown field». Открыты только подключи `route` (см. [секции](sections.md)). `experimental` из
+sing-box читается до этой проверки и только ради старого имени `cache_file` ([миграция](../../usage/migration.md#версия-формата-и-переименования)).
 
 ## Что загрузчик знает сам
 

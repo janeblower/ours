@@ -55,7 +55,7 @@ pub fn build(
     blocks: &ours_api::config::Blocks,
     cx: &Context<'_>,
 ) -> Result<Arc<dyn Outbound>, String> {
-    let version = Version::parse(&options.version)?;
+    let version = Version::parse(&options.version.0)?;
     let uot = options
         .udp_over_tcp
         .as_ref()

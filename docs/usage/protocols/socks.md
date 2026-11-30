@@ -23,7 +23,7 @@ startup ends with the error `domain_resolver: not implemented yet`.
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `server` | `host:port` | required | The SOCKS server address |
-| `version` | `"4"`, `"4a"`, `"5"` | `"5"` | The protocol version |
+| `version` | `4`, `"4a"`, `5` (a number or a string) | `5` | The protocol version |
 | `username`, `password` | string | — | Authentication (SOCKS4 only `username`) |
 | `network` | `tcp`, `udp` or a list | both | What to pass through this outbound |
 | `udp_over_tcp` | block | — | UDP inside TCP: [udp_over_tcp](../blocks/udp_over_tcp.md) |

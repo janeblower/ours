@@ -6,8 +6,12 @@ use ours_json::{Member, Value};
 use crate::tree::Map;
 use crate::{Error, Result};
 
-/// The version of the format this build reads, and what a document without `version` is.
+/// The version of the format this build reads.
 pub const CURRENT: u64 = 1;
+
+/// What a document without `version` is: files written before the field existed are version 1,
+/// and stay so after the format moves on.
+const UNVERSIONED: u64 = 1;
 
 /// What takes a document of one version to the next: `STEPS[n - 1]` reads version `n` as `n + 1`,
 /// with a warning for each thing it rewrote.
@@ -20,7 +24,7 @@ const _: () = assert!(STEPS.len() as u64 == CURRENT - 1);
 /// version is refused before anything else is read: its sections may mean something else.
 pub fn migrate(root: &mut Map, warnings: &mut Vec<String>) -> Result<()> {
     let version = match root.take("version") {
-        None => CURRENT,
+        None => UNVERSIONED,
         Some(member) => version(&member)?,
     };
     for step in &STEPS[(version - 1) as usize..] {

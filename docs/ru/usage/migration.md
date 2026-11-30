@@ -27,6 +27,7 @@ outbounds as mappings by name and the protocol as the key of its block; see docs
 | `server` + `server_port`, `listen` + `listen_port` | Одна строка `host:port`: `server: de.example.com:443`, `listen: 127.0.0.1:1080` |
 | `"listen": "::"` | `listen: :1080` — все адреса |
 | `bind_interface`, `routing_mark`, `tcp_fast_open` у входа | Блок [`listener`](blocks/listen.md) рядом с блоком протокола |
+| `"udp_timeout": 300` (секунды) | `listener: {udp: {timeout: 5m}}` — у длительности всегда есть единица |
 | Поля dial у выхода (`detour`, `bind_interface`, `routing_mark`, `connect_timeout`, …) | Блок [`dial`](blocks/dial.md): `interface`, `fwmark`, `detour` |
 | `tls.server_name` | `tls.sni`; `tls`, `transport`, `multiplex` пишутся внутри блока протокола, `multiplex` — это `mux` |
 | `transport: {"type": "ws", …}` | `transport: {ws: {…}}` — вид тоже ключ |
@@ -126,7 +127,7 @@ route:
 ## Версия формата и переименования
 
 У формата ours есть номер версии — поле верхнего уровня `version` (сейчас `1`, без поля файл
-читается как текущая версия; см. [Конфигурация](config/README.md#версия-формата)). Правила
+читается как версия `1`; см. [Конфигурация](config/README.md#версия-формата)). Правила
 совместимости:
 
 - Файл версии новее, чем понимает сборка, не загружается: ``configuration format version N is

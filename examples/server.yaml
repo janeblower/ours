@@ -1,4 +1,5 @@
 # This SOCKS server has no authentication. Keep the listener on loopback.
+version: 1
 inbounds:
   local:
     socks:

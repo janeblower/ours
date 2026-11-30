@@ -48,7 +48,7 @@ pub struct ListenOptions {
     /// Ours: `TCP_CONGESTION` of the accepted connections.
     pub tcp_congestion: String,
     pub udp_fragment: Option<bool>,
-    pub udp_timeout: UDPTimeoutCompat,
+    pub udp_timeout: UDPTimeout,
     /// Ours: how long an accepted connection has to send its first request.
     pub handshake_timeout: Duration,
     /// Ours: how many accepted connections may be short of their first request at once.
@@ -118,23 +118,24 @@ impl ListenOptions {
     }
 }
 
-/// A UDP timeout: a duration, or a number of seconds as older configurations wrote it.
+/// A UDP timeout. sing-box also takes a number of seconds; here a duration is written with its
+/// unit, as every other one is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct UDPTimeoutCompat(pub Duration);
+pub struct UDPTimeout(pub Duration);
 
-impl Decode for UDPTimeoutCompat {
+impl Decode for UDPTimeout {
     fn decode(&mut self, node: &Node, cx: &mut Cx) -> Result<()> {
-        // A plain `json.Unmarshal` into int64 first; `null` is zero there.
-        let mut seconds: i64 = 0;
-        if seconds.decode(node, cx).is_ok() {
-            self.0 = Duration(seconds.wrapping_mul(1_000_000_000));
-            return Ok(());
+        if let Value::Number(number) = &node.value {
+            return Err(cx.error(
+                node,
+                format_args!("a duration takes its unit: write `{}s`", number.as_str()),
+            ));
         }
         self.0.decode(node, cx)
     }
 }
 
-impl Encode for UDPTimeoutCompat {
+impl Encode for UDPTimeout {
     fn encode(&self) -> Value {
         self.0.encode()
     }
@@ -144,7 +145,7 @@ impl Encode for UDPTimeoutCompat {
     }
 }
 
-impl ours_codec::References for UDPTimeoutCompat {}
+impl ours_codec::References for UDPTimeout {}
 
 #[cfg(test)]
 mod tests {

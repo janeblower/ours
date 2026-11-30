@@ -104,7 +104,12 @@ pub const MODULE: ours_api::Module = ours_api::Module {
         },
         ours_api::Provide::Schema {
             name: "inbounds.shadowsocks",
-            schema: |_| ours_config::schema::inbound::<options::ShadowsocksInboundOptions>(),
+            schema: |_| {
+                ours_config::schema::without(
+                    ours_config::schema::inbound::<options::ShadowsocksInboundOptions>(),
+                    &["managed", "destinations"],
+                )
+            },
         },
         ours_api::Provide::Inbound {
             key: "shadowsocks",

@@ -9,7 +9,7 @@ use ours_config::options::{LogOptions, RouteOptions};
 use ours_config::schema::{
     any, block, fields_of, list_of, map_of, object, one_of, reference, string, with,
 };
-use ours_json::{Member, Value};
+use ours_json::{Member, Node, Value};
 
 use crate::entity::TOP_LEVEL;
 
@@ -121,14 +121,19 @@ pub fn json_schema(decoders: &ours_api::config::Decoders) -> String {
     ours_json::to_string_pretty(&root)
 }
 
-/// The format's version: the one this build reads is the only one it takes.
+/// The format's version: every one this build reads, older ones being brought to the current.
 fn version() -> Value {
-    let mut members = vec![Member::new("type", Value::String("integer".into()))];
-    members.push(Member::new(
-        "const",
-        Value::Number(ours_json::Number::from(crate::version::CURRENT as i64)),
-    ));
-    Value::Object(members)
+    Value::Object(vec![
+        Member::new("type", Value::String("integer".into())),
+        Member::new(
+            "enum",
+            Value::Array(
+                (1..=crate::version::CURRENT as i64)
+                    .map(|version| Node::from(Value::Number(ours_json::Number::from(version))))
+                    .collect(),
+            ),
+        ),
+    ])
 }
 
 fn dial() -> Value {
