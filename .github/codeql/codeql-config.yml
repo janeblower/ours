@@ -1,0 +1,8 @@
+# Test code holds fixed keys, test vectors and asserted secrets on purpose; what it reports there is
+# noise around what the shipped code does. Rust and the scripts are analysed without a build, so
+# the paths are left out of the database itself.
+paths-ignore:
+  - "**/tests/**"
+  - "**/fuzz/**"
+  - "**/benches/**"
+  - "**/examples/**"
