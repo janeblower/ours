@@ -422,6 +422,7 @@ impl RuleSet {
             validator(&self.tag, content.metadata)?;
         }
         self.content.store(Arc::new(content));
+        ours_alloc::purge();
         Ok(())
     }
 }
@@ -493,7 +494,10 @@ pub fn build_from_options(
 #[cfg(feature = "rule-set-local")]
 fn load_file(path: &Path, format: &Format, foreign: &Foreign) -> Result<Content, String> {
     let bytes = std::fs::read(path).map_err(|error| format!("open {}: {error}", path.display()))?;
-    Content::load(&bytes, format, foreign)
+    let content = Content::load(&bytes, format, foreign);
+    drop(bytes);
+    ours_alloc::purge();
+    content
 }
 
 impl Content {

@@ -13,11 +13,12 @@ publish.workspace = true
 # jemalloc is the default allocator where it is well tested. Elsewhere (MIPS) the system one stays.
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
 tikv-jemallocator = { version = "0.7", optional = true }
+tikv-jemalloc-sys = { version = "0.7", default-features = false, optional = true }
 mimalloc = { version = "0.1", default-features = false, optional = true }
 
 [features]
 # The jemalloc allocator on x86_64 and aarch64; without it, or on other targets, the system one.
-jemalloc = ["dep:tikv-jemallocator"]
+jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-sys"]
 # mimalloc in place of jemalloc when both are on; it takes more memory idle and per connection.
 mimalloc = ["dep:mimalloc"]
 

@@ -905,6 +905,7 @@ name = "ours-alloc"
 version = "0.1.0"
 dependencies = [
  "mimalloc",
+ "tikv-jemalloc-sys",
  "tikv-jemallocator",
 ]
 
@@ -1501,6 +1502,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "flate2",
+ "ours-alloc",
  "ours-api",
  "ours-bufpool",
  "ours-codec",

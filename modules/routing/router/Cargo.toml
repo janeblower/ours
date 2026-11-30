@@ -16,6 +16,7 @@ ours-json.workspace = true
 ours-api.workspace = true
 ours-route-api.workspace = true
 ours-codec.workspace = true
+ours-alloc.workspace = true
 ours-dns-types.workspace = true
 ours-http = { workspace = true, optional = true }
 ours-sniff.workspace = true

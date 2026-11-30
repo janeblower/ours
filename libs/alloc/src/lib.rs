@@ -33,3 +33,24 @@ static MALLOC_CONF: &u8 = &b"lg_extent_max_active_fit:9\0"[0];
 ))]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Hands the pages freed since the last purge back to the kernel now, rather than over
+/// jemalloc's decay time: a rule-set build frees tens of MiB of scratch in one go, much of it in
+/// arenas of threads that build nothing else. Nothing on other allocators.
+pub fn purge() {
+    #[cfg(all(
+        feature = "jemalloc",
+        not(feature = "mimalloc"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    // SAFETY: `arena.<i>.purge` takes and returns nothing; 4096 is `MALLCTL_ARENAS_ALL`.
+    unsafe {
+        tikv_jemalloc_sys::mallctl(
+            c"arena.4096.purge".as_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        );
+    }
+}
