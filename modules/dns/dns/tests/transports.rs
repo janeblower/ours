@@ -26,7 +26,23 @@ fn answer(query: &Message, last: u8) -> Message {
 /// ID first, `spoofed` with the same answer from another port first; others with
 /// 192.0.2.<length of the name>.
 async fn udp_server() -> SocketAddr {
-    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    udp_server_on(UdpSocket::bind("127.0.0.1:0").await.unwrap())
+}
+
+/// A UDP and a TCP server on one port, `accepted` counting the TCP connections. Both sockets are
+/// bound before either serves, so no other socket can take the port in between.
+async fn udp_and_tcp_server(accepted: Arc<AtomicUsize>) -> SocketAddr {
+    loop {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        if let Ok(socket) = UdpSocket::bind(listener.local_addr().unwrap()).await {
+            tcp_server(listener, accepted);
+            return udp_server_on(socket);
+        }
+    }
+}
+
+fn udp_server_on(socket: UdpSocket) -> SocketAddr {
+    let socket = Arc::new(socket);
     let address = socket.local_addr().unwrap();
     tokio::spawn(async move {
         let mut held: Option<(Vec<u8>, SocketAddr)> = None;
@@ -77,22 +93,8 @@ async fn udp_server() -> SocketAddr {
     address
 }
 
-/// Answers over TCP on `address`, counting the connections it accepts.
-///
-/// The port comes from the UDP socket, so another test's outgoing connection may hold it for a
-/// moment; binding again shortly after usually finds it free.
-async fn tcp_server(address: SocketAddr, accepted: Arc<AtomicUsize>) {
-    let mut attempts = 0;
-    let listener = loop {
-        match TcpListener::bind(address).await {
-            Ok(listener) => break listener,
-            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && attempts < 100 => {
-                attempts += 1;
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            Err(error) => panic!("bind {address}: {error}"),
-        }
-    };
+/// Answers over TCP on `listener`, counting the connections it accepts.
+fn tcp_server(listener: TcpListener, accepted: Arc<AtomicUsize>) {
     tokio::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -264,9 +266,8 @@ async fn queries_beyond_the_ones_in_flight_are_refused() {
 
 #[tokio::test]
 async fn truncated_answers_come_again_over_tcp_on_a_kept_connection() {
-    let server = udp_server().await;
     let accepted = Arc::new(AtomicUsize::new(0));
-    tcp_server(server, Arc::clone(&accepted)).await;
+    let server = udp_and_tcp_server(Arc::clone(&accepted)).await;
     let udp = build(
         &format!(
             r#"{{"type": "udp", "tag": "u", "server": "{}", "server_port": {}}}"#,
@@ -306,9 +307,8 @@ async fn truncated_answers_come_again_over_tcp_on_a_kept_connection() {
 
 #[tokio::test]
 async fn a_detour_goes_through_its_outbound() {
-    let server = udp_server().await;
     let accepted = Arc::new(AtomicUsize::new(0));
-    tcp_server(server, Arc::clone(&accepted)).await;
+    let server = udp_and_tcp_server(Arc::clone(&accepted)).await;
     let outbounds = HashMap::from([(
         "out".to_string(),
         ours_mod_direct::build(
