@@ -151,36 +151,30 @@ jobs:
 
   # Short runs find little that a campaign of hours did not: a change replays the inputs that
   # matter (past failures and the campaigns' minimized corpora) and keeps the targets building.
-  # A release fuzzes, continuing from the corpus the previous release left.
   fuzz:
-    name: fuzzing
+    name: fuzzing (replay)
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.ref_type == 'tag' && 180 || 90 }}
-    permissions:
-      contents: read
-      # The previous release's corpus is an artifact of its run.
-      actions: read
+    timeout-minutes: 90
     env:
       # A fixed nightly, so the cached sanitized dependencies stay valid between runs.
       FUZZ_TOOLCHAIN: nightly-2026-11-02
-      FUZZ_SECONDS: 60
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # Only the fuzz crates whose code or dependencies the change touches; a release tag, a
-      # manual run, a new branch or a base that is gone fuzzes them all.
+      # Only the fuzz crates whose code or dependencies the change touches; a manual run, a new
+      # branch or a base that is gone takes them all.
       - name: Pick the fuzz crates the change reaches
         id: pick
         env:
           EVENT: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
           BASE_REF: ${{ github.base_ref }}
           BEFORE: ${{ github.event.before }}
         run: |
-          case "$EVENT/$REF_TYPE" in
-            pull_request/*) base="origin/$BASE_REF" ;;
-            push/branch) base="$BEFORE" ;;
+          case "$EVENT" in
+            pull_request) base="origin/$BASE_REF" ;;
+            push) base="$BEFORE" ;;
             *) base="" ;;
           esac
           python3 tests/fuzz_affected.py > "$RUNNER_TEMP/fuzz-all"
@@ -215,59 +209,13 @@ jobs:
             target/fuzz
           key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ github.run_id }}
           restore-keys: fuzz-${{ env.FUZZ_TOOLCHAIN }}-
-      # The newest corpus a release run kept; none on the first release, or once it has expired.
-      - name: Take the previous release's corpus
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=fuzz-corpus&per_page=1" --jq '.artifacts[] | select(.expired | not) | .workflow_run.id' || true)
-          if [ -z "$run" ]; then
-            echo "no previous corpus: starting from the seeds"
-            exit 0
-          fi
-          gh run download "$run" -n fuzz-corpus -D "$RUNNER_TEMP/corpus"
-          tar -xzf "$RUNNER_TEMP/corpus/fuzz-corpus.tgz"
-      # Each target runs the inputs it once failed on and its seeds; on a release it then fuzzes
-      # for FUZZ_SECONDS, adding what it finds to fuzz/corpus. One target dir for every fuzz crate,
-      # so the sanitized dependencies are built once.
-      - name: Run the picked targets
+      # One target dir for every fuzz crate, so the sanitized dependencies are built once.
+      - name: Replay the picked targets
         if: steps.pick.outputs.any == 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/empty"
-          for fuzz in $(cat "$RUNNER_TEMP/fuzz-crates"); do
-            cd "$GITHUB_WORKSPACE/$(dirname "$fuzz")"
-            for target in $(cargo +"$FUZZ_TOOLCHAIN" fuzz list); do
-              inputs=()
-              if [ -d "fuzz/regressions/$target" ]; then inputs+=("fuzz/regressions/$target"); fi
-              if [ -d "fuzz/seeds/$target" ]; then inputs+=("fuzz/seeds/$target"); fi
-              # A target without saved inputs still starts once, on an empty one.
-              if [ ${#inputs[@]} -eq 0 ]; then inputs=("$RUNNER_TEMP/empty"); fi
-              cargo +"$FUZZ_TOOLCHAIN" fuzz run --target-dir "$GITHUB_WORKSPACE/target/fuzz" "$target" "${inputs[@]}" -- -runs=0
-              if [ "$GITHUB_REF_TYPE" = tag ]; then
-                mkdir -p "fuzz/corpus/$target"
-                dirs=("fuzz/corpus/$target")
-                opts=(-max_total_time="$FUZZ_SECONDS")
-                if [ -d "fuzz/seeds/$target" ]; then dirs+=("fuzz/seeds/$target"); fi
-                if [ -f "fuzz/$target.dict" ]; then opts+=("-dict=fuzz/$target.dict"); fi
-                cargo +"$FUZZ_TOOLCHAIN" fuzz run --target-dir "$GITHUB_WORKSPACE/target/fuzz" "$target" "${dirs[@]}" -- "${opts[@]}"
-              fi
-            done
-          done
-      # What this release found is where the next one starts, crash or not.
-      - name: Pack the corpus
-        if: always() && github.ref_type == 'tag'
-        run: find . -path '*/fuzz/corpus' -type d -prune -print | tar -czf "$RUNNER_TEMP/fuzz-corpus.tgz" -T -
-      - if: always() && github.ref_type == 'tag'
-        uses: actions/upload-artifact@v7
-        with:
-          name: fuzz-corpus
-          path: ${{ runner.temp }}/fuzz-corpus.tgz
-          retention-days: 90
+        run: tests/fuzz_run.sh "$RUNNER_TEMP/fuzz-crates" "$GITHUB_WORKSPACE/target/fuzz"
       # Saved only by a master run that built every fuzz crate, so the entry holds all dependencies
-      # and every branch can restore it (a tag's cache is its own); ours' own crates and the target
-      # binaries change with every commit and stay out.
+      # and every branch can restore it; ours' own crates and the target binaries change with every
+      # commit and stay out.
       - name: Keep the dependencies only
         id: prune
         if: steps.pick.outputs.all == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/master'
@@ -289,6 +237,90 @@ jobs:
             ~/.cargo/registry/cache
             target/fuzz
           key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ github.run_id }}
+      - name: Keep the crashes
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts
+          path: '**/fuzz/artifacts/'
+
+  # A release replays every target and fuzzes each, continuing from the corpus the previous
+  # release left. It only restores caches: what it downloads never reaches one.
+  fuzz-release:
+    name: fuzzing (release)
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      # The previous release's corpus is an artifact of its run.
+      actions: read
+    env:
+      FUZZ_TOOLCHAIN: nightly-2026-11-02
+      FUZZ_SECONDS: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tests/fuzz_affected.py > "$RUNNER_TEMP/fuzz-crates"
+      - run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2
+      - run: command -v cargo-fuzz || cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --version 0.13.2 --locked
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/fuzz
+          key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ github.run_id }}
+          restore-keys: fuzz-${{ env.FUZZ_TOOLCHAIN }}-
+      # Only from a run of a pushed release tag, which only those who may write here can push:
+      # a pull request's run can upload an artifact of the same name. The archive is unpacked
+      # aside, and only its regular files go into fuzz/corpus/<target> of the known fuzz crates.
+      - name: Take the previous release's corpus
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs=$(gh run list --workflow ci.yml --event push --status completed --limit 100 \
+            --json databaseId,headBranch --jq '.[] | select(.headBranch | startswith("v")) | .databaseId')
+          for run in $runs; do
+            [ "$run" != "$GITHUB_RUN_ID" ] || continue
+            if gh run download "$run" -n fuzz-corpus -D "$RUNNER_TEMP/download" 2>/dev/null; then
+              echo "corpus of run $run"
+              break
+            fi
+          done
+          if [ ! -f "$RUNNER_TEMP/download/fuzz-corpus.tgz" ]; then
+            echo "no previous corpus: starting from the seeds"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar -xzf "$RUNNER_TEMP/download/fuzz-corpus.tgz" -C "$RUNNER_TEMP/unpacked" --no-same-owner --no-same-permissions
+          for fuzz in $(cat "$RUNNER_TEMP/fuzz-crates"); do
+            for dir in "$RUNNER_TEMP/unpacked/$fuzz/corpus"/*/; do
+              [ -d "$dir" ] && [ ! -L "${dir%/}" ] || continue
+              target=$(basename "$dir")
+              mkdir -p "$fuzz/corpus/$target"
+              find "$dir" -maxdepth 1 -type f -exec cp -t "$fuzz/corpus/$target" {} +
+            done
+          done
+      - name: Fuzz every target
+        run: tests/fuzz_run.sh "$RUNNER_TEMP/fuzz-crates" "$GITHUB_WORKSPACE/target/fuzz" "$FUZZ_SECONDS"
+      # What this release found is where the next one starts, crash or not.
+      - name: Pack the corpus
+        if: always()
+        run: |
+          for fuzz in $(cat "$RUNNER_TEMP/fuzz-crates"); do
+            [ ! -d "$fuzz/corpus" ] || echo "$fuzz/corpus"
+          done | tar -czf "$RUNNER_TEMP/fuzz-corpus.tgz" -T -
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-corpus
+          path: ${{ runner.temp }}/fuzz-corpus.tgz
+          retention-days: 90
       - name: Keep the crashes
         if: failure()
         uses: actions/upload-artifact@v7
