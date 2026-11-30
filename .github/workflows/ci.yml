@@ -10,6 +10,8 @@ name: CI
 on:
   push:
     branches: [master]
+    # A release: every check, and fuzzing of every target.
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -145,38 +147,46 @@ jobs:
       - run: cargo deny check advisories licenses bans sources
 
   fuzz:
-    name: fuzzing (short)
+    name: fuzzing
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # A release fuzzes every target four times as long.
+    timeout-minutes: ${{ github.ref_type == 'tag' && 180 || 90 }}
+    env:
+      # A fixed nightly, so the cached sanitized dependencies stay valid between runs.
+      FUZZ_TOOLCHAIN: nightly-2026-11-02
+      FUZZ_SECONDS: ${{ github.ref_type == 'tag' && 60 || 15 }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # Only the fuzz crates whose code or dependencies the change touches; a manual run, a new
-      # branch or a base that is gone fuzzes them all.
+      # Only the fuzz crates whose code or dependencies the change touches; a release tag, a
+      # manual run, a new branch or a base that is gone fuzzes them all.
       - name: Pick the fuzz crates the change reaches
         id: pick
         env:
           EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           BASE_REF: ${{ github.base_ref }}
           BEFORE: ${{ github.event.before }}
         run: |
-          case "$EVENT" in
-            pull_request) base="origin/$BASE_REF" ;;
-            push) base="$BEFORE" ;;
+          case "$EVENT/$REF_TYPE" in
+            pull_request/*) base="origin/$BASE_REF" ;;
+            push/branch) base="$BEFORE" ;;
             *) base="" ;;
           esac
+          python3 tests/fuzz_affected.py > "$RUNNER_TEMP/fuzz-all"
           if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
             python3 tests/fuzz_affected.py "$base" > "$RUNNER_TEMP/fuzz-crates"
           else
-            python3 tests/fuzz_affected.py > "$RUNNER_TEMP/fuzz-crates"
+            cp "$RUNNER_TEMP/fuzz-all" "$RUNNER_TEMP/fuzz-crates"
           fi
-          echo "$(wc -l < "$RUNNER_TEMP/fuzz-crates") fuzz crates:"
+          echo "$(wc -l < "$RUNNER_TEMP/fuzz-crates") of $(wc -l < "$RUNNER_TEMP/fuzz-all") fuzz crates:"
           cat "$RUNNER_TEMP/fuzz-crates"
           [ -s "$RUNNER_TEMP/fuzz-crates" ] && echo "any=true" >> "$GITHUB_OUTPUT" || echo "any=false" >> "$GITHUB_OUTPUT"
+          cmp -s "$RUNNER_TEMP/fuzz-all" "$RUNNER_TEMP/fuzz-crates" && echo "all=true" >> "$GITHUB_OUTPUT" || echo "all=false" >> "$GITHUB_OUTPUT"
       # cargo-fuzz builds with sanitizers, which take nightly flags.
       - if: steps.pick.outputs.any == 'true'
-        run: rustup toolchain install nightly --profile minimal
+        run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
       # cargo-fuzz has no prebuilt binaries; building it takes minutes, so the binary is kept.
       - if: steps.pick.outputs.any == 'true'
         uses: actions/cache@v4
@@ -184,29 +194,63 @@ jobs:
           path: ~/.cargo/bin/cargo-fuzz
           key: cargo-fuzz-0.13.2
       - if: steps.pick.outputs.any == 'true'
-        run: command -v cargo-fuzz || cargo +nightly install cargo-fuzz --version 0.13.2 --locked
-      # Each target: the inputs it once failed on, then 15 seconds from the committed seeds
-      # (fuzz/corpus is gitignored, so it only collects what the run finds). With about a hundred
-      # targets a minute each would outlast the job. One target dir for every fuzz crate, so the
-      # sanitized dependencies are built once.
+        run: command -v cargo-fuzz || cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --version 0.13.2 --locked
+      # The sanitized third-party dependencies of every fuzz crate, built once. A cache entry is
+      # immutable, so each save is a new one and a run restores the newest for its toolchain.
+      - if: steps.pick.outputs.any == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/fuzz
+          key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ github.run_id }}
+          restore-keys: fuzz-${{ env.FUZZ_TOOLCHAIN }}-
+      # Each target: the inputs it once failed on, then FUZZ_SECONDS from the committed seeds
+      # (fuzz/corpus is gitignored, so it only collects what the run finds). One target dir for
+      # every fuzz crate, so the sanitized dependencies are built once.
       - name: Fuzz the picked targets
         if: steps.pick.outputs.any == 'true'
         run: |
           set -euo pipefail
           for fuzz in $(cat "$RUNNER_TEMP/fuzz-crates"); do
             cd "$GITHUB_WORKSPACE/$(dirname "$fuzz")"
-            for target in $(cargo +nightly fuzz list); do
+            for target in $(cargo +"$FUZZ_TOOLCHAIN" fuzz list); do
               if [ -d "fuzz/regressions/$target" ]; then
-                cargo +nightly fuzz run --target-dir "$GITHUB_WORKSPACE/target/fuzz" "$target" "fuzz/regressions/$target" -- -runs=0
+                cargo +"$FUZZ_TOOLCHAIN" fuzz run --target-dir "$GITHUB_WORKSPACE/target/fuzz" "$target" "fuzz/regressions/$target" -- -runs=0
               fi
               mkdir -p "fuzz/corpus/$target"
               dirs=("fuzz/corpus/$target")
-              opts=(-max_total_time=15)
+              opts=(-max_total_time="$FUZZ_SECONDS")
               if [ -d "fuzz/seeds/$target" ]; then dirs+=("fuzz/seeds/$target"); fi
               if [ -f "fuzz/$target.dict" ]; then opts+=("-dict=fuzz/$target.dict"); fi
-              cargo +nightly fuzz run --target-dir "$GITHUB_WORKSPACE/target/fuzz" "$target" "${dirs[@]}" -- "${opts[@]}"
+              cargo +"$FUZZ_TOOLCHAIN" fuzz run --target-dir "$GITHUB_WORKSPACE/target/fuzz" "$target" "${dirs[@]}" -- "${opts[@]}"
             done
           done
+      # Saved only by a master run that built every fuzz crate, so the entry holds all dependencies
+      # and every branch can restore it (a tag's cache is its own); ours' own crates and the target
+      # binaries change with every commit and stay out.
+      - name: Keep the dependencies only
+        id: prune
+        if: steps.pick.outputs.all == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        run: |
+          for release in target/fuzz/release target/fuzz/*/release; do
+            [ -d "$release" ] || continue
+            find "$release" -maxdepth 1 -type f -delete
+            find "$release" -maxdepth 1 -name incremental -exec rm -r {} +
+            for dir in deps build .fingerprint; do
+              [ ! -d "$release/$dir" ] || find "$release/$dir" -maxdepth 1 -name '*ours[-_]*' -exec rm -r {} +
+            done
+          done
+          du -sh target/fuzz
+      - if: steps.prune.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/fuzz
+          key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ github.run_id }}
       - name: Keep the crashes
         if: failure()
         uses: actions/upload-artifact@v4
