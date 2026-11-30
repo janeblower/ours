@@ -9,8 +9,8 @@ Code: `libs/yaml/src/lib.rs` (`Error`), `libs/codec/src/error.rs`, `libs/json/sr
 Loading stops at the first error. Every error points to a place in the text:
 
 ```
-FATAL decode config at bad.yaml: 4:7: unknown field `sever`, did you mean `server`? expected one of: server, uuid, flow, …
-FATAL decode config at dup.yaml: 5:3: `d` is already the name of an outbound (first at 2:3)
+FATAL bad.yaml: 4:7: unknown field `sever`, did you mean `server`? expected one of: server, uuid, flow, …
+FATAL dup.yaml: 5:3: `d` is already the name of an outbound (first at 2:3)
 ```
 
 ## Three forms of an error

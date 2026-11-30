@@ -9,8 +9,8 @@
 Загрузка останавливается на первой ошибке. Каждая ошибка указывает на место в тексте:
 
 ```
-FATAL decode config at bad.yaml: 4:7: unknown field `sever`, did you mean `server`? expected one of: server, uuid, flow, …
-FATAL decode config at dup.yaml: 5:3: `d` is already the name of an outbound (first at 2:3)
+FATAL bad.yaml: 4:7: unknown field `sever`, did you mean `server`? expected one of: server, uuid, flow, …
+FATAL dup.yaml: 5:3: `d` is already the name of an outbound (first at 2:3)
 ```
 
 ## Три формы ошибки

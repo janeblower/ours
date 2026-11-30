@@ -35,7 +35,7 @@ expect "new connections take the new route" failed client sh -c "$curl_ok"
 
 on proxy sh -c 'echo "{" > /run/proxy/config.yaml && pkill -HUP -x ours'
 sleep 0.5
-expect_log "a broken config is reported" proxy "reload: decode config"
+expect_log "a broken config is reported" proxy "reload: /run/proxy/config.yaml: "
 expect "a broken config changes nothing" open client tail -n1 /tmp/held
 
 reload blocked.yaml

@@ -322,7 +322,7 @@ ours client export --format subscription [--host ...]       # все inbound'ы 
 в том числе найденная только при сборке компонента — у сущности или правила, о котором она:
 
 ```
-FATAL decode config at config.yaml: 12:7: no outbound `prxy`, did you mean `proxy`?
+FATAL config.yaml: 12:7: no outbound `prxy`, did you mean `proxy`?
 FATAL config.yaml: 6:3: outbound `proxy`: a `tls` block is required
 ```
 
