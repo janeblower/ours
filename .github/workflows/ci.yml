@@ -36,6 +36,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
+      # The test binaries of the workspace outgrow the ~14 GB a runner has free; the preinstalled
+      # SDKs this job never uses give back about 25 GB more.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - uses: actions/checkout@v4
       # The toolchain, its components and the musl target come from rust-toolchain.toml.
       - run: rustup toolchain install
@@ -193,13 +197,11 @@ jobs:
         proxy: [ours, sing-box]
     steps:
       - uses: actions/checkout@v4
-      # Only PROXY=ours builds anything; the reference runs released binaries.
-      - if: matrix.proxy == 'ours'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - if: matrix.proxy == 'ours'
-        run: rustup toolchain install
-      - if: matrix.proxy == 'ours'
-        uses: Swatinem/rust-cache@v2
+      # PROXY=ours builds ours for musl; with either proxy the dns-quic scenario builds its musl
+      # QUIC endpoint, whose ring needs a musl C compiler.
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       # compose.yaml names interfaces (interface_name), which needs Docker Engine 28.1; the
