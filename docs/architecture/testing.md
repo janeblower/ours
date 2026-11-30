@@ -76,9 +76,12 @@ decide whether it is compatible with the GPL and to add it to `allow`; the licen
 binary, checks the build with the oldest supported Rust version (`rust-version`) and the aarch64 cross build,
 checks dependencies against `deny.toml`, fuzzes and runs E2E on `ours` and `sing-box`.
 
-Fuzzing runs each target on its saved inputs (`fuzz/regressions/`) and then from the committed seeds: in a pull
-request or a push to `master` only the fuzz crates whose code or workspace dependencies the change touches
-(`tests/fuzz_affected.py`), 15 seconds each; on a release tag every target, 60 seconds each. A change to
-`Cargo.lock`, the root `Cargo.toml`, the toolchain or CI, and a manual run, fuzz everything. The nightly is
-pinned in `ci.yml` (`FUZZ_TOOLCHAIN`) so that the cache of sanitized third-party dependencies, saved by
-`master` runs that built every fuzz crate, stays valid.
+A pull request or a push to `master` does not fuzz: a short run finds next to nothing that a campaign of
+hours did not. It runs each target of the fuzz crates whose code or workspace dependencies the change touches
+(`tests/fuzz_affected.py`) once over its saved inputs, the past failures (`fuzz/regressions/`) and the
+campaigns' minimized corpora (`fuzz/seeds/`), which also keeps the targets building. A change to
+`Cargo.lock`, the root `Cargo.toml`, the toolchain or CI, and a manual run, take every fuzz crate. A release
+tag replays every target and then fuzzes each for 60 seconds, starting from the corpus the previous release
+left (the `fuzz-corpus` artifact, kept 90 days) and leaving its own. Finding bugs is the campaigns' job. The
+nightly is pinned in `ci.yml` (`FUZZ_TOOLCHAIN`) so that the cache of sanitized third-party dependencies,
+saved by `master` runs that built every fuzz crate, stays valid.

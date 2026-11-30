@@ -1,5 +1,5 @@
 # Checks of the repository: build, tests, Clippy, the static musl binary, the oldest supported
-# Rust, an aarch64 cross build, dependencies against deny.toml, a short run of the fuzz targets the
+# Rust, an aarch64 cross build, dependencies against deny.toml, a replay of the fuzz targets the
 # change reaches and the end-to-end scenarios in Docker.
 #
 # The e2e job is the long one (Docker images, a musl build, about fifty scenarios twice); it can
@@ -149,15 +149,21 @@ jobs:
           tool: cargo-deny
       - run: cargo deny check advisories licenses bans sources
 
+  # Short runs find little that a campaign of hours did not: a change replays the inputs that
+  # matter (past failures and the campaigns' minimized corpora) and keeps the targets building.
+  # A release fuzzes, continuing from the corpus the previous release left.
   fuzz:
     name: fuzzing
     runs-on: ubuntu-24.04
-    # A release fuzzes every target four times as long.
     timeout-minutes: ${{ github.ref_type == 'tag' && 180 || 90 }}
+    permissions:
+      contents: read
+      # The previous release's corpus is an artifact of its run.
+      actions: read
     env:
       # A fixed nightly, so the cached sanitized dependencies stay valid between runs.
       FUZZ_TOOLCHAIN: nightly-2026-11-02
-      FUZZ_SECONDS: ${{ github.ref_type == 'tag' && 60 || 15 }}
+      FUZZ_SECONDS: 60
     steps:
       - uses: actions/checkout@v7
         with:
@@ -209,27 +215,56 @@ jobs:
             target/fuzz
           key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ github.run_id }}
           restore-keys: fuzz-${{ env.FUZZ_TOOLCHAIN }}-
-      # Each target: the inputs it once failed on, then FUZZ_SECONDS from the committed seeds
-      # (fuzz/corpus is gitignored, so it only collects what the run finds). One target dir for
-      # every fuzz crate, so the sanitized dependencies are built once.
-      - name: Fuzz the picked targets
+      # The newest corpus a release run kept; none on the first release, or once it has expired.
+      - name: Take the previous release's corpus
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=fuzz-corpus&per_page=1" --jq '.artifacts[] | select(.expired | not) | .workflow_run.id' || true)
+          if [ -z "$run" ]; then
+            echo "no previous corpus: starting from the seeds"
+            exit 0
+          fi
+          gh run download "$run" -n fuzz-corpus -D "$RUNNER_TEMP/corpus"
+          tar -xzf "$RUNNER_TEMP/corpus/fuzz-corpus.tgz"
+      # Each target runs the inputs it once failed on and its seeds; on a release it then fuzzes
+      # for FUZZ_SECONDS, adding what it finds to fuzz/corpus. One target dir for every fuzz crate,
+      # so the sanitized dependencies are built once.
+      - name: Run the picked targets
         if: steps.pick.outputs.any == 'true'
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/empty"
           for fuzz in $(cat "$RUNNER_TEMP/fuzz-crates"); do
             cd "$GITHUB_WORKSPACE/$(dirname "$fuzz")"
             for target in $(cargo +"$FUZZ_TOOLCHAIN" fuzz list); do
-              if [ -d "fuzz/regressions/$target" ]; then
-                cargo +"$FUZZ_TOOLCHAIN" fuzz run --target-dir "$GITHUB_WORKSPACE/target/fuzz" "$target" "fuzz/regressions/$target" -- -runs=0
+              inputs=()
+              if [ -d "fuzz/regressions/$target" ]; then inputs+=("fuzz/regressions/$target"); fi
+              if [ -d "fuzz/seeds/$target" ]; then inputs+=("fuzz/seeds/$target"); fi
+              # A target without saved inputs still starts once, on an empty one.
+              if [ ${#inputs[@]} -eq 0 ]; then inputs=("$RUNNER_TEMP/empty"); fi
+              cargo +"$FUZZ_TOOLCHAIN" fuzz run --target-dir "$GITHUB_WORKSPACE/target/fuzz" "$target" "${inputs[@]}" -- -runs=0
+              if [ "$GITHUB_REF_TYPE" = tag ]; then
+                mkdir -p "fuzz/corpus/$target"
+                dirs=("fuzz/corpus/$target")
+                opts=(-max_total_time="$FUZZ_SECONDS")
+                if [ -d "fuzz/seeds/$target" ]; then dirs+=("fuzz/seeds/$target"); fi
+                if [ -f "fuzz/$target.dict" ]; then opts+=("-dict=fuzz/$target.dict"); fi
+                cargo +"$FUZZ_TOOLCHAIN" fuzz run --target-dir "$GITHUB_WORKSPACE/target/fuzz" "$target" "${dirs[@]}" -- "${opts[@]}"
               fi
-              mkdir -p "fuzz/corpus/$target"
-              dirs=("fuzz/corpus/$target")
-              opts=(-max_total_time="$FUZZ_SECONDS")
-              if [ -d "fuzz/seeds/$target" ]; then dirs+=("fuzz/seeds/$target"); fi
-              if [ -f "fuzz/$target.dict" ]; then opts+=("-dict=fuzz/$target.dict"); fi
-              cargo +"$FUZZ_TOOLCHAIN" fuzz run --target-dir "$GITHUB_WORKSPACE/target/fuzz" "$target" "${dirs[@]}" -- "${opts[@]}"
             done
           done
+      # What this release found is where the next one starts, crash or not.
+      - name: Pack the corpus
+        if: always() && github.ref_type == 'tag'
+        run: find . -path '*/fuzz/corpus' -type d -prune -print | tar -czf "$RUNNER_TEMP/fuzz-corpus.tgz" -T -
+      - if: always() && github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-corpus
+          path: ${{ runner.temp }}/fuzz-corpus.tgz
+          retention-days: 90
       # Saved only by a master run that built every fuzz crate, so the entry holds all dependencies
       # and every branch can restore it (a tag's cache is its own); ours' own crates and the target
       # binaries change with every commit and stay out.
