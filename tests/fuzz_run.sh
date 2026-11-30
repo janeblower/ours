@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Runs the targets of the fuzz crates a file lists (directories, as tests/fuzz_affected.py prints
+# them): each once over its saved inputs, the past failures and the seeds; given seconds, each is
+# then fuzzed that long, keeping what it finds in fuzz/corpus.
+#
+#   tests/fuzz_run.sh <crates-file> <target-dir> [seconds]
+#
+# FUZZ_TOOLCHAIN names the nightly (default: nightly).
+set -euo pipefail
+
+crates=$1
+target_dir=$2
+seconds=${3:-0}
+toolchain=${FUZZ_TOOLCHAIN:-nightly}
+root=$(git rev-parse --show-toplevel)
+empty=$(mktemp -d)
+
+for fuzz in $(cat "$crates"); do
+	cd "$root/$(dirname "$fuzz")"
+	for target in $(cargo +"$toolchain" fuzz list); do
+		inputs=()
+		if [ -d "fuzz/regressions/$target" ]; then inputs+=("fuzz/regressions/$target"); fi
+		if [ -d "fuzz/seeds/$target" ]; then inputs+=("fuzz/seeds/$target"); fi
+		# A target without saved inputs still starts once, on an empty one.
+		if [ ${#inputs[@]} -eq 0 ]; then inputs=("$empty"); fi
+		cargo +"$toolchain" fuzz run --target-dir "$target_dir" "$target" "${inputs[@]}" -- -runs=0
+		if [ "$seconds" -gt 0 ]; then
+			mkdir -p "fuzz/corpus/$target"
+			dirs=("fuzz/corpus/$target")
+			opts=(-max_total_time="$seconds")
+			if [ -d "fuzz/seeds/$target" ]; then dirs+=("fuzz/seeds/$target"); fi
+			if [ -f "fuzz/$target.dict" ]; then opts+=("-dict=fuzz/$target.dict"); fi
+			cargo +"$toolchain" fuzz run --target-dir "$target_dir" "$target" "${dirs[@]}" -- "${opts[@]}"
+		fi
+	done
+done
