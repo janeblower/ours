@@ -133,3 +133,47 @@ fn refusals_name_the_code() {
     );
     assert!(find(b"not protobuf at all", &Selector::parse("cn").unwrap()).is_err());
 }
+
+fn read_codes(data: &[u8], wanted: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut reader = Reader::new(std::io::Cursor::new(data))?;
+    let mut taken = Vec::new();
+    while let Some((code, entry)) = reader.next(|code| code.eq_ignore_ascii_case(wanted))? {
+        taken.push((code.to_string(), entry.to_vec()));
+    }
+    Ok(taken)
+}
+
+#[test]
+fn the_reader_takes_only_wanted_entries() {
+    let taken = read_codes(SITES, "google").unwrap();
+    assert_eq!(taken.len(), 1);
+    let mut domains = Vec::new();
+    let selector = Selector::parse("google@cn").unwrap();
+    decode(&taken[0].1, &selector, |record| {
+        domains.push(format!("{record:?}"));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(domains.len(), 2, "{domains:?}");
+    assert!(read_codes(SITES, "missing").unwrap().is_empty());
+    let error = read_codes(&SITES[..SITES.len() - 3], "empty").unwrap_err();
+    assert!(error.contains("truncated"), "{error}");
+}
+
+#[test]
+fn the_reader_finds_a_code_after_other_fields() {
+    // A domain longer than the head the reader looks at first, then the code.
+    let mut item = vec![0x12, 200, 2];
+    item.extend([b'a'; 328]);
+    let mut entry = vec![0x12];
+    entry.extend([0xcb, 2]);
+    entry.extend(&item);
+    entry.extend(b"\x0a\x02xx");
+    let mut file = vec![0x0a, 0xd2, 2];
+    file.extend(&entry);
+    file.extend(b"\x0a\x04\x0a\x02yy");
+    assert_eq!(entry.len(), 0x152);
+    let taken = read_codes(&file, "xx").unwrap();
+    assert_eq!(taken, [("xx".to_string(), entry)]);
+    assert_eq!(read_codes(&file, "yy").unwrap()[0].0, "yy");
+}

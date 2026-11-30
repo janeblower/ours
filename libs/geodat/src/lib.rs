@@ -3,6 +3,7 @@
 //! each with its address prefixes. Both are protobuf, and an entry is found by its code without
 //! decoding the others.
 
+use std::io::{BufRead, ErrorKind, Seek, SeekFrom};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// What an entry is picked by: `cn`, `google@cn` (domains having every attribute after `@`),
@@ -142,6 +143,139 @@ pub fn codes(data: &[u8]) -> Result<Vec<String>, String> {
     Ok(codes)
 }
 
+/// How much of an entry is read to find its code, which Xray writes first.
+const HEAD: u64 = 256;
+
+/// A geodata file read an entry at a time: entries not wanted are passed over unread, so no more
+/// than the largest wanted one is in memory at once.
+pub struct Reader<R> {
+    inner: R,
+    at: u64,
+    end: u64,
+    entry: Vec<u8>,
+}
+
+impl<R: BufRead + Seek> Reader<R> {
+    pub fn new(mut inner: R) -> Result<Reader<R>, String> {
+        let at = inner.stream_position().map_err(io)?;
+        let end = inner.seek(SeekFrom::End(0)).map_err(io)?;
+        inner.seek(SeekFrom::Start(at)).map_err(io)?;
+        Ok(Reader {
+            inner,
+            at,
+            end,
+            entry: Vec::new(),
+        })
+    }
+
+    /// The next entry whose code `wanted` takes, with that code, for [`decode`].
+    pub fn next(
+        &mut self,
+        mut wanted: impl FnMut(&str) -> bool,
+    ) -> Result<Option<(&str, &[u8])>, String> {
+        loop {
+            self.entry.clear();
+            self.entry.shrink_to(HEAD as usize);
+            if self.at == self.end {
+                return Ok(None);
+            }
+            let key = self.varint()?;
+            let length = match key & 7 {
+                0 => {
+                    self.varint()?;
+                    continue;
+                }
+                1 => 8,
+                2 => self.varint()?,
+                5 => 4,
+                other => return Err(format!("unsupported protobuf wire type {other}")),
+            };
+            if length > self.end - self.at {
+                return Err(truncated());
+            }
+            if key != 1 << 3 | 2 {
+                self.skip(length)?;
+                continue;
+            }
+            let head = length.min(HEAD);
+            self.read(head)?;
+            let take = if head == length {
+                code(&self.entry)?.is_some_and(&mut wanted)
+            } else {
+                match head_code(&self.entry)? {
+                    Some(code) => wanted(code),
+                    // Protobuf allows the code anywhere in the entry.
+                    None => {
+                        self.read(length - head)?;
+                        code(&self.entry)?.is_some_and(&mut wanted)
+                    }
+                }
+            };
+            let rest = length - self.entry.len() as u64;
+            if !take {
+                self.skip(rest)?;
+                continue;
+            }
+            self.read(rest)?;
+            let entry = &self.entry[..];
+            return Ok(code(entry)?.map(|code| (code, entry)));
+        }
+    }
+
+    fn read(&mut self, length: u64) -> Result<(), String> {
+        let from = self.entry.len();
+        self.entry.resize(from + length as usize, 0);
+        self.inner.read_exact(&mut self.entry[from..]).map_err(io)?;
+        self.at += length;
+        Ok(())
+    }
+
+    fn skip(&mut self, length: u64) -> Result<(), String> {
+        let offset = i64::try_from(length).map_err(|_| truncated())?;
+        self.inner.seek_relative(offset).map_err(io)?;
+        self.at += length;
+        Ok(())
+    }
+
+    fn varint(&mut self) -> Result<u64, String> {
+        let mut value = 0u64;
+        for index in 0..10 {
+            if self.at == self.end {
+                break;
+            }
+            let mut byte = [0];
+            self.inner.read_exact(&mut byte).map_err(io)?;
+            self.at += 1;
+            value |= u64::from(byte[0] & 0x7f) << (7 * index);
+            if byte[0] < 0x80 {
+                return Ok(value);
+            }
+        }
+        Err(truncated())
+    }
+}
+
+fn io(error: std::io::Error) -> String {
+    if error.kind() == ErrorKind::UnexpectedEof {
+        truncated()
+    } else {
+        error.to_string()
+    }
+}
+
+/// The code in the first bytes of an entry, if they hold it whole.
+fn head_code(head: &[u8]) -> Result<Option<&str>, String> {
+    let mut fields = Fields(head);
+    while let Ok(Some((number, value))) = fields.next_field() {
+        if let (1, Value::Bytes(code)) = (number, value) {
+            return std::str::from_utf8(code)
+                .map(Some)
+                .map_err(|_| "a code is not UTF-8".to_string());
+        }
+    }
+    Ok(None)
+}
+
 fn code(entry: &[u8]) -> Result<Option<&str>, String> {
     let mut fields = Fields(entry);
     while let Some((number, value)) = fields.next_field()? {
@@ -154,9 +288,10 @@ fn code(entry: &[u8]) -> Result<Option<&str>, String> {
     Ok(None)
 }
 
+/// Calls `each` with every record of an entry as [`visit`] does, for an entry [`Reader`] found.
 /// An entry is a `GeoSite` or a `GeoIP`: the same code field, then domains or prefixes, told
 /// apart by the wire types of their fields.
-fn decode<'a>(
+pub fn decode<'a>(
     entry: &'a [u8],
     selector: &Selector,
     mut each: impl FnMut(Record<'a>) -> Result<(), String>,

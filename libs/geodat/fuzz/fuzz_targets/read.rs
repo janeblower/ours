@@ -1,13 +1,28 @@
 //! Reads a geosite/geoip file of arbitrary bytes. What the file lists must be findable, an entry
 //! holds only what its kind allows (prefixes within the address width), attributes only narrow
 //! an entry and `!` only flips it, and nothing allocates for a length the input does not carry.
+//! Read an entry at a time, the file lists the same codes, and fails where it fails whole.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use ours_geodat::{Entry, Selector, codes, find};
+use std::io::Cursor;
+
+use ours_geodat::{Entry, Reader, Selector, codes, find};
+
+fn streamed(data: &[u8], take: bool) -> Result<Vec<String>, String> {
+    let mut reader = Reader::new(Cursor::new(data))?;
+    let mut codes = Vec::new();
+    while let Some((code, _)) = reader.next(|_| take)? {
+        codes.push(code.to_string());
+    }
+    Ok(codes)
+}
 
 fuzz_target!(|data: &[u8]| {
+    let whole = codes(data);
+    assert_eq!(streamed(data, true).ok(), whole.clone().ok());
+    assert_eq!(streamed(data, false).is_ok(), whole.is_ok());
     let Ok(listed) = codes(data) else {
         let _ = find(data, &Selector::parse("cn").unwrap());
         return;
