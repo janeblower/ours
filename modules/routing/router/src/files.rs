@@ -56,7 +56,11 @@ pub fn convert_adguard(text: &str) -> Result<(Vec<u8>, usize, usize), String> {
 pub fn convert_dat(data: &[u8], categories: &[String]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     // The lowest version: dat rules have nothing a later one added.
-    ours_srs::write(&mut out, &crate::dat::rules(data, categories)?, 2)?;
+    ours_srs::write(
+        &mut out,
+        &crate::dat::rules(std::io::Cursor::new(data), categories)?,
+        2,
+    )?;
     Ok(out)
 }
 

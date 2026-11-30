@@ -493,9 +493,9 @@ pub fn build_from_options(
 
 #[cfg(feature = "rule-set-local")]
 fn load_file(path: &Path, format: &Format, foreign: &Foreign) -> Result<Content, String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("open {}: {error}", path.display()))?;
-    let content = Content::load(&bytes, format, foreign);
-    drop(bytes);
+    let file =
+        std::fs::File::open(path).map_err(|error| format!("open {}: {error}", path.display()))?;
+    let content = Content::read(std::io::BufReader::new(file), format, foreign);
     ours_alloc::purge();
     content
 }
@@ -509,21 +509,40 @@ impl Content {
         foreign: &Foreign,
     ) -> Result<Content, String> {
         match format.name.as_str() {
+            "binary" | "dat" => Content::read(std::io::Cursor::new(bytes), format, foreign),
+            _ => {
+                let compat =
+                    crate::options::parse_rule_set(bytes).map_err(|error| error.to_string())?;
+                Content::from_source(&compat.options.rules, foreign)
+            }
+        }
+    }
+
+    /// The same from a reader, which a binary or dat file is taken from a piece at a time.
+    #[cfg(any(feature = "rule-set-local", feature = "rule-set-remote"))]
+    pub(crate) fn read(
+        mut reader: impl std::io::BufRead + std::io::Seek,
+        format: &Format,
+        foreign: &Foreign,
+    ) -> Result<Content, String> {
+        match format.name.as_str() {
             #[cfg(feature = "rule-set-binary")]
-            "binary" => Content::from_binary(ours_srs::read(bytes)?, foreign),
+            "binary" => Content::from_binary(ours_srs::read(reader)?, foreign),
             #[cfg(not(feature = "rule-set-binary"))]
             "binary" => Err("binary rule-sets are not built in (feature `rule-set-binary`)".into()),
             #[cfg(feature = "rule-set-dat")]
             "dat" => {
-                let rules = crate::dat::rules(bytes, &format.category)?;
+                let rules = crate::dat::rules(reader, &format.category)?;
                 Content::from_binary(ours_srs::RuleSet { version: 2, rules }, foreign)
             }
             #[cfg(not(feature = "rule-set-dat"))]
             "dat" => Err("dat rule-sets are not built in (feature `rule-set-dat`)".into()),
             _ => {
-                let compat =
-                    crate::options::parse_rule_set(bytes).map_err(|error| error.to_string())?;
-                Content::from_source(&compat.options.rules, foreign)
+                let mut bytes = Vec::new();
+                reader
+                    .read_to_end(&mut bytes)
+                    .map_err(|error| error.to_string())?;
+                Content::load(&bytes, format, foreign)
             }
         }
     }

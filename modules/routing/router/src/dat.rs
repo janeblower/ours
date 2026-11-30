@@ -1,48 +1,92 @@
 //! Rule-sets taken from V2Ray/Xray `geosite.dat` and `geoip.dat`: the entries a rule-set's
 //! categories select become the rules of a binary rule-set, built straight from the file.
 
-use ours_geodat::{DomainType, Kind, Record, Selector};
+use std::io::{BufRead, Seek};
+
+use ours_geodat::{DomainType, Kind, Reader, Record, Selector};
 use ours_srs::{DefaultRule, IpSet, MatcherBuilder, Rule};
+
+/// What one category adds whose order shows in the rules.
+#[derive(Default)]
+struct Found {
+    keywords: Vec<String>,
+    regexes: Vec<String>,
+    inverted: Option<Vec<(std::net::IpAddr, u8)>>,
+}
 
 /// The rules of `categories` in a dat file: one rule with every domain and address, and one
 /// inverted rule for each address entry that matches outside its prefixes. Categories that
-/// select nothing leave no rules, which match nothing, as in Xray.
-pub fn rules(data: &[u8], categories: &[String]) -> Result<Vec<Rule>, String> {
+/// select nothing leave no rules, which match nothing, as in Xray. The file is read in one pass,
+/// holding only the entry being taken.
+pub fn rules(file: impl BufRead + Seek, categories: &[String]) -> Result<Vec<Rule>, String> {
     if categories.is_empty() {
         return Err("a dat rule-set needs `category`".to_string());
     }
-    let mut merged = DefaultRule::default();
+    let selectors = categories
+        .iter()
+        .map(|category| Selector::parse(category))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut found: Vec<Option<Found>> = categories.iter().map(|_| None).collect();
     let mut domains = MatcherBuilder::new(false);
     let mut prefixes = Vec::new();
-    let mut rules = Vec::new();
-    for category in categories {
-        let selector = Selector::parse(category)?;
-        let mut cidrs = Vec::new();
-        let kind = ours_geodat::visit(data, &selector, |record| {
-            match record {
-                Record::Domain(DomainType::Full | DomainType::Suffix, "") => {
-                    return Err("domain: empty item is not allowed".to_string());
-                }
-                Record::Domain(DomainType::Full, value) => domains.domain(value),
-                Record::Domain(DomainType::Suffix, value) => domains.suffix(value),
-                Record::Domain(DomainType::Keyword, value) => {
-                    merged.domain_keyword.push(value.to_string())
-                }
-                Record::Domain(DomainType::Regex, value) => {
-                    merged.domain_regex.push(value.to_string())
-                }
-                Record::Cidr(cidr) => cidrs.push((cidr.ip, cidr.prefix)),
+    let mut reader = Reader::new(file)?;
+    while found.iter().any(Option::is_none) {
+        let Some((code, entry)) = reader.next(|code| {
+            selectors.iter().zip(&found).any(|(selector, found)| {
+                found.is_none() && selector.code.eq_ignore_ascii_case(code)
+            })
+        })?
+        else {
+            break;
+        };
+        for (index, selector) in selectors.iter().enumerate() {
+            if found[index].is_some() || !selector.code.eq_ignore_ascii_case(code) {
+                continue;
             }
-            Ok(())
-        })
-        .map_err(|error| format!("category {category}: {error}"))?;
-        match kind {
-            Kind::Ip { reverse: true } => rules.push(Rule::Default(Box::new(DefaultRule {
+            let mut part = Found::default();
+            let mut cidrs = Vec::new();
+            let kind = ours_geodat::decode(entry, selector, |record| {
+                match record {
+                    Record::Domain(DomainType::Full | DomainType::Suffix, "") => {
+                        return Err("domain: empty item is not allowed".to_string());
+                    }
+                    Record::Domain(DomainType::Full, value) => domains.domain(value),
+                    Record::Domain(DomainType::Suffix, value) => domains.suffix(value),
+                    Record::Domain(DomainType::Keyword, value) => {
+                        part.keywords.push(value.to_string())
+                    }
+                    Record::Domain(DomainType::Regex, value) => {
+                        part.regexes.push(value.to_string())
+                    }
+                    Record::Cidr(cidr) => cidrs.push((cidr.ip, cidr.prefix)),
+                }
+                Ok(())
+            })
+            .map_err(|error| format!("category {}: {error}", categories[index]))?;
+            match kind {
+                Kind::Ip { reverse: true } => part.inverted = Some(cidrs),
+                _ => prefixes.append(&mut cidrs),
+            }
+            found[index] = Some(part);
+        }
+    }
+    let mut merged = DefaultRule::default();
+    let mut rules = Vec::new();
+    for ((category, selector), part) in categories.iter().zip(&selectors).zip(found) {
+        let part = part.ok_or_else(|| {
+            format!(
+                "category {category}: no code `{}` in the file",
+                selector.code
+            )
+        })?;
+        merged.domain_keyword.extend(part.keywords);
+        merged.domain_regex.extend(part.regexes);
+        if let Some(cidrs) = part.inverted {
+            rules.push(Rule::Default(Box::new(DefaultRule {
                 ip_cidr: set(&cidrs),
                 invert: true,
                 ..Default::default()
-            }))),
-            _ => prefixes.append(&mut cidrs),
+            })));
         }
     }
     merged.domain = (!domains.is_empty()).then(|| domains.build());
