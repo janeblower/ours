@@ -20,7 +20,7 @@ pub use write::write;
 
 use std::net::IpAddr;
 
-pub use succinct::{AdGuardMatcher, Matcher, TAG_LIMIT, TaggedSet};
+pub use succinct::{AdGuardMatcher, Matcher, MatcherBuilder, TAG_LIMIT, TaggedSet};
 
 /// The newest binary rule-set version.
 pub const VERSION_CURRENT: u8 = 5;

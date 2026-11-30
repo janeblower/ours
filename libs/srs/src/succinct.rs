@@ -45,25 +45,30 @@ fn set_bit(words: &mut Vec<u64>, index: usize, value: bool) {
 impl Set {
     /// `newSuccinctSet`: `keys` sorted, without duplicates.
     pub fn build<K: AsRef<[u8]>>(keys: &[K]) -> Set {
+        Set::build_with(keys.len(), |index| keys[index].as_ref())
+    }
+
+    /// The same with the `index`th key as `key(index)`.
+    fn build_with<'k>(count: usize, key: impl Fn(usize) -> &'k [u8]) -> Set {
         let (mut leaves, mut bitmap, mut labels) = (Vec::new(), Vec::new(), Vec::new());
         let mut label_index = 0;
         // Breadth first: only the nodes of a level or two wait at a time.
-        let mut queue = std::collections::VecDeque::from([(0u32, keys.len() as u32, 0u32)]);
+        let mut queue = std::collections::VecDeque::from([(0u32, count as u32, 0u32)]);
         let mut node = 0;
         while let Some((start, end, column)) = queue.pop_front() {
             let (mut start, end, column) = (start as usize, end as usize, column as usize);
-            if start < end && column == keys[start].as_ref().len() {
+            if start < end && column == key(start).len() {
                 start += 1;
                 set_bit(&mut leaves, node, true);
             }
             let mut next = start;
             while next < end {
                 let from = next;
-                while next < end && keys[next].as_ref()[column] == keys[from].as_ref()[column] {
+                while next < end && key(next)[column] == key(from)[column] {
                     next += 1;
                 }
                 queue.push_back((from as u32, next as u32, column as u32 + 1));
-                labels.push(keys[from].as_ref()[column]);
+                labels.push(key(from)[column]);
                 set_bit(&mut bitmap, label_index, false);
                 label_index += 1;
             }
@@ -271,35 +276,10 @@ impl Matcher {
     /// `NewMatcher`: with `legacy`, a suffix is stored as the domain itself and as its dotted
     /// subdomains, as version 1 rule-sets have it. A domain also written as a suffix is left out.
     pub fn with_layout(domains: &[String], suffixes: &[String], legacy: bool) -> Matcher {
-        let mut keys: Vec<Vec<u8>> = Vec::with_capacity(domains.len() + 2 * suffixes.len());
-        let mut seen = std::collections::HashSet::with_capacity(domains.len() + suffixes.len());
-        let marked = |label: u8, suffix: &str| reverse(&format!("{}{suffix}", label as char));
-        for suffix in suffixes {
-            if !seen.insert(suffix.clone()) {
-                continue;
-            }
-            if suffix.starts_with('.') {
-                keys.push(marked(PREFIX_LABEL, suffix));
-            } else if legacy {
-                keys.push(reverse(suffix));
-                let dotted = format!(".{suffix}");
-                if seen.insert(dotted.clone()) {
-                    keys.push(marked(PREFIX_LABEL, &dotted));
-                }
-            } else {
-                keys.push(marked(ROOT_LABEL, suffix));
-            }
-        }
-        for domain in domains {
-            if seen.insert(domain.clone()) {
-                keys.push(reverse(domain));
-            }
-        }
-        keys.sort_unstable();
-        keys.dedup();
-        Matcher {
-            set: Set::build(&keys),
-        }
+        let mut builder = MatcherBuilder::new(legacy);
+        suffixes.iter().for_each(|suffix| builder.suffix(suffix));
+        domains.iter().for_each(|domain| builder.domain(domain));
+        builder.build()
     }
 
     /// Writes the matcher as sing does.
@@ -379,6 +359,119 @@ impl Matcher {
         suffixes.sort();
         suffixes.dedup();
         (domains.into_iter().collect(), suffixes)
+    }
+}
+
+/// [`Matcher::with_layout`] fed one domain or suffix at a time, in any order. The keys wait in
+/// one buffer, so a large list costs its text and a few words a key.
+pub struct MatcherBuilder {
+    legacy: bool,
+    keys: Vec<u8>,
+    /// Where each key ends in `keys`.
+    ends: Vec<u32>,
+    origins: Vec<Origin>,
+}
+
+/// What wrote a key, in the order that wins when several wrote it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    Domain,
+    /// A suffix the legacy layout stores as the domain itself.
+    Suffix,
+    /// A suffix with its marker last.
+    Marked,
+}
+
+impl MatcherBuilder {
+    pub fn new(legacy: bool) -> MatcherBuilder {
+        MatcherBuilder {
+            legacy,
+            keys: Vec::new(),
+            ends: Vec::new(),
+            origins: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    pub fn domain(&mut self, domain: &str) {
+        self.push(domain, &[], Origin::Domain);
+    }
+
+    pub fn suffix(&mut self, suffix: &str) {
+        if suffix.starts_with('.') {
+            self.push(suffix, &[PREFIX_LABEL], Origin::Marked);
+        } else if self.legacy {
+            self.push(suffix, &[], Origin::Suffix);
+            self.push(suffix, &[b'.', PREFIX_LABEL], Origin::Marked);
+        } else {
+            self.push(suffix, &[ROOT_LABEL], Origin::Marked);
+        }
+    }
+
+    /// `text` reversed by characters, then `marks`.
+    fn push(&mut self, text: &str, marks: &[u8], origin: Origin) {
+        let mut buffer = [0; 4];
+        for char in text.chars().rev() {
+            self.keys
+                .extend_from_slice(char.encode_utf8(&mut buffer).as_bytes());
+        }
+        self.keys.extend_from_slice(marks);
+        self.ends
+            .push(u32::try_from(self.keys.len()).expect("domain keys under 4 GiB"));
+        self.origins.push(origin);
+    }
+
+    pub fn build(self) -> Matcher {
+        let key = |index: u32| {
+            let index = index as usize;
+            let start = index.checked_sub(1).map_or(0, |before| self.ends[before]) as usize;
+            &self.keys[start..self.ends[index] as usize]
+        };
+        let mut order: Vec<u32> = (0..self.ends.len() as u32).collect();
+        order.sort_unstable_by(|&a, &b| key(a).cmp(key(b)));
+        let origin = |index: u32| self.origins[index as usize];
+        let mut unique: Vec<u32> = Vec::with_capacity(order.len());
+        for index in order {
+            match unique.last_mut() {
+                Some(last) if key(*last) == key(index) => {
+                    if origin(index) > origin(*last) {
+                        *last = index;
+                    }
+                }
+                _ => unique.push(index),
+            }
+        }
+        // A domain is left out when a suffix was written as the same text: that suffix's key is
+        // the domain's with a marker after it.
+        let mut probe = Vec::new();
+        let marked = |probe: &[u8]| {
+            let at = unique.partition_point(|&index| key(index) < probe);
+            unique
+                .get(at)
+                .is_some_and(|&index| key(index) == probe && origin(index) == Origin::Marked)
+        };
+        let kept: Vec<u32> = unique
+            .iter()
+            .copied()
+            .filter(|&index| {
+                if origin(index) != Origin::Domain {
+                    return true;
+                }
+                [PREFIX_LABEL, ROOT_LABEL].iter().all(|&label| {
+                    probe.clear();
+                    probe.extend_from_slice(key(index));
+                    probe.push(label);
+                    !marked(&probe)
+                })
+            })
+            .collect();
+        drop(unique);
+        Matcher {
+            set: Set::build_with(kept.len(), |at| key(kept[at])),
+        }
     }
 }
 
@@ -673,6 +766,68 @@ mod tests {
             ("", false),
         ] {
             assert_eq!(matcher.matches(host), want, "{host}");
+        }
+    }
+
+    /// `with_layout` as it was before [`MatcherBuilder`], which must store the same keys.
+    fn hashed_layout(domains: &[String], suffixes: &[String], legacy: bool) -> Vec<Vec<u8>> {
+        let mut keys = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let marked = |label: u8, suffix: &str| reverse(&format!("{}{suffix}", label as char));
+        for suffix in suffixes {
+            if !seen.insert(suffix.clone()) {
+                continue;
+            }
+            if suffix.starts_with('.') {
+                keys.push(marked(PREFIX_LABEL, suffix));
+            } else if legacy {
+                keys.push(reverse(suffix));
+                let dotted = format!(".{suffix}");
+                if seen.insert(dotted.clone()) {
+                    keys.push(marked(PREFIX_LABEL, &dotted));
+                }
+            } else {
+                keys.push(marked(ROOT_LABEL, suffix));
+            }
+        }
+        for domain in domains {
+            if seen.insert(domain.clone()) {
+                keys.push(reverse(domain));
+            }
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    }
+
+    #[test]
+    fn the_builder_stores_what_the_hashed_layout_stored() {
+        let words = [
+            "a", "b.a", ".a", ".b.a", "ab", "\ra", "a\r", "\na", "é.a", ".é.a", "a.é", "",
+        ]
+        .map(String::from);
+        // Lists of up to three words as domains and as suffixes, from a fixed seed.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut pick = |count: usize| -> Vec<String> {
+            (0..count)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    words[state as usize % words.len()].clone()
+                })
+                .collect()
+        };
+        for case in 0..20_000 {
+            let domains = pick(case % 4);
+            let suffixes = pick(case / 4 % 4);
+            for legacy in [false, true] {
+                assert_eq!(
+                    Matcher::with_layout(&domains, &suffixes, legacy).set.keys(),
+                    hashed_layout(&domains, &suffixes, legacy),
+                    "domains {domains:?}, suffixes {suffixes:?}, legacy {legacy}"
+                );
+            }
         }
     }
 
