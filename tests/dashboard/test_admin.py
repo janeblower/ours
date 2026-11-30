@@ -81,7 +81,9 @@ class Dashboard(unittest.TestCase):
         cls.base = config(cls.proxy)
         cls.path.write_text('# written by hand\n'+cls.base)
         cls.log = open(Path(cls.temp.name) / 'process.log', 'w+')
-        cls.process = subprocess.Popen([BINARY, 'run', '-c', str(cls.path), '--dashboard', f'127.0.0.1:{cls.admin}'], stdout=cls.log, stderr=cls.log)
+        # Under systemd (a CI runner is a service) ours keeps the token out of the journal.
+        env = {key: value for key, value in os.environ.items() if key != 'JOURNAL_STREAM'}
+        cls.process = subprocess.Popen([BINARY, 'run', '-c', str(cls.path), '--dashboard', f'127.0.0.1:{cls.admin}'], stdout=cls.log, stderr=cls.log, env=env)
         for _ in range(100):
             cls.log.seek(0)
             match = re.search(r'#token=([a-f0-9]{64})', cls.log.read())
