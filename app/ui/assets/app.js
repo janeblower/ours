@@ -49,7 +49,7 @@ function apiError(message){const at=/^(\d+):(\d+): ([^]*)$/.exec(message);if(at)
  for(const [pattern,text] of API_ERRORS)if(pattern.test(message))return Error(message.replace(pattern,text));
  return Error(/[а-яё]/i.test(message)?message:'Admin API: '+message);}
 // An error with a position, as text with a link to that place in the editor.
-function errorHtml(error){return error.line?`Ошибка в конфиге, <button type="button" class="link" data-line="${error.line}" data-column="${error.column}">строка ${error.line}, столбец ${error.column}</button>: ${esc(error.detail)}`:esc(error.message);}
+function errorHtml(error){const line=Number(error.line)||0,column=Number(error.column)||0;return line?`Ошибка в конфиге, <button type="button" class="link" data-line="${line}" data-column="${column}">строка ${line}, столбец ${column}</button>: ${esc(error.detail)}`:esc(error.message);}
 const inView=e=>{const r=e.getBoundingClientRect();return r.bottom>0&&r.top<innerHeight;};
 function failure(error){if(error.shown)return;$('notice').innerHTML=errorHtml(error);$('notice').hidden=false;if(!inView($('notice')))toast(error.message,true);}
 async function action(fn){if(busy)return;busy=true;document.querySelector('main').setAttribute('aria-busy','true');try{$('notice').hidden=true;$('toast').hidden=true;await fn();}catch(e){failure(e);}finally{busy=false;document.querySelector('main').removeAttribute('aria-busy');refresh();}}
