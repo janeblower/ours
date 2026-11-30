@@ -27,6 +27,8 @@ pub(crate) struct Remote {
     outbound: Arc<dyn Outbound>,
     pub client: Arc<Client>,
     etag: Mutex<String>,
+    /// The hash of the rules last loaded, which a server without ETags sends again unchanged.
+    digest: Mutex<Option<u64>>,
     cache: Mutex<Option<Arc<dyn Cache>>>,
     foreign: crate::rule_set::Foreign,
 }
@@ -90,6 +92,7 @@ impl Remote {
             outbound,
             client: Arc::new(client),
             etag: Mutex::new(String::new()),
+            digest: Mutex::new(None),
             cache: Mutex::new(None),
             foreign: crate::rule_set::Foreign::of(cx),
         })
@@ -136,6 +139,7 @@ impl Remote {
             } else {
                 match Content::load(&saved.content, &self.format, &self.foreign) {
                     Ok(content) => {
+                        self.loaded(&saved.content);
                         *self
                             .etag
                             .lock()
@@ -149,7 +153,11 @@ impl Remote {
         if let Some(path) = &self.initial_path {
             let loaded = std::fs::read(path)
                 .map_err(|error| format!("open {}: {error}", path.display()))
-                .and_then(|bytes| Content::load(&bytes, &self.format, &self.foreign));
+                .and_then(|bytes| {
+                    let content = Content::load(&bytes, &self.format, &self.foreign)?;
+                    self.loaded(&bytes);
+                    Ok(content)
+                });
             match loaded {
                 Ok(content) => return Ok((content, None)),
                 Err(error) => warn!("load initial rule-set from {}: {error}", path.display()),
@@ -162,7 +170,7 @@ impl Remote {
         }
     }
 
-    /// Downloads the rules; `None` when the server says they have not changed.
+    /// Downloads the rules; `None` when they have not changed.
     pub async fn fetch(&self, tag: &str, client: &Client) -> Result<Option<Content>, String> {
         debug!("updating rule-set {tag} from URL: {}", self.url);
         let etag = self
@@ -204,7 +212,13 @@ impl Remote {
             }
             _ => return Err(format!("unexpected status: {}", response.status_text)),
         }
-        let content = Content::load(&response.body, &self.format, &self.foreign)?;
+        let content = if self.digest() == Some(hash(&response.body)) {
+            None
+        } else {
+            let content = Content::load(&response.body, &self.format, &self.foreign)?;
+            self.loaded(&response.body);
+            Some(content)
+        };
         let mut etag = self
             .etag
             .lock()
@@ -224,9 +238,34 @@ impl Remote {
         {
             error!("save rule-set cache: {error}");
         }
-        info!("updated rule-set {tag}");
-        Ok(Some(content))
+        if content.is_some() {
+            info!("updated rule-set {tag}");
+        } else {
+            info!("update rule-set {tag}: not modified");
+        }
+        Ok(content)
     }
+
+    fn digest(&self) -> Option<u64> {
+        *self
+            .digest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn loaded(&self, rules: &[u8]) {
+        *self
+            .digest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(hash(rules));
+    }
+}
+
+/// FNV-1a.
+fn hash(content: &[u8]) -> u64 {
+    content.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// The HTTP clients of the configuration being built, which the router's unit publishes for its
