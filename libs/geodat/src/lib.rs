@@ -74,15 +74,57 @@ pub enum Entry {
     },
 }
 
+/// One domain or prefix of an entry, borrowed from the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Record<'a> {
+    Domain(DomainType, &'a str),
+    Cidr(Cidr),
+}
+
+/// What [`visit`] found the entry to hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Site,
+    /// `reverse` as in [`Entry::Ip`].
+    Ip {
+        reverse: bool,
+    },
+}
+
 /// The entry `selector` names, filtered by its attributes.
 pub fn find(data: &[u8], selector: &Selector) -> Result<Entry, String> {
+    let (mut domains, mut cidrs) = (Vec::new(), Vec::new());
+    let kind = visit(data, selector, |record| {
+        match record {
+            Record::Domain(kind, value) => domains.push(Domain {
+                kind,
+                value: value.to_string(),
+            }),
+            Record::Cidr(cidr) => cidrs.push(cidr),
+        }
+        Ok(())
+    })?;
+    Ok(match kind {
+        Kind::Site => Entry::Site(domains),
+        Kind::Ip { reverse } => Entry::Ip { cidrs, reverse },
+    })
+}
+
+/// Calls `each` with every record of the entry `selector` names, in the file's order, without
+/// copying them; an error from `each` stops the walk. Records already passed to `each` stand
+/// even if the entry turns out to be malformed further on.
+pub fn visit<'a>(
+    data: &'a [u8],
+    selector: &Selector,
+    each: impl FnMut(Record<'a>) -> Result<(), String>,
+) -> Result<Kind, String> {
     let mut fields = Fields(data);
     while let Some((number, value)) = fields.next_field()? {
         let (1, Value::Bytes(entry)) = (number, value) else {
             continue;
         };
         if code(entry)?.is_some_and(|code| code.eq_ignore_ascii_case(&selector.code)) {
-            return decode(entry, selector);
+            return decode(entry, selector, each);
         }
     }
     Err(format!("no code `{}` in the file", selector.code))
@@ -114,19 +156,24 @@ fn code(entry: &[u8]) -> Result<Option<&str>, String> {
 
 /// An entry is a `GeoSite` or a `GeoIP`: the same code field, then domains or prefixes, told
 /// apart by the wire types of their fields.
-fn decode(entry: &[u8], selector: &Selector) -> Result<Entry, String> {
-    let (mut domains, mut cidrs, mut reverse, mut ip) = (Vec::new(), Vec::new(), false, false);
+fn decode<'a>(
+    entry: &'a [u8],
+    selector: &Selector,
+    mut each: impl FnMut(Record<'a>) -> Result<(), String>,
+) -> Result<Kind, String> {
+    let (mut domains, mut reverse, mut ip) = (false, false, false);
     let mut fields = Fields(entry);
     while let Some((number, value)) = fields.next_field()? {
         match (number, value) {
             (2, Value::Bytes(item)) => match item_kind(item)? {
                 Some(ItemKind::Cidr) => {
                     ip = true;
-                    cidrs.push(cidr(item)?);
+                    each(Record::Cidr(cidr(item)?))?;
                 }
                 Some(ItemKind::Domain) => {
-                    if let Some(domain) = domain(item, &selector.attrs)? {
-                        domains.push(domain);
+                    if let Some((kind, value)) = domain(item, &selector.attrs)? {
+                        domains = true;
+                        each(Record::Domain(kind, value))?;
                     }
                 }
                 None => {}
@@ -138,7 +185,7 @@ fn decode(entry: &[u8], selector: &Selector) -> Result<Entry, String> {
             _ => {}
         }
     }
-    if ip && !domains.is_empty() {
+    if ip && domains {
         return Err(format!(
             "code `{}` holds both domains and addresses",
             selector.code
@@ -151,8 +198,7 @@ fn decode(entry: &[u8], selector: &Selector) -> Result<Entry, String> {
                 selector.code
             ));
         }
-        return Ok(Entry::Ip {
-            cidrs,
+        return Ok(Kind::Ip {
             reverse: reverse != selector.reverse,
         });
     }
@@ -162,7 +208,7 @@ fn decode(entry: &[u8], selector: &Selector) -> Result<Entry, String> {
             selector.code
         ));
     }
-    Ok(Entry::Site(domains))
+    Ok(Kind::Site)
 }
 
 enum ItemKind {
@@ -184,7 +230,7 @@ fn item_kind(item: &[u8]) -> Result<Option<ItemKind>, String> {
     Ok(None)
 }
 
-fn domain(item: &[u8], wanted: &[String]) -> Result<Option<Domain>, String> {
+fn domain<'a>(item: &'a [u8], wanted: &[String]) -> Result<Option<(DomainType, &'a str)>, String> {
     let (mut kind, mut value, mut has) = (0, "", vec![false; wanted.len()]);
     let mut fields = Fields(item);
     while let Some((number, field)) = fields.next_field()? {
@@ -217,10 +263,7 @@ fn domain(item: &[u8], wanted: &[String]) -> Result<Option<Domain>, String> {
         3 => DomainType::Full,
         other => return Err(format!("unknown domain type {other}: {value}")),
     };
-    Ok(Some(Domain {
-        kind,
-        value: value.to_string(),
-    }))
+    Ok(Some((kind, value)))
 }
 
 fn cidr(item: &[u8]) -> Result<Cidr, String> {
