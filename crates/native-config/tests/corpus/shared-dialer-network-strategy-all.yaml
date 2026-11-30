@@ -1,0 +1,18 @@
+outbounds:
+  a:
+    direct:
+    dial:
+      interfaces:
+        strategy: default
+  b:
+    direct:
+    dial:
+      interfaces:
+        strategy: hybrid
+
+route:
+  final:
+    outbound: a
+
+reload:
+  connections: reroute_changed

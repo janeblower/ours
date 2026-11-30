@@ -1,0 +1,177 @@
+{
+  "format": "share links",
+  "servers": [
+    {
+      "name": "🇹🇭Thailand",
+      "outbound": {
+        "shadowsocks": {
+          "server": "ss1.example.test:21123",
+          "method": "chacha20-ietf-poly1305",
+          "password": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "sip002",
+      "outbound": {
+        "shadowsocks": {
+          "server": "ss2.example.test:443",
+          "method": "2022-blake3-aes-256-gcm",
+          "password": "test/key:with/slashes"
+        }
+      }
+    },
+    {
+      "name": "🇪🇪 Estonia",
+      "outbound": {
+        "vless": {
+          "server": "ee.example.test:443",
+          "uuid": "00000000-0000-4000-8000-000000000002",
+          "flow": "xtls-rprx-vision",
+          "tls": {
+            "sni": "ee.example.test",
+            "utls": {
+              "fingerprint": "firefox"
+            },
+            "reality": {
+              "public_key": "pNp7ISODU1pq9kSqV5mU2Bv1f9A4XwfRN9xDck_VnUc",
+              "short_id": "f4350eccd241d607"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "🇷🇺XHTTP",
+      "outbound": {
+        "vless": {
+          "server": "xh.example.test:443",
+          "uuid": "00000000-0000-4000-8000-000000000003",
+          "tls": {
+            "sni": "xh.example.test",
+            "alpn": [
+              "h2"
+            ],
+            "utls": {
+              "fingerprint": "firefox"
+            }
+          },
+          "transport": {
+            "xhttp": {
+              "host": "xh.example.test",
+              "path": "p",
+              "mode": "packet-up",
+              "padding_obfs": {
+                "key": "q",
+                "placement": "query",
+                "method": "tokenish"
+              },
+              "uplink": {
+                "method": "DELETE"
+              },
+              "session": {
+                "placement": "query",
+                "key": "sid"
+              },
+              "seq": {
+                "placement": "query",
+                "key": "offset"
+              },
+              "padding": 48,
+              "posts": {
+                "max_bytes": 262144,
+                "min_interval": "30ms"
+              },
+              "xmux": {
+                "max_connections": 16,
+                "keep_alive_period": "20s",
+                "max_request_times": 600,
+                "max_reusable": "120s"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "grpc",
+      "outbound": {
+        "vless": {
+          "server": "grpc.example.test:443",
+          "uuid": "00000000-0000-4000-8000-000000000004",
+          "tls": {
+            "sni": "www.sony.com",
+            "utls": {
+              "fingerprint": "chrome"
+            },
+            "reality": {
+              "public_key": "40vusnnY53Su8vXKYoeIkWGyUbAltEQkH-S3dD2ITe8",
+              "short_id": "445d5ea1c83778"
+            }
+          },
+          "transport": {
+            "grpc": {
+              "service_name": "NekoService"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "websocket",
+      "outbound": {
+        "vless": {
+          "server": "ws.example.test:443",
+          "uuid": "00000000-0000-4000-8000-000000000005",
+          "tls": {
+            "sni": "ws.example.test",
+            "utls": {
+              "fingerprint": "edge"
+            }
+          },
+          "transport": {
+            "ws": {
+              "path": "/lovelive",
+              "headers": {
+                "Host": "ws.example.test"
+              },
+              "max_early_data": 2048,
+              "early_data_header_name": "Sec-WebSocket-Protocol"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "🇪🇺 Europe",
+      "outbound": {
+        "hysteria2": {
+          "server": "hy2.example.test:9999",
+          "password": "00000000-0000-4000-8000-000000000006",
+          "tls": {
+            "sni": "hy2.example.test"
+          }
+        }
+      }
+    }
+  ],
+  "skipped": [
+    {
+      "label": "link 8 (vmess)",
+      "reason": "protocol vmess is not supported"
+    },
+    {
+      "label": "link 9 (ssr)",
+      "reason": "ShadowsocksR is not supported"
+    },
+    {
+      "label": "link 10 (juicity, juicity)",
+      "reason": "unsupported scheme: juicity"
+    },
+    {
+      "label": "link 11 (https)",
+      "reason": "not an HTTP proxy link"
+    }
+  ]
+}
+

@@ -1,0 +1,15 @@
+# SOCKS4a: the host a request names in place of an address.
+host "example.com" 80 => domain "example.com" 80
+host "example.com." 80 => domain "example.com." 80
+host "192.0.2.1" 80 => socket 192.0.2.1:80
+host "2001:db8::1" 80 => socket [2001:db8::1]:80
+host "[2001:db8::1]" 80 => socket [2001:db8::1]:80
+host "::ffff:192.0.2.7" 80 => socket [::ffff:192.0.2.7]:80
+host "[::ffff:192.0.2.7]" 80 => socket [::ffff:192.0.2.7]:80
+host "[example.com]" 80 => domain "[example.com]" 80
+host "" 80 => domain "" 80
+host "[]" 80 => domain "[]" 80
+host "[::1" 80 => domain "[::1" 80
+host "fe80::1%eth0" 80 => domain "fe80::1%eth0" 80
+host "1.2.3" 80 => domain "1.2.3" 80
+host "[a:b]c" 80 => domain "[a:b]c" 80

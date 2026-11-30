@@ -1,0 +1,24 @@
+[package]
+name = "ours-mod-transport-http"
+description = "HTTP transport for ours"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-config.workspace = true
+ours-api.workspace = true
+ours-proto = { workspace = true, features = ["h2"] }
+ours-transport-api.workspace = true
+
+[dev-dependencies]
+ours-testkit.workspace = true
+ours-codec.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

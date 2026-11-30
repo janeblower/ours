@@ -1,0 +1,42 @@
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+  socks-in:
+    socks:
+      listen: 0.0.0.0:1080
+      users:
+        - username: u
+          password: p
+    listener:
+      first_request:
+        timeout: 2s
+
+outbounds:
+  proxy:
+    socks:
+      server: 127.0.0.1:1080
+      version: "5"
+      username: u
+      password: p
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        inbound: socks-in
+      to:
+        outbound: direct
+  final:
+    outbound: proxy
+
+reload:
+  connections: reroute_changed

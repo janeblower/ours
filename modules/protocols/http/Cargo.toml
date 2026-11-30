@@ -1,0 +1,39 @@
+[package]
+name = "ours-mod-http"
+description = "The HTTP and mixed inbounds, and the HTTP CONNECT outbound, of ours"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-proto = { workspace = true, features = ["http-server"] }
+ours-config.workspace = true
+ours-codec.workspace = true
+ours-api.workspace = true
+ours-tls-options.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+ours-mod-tls.workspace = true
+ours-mod-dial.workspace = true
+ours-testkit.workspace = true
+ours-native-config.workspace = true
+ours-mod-cache = { workspace = true, features = ["persistence"] }
+ours-mod-dispatch.workspace = true
+ours-kernel.workspace = true
+ours-mod-direct.workspace = true
+ours-mod-router.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "io-util"] }
+
+[lints]
+workspace = true
+
+[features]
+default = ["tls"]
+
+tls = ["ours-mod-tls/implementation"]
+unstable-ktls = ["tls", "ours-mod-tls/unstable-ktls"]

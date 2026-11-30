@@ -1,0 +1,30 @@
+{
+  "log": { "level": "info" },
+  "ntp": { "enabled": true, "server": "203.0.113.10", "server_port": 1123, "interval": "1h" },
+  "inbounds": [
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "0.0.0.0", "listen_port": 7895, "network": ["tcp", "udp"] },
+    {
+      "type": "trojan", "tag": "trojan-in", "listen": "127.0.0.1", "listen_port": 8443,
+      "users": [{ "name": "user", "password": "8JCsPssfgS8" }],
+      "tls": { "enabled": true, "server_name": "example.com", "certificate_path": "/scenario/server.pem", "key_path": "/scenario/server.key" }
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "trojan", "tag": "proxy", "server": "127.0.0.1", "server_port": 8443, "password": "8JCsPssfgS8",
+      "tls": { "enabled": true, "server_name": "example.com", "certificate_path": "/scenario/ca.pem" }
+    },
+    {
+      "type": "trojan", "tag": "utls", "server": "127.0.0.1", "server_port": 8443, "password": "8JCsPssfgS8",
+      "tls": { "enabled": true, "server_name": "example.com", "certificate_path": "/scenario/ca.pem", "utls": { "enabled": true, "fingerprint": "chrome" } }
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rules": [
+      { "inbound": ["trojan-in"], "outbound": "direct" },
+      { "port": 8080, "outbound": "utls" }
+    ],
+    "final": "proxy"
+  }
+}

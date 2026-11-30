@@ -1,0 +1,47 @@
+[package]
+name = "ours-mod-anytls"
+description = "The AnyTLS inbound and outbound of ours"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-config.workspace = true
+ours-runtime.workspace = true
+ours-codec.workspace = true
+ours-json.workspace = true
+arc-swap.workspace = true
+bytes.workspace = true
+md-5.workspace = true
+rand_core.workspace = true
+getrandom.workspace = true
+ours-api.workspace = true
+ours-uot.workspace = true
+ours-net-sys.workspace = true
+ours-tls-options.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+ours-proto = { workspace = true, features = ["decoy", "users"] }
+ours-wire = { workspace = true, features = ["addr", "anytls"] }
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[dev-dependencies]
+ours-mod-dial.workspace = true
+ours-testkit.workspace = true
+ours-native-config.workspace = true
+ours-mod-dispatch.workspace = true
+ours-mod-cache = { workspace = true, features = ["persistence"] }
+ours-bufpool.workspace = true
+ours-kernel.workspace = true
+ours-mod-dns = { workspace = true, features = ["hosts"] }
+ours-mod-direct.workspace = true
+ours-mod-router.workspace = true
+ours-mod-tls = { workspace = true, features = ["implementation"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

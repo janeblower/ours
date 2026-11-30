@@ -1,0 +1,10 @@
+outbounds:
+  out:
+    tuic:
+      server: example.com:443
+route:
+  final:
+    outbound: out
+
+reload:
+  connections: reroute_changed

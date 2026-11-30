@@ -1,0 +1,172 @@
+[English](../../usage/install.md) | Русский
+
+# Установка и первый запуск
+
+ours работает только в Linux: сборка под другую цель (macOS, Windows, BSD, Android)
+останавливается ошибкой из `ours-net-sys`. Готовых бинарей пока нет (они появятся с релизами,
+когда будет включён CI), бинарь собирается из исходников.
+
+## Что нужно
+
+- [rustup](https://rustup.rs). Версия Rust закреплена в `rust-toolchain.toml`, при первой сборке
+  rustup поставит её сам вместе с целью `x86_64-unknown-linux-musl`.
+- Компилятор C (`gcc` или `clang`) и `make`: часть криптографии написана на C и ассемблере, а на
+  x86_64 и aarch64 в бинарь собирается аллокатор jemalloc (feature `jemalloc`; без неё и на других
+  архитектурах работает системный malloc, `--features mimalloc` ставит вместо него mimalloc).
+- Для статической сборки — `musl-gcc` (пакет `musl-tools` в Debian и Ubuntu).
+
+## Требования к ядру
+
+Проверяется на ядре 6.18; на более старых ядрах ours не проверялся. Что нужно отдельным
+возможностям:
+
+| Возможность | Что нужно от ядра и прав |
+|---|---|
+| Входы и выходы по сети, маршрутизация, DNS | Ничего особенного |
+| [`tproxy`](protocols/tproxy.md) | Модули `nft_tproxy`, `nf_tproxy_ipv4`, `nf_tproxy_ipv6`; с `auto_nft` ещё `nf_tables` и `nft_fib_inet`, права `CAP_NET_ADMIN` |
+| [`redirect`](protocols/redirect.md) | Свои правила `redirect`/`dnat` в nftables или iptables |
+| [`tun`](protocols/tun.md) | `/dev/net/tun`, права `CAP_NET_ADMIN`; с `auto_redirect` — `nf_tables`, `nft_redir`, `nft_nat`, `nft_reject_inet` |
+| [WireGuard](protocols/wireguard.md) | `mode: userspace` — `/dev/net/tun`, `CAP_NET_ADMIN`, сегментация UDP на устройстве с Linux 6.2 (на старом ядре работает без неё); `mode: kernel` — модуль `wireguard` или `amneziawg` |
+| [kTLS](blocks/tls.md#ktls-нестабильно) (нестабильно, отдельная сборка) | Модуль `tls`; смена ключей TLS 1.3 в ядре — Linux 6.14, на старом ядре соединение с ней закрывается с ошибкой |
+
+Модули грузятся так: `sudo modprobe -a nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_fib_inet`.
+
+## Сборка
+
+Из корня репозитория:
+
+```sh
+cargo build -p ours --release
+```
+
+Бинарь — `target/release/ours`. Он динамически связан с glibc той системы, где собран.
+
+Статический бинарь, который запускается на любом Linux той же архитектуры, включая OpenWrt:
+
+```sh
+cargo build -p ours --release --target x86_64-unknown-linux-musl
+```
+
+Бинарь — `target/x86_64-unknown-linux-musl/release/ours`.
+
+Для aarch64 (Raspberry Pi, роутеры, ARM-серверы) — кросс-сборка на x86_64 с `gcc-aarch64-linux-gnu`:
+
+```sh
+rustup target add aarch64-unknown-linux-gnu
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+cargo build -p ours --release --target aarch64-unknown-linux-gnu
+```
+
+Или сборка прямо на aarch64-машине той же командой, что и на x86_64. Какие платформы чем
+проверяются — в [README](../../../README.ru.md#платформы).
+
+Проверка сборки:
+
+```sh
+./target/release/ours version
+```
+
+`version` печатает версию и список собранных features.
+
+## Сборка без лишних протоколов
+
+Каждый протокол, транспорт и подсистема — отдельная Cargo feature; по умолчанию собираются все.
+Чтобы бинарь был меньше, достаточно перечислить нужные:
+
+```sh
+cargo build -p ours --release --no-default-features --features direct,mixed,vless,tls
+```
+
+Имена features — те же, что печатает `ours version`. Конфигурация, в которой есть не собранный
+протокол, не пройдёт `check` с ошибкой `... is not built in` и списком собранного. Подробности —
+[Сборка](../architecture/build.md).
+
+## Установка
+
+Других файлов бинарю не нужно, достаточно скопировать его в `PATH`:
+
+```sh
+sudo install -m 755 target/release/ours /usr/local/bin/ours
+```
+
+Права: порт ниже 1024 требует `CAP_NET_BIND_SERVICE`; `tproxy`, `redirect`, `tun` и `auto_nft`
+требуют `CAP_NET_ADMIN`; `dial.fwmark` — `CAP_NET_ADMIN` или `CAP_NET_RAW`, `dial.interface` на
+Linux до 5.7 — `CAP_NET_RAW`. Без них хватит прав обычного пользователя. `ours check`
+предупреждает, если конфигурации нужно то, чего у процесса нет; при запуске отказ называет нужную
+capability.
+
+## Первый запуск
+
+Минимальная конфигурация — локальный SOCKS5- и HTTP-прокси, который соединяется напрямую.
+`config.yaml`:
+
+```yaml
+inbounds:
+  local:
+    mixed:
+      listen: 127.0.0.1:1080
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+```
+
+Проверить конфигурацию, ничего не открывая, и запустить:
+
+```sh
+ours check -c config.yaml
+ours run -c config.yaml
+```
+
+Проверить из другого терминала:
+
+```sh
+curl -x socks5h://127.0.0.1:1080 https://www.example.com/
+curl -x http://127.0.0.1:1080 https://www.example.com/
+```
+
+Без `-c` берётся `config.yaml` из текущего каталога. Остальные флаги —
+[Командная строка](cli.md).
+
+## Запуск как служба
+
+Unit для systemd — [`dist/systemd/ours.service`](../../../dist/systemd/ours.service): бинарь в
+`/usr/local/bin/ours`, конфигурация в `/etc/ours/config.yaml`.
+
+```sh
+sudo install -m 644 dist/systemd/ours.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now ours
+sudo systemctl reload ours   # перечитать конфигурацию (SIGHUP)
+```
+
+Что в нём важно:
+
+- `Type=notify` отмечает службу готовой после запуска слушателей и дашборда, если он включён.
+- `TimeoutStopSec=15s` задаёт предельное время ожидания остановки для systemd.
+- `Restart=always` и `StartLimitIntervalSec=0` — процесс перезапускается после любого выхода,
+  сколько бы раз он ни упал.
+- `ExecStopPost=-ours clean` — после выхода, в том числе по SIGKILL или OOM, убирает таблицы
+  nftables и правила маршрутизации `auto_nft` и `tun`. Иначе они продолжают уводить трафик
+  хоста и LAN в закрытый порт. Следующий `ours run` убирает их и сам, но без супервизора его
+  может не быть.
+- `LimitNOFILE=1048576` — лимит открытых файлов. `ours run` и сам поднимает мягкий лимит до
+  жёсткого при старте (как Go-рантайм), но жёсткий лимит задаёт только тот, кто запускает.
+
+Процесс работает от root: `tun`, `tproxy`, `redirect` и `auto_nft` требуют `CAP_NET_ADMIN`.
+
+## Сервер и клиент
+
+Пример пары «сервер VLESS/REALITY + клиент» с генерацией ключей — в
+[README](../../../README.ru.md#сервер-и-клиент-vless-через-reality). Другие протоколы — в
+[Протоколах](protocols/README.md).
+
+## Дальше
+
+- [Конфигурация](config/README.md) — устройство файла, маршрутизация, DNS.
+- [Дашборд и Admin API](dashboard.md) — наблюдать за работающим процессом из браузера.

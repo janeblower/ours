@@ -1,0 +1,16 @@
+outbounds:
+  direct:
+    direct:
+
+rule_sets:
+  geo:
+    remote:
+      url: https://example.com/geo%2Esrs
+      format: binary
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

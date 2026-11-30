@@ -1,0 +1,15 @@
+network_namespaces:
+  u:
+    type: unshare
+    pid_file: /run/u.pid
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,16 @@
+inbounds:
+  direct:
+    direct:
+      listen: 127.0.0.1:1080
+      network: udp
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

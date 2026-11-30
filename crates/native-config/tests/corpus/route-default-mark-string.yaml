@@ -1,0 +1,12 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+  dial:
+    fwmark: "0x10"
+
+reload:
+  connections: reroute_changed

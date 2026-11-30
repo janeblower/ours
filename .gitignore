@@ -1,0 +1,7 @@
+/target
+__pycache__/
+*.py[co]
+# Local settings of coding assistants: they belong to one checkout, not to the project.
+/.claude/
+/CLAUDE.md
+/CLAUDE.local.md

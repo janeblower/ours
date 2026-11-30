@@ -1,0 +1,19 @@
+inbounds:
+  trojan:
+    trojan:
+      listen: ":443"
+      fallbacks:
+        - server: 8080
+          path: /
+          xver: 2
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

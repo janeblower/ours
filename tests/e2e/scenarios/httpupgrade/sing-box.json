@@ -1,0 +1,63 @@
+{
+  "log": {
+    "level": "info"
+  },
+  "inbounds": [
+    {
+      "type": "tproxy",
+      "tag": "tproxy-in",
+      "listen": "0.0.0.0",
+      "listen_port": 7895,
+      "network": [
+        "tcp",
+        "udp"
+      ]
+    },
+    {
+      "type": "vless",
+      "tag": "vless-in",
+      "listen": "0.0.0.0",
+      "listen_port": 8443,
+      "users": [
+        {
+          "name": "user",
+          "uuid": "bf000d23-0752-40b4-affe-68f7707a9661"
+        }
+      ],
+      "transport": {
+        "type": "httpupgrade",
+        "host": "example.com",
+        "path": "/upgrade"
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "proxy",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "transport": {
+        "type": "httpupgrade",
+        "host": "example.com",
+        "path": "/upgrade"
+      }
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "inbound": [
+          "vless-in"
+        ],
+        "outbound": "direct"
+      }
+    ],
+    "final": "proxy"
+  }
+}

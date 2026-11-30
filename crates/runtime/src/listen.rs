@@ -1,0 +1,584 @@
+//! What every inbound that listens on a TCP port shares: its sockets on each shard, handed over
+//! from the inbound it replaces on a reload, the accept loop and the tasks `close` stops. Policy
+//! that applies to every accepted connection belongs in [`accept`], so no protocol has to repeat it.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::os::fd::OwnedFd;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use ours_net_sys::SocketOptions;
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinHandle;
+use tracing::{debug, info};
+
+use ours_api::adapter::BoxFuture;
+use ours_api::component::ComponentId;
+use ours_api::shard::{Handover, Plane, ShardInfo, Sockets};
+use ours_net_sys::retry::Retry;
+
+/// One shard's sockets of an inbound: opened by it, or taken over from the inbound a reload
+/// starts it in place of, which keeps accepting on them until it closes.
+pub struct Binding {
+    id: ComponentId,
+    plane: Arc<Plane>,
+    listen: SocketAddr,
+    options: SocketOptions,
+    inherited: Option<Sockets>,
+    opened: Sockets,
+    /// The first shard looks for another holder of the address before opening it: the others
+    /// share it with `SO_REUSEPORT`, which would share it with that holder too.
+    first: bool,
+}
+
+impl Binding {
+    pub fn new(
+        id: &ComponentId,
+        listen: SocketAddr,
+        options: &SocketOptions,
+        shard: &ShardInfo,
+        handover: &Handover,
+    ) -> Binding {
+        let plane = Arc::clone(handover.plane(shard.index));
+        let inherited = if shard.owned { None } else { plane.take(id) };
+        let mut listen = listen;
+        // A free port is picked once, by the first shard: the others listen on the one it got.
+        if listen.port() == 0
+            && shard.index > 0
+            && let Some(port) = handover.plane(0).port(id)
+        {
+            listen.set_port(port);
+        }
+        Binding {
+            id: id.clone(),
+            plane,
+            listen,
+            options: SocketOptions {
+                reuse_port: shard.count > 1,
+                ..options.clone()
+            },
+            inherited,
+            opened: Sockets::default(),
+            first: shard.index == 0,
+        }
+    }
+
+    fn open<T>(
+        &mut self,
+        tcp: bool,
+        open: impl FnOnce(SocketAddr, &SocketOptions) -> io::Result<(T, OwnedFd)>,
+    ) -> io::Result<(T, OwnedFd)> {
+        if self.first && self.listen.port() != 0 {
+            ours_net_sys::check_free(self.listen, tcp, &self.options)?;
+        }
+        let (socket, fd) = open(self.listen, &self.options)?;
+        if self.listen.port() == 0
+            && let Some(port) = ours_net_sys::bound_port(&fd)
+        {
+            self.listen.set_port(port);
+        }
+        Ok((socket, fd))
+    }
+
+    pub fn tcp(&mut self) -> io::Result<TcpListener> {
+        self.tcp_with(
+            ours_net_sys::tcp_listener_handed,
+            ours_net_sys::inherited_tcp_listener,
+        )
+    }
+
+    /// The listening socket `open` opens, or `inherit` takes over from the handed-over one.
+    pub fn tcp_with<L>(
+        &mut self,
+        open: impl FnOnce(SocketAddr, &SocketOptions) -> io::Result<(L, OwnedFd)>,
+        inherit: impl FnOnce(&OwnedFd) -> io::Result<L>,
+    ) -> io::Result<L> {
+        match &self.inherited {
+            Some(sockets) => inherit(
+                sockets
+                    .tcp
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("no TCP socket was handed over"))?,
+            ),
+            None => {
+                let (listener, fd) = self.open(true, open)?;
+                self.opened.tcp = Some(fd);
+                Ok(listener)
+            }
+        }
+    }
+
+    pub fn udp(&mut self) -> io::Result<UdpSocket> {
+        self.udp_with(
+            ours_net_sys::udp_listener_handed,
+            ours_net_sys::inherited_udp_socket,
+        )
+    }
+
+    pub fn udp_with<U>(
+        &mut self,
+        open: impl FnOnce(SocketAddr, &SocketOptions) -> io::Result<(U, OwnedFd)>,
+        inherit: impl FnOnce(&OwnedFd) -> io::Result<U>,
+    ) -> io::Result<U> {
+        match &self.inherited {
+            Some(sockets) => inherit(
+                sockets
+                    .udp
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("no UDP socket was handed over"))?,
+            ),
+            None => {
+                let (socket, fd) = self.open(false, open)?;
+                self.opened.udp = Some(fd);
+                Ok(socket)
+            }
+        }
+    }
+
+    /// Keeps the sockets for the reload that replaces this inbound in turn: what was handed over
+    /// stays kept as it was.
+    pub fn keep(self) {
+        let held = self.inherited.unwrap_or(self.opened);
+        if held.tcp.is_some() || held.udp.is_some() {
+            self.plane.keep(self.id, held);
+        }
+    }
+}
+
+/// How long an accepted connection has to send its first request when the listener does not
+/// say: nginx's `client_header_timeout`, which Xray's `handshake` follows so that a client that
+/// stays silent is dropped when a web server would drop it.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// What the connection a task serves has left of its handshake.
+struct Handshake {
+    deadline: Cell<Option<tokio::time::Instant>>,
+    permit: Cell<Option<OwnedSemaphorePermit>>,
+}
+
+tokio::task_local! {
+    static HANDSHAKE: Handshake;
+}
+
+/// Runs a step of reading the first request of the connection being served: the steps share
+/// the time the listener allows from accept, and a peer that takes longer fails with
+/// `TimedOut`, to be closed without an answer as Xray and nginx close it. Outside a task
+/// [`accept`] started, or after [`handshake_done`], the step runs as it is.
+pub async fn handshake<T>(step: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    match HANDSHAKE
+        .try_with(|handshake| handshake.deadline.get())
+        .ok()
+        .flatten()
+    {
+        Some(deadline) => tokio::time::timeout_at(deadline, step)
+            .await
+            .unwrap_or_else(|_| {
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "handshake timed out",
+                ))
+            }),
+        None => step.await,
+    }
+}
+
+/// Says the connection being served sent its first request: it is no longer timed, nor
+/// counted against the listener's `max_handshakes`.
+pub fn handshake_done() {
+    let _ = HANDSHAKE.try_with(|handshake| {
+        handshake.deadline.set(None);
+        drop(handshake.permit.take());
+    });
+}
+
+/// The limit of handshakes of one inbound, which every shard's accept loop shares: they find it
+/// by the inbound's name. A reload that keeps the limit keeps the count across the inbounds.
+fn handshake_limit(name: &Arc<str>, max: usize) -> Arc<Semaphore> {
+    /// Each inbound's limit and the semaphore that keeps it, while one of its loops holds it.
+    type Limits = HashMap<Arc<str>, (usize, Weak<Semaphore>)>;
+    static LIMITS: LazyLock<Mutex<Limits>> = LazyLock::new(Default::default);
+    let mut limits = LIMITS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    limits.retain(|_, (_, limit)| limit.strong_count() > 0);
+    if let Some((kept, limit)) = limits.get(name)
+        && *kept == max
+        && let Some(limit) = limit.upgrade()
+    {
+        return limit;
+    }
+    let limit = Arc::new(Semaphore::new(max));
+    limits.insert(Arc::clone(name), (max, Arc::downgrade(&limit)));
+    limit
+}
+
+/// Accepts connections on `listener` until the task running it is aborted, and serves each with
+/// `serve` on the shard the balancer picks, before anything is read from it. `name` is what the
+/// errors are logged under, as `inbound/<type>[<tag>]`. The connection's first request is timed
+/// and counted by the steps `serve` runs through [`handshake`] until [`handshake_done`].
+pub async fn accept<S, F>(listener: TcpListener, name: Arc<str>, options: SocketOptions, serve: S)
+where
+    S: Fn(TcpStream, SocketAddr) -> F + Send + Sync + 'static,
+    F: Future<Output = ()> + Send + 'static,
+{
+    let serve = Arc::new(serve);
+    let timeout = options.handshake_timeout.unwrap_or(HANDSHAKE_TIMEOUT);
+    let limit = options
+        .max_handshakes
+        .map(|max| handshake_limit(&name, max));
+    let mut accepting = Accepting::default();
+    // A test names an inbound whose connections panic, to see that a panic ends only them.
+    #[cfg(debug_assertions)]
+    let panics = std::env::var("OURS_TEST_PANIC").is_ok_and(|inbound| *inbound == *name);
+    loop {
+        // Past the limit, new connections wait in the kernel's backlog rather than being taken
+        // and closed: an overloaded server, not one that answers differently.
+        let permit = match &limit {
+            Some(limit) => Arc::clone(limit).acquire_owned().await.ok(),
+            None => None,
+        };
+        let (stream, source) = accepting.next(&listener, &name).await;
+        let _ = stream.set_nodelay(true);
+        // A handed-over socket carries the flags of the inbound that opened it, so the
+        // connections are configured here, where this inbound knows its own options.
+        let _ = ours_net_sys::apply_accepted(&stream, &options);
+        let serve = Arc::clone(&serve);
+        let handshake = Handshake {
+            deadline: Cell::new(Some(tokio::time::Instant::now() + timeout)),
+            permit: Cell::new(permit),
+        };
+        crate::balance::spawn_accepted(stream, move |stream| {
+            HANDSHAKE.scope(handshake, async move {
+                #[cfg(debug_assertions)]
+                assert!(!panics, "OURS_TEST_PANIC");
+                serve(stream, source).await
+            })
+        });
+    }
+}
+
+/// Logs a connection that `name` (`inbound/<type>[<tag>]`) closed before dispatching it: a
+/// failed handshake or authentication. On a public port these are scanners and probes, at a
+/// rate the scanners set, and for REALITY the visitors of the site it forwards: each is logged
+/// at debug, and at info the first of each minute per inbound, with how many came since the last.
+pub fn refused(name: &str, source: SocketAddr, error: &dyn std::fmt::Display) {
+    const EVERY: Duration = Duration::from_secs(60);
+    /// Per inbound: when the last line was logged at info, and how many were refused since.
+    type Refused = HashMap<Box<str>, (Instant, u64)>;
+    static REFUSED: LazyLock<Mutex<Refused>> = LazyLock::new(Default::default);
+    debug!("{name}: process connection from {source}: {error}");
+    let tag = name
+        .rsplit_once('[')
+        .map_or(name, |(_, tag)| tag.trim_end_matches(']'));
+    ours_metrics::add("inbound_refused", tag, 1);
+    let mut refused = REFUSED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let since = match refused.get_mut(name) {
+        Some((logged, since)) if logged.elapsed() < EVERY => return *since += 1,
+        Some((_, since)) => *since,
+        None => 0,
+    };
+    refused.insert(name.into(), (Instant::now(), 0));
+    drop(refused);
+    match since {
+        0 => info!("{name}: process connection from {source}: {error}"),
+        _ => info!(
+            "{name}: process connection from {source}: {error} ({since} more refused since the last such line; debug logs each)"
+        ),
+    }
+}
+
+/// The failures of one accept loop so far.
+#[derive(Default)]
+pub struct Accepting(Retry);
+
+impl Accepting {
+    /// Waits for the next connection, backing off after failures and logging once per streak,
+    /// then once every 10 seconds.
+    pub async fn next(&mut self, listener: &TcpListener, name: &str) -> (TcpStream, SocketAddr) {
+        loop {
+            match listener.accept().await {
+                Ok(accepted) => {
+                    self.0 = Retry::default();
+                    return accepted;
+                }
+                Err(error) => self.0.failed(name, "accept", error).await,
+            }
+        }
+    }
+}
+
+/// The tasks an inbound runs on its sockets, on every shard.
+#[derive(Default)]
+pub struct Tasks(Mutex<Vec<JoinHandle<()>>>);
+
+impl Tasks {
+    pub fn spawn<T: Future<Output = ()> + Send + 'static>(&self, task: T) {
+        let task = ours_api::task::spawn(task);
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(task);
+    }
+
+    /// Stops them all; resolves once they are gone, and with them the sockets they held.
+    pub fn close(&self) -> BoxFuture<'static, ()> {
+        let tasks: Vec<_> = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .drain(..)
+            .collect();
+        tasks.iter().for_each(JoinHandle::abort);
+        Box::pin(async move {
+            for task in tasks {
+                let _ = task.await;
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ours_api::component::ComponentKind;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn shard(owned: bool) -> ShardInfo {
+        ShardInfo {
+            index: 0,
+            count: 1,
+            cpu: None,
+            owned,
+        }
+    }
+
+    fn shards(count: usize) -> impl Iterator<Item = ShardInfo> {
+        (0..count).map(move |index| ShardInfo {
+            index,
+            count,
+            cpu: None,
+            owned: true,
+        })
+    }
+
+    /// What another instance holds: its own shards open with `SO_REUSEPORT` too.
+    fn foreign() -> SocketOptions {
+        SocketOptions {
+            reuse_port: true,
+            ..SocketOptions::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_address_another_instance_holds_is_refused() {
+        for count in [1, 4] {
+            let (held, _) =
+                ours_net_sys::tcp_listener_handed("127.0.0.1:0".parse().unwrap(), &foreign())
+                    .unwrap();
+            let listen = held.local_addr().unwrap();
+            let id = ComponentId::new(ComponentKind::Inbound, "in");
+            let handover = Handover::new(count);
+            let error = Binding::new(
+                &id,
+                listen,
+                &SocketOptions::default(),
+                &shards(count).next().unwrap(),
+                &handover,
+            )
+            .tcp()
+            .err();
+            assert_eq!(
+                error.map(|error| error.kind()),
+                Some(io::ErrorKind::AddrInUse),
+                "tcp {listen} with {count} shards"
+            );
+
+            let (held, _) =
+                ours_net_sys::udp_listener_handed("127.0.0.1:0".parse().unwrap(), &foreign())
+                    .unwrap();
+            let listen = held.local_addr().unwrap();
+            let error = Binding::new(
+                &id,
+                listen,
+                &SocketOptions::default(),
+                &shards(count).next().unwrap(),
+                &handover,
+            )
+            .udp()
+            .err();
+            assert_eq!(
+                error.map(|error| error.kind()),
+                Some(io::ErrorKind::AddrInUse),
+                "udp {listen} with {count} shards"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_shards_of_a_free_port_share_the_one_the_first_got() {
+        let id = ComponentId::new(ComponentKind::Inbound, "in");
+        let handover = Handover::new(3);
+        let listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let mut ports = Vec::new();
+        let mut held = Vec::new();
+        for shard in shards(3) {
+            let mut binding =
+                Binding::new(&id, listen, &SocketOptions::default(), &shard, &handover);
+            let tcp = binding.tcp().unwrap();
+            let udp = binding.udp().unwrap();
+            ports.push((
+                tcp.local_addr().unwrap().port(),
+                udp.local_addr().unwrap().port(),
+            ));
+            binding.keep();
+            held.push((tcp, udp));
+        }
+        let first = ports[0].0;
+        assert!(
+            ports.iter().all(|&(tcp, udp)| tcp == first && udp == first),
+            "ports of each shard: {ports:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_successor_accepts_on_the_socket_it_was_handed() {
+        let id = ComponentId::new(ComponentKind::Inbound, "in");
+        let handover = Handover::new(1);
+        let listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let mut first = Binding::new(
+            &id,
+            listen,
+            &SocketOptions::default(),
+            &shard(true),
+            &handover,
+        );
+        let listener = first.tcp().unwrap();
+        let address = listener.local_addr().unwrap();
+        first.keep();
+        let running = Tasks::default();
+        running.spawn(accept(
+            listener,
+            Arc::from("inbound/test[in]"),
+            SocketOptions::default(),
+            |mut stream, _| async move {
+                let _ = stream.write_all(b"1").await;
+            },
+        ));
+
+        let mut second = Binding::new(
+            &id,
+            listen,
+            &SocketOptions::default(),
+            &shard(false),
+            &handover,
+        );
+        let listener = second.tcp().unwrap();
+        assert_eq!(
+            listener.local_addr().unwrap(),
+            address,
+            "the successor took the same socket over"
+        );
+        assert!(second.udp().is_err(), "no UDP socket was handed over");
+        second.keep();
+        let successor = Tasks::default();
+        successor.spawn(accept(
+            listener,
+            Arc::from("inbound/test[in]"),
+            SocketOptions::default(),
+            |mut stream, source| async move {
+                assert!(stream.nodelay().unwrap());
+                let _ = stream.write_all(source.ip().to_string().as_bytes()).await;
+            },
+        ));
+        running.close().await;
+
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).await.unwrap();
+        assert_eq!(
+            reply, "127.0.0.1",
+            "the successor serves once the running inbound closed"
+        );
+        assert!(
+            handover
+                .plane(0)
+                .take(&id)
+                .is_some_and(|sockets| sockets.tcp.is_some()),
+            "kept for the next successor"
+        );
+        successor.close().await;
+    }
+
+    #[tokio::test]
+    async fn the_first_request_is_timed_and_counted_until_done() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let options = SocketOptions {
+            handshake_timeout: Some(Duration::from_millis(300)),
+            max_handshakes: Some(1),
+            ..SocketOptions::default()
+        };
+        let running = Tasks::default();
+        running.spawn(accept(
+            listener,
+            Arc::from("inbound/test[first-request]"),
+            options,
+            |mut stream, _| async move {
+                if handshake(stream.read_exact(&mut [0u8; 1])).await.is_err() {
+                    return;
+                }
+                handshake_done();
+                let _ = stream.write_all(b"1").await;
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                let _ = stream.write_all(b"2").await;
+            },
+        ));
+
+        let mut silent = TcpStream::connect(address).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let start = Instant::now();
+        let mut second = TcpStream::connect(address).await.unwrap();
+        second.write_all(b"x").await.unwrap();
+        let mut reply = [0u8; 2];
+        tokio::time::timeout(Duration::from_secs(5), second.read_exact(&mut reply[..1]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            start.elapsed() >= Duration::from_millis(200),
+            "served after {:?}, while the silent one held the only handshake",
+            start.elapsed()
+        );
+        let closed = tokio::time::timeout(Duration::from_secs(1), silent.read(&mut [0u8; 1])).await;
+        assert!(
+            matches!(closed, Ok(Ok(0)) | Ok(Err(_))),
+            "the silent connection was not closed: {closed:?}"
+        );
+
+        let mut third = TcpStream::connect(address).await.unwrap();
+        third.write_all(b"x").await.unwrap();
+        let served =
+            tokio::time::timeout(Duration::from_millis(300), third.read_exact(&mut [0u8; 1])).await;
+        assert!(
+            matches!(served, Ok(Ok(_))),
+            "a handshake done no longer counts: {served:?}"
+        );
+
+        tokio::time::timeout(Duration::from_secs(5), second.read_exact(&mut reply[1..]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            &reply, b"12",
+            "served on past the timeout once its first request came"
+        );
+        running.close().await;
+    }
+}

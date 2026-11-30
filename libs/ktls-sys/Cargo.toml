@@ -1,0 +1,22 @@
+[package]
+name = "ours-ktls-sys"
+description = "Unstable kTLS support of ours: the one system call that needs unsafe code, sending a kTLS record of a given type"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2"
+rustix.workspace = true
+
+# The workspace forbids unsafe code; this crate holds the one call that cannot do without it.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"

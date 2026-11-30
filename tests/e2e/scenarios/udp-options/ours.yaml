@@ -1,0 +1,136 @@
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+    listener:
+      udp:
+        fragment: true
+  allow:
+    socks:
+      listen: 0.0.0.0:1080
+    listener:
+      udp:
+        fragment: true
+  deny-out:
+    socks:
+      listen: 0.0.0.0:1081
+    listener:
+      udp:
+        fragment: true
+  default-out:
+    socks:
+      listen: 0.0.0.0:1082
+    listener:
+      udp:
+        fragment: true
+  domain-ip:
+    socks:
+      listen: 0.0.0.0:1083
+    listener:
+      udp:
+        fragment: true
+  domain-name:
+    socks:
+      listen: 0.0.0.0:1084
+    listener:
+      udp:
+        fragment: true
+  deny-in:
+    socks:
+      listen: 0.0.0.0:1085
+    listener:
+      udp:
+        fragment: false
+  proxy-hop:
+    socks:
+      listen: 0.0.0.0:1086
+    listener:
+      udp:
+        fragment: true
+  hop-server:
+    socks:
+      listen: 127.0.0.1:11080
+    listener:
+      udp:
+        fragment: true
+
+outbounds:
+  allow:
+    direct:
+    dial:
+      udp:
+        fragment: true
+  deny:
+    direct:
+    dial:
+      udp:
+        fragment: false
+  default:
+    direct:
+  hop:
+    socks:
+      server: 127.0.0.1:11080
+      version: "5"
+    dial:
+      udp:
+        fragment: true
+
+route:
+  rules:
+    - match:
+        inbound: deny-out
+      to:
+        outbound: deny
+    - match:
+        inbound: default-out
+      to:
+        outbound: default
+    - match:
+        inbound: domain-ip
+      do:
+        options:
+          udp:
+            disable_domain_unmapping: true
+            connect: true
+    - match:
+        inbound: domain-ip
+      to:
+        outbound: allow
+    - match:
+        inbound: domain-name
+      to:
+        outbound: allow
+    - match:
+        inbound: proxy-hop
+      do:
+        options:
+          udp:
+            connect: true
+    - match:
+        inbound: proxy-hop
+      to:
+        outbound: hop
+  final:
+    outbound: allow
+
+dns:
+  upstreams:
+    dns:
+      udp: 203.0.113.10
+  rules:
+    - match:
+        outbound: "*"
+      to:
+        upstream: dns
+  final:
+    upstream: dns
+
+reload:
+  connections: reroute_changed

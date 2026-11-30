@@ -1,0 +1,49 @@
+# tuic::protocol::{Defragger, Message::split}; meta `-` is no address
+# feed: fragments `<ms> <session>.<packet> <index>/<count> <meta> <data>` into one reassembler;
+# each answer is `-` or the packet it gave back. meta stands for the address.
+# not split: passes as it is
+feed 0 1.7 0/0 a 61 => 1.7 0/0 a 61
+feed 0 1.7 5/1 a 61 => 1.7 5/1 a 61
+# in order, in reverse, interleaved with another packet
+feed 0 1.7 0/3 a 61; 0 1.7 1/3 - 62; 0 1.7 2/3 - 63 => -; -; 1.7 0/1 a 616263
+feed 0 1.7 2/3 - 63; 0 1.7 1/3 - 62; 0 1.7 0/3 a 61 => -; -; 1.7 0/1 a 616263
+feed 0 1.7 0/2 a 61; 0 1.8 0/2 b 71; 0 1.7 1/2 - 62; 0 1.8 1/2 - 72 => -; -; 1.7 0/1 a 6162; 1.8 0/1 b 7172
+# whose address the packet takes
+feed 0 1.7 0/2 a 61; 0 1.7 1/2 b 62 => -; 1.7 0/1 a 6162
+feed 0 1.7 1/2 b 62; 0 1.7 0/2 a 61 => -; 1.7 0/1 a 6162
+# a duplicate is dropped; a missing fragment holds the packet back
+feed 0 1.7 0/3 a 61; 0 1.7 0/3 b 6161; 0 1.7 1/3 - 62; 0 1.7 1/3 - 6262; 0 1.7 2/3 - 63 => -; -; -; -; 1.7 0/1 a 616263
+feed 0 1.7 0/3 a 61; 0 1.7 2/3 - 63 => -; -
+# an index past the count is dropped
+feed 0 1.7 3/3 a 61; 0 1.7 0/2 a 61; 0 1.7 2/2 - 62; 0 1.7 1/2 - 62 => -; -; -; 1.7 0/1 a 6162
+# the largest count
+feed 0 1.7 254/255 a 61; 0 1.7 255/255 a 62 => -; -
+# another count starts the packet over
+feed 0 1.7 0/3 a 61; 0 1.7 1/2 b 62; 0 1.7 0/2 c 63 => -; -; 1.7 0/1 c 6362
+feed 0 1.7 0/3 a 61; 0 1.7 1/3 - 62; 0 1.7 1/2 - 72; 0 1.7 2/3 - 63 => -; -; -; -
+# the same packet number in two sessions
+feed 0 1.7 0/2 a 61; 0 2.7 1/2 b 62 => -; -
+# a packet number comes free once its packet is whole
+feed 0 1.7 0/2 a 61; 0 1.7 1/2 - 62; 0 1.7 1/2 - 63; 0 1.7 0/2 b 64 => -; 1.7 0/1 a 6162; -; 1.7 0/1 b 6463
+# empty data
+feed 0 1.7 0/2 a -; 0 1.7 1/2 - - => -; -
+feed 0 1.7 0/2 a -; 0 1.7 1/2 - 62 => -; 1.7 0/1 a 62
+# a packet waits 10 s from its last new fragment
+feed 0 1.7 0/2 a 61; 9999 1.7 1/2 - 62 => -; 1.7 0/1 a 6162
+feed 0 1.7 0/2 a 61; 10000 1.7 1/2 - 62 => -; -
+feed 0 1.7 0/3 a 61; 6000 1.7 1/3 - 62; 12000 1.7 2/3 - 63 => -; -; 1.7 0/1 a 616263
+feed 0 1.7 0/3 a 61; 6000 1.7 0/3 a 61; 10000 1.7 1/3 - 62; 10001 1.7 2/3 - 63 => -; -; -; -
+# a fragment of any packet ages the others out
+feed 0 1.7 0/2 a 61; 10000 1.8 0/2 b 71; 10001 1.7 1/2 - 62 => -; -; -
+feed 0 1.7 0/2 a 61; 10000 1.8 0/1 b 71; 10001 1.7 1/2 - 62 => -; 1.8 0/1 b 71; -
+# split: `<header size> <data length> <limit>`; the answer is `whole` or the fragments
+split 16 0 20 => whole
+split 16 4 20 => whole
+split 16 5 20 => 0/2:4, 1/2:1
+split 16 9 20 => 0-1/3:4, 2/3:1
+split 16 9 16 => whole
+split 16 9 10 => whole
+split 16 9 17 => 0-8/9:1
+split 16 300 17 => whole
+split 16 1200 1216 => whole
+split 16 3000 1216 => 0-1/3:1200, 2/3:600

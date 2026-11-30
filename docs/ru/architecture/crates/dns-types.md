@@ -1,0 +1,40 @@
+[English](../../../architecture/crates/dns-types.md) | Русский
+
+# ours-dns-types
+
+`crates/dns-types` — DNS-значения и интерфейс правил, общие для роутера и необязательного
+резолвера.
+
+## Зачем отдельный крейт
+
+Роутер (`ours-mod-router`) собирается без DNS-модуля (`ours-mod-dns` — фича `dns`), но всё равно
+должен понимать DNS-правила, действия и сообщения (hijack, sniff DNS, `resolve`). Общее
+вынесено сюда, чтобы ни один модуль не зависел от другого ради типов.
+
+## Состав
+
+- `message` — реэкспорт [`ours-dns-wire`](../libs/dns-wire.md).
+- `options` — секция `dns` в декодированном виде: `DNSOptions`, серверы
+  (`DNSServerOptions`, варианты транспортов), правила (`DNSRule`, `DefaultDNSRule`,
+  `LogicalDNSRule`), действия (`DNSRuleAction`…), записи (`DNSRecordOptions`, `DNSRCode`).
+  `options/record.rs` — нужная часть miekg/dns v1.1.72: парсер одной записи zone-файла,
+  `RR.String()`, `UnpackRR`/`PackRR`.
+- `rules` — что DNS-правила значат для DNS-роутера: роутер обходит их как sing-box 1.14.4
+  (`dns/router.go`), а сами условия матчатся в другом месте за трейтом `Rules`;
+  `Compiler`/`Compile`, `Action`, `RouteOptions`, `LookupOptions`, `Query`, `Responses`.
+- `client` — опции запроса, кодирование client subnet (`Subnet`), форматирование записей и
+  rcode — независимо от DNS-клиента.
+- `response` — придуманные ответы (`FixedResponse*` из `dns/client.go`): `status`, `addresses`.
+
+## Кто использует
+
+`ours-mod-dns`, `ours-mod-router`. В dev-зависимостях — `ours-kernel`, `ours-native-config`,
+`ours-mod-rule-process`, `ui`.
+
+## Особенности
+
+Зависит от `ours-api`, `ours-codec`, `ours-json`, `ours-dns-wire`, `ours-tls-options`.
+
+## Тесты
+
+Юнит-тесты в `src/`.

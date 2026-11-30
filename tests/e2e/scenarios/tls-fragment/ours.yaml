@@ -1,0 +1,280 @@
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+  vless-in:
+    vless:
+      listen: 127.0.0.1:8443
+      users:
+        - name: user
+          uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        certificate_path: /scenario/server.pem
+        key_path: /scenario/server.key
+  go-packet-in:
+    socks:
+      listen: 0.0.0.0:1080
+  go-record-in:
+    socks:
+      listen: 0.0.0.0:1081
+  go-both-in:
+    socks:
+      listen: 0.0.0.0:1082
+  chrome-packet-in:
+    socks:
+      listen: 0.0.0.0:1083
+  chrome-record-in:
+    socks:
+      listen: 0.0.0.0:1084
+  chrome-both-in:
+    socks:
+      listen: 0.0.0.0:1085
+  randomized-packet-in:
+    socks:
+      listen: 0.0.0.0:1086
+  randomized-record-in:
+    socks:
+      listen: 0.0.0.0:1087
+  randomized-both-in:
+    socks:
+      listen: 0.0.0.0:1088
+  tls12-record-in:
+    socks:
+      listen: 0.0.0.0:1089
+  go-badname-in:
+    socks:
+      listen: 0.0.0.0:1090
+  chrome-badname-in:
+    socks:
+      listen: 0.0.0.0:1091
+  randomized-badname-in:
+    socks:
+      listen: 0.0.0.0:1092
+
+outbounds:
+  direct:
+    direct:
+  go-packet:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+        fragment:
+          packet: true
+          fallback_delay: 1ms
+  go-record:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+        fragment:
+          fallback_delay: 1ms
+          record: true
+  go-both:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+        fragment:
+          packet: true
+          fallback_delay: 1ms
+          record: true
+  chrome-packet:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+        fragment:
+          packet: true
+          fallback_delay: 1ms
+        utls:
+          fingerprint: chrome
+  chrome-record:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+        fragment:
+          fallback_delay: 1ms
+          record: true
+        utls:
+          fingerprint: chrome
+  chrome-both:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+        fragment:
+          packet: true
+          fallback_delay: 1ms
+          record: true
+        utls:
+          fingerprint: chrome
+  randomized-packet:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+        fragment:
+          packet: true
+          fallback_delay: 1ms
+        utls:
+          fingerprint: randomized
+  randomized-record:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+        fragment:
+          fallback_delay: 1ms
+          record: true
+        utls:
+          fingerprint: randomized
+  randomized-both:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+        fragment:
+          packet: true
+          fallback_delay: 1ms
+          record: true
+        utls:
+          fingerprint: randomized
+  tls12-record:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        max_version: "1.2"
+        certificate_path: /scenario/ca.pem
+        fragment:
+          fallback_delay: 1ms
+          record: true
+  go-badname:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.org
+        certificate_path: /scenario/ca.pem
+        fragment:
+          packet: true
+          fallback_delay: 1ms
+          record: true
+  chrome-badname:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.org
+        certificate_path: /scenario/ca.pem
+        fragment:
+          packet: true
+          fallback_delay: 1ms
+          record: true
+        utls:
+          fingerprint: chrome
+  randomized-badname:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.org
+        certificate_path: /scenario/ca.pem
+        fragment:
+          packet: true
+          fallback_delay: 1ms
+          record: true
+        utls:
+          fingerprint: randomized
+
+route:
+  rules:
+    - match:
+        inbound: vless-in
+      to:
+        outbound: direct
+    - match:
+        inbound: go-packet-in
+      to:
+        outbound: go-packet
+    - match:
+        inbound: go-record-in
+      to:
+        outbound: go-record
+    - match:
+        inbound: go-both-in
+      to:
+        outbound: go-both
+    - match:
+        inbound: chrome-packet-in
+      to:
+        outbound: chrome-packet
+    - match:
+        inbound: chrome-record-in
+      to:
+        outbound: chrome-record
+    - match:
+        inbound: chrome-both-in
+      to:
+        outbound: chrome-both
+    - match:
+        inbound: randomized-packet-in
+      to:
+        outbound: randomized-packet
+    - match:
+        inbound: randomized-record-in
+      to:
+        outbound: randomized-record
+    - match:
+        inbound: randomized-both-in
+      to:
+        outbound: randomized-both
+    - match:
+        inbound: tls12-record-in
+      to:
+        outbound: tls12-record
+    - match:
+        inbound: go-badname-in
+      to:
+        outbound: go-badname
+    - match:
+        inbound: chrome-badname-in
+      to:
+        outbound: chrome-badname
+    - match:
+        inbound: randomized-badname-in
+      to:
+        outbound: randomized-badname
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

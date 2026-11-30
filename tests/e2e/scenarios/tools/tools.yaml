@@ -1,0 +1,13 @@
+outbounds:
+  socks:
+    socks:
+      server: 127.0.0.1:1080
+      version: "5"
+      username: u
+      password: p
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct

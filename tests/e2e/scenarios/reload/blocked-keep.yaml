@@ -1,0 +1,21 @@
+log:
+  level: debug
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final: block
+
+reload:
+  connections: keep

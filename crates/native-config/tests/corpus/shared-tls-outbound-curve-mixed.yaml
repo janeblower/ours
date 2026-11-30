@@ -1,0 +1,10 @@
+outbounds:
+  http:
+    http:
+      server: a:443
+route:
+  final:
+    outbound: http
+
+reload:
+  connections: reroute_changed

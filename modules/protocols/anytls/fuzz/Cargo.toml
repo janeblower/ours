@@ -1,0 +1,38 @@
+[package]
+name = "ours-anytls-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+arc-swap = "1.9"
+ours-mod-anytls = { path = ".." }
+ours-wire = { path = "../../../../libs/wire", features = ["anytls"] }
+tokio = { version = "1.54", features = ["rt", "io-util", "time", "test-util"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "server_frames"
+path = "fuzz_targets/server_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client_padding"
+path = "fuzz_targets/client_padding.rs"
+test = false
+doc = false
+bench = false
+
+[patch.crates-io]
+quinn = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }
+quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }
+quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }

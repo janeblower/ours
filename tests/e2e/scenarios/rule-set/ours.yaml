@@ -1,0 +1,38 @@
+log:
+  level: debug
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+
+outbounds:
+  direct:
+    direct:
+
+rule_sets:
+  inline:
+    inline:
+      - domain_suffix: inline.example
+  local:
+    file: /run/proxy/local.json
+  binary:
+    file: /run/proxy/binary.srs
+  remote:
+    remote: http://203.0.113.10:8080/rule-set.json
+
+route:
+  rules:
+    - do: sniff
+    - match:
+        rule_set: [inline, local, binary, remote]
+      to: block
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

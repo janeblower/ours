@@ -1,0 +1,14 @@
+outbounds:
+  direct:
+    direct:
+
+rule_sets:
+  geo:
+    file: geo.json
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

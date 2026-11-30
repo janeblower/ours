@@ -1,0 +1,35 @@
+log:
+  level: debug
+
+inbounds:
+  in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+
+outbounds:
+  bad:
+    http:
+      server: 127.0.0.1:9
+  good:
+    direct:
+
+groups:
+  choice:
+    members: [bad, good]
+    rank:
+      delay:
+        probe:
+          url: http://203.0.113.10:8080/
+          interval: 1s
+          idle_timeout: 1m
+
+route:
+  final:
+    group: choice
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,19 @@
+outbounds:
+  h:
+    http:
+      server: proxy.example.com:8080
+      username: u
+      password: p
+      path: /proxy
+      headers:
+        X-Many: [b, c]
+        X-One: a
+      tls:
+        sni: proxy.example.com
+
+route:
+  final:
+    outbound: h
+
+reload:
+  connections: reroute_changed

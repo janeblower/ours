@@ -1,0 +1,41 @@
+outbounds:
+  direct:
+    direct:
+
+rule_sets:
+  x:
+    inline:
+      - not:
+          query_type: [A, AAAA, HTTPS]
+          network: tcp
+          domain: a.com
+          domain_suffix: .b
+          domain_keyword: k
+          domain_regex: ^r
+          source_ip_cidr: 10.0.0.0/8
+          ip_cidr: 1.1.1.1/32
+          source_port: 1
+          source_port_range: "1:2"
+          port: 53
+          port_range: 1000:2000
+          process_name: p
+          process_path: /p
+          process_path_regex: ^/p
+          package_name: com.a
+          package_name_regex: ^com
+          network_type: wifi
+          network_is_expensive: true
+          network_is_constrained: true
+          wifi_ssid: s
+          wifi_bssid: b
+          network_interface_address:
+            wifi: 10.0.0.0/8
+            ethernet: [fe80::/10, 1.1.1.1]
+          default_interface_address: 192.168.1.1/24
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

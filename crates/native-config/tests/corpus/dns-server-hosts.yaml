@@ -1,0 +1,21 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+dns:
+  upstreams:
+    h:
+      hosts:
+        path: [/etc/hosts, /etc/hosts2]
+        predefined:
+          www.example.com: [127.0.0.1, "::1"]
+          a.com: 10.0.0.1
+  final:
+    upstream: h
+
+reload:
+  connections: reroute_changed

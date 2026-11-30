@@ -1,0 +1,22 @@
+[Unit]
+Description=ours proxy
+Wants=network-online.target
+After=network-online.target
+# Restart however often it fails: the host's traffic may depend on it.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStopSec=15s
+ExecStart=/usr/local/bin/ours run -c /etc/ours/config.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+# After any exit, SIGKILL and OOM included: auto_nft and tun leave their tables, rules and routes
+# behind otherwise, and they send the traffic to sockets that are gone.
+ExecStopPost=-/usr/local/bin/ours clean -c /etc/ours/config.yaml
+Restart=always
+RestartSec=2s
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

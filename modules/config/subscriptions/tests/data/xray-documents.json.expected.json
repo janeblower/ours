@@ -1,0 +1,138 @@
+{
+  "format": "Xray",
+  "servers": [
+    {
+      "name": "🇸🇪SWE-xhttp",
+      "outbound": {
+        "vless": {
+          "server": "swe.example.test:443",
+          "uuid": "00000000-0000-4000-8000-000000000001",
+          "tls": {
+            "sni": "swe.example.test",
+            "utls": {
+              "fingerprint": "chrome"
+            }
+          },
+          "transport": {
+            "xhttp": {
+              "path": "/update",
+              "mode": "packet-up",
+              "padding_obfs": {
+                "key": "_dc",
+                "header": "X-Cache",
+                "placement": "queryInHeader",
+                "method": "tokenish"
+              },
+              "uplink": {
+                "method": "GET"
+              },
+              "padding": 100,
+              "xmux": {
+                "max_request_times": 100,
+                "max_reusable": "300s",
+                "max_connections": 2
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "🇳🇱Neth-tcp",
+      "outbound": {
+        "vless": {
+          "server": "neth.example.test:443",
+          "uuid": "00000000-0000-4000-8000-000000000002",
+          "tls": {
+            "sni": "neth.example.test",
+            "alpn": [
+              "http/1.1"
+            ],
+            "utls": {
+              "fingerprint": "chrome"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "🇫🇮 Finland",
+      "outbound": {
+        "vless": {
+          "server": "fi.example.test:443",
+          "uuid": "00000000-0000-4000-8000-000000000009",
+          "flow": "xtls-rprx-vision",
+          "tls": {
+            "sni": "hel.example.test",
+            "utls": {
+              "fingerprint": "firefox"
+            },
+            "reality": {
+              "public_key": "public-key-routed"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "🇫🇮 Finland YOUTUBE",
+      "outbound": {
+        "vless": {
+          "server": "fi-youtube.example.test:443",
+          "uuid": "00000000-0000-4000-8000-000000000009",
+          "flow": "xtls-rprx-vision",
+          "tls": {
+            "sni": "msk.example.test",
+            "utls": {
+              "fingerprint": "firefox"
+            },
+            "reality": {
+              "public_key": "public-key-routed"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "🇫🇮 Finland YOUTUBE-2",
+      "outbound": {
+        "vless": {
+          "server": "fi-youtube2.example.test:443",
+          "uuid": "00000000-0000-4000-8000-000000000009",
+          "flow": "xtls-rprx-vision",
+          "tls": {
+            "sni": "msk.example.test",
+            "utls": {
+              "fingerprint": "firefox"
+            },
+            "reality": {
+              "public_key": "public-key-routed"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "🇫🇮 Finland YOUTUBE-BALANCER",
+      "members": [
+        "🇫🇮 Finland YOUTUBE",
+        "🇫🇮 Finland YOUTUBE-2"
+      ],
+      "rank": {
+        "stable": {
+          "samples": 1,
+          "pick": 1,
+          "spread": "random",
+          "probe": {
+            "url": "https://www.gstatic.com/generate_204",
+            "interval": "5m0s"
+          }
+        }
+      }
+    }
+  ],
+  "skipped": []
+}
+

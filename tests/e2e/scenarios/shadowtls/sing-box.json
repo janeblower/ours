@@ -1,0 +1,41 @@
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "0.0.0.0", "listen_port": 7895, "network": ["tcp", "udp"] },
+    {
+      "type": "shadowtls", "tag": "shadowtls-in", "listen": "0.0.0.0", "listen_port": 8443,
+      "version": 3, "strict_mode": true, "detour": "ss-in",
+      "users": [{ "name": "user", "password": "8JCsPssfgS8" }],
+      "handshake": { "server": "127.0.0.1", "server_port": 8444 }
+    },
+    {
+      "type": "shadowsocks", "tag": "ss-in", "listen": "127.0.0.1", "listen_port": 8388,
+      "method": "2022-blake3-aes-128-gcm", "password": "MTIzNDU2Nzg5MDEyMzQ1Ng=="
+    },
+    {
+      "type": "http", "tag": "handshake", "listen": "127.0.0.1", "listen_port": 8444,
+      "tls": {
+        "enabled": true,
+        "certificate_path": "/scenario/server.pem", "key_path": "/scenario/server.key"
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "shadowsocks", "tag": "proxy", "server": "127.0.0.1", "server_port": 8388,
+      "method": "2022-blake3-aes-128-gcm", "password": "MTIzNDU2Nzg5MDEyMzQ1Ng==", "detour": "shadowtls"
+    },
+    {
+      "type": "shadowtls", "tag": "shadowtls", "server": "127.0.0.1", "server_port": 8443,
+      "version": 3, "password": "8JCsPssfgS8",
+      "tls": { "enabled": true, "server_name": "example.com", "certificate_path": "/scenario/ca.pem" }
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rules": [
+      { "inbound": ["ss-in", "handshake"], "outbound": "direct" }
+    ],
+    "final": "proxy"
+  }
+}

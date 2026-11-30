@@ -1,0 +1,14 @@
+network_namespaces:
+  u:
+    type: unshare
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

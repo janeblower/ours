@@ -1,0 +1,5 @@
+GET / HTTP/1.0
+Upgrade: websocket
+Connection: Upgrade
+Host: [::1]:80
+

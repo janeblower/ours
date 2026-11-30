@@ -1,0 +1,28 @@
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "0.0.0.0", "listen_port": 7895, "network": ["tcp", "udp"] },
+    {
+      "type": "anytls", "tag": "anytls-in", "listen": "0.0.0.0", "listen_port": 8443,
+      "users": [{ "name": "user", "password": "8JCsPssfgS8" }],
+      "padding_scheme": ["stop=4", "0=20-40", "1=100-300", "2=300-500,c,500-900", "3=50-60,400-600"],
+      "tls": {
+        "enabled": true, "server_name": "example.com",
+        "certificate_path": "/scenario/server.pem", "key_path": "/scenario/server.key"
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "anytls", "tag": "proxy", "server": "127.0.0.1", "server_port": 8443, "password": "8JCsPssfgS8",
+      "tls": { "enabled": true, "server_name": "example.com", "certificate_path": "/scenario/ca.pem" }
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rules": [
+      { "inbound": ["anytls-in"], "outbound": "direct" }
+    ],
+    "final": "proxy"
+  }
+}

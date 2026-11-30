@@ -1,0 +1,67 @@
+[package]
+name = "ours-proto-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+ours-proto = { path = "..", features = ["h2", "http-server", "socks-server"] }
+ours-codec = { path = "../../../libs/codec" }
+tokio = { version = "1", features = ["rt", "io-util"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "socks"
+path = "fuzz_targets/socks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_head"
+path = "fuzz_targets/http_head.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "grpc_decode"
+path = "fuzz_targets/grpc_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "grpc_message"
+path = "fuzz_targets/grpc_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_forward"
+path = "fuzz_targets/http_forward.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_auth"
+path = "fuzz_targets/http_auth.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_destination"
+path = "fuzz_targets/http_destination.rs"
+test = false
+doc = false
+bench = false

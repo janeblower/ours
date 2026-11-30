@@ -1,0 +1,21 @@
+# mux::smux::{header, read_loop} (xtaci/smux version 1): version, command, length and stream id, little endian
+# encode <command> <stream> <length>
+encode 0 1 0 => 0100000001000000
+encode 2 2 2 => 0102020002000000
+encode 1 16909060 0 => 0101000004030201
+encode 3 0 0 => 0103000000000000
+encode 2 3735928559 65535 => 0102ffffefbeadde
+# a length past 16 bits keeps its low bits
+encode 2 1 65536 => 0102000001000000
+encode 2 1 70000 => 0102701101000000
+# decode <header>: the command is left to the session, unknown ones included
+decode 0100000001000000 => command 0 length 0 stream 1 | incomplete*8
+decode 0102020002000000 => command 2 length 2 stream 2 | incomplete*8
+decode 01022c01efbeadde => command 2 length 300 stream 3735928559 | incomplete*8
+decode 0103000000000000 => command 3 length 0 stream 0 | incomplete*8
+decode 0107000001000000 => command 7 length 0 stream 1 | incomplete*8
+decode 01ffffffffffffff => command 255 length 65535 stream 4294967295 | incomplete*8
+# another version, version 2's window updates included, is refused
+decode 0200000001000000 => invalid version | incomplete*8
+decode 0000000001000000 => invalid version | incomplete*8
+decode ff02020002000000 => invalid version | incomplete*8

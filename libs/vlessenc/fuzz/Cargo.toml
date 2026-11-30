@@ -1,0 +1,26 @@
+[package]
+name = "ours-vlessenc-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+base64 = "0.23"
+ml-kem = "0.3"
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+tokio = { version = "1.54", features = ["rt", "io-util", "time"] }
+ours-vlessenc = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "tamper"
+path = "fuzz_targets/tamper.rs"
+test = false
+doc = false
+bench = false

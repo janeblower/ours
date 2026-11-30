@@ -1,0 +1,30 @@
+{
+  "log": { "level": "debug" },
+  "inbounds": [
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "0.0.0.0", "listen_port": 7895, "network": ["tcp", "udp"] }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "direct" }
+  ],
+  "dns": {
+    "servers": [
+      { "type": "udp", "tag": "target", "server": "203.0.113.10" },
+      { "type": "local", "tag": "local", "neighbor_domain": [".lan"] },
+      { "type": "mdns", "tag": "mdns", "interface": ["lan0"] }
+    ],
+    "rules": [
+      { "domain_suffix": [".lan", ".local", "localhost"], "server": "local" },
+      { "domain_suffix": ".mdns-only", "server": "mdns" }
+    ],
+    "final": "target"
+  },
+  "route": {
+    "dhcp_lease_files": ["/run/proxy/dhcp.leases"],
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" }
+    ],
+    "final": "direct",
+    "default_domain_resolver": "target"
+  }
+}

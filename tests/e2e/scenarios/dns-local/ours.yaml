@@ -1,0 +1,54 @@
+log:
+  level: debug
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  rules:
+    - do: sniff
+    - match:
+        protocol: dns
+      to: hijack-dns
+  final:
+    outbound: direct
+  dhcp_lease_files: /run/proxy/dhcp.leases
+
+dns:
+  upstreams:
+    target:
+      udp: 203.0.113.10
+    local:
+      local:
+        neighbor_domain: .lan
+    mdns:
+      mdns:
+        interface: lan0
+  rules:
+    - match:
+        outbound: "*"
+      to:
+        upstream: target
+    - match:
+        domain_suffix: [.lan, .local, localhost]
+      to:
+        upstream: local
+    - match:
+        domain_suffix: .mdns-only
+      to:
+        upstream: mdns
+  final:
+    upstream: target
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,25 @@
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "0.0.0.0", "listen_port": 7895, "network": ["tcp", "udp"] },
+    { "type": "direct", "tag": "forward", "listen": "127.0.0.1", "listen_port": 9388, "network": "tcp", "detour": "ss-in" },
+    {
+      "type": "shadowsocks", "tag": "ss-in", "listen": "127.0.0.1", "listen_port": 8388,
+      "method": "2022-blake3-aes-128-gcm", "password": "8JCsPssfgS8tiRwiMlhARg=="
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "shadowsocks", "tag": "proxy", "server": "127.0.0.1", "server_port": 9388,
+      "method": "2022-blake3-aes-128-gcm", "password": "8JCsPssfgS8tiRwiMlhARg==", "network": "tcp"
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rules": [
+      { "inbound": ["ss-in"], "outbound": "direct" },
+      { "network": ["udp"], "outbound": "direct" }
+    ],
+    "final": "proxy"
+  }
+}

@@ -1,0 +1,13 @@
+outbounds:
+  shadowsocks:
+    shadowsocks:
+      server: example.com:8388
+      method: 2022-blake3-aes-256-gcm
+      password: 8JCsPssfgS8tiRwiMlhARg==:BXYxVUXJ9NgF7c7KPLQjkg==
+
+route:
+  final:
+    outbound: shadowsocks
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,21 @@
+# mux::yamux::{header, read_loop} (hashicorp/yamux version 0): version, type, flags, stream id and length, big endian
+# encode <type> <flags> <stream> <length>
+encode 0 1 1 0 => 000000010000000100000000
+encode 0 0 3 5 => 000000000000000300000005
+encode 1 2 2 262144 => 000100020000000200040000
+encode 1 8 7 0 => 000100080000000700000000
+encode 2 1 0 3735928559 => 0002000100000000deadbeef
+encode 2 2 0 3735928559 => 0002000200000000deadbeef
+encode 3 0 0 1 => 000300000000000000000001
+encode 255 65535 4294967295 4294967295 => 00ffffffffffffffffffffff
+# decode <header>: type and flags are left to the session, unknown ones included
+decode 000000010000000100000000 => type 0 flags 1 stream 1 length 0 | incomplete*12
+decode 000000000000000300000005 => type 0 flags 0 stream 3 length 5 | incomplete*12
+decode 000100020000000200040000 => type 1 flags 2 stream 2 length 262144 | incomplete*12
+decode 00020001000000000000002a => type 2 flags 1 stream 0 length 42 | incomplete*12
+decode 000300000000000000000002 => type 3 flags 0 stream 0 length 2 | incomplete*12
+decode 000400000000000100000000 => type 4 flags 0 stream 1 length 0 | incomplete*12
+decode 00ffffffffffffffffffffff => type 255 flags 65535 stream 4294967295 length 4294967295 | incomplete*12
+# another version is refused
+decode 010000010000000100000000 => invalid version | incomplete*12
+decode ff0000010000000100000000 => invalid version | incomplete*12

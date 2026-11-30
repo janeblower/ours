@@ -1,0 +1,20 @@
+[package]
+name = "ours-config"
+description = "Parsing the configuration: the schema, the defaults and the option structs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-api.workspace = true
+ours-codec.workspace = true
+ours-json.workspace = true
+ours-net-sys.workspace = true
+ours-ntp-wire.workspace = true
+
+[lints]
+workspace = true

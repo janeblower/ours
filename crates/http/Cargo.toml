@@ -1,0 +1,35 @@
+[package]
+name = "ours-http"
+description = "HTTP client of ours: GET requests through an outbound, for what it downloads"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-config.workspace = true
+ours-http-config.workspace = true
+ours-codec.workspace = true
+http.workspace = true
+ours-api.workspace = true
+ours-tls-options.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+ours-h2.workspace = true
+ours-http-client.workspace = true
+
+[dev-dependencies]
+h2.workspace = true
+ours-mod-dial.workspace = true
+ours-mod-dns.workspace = true
+ours-mod-direct.workspace = true
+ours-mod-tls = { workspace = true, features = ["implementation"] }
+rustls.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true

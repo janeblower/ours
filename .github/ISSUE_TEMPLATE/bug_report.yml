@@ -1,0 +1,56 @@
+name: Bug report
+description: Something does not work as the documentation says.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A vulnerability goes privately, not here: see SECURITY.md.
+        English or Russian.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: ours version
+      description: The output of `ours version`.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration without secrets
+      description: |
+        The output of `ours check -c config.yaml --view`: passwords, UUIDs, keys and URL paths
+        are replaced by REDACTED there. Include only the relevant sections and review them for
+        private addresses, hostnames, usernames and any remaining credentials.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        Include the log for one attempt, at debug level if feasible. Replace private addresses,
+        domains and usernames with consistent placeholders. Remove credentials, subscription
+        URLs and dashboard #token= fragments. Keep connection IDs and rule indices.
+      render: text
+  - type: textarea
+    id: peer
+    attributes:
+      label: The other side
+      description: What runs on the other side of the connection (ours, sing-box, Xray) and its version.
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Distribution or OpenWrt release, kernel (`uname -r`), architecture.
+    validations:
+      required: true

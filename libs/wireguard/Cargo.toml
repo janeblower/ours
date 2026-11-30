@@ -1,0 +1,33 @@
+[package]
+name = "ours-wireguard"
+description = "The WireGuard protocol for ours: Noise IKpsk2, cookies, sessions, timers and TUN offloads"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-swap.workspace = true
+base64.workspace = true
+blake2.workspace = true
+chacha20.workspace = true
+chacha20poly1305.workspace = true
+rand_core.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+ring.workspace = true
+x25519-dalek.workspace = true
+zeroize = "1"
+
+[features]
+default = ["awg", "ciphers"]
+# AmneziaWG on the wire.
+awg = []
+# Transport cipher negotiation (AES-GCM next to ChaCha20-Poly1305).
+ciphers = []
+
+[lints]
+workspace = true

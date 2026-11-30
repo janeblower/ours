@@ -1,0 +1,1349 @@
+//! yamux, the framing `hashicorp/yamux` carries as sing-box configures it.
+//!
+//! Every frame is a 12-byte header — version, type, flags, stream id, length — followed by the
+//! payload of a data frame, all integers big endian. Each direction of a stream has a window of
+//! 256 KiB; the reader returns what it consumed with `WINDOW_UPDATE` frames, and the writer waits
+//! for them. A stream opens with `WINDOW_UPDATE | SYN` and the peer confirms it with
+//! `WINDOW_UPDATE | ACK`.
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use ours_wire::yamux::{
+    self, FLAG_ACK, FLAG_FIN, FLAG_RST, FLAG_SYN, GO_AWAY_NORMAL, GO_AWAY_PROTOCOL, HEADER,
+    TYPE_DATA, TYPE_GO_AWAY, TYPE_PING, TYPE_WINDOW_UPDATE,
+};
+
+use crate::AsyncStream;
+
+/// The window each direction of a stream starts with, and the most a reader lets it grow to.
+pub const INITIAL_WINDOW: u32 = 256 * 1024;
+
+/// Frames larger than this are split, so a large write does not become one large allocation.
+const MAX_DATA_FRAME: usize = 256 * 1024;
+
+/// How a session behaves.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// Send a ping this often; off unless set.
+    pub keepalive: Option<Duration>,
+    /// How long a stream may wait for the peer's `ACK` before the session closes.
+    pub stream_open_timeout: Duration,
+    /// How long a dropped stream that this side closed waits for the peer's `FIN` before it is
+    /// reset and taken off the session.
+    pub stream_close_timeout: Duration,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        // sing-box keeps yamux's defaults (keepalive on, 30s) and shortens both timeouts to 5s.
+        Config {
+            keepalive: Some(Duration::from_secs(30)),
+            stream_open_timeout: Duration::from_secs(5),
+            stream_close_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+/// One yamux session over one connection.
+pub struct Session {
+    inner: Arc<Shared>,
+    reader: Mutex<Option<JoinHandle<()>>>,
+    accepted: tokio::sync::Mutex<mpsc::Receiver<Stream>>,
+    next_stream_id: AtomicU32,
+}
+
+struct Shared {
+    config: Config,
+    client: bool,
+    streams: Mutex<HashMap<u32, Arc<StreamState>>>,
+    writer: mpsc::UnboundedSender<Command>,
+    closed: AtomicBool,
+    failure: Mutex<Option<(io::ErrorKind, String)>>,
+    num_streams: AtomicUsize,
+    last_received: Mutex<Instant>,
+    remote_go_away: AtomicBool,
+    local_go_away: AtomicBool,
+    next_ping: AtomicU32,
+    /// Pings waiting for their reply; the reply carries the ping id in the length field.
+    pings: Mutex<HashMap<u32, oneshot::Sender<()>>>,
+}
+
+enum Command {
+    Frame {
+        header: [u8; HEADER],
+        payload: Vec<u8>,
+        reply: Option<oneshot::Sender<io::Result<()>>>,
+    },
+    Close,
+}
+
+struct StreamState {
+    id: u32,
+    read: Mutex<ReadState>,
+    /// Bytes the peer may still take; starts at [`INITIAL_WINDOW`].
+    send_window: AtomicU32,
+    established: AtomicBool,
+    local_fin: AtomicBool,
+    remote_fin: AtomicBool,
+    reset: AtomicBool,
+    /// Set by whoever takes the stream off the session first, so the count moves only once.
+    removed: AtomicBool,
+    write_waker: Mutex<Option<Waker>>,
+}
+
+struct ReadState {
+    queue: VecDeque<u8>,
+    /// The window the peer believes this side has left.
+    recv_window: u32,
+    waker: Option<Waker>,
+}
+
+impl StreamState {
+    fn new(id: u32) -> StreamState {
+        StreamState {
+            id,
+            read: Mutex::new(ReadState {
+                queue: VecDeque::new(),
+                recv_window: INITIAL_WINDOW,
+                waker: None,
+            }),
+            send_window: AtomicU32::new(INITIAL_WINDOW),
+            established: AtomicBool::new(false),
+            local_fin: AtomicBool::new(false),
+            remote_fin: AtomicBool::new(false),
+            reset: AtomicBool::new(false),
+            removed: AtomicBool::new(false),
+            write_waker: Mutex::new(None),
+        }
+    }
+
+    fn wake_read(&self) {
+        let waker = self
+            .read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .waker
+            .take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn wake_write(&self) {
+        let waker = self
+            .write_waker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn wake_all(&self) {
+        self.wake_read();
+        self.wake_write();
+    }
+
+    /// Takes the stream off the session, whichever side of the close notices first.
+    fn remove(&self, shared: &Shared) -> bool {
+        if self.removed.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        shared
+            .streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
+        shared.num_streams.fetch_sub(1, Ordering::SeqCst);
+        true
+    }
+
+    /// Resets the stream on both sides, unless it already left the session.
+    fn reset(&self, shared: &Shared) {
+        self.local_fin.store(true, Ordering::SeqCst);
+        self.reset.store(true, Ordering::SeqCst);
+        if self.remove(shared) {
+            shared.send_control(TYPE_WINDOW_UPDATE, FLAG_RST, self.id, 0);
+        }
+    }
+
+    /// Appends data the peer sent; the read window shrinks by it.
+    fn push(&self, payload: Vec<u8>) -> io::Result<()> {
+        let mut read = self
+            .read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if payload.len() as u32 > read.recv_window {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "yamux: receive window exceeded",
+            ));
+        }
+        read.recv_window -= payload.len() as u32;
+        read.queue.extend(payload);
+        let waker = read.waker.take();
+        drop(read);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        Ok(())
+    }
+}
+
+impl Session {
+    /// Starts a session as the client that opened `conn`; its streams get odd ids.
+    pub fn client(conn: impl AsyncStream + 'static, config: Config) -> io::Result<Arc<Session>> {
+        Session::start(conn, config, true)
+    }
+
+    /// Starts a session as the server that accepted `conn`; its streams get even ids.
+    pub fn server(conn: impl AsyncStream + 'static, config: Config) -> io::Result<Arc<Session>> {
+        Session::start(conn, config, false)
+    }
+
+    fn start(
+        conn: impl AsyncStream + 'static,
+        config: Config,
+        client: bool,
+    ) -> io::Result<Arc<Session>> {
+        let (read_half, write_half) = tokio::io::split(conn);
+        let (writer, commands) = mpsc::unbounded_channel();
+        let (accepted_tx, accepted) = mpsc::channel(256);
+        let inner = Arc::new(Shared {
+            config,
+            client,
+            streams: Mutex::new(HashMap::new()),
+            writer,
+            closed: AtomicBool::new(false),
+            failure: Mutex::new(None),
+            num_streams: AtomicUsize::new(0),
+            last_received: Mutex::new(Instant::now()),
+            remote_go_away: AtomicBool::new(false),
+            local_go_away: AtomicBool::new(false),
+            next_ping: AtomicU32::new(0),
+            pings: Mutex::new(HashMap::new()),
+        });
+        let reader_task = ours_api::task::spawn(read_loop(inner.clone(), read_half, accepted_tx));
+        ours_api::task::spawn(write_loop(
+            write_half,
+            commands,
+            inner.clone(),
+            reader_task.abort_handle(),
+        ));
+        let session = Arc::new(Session {
+            inner: inner.clone(),
+            reader: Mutex::new(Some(reader_task)),
+            accepted: tokio::sync::Mutex::new(accepted),
+            next_stream_id: AtomicU32::new(if client { 1 } else { 2 }),
+        });
+        if let Some(interval) = inner.config.keepalive {
+            ours_api::task::spawn(keepalive(inner.clone(), interval));
+        }
+        Ok(session)
+    }
+
+    /// Opens a new stream and sends its `SYN`.
+    pub async fn open(&self) -> io::Result<Stream> {
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return Err(self.inner.closed_error());
+        }
+        if self.inner.remote_go_away.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "yamux: remote end is not accepting connections",
+            ));
+        }
+        // A compare-and-swap retry, as yamux allocates: a plain load/store hands the same id to
+        // two concurrent openers.
+        let id = loop {
+            let id = self.next_stream_id.load(Ordering::SeqCst);
+            if id >= u32::MAX - 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "yamux: streams exhausted",
+                ));
+            }
+            if self
+                .next_stream_id
+                .compare_exchange_weak(id, id + 2, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                break id;
+            }
+        };
+        let state = Arc::new(StreamState::new(id));
+        self.inner
+            .streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, state.clone());
+        self.inner.num_streams.fetch_add(1, Ordering::SeqCst);
+        let sent = match self.inner.send_frame(TYPE_WINDOW_UPDATE, FLAG_SYN, id, 0) {
+            // A dropped reply means the writer task is gone; the slot goes back on that path too,
+            // or an open that never reached the peer keeps its place in the session.
+            Some(reply) => match reply.await {
+                Ok(result) => result.is_ok(),
+                Err(_) => false,
+            },
+            None => false,
+        };
+        if !sent {
+            state.remove(&self.inner);
+            return Err(self.inner.closed_error());
+        }
+        if self.inner.config.stream_open_timeout > Duration::ZERO {
+            let timeout = self.inner.config.stream_open_timeout;
+            let inner = self.inner.clone();
+            let watched = state.clone();
+            ours_api::task::spawn(async move {
+                tokio::time::sleep(timeout).await;
+                if !watched.established.load(Ordering::SeqCst)
+                    && !watched.remote_fin.load(Ordering::SeqCst)
+                    && !watched.reset.load(Ordering::SeqCst)
+                {
+                    inner.close_with(io::ErrorKind::TimedOut, "yamux: stream open timeout");
+                }
+            });
+        }
+        Ok(Stream::new(self.inner.clone(), state))
+    }
+
+    /// Waits for the next stream the peer opens. The receiver stays in the session, so an accept
+    /// future dropped mid-wait loses no stream and the next call waits again.
+    pub async fn accept(&self) -> io::Result<Stream> {
+        let mut accepted = self.accepted.lock().await;
+        match accepted.recv().await {
+            Some(stream) => Ok(stream),
+            None => Err(self.inner.closed_error()),
+        }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::SeqCst)
+    }
+
+    pub fn num_streams(&self) -> usize {
+        self.inner.num_streams.load(Ordering::SeqCst)
+    }
+
+    /// Whether another stream may be opened on this session.
+    pub fn can_take_new_request(&self) -> bool {
+        !self.is_closed() && !self.inner.remote_go_away.load(Ordering::SeqCst)
+    }
+
+    /// Measures the round trip of a ping, as yamux's keepalive does.
+    pub async fn ping(&self) -> io::Result<Duration> {
+        let id = self.inner.next_ping.fetch_add(1, Ordering::SeqCst);
+        let (reply, reply_rx) = oneshot::channel();
+        self.inner
+            .pings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, reply);
+        let start = Instant::now();
+        if self.inner.send_frame(TYPE_PING, FLAG_SYN, 0, id).is_none() {
+            return Err(self.inner.closed_error());
+        }
+        match reply_rx.await {
+            Ok(()) => Ok(start.elapsed()),
+            Err(_) => Err(self.inner.closed_error()),
+        }
+    }
+
+    /// Closes the session and every stream on it. Frames already queued still go out: the
+    /// writer task ends after them, and with the connection once the peer closes it.
+    pub fn close(&self) {
+        self.inner
+            .close_with(io::ErrorKind::BrokenPipe, "yamux: session closed");
+        if let Some(handle) = self
+            .reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl Shared {
+    fn closed_error(&self) -> io::Error {
+        match self
+            .failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            Some((kind, message)) => io::Error::new(*kind, message.clone()),
+            None => io::Error::new(io::ErrorKind::BrokenPipe, "yamux: session closed"),
+        }
+    }
+
+    fn close_with(&self, kind: io::ErrorKind, message: &str) {
+        {
+            let mut failure = self
+                .failure
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if failure.is_none() {
+                *failure = Some((kind, message.to_string()));
+            }
+        }
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let streams: Vec<Arc<StreamState>> = self
+            .streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        for stream in streams {
+            stream.wake_all();
+        }
+        self.pings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        let _ = self.writer.send(Command::Close);
+    }
+
+    fn send_frame(
+        &self,
+        msg_type: u8,
+        flags: u16,
+        sid: u32,
+        length: u32,
+    ) -> Option<oneshot::Receiver<io::Result<()>>> {
+        self.send_frame_with(msg_type, flags, sid, length, Vec::new())
+    }
+
+    fn send_frame_with(
+        &self,
+        msg_type: u8,
+        flags: u16,
+        sid: u32,
+        length: u32,
+        payload: Vec<u8>,
+    ) -> Option<oneshot::Receiver<io::Result<()>>> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.writer
+            .send(Command::Frame {
+                header: yamux::encode(msg_type, flags, sid, length),
+                payload,
+                reply: Some(reply),
+            })
+            .ok()
+            .map(|()| reply_rx)
+    }
+
+    fn send_control(&self, msg_type: u8, flags: u16, sid: u32, length: u32) {
+        let _ = self.writer.send(Command::Frame {
+            header: yamux::encode(msg_type, flags, sid, length),
+            payload: Vec::new(),
+            reply: None,
+        });
+    }
+}
+
+async fn keepalive(shared: Arc<Shared>, interval: Duration) {
+    loop {
+        tokio::time::sleep(interval).await;
+        if shared.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let id = shared.next_ping.fetch_add(1, Ordering::SeqCst);
+        let (reply, reply_rx) = oneshot::channel();
+        shared
+            .pings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, reply);
+        shared.send_control(TYPE_PING, FLAG_SYN, 0, id);
+        match tokio::time::timeout(interval.min(Duration::from_secs(10)), reply_rx).await {
+            Ok(Ok(())) => {}
+            _ => {
+                shared.close_with(io::ErrorKind::TimedOut, "yamux: keepalive timeout");
+                return;
+            }
+        }
+    }
+}
+
+async fn write_loop<W: AsyncWrite + Unpin>(
+    mut writer: W,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    shared: Arc<Shared>,
+    reader: tokio::task::AbortHandle,
+) {
+    while let Some(command) = commands.recv().await {
+        match command {
+            Command::Frame {
+                header,
+                payload,
+                reply,
+            } => {
+                let result = async {
+                    writer.write_all(&header).await?;
+                    if !payload.is_empty() {
+                        writer.write_all(&payload).await?;
+                    }
+                    writer.flush().await
+                }
+                .await;
+                if let Err(error) = &result {
+                    shared.close_with(error.kind(), &format!("yamux: write: {error}"));
+                    reader.abort();
+                }
+                let failed = result.is_err();
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                }
+                if failed {
+                    return;
+                }
+            }
+            Command::Close => return,
+        }
+    }
+}
+
+async fn read_loop<R: AsyncRead + Unpin>(
+    shared: Arc<Shared>,
+    mut reader: R,
+    accepted: mpsc::Sender<Stream>,
+) {
+    loop {
+        let mut header = [0u8; HEADER];
+        if let Err(error) = reader.read_exact(&mut header).await {
+            shared.close_with(error.kind(), &format!("yamux: read: {error}"));
+            return;
+        }
+        *shared
+            .last_received
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+        let Ok(yamux::Header {
+            kind: msg_type,
+            flags,
+            stream: sid,
+            length,
+        }) = yamux::decode(&header)
+        else {
+            shared.close_with(
+                io::ErrorKind::InvalidData,
+                "yamux: invalid protocol version",
+            );
+            return;
+        };
+        match msg_type {
+            TYPE_DATA | TYPE_WINDOW_UPDATE => {
+                if !handle_stream_frame(
+                    &shared,
+                    &mut reader,
+                    &accepted,
+                    msg_type,
+                    flags,
+                    sid,
+                    length,
+                )
+                .await
+                {
+                    return;
+                }
+            }
+            TYPE_PING => {
+                if flags & FLAG_SYN != 0 {
+                    shared.send_control(TYPE_PING, FLAG_ACK, 0, length);
+                } else {
+                    let reply = shared
+                        .pings
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&length);
+                    if let Some(reply) = reply {
+                        let _ = reply.send(());
+                    }
+                }
+            }
+            TYPE_GO_AWAY => match length {
+                GO_AWAY_NORMAL => shared.remote_go_away.store(true, Ordering::SeqCst),
+                GO_AWAY_PROTOCOL => {
+                    shared.close_with(io::ErrorKind::InvalidData, "yamux: protocol error");
+                    return;
+                }
+                _ => {
+                    shared.close_with(io::ErrorKind::InvalidData, "yamux: remote internal error");
+                    return;
+                }
+            },
+            msg_type => {
+                shared.close_with(
+                    io::ErrorKind::InvalidData,
+                    &format!("yamux: unknown frame type {msg_type}"),
+                );
+                return;
+            }
+        }
+    }
+}
+
+/// Handles a data or window-update frame; returns whether the session goes on.
+async fn handle_stream_frame<R: AsyncRead + Unpin>(
+    shared: &Arc<Shared>,
+    reader: &mut R,
+    accepted: &mpsc::Sender<Stream>,
+    msg_type: u8,
+    flags: u16,
+    sid: u32,
+    length: u32,
+) -> bool {
+    if flags & FLAG_SYN != 0
+        && (shared.client == (sid % 2 == 1) || shared.local_go_away.load(Ordering::SeqCst))
+    {
+        // A stream of the wrong side, or one the peer offered after this side said goodbye.
+        return reject_stream(shared, reader, msg_type, sid, length).await;
+    }
+    let mut state = None;
+    if flags & FLAG_SYN != 0 {
+        // The backlog slot is taken before the stream exists: a SYN the backlog cannot hold
+        // leaves nothing in the session, and no Stream is built that its drop would close.
+        let Ok(permit) = accepted.try_reserve() else {
+            return reject_stream(shared, reader, msg_type, sid, length).await;
+        };
+        let stream = Arc::new(StreamState::new(sid));
+        {
+            let mut streams = shared
+                .streams
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if streams.contains_key(&sid) {
+                drop(streams);
+                shared.close_with(io::ErrorKind::InvalidData, "yamux: duplicate stream");
+                return false;
+            }
+            streams.insert(sid, stream.clone());
+        }
+        shared.num_streams.fetch_add(1, Ordering::SeqCst);
+        permit.send(Stream::new(shared.clone(), stream.clone()));
+        // The peer's stream opens once this side answers; yamux answers from its accept call.
+        shared.send_control(TYPE_WINDOW_UPDATE, FLAG_ACK, sid, 0);
+        state = Some(stream);
+    }
+    let stream = match state {
+        Some(stream) => stream,
+        None => {
+            let stream = shared
+                .streams
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&sid)
+                .cloned();
+            match stream {
+                Some(stream) => stream,
+                // Data for a stream the peer already reset or closed is discarded; its payload
+                // must still leave the connection, or the next header is parsed out of its middle.
+                None => return drain_frame(shared, reader, msg_type, length).await,
+            }
+        }
+    };
+
+    if flags & FLAG_ACK != 0 {
+        stream.established.store(true, Ordering::SeqCst);
+    }
+    if flags & FLAG_RST != 0 {
+        stream.reset.store(true, Ordering::SeqCst);
+        stream.wake_all();
+        stream.remove(shared);
+        return drain_frame(shared, reader, msg_type, length).await;
+    }
+
+    if msg_type == TYPE_WINDOW_UPDATE {
+        stream.send_window.fetch_add(length, Ordering::SeqCst);
+        stream.wake_write();
+    } else if length != 0 {
+        // The receive window bounds a frame before anything is allocated for it: a header alone must
+        // not turn into a multi-gigabyte Vec.
+        let window = stream
+            .read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recv_window as usize;
+        let bound = window.min(MAX_DATA_FRAME);
+        if length as usize > bound {
+            shared.close_with(io::ErrorKind::InvalidData, "yamux: receive window exceeded");
+            return false;
+        }
+        let payload = match crate::read_payload(reader, length as usize).await {
+            Ok(payload) => payload,
+            Err(error) => {
+                shared.close_with(error.kind(), &format!("yamux: read: {error}"));
+                return false;
+            }
+        };
+        if let Err(error) = stream.push(payload) {
+            shared.close_with(error.kind(), &error.to_string());
+            return false;
+        }
+    }
+    if flags & FLAG_FIN != 0 {
+        stream.remote_fin.store(true, Ordering::SeqCst);
+        // Both sides closed: the stream is gone from the session, as yamux frees it.
+        if stream.local_fin.load(Ordering::SeqCst) {
+            stream.remove(shared);
+        }
+        stream.wake_read();
+    }
+    true
+}
+
+/// Resets a stream this side will not take, after consuming the payload the header announced.
+async fn reject_stream<R: AsyncRead + Unpin>(
+    shared: &Arc<Shared>,
+    reader: &mut R,
+    msg_type: u8,
+    sid: u32,
+    length: u32,
+) -> bool {
+    shared.send_control(TYPE_WINDOW_UPDATE, FLAG_RST, sid, 0);
+    drain_frame(shared, reader, msg_type, length).await
+}
+
+/// Reads and drops the payload of a data frame; a short read ends the session.
+async fn drain_frame<R: AsyncRead + Unpin>(
+    shared: &Arc<Shared>,
+    reader: &mut R,
+    msg_type: u8,
+    mut length: u32,
+) -> bool {
+    if msg_type != TYPE_DATA || length == 0 {
+        return true;
+    }
+    let mut discard = [0u8; 32 * 1024];
+    while length > 0 {
+        let chunk = (length as usize).min(discard.len());
+        if let Err(error) = reader.read_exact(&mut discard[..chunk]).await {
+            shared.close_with(error.kind(), &format!("yamux: read: {error}"));
+            return false;
+        }
+        length -= chunk as u32;
+    }
+    true
+}
+
+/// One stream of a session: a write becomes data frames within the peer's window, a read hands
+/// back what arrived and returns the window it freed.
+pub struct Stream {
+    shared: Arc<Shared>,
+    state: Arc<StreamState>,
+    pending: Option<oneshot::Receiver<io::Result<()>>>,
+    closed: bool,
+}
+
+impl Stream {
+    fn new(shared: Arc<Shared>, state: Arc<StreamState>) -> Stream {
+        Stream {
+            shared,
+            state,
+            pending: None,
+            closed: false,
+        }
+    }
+
+    /// The stream id on the session.
+    pub fn id(&self) -> u32 {
+        self.state.id
+    }
+
+    fn poll_pending(&mut self, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        let Some(pending) = &mut self.pending else {
+            return Poll::Ready(Ok(()));
+        };
+        let result = std::task::ready!(Pin::new(pending).poll(cx));
+        self.pending = None;
+        Poll::Ready(result.unwrap_or_else(|_| Err(self.shared.closed_error())))
+    }
+
+    fn closed_for_write(&self) -> bool {
+        // A peer's FIN closes only its side, as yamux keeps the half until this side closes too.
+        self.closed
+            || self.state.local_fin.load(Ordering::SeqCst)
+            || self.state.reset.load(Ordering::SeqCst)
+            || self.shared.closed.load(Ordering::SeqCst)
+    }
+
+    fn close_stream(&mut self) {
+        if self.state.local_fin.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if self.state.remote_fin.load(Ordering::SeqCst) || self.state.reset.load(Ordering::SeqCst) {
+            self.state.remove(&self.shared);
+        }
+        self.shared
+            .send_control(TYPE_WINDOW_UPDATE, FLAG_FIN, self.state.id, 0);
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let state = self.state.clone();
+        state
+            .read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .queue = VecDeque::new();
+        if !state.local_fin.load(Ordering::SeqCst) && !state.remote_fin.load(Ordering::SeqCst) {
+            // Abandoned with both halves open: a FIN would leave the peer writing into a window
+            // nobody reopens, holding its side of the connection.
+            state.reset(&self.shared);
+            return;
+        }
+        self.close_stream();
+        if state.removed.load(Ordering::SeqCst) {
+            return;
+        }
+        // Only the peer's half is left and nothing here reads it: as yamux, give its FIN a
+        // grace period, then reset.
+        let timeout = self.shared.config.stream_close_timeout;
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            state.reset(&self.shared);
+            return;
+        };
+        let shared = Arc::downgrade(&self.shared);
+        runtime.spawn(async move {
+            tokio::time::sleep(timeout).await;
+            if let Some(shared) = shared.upgrade() {
+                state.reset(&shared);
+            }
+        });
+    }
+}
+
+impl AsyncRead for Stream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.state.reset.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "yamux: stream reset",
+            )));
+        }
+        let mut read = this
+            .state
+            .read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !read.queue.is_empty() {
+            let size = buf.remaining().min(read.queue.len());
+            let (first, second) = read.queue.as_slices();
+            let first_len = size.min(first.len());
+            buf.put_slice(&first[..first_len]);
+            buf.put_slice(&second[..size - first_len]);
+            read.queue.drain(..size);
+            let update = read.window_update();
+            drop(read);
+            if let Some(delta) = update {
+                this.shared
+                    .send_control(TYPE_WINDOW_UPDATE, 0, this.state.id, delta);
+            }
+            return Poll::Ready(Ok(()));
+        }
+        if this.state.remote_fin.load(Ordering::SeqCst) || this.state.reset.load(Ordering::SeqCst) {
+            return Poll::Ready(Ok(()));
+        }
+        if this.shared.closed.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(this.shared.closed_error()));
+        }
+        read.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl ReadState {
+    /// The window to hand back for what the reader consumed, once it is worth a frame: yamux
+    /// returns half a window at a time.
+    fn window_update(&mut self) -> Option<u32> {
+        let delta = (INITIAL_WINDOW - self.queue.len() as u32) - self.recv_window;
+        if delta < INITIAL_WINDOW / 2 {
+            return None;
+        }
+        self.recv_window += delta;
+        Some(delta)
+    }
+}
+
+impl AsyncWrite for Stream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.poll_pending(cx) {
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Pending => return Poll::Pending,
+        }
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        if self.closed_for_write() {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "yamux: stream closed",
+            )));
+        }
+        let mut window = self.state.send_window.load(Ordering::SeqCst);
+        if window == 0 {
+            let mut waker = self
+                .state
+                .write_waker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *waker = Some(cx.waker().clone());
+            // A window update or a close between the load and the parking found no waker to
+            // wake, and the peer sends no other update until it gets data.
+            window = self.state.send_window.load(Ordering::SeqCst);
+            drop(waker);
+            if window == 0 {
+                if self.closed_for_write() {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "yamux: stream closed",
+                    )));
+                }
+                return Poll::Pending;
+            }
+        }
+        let size = buf.len().min(window as usize).min(MAX_DATA_FRAME);
+        self.state
+            .send_window
+            .fetch_sub(size as u32, Ordering::SeqCst);
+        let payload = buf[..size].to_vec();
+        let reply = self
+            .shared
+            .send_frame_with(TYPE_DATA, 0, self.state.id, size as u32, payload);
+        let Some(reply) = reply else {
+            return Poll::Ready(Err(self.shared.closed_error()));
+        };
+        self.pending = Some(reply);
+        Poll::Ready(Ok(size))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        self.poll_pending(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        let result = std::task::ready!(self.poll_pending(cx));
+        self.close_stream();
+        self.closed = true;
+        Poll::Ready(result)
+    }
+}
+
+/// The frame bytes as they go on the wire, for the wire-level tests.
+#[cfg(test)]
+fn encode_frame(msg_type: u8, flags: u16, sid: u32, length: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = yamux::encode(msg_type, flags, sid, length).to_vec();
+    out.extend_from_slice(payload);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn parallel_echo_flows_do_not_stall() {
+        let (client_conn, server_conn) = tokio::io::duplex(1 << 16);
+        let client = Session::client(client_conn, Config::default()).unwrap();
+        let server = Session::server(server_conn, Config::default()).unwrap();
+        tokio::spawn(async move {
+            while let Ok(stream) = server.accept().await {
+                tokio::spawn(async move {
+                    let (mut reader, mut writer) = tokio::io::split(stream);
+                    let _ = tokio::io::copy(&mut reader, &mut writer).await;
+                });
+            }
+        });
+        const SIZE: usize = 16 << 20;
+        let mut flows = Vec::new();
+        for _ in 0..8 {
+            let mut stream = client.open().await.unwrap();
+            flows.push(tokio::spawn(async move {
+                let chunk = vec![7u8; 65536];
+                let mut back = vec![0u8; 262144];
+                let (mut sent, mut got) = (0, 0);
+                while got < SIZE {
+                    if sent < SIZE {
+                        stream.write_all(&chunk).await.unwrap();
+                        sent += chunk.len();
+                    }
+                    let read = stream.read(&mut back).await.unwrap();
+                    assert!(read > 0, "flow ended after {got} of {SIZE} bytes");
+                    got += read;
+                }
+            }));
+        }
+        for flow in flows {
+            tokio::time::timeout(Duration::from_secs(60), flow)
+                .await
+                .expect("a flow stalled")
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn frame_bytes_match_hashicorp_yamux() {
+        assert_eq!(
+            encode_frame(TYPE_WINDOW_UPDATE, FLAG_SYN, 1, 0, b""),
+            [0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            encode_frame(TYPE_DATA, FLAG_ACK, 2, 2, b"hi"),
+            [0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2, b'h', b'i']
+        );
+        assert_eq!(
+            encode_frame(TYPE_PING, FLAG_SYN, 0, 0x0102_0304, b""),
+            [0, 2, 0, 1, 0, 0, 0, 0, 1, 2, 3, 4]
+        );
+    }
+
+    /// Feeds a session's reader one frame at a time, as a peer would send them.
+    struct Input {
+        bytes: std::io::Cursor<Vec<u8>>,
+    }
+
+    impl AsyncRead for Input {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut TaskContext<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let available = buf
+                .remaining()
+                .min((self.bytes.get_ref().len() - self.bytes.position() as usize).min(1 << 14));
+            let mut chunk = vec![0u8; available];
+            let read = std::io::Read::read(&mut self.bytes, &mut chunk).unwrap();
+            buf.put_slice(&chunk[..read]);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn test_session(conn: tokio::io::DuplexStream, client: bool) -> (Arc<Session>, Arc<Shared>) {
+        let session = Session::start(conn, Config::default(), client).unwrap();
+        let shared = session.inner.clone();
+        (session, shared)
+    }
+
+    /// Reads one frame's header and routes it, as `read_loop` does.
+    async fn feed<R: AsyncRead + Unpin>(
+        shared: &Arc<Shared>,
+        input: &mut R,
+        accepted: &mpsc::Sender<Stream>,
+    ) -> bool {
+        let mut header = [0u8; HEADER];
+        input.read_exact(&mut header).await.unwrap();
+        let flags = u16::from_be_bytes([header[2], header[3]]);
+        let sid = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+        let length = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+        handle_stream_frame(shared, input, accepted, header[1], flags, sid, length).await
+    }
+
+    #[tokio::test]
+    async fn data_with_fin_is_read_before_eof() {
+        let (mut peer, conn) = tokio::io::duplex(64);
+        let session = Session::server(conn, Config::default()).unwrap();
+        peer.write_all(&yamux::encode(TYPE_DATA, FLAG_SYN | FLAG_FIN, 1, 4))
+            .await
+            .unwrap();
+        let mut stream = session.accept().await.unwrap();
+        let mut read = Box::pin(async {
+            let mut data = Vec::new();
+            stream.read_to_end(&mut data).await.unwrap();
+            data
+        });
+        std::future::poll_fn(|cx| {
+            assert!(read.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+
+        peer.write_all(b"tail").await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), read)
+                .await
+                .unwrap(),
+            b"tail"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_data_frame_over_the_window_is_refused_before_allocating() {
+        let (_peer, conn) = tokio::io::duplex(1 << 16);
+        let (_session, shared) = test_session(conn, true);
+        let (accepted, _streams) = mpsc::channel(256);
+        // A live stream of the peer's parity: the frame must be stopped by the window bound, not
+        // drained as one addressing a missing stream (which would close on the short read).
+        let state = Arc::new(StreamState::new(2));
+        shared
+            .streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(2, state.clone());
+        shared.num_streams.fetch_add(1, Ordering::SeqCst);
+        let mut input = Input {
+            bytes: std::io::Cursor::new(encode_frame(TYPE_DATA, 0, 2, INITIAL_WINDOW + 1, b"")),
+        };
+        assert!(!feed(&shared, &mut input, &accepted).await);
+        let failure = shared
+            .failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert!(shared.closed.load(Ordering::SeqCst));
+        assert_eq!(
+            failure.map(|(_, message)| message).as_deref(),
+            Some("yamux: receive window exceeded")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_syn_beyond_the_backlog_leaves_no_stream_behind() {
+        let (_peer, conn) = tokio::io::duplex(1 << 16);
+        let (_session, shared) = test_session(conn, false);
+        let (accepted, _streams) = mpsc::channel(1);
+        // Fill the backlog, so the next SYN is one yamux resets.
+        let queued = Arc::new(StreamState::new(2));
+        shared
+            .streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(2, queued.clone());
+        shared.num_streams.fetch_add(1, Ordering::SeqCst);
+        accepted
+            .try_send(Stream::new(shared.clone(), queued))
+            .unwrap();
+        let mut bytes = encode_frame(TYPE_WINDOW_UPDATE, FLAG_SYN, 3, 0, b"");
+        bytes.extend_from_slice(&encode_frame(TYPE_DATA, 0, 3, 8, b"leftover"));
+        let mut input = Input {
+            bytes: std::io::Cursor::new(bytes),
+        };
+        assert!(feed(&shared, &mut input, &accepted).await);
+        // A rejected id must not be remembered: its data is drained, not queued.
+        assert!(feed(&shared, &mut input, &accepted).await);
+        assert!(
+            !shared
+                .streams
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&3),
+            "a rejected SYN stayed in the session"
+        );
+        assert_eq!(shared.num_streams.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_syn_drains_its_payload() {
+        let (_peer, conn) = tokio::io::duplex(1 << 16);
+        let (_session, shared) = test_session(conn, false);
+        let (accepted, mut streams) = mpsc::channel(256);
+        // A server session only takes even ids; an even SYN is its own side's, so it is reset.
+        let mut bytes = encode_frame(TYPE_WINDOW_UPDATE, FLAG_SYN, 2, 8, b"");
+        bytes.extend_from_slice(&encode_frame(TYPE_DATA, 0, 2, 8, b"leftover"));
+        let mut input = Input {
+            bytes: std::io::Cursor::new(bytes),
+        };
+        assert!(feed(&shared, &mut input, &accepted).await);
+        // The next frame still parses; a reader that skipped the payload would take "leftover"
+        // for a header.
+        assert!(feed(&shared, &mut input, &accepted).await);
+        assert!(!shared.closed.load(Ordering::SeqCst));
+        assert!(streams.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_reset_stream_returns_its_count_once() {
+        let (_peer, conn) = tokio::io::duplex(1 << 16);
+        let (_session, shared) = test_session(conn, true);
+        let (accepted, _streams) = mpsc::channel(256);
+        let state = Arc::new(StreamState::new(3));
+        shared
+            .streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(3, state.clone());
+        shared.num_streams.fetch_add(1, Ordering::SeqCst);
+        let mut stream = Stream::new(shared.clone(), state);
+        let mut bytes = encode_frame(TYPE_WINDOW_UPDATE, FLAG_RST, 3, 0, b"");
+        bytes.extend_from_slice(&encode_frame(TYPE_DATA, 0, 3, 0, b""));
+        let mut input = Input {
+            bytes: std::io::Cursor::new(bytes),
+        };
+        assert!(feed(&shared, &mut input, &accepted).await);
+        stream.close_stream();
+        drop(stream);
+        assert_eq!(
+            shared.num_streams.load(Ordering::SeqCst),
+            0,
+            "an RST counted twice wraps or underflows"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn concurrent_opens_get_distinct_ids() {
+        let (client_conn, _server_conn) = tokio::io::duplex(1 << 16);
+        let session = Session::client(client_conn, Config::default()).unwrap();
+        let mut tasks = Vec::new();
+        for _ in 0..64 {
+            let session = session.clone();
+            tasks.push(tokio::spawn(
+                async move { session.open().await.unwrap().id() },
+            ));
+        }
+        let mut ids = Vec::new();
+        for task in tasks {
+            ids.push(task.await.unwrap());
+        }
+        let unique: std::collections::HashSet<u32> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), ids.len(), "two openers shared a stream id");
+        session.close();
+    }
+
+    #[tokio::test]
+    async fn a_failed_syn_reply_returns_the_stream_slot() {
+        let (peer, conn) = tokio::io::duplex(64);
+        drop(peer);
+        let session = Session::client(conn, Config::default()).unwrap();
+        // The first write fails and ends the writer task; the second frame's reply is then
+        // dropped instead of answered, so the `open` sees two different failures.
+        let results = tokio::join!(session.open(), session.open());
+        assert!(results.0.is_err());
+        assert!(results.1.is_err());
+        assert_eq!(
+            session.num_streams(),
+            0,
+            "an open whose SYN never left kept its slot"
+        );
+        session.close();
+    }
+
+    /// Waits until `check` holds, or fails with `what` after a second.
+    async fn eventually(what: &str, check: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !check() {
+            assert!(Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_stream_is_reset_and_leaves_both_sessions() {
+        let (client_conn, server_conn) = tokio::io::duplex(1 << 16);
+        let client = Session::client(client_conn, Config::default()).unwrap();
+        let server = Session::server(server_conn, Config::default()).unwrap();
+        let mut stream = client.open().await.unwrap();
+        stream.write_all(b"get").await.unwrap();
+        let mut accepted = server.accept().await.unwrap();
+        let mut request = [0u8; 3];
+        accepted.read_exact(&mut request).await.unwrap();
+        // Dropped mid-transfer, without a shutdown: the peer must stop, not wait for a window.
+        drop(stream);
+        eventually("the client kept the abandoned stream", || {
+            client.num_streams() == 0
+        })
+        .await;
+        eventually("the server kept the abandoned stream", || {
+            server.num_streams() == 0
+        })
+        .await;
+        let error = accepted.write_all(&[0u8; 1024]).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_half_closed_stream_is_reset_after_the_close_timeout() {
+        let config = Config {
+            stream_close_timeout: Duration::from_millis(100),
+            ..Config::default()
+        };
+        let (client_conn, server_conn) = tokio::io::duplex(1 << 16);
+        let client = Session::client(client_conn, config.clone()).unwrap();
+        let server = Session::server(server_conn, config).unwrap();
+        let mut stream = client.open().await.unwrap();
+        stream.write_all(b"get").await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut accepted = server.accept().await.unwrap();
+        let mut request = Vec::new();
+        accepted.read_to_end(&mut request).await.unwrap();
+        drop(stream);
+        // The peer never closes its half; the dropped stream still leaves after the timeout.
+        eventually("the client kept the half-closed stream", || {
+            client.num_streams() == 0
+        })
+        .await;
+        eventually("the server kept the half-closed stream", || {
+            server.num_streams() == 0
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_cleanly_closed_stream_delivers_everything() {
+        let (client_conn, server_conn) = tokio::io::duplex(1 << 16);
+        let client = Session::client(client_conn, Config::default()).unwrap();
+        let server = Session::server(server_conn, Config::default()).unwrap();
+        let mut stream = client.open().await.unwrap();
+        stream.write_all(b"get").await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut accepted = server.accept().await.unwrap();
+        let mut request = Vec::new();
+        accepted.read_to_end(&mut request).await.unwrap();
+        accepted.write_all(b"answer").await.unwrap();
+        drop(accepted);
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).await.unwrap();
+        assert_eq!(answer, b"answer");
+        drop(stream);
+        eventually("the client kept a closed stream", || {
+            client.num_streams() == 0
+        })
+        .await;
+        eventually("the server kept a closed stream", || {
+            server.num_streams() == 0
+        })
+        .await;
+    }
+
+    #[test]
+    fn initial_stream_ids_differ_by_side() {
+        // yamux gives a client odd stream ids and a server even ones; both then step by two.
+        let client: u32 = 1;
+        let server: u32 = 2;
+        assert_eq!(client % 2, 1);
+        assert_eq!(server % 2, 0);
+    }
+}

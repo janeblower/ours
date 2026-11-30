@@ -1,0 +1,67 @@
+[package]
+name = "ours-mod-trojan"
+description = "The Trojan inbound and outbound of ours, over TLS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-config.workspace = true
+ours-proto = { workspace = true, features = ["decoy", "fallback", "users"] }
+ours-wire = { workspace = true, features = ["addr"] }
+ours-runtime.workspace = true
+ours-codec.workspace = true
+ours-json.workspace = true
+ours-api.workspace = true
+ours-bufpool.workspace = true
+ours-transport-api.workspace = true
+ours-net-sys.workspace = true
+ours-tls13.workspace = true
+ours-tls-options.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[dev-dependencies]
+ours-mod-transport.workspace = true
+ours-mod-tls.workspace = true
+ours-mod-dial.workspace = true
+ours-mod-mux = { workspace = true, features = ["default"] }
+ours-testkit.workspace = true
+ours-mod-dispatch.workspace = true
+ours-mod-cache = { workspace = true, features = ["persistence"] }
+ours-kernel.workspace = true
+ours-mod-dns = { workspace = true, features = ["hosts", "local"] }
+ours-mod-direct.workspace = true
+ours-mod-router.workspace = true
+ours-native-config.workspace = true
+ours-mod-transport-grpc.workspace = true
+ours-mod-transport-http.workspace = true
+ours-mod-transport-httpupgrade.workspace = true
+ours-mod-transport-ws.workspace = true
+ours-mod-transport-xhttp.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true
+
+[features]
+default = ["tls", "mux", "mux-smux", "mux-yamux", "mux-h2", "mux-xray", "mux-brutal", "mux-padding"]
+mux = ["ours-wire/sing-mux"]
+mux-smux = ["mux"]
+mux-yamux = ["mux"]
+mux-h2 = ["mux"]
+mux-xray = ["mux"]
+mux-brutal = ["mux"]
+mux-padding = ["mux"]
+
+tls = ["ours-mod-tls/implementation"]
+unstable-ktls = ["tls", "ours-mod-tls/unstable-ktls", "ours-tls13/unstable-ktls"]
+
+[[test]]
+name = "trojan"
+required-features = ["tls"]

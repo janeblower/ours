@@ -1,0 +1,29 @@
+[package]
+name = "ours-alloc"
+description = "The global allocator of ours: jemalloc with the options it runs with, or mimalloc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+# musl's malloc keeps one lock per process and hands memory back to the kernel group by group;
+# jemalloc is the default allocator where it is well tested. Elsewhere (MIPS) the system one stays.
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+tikv-jemallocator = { version = "0.6", optional = true }
+mimalloc = { version = "0.1", default-features = false, optional = true }
+
+[features]
+# The jemalloc allocator on x86_64 and aarch64; without it, or on other targets, the system one.
+jemalloc = ["dep:tikv-jemallocator"]
+# mimalloc in place of jemalloc when both are on; it takes more memory idle and per connection.
+mimalloc = ["dep:mimalloc"]
+
+# The workspace forbids unsafe code; jemalloc takes its options from an exported symbol.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

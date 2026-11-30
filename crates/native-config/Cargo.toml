@@ -1,0 +1,56 @@
+[package]
+name = "ours-native-config"
+description = "Loads the native YAML configuration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-codec.workspace = true
+ours-api.workspace = true
+ours-config.workspace = true
+ours-json.workspace = true
+ours-yaml.workspace = true
+
+[dev-dependencies]
+ours-http-config.workspace = true
+ours-dns-types = { workspace = true, features = ["records"] }
+ours-kernel.workspace = true
+ours-mod-mux = { workspace = true, features = ["default"] }
+ours-mod-tls.workspace = true
+ours-tls-options.workspace = true
+ours-mod-dial.workspace = true
+ours-mod-tproxy.workspace = true
+ours-mod-router = { workspace = true, features = ["rule-conditions"] }
+ours-mod-rule-process.workspace = true
+ours-mod-subscriptions = { workspace = true, features = ["runtime"] }
+ours-mod-ntp.workspace = true
+ours-mod-cache.workspace = true
+ours-mod-dns.workspace = true
+ours-mod-group = { workspace = true, features = ["probe"] }
+ours-mod-shadowtls.workspace = true
+ours-mod-anytls.workspace = true
+ours-mod-hysteria.workspace = true
+ours-mod-hysteria2.workspace = true
+ours-mod-shadowsocks.workspace = true
+ours-mod-trojan.workspace = true
+ours-mod-tuic.workspace = true
+ours-mod-vless.workspace = true
+ours-mod-socks.workspace = true
+ours-mod-http.workspace = true
+ours-mod-mixed.workspace = true
+ours-proto = { workspace = true, features = ["http-server", "socks-server"] }
+ours-mod-direct.workspace = true
+ours-mod-transport.workspace = true
+ours-mod-transport-grpc.workspace = true
+ours-mod-transport-http.workspace = true
+ours-mod-transport-httpupgrade.workspace = true
+ours-mod-transport-ws.workspace = true
+ours-mod-transport-xhttp.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "ours-mod-tproxy"
+description = "The tproxy inbound of ours"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-config.workspace = true
+ours-runtime.workspace = true
+ours-codec.workspace = true
+ours-json.workspace = true
+ours-api.workspace = true
+ours-relay.workspace = true
+ours-net-sys.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

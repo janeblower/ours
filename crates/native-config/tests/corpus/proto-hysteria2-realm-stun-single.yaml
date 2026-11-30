@@ -1,0 +1,19 @@
+inbounds:
+  in:
+    hysteria2:
+      listen: 127.0.0.1:1080
+      realm:
+        server_url: u
+        realm_id: r
+        stun_servers: stun.example.com
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

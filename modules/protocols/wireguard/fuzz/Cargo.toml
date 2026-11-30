@@ -1,0 +1,23 @@
+[package]
+name = "ours-wireguard-endpoint-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ours-mod-wireguard = { path = ".." }
+ours-wireguard = { path = "../../../../libs/wireguard" }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "nat"
+path = "fuzz_targets/nat.rs"
+test = false
+doc = false
+bench = false

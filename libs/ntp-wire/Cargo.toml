@@ -1,0 +1,16 @@
+[package]
+name = "ours-ntp-wire"
+description = "The SNTP packet, what an exchange with a server says about its clock, and the time of the process by it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-atomic64.workspace = true
+
+[lints]
+workspace = true

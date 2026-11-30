@@ -1,0 +1,20 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+dns:
+  upstreams:
+    t:
+      dot: 1.1.1.1
+      tls:
+        sni: one.one.one.one
+        insecure: true
+  final:
+    upstream: t
+
+reload:
+  connections: reroute_changed

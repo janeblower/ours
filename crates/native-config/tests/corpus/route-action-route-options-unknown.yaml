@@ -1,0 +1,17 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        domain: a
+      do:
+        options:
+          udp:
+            connect: true
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

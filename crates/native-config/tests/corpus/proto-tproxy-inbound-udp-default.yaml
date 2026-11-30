@@ -1,0 +1,19 @@
+inbounds:
+  in:
+    tproxy:
+      listen: 127.0.0.1:1080
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

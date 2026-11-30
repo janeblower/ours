@@ -1,0 +1,23 @@
+{
+  "type": "wireguard",
+  "tag": "wg-laptop",
+  "address": [
+    "10.8.0.3/32",
+    "fd00::3/128"
+  ],
+  "private_key": "YFsKGxxS1VBXFikmJUj5Mfq8BALT2DfVqqvlaB9yp34=",
+  "mtu": 1420,
+  "peers": [
+    {
+      "address": "vpn.example.com",
+      "port": 51820,
+      "public_key": "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=",
+      "pre_shared_key": "YFsKGxxS1VBXFikmJUj5Mfq8BALT2DfVqqvlaB9yp34=",
+      "allowed_ips": [
+        "0.0.0.0/0",
+        "::/0"
+      ],
+      "persistent_keepalive_interval": 25
+    }
+  ]
+}

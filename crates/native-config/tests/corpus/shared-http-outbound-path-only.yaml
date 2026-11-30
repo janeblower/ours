@@ -1,0 +1,12 @@
+outbounds:
+  http:
+    http:
+      server: proxy.example.com:8080
+      path: /proxy
+
+route:
+  final:
+    outbound: http
+
+reload:
+  connections: reroute_changed

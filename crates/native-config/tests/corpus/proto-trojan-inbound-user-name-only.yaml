@@ -1,0 +1,18 @@
+inbounds:
+  in:
+    trojan:
+      listen: 127.0.0.1:1080
+      users:
+        - name: "n"
+          password: ""
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

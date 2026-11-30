@@ -1,0 +1,22 @@
+{
+  "log": { "level": "debug" },
+  "inbounds": [
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "0.0.0.0", "listen_port": 7895, "network": ["tcp", "udp"] }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "direct" },
+    { "type": "block", "tag": "block" }
+  ],
+  "route": {
+    "find_process": true,
+    "find_neighbor": true,
+    "dhcp_lease_files": ["/run/proxy/dhcp.leases"],
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
+      { "source_mac_address": "02:42:0a:c8:01:0a", "action": "reject" },
+      { "source_hostname": "blocked-client", "action": "reject" }
+    ],
+    "final": "direct"
+  }
+}

@@ -1,0 +1,45 @@
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+  anytls-in:
+    anytls:
+      listen: 0.0.0.0:8443
+      users:
+        - name: user
+          password: 8JCsPssfgS8
+      padding_scheme: [stop=4, 0=20-40, 1=100-300, "2=300-500,c,500-900", "3=50-60,400-600"]
+      tls:
+        sni: example.com
+        certificate_path: /scenario/server.pem
+        key_path: /scenario/server.key
+
+outbounds:
+  proxy:
+    anytls:
+      server: 127.0.0.1:8443
+      password: 8JCsPssfgS8
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        inbound: anytls-in
+      to:
+        outbound: direct
+  final:
+    outbound: proxy
+
+reload:
+  connections: reroute_changed

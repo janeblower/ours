@@ -1,0 +1,13 @@
+[package]
+name = "ours-bufpool"
+description = "Packet and stream buffers with room in front, taken from and returned to a pool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

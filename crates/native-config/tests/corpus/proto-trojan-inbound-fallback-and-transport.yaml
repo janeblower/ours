@@ -1,0 +1,20 @@
+inbounds:
+  trojan:
+    trojan:
+      listen: ":443"
+      fallbacks:
+        - server: 127.0.0.1:8080
+      transport:
+        httpupgrade:
+          path: /up
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

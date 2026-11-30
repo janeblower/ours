@@ -1,0 +1,40 @@
+log:
+  level: debug
+
+inbounds:
+  in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+  http-backend:
+    http:
+      listen: 127.0.0.1:18080
+
+outbounds:
+  bad:
+    http:
+      server: 127.0.0.1:18080
+  good:
+    direct:
+
+groups:
+  choice:
+    members: [bad, good]
+    rank:
+      manual:
+        default: bad
+
+route:
+  rules:
+    - match:
+        inbound: http-backend
+      to:
+        outbound: good
+  final:
+    group: choice
+
+reload:
+  connections: reroute_changed

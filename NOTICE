@@ -1,0 +1,165 @@
+ours
+Copyright (C) 2026 Jyn
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with this program (the
+file LICENSE). If not, see <https://www.gnu.org/licenses/>.
+
+ours is an independent project, not affiliated with or endorsed by the authors of sing-box,
+Xray-core or any other project named below. Their names appear only to describe compatibility
+with their configuration and wire formats, and to credit them here.
+
+
+Origin of the code
+------------------
+
+Parts of ours were written with the source code of the projects below at hand: protocol
+behaviour, option structures, constants, message texts and test vectors follow them, and many
+files name the upstream file they follow in their header. Files described as ported translate
+an upstream file into Rust. Test data copied from upstream test suites says so where it is
+used. The license texts of the projects under licenses other than GPL-3.0 are in LICENSES/, with
+their copyright lines; they apply to the files of ours named under each project.
+
+sing-box
+  https://github.com/SagerNet/sing-box
+  Copyright (C) 2022 by nekohasekai <contact-sagernet@sekai.icu>
+  GPL-3.0-or-later
+  Option structures (crates/api/src/options, crates/dns-types), routing and DNS rules
+  (modules/routing, modules/dns), inbounds and outbounds (modules/protocols), transports
+  (modules/transports), TLS options and kTLS (modules/system/tls, libs/tls13), cache file,
+  NTP and dial options (modules/system), the HTTP client (crates/http, libs/http-client),
+  sniffing (libs/sniff), rule-set files (libs/srs); test vectors from its test suite
+  (libs/sniff/tests, libs/srs/tests, modules/routing/router/tests,
+  modules/protocols/shadowsocks/tests).
+
+sing, sing-quic, sing-mux, sing-tun, sing-vmess, sing-shadowsocks, sing-shadowtls, sing-anytls
+  https://github.com/SagerNet
+  Copyright (C) 2022 by nekohasekai <contact-sagernet@sekai.icu>
+  GPL-3.0-or-later
+  libs/ntp-wire (ported from sing common/ntp), libs/json, libs/srs, crates/uot;
+  modules/protocols: hysteria, hysteria2 and tuic (sing-quic), mux (sing-mux), tun (sing-tun),
+  vless and trojan (sing-vmess), shadowsocks, shadowtls, anytls.
+
+Xray-core
+  https://github.com/XTLS/Xray-core
+  Copyright the Xray-core authors
+  MPL-2.0, LICENSES/Xray-core.txt
+  libs/vlessenc (VLESS encryption), modules/transports/xhttp, Xray mux.cool and XUDP in
+  modules/protocols/mux, XTLS Vision in modules/protocols/vless, libs/geodat.
+
+REALITY
+  https://github.com/XTLS/REALITY
+  Copyright (c) 2023 RPRX
+  MPL-2.0, LICENSES/REALITY.txt
+  libs/tls13/src/reality.rs, the REALITY server in modules/system/tls.
+
+uTLS
+  https://github.com/refraction-networking/utls, https://github.com/metacubex/utls
+  Copyright (c) 2009 The Go Authors
+  BSD-3-Clause, LICENSES/utls.txt
+  ClientHello fingerprints and the REALITY client in libs/tls13.
+
+miekg/dns
+  https://github.com/miekg/dns
+  Copyright (c) 2009, The Go Authors. Extensions copyright (c) 2011, Miek Gieben.
+  BSD-3-Clause, LICENSES/miekg-dns.txt
+  crates/dns-types/src/options/record.rs (a port of the record parser and printer of v1.1.72),
+  libs/dns-wire.
+
+beevik/ntp
+  https://github.com/beevik/ntp
+  Copyright 2015-2017 Brett Vickers
+  BSD-2-Clause, LICENSES/beevik-ntp.txt
+  libs/ntp-wire, through sing common/ntp.
+
+Go
+  https://github.com/golang/go
+  Copyright 2009 The Go Authors
+  BSD-3-Clause, LICENSES/Go.txt
+  Number, address and duration parsing in libs/codec, libs/json (encoding/json), response
+  writing in modules/protocols/http (net/http), number formatting in
+  crates/dns-types/src/options/record.rs.
+
+succinct
+  https://github.com/openacid/succinct
+  Copyright (c) 2020 openacid
+  MIT, LICENSES/succinct.txt
+  libs/srs/src/succinct.rs, through sing common/domain.
+
+Hysteria
+  https://github.com/apernet/hysteria
+  Copyright 2023 Toby
+  MIT, LICENSES/hysteria.txt
+  Brutal congestion control in libs/quinn-ext, through sing-quic.
+
+wireguard-go, amneziawg-go
+  https://github.com/WireGuard/wireguard-go, https://github.com/amnezia-vpn/amneziawg-go
+  Copyright (C) 2017-2025 WireGuard LLC
+  MIT, LICENSES/wireguard-go.txt
+  libs/wireguard (offload.rs follows tun_offload_linux.go, awg.rs and ciphers.rs amneziawg-go); transport cipher negotiation follows the feat/aes-gcm branch of
+  github.com/janeblower/amneziawg-go.
+
+gobwas/ws
+  https://github.com/gobwas/ws (as https://github.com/sagernet/ws)
+  Copyright (c) 2017-2021 Sergey Kamardin <gobwas@gmail.com>
+  MIT, LICENSES/gobwas-ws.txt
+  WebSocket framing in modules/transports/ws.
+
+
+Files that follow Xray-core and REALITY
+---------------------------------------
+
+VLESS encryption, XHTTP, mux.cool, XUDP, XTLS Vision and REALITY have no specification but the
+code of Xray-core and REALITY, so the files of ours named under them follow that code in
+protocol behaviour, thresholds, option names and the order of the exchange. They are written
+anew in Rust, not translated: no Go source of either project is copied into them. ours
+therefore takes them as an independent implementation of those protocols, licensed, like the
+rest of ours, under GPL-3.0-or-later alone.
+
+
+Bundled data and test fixtures
+------------------------------
+
+The embedded TLS trust stores are described in modules/system/tls/roots/README.md.
+The exact upstream snapshots of the two PEM files are unverified.
+
+The uTLS ClientHello and Xray REALITY fixtures in libs/tls13/src/testdata/ are described
+in libs/tls13/src/fixtures.rs and libs/tls13/src/reality.rs, respectively. The tests in
+libs/srs/tests, modules/routing/router/tests, and modules/protocols/shadowsocks/tests
+document the fixtures produced using sing-box 1.14.4.
+
+The subscription fixtures in modules/config/subscriptions/tests/data were adapted
+from janeblower/sing-box-forkop parser/testdata with addresses and credentials replaced. The
+corresponding .expected.json files are generated by the ours subscription tests.
+The dashboard rule-set source and license are recorded in tests/dashboard/rule-sets/.
+The small GeoIP and GeoSite test datasets under libs/geodat/tests/data/ were added
+with the initial reader implementation.
+
+
+Bundled libraries
+-----------------
+
+Linked into the binary as built by default, besides the Rust crates of Cargo.lock:
+
+jemalloc
+  https://github.com/jemalloc/jemalloc (through the tikv-jemallocator crate, MIT OR Apache-2.0)
+  Copyright (C) 2002-present Jason Evans <jasone@canonware.com>.
+  Copyright (C) 2007-2012 Mozilla Foundation.
+  Copyright (C) 2009-present Facebook, Inc.
+  BSD-2-Clause
+  The global allocator on x86_64 and aarch64 (feature `jemalloc`).
+
+Linked only when built with the optional feature `mimalloc`:
+
+mimalloc
+  https://github.com/microsoft/mimalloc (through the mimalloc and libmimalloc-sys crates, MIT)
+  Copyright (c) 2018-2025 Microsoft Corporation, Daan Leijen
+  MIT
+  The global allocator on x86_64 and aarch64 in place of jemalloc.

@@ -1,0 +1,11 @@
+outbounds:
+  socks:
+    socks:
+      server: a:1080
+
+route:
+  final:
+    outbound: socks
+
+reload:
+  connections: reroute_changed

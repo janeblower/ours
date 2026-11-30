@@ -1,0 +1,53 @@
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "0.0.0.0", "listen_port": 7895, "network": ["tcp", "udp"] },
+    {
+      "type": "vless", "tag": "reality-in", "listen": "0.0.0.0", "listen_port": 8443,
+      "users": [{ "name": "user", "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811" }],
+      "tls": {
+        "enabled": true, "server_name": "example.com",
+        "reality": {
+          "enabled": true, "handshake": { "server": "127.0.0.1", "server_port": 8444 },
+          "private_key": "WOmdL6BqBzE3Wvxv2UGJs46oooZ6xqEGH07IaW_T9mM", "short_id": ["0123456789abcdef"], "max_time_difference": "1m"
+        }
+      }
+    },
+    {
+      "type": "http", "tag": "site", "listen": "127.0.0.1", "listen_port": 8444,
+      "tls": { "enabled": true, "certificate_path": "/scenario/chain.pem", "key_path": "/scenario/server.key" }
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "vless", "tag": "chrome", "server": "127.0.0.1", "server_port": 8443, "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811",
+      "tls": {
+        "enabled": true, "server_name": "example.com", "utls": { "enabled": true, "fingerprint": "chrome" },
+        "reality": { "enabled": true, "public_key": "ReL2_LTF3ypm_gkvHWH1zjNUHcRan0JOVDY_LkPn7wU", "short_id": "0123456789abcdef" }
+      }
+    },
+    {
+      "type": "vless", "tag": "firefox", "server": "127.0.0.1", "server_port": 8443, "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811",
+      "tls": {
+        "enabled": true, "server_name": "example.com", "utls": { "enabled": true, "fingerprint": "firefox" },
+        "reality": { "enabled": true, "public_key": "ReL2_LTF3ypm_gkvHWH1zjNUHcRan0JOVDY_LkPn7wU", "short_id": "0123456789abcdef" }
+      }
+    },
+    {
+      "type": "vless", "tag": "wrong-key", "server": "127.0.0.1", "server_port": 8443, "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811",
+      "tls": {
+        "enabled": true, "server_name": "example.com", "utls": { "enabled": true, "fingerprint": "chrome" },
+        "reality": { "enabled": true, "public_key": "ReL2_LTF3ypm_gkvHWH1zjNUHcRan0JOVDY_LkPn7wU", "short_id": "0123456789abcdef" }
+      }
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rules": [
+      { "inbound": ["reality-in", "site"], "outbound": "direct" },
+      { "port": 8080, "outbound": "firefox" },
+      { "port": 5201, "outbound": "wrong-key" }
+    ],
+    "final": "chrome"
+  }
+}

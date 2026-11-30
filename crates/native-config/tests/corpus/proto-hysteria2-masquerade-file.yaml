@@ -1,0 +1,18 @@
+inbounds:
+  in:
+    hysteria2:
+      listen: 127.0.0.1:1080
+      masquerade:
+        type: file
+        directory: /srv/www
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

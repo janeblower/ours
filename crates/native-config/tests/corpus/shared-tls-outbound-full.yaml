@@ -1,0 +1,42 @@
+outbounds:
+  http:
+    http:
+      server: a:443
+      tls:
+        engine: go
+        disable_sni: true
+        sni: example.com
+        insecure: true
+        alpn: h2
+        min_version: "1.2"
+        max_version: "1.3"
+        cipher_suites: [TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256]
+        curve_preferences: X25519MLKEM768
+        certificate: CERT
+        certificate_path: /ca.pem
+        certificate_public_key_sha256: n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=
+        client:
+          certificate: [C1, C2]
+          certificate_path: /cc.pem
+          key: KEY
+          key_path: /ck.pem
+        fragment:
+          packet: true
+          fallback_delay: 500ms
+          record: true
+        spoof:
+          sni: www.bing.com
+          method: wrong-sequence
+        ktls:
+          tx: true
+          rx: true
+        handshake_timeout: 15s
+        utls:
+          fingerprint: chrome
+
+route:
+  final:
+    outbound: http
+
+reload:
+  connections: reroute_changed

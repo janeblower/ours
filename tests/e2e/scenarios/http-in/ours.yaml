@@ -1,0 +1,21 @@
+log:
+  level: info
+
+inbounds:
+  http-in:
+    http:
+      listen: 0.0.0.0:7895
+      users:
+        - username: user
+          password: pass
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

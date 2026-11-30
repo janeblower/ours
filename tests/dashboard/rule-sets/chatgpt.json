@@ -1,0 +1,14 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "domain_suffix": [
+        "chatgpt.com",
+        "chat.com",
+        "openai.com",
+        "oaistatic.com",
+        "oaiusercontent.com"
+      ]
+    }
+  ]
+}

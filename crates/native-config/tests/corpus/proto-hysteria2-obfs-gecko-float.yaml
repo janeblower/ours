@@ -1,0 +1,18 @@
+inbounds:
+  in:
+    hysteria2:
+      listen: 127.0.0.1:1080
+      obfs:
+        gecko:
+          min_packet_size: 100
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,381 @@
+//! An append-only file of records, each with its length and CRC. Reading stops at the first
+//! record that does not check out, so a write cut short loses only itself. Once the file grows
+//! well past what its owner holds, it is written anew from the owner's snapshot.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, Weak};
+
+use tracing::warn;
+
+const MAGIC: &[u8; 4] = b"SBCJ";
+const VERSION: u8 = 1;
+const HEADER: usize = 8;
+/// Below this much growth a rewrite is not worth it.
+const MIN_GROWTH: u64 = 64 * 1024;
+
+/// What a journal holds, so one is never read as another: its owner's tag for it.
+pub type Kind = u8;
+
+/// Whoever keeps the state a journal writes down.
+pub trait Snapshot: Send + Sync {
+    /// Records that rebuild the whole state when read back in order.
+    fn snapshot(&self) -> Vec<Vec<u8>>;
+}
+
+pub struct Journal {
+    path: PathBuf,
+    kind: Kind,
+    /// Every record goes to the file as it comes, not on the next flush.
+    immediate: bool,
+    state: Mutex<State>,
+    owner: Mutex<Option<Weak<dyn Snapshot>>>,
+    maintenance: Mutex<()>,
+}
+
+struct State {
+    file: File,
+    pending: Vec<u8>,
+    /// The file's size with the pending records.
+    size: u64,
+    /// The file's size when it was last written anew.
+    base: u64,
+    damaged_tail: bool,
+}
+
+impl State {
+    fn write_pending(&mut self, path: &Path) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let offset = self.size - self.pending.len() as u64;
+        let result = (|| {
+            if self.damaged_tail {
+                self.file.set_len(offset)?;
+            }
+            self.file.write_all_at(&self.pending, offset)
+        })();
+        if let Err(error) = result {
+            warn!("write {}: {error}", path.display());
+            self.size = offset;
+            // If truncation fails too, truncate before the next append so that later records
+            // never go behind the incomplete frame.
+            self.damaged_tail = self.file.set_len(offset).is_err();
+        } else {
+            self.damaged_tail = false;
+        }
+        self.pending.clear();
+    }
+}
+
+/// The records of the journal at `path`; none when there is no such file or it is not a
+/// journal of this kind.
+pub fn read(path: &Path, kind: Kind) -> Vec<Vec<u8>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            warn!("read {}: {error}", path.display());
+            return Vec::new();
+        }
+    };
+    if bytes.len() < HEADER || &bytes[..4] != MAGIC || bytes[4] != VERSION || bytes[5] != kind {
+        warn!(
+            "{}: not a cache journal this version reads, starting empty",
+            path.display()
+        );
+        return Vec::new();
+    }
+    let mut records = Vec::new();
+    let mut rest = &bytes[HEADER..];
+    while !rest.is_empty() {
+        let Some(record) = next(&mut rest) else {
+            warn!(
+                "{}: dropped {} damaged bytes at the end",
+                path.display(),
+                rest.len()
+            );
+            break;
+        };
+        records.push(record.to_vec());
+    }
+    records
+}
+
+fn next<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let (len, tail) = rest.split_first_chunk::<4>()?;
+    let (crc, tail) = tail.split_first_chunk::<4>()?;
+    let len = u32::from_le_bytes(*len) as usize;
+    let record = tail.get(..len)?;
+    if crc32fast::hash(record) != u32::from_le_bytes(*crc) {
+        return None;
+    }
+    *rest = &tail[len..];
+    Some(record)
+}
+
+fn frame(out: &mut Vec<u8>, record: &[u8]) {
+    out.extend_from_slice(&(record.len() as u32).to_le_bytes());
+    out.extend_from_slice(&crc32fast::hash(record).to_le_bytes());
+    out.extend_from_slice(record);
+}
+
+/// Writes `bytes` to a file next to `path`, then puts it in place, so a crash leaves the old file
+/// or the new one whole. The returned file is open at its end.
+pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<File> {
+    let mut temporary = path.as_os_str().to_owned();
+    // `%` starts an escape in file names, and no escape goes on with `t`.
+    temporary.push("%tmp");
+    let temporary = PathBuf::from(temporary);
+    let parent = path
+        .parent()
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let directory = File::open(parent)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .truncate(true)
+        .open(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&temporary, path)?;
+    // The rename already took effect. Keep using the new inode even if its name could not
+    // be synced, so a live journal does not append to the unlinked old inode.
+    if let Err(error) = directory.sync_all() {
+        warn!("sync {}: {error}", parent.display());
+    }
+    Ok(file)
+}
+
+fn write_new(path: &Path, kind: Kind, records: &[Vec<u8>]) -> io::Result<(File, u64)> {
+    let mut bytes =
+        Vec::with_capacity(HEADER + records.iter().map(|record| record.len() + 8).sum::<usize>());
+    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(&[VERSION, kind, 0, 0]);
+    for record in records {
+        frame(&mut bytes, record);
+    }
+    Ok((replace(path, &bytes)?, bytes.len() as u64))
+}
+
+impl Journal {
+    /// A journal at `path` holding `records` and nothing else.
+    pub fn create(
+        path: PathBuf,
+        kind: Kind,
+        records: &[Vec<u8>],
+        immediate: bool,
+    ) -> io::Result<Journal> {
+        let (file, size) = write_new(&path, kind, records)?;
+        Ok(Journal {
+            path,
+            kind,
+            immediate,
+            state: Mutex::new(State {
+                file,
+                pending: Vec::new(),
+                size,
+                base: size,
+                damaged_tail: false,
+            }),
+            owner: Mutex::new(None),
+            maintenance: Mutex::new(()),
+        })
+    }
+
+    /// Who to ask for a snapshot when the file has grown enough to be written anew.
+    pub fn set_owner(&self, owner: Weak<dyn Snapshot>) {
+        *self
+            .owner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(owner);
+    }
+
+    pub fn append(&self, record: &[u8]) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = state.pending.len();
+        frame(&mut state.pending, record);
+        state.size += (state.pending.len() - before) as u64;
+        if self.immediate {
+            state.write_pending(&self.path);
+        }
+    }
+
+    pub fn flush(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .write_pending(&self.path);
+    }
+
+    fn grown(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.size > state.base.saturating_mul(2).max(state.base + MIN_GROWTH)
+    }
+
+    /// Writes out what is pending, and the file anew if it has grown enough.
+    pub fn tick(&self) {
+        // A cache reload can hand one live journal to two flushers until the old cache drops.
+        let _maintenance = self.maintenance.lock().unwrap_or_else(|e| e.into_inner());
+        self.flush();
+        if !self.grown() {
+            return;
+        }
+        let owner = self
+            .owner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(Weak::upgrade);
+        if let Some(owner) = owner {
+            self.rewrite(&owner.snapshot());
+        }
+    }
+
+    /// Replaces the file's records with `records`. Records appended meanwhile follow them: each
+    /// sets what it names, so one the snapshot already holds changes nothing read again.
+    pub fn rewrite(&self, records: &[Vec<u8>]) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match write_new(&self.path, self.kind, records) {
+            Ok((file, size)) => {
+                state.file = file;
+                state.base = size;
+                state.damaged_tail = false;
+                state.size = size + state.pending.len() as u64;
+            }
+            Err(error) => warn!("write {}: {error}", self.path.display()),
+        }
+        state.write_pending(&self.path);
+    }
+}
+
+impl Drop for Journal {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn directory(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("ours-journal-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn records(values: &[&str]) -> Vec<Vec<u8>> {
+        values
+            .iter()
+            .map(|value| value.as_bytes().to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn records_read_back_up_to_a_damaged_one() {
+        let directory = directory("journal-damaged");
+        let path = directory.join("log");
+        let journal = Journal::create(path.clone(), 2, &records(&["a", "b"]), false).unwrap();
+        journal.append(b"c");
+        assert_eq!(
+            read(&path, 2),
+            records(&["a", "b"]),
+            "pending until flushed"
+        );
+        journal.flush();
+        assert_eq!(read(&path, 2), records(&["a", "b", "c"]));
+        assert_eq!(read(&path, 1), records(&[]), "another kind");
+
+        let mut bytes = fs::read(&path).unwrap();
+        let whole = bytes.len();
+        bytes.truncate(whole - 1);
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(read(&path, 2), records(&["a", "b"]), "cut short");
+        bytes.truncate(whole);
+        bytes.push(b'c');
+        let last = bytes.len() - 2;
+        bytes[last] ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(read(&path, 2), records(&["a", "b"]), "checksum");
+        assert_eq!(read(&directory.join("missing"), 2), records(&[]));
+    }
+
+    #[test]
+    fn an_append_recovers_after_an_incomplete_tail() {
+        let dir = directory("append-after-damaged-tail");
+        let path = dir.join("journal");
+        let journal = Journal::create(path.clone(), 1, &records(&["first"]), true).unwrap();
+        {
+            let mut state = journal.state.lock().unwrap();
+            // Simulate a short write whose initial rollback could not truncate the file.
+            let offset = state.size;
+            state.file.write_all_at(&[0xff; 32], offset).unwrap();
+            state.damaged_tail = true;
+        }
+
+        journal.append(b"second");
+        assert_eq!(read(&path, 1), records(&["first", "second"]));
+        let expected_len = journal.state.lock().unwrap().size;
+        assert_eq!(fs::metadata(&path).unwrap().len(), expected_len);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn immediate_writes_and_drop_flushes() {
+        let directory = directory("journal-immediate");
+        let path = directory.join("log");
+        let journal = Journal::create(path.clone(), 3, &[], true).unwrap();
+        journal.append(b"x");
+        assert_eq!(read(&path, 3), records(&["x"]));
+        let journal = Journal::create(path.clone(), 3, &[], false).unwrap();
+        journal.append(b"y");
+        drop(journal);
+        assert_eq!(read(&path, 3), records(&["y"]));
+    }
+
+    struct Owner(Vec<Vec<u8>>);
+
+    impl Snapshot for Owner {
+        fn snapshot(&self) -> Vec<Vec<u8>> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn growth_writes_the_snapshot_and_what_came_after() {
+        let directory = directory("journal-growth");
+        let path = directory.join("log");
+        let journal = Journal::create(path.clone(), 1, &[], false).unwrap();
+        let owner: Arc<dyn Snapshot> = Arc::new(Owner(records(&["state"])));
+        journal.set_owner(Arc::downgrade(&owner));
+        let big = vec![b'z'; 1024];
+        for _ in 0..63 {
+            journal.append(&big);
+        }
+        journal.tick();
+        assert_eq!(read(&path, 1).len(), 63, "not grown enough yet");
+        journal.append(&big);
+        journal.tick();
+        assert_eq!(read(&path, 1), records(&["state"]));
+        journal.append(b"after");
+        journal.flush();
+        assert_eq!(read(&path, 1), records(&["state", "after"]));
+    }
+}

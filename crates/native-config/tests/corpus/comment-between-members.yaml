@@ -1,0 +1,20 @@
+log:
+  level: info
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+dns:
+  upstreams:
+    x:
+      local:
+  final:
+    upstream: x
+
+reload:
+  connections: reroute_changed

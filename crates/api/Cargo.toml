@@ -1,0 +1,27 @@
+[package]
+name = "ours-api"
+description = "The contract between the kernel and the modules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-swap.workspace = true
+ours-bufpool.workspace = true
+ours-codec.workspace = true
+ours-journal.workspace = true
+ours-json.workspace = true
+ours-net-sys.workspace = true
+ours-wire = { workspace = true, features = ["addr"] }
+tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

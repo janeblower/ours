@@ -1,0 +1,34 @@
+[package]
+name = "ours-adblock-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ours-mod-adblock = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "rules"
+path = "fuzz_targets/rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compiled"
+path = "fuzz_targets/compiled.rs"
+test = false
+doc = false
+bench = false
+
+[patch.crates-io]
+quinn = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }
+quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }
+quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }

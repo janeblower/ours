@@ -1,0 +1,19 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+dns:
+  upstreams:
+    u:
+      udp: 1.1.1.1
+      dial:
+        domain_strategy: ipv4_only
+  final:
+    upstream: u
+
+reload:
+  connections: reroute_changed

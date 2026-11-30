@@ -1,0 +1,66 @@
+log:
+  level: debug
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+  hysteria2-in:
+    hysteria2:
+      listen: 0.0.0.0:8443
+      up_mbps: 500
+      down_mbps: 500
+      obfs:
+        gecko:
+          password: Vq3mZ0cTn1
+          min_packet_size: 600
+          max_packet_size: 1100
+      bbr_profile: conservative
+      brutal_debug: true
+      masquerade:
+        type: file
+        directory: /scenario
+      users:
+        - name: user
+          password: 8JCsPssfgS8
+      tls:
+        sni: example.com
+        certificate_path: /scenario/server.pem
+        key_path: /scenario/server.key
+
+outbounds:
+  proxy:
+    hysteria2:
+      server: 127.0.0.1:8443
+      up_mbps: 400
+      down_mbps: 400
+      obfs:
+        gecko:
+          password: Vq3mZ0cTn1
+          min_packet_size: 600
+          max_packet_size: 1100
+      bbr_profile: aggressive
+      brutal_debug: true
+      disable_chrome_parrot: true
+      password: 8JCsPssfgS8
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        inbound: hysteria2-in
+      to:
+        outbound: direct
+  final:
+    outbound: proxy
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,58 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "domain": [
+        "Mixed.Example",
+        "exact.example"
+      ],
+      "domain_suffix": [
+        ".dotted.example",
+        "co",
+        "root.example"
+      ],
+      "domain_keyword": "kw",
+      "domain_regex": "^re\\d+\\.example$"
+    },
+    {
+      "query_type": [
+        "A",
+        "AAAA"
+      ],
+      "network": "tcp",
+      "source_ip_cidr": "172.16.0.0/12",
+      "ip_cidr": [
+        "10.0.0.0/8",
+        "192.0.2.1/32",
+        "2001:db8::/32"
+      ],
+      "source_port": 53,
+      "source_port_range": ":100",
+      "port": [
+        443,
+        80
+      ],
+      "port_range": "1000:2000",
+      "invert": true
+    },
+    {
+      "type": "logical",
+      "mode": "or",
+      "rules": [
+        {
+          "process_name": "curl"
+        },
+        {
+          "process_path": "/usr/bin/wget",
+          "process_path_regex": "^/opt/"
+        },
+        {
+          "network_type": [
+            "wifi",
+            "ethernet"
+          ]
+        }
+      ]
+    }
+  ]
+}

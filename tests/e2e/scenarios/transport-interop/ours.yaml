@@ -1,0 +1,224 @@
+# Ours against Xray and sing-box: each side the client of the other's server, for XHTTP
+# (request shapes, HTTP/3, a separate download) and gRPC.
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+  s-sing-box:
+    socks:
+      listen: 0.0.0.0:31008
+  s-plain:
+    socks:
+      listen: 0.0.0.0:31001
+  s-shaped:
+    socks:
+      listen: 0.0.0.0:31002
+  s-header:
+    socks:
+      listen: 0.0.0.0:31003
+  s-h3:
+    socks:
+      listen: 0.0.0.0:31004
+  s-grpc:
+    socks:
+      listen: 0.0.0.0:31005
+  s-download:
+    socks:
+      listen: 0.0.0.0:31006
+  s-h3-stream:
+    socks:
+      listen: 0.0.0.0:31007
+  in-plain:
+    vless:
+      listen: 0.0.0.0:31301
+      users:
+        - name: user
+          uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        certificate_path: /scenario/server.pem
+        key_path: /scenario/server.key
+      transport:
+        xhttp:
+          path: /a
+  in-shaped:
+    vless:
+      listen: 127.0.0.1:31302
+      users:
+        - name: user
+          uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        certificate_path: /scenario/server.pem
+        key_path: /scenario/server.key
+      transport:
+        xhttp:
+          path: /b
+          padding_obfs:
+            placement: header
+            header: X-Pad
+            method: tokenish
+          session:
+            placement: header
+          seq:
+            placement: query
+          no_sse_header: true
+  in-h3:
+    vless:
+      listen: 127.0.0.1:31303
+      users:
+        - name: user
+          uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        certificate_path: /scenario/server.pem
+        key_path: /scenario/server.key
+        alpn: [h3]
+      transport:
+        xhttp:
+          path: /d
+  in-grpc:
+    vless:
+      listen: 127.0.0.1:31305
+      users:
+        - name: user
+          uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        certificate_path: /scenario/server.pem
+        key_path: /scenario/server.key
+      transport:
+        grpc:
+          service_name: TestService
+
+outbounds:
+  o-plain:
+    vless:
+      server: 127.0.0.1:31101
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+      transport:
+        xhttp:
+          path: /a
+  o-shaped:
+    vless:
+      server: 127.0.0.1:31102
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+      transport:
+        xhttp:
+          path: /b
+          mode: stream-up
+          padding_obfs:
+            placement: header
+            header: X-Pad
+            method: tokenish
+          session:
+            placement: header
+          seq:
+            placement: query
+          uplink:
+            method: PUT
+          no_grpc_header: true
+  o-header:
+    vless:
+      server: 127.0.0.1:31103
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+      transport:
+        xhttp:
+          path: /c
+          mode: packet-up
+          uplink:
+            method: GET
+            data_placement: header
+          posts:
+            max_bytes: 4000
+  o-h3:
+    vless:
+      server: 127.0.0.1:31104
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+        alpn: [h3]
+      transport:
+        xhttp:
+          path: /d
+  o-h3-stream:
+    vless:
+      server: 127.0.0.1:31104
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+        alpn: [h3]
+      transport:
+        xhttp:
+          path: /d
+          mode: stream-up
+  o-grpc:
+    vless:
+      server: 127.0.0.1:31105
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+      transport:
+        grpc:
+          service_name: TestService
+  o-download:
+    vless:
+      server: 127.0.0.1:31101
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+      transport:
+        xhttp:
+          path: /a
+          mode: packet-up
+          download:
+            server: 127.0.0.2:31101
+            tls:
+              sni: example.com
+              certificate_path: /scenario/ca.pem
+            path: /a
+  o-sing-box:
+    vless:
+      server: 127.0.0.1:32105
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+      transport:
+        grpc:
+          service_name: TestService
+  direct:
+    direct:
+
+route:
+  rules:
+    - match: {inbound: s-plain}
+      to: {outbound: o-plain}
+    - match: {inbound: s-shaped}
+      to: {outbound: o-shaped}
+    - match: {inbound: s-header}
+      to: {outbound: o-header}
+    - match: {inbound: s-h3}
+      to: {outbound: o-h3}
+    - match: {inbound: s-h3-stream}
+      to: {outbound: o-h3-stream}
+    - match: {inbound: s-grpc}
+      to: {outbound: o-grpc}
+    - match: {inbound: s-download}
+      to: {outbound: o-download}
+    - match: {inbound: s-sing-box}
+      to: {outbound: o-sing-box}
+  final:
+    outbound: direct

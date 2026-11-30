@@ -1,0 +1,14 @@
+outbounds:
+  direct:
+    direct:
+
+rule_sets:
+  geo:
+    file: 1a:b/geo.srs
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

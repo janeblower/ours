@@ -1,0 +1,63 @@
+table inet ours-tun {
+	set inet4_local_address_set {
+		type ipv4_addr
+		flags interval
+		elements = { 127.0.0.0/8, 172.19.0.0/30,
+			     192.168.1.0/24 }
+	}
+
+	set inet6_local_address_set {
+		type ipv6_addr
+		flags interval
+		elements = { ::1,
+			     fd00:1::/64,
+			     fdfe:dcba:9876::/126 }
+	}
+
+	set inet4_local_redirect_address_set {
+		type ipv4_addr
+		elements = { 10.7.0.1 }
+	}
+
+	set inet6_local_redirect_address_set {
+		type ipv6_addr
+		elements = { fd00:7::1 }
+	}
+
+	chain input {
+		type filter hook input priority filter; policy accept;
+		tcp dport 33503 ct status ! dnat reject with tcp reset
+	}
+
+	chain prerouting {
+		type nat hook prerouting priority dstnat + 1; policy accept;
+		iifname "tun0" return
+		iifname != { "eth0", "lan1" } return
+		meta iiftype != ether return
+		@ll,48,48 != 0x1122334455 return
+		ip daddr != { 10.0.0.0/8 } return
+		ip daddr { 10.1.0.0/16 } return
+		ip saddr @inet4_local_address_set meta l4proto { tcp, udp } th dport 53 dnat ip to 172.19.0.2
+		ip6 saddr @inet6_local_address_set meta l4proto { tcp, udp } th dport 53 dnat ip6 to fdfe:dcba:9876::2
+		ip daddr @inet4_local_address_set return
+		ip6 daddr @inet6_local_address_set return
+		tcp option mptcp exists return
+		ip daddr != @inet4_local_redirect_address_set meta l4proto tcp redirect to :33503 return
+		ip6 daddr != @inet6_local_redirect_address_set meta l4proto tcp redirect to :33503 return
+		meta mark set 0x00002023 ct mark set meta mark return
+	}
+
+	chain prerouting_filter {
+		type filter hook prerouting priority dstnat + 1; policy accept;
+		meta l4proto tcp meta mark != 0x00002023 ip daddr @inet4_local_redirect_address_set meta mark set 0x00002023 counter packets 0 bytes 0
+		meta l4proto tcp meta mark != 0x00002023 ip6 daddr @inet6_local_redirect_address_set meta mark set 0x00002023 counter packets 0 bytes 0
+	}
+
+	chain prerouting_udp_icmp {
+		type filter hook prerouting priority dstnat + 2; policy accept;
+		meta l4proto != { icmp, udp, ipv6-icmp } return
+		iifname "tun0" return
+		iifname != "tun0" ct mark 0x00002023 meta mark set ct mark counter packets 0 bytes 0
+		ct mark != 0x00002023 meta mark set 0x00002024 ct mark set meta mark counter packets 0 bytes 0
+	}
+}

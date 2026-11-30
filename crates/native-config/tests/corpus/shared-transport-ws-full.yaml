@@ -1,0 +1,19 @@
+outbounds:
+  vless:
+    vless:
+      server: example.com:443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      transport:
+        ws:
+          path: /ws?ed=2048
+          headers:
+            Host: cdn.example.com
+          max_early_data: 2048
+          early_data_header_name: Sec-WebSocket-Protocol
+
+route:
+  final:
+    outbound: vless
+
+reload:
+  connections: reroute_changed

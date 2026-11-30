@@ -1,0 +1,44 @@
+# quinn_ext::varint::{get, read, put}
+# nothing
+get - => incomplete | 
+read - => incomplete | 
+# one byte
+get 00 => 0 1 | incomplete*1
+read 00 => 0 1 | incomplete*1
+get 25 => 37 1 | incomplete*1
+read 25 => 37 1 | incomplete*1
+get 3f => 63 1 | incomplete*1
+read 3f => 63 1 | incomplete*1
+# two bytes
+get 4040 => 64 2 | incomplete*2
+read 4040 => 64 2 | incomplete*2
+get 7fff => 16383 2 | incomplete*2
+read 7fff => 16383 2 | incomplete*2
+# two bytes for what one holds
+get 4001 => 1 2 | incomplete*2
+read 4001 => 1 2 | incomplete*2
+# four bytes
+get 80004000 => 16384 4 | incomplete*4
+read 80004000 => 16384 4 | incomplete*4
+get bfffffff => 1073741823 4 | incomplete*4
+read bfffffff => 1073741823 4 | incomplete*4
+# eight bytes
+get c000000040000000 => 1073741824 8 | incomplete*8
+read c000000040000000 => 1073741824 8 | incomplete*8
+get ffffffffffffffff => 4611686018427387903 8 | incomplete*8
+read ffffffffffffffff => 4611686018427387903 8 | incomplete*8
+# eight bytes for what one holds
+get c000000000000001 => 1 8 | incomplete*8
+read c000000000000001 => 1 8 | incomplete*8
+# then more
+get 4040ff => 64 2 | incomplete*2, 64 2*1
+read 4040ff => 64 2 | incomplete*2, 64 2*1
+# writing
+put 0 => 00
+put 63 => 3f
+put 64 => 4040
+put 16383 => 7fff
+put 16384 => 80004000
+put 1073741823 => bfffffff
+put 1073741824 => c000000040000000
+put 4611686018427387903 => ffffffffffffffff

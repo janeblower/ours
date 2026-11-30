@@ -1,0 +1,202 @@
+//! Subscriptions in the binary: loading a configuration with what its subscriptions hold, and
+//! `check --fetch`. The servers, their store and their downloads are the subscriptions' module's,
+//! kept by the instance that runs.
+
+use ours_mod_subscriptions::config::Subscription;
+
+/// What the binary loads its configurations with: the subscriptions of the instance it runs,
+/// and before there is one, what a first load read. The binary runs one instance.
+#[cfg(feature = "subscriptions")]
+static HELD: std::sync::Mutex<Option<std::sync::Arc<ours_mod_subscriptions::runtime::Manager>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(feature = "subscriptions")]
+fn held() -> std::sync::Arc<ours_mod_subscriptions::runtime::Manager> {
+    std::sync::Arc::clone(
+        HELD.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_default(),
+    )
+}
+
+/// Has loads read what the subscriptions of `instance` hold, which takes over what was read
+/// before it was built; before it starts, so its downloads begin from that.
+pub fn attach(instance: &ours_kernel::Instance) {
+    #[cfg(feature = "subscriptions")]
+    if let Some(manager) = instance.service::<ours_mod_subscriptions::runtime::Manager>() {
+        manager.adopt(&held());
+        *HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(manager);
+    }
+    #[cfg(not(feature = "subscriptions"))]
+    let _ = instance;
+}
+
+/// A loaded configuration with its subscriptions.
+pub struct Loaded {
+    pub config: ours_api::config::Config,
+    pub subscriptions: Vec<Subscription>,
+    pub warnings: Vec<String>,
+    /// Where each object was written.
+    pub origins: Vec<ours_native_config::Origin>,
+}
+
+/// The subscriptions of a loaded configuration, as their module decoded the section.
+pub fn of(config: &ours_api::config::Config) -> Vec<Subscription> {
+    config
+        .sections
+        .get::<ours_mod_subscriptions::config::Subscriptions>("subscriptions")
+        .map(|subscriptions| subscriptions.0.clone())
+        .unwrap_or_default()
+}
+
+/// Loads a configuration with the servers its subscriptions hold, reading those not yet in the
+/// store from their file or from the cache file; nothing goes to the network.
+pub fn load(text: &str) -> Result<Loaded, ours_native_config::Error> {
+    let decoders = crate::modules::get().decoders();
+    #[cfg(feature = "subscriptions")]
+    let held = held();
+    #[cfg(feature = "subscriptions")]
+    let decoders = decoders.with_held("subscriptions", std::sync::Arc::new(held.reads()));
+    let mut loaded = ours_native_config::load_with(text, &decoders)?;
+    // What was just read into the store is in the configuration only on a second pass.
+    #[cfg(feature = "subscriptions")]
+    if held.prime(&loaded.config.sections) {
+        loaded = ours_native_config::load_with(text, &decoders)?;
+    }
+    let subscriptions = of(&loaded.config);
+    let mut warnings = warnings(&subscriptions);
+    warnings.append(&mut loaded.warnings);
+    Ok(Loaded {
+        config: loaded.config,
+        subscriptions,
+        warnings,
+        origins: loaded.origins,
+    })
+}
+
+/// What the subscriptions say about themselves, for the log.
+fn warnings(subscriptions: &[Subscription]) -> Vec<String> {
+    #[cfg(feature = "subscriptions")]
+    return held().warnings(subscriptions);
+    #[cfg(not(feature = "subscriptions"))]
+    {
+        let _ = subscriptions;
+        Vec::new()
+    }
+}
+
+/// The subscriptions as the Admin API lists them.
+pub fn status() -> ours_json::Value {
+    #[cfg(feature = "subscriptions")]
+    return held().status();
+    #[cfg(not(feature = "subscriptions"))]
+    ours_json::Value::Array(Vec::new())
+}
+
+/// Downloads one subscription, or all of them, now; files are read again.
+pub fn update(name: Option<&str>) -> Result<Vec<String>, String> {
+    #[cfg(feature = "subscriptions")]
+    return held().update(name);
+    #[cfg(not(feature = "subscriptions"))]
+    {
+        let _ = name;
+        Err("subscriptions are not built in (features `sub-*`)".to_string())
+    }
+}
+
+/// What receives a message when the servers of a subscription of `instance` change; never one
+/// without subscriptions.
+pub fn changes(instance: &ours_kernel::Instance) -> tokio::sync::mpsc::Receiver<()> {
+    #[cfg(feature = "subscriptions")]
+    if let Some(changes) = instance
+        .service::<ours_mod_subscriptions::runtime::Manager>()
+        .and_then(|manager| manager.changes())
+    {
+        return changes;
+    }
+    #[cfg(not(feature = "subscriptions"))]
+    let _ = instance;
+    tokio::sync::mpsc::channel(1).1
+}
+
+#[cfg(not(feature = "subscriptions"))]
+pub fn check_fetch(
+    _subscriptions: &[Subscription],
+    _config: &ours_api::config::Config,
+) -> Result<(), String> {
+    Err("subscriptions are not built in (features `sub-*`)".to_string())
+}
+
+/// `check --fetch`: downloads every subscription of `loaded` and prints what each holds.
+/// `via` reaches an outbound of the configuration, built but not started.
+#[cfg(feature = "subscriptions")]
+pub fn check_fetch(
+    subscriptions: &[Subscription],
+    config: &ours_api::config::Config,
+) -> Result<(), String> {
+    let instance = ours_kernel::Instance::new(config, crate::modules::get())?;
+    use ours_mod_subscriptions::config::Source;
+    use ours_mod_subscriptions::runtime::{Reach, get, read};
+    use std::sync::Arc;
+    let reach = Reach {
+        table: Arc::clone(instance.dial_table()),
+        dialers: Arc::new(ours_mod_dial::Factory),
+        dns: Some(Arc::clone(instance.dns_cell())),
+        tls: instance
+            .service::<ours_tls_options::Tls>()
+            .map(|tls| ours_tls_options::Tls::clone(&tls))
+            .ok_or("the certificate store is not built in")?,
+        cache: None,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("start runtime: {error}"))?;
+    let mut failed = 0;
+    for subscription in subscriptions {
+        let name = &subscription.name;
+        let result = match &subscription.source {
+            Source::File(path) => {
+                std::fs::read(path).map_err(|error| format!("read {path}: {error}"))
+            }
+            Source::Remote(_) => runtime
+                .block_on(get(subscription, &reach, "", ""))
+                .and_then(|downloaded| {
+                    downloaded.content.ok_or_else(|| "not modified".to_string())
+                }),
+        };
+        match result.and_then(|content| read(&content, &crate::modules::has_outbound)) {
+            Ok((servers, groups, format, skipped)) => {
+                println!("{name}: {} servers ({format})", servers.len());
+                for server in &servers {
+                    println!(
+                        "  {}",
+                        if server.name.is_empty() {
+                            "(unnamed)"
+                        } else {
+                            &server.name
+                        }
+                    );
+                }
+                for group in &groups {
+                    println!("  group {}: {} members", group.name, group.members.len());
+                }
+                for (label, reason) in &skipped {
+                    println!("  skipped {label}: {reason}");
+                }
+            }
+            Err(error) => {
+                failed += 1;
+                println!("{name}: {error}");
+            }
+        }
+    }
+    if failed > 0 {
+        Err(format!(
+            "{failed} of {} subscriptions failed",
+            subscriptions.len()
+        ))
+    } else {
+        Ok(())
+    }
+}

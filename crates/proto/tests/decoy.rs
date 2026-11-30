@@ -1,0 +1,211 @@
+//! What an inbound answers a connection that is no client of its own: Caddy's answers, as
+//! Caddy 2.11 gives them on a host it serves no site for.
+
+use std::time::Duration;
+
+use ours_api::Stream;
+use ours_proto::decoy;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+
+const MALFORMED: &str = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request";
+
+/// The decoy serving one end of a pipe, of which `read` was taken already; the other end.
+fn serve(read: &[u8], alpn: &'static str) -> DuplexStream {
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let read = read.to_vec();
+    tokio::spawn(async move { decoy::answer(Stream::Boxed(Box::new(server)), read, alpn).await });
+    client
+}
+
+/// What comes back until the server ends the stream, `Date` masked; `None` if it stays open.
+async fn until_end(client: &mut DuplexStream) -> Option<String> {
+    let mut back = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut back))
+        .await
+        .ok()?
+        .unwrap();
+    Some(mask(&back))
+}
+
+/// One answer head, `Date` masked; the stream stays open after it.
+async fn head(client: &mut DuplexStream) -> String {
+    let mut back = Vec::new();
+    while !back.ends_with(b"\r\n\r\n") {
+        let mut byte = [0u8; 1];
+        tokio::time::timeout(Duration::from_secs(5), client.read_exact(&mut byte))
+            .await
+            .expect("no answer")
+            .unwrap();
+        back.push(byte[0]);
+    }
+    mask(&back)
+}
+
+fn mask(data: &[u8]) -> String {
+    let text = String::from_utf8_lossy(data);
+    match text.find("Date: ") {
+        Some(at) => format!("{}Date: <date>{}", &text[..at], &text[at + 35..]),
+        None => text.into_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_request_gets_caddys_empty_answer_and_the_connection_stays() {
+    let mut client = serve(b"GET / HTTP/1.1\r\nHo", "");
+    client
+        .write_all(b"st: example.com\r\nUser-Agent: curl/8.5.0\r\n\r\n")
+        .await
+        .unwrap();
+    let expected = "HTTP/1.1 200 OK\r\nServer: Caddy\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n";
+    assert_eq!(head(&mut client).await, expected, "first request");
+    client.write_all(b"POST /x HTTP/1.1\r\nHost: example.com\r\nContent-Length: 3\r\n\r\nabcHEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n").await.unwrap();
+    assert_eq!(head(&mut client).await, expected, "request with a body");
+    let closing = "HTTP/1.1 200 OK\r\nServer: Caddy\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    assert_eq!(
+        until_end(&mut client).await.as_deref(),
+        Some(closing),
+        "request asking to close"
+    );
+}
+
+#[tokio::test]
+async fn an_old_request_is_answered_in_its_version_and_closed() {
+    let mut client = serve(b"GET / HTTP/1.0\r\n\r\n", "");
+    let expected = "HTTP/1.0 200 OK\r\nServer: Caddy\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n";
+    assert_eq!(until_end(&mut client).await.as_deref(), Some(expected));
+}
+
+#[tokio::test]
+async fn what_go_cannot_parse_gets_its_400_once_a_line_ends() {
+    let cases: [(&str, &[u8], &str); 4] = [
+        ("garbage line", b"\x00\x01binary garbage\n", MALFORMED),
+        (
+            "trojan key of no user",
+            b"0123456789abcdef0123456789abcdef0123456789abcdef01234567\r\n\x01\x01",
+            MALFORMED,
+        ),
+        (
+            "bad header",
+            b"GET / HTTP/1.1\r\nHost example.com\r\n\r\n",
+            MALFORMED,
+        ),
+        (
+            "no Host",
+            b"GET / HTTP/1.1\r\n\r\n",
+            "HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header",
+        ),
+    ];
+    for (name, read, expected) in cases {
+        let mut client = serve(read, "");
+        assert_eq!(
+            until_end(&mut client).await.as_deref(),
+            Some(expected),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_head_past_the_limit_gets_431() {
+    let mut client = serve(b"GET / HTTP/1.1\r\n", "");
+    let header = format!("X-Long: {}\r\n", "a".repeat(70 * 1024));
+    let _ = client.write_all(header.as_bytes()).await;
+    let expected = "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n431 Request Header Fields Too Large";
+    assert_eq!(until_end(&mut client).await.as_deref(), Some(expected));
+}
+
+/// Go's reader takes a first line cut short by the deadline as whole: garbage gets the `400`
+/// then, and what could be a request is closed unanswered, as Caddy does after its minute.
+#[tokio::test(start_paused = true)]
+async fn a_line_unended_is_waited_for_until_the_time_runs_out() {
+    for (name, read, expected) in [
+        ("garbage", &b"xxxxxxxx"[..], MALFORMED),
+        (
+            "a request unfinished",
+            &b"GET / HTTP/1.1\r\nHost: exa"[..],
+            "",
+        ),
+    ] {
+        let mut client = serve(read, "");
+        let mut byte = [0u8; 1];
+        let early = tokio::time::timeout(Duration::from_secs(30), client.read(&mut byte)).await;
+        assert!(
+            early.is_err(),
+            "{name}: answered before the time for a request ran out: {early:?}"
+        );
+        let mut back = Vec::new();
+        tokio::time::timeout(Duration::from_secs(60), client.read_to_end(&mut back))
+            .await
+            .expect("not closed once the time ran out")
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&back), expected, "{name}");
+    }
+}
+
+/// A peer that ends the connection with a request unfinished gets the `400`, as from Caddy; one
+/// that sent nothing gets nothing.
+#[tokio::test]
+async fn an_end_is_answered_only_after_bytes() {
+    for (name, read, expected) in [
+        ("garbage", &b"xxxx"[..], MALFORMED),
+        ("a request unfinished", &b"GET / HT"[..], MALFORMED),
+        ("nothing", &b""[..], ""),
+    ] {
+        let mut client = serve(read, "");
+        client.shutdown().await.unwrap();
+        assert_eq!(
+            until_end(&mut client).await.as_deref(),
+            Some(expected),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn h2_gets_caddys_empty_answer() {
+    let client = serve(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "h2");
+    // The preface went with the bytes the inbound read; the h2 crate sends it again, so it
+    // talks to the decoy through a pipe that drops it.
+    let (ours, theirs) = tokio::io::duplex(1 << 16);
+    tokio::spawn(async move {
+        let (mut client_read, mut client_write) = tokio::io::split(client);
+        let (mut their_read, mut their_write) = tokio::io::split(theirs);
+        let mut preface = [0u8; 24];
+        their_read.read_exact(&mut preface).await.unwrap();
+        tokio::join!(
+            tokio::io::copy(&mut their_read, &mut client_write),
+            tokio::io::copy(&mut client_read, &mut their_write)
+        )
+    });
+    let (mut sender, connection) = h2::client::handshake(ours).await.unwrap();
+    tokio::spawn(connection);
+    let request = http::Request::get("https://example.com/").body(()).unwrap();
+    let (response, _) = sender.send_request(request, true).unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(5), response)
+        .await
+        .expect("no answer")
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let headers: Vec<_> = response
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            format!(
+                "{name}: {}",
+                if name == "date" {
+                    "<date>"
+                } else {
+                    value.to_str().unwrap()
+                }
+            )
+        })
+        .collect();
+    assert_eq!(
+        headers,
+        ["server: Caddy", "content-length: 0", "date: <date>"]
+    );
+    assert!(
+        response.into_body().is_end_stream(),
+        "the answer has a body"
+    );
+}

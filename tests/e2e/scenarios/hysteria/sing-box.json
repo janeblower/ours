@@ -1,0 +1,29 @@
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "0.0.0.0", "listen_port": 7895, "network": ["tcp", "udp"] },
+    {
+      "type": "hysteria", "tag": "hysteria-in", "listen": "0.0.0.0", "listen_port": 8443,
+      "up_mbps": 500, "down_mbps": 500, "obfs": "Vq3mZ0cTn1",
+      "users": [{ "name": "user", "auth_str": "8JCsPssfgS8" }],
+      "tls": {
+        "enabled": true, "server_name": "example.com",
+        "certificate_path": "/scenario/server.pem", "key_path": "/scenario/server.key"
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "hysteria", "tag": "proxy", "server": "127.0.0.1", "server_port": 8443, "auth_str": "8JCsPssfgS8",
+      "up_mbps": 400, "down_mbps": 400, "obfs": "Vq3mZ0cTn1",
+      "tls": { "enabled": true, "server_name": "example.com", "certificate_path": "/scenario/ca.pem" }
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rules": [
+      { "inbound": ["hysteria-in"], "outbound": "direct" }
+    ],
+    "final": "proxy"
+  }
+}

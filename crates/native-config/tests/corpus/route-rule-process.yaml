@@ -1,0 +1,34 @@
+outbounds:
+  direct:
+    direct:
+
+dns:
+  upstreams:
+    local:
+      local:
+  rules:
+    - match:
+        process_name: resolver
+        user_id: 0
+      to:
+        upstream: local
+  final:
+    upstream: local
+
+route:
+  rules:
+    - match:
+        port: 443
+        process_name: [curl, wget]
+        process_path: /usr/bin/curl
+        process_path_regex: ^/usr/
+        user: [alice, bob]
+        user_id: [1000, 1001]
+      to:
+        outbound: direct
+    - match:
+        not:
+          user: root
+      to: block
+  final:
+    outbound: direct

@@ -1,0 +1,59 @@
+[package]
+name = "ours-tls13-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ours-tls13 = { path = "..", features = ["fuzzing"] }
+arbitrary = { version = "1", features = ["derive"] }
+tokio = { version = "1.54", features = ["rt", "time", "test-util"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "client_hello"
+path = "fuzz_targets/client_hello.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server_message"
+path = "fuzz_targets/server_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reality_auth"
+path = "fuzz_targets/reality_auth.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "handshake_pair"
+path = "fuzz_targets/handshake_pair.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x509"
+path = "fuzz_targets/x509.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "records"
+path = "fuzz_targets/records.rs"
+test = false
+doc = false
+bench = false

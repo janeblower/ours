@@ -1,0 +1,30 @@
+[package]
+name = "ours-mod-transport-ws"
+description = "WebSocket transport (RFC 6455) for ours"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-codec.workspace = true
+base64.workspace = true
+ours-config.workspace = true
+rand_core.workspace = true
+getrandom.workspace = true
+ours-api.workspace = true
+ours-bufpool.workspace = true
+ours-transport-api.workspace = true
+ours-proto = { workspace = true, features = ["http1"] }
+sha1.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+ours-json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

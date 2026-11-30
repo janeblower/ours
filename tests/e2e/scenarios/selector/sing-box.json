@@ -1,0 +1,42 @@
+{
+  "log": {
+    "level": "debug"
+  },
+  "inbounds": [
+    {
+      "type": "tproxy",
+      "tag": "in",
+      "listen": "0.0.0.0",
+      "listen_port": 7895,
+      "network": [
+        "tcp",
+        "udp"
+      ]
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "choice",
+      "outbounds": [
+        "bad",
+        "good"
+      ],
+      "default": "good"
+    },
+    {
+      "type": "http",
+      "tag": "bad",
+      "server": "127.0.0.1",
+      "server_port": 9
+    },
+    {
+      "type": "direct",
+      "tag": "good"
+    }
+  ],
+  "route": {
+    "rules": [],
+    "final": "choice"
+  }
+}

@@ -1,0 +1,18 @@
+outbounds:
+  http:
+    http:
+      server: a:443
+      tls:
+        sni: www.example.com
+        utls:
+          fingerprint: firefox
+        reality:
+          public_key: jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0
+          short_id: 0123456789abcdef
+
+route:
+  final:
+    outbound: http
+
+reload:
+  connections: reroute_changed

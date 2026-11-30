@@ -1,0 +1,139 @@
+inbounds:
+  local:
+    mixed:
+      listen: 127.0.0.1:1080
+  transparent:
+    tproxy:
+      listen: 127.0.0.1:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+
+outbounds:
+  europe:
+    shadowsocks:
+      server: 203.0.113.10:8388
+      method: chacha20-ietf-poly1305
+      password: demo-only-not-a-real-secret
+  america:
+    http:
+      server: 198.51.100.20:3128
+  direct:
+    direct:
+
+groups:
+  main:
+    members: [europe, america, automatic, reserve, direct]
+    rank:
+      manual:
+        default: europe
+  ai:
+    members: [america, europe]
+    rank:
+      manual:
+        default: america
+  media:
+    members: [main, direct]
+    rank:
+      manual:
+        default: main
+  automatic:
+    members: [europe, america]
+    rank:
+      delay:
+        probe:
+          url: https://www.gstatic.com/generate_204
+          interval: 1m
+          idle_timeout: 10m
+  reserve:
+    members: [europe, america, direct]
+    rank:
+      order:
+        probe:
+          url: https://www.gstatic.com/generate_204
+          interval: 1m
+          idle_timeout: 10m
+          recovery: 3
+
+rule_sets:
+  home:
+    file: tests/dashboard/rule-sets/local-network.json
+  chatgpt:
+    file: tests/dashboard/rule-sets/chatgpt.srs
+  github:
+    file: tests/dashboard/rule-sets/github.srs
+  claude:
+    remote:
+      url: https://rules.example.com/claude.srs
+      update: 24h
+      via: direct
+  telegram:
+    remote:
+      url: https://rules.example.com/telegram.srs
+      update: 24h
+      via: direct
+
+route:
+  rules:
+    - do: sniff
+    - match:
+        domain_suffix: ads.example.org
+      to: block
+    - match:
+        protocol: bittorrent
+      to: block
+    - match:
+        rule_set: home
+      to:
+        outbound: direct
+    - match:
+        rule_set: github
+      to:
+        outbound: direct
+    - match:
+        rule_set: [chatgpt, claude]
+      to:
+        group: ai
+    - match:
+        rule_set: telegram
+      to:
+        group: media
+    - match:
+        protocol: dns
+      to: hijack-dns
+    - match:
+        ip_is_private: true
+      to:
+        outbound: direct
+    - match:
+        inbound: transparent
+        network: udp
+      to:
+        group: main
+  final:
+    group: main
+
+dns:
+  upstreams:
+    local:
+      udp: 192.168.1.1
+    remote:
+      https: 1.1.1.1
+      via: main
+  fakeip:
+    inet4: 198.18.0.0/15
+    inet6: fc00::/18
+  rules:
+    - match:
+        rule_set: home
+      to:
+        upstream: local
+    - match:
+        query_type: [A, AAAA]
+      do: fakeip
+  final:
+    upstream: remote
+
+reload:
+  connections: reroute_changed

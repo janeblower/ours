@@ -1,0 +1,17 @@
+[package]
+name = "ours-journal"
+description = "An append-only journal of checksummed records, rewritten from its owner's snapshot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+crc32fast.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

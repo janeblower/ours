@@ -1,0 +1,22 @@
+outbounds:
+  vless:
+    vless:
+      server: example.com:443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      transport:
+        http:
+          host: [a.example.com, b.example.com]
+          path: /h
+          method: PUT
+          headers:
+            Accept: [a, b]
+            User-Agent: x
+          idle_timeout: 15s
+          ping_timeout: 15s
+
+route:
+  final:
+    outbound: vless
+
+reload:
+  connections: reroute_changed

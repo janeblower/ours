@@ -1,0 +1,40 @@
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+  ss-in:
+    shadowsocks:
+      listen: 0.0.0.0:8388
+      method: 2022-blake3-aes-128-gcm
+      password: 8JCsPssfgS8tiRwiMlhARg==
+    listener:
+      first_request:
+        timeout: 1s
+
+outbounds:
+  proxy:
+    shadowsocks:
+      server: 127.0.0.1:8388
+      method: 2022-blake3-aes-128-gcm
+      password: 8JCsPssfgS8tiRwiMlhARg==
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        inbound: ss-in
+      to:
+        outbound: direct
+  final:
+    outbound: proxy
+
+reload:
+  connections: reroute_changed

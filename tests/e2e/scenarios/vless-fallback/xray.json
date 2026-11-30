@@ -1,0 +1,42 @@
+{
+  "log": { "loglevel": "info" },
+  "inbounds": [
+    {
+      "tag": "tproxy-in", "listen": "0.0.0.0", "port": 7895, "protocol": "dokodemo-door",
+      "settings": { "network": "tcp,udp", "followRedirect": true },
+      "streamSettings": { "sockopt": { "tproxy": "tproxy" } }
+    },
+    {
+      "tag": "vless-in", "listen": "0.0.0.0", "port": 8443, "protocol": "vless",
+      "settings": {
+        "clients": [{ "id": "b831381d-6324-4d53-ad4f-8cda48b30811", "email": "user" }],
+        "decryption": "none",
+        "fallbacks": [
+          { "dest": "203.0.113.10:8080" },
+          { "alpn": "h2", "dest": "203.0.113.10:8081" },
+          { "path": "/ws", "dest": "203.0.113.10:8082" },
+          { "name": "site.example", "dest": "203.0.113.10:8083", "xver": 1 }
+        ]
+      },
+      "streamSettings": {
+        "security": "tls",
+        "tlsSettings": {
+          "alpn": ["h2", "http/1.1"],
+          "certificates": [{ "certificateFile": "/scenario/server.pem", "keyFile": "/scenario/server.key" }]
+        }
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "proxy", "protocol": "vless",
+      "settings": { "address": "127.0.0.1", "port": 8443, "id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none" },
+      "streamSettings": {
+        "security": "tls",
+        "tlsSettings": { "serverName": "example.com", "certificates": [{ "usage": "verify", "certificateFile": "/scenario/ca.pem" }] }
+      }
+    },
+    { "tag": "direct", "protocol": "freedom" }
+  ],
+  "routing": { "rules": [{ "type": "field", "inboundTag": ["vless-in"], "outboundTag": "direct" }] }
+}

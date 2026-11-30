@@ -1,0 +1,23 @@
+inbounds:
+  shadowsocks:
+    shadowsocks:
+      listen: ":8388"
+      method: 2022-blake3-aes-128-gcm
+      password: 8JCsPssfgS8tiRwiMlhARg==
+      destinations:
+        - name: d
+          password: BXYxVUXJ9NgF7c7KPLQjkg==
+          server: 10.0.0.1
+          server_port: 8389
+      managed: true
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

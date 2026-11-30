@@ -1,0 +1,18 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+dns:
+  upstreams:
+    a:
+      local:
+  final:
+    upstream: a
+  strategy: ipv4_only
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,20 @@
+inbounds:
+  socks:
+    socks:
+      listen: 127.0.0.1:1080
+      users:
+        - username: u
+          password: ""
+        - username: ""
+          password: p
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

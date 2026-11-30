@@ -1,0 +1,13 @@
+outbounds:
+  direct:
+    direct:
+    dial:
+      udp:
+        fragment: false
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

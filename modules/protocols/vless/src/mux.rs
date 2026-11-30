@@ -1,0 +1,359 @@
+//! The mux.cool server carried by VLESS command Mux.
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use ours_api::{Destination, Dispatch, Metadata, Network, PacketConn, Stream};
+use ours_bufpool::{Buf, packet_buf};
+use ours_wire::addr::Variant;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::task::JoinSet;
+
+use crate::conn::VlessStream;
+use crate::protocol::address_error;
+
+const NEW: u8 = 1;
+const KEEP: u8 = 2;
+const END: u8 = 3;
+const KEEP_ALIVE: u8 = 4;
+const DATA: u8 = 1;
+const ERROR: u8 = 2;
+const TCP: u8 = 1;
+const UDP: u8 = 2;
+const QUEUE: usize = 64;
+const MAX_SESSIONS: usize = 1024;
+const UDP_FLOW_BYTES: usize = 256 * 1024;
+const UDP_CARRIER_BYTES: usize = 8 * 1024 * 1024;
+
+struct Packet {
+    bytes: Vec<u8>,
+    destination: Destination,
+    _budget: Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
+}
+
+struct Session {
+    network: u8,
+    bytes: Option<Arc<Semaphore>>,
+    destination: Destination,
+    input: mpsc::Sender<Packet>,
+    remote_closed: Arc<AtomicBool>,
+}
+
+fn frame(
+    id: u16,
+    status: u8,
+    option: u8,
+    address: Option<&[u8]>,
+    payload: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut meta = Vec::new();
+    if let Some(address) = address {
+        meta.push(UDP);
+        meta.extend_from_slice(address);
+    }
+    let mut bytes = Vec::with_capacity(8 + meta.len() + payload.map_or(0, <[u8]>::len));
+    bytes.extend_from_slice(&((4 + meta.len()) as u16).to_be_bytes());
+    bytes.extend_from_slice(&id.to_be_bytes());
+    bytes.extend_from_slice(&[status, option]);
+    bytes.extend_from_slice(&meta);
+    if let Some(payload) = payload {
+        bytes.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        bytes.extend_from_slice(payload);
+    }
+    bytes
+}
+
+struct MuxPacket {
+    id: u16,
+    input: mpsc::Receiver<Packet>,
+    output: mpsc::Sender<Vec<u8>>,
+    remote_closed: Arc<AtomicBool>,
+}
+
+impl Drop for MuxPacket {
+    fn drop(&mut self) {
+        if !self.remote_closed.swap(true, Ordering::AcqRel) {
+            let _ = self.output.try_send(frame(self.id, END, 0, None, None));
+        }
+    }
+}
+
+impl PacketConn for MuxPacket {
+    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<(Buf, Destination)>> {
+        match self.input.poll_recv(cx) {
+            Poll::Ready(Some(Packet {
+                bytes, destination, ..
+            })) => {
+                let mut packet = packet_buf(bytes.len());
+                packet
+                    .extend_from_slice(&bytes)
+                    .expect("packet buffer fits");
+                Poll::Ready(Ok((packet, destination)))
+            }
+            Poll::Ready(None) => Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into())),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+    fn poll_send_ready(&mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.output.is_closed() {
+            Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+        } else {
+            Poll::Ready(Ok(()))
+        }
+    }
+    fn send(&mut self, packet: Buf, destination: &Destination) -> io::Result<()> {
+        if packet.len() > u16::MAX as usize {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut address = Vec::with_capacity(32);
+        destination.write(Variant::VMESS, &mut address)?;
+        self.output
+            .try_send(frame(self.id, KEEP, DATA, Some(&address), Some(&packet)))
+            .or_else(|error| match error {
+                mpsc::error::TrySendError::Closed(_) => Err(io::ErrorKind::BrokenPipe.into()),
+                mpsc::error::TrySendError::Full(_) => Ok(()),
+            })
+    }
+}
+
+async fn bridge_tcp(
+    id: u16,
+    stream: tokio::io::DuplexStream,
+    mut input: mpsc::Receiver<Packet>,
+    output: mpsc::Sender<Vec<u8>>,
+    closed: Arc<AtomicBool>,
+) {
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let incoming = async {
+        while let Some(packet) = input.recv().await {
+            if writer.write_all(&packet.bytes).await.is_err() {
+                break;
+            }
+        }
+    };
+    let outgoing = async {
+        let mut buf = vec![0; 16384];
+        loop {
+            match reader.read(&mut buf).await {
+                Ok(n) if n > 0 => {
+                    if output
+                        .send(frame(id, KEEP, DATA, None, Some(&buf[..n])))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+    };
+    tokio::select! { _ = incoming => {}, _ = outgoing => {} }
+    if !closed.swap(true, Ordering::AcqRel) {
+        let _ = output.send(frame(id, END, 0, None, None)).await;
+    }
+}
+
+pub async fn serve(
+    stream: VlessStream,
+    dispatcher: Arc<dyn Dispatch>,
+    tag: Arc<str>,
+    user: Option<Arc<str>>,
+    source: SocketAddr,
+    idle: Duration,
+) -> io::Result<()> {
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (output, mut outgoing) = mpsc::channel::<Vec<u8>>(QUEUE);
+    let writer_task = ours_api::task::spawn(async move {
+        while let Some(bytes) = outgoing.recv().await {
+            writer.write_all(&bytes).await?;
+            writer.flush().await?;
+        }
+        Ok::<(), io::Error>(())
+    });
+    let mut tasks = JoinSet::new();
+    let mut sessions: HashMap<u16, Session> = HashMap::new();
+    let udp_bytes = Arc::new(Semaphore::new(UDP_CARRIER_BYTES));
+    let result = async {
+        loop {
+            while tasks.try_join_next().is_some() {}
+            let length = usize::from(reader.read_u16().await?);
+            if length < 4 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "mux: short header",
+                ));
+            }
+            let mut header = vec![0; length];
+            reader.read_exact(&mut header).await?;
+            let id = u16::from_be_bytes([header[0], header[1]]);
+            let (status, option) = (header[2], header[3]);
+            let (network, destination) = if length > 4 {
+                let address = Destination::read(Variant::VMESS, &header[5..])
+                    .map_err(|error| {
+                        io::Error::new(io::ErrorKind::InvalidData, address_error(error))
+                    })?
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "mux: short address")
+                    })?
+                    .0;
+                (Some(header[4]), Some(address))
+            } else {
+                (None, None)
+            };
+            let payload = if option & DATA != 0 {
+                let size = usize::from(reader.read_u16().await?);
+                let mut payload = vec![0; size];
+                reader.read_exact(&mut payload).await?;
+                Some(payload)
+            } else {
+                None
+            };
+            match status {
+                NEW => {
+                    let network = network.ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "mux: missing network")
+                    })?;
+                    let destination = destination.clone().ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "mux: missing destination")
+                    })?;
+                    if !matches!(network, TCP | UDP) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "mux: invalid network",
+                        ));
+                    }
+                    sessions.retain(|_, session| !session.input.is_closed());
+                    if sessions.len() >= MAX_SESSIONS || sessions.contains_key(&id) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "mux: duplicate or too many sessions",
+                        ));
+                    }
+                    let (input, incoming) = mpsc::channel(QUEUE);
+                    let closed = Arc::new(AtomicBool::new(false));
+                    let net = if network == TCP {
+                        Network::Tcp
+                    } else {
+                        Network::Udp
+                    };
+                    let mut metadata =
+                        Metadata::new(Arc::clone(&tag), "vless", net, source, destination.clone());
+                    if let Some(user) = &user {
+                        metadata.learn().user = Some(Arc::clone(user));
+                    }
+                    if network == TCP {
+                        let (routed, bridge) = tokio::io::duplex(64 * 1024);
+                        dispatcher.route_stream(Stream::Boxed(Box::new(routed)), metadata);
+                        tasks.spawn(ours_api::task::boxed(bridge_tcp(
+                            id,
+                            bridge,
+                            incoming,
+                            output.clone(),
+                            Arc::clone(&closed),
+                        )));
+                    } else {
+                        dispatcher.route_packet(
+                            Box::new(MuxPacket {
+                                id,
+                                input: incoming,
+                                output: output.clone(),
+                                remote_closed: Arc::clone(&closed),
+                            }),
+                            metadata,
+                            idle,
+                        );
+                    }
+                    sessions.insert(
+                        id,
+                        Session {
+                            network,
+                            bytes: (network == UDP)
+                                .then(|| Arc::new(Semaphore::new(UDP_FLOW_BYTES))),
+                            destination,
+                            input,
+                            remote_closed: closed,
+                        },
+                    );
+                }
+                KEEP => {}
+                END => {
+                    if let Some(session) = sessions.remove(&id) {
+                        session.remote_closed.store(true, Ordering::Release);
+                    }
+                }
+                KEEP_ALIVE => {}
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "mux: invalid status",
+                    ));
+                }
+            }
+            if matches!(status, NEW | KEEP)
+                && let Some(payload) = payload.filter(|payload| !payload.is_empty())
+            {
+                if let Some(session) = sessions.get(&id) {
+                    let to = destination.unwrap_or_else(|| session.destination.clone());
+                    // Datagram overload is local to this session. Waiting here would stop the
+                    // carrier reader and starve every other UDP/TCP session on it.
+                    let closed = if session.network == UDP {
+                        let charge = payload.capacity().max(1) as u32;
+                        let Ok(total) = udp_bytes.clone().try_acquire_many_owned(charge) else {
+                            continue;
+                        };
+                        let Ok(flow) = session
+                            .bytes
+                            .as_ref()
+                            .unwrap()
+                            .clone()
+                            .try_acquire_many_owned(charge)
+                        else {
+                            continue;
+                        };
+                        matches!(
+                            session.input.try_send(Packet {
+                                bytes: payload,
+                                destination: to,
+                                _budget: Some((total, flow))
+                            }),
+                            Err(mpsc::error::TrySendError::Closed(_))
+                        )
+                    } else {
+                        session
+                            .input
+                            .send(Packet {
+                                bytes: payload,
+                                destination: to,
+                                _budget: None,
+                            })
+                            .await
+                            .is_err()
+                    };
+                    if closed {
+                        if let Some(session) = sessions.remove(&id) {
+                            session.remote_closed.store(true, Ordering::Release);
+                        }
+                        let _ = output.send(frame(id, END, ERROR, None, None)).await;
+                    }
+                } else {
+                    let _ = output.send(frame(id, END, ERROR, None, None)).await;
+                }
+            }
+        }
+    }
+    .await;
+    for session in sessions.values() {
+        session.remote_closed.store(true, Ordering::Release);
+    }
+    tasks.abort_all();
+    writer_task.abort();
+    result
+}

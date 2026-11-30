@@ -1,0 +1,267 @@
+//! `ours client` and the Admin API's clients: the `clients` module over the configuration this
+//! process reads, and the files its changes go to.
+
+use std::path::Path;
+
+use ours_api::config::Config;
+use ours_json::Value;
+use ours_mod_clients::{Change, Reply};
+
+pub const USAGE: &str = "       ours client list [-c config.yaml]
+       ours client add <endpoint> [--name <name>] [--format wg|awg|qr|sing-box|xray|json]
+       ours client remove <endpoint> <name|public-key>
+       ours client export <endpoint> <name> [--format ...] | <inbound> [<user>] [--host <host>] [--format links|subscription|qr|json]
+       ours client export --format subscription [--host <host>]   every inbound with links";
+
+fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(members) => members
+            .iter()
+            .find(|member| member.key == key)
+            .map(|member| &member.value.value),
+        _ => None,
+    }
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    match get(value, key) {
+        Some(Value::String(text)) => text,
+        _ => "",
+    }
+}
+
+use ours_mod_clients::wans;
+
+/// The WireGuard format asked for, or `awg` when plain WireGuard cannot reach the endpoint.
+fn wireguard_format(value: &Value, format: Option<&str>) -> Result<String, String> {
+    let formats = get(value, "formats").ok_or("no formats")?;
+    let format = format.unwrap_or(if get(formats, "wg").is_some() {
+        "wg"
+    } else {
+        "awg"
+    });
+    if format == "json" {
+        return Ok(ours_json::to_string_pretty(value));
+    }
+    match get(formats, format) {
+        Some(Value::String(text)) => Ok(text.clone()),
+        _ => Err(get(value, "unavailable")
+            .map(|unavailable| text(unavailable, format))
+            .filter(|why| !why.is_empty())
+            .map_or_else(
+                || format!("--format {format}: wg, awg, qr, sing-box, xray or json"),
+                str::to_string,
+            )),
+    }
+}
+
+fn links_format(value: &Value, format: Option<&str>) -> Result<String, String> {
+    let Some(Value::Array(links)) = get(value, "links") else {
+        return Err("no links".into());
+    };
+    match format.unwrap_or("links") {
+        "links" => Ok(links
+            .iter()
+            .map(|link| text(&link.value, "link").to_string() + "\n")
+            .collect()),
+        "subscription" => Ok(text(value, "subscription").to_string() + "\n"),
+        "qr" if links.len() == 1 => Ok(text(&links[0].value, "qr").to_string()),
+        "qr" => Err("--format qr: one link at a time; name the user".into()),
+        "json" => Ok(ours_json::to_string_pretty(value)),
+        other => Err(format!("--format {other}: links, subscription, qr or json")),
+    }
+}
+
+fn print_list(value: &Value) {
+    let Value::Array(entries) = value else { return };
+    for entry in entries {
+        let entry = &entry.value;
+        let file = text(entry, "config_file");
+        println!(
+            "{} ({}){}",
+            text(entry, "tag"),
+            text(entry, "type"),
+            if file.is_empty() {
+                String::new()
+            } else {
+                format!(", {file}")
+            }
+        );
+        if let Some(Value::String(why)) = get(entry, "writable") {
+            println!("  {why}");
+        }
+        let Some(Value::Array(clients)) = get(entry, "clients") else {
+            continue;
+        };
+        for client in clients {
+            let client = &client.value;
+            let addresses = match get(client, "addresses") {
+                Some(Value::Array(addresses)) => addresses
+                    .iter()
+                    .filter_map(|address| {
+                        if let Value::String(text) = &address.value {
+                            Some(text.as_str())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                _ => String::new(),
+            };
+            let name = Some(text(client, "name"))
+                .filter(|name| !name.is_empty())
+                .unwrap_or("-");
+            println!("  {name}\t{}\t{addresses}", text(client, "public_key"));
+        }
+    }
+}
+
+/// `ours client ...` against the configuration file `path`, as loaded into `config`.
+pub fn run(
+    action: &str,
+    positional: &[String],
+    flags: &std::collections::HashMap<String, String>,
+    config: &Config,
+    source: &str,
+    path: Option<&Path>,
+) -> Result<(), String> {
+    let format = flags.get("format").map(String::as_str);
+    let warn = |reply: &Reply| {
+        reply
+            .warnings
+            .iter()
+            .for_each(|warning| eprintln!("WARN {warning}"))
+    };
+    let output = match (action, positional) {
+        ("list", []) => {
+            print_list(&ours_mod_clients::list(config));
+            return Ok(());
+        }
+        ("add", [tag]) => {
+            let name = flags.get("name").map_or("", String::as_str);
+            let reply = ours_mod_clients::add(config, source, tag, name, &wans())?;
+            warn(&reply);
+            let output = wireguard_format(&reply.value, format)?;
+            let change = reply
+                .change
+                .as_ref()
+                .expect("an added client changes the peers");
+            ours_mod_clients::persist(change, path)?;
+            eprintln!(
+                "{}; the private key is shown only now. Reload the running ours (SIGHUP) to apply.",
+                saved(change)
+            );
+            output
+        }
+        ("remove", [tag, who]) => {
+            let reply = ours_mod_clients::remove(config, source, tag, who)?;
+            let change = reply
+                .change
+                .as_ref()
+                .expect("a removed client changes the peers");
+            ours_mod_clients::persist(change, path)?;
+            eprintln!(
+                "{}. Reload the running ours (SIGHUP) to apply.",
+                saved(change)
+            );
+            return Ok(());
+        }
+        ("export", [tag, rest @ ..]) if rest.len() <= 1 => {
+            let reply = ours_mod_clients::export(
+                config,
+                tag,
+                rest.first().map(String::as_str),
+                flags.get("host").map(String::as_str),
+                &wans(),
+            )?;
+            warn(&reply);
+            if get(&reply.value, "formats").is_some() {
+                wireguard_format(&reply.value, format)?
+            } else {
+                links_format(&reply.value, format)?
+            }
+        }
+        ("export", []) => {
+            let reply = ours_mod_clients::export(
+                config,
+                "",
+                None,
+                flags.get("host").map(String::as_str),
+                &wans(),
+            )?;
+            warn(&reply);
+            links_format(&reply.value, format.or(Some("subscription")))?
+        }
+        _ => return Err(format!("usage:\n{USAGE}")),
+    };
+    print!("{output}");
+    if !output.ends_with('\n') {
+        println!();
+    }
+    Ok(())
+}
+
+fn saved(change: &Change) -> String {
+    match change {
+        Change::File { path, .. } => format!("written to {}", path.display()),
+        Change::Source(_) => "written to the configuration".to_string(),
+    }
+}
+
+fn field<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
+    Some(text(body, key)).filter(|value| !value.is_empty())
+}
+
+/// The Admin API's clients: a changed `config_file` is written here, a changed YAML goes back.
+pub fn api(
+    action: &str,
+    body: &Value,
+    config: &Config,
+    source: &str,
+) -> Result<ui::Clients, String> {
+    let tag = field(body, "tag").unwrap_or("");
+    let reply = match action {
+        "list" => Reply {
+            value: ours_mod_clients::list(config),
+            change: None,
+            warnings: Vec::new(),
+        },
+        "add" => ours_mod_clients::add(
+            config,
+            source,
+            tag,
+            field(body, "name").unwrap_or(""),
+            &wans(),
+        )?,
+        "remove" => ours_mod_clients::remove(
+            config,
+            source,
+            tag,
+            field(body, "client").ok_or("missing string: client")?,
+        )?,
+        "export" => ours_mod_clients::export(
+            config,
+            tag,
+            field(body, "name"),
+            field(body, "host"),
+            &wans(),
+        )?,
+        other => return Err(format!("unknown clients action `{other}`")),
+    };
+    let mut clients = ui::Clients {
+        value: reply.value,
+        warnings: reply.warnings,
+        source: None,
+        reload: false,
+    };
+    match reply.change {
+        None => {}
+        Some(Change::Source(text)) => clients.source = Some(text),
+        Some(change @ Change::File { .. }) => {
+            ours_mod_clients::persist(&change, None)?;
+            clients.reload = true;
+        }
+    }
+    Ok(clients)
+}

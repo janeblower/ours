@@ -1,0 +1,20 @@
+[package]
+name = "ours-mod-mixed"
+description = "The mixed inbound of ours: HTTP and SOCKS on one port"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-api.workspace = true
+ours-codec.workspace = true
+ours-config.workspace = true
+ours-tls-options.workspace = true
+ours-proto = { workspace = true, features = ["http-server", "socks-server"] }
+
+[lints]
+workspace = true

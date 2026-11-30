@@ -1,0 +1,66 @@
+{
+ "log": {
+  "level": "warn"
+ },
+ "inbounds": [
+  {
+   "type": "vless",
+   "tag": "sb-grpc",
+   "listen": "127.0.0.1",
+   "listen_port": 32105,
+   "users": [
+    {
+     "uuid": "bf000d23-0752-40b4-affe-68f7707a9661"
+    }
+   ],
+   "tls": {
+    "enabled": true,
+    "certificate_path": "/scenario/server.pem",
+    "key_path": "/scenario/server.key"
+   },
+   "transport": {
+    "type": "grpc",
+    "service_name": "TestService"
+   }
+  },
+  {
+   "type": "socks",
+   "tag": "sb-socks",
+   "listen": "0.0.0.0",
+   "listen_port": 32201
+  }
+ ],
+ "outbounds": [
+  {
+   "type": "direct",
+   "tag": "direct"
+  },
+  {
+   "type": "vless",
+   "tag": "to-ours",
+   "server": "127.0.0.1",
+   "server_port": 31305,
+   "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+   "tls": {
+    "enabled": true,
+    "server_name": "example.com",
+    "certificate_path": "/scenario/ca.pem"
+   },
+   "transport": {
+    "type": "grpc",
+    "service_name": "TestService"
+   }
+  }
+ ],
+ "route": {
+  "rules": [
+   {
+    "inbound": [
+     "sb-socks"
+    ],
+    "outbound": "to-ours"
+   }
+  ],
+  "final": "direct"
+ }
+}

@@ -1,0 +1,11 @@
+! Title: test filter
+||ads.example^
+@@||good.ads.example^
+||vip.example^$important
+@@||vipgood.example^$important
+/^track[0-9]+\./
+|start.example
+mid.example
+||x.example^$third-party
+||host.example/path
+0.0.0.0 hosts.example

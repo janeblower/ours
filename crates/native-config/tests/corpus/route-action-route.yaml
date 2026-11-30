@@ -1,0 +1,35 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        domain: a
+      do:
+        options:
+          override: 1.1.1.1:53
+          interfaces:
+            strategy: hybrid
+          fallback_delay: 300ms
+          udp:
+            disable_domain_unmapping: true
+            connect: true
+            timeout: 5m
+          tls:
+            fragment:
+              packet: true
+              fallback_delay: 500ms
+              record: true
+            spoof:
+              sni: example.com
+              method: wrong-sequence
+    - match:
+        domain: a
+      to:
+        outbound: direct
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

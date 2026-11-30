@@ -1,0 +1,22 @@
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "0.0.0.0", "listen_port": 7895, "network": ["tcp", "udp"] },
+    { "type": "http", "tag": "http-in", "listen": "0.0.0.0", "listen_port": 1080, "users": [{ "username": "u", "password": "p" }] }
+  ],
+  "outbounds": [
+    { "type": "http", "tag": "proxy", "server": "127.0.0.1", "server_port": 1080, "username": "u", "password": "p" },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "dns": {
+    "servers": [{ "type": "udp", "tag": "dns", "server": "203.0.113.10", "server_port": 53 }],
+    "final": "dns"
+  },
+  "route": {
+    "default_domain_resolver": "dns",
+    "rules": [
+      { "inbound": ["http-in"], "outbound": "direct" }
+    ],
+    "final": "proxy"
+  }
+}

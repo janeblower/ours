@@ -1,0 +1,14 @@
+network_namespaces:
+  b:
+    path: /y
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

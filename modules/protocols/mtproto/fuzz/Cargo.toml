@@ -1,0 +1,33 @@
+[package]
+name = "ours-mtproto-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+ours-api = { path = "../../../../crates/api" }
+tokio = { version = "1.54", features = ["rt", "io-util"] }
+arbitrary = { version = "1", features = ["derive"] }
+ctr = "0.10"
+libfuzzer-sys = "0.4"
+ours-mod-mtproto = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "handshake"
+path = "fuzz_targets/handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "faketls"
+path = "fuzz_targets/faketls.rs"
+test = false
+doc = false
+bench = false

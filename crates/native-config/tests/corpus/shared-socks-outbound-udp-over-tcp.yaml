@@ -1,0 +1,12 @@
+outbounds:
+  socks:
+    socks:
+      server: proxy.example.com:1080
+      udp_over_tcp:
+
+route:
+  final:
+    outbound: socks
+
+reload:
+  connections: reroute_changed

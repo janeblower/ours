@@ -1,0 +1,22 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+dns:
+  upstreams:
+    s:
+      udp: 1.1.1.1
+  rules:
+    - match:
+        domain: x.com
+      to:
+        upstream: s
+  final:
+    upstream: s
+
+reload:
+  connections: reroute_changed

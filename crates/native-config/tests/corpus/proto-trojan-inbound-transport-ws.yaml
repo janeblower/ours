@@ -1,0 +1,23 @@
+inbounds:
+  trojan:
+    trojan:
+      listen: ":443"
+      users:
+        - name: u
+          password: p
+      transport:
+        ws:
+          path: /ws
+          max_early_data: 1024
+          early_data_header_name: Sec-WebSocket-Protocol
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

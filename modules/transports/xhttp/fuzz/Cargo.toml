@@ -1,0 +1,53 @@
+[package]
+name = "ours-xhttp-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+tokio = { version = "1.54", features = ["rt", "io-util", "time", "test-util"] }
+ours-api = { path = "../../../../crates/api" }
+ours-transport-api = { path = "../../../../crates/transport-api" }
+ours-mod-transport-xhttp = { path = ".." }
+ours-h2 = { path = "../../../../libs/h2" }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "server"
+path = "fuzz_targets/server.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "packet_up"
+path = "fuzz_targets/packet_up.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream"
+path = "fuzz_targets/stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client"
+path = "fuzz_targets/client.rs"
+test = false
+doc = false
+bench = false
+
+[patch.crates-io]
+quinn = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }
+quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }
+quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }

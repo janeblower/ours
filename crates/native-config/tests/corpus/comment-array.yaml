@@ -1,0 +1,18 @@
+inbounds:
+  a:
+    mixed:
+      listen: 127.0.0.1:1080
+  b:
+    mixed:
+      listen: 127.0.0.1:1081
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,16 @@
+outbounds:
+  direct:
+    direct:
+
+rule_sets:
+  x:
+    inline:
+      - query_type: A
+        port: 53
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

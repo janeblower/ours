@@ -1,0 +1,10 @@
+outbounds:
+  socks:
+    socks:
+      server: example.com:443
+route:
+  final:
+    outbound: socks
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,22 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        not:
+          all:
+            - domain: a.com
+            - not:
+                any:
+                  - port: 80
+                  - not:
+                      port: 443
+      to:
+        outbound: direct
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

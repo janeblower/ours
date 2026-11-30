@@ -1,0 +1,16 @@
+outbounds:
+  vless:
+    vless:
+      server: example.com:443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      mux:
+        h2mux:
+          max_connections: -1
+          min_streams: 9007199254740992
+
+route:
+  final:
+    outbound: vless
+
+reload:
+  connections: reroute_changed

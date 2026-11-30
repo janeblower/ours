@@ -1,0 +1,40 @@
+[package]
+name = "ours-mod-adblock"
+description = "DNS filtering by AdGuard, hosts and domain lists: blocks, exceptions, statistics and a query log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-swap.workspace = true
+ours-api.workspace = true
+ours-codec.workspace = true
+ours-config.workspace = true
+ours-dns-types.workspace = true
+ours-http.workspace = true
+ours-json.workspace = true
+ours-tls-options.workspace = true
+ours-net-sys.workspace = true
+ours-srs = { workspace = true, features = ["binary"] }
+regex.workspace = true
+tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[dev-dependencies]
+ours-kernel.workspace = true
+ours-mod-cache.workspace = true
+ours-mod-dial.workspace = true
+ours-mod-dispatch.workspace = true
+ours-mod-direct.workspace = true
+ours-mod-dns = { workspace = true, features = ["hosts"] }
+ours-mod-router = { workspace = true, features = ["rule-conditions"] }
+ours-mod-tls.workspace = true
+ours-testkit.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,12 @@
+# A local HTTP/SOCKS client for examples/server.yaml.
+inbounds:
+  local:
+    mixed:
+      listen: 127.0.0.1:1080
+outbounds:
+  upstream:
+    socks:
+      server: 127.0.0.1:1081
+route:
+  final:
+    outbound: upstream

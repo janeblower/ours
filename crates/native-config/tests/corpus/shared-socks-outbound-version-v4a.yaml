@@ -1,0 +1,12 @@
+outbounds:
+  socks:
+    socks:
+      server: proxy.example.com:1080
+      version: 4a
+
+route:
+  final:
+    outbound: socks
+
+reload:
+  connections: reroute_changed

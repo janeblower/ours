@@ -1,0 +1,12 @@
+outbounds:
+  out:
+    shadowsocks:
+      server: example.com:443
+      method: none
+
+route:
+  final:
+    outbound: out
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,20 @@
+inbounds:
+  in:
+    trojan:
+      listen: 127.0.0.1:1080
+      fallbacks:
+        - alpn: a
+          server: x:80
+        - alpn: h2
+          server: y:443
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

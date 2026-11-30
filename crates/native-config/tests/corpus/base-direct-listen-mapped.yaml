@@ -1,0 +1,15 @@
+inbounds:
+  direct:
+    direct:
+      listen: "[::ffff:1.2.3.4]:1080"
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

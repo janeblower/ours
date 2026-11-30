@@ -1,0 +1,13 @@
+log:
+  output: http://x/*y*/#z
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

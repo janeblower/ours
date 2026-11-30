@@ -1,0 +1,7 @@
+{
+  "log": { "level": "error" },
+  "inbounds": [
+    { "type": "tproxy", "tag": "in", "listen": "0.0.0.0", "listen_port": 7895 }
+  ],
+  "outbounds": [{ "type": "direct", "tag": "direct" }]
+}

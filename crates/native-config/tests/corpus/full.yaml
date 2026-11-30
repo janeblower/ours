@@ -1,0 +1,212 @@
+log:
+  level: info
+
+inbounds:
+  transparent:
+    tproxy:
+      listen: "[::]:7893"
+      network: udp
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 1024
+  front:
+    shadowtls:
+      listen: 0.0.0.0:8443
+      detour: trojan-in
+      version: 3
+      users:
+        - name: alice
+          password: demo-password
+      handshake:
+        server: www.example.org:443
+        dial:
+          interface: eth0
+          fwmark: 0xff
+        by_sni:
+          cdn.example.org:
+            server: cdn.example.org:443
+      strict_mode: true
+  trojan-in:
+    trojan:
+      listen: 0.0.0.0:443
+      users:
+        - name: alice
+          password: demo-password
+      tls:
+        sni: example.org
+        certificate_path: /etc/sb/cert.pem
+        key_path: /etc/sb/key.pem
+      mux:
+
+outbounds:
+  proxy-de:
+    vless:
+      server: de.example.com:443
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      flow: xtls-rprx-vision
+      tls:
+        sni: www.microsoft.com
+        utls:
+          fingerprint: chrome
+        reality:
+          public_key: jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0
+          short_id: ab12
+    dial:
+      interface: eth0
+      fwmark: 0x1
+      connect_timeout: 5s
+  proxy-nl:
+    vless:
+      server: "[2001:db8::1]:8443"
+      uuid: bf000d23-0752-40b4-affe-68f7707a9661
+      transport:
+        xhttp:
+          path: /x
+          mode: auto
+          http_version: auto
+          padding: 100
+          xmux:
+            max_concurrency: 0
+            max_connections: 3
+            max_reuse_times: 0
+            keep_alive_period: 0s
+            max_request_times: 600
+            max_reusable: 1800s
+          posts:
+            max_bytes: 1000000
+            max_buffered: 30
+            min_interval: 30ms
+      mux:
+        smux:
+          max_streams: 8
+    dial:
+      detour: proxy-de
+  wg-kernel:
+    direct:
+    dial:
+      interface: wg0
+  direct:
+    direct:
+
+groups:
+  auto:
+    members: [proxy-de, proxy-nl]
+    rank:
+      order:
+        probe:
+          url: https://www.gstatic.com/generate_204
+          interval: 3m
+          idle_timeout: 30m
+          recovery: 3
+
+rule_sets:
+  ru:
+    inline:
+      - domain_suffix: [ru, рф]
+      - ip_cidr: 77.88.8.0/24
+  ads:
+    remote:
+      url: https://example.org/ads
+      update: 1h30m
+      via: auto
+      format: binary
+
+route:
+  rules:
+    - match:
+        inbound: transparent
+      do:
+        sniff:
+          protocols: [tls, quic]
+          timeout: 300ms
+    - match:
+        protocol: dns
+      to: hijack-dns
+    - match:
+        rule_set: ads
+      to: block
+    - match:
+        any:
+          - port: 853
+          - not:
+              protocol: quic
+      to:
+        block: drop
+    - match:
+        rule_set: ru
+      do:
+        options:
+          udp:
+            timeout: 5m
+    - match:
+        rule_set: ru
+      to:
+        outbound: direct
+    - match:
+        domain_suffix: corp.example
+      to:
+        outbound: wg-kernel
+  final:
+    group: auto
+  auto_detect_interface: true
+
+dns:
+  upstreams:
+    local:
+      udp: 192.168.1.1
+    remote:
+      https: cloudflare-dns.com
+      via: auto
+    wg-dns:
+      dot: 10.8.0.1:8853
+      via: wg-kernel
+  bootstrap: local
+  fakeip:
+    inet4: 198.18.0.0/15
+  rules:
+    - match:
+        outbound: proxy-de
+      do:
+        options:
+          strategy: ipv4_only
+    - match:
+        outbound: proxy-de
+      to:
+        upstream: local
+    - match:
+        outbound: "*"
+      to:
+        upstream: local
+    - match:
+        outbound: wg-kernel
+      to:
+        upstream: wg-dns
+    - match:
+        query_type: [A, AAAA]
+      do:
+        options:
+          rewrite_ttl: 60
+    - match:
+        query_type: [A, AAAA]
+      do: fakeip
+    - match:
+        query_type: [A, AAAA]
+      to:
+        upstream: remote
+    - match:
+        domain_suffix: lan
+      to:
+        upstream: local
+  final:
+    upstream: remote
+  strategy: prefer_ipv4
+  cache:
+    capacity: 4096
+
+cache:
+  store: [fakeip]
+  fakeip_flush_interval: 1s
+
+reload:
+  connections: reroute_changed

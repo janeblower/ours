@@ -1,0 +1,757 @@
+//! A session (`sing-anytls/session`): frames of a command, a stream id and a length over one
+//! connection, with the client's first packets padded as the scheme says.
+
+use ours_api::lock;
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+use arc_swap::ArcSwap;
+use bytes::Bytes;
+use ours_api::stream::AsyncStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
+use tokio::sync::Notify;
+use tokio::task::AbortHandle;
+use tracing::{debug, error, warn};
+
+use ours_wire::anytls::{
+    self, ALERT, FIN, HEADER, HEART_REQUEST, HEART_RESPONSE, PSH, SERVER_SETTINGS, SETTINGS, SYN,
+    SYNACK, UPDATE_PADDING_SCHEME, WASTE,
+};
+
+use crate::padding::{Padding, Size, string_map};
+/// Bytes waiting for the connection before a stream's writes wait too.
+const WRITE_LIMIT: usize = 256 * 1024;
+/// Bytes a stream holds unread before the session stops reading the connection.
+const READ_LIMIT: usize = 256 * 1024;
+/// How long a version 2 server has to acknowledge a stream on a session used before.
+const SYNACK_TIMEOUT: Duration = Duration::from_secs(3);
+
+type Conn = Box<dyn AsyncStream>;
+type Hook = Box<dyn Fn() + Send + Sync>;
+type Accept = Box<dyn Fn(Stream) + Send + Sync>;
+
+fn frame(command: u8, stream: u32, data: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(HEADER + data.len());
+    anytls::put(&mut frame, command, stream, data);
+    frame
+}
+
+#[derive(Default)]
+struct WriteQueue {
+    /// Each is one write of the reference's `writeConn`: what padding counts as a packet.
+    packets: VecDeque<Vec<u8>>,
+    bytes: usize,
+    waiting: Vec<Waker>,
+}
+
+enum End {
+    Finished,
+    Failed(String),
+}
+
+#[derive(Default)]
+struct Received {
+    chunks: VecDeque<Bytes>,
+    bytes: usize,
+    end: Option<End>,
+    reader: Option<Waker>,
+    /// Nobody will read this stream again.
+    dropped: bool,
+}
+
+struct Half {
+    id: u32,
+    received: Mutex<Received>,
+    /// The session's read loop waits here for the stream to be read.
+    room: Notify,
+    /// The stream is no longer the session's: it ended at either side.
+    released: AtomicBool,
+}
+
+impl Half {
+    fn new(id: u32) -> Arc<Half> {
+        Arc::new(Half {
+            id,
+            received: Mutex::default(),
+            room: Notify::new(),
+            released: AtomicBool::new(false),
+        })
+    }
+}
+
+struct Shared {
+    client: bool,
+    padding: Arc<ArcSwap<Padding>>,
+    closed: AtomicBool,
+    /// Nobody will open another stream here.
+    orphan: AtomicBool,
+    queue: Mutex<WriteQueue>,
+    writer: Notify,
+    streams: Mutex<HashMap<u32, Arc<Half>>>,
+    next_stream: AtomicU32,
+    peer_version: AtomicU8,
+    tasks: Mutex<Vec<AbortHandle>>,
+    synack: Mutex<Option<AbortHandle>>,
+    on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    on_stream_end: Option<Hook>,
+}
+
+impl Shared {
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    fn enqueue(&self, packet: Vec<u8>) {
+        let mut queue = lock(&self.queue);
+        queue.bytes += packet.len();
+        queue.packets.push_back(packet);
+        drop(queue);
+        self.writer.notify_one();
+    }
+
+    fn close(&self) {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let streams: Vec<_> = lock(&self.streams).drain().collect();
+        for (_, half) in streams {
+            half.released.store(true, Ordering::Release);
+            finish(&half, End::Failed("session closed".into()));
+        }
+        let waiting = std::mem::take(&mut lock(&self.queue).waiting);
+        waiting.into_iter().for_each(Waker::wake);
+        if let Some(watch) = lock(&self.synack).take() {
+            watch.abort();
+        }
+        let hook = lock(&self.on_close).take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        self.writer.notify_one();
+        let tasks: Vec<_> = lock(&self.tasks).drain(..).collect();
+        tasks.iter().for_each(AbortHandle::abort);
+    }
+
+    /// Ends `half` for this session, telling the peer when it does not know yet.
+    fn release(&self, half: &Half, tell_peer: bool) {
+        if half.released.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        lock(&self.streams).remove(&half.id);
+        if self.is_closed() {
+            return;
+        }
+        if tell_peer {
+            self.enqueue(frame(FIN, half.id, &[]));
+        }
+        if let Some(hook) = &self.on_stream_end {
+            hook();
+        }
+        if self.orphan.load(Ordering::Acquire) && lock(&self.streams).is_empty() {
+            self.close();
+        }
+    }
+}
+
+/// What a client's pool wants to hear of a session.
+#[derive(Default)]
+pub struct Hooks {
+    /// Called once, when the session closes.
+    pub on_close: Option<Box<dyn FnOnce() + Send>>,
+    /// Called each time a stream ends on a session still open.
+    pub on_stream_end: Option<Hook>,
+}
+
+/// One connection's streams. Dropping the handle leaves the session running for the streams it
+/// carries; [`Session::close`] ends it.
+pub struct Session {
+    shared: Arc<Shared>,
+}
+
+impl Session {
+    /// A client's session over `conn`, which the password and its padding were already written
+    /// to. The settings go out with the first stream.
+    pub fn client(conn: Conn, padding: Arc<ArcSwap<Padding>>, hooks: Hooks) -> Session {
+        Session::start(conn, padding, hooks, None)
+    }
+
+    /// A server's session over `conn`, whose client authenticated; `accept` gets each stream the
+    /// client opens.
+    pub fn server(
+        conn: Conn,
+        padding: Arc<ArcSwap<Padding>>,
+        accept: impl Fn(Stream) + Send + Sync + 'static,
+    ) -> Session {
+        Session::start(conn, padding, Hooks::default(), Some(Box::new(accept)))
+    }
+
+    fn start(
+        conn: Conn,
+        padding: Arc<ArcSwap<Padding>>,
+        hooks: Hooks,
+        accept: Option<Accept>,
+    ) -> Session {
+        let shared = Arc::new(Shared {
+            client: accept.is_none(),
+            padding,
+            closed: AtomicBool::new(false),
+            orphan: AtomicBool::new(false),
+            queue: Mutex::default(),
+            writer: Notify::new(),
+            streams: Mutex::default(),
+            next_stream: AtomicU32::new(0),
+            peer_version: AtomicU8::new(0),
+            tasks: Mutex::default(),
+            synack: Mutex::default(),
+            on_close: Mutex::new(hooks.on_close),
+            on_stream_end: hooks.on_stream_end,
+        });
+        let (reader, writer) = tokio::io::split(conn);
+        let write = ours_api::task::spawn(write_loop(writer, Arc::clone(&shared)));
+        let read = ours_api::task::spawn(read_loop(reader, Arc::clone(&shared), accept));
+        lock(&shared.tasks).extend([write.abort_handle(), read.abort_handle()]);
+        Session { shared }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.shared.is_closed()
+    }
+
+    pub fn close(&self) {
+        self.shared.close();
+    }
+
+    /// Closes the session once it carries no stream: at once if it carries none now.
+    pub fn close_when_idle(&self) {
+        self.shared.orphan.store(true, Ordering::Release);
+        if lock(&self.shared.streams).is_empty() {
+            self.shared.close();
+        }
+    }
+
+    /// Opens a stream whose first bytes are `first`: the destination, which the reference's
+    /// client writes at once as well. `client` is what the settings name this client as.
+    pub fn open(&self, first: &[u8], client: &str) -> io::Result<Stream> {
+        let shared = &self.shared;
+        if shared.is_closed() {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        let id = shared.next_stream.fetch_add(1, Ordering::AcqRel) + 1;
+        let mut packet = Vec::with_capacity(3 * HEADER + first.len() + 96);
+        if id == 1 {
+            let settings = format!(
+                "v=2\nclient={client}\npadding-md5={}",
+                shared.padding.load().md5
+            );
+            anytls::put(&mut packet, SETTINGS, 0, settings.as_bytes());
+        } else if shared.peer_version.load(Ordering::Acquire) >= 2 {
+            let watched = Arc::downgrade(shared);
+            let watch = ours_api::task::spawn(async move {
+                tokio::time::sleep(SYNACK_TIMEOUT).await;
+                if let Some(shared) = watched.upgrade() {
+                    lock(&shared.synack).take();
+                    shared.close();
+                }
+            });
+            if let Some(previous) = lock(&shared.synack).replace(watch.abort_handle()) {
+                previous.abort();
+            }
+        }
+        anytls::put(&mut packet, SYN, id, &[]);
+        anytls::put(&mut packet, PSH, id, first);
+        let half = Half::new(id);
+        lock(&shared.streams).insert(id, Arc::clone(&half));
+        if shared.is_closed() {
+            lock(&shared.streams).remove(&id);
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        shared.enqueue(packet);
+        Ok(Stream {
+            half,
+            session: Arc::clone(shared),
+            current: Bytes::new(),
+        })
+    }
+}
+
+struct Writer {
+    conn: WriteHalf<Conn>,
+    padding: Arc<ArcSwap<Padding>>,
+    /// Only a client pads, and only until the scheme's `stop`.
+    pad: bool,
+    packets: u32,
+}
+
+impl Writer {
+    /// One TLS record, as far as the layer below keeps a write and its flush together.
+    async fn record(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.conn.write_all(bytes).await?;
+        self.conn.flush().await
+    }
+
+    async fn packet(&mut self, packet: Vec<u8>) -> io::Result<()> {
+        let mut rest = packet.as_slice();
+        if self.pad {
+            self.packets += 1;
+            let padding = self.padding.load_full();
+            if self.packets >= padding.stop {
+                self.pad = false;
+            } else {
+                for size in padding.sizes(self.packets) {
+                    let size = match size {
+                        Size::Check if rest.is_empty() => break,
+                        Size::Check => continue,
+                        Size::Record(size) => size,
+                    };
+                    if rest.len() > size {
+                        self.record(&rest[..size]).await?;
+                        rest = &rest[size..];
+                    } else if !rest.is_empty() {
+                        let mut last = rest.to_vec();
+                        if let Some(waste) = size
+                            .checked_sub(rest.len() + HEADER)
+                            .filter(|&waste| waste > 0)
+                        {
+                            anytls::put(&mut last, WASTE, 0, &vec![0; waste]);
+                        }
+                        self.record(&last).await?;
+                        rest = &[];
+                    } else {
+                        self.record(&frame(WASTE, 0, &vec![0; size])).await?;
+                    }
+                }
+                if rest.is_empty() {
+                    return Ok(());
+                }
+            }
+        }
+        self.record(rest).await
+    }
+}
+
+async fn write_loop(conn: WriteHalf<Conn>, shared: Arc<Shared>) {
+    let mut writer = Writer {
+        conn,
+        padding: Arc::clone(&shared.padding),
+        pad: shared.client,
+        packets: 0,
+    };
+    loop {
+        let packet = {
+            let mut queue = lock(&shared.queue);
+            let packet = queue.packets.pop_front();
+            if let Some(packet) = &packet {
+                queue.bytes -= packet.len();
+                if queue.bytes < WRITE_LIMIT {
+                    queue.waiting.drain(..).for_each(Waker::wake);
+                }
+            }
+            packet
+        };
+        match packet {
+            Some(packet) => {
+                if let Err(error) = writer.packet(packet).await {
+                    debug!("anytls: write: {error}");
+                    break;
+                }
+            }
+            None if shared.is_closed() => break,
+            None => shared.writer.notified().await,
+        }
+    }
+    shared.close();
+}
+
+async fn read_loop(mut conn: ReadHalf<Conn>, shared: Arc<Shared>, accept: Option<Accept>) {
+    if let Err(error) = read_frames(&mut conn, &shared, accept).await
+        && error.kind() != io::ErrorKind::UnexpectedEof
+    {
+        debug!("anytls: read: {error}");
+    }
+    shared.close();
+}
+
+async fn payload(conn: &mut ReadHalf<Conn>, length: usize) -> io::Result<Vec<u8>> {
+    let mut data = vec![0; length];
+    conn.read_exact(&mut data).await?;
+    Ok(data)
+}
+
+async fn read_frames(
+    conn: &mut ReadHalf<Conn>,
+    shared: &Arc<Shared>,
+    accept: Option<Accept>,
+) -> io::Result<()> {
+    let mut settled = false;
+    let mut header = [0u8; HEADER];
+    loop {
+        conn.read_exact(&mut header).await?;
+        let anytls::Header {
+            command,
+            stream: id,
+            length,
+        } = anytls::decode(&header);
+        let length = usize::from(length);
+        match command {
+            PSH => {
+                let data = Bytes::from(payload(conn, length).await?);
+                let half = lock(&shared.streams).get(&id).cloned();
+                if let Some(half) = half
+                    && !data.is_empty()
+                {
+                    deliver(&half, data).await;
+                }
+            }
+            SYN => {
+                let Some(accept) = &accept else { continue };
+                if !settled {
+                    shared.enqueue(frame(ALERT, 0, b"client did not send its settings"));
+                    // The alert is the last thing this session says; give the writer time for it.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    return Ok(());
+                }
+                let half = Half::new(id);
+                let known = lock(&shared.streams).insert(id, Arc::clone(&half));
+                if let Some(known) = known {
+                    lock(&shared.streams).insert(id, known);
+                    continue;
+                }
+                accept(Stream {
+                    half,
+                    session: Arc::clone(shared),
+                    current: Bytes::new(),
+                });
+            }
+            SYNACK => {
+                if let Some(watch) = lock(&shared.synack).take() {
+                    watch.abort();
+                }
+                let data = payload(conn, length).await?;
+                let half = lock(&shared.streams).get(&id).cloned();
+                if let Some(half) = half
+                    && !data.is_empty()
+                {
+                    finish(
+                        &half,
+                        End::Failed(format!("remote: {}", String::from_utf8_lossy(&data))),
+                    );
+                    shared.release(&half, true);
+                }
+            }
+            FIN => {
+                let half = lock(&shared.streams).get(&id).cloned();
+                if let Some(half) = half {
+                    finish(&half, End::Finished);
+                    shared.release(&half, false);
+                }
+            }
+            WASTE => drop(payload(conn, length).await?),
+            SETTINGS => {
+                let data = payload(conn, length).await?;
+                if shared.client || data.is_empty() {
+                    continue;
+                }
+                settled = true;
+                let settings = string_map(&data);
+                let padding = shared.padding.load_full();
+                if settings.get("padding-md5") != Some(&padding.md5) {
+                    shared.enqueue(frame(UPDATE_PADDING_SCHEME, 0, &padding.raw));
+                }
+                if let Some(version) = settings
+                    .get("v")
+                    .and_then(|version| version.parse::<i64>().ok())
+                    .filter(|&version| version >= 2)
+                {
+                    shared.peer_version.store(version as u8, Ordering::Release);
+                    shared.enqueue(frame(SERVER_SETTINGS, 0, b"v=2"));
+                }
+            }
+            ALERT => {
+                let data = payload(conn, length).await?;
+                if data.is_empty() {
+                    continue;
+                }
+                if shared.client {
+                    error!(
+                        "anytls: alert from server: {}",
+                        String::from_utf8_lossy(&data)
+                    );
+                }
+                return Ok(());
+            }
+            UPDATE_PADDING_SCHEME => {
+                let data = payload(conn, length).await?;
+                if !shared.client || data.is_empty() {
+                    continue;
+                }
+                match Padding::new(&data) {
+                    Some(padding) => {
+                        debug!("anytls: padding scheme updated: {}", padding.md5);
+                        shared.padding.store(Arc::new(padding));
+                    }
+                    None => warn!("anytls: the server's padding scheme is invalid"),
+                }
+            }
+            HEART_REQUEST => shared.enqueue(frame(HEART_RESPONSE, id, &[])),
+            HEART_RESPONSE => {}
+            SERVER_SETTINGS => {
+                let data = payload(conn, length).await?;
+                if shared.client
+                    && let Some(version) = string_map(&data)
+                        .get("v")
+                        .and_then(|version| version.parse::<i64>().ok())
+                {
+                    shared.peer_version.store(version as u8, Ordering::Release);
+                }
+            }
+            // The reference reads no payload for a command it does not know.
+            _ => {}
+        }
+    }
+}
+
+fn finish(half: &Half, end: End) {
+    let mut received = lock(&half.received);
+    if received.end.is_none() {
+        received.end = Some(end);
+    }
+    if let Some(waker) = received.reader.take() {
+        waker.wake();
+    }
+}
+
+/// Hands `data` to the stream, waiting while it holds too much unread: the connection is not
+/// read meanwhile, which is the reference's backpressure too.
+async fn deliver(half: &Half, data: Bytes) {
+    loop {
+        {
+            let mut received = lock(&half.received);
+            if received.dropped || received.end.is_some() {
+                return;
+            }
+            if received.bytes < READ_LIMIT {
+                received.bytes += data.len();
+                received.chunks.push_back(data);
+                if let Some(waker) = received.reader.take() {
+                    waker.wake();
+                }
+                return;
+            }
+        }
+        half.room.notified().await;
+    }
+}
+
+/// A stream of a session. It has no half-close: a shutdown ends both directions, as sing-box
+/// closes a destination that cannot close its write side alone.
+pub struct Stream {
+    half: Arc<Half>,
+    session: Arc<Shared>,
+    current: Bytes,
+}
+
+impl Stream {
+    /// A server's word that the stream is open, which a version 2 client waits for on a session
+    /// it used before.
+    pub fn acknowledge(&self) {
+        if self.session.peer_version.load(Ordering::Acquire) >= 2
+            && !self.half.released.load(Ordering::Acquire)
+        {
+            self.session.enqueue(frame(SYNACK, self.half.id, &[]));
+        }
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        {
+            let mut received = lock(&self.half.received);
+            received.dropped = true;
+            received.chunks.clear();
+            received.bytes = 0;
+        }
+        self.half.room.notify_one();
+        self.session.release(&self.half, true);
+    }
+}
+
+impl AsyncRead for Stream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.current.is_empty() {
+            let mut received = lock(&self.half.received);
+            match received.chunks.pop_front() {
+                Some(chunk) => {
+                    received.bytes -= chunk.len();
+                    drop(received);
+                    self.half.room.notify_one();
+                    self.current = chunk;
+                }
+                None => {
+                    return match &received.end {
+                        Some(End::Finished) => Poll::Ready(Ok(())),
+                        Some(End::Failed(error)) => Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            error.clone(),
+                        ))),
+                        None => {
+                            received.reader = Some(cx.waker().clone());
+                            Poll::Pending
+                        }
+                    };
+                }
+            }
+        }
+        let n = buf.remaining().min(self.current.len());
+        buf.put_slice(&self.current.split_to(n));
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Stream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.half.released.load(Ordering::Acquire) || self.session.is_closed() {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        let mut queue = lock(&self.session.queue);
+        if queue.bytes >= WRITE_LIMIT {
+            queue.waiting.push(cx.waker().clone());
+            return Poll::Pending;
+        }
+        let n = buf.len().min(usize::from(u16::MAX));
+        let packet = frame(PSH, self.half.id, &buf[..n]);
+        queue.bytes += packet.len();
+        queue.packets.push_back(packet);
+        drop(queue);
+        self.session.writer.notify_one();
+        Poll::Ready(Ok(n))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        finish(&self.half, End::Finished);
+        self.session.release(&self.half, true);
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared(client: bool) -> Arc<Shared> {
+        Arc::new(Shared {
+            client,
+            padding: Arc::new(ArcSwap::from_pointee(Padding::default_scheme())),
+            closed: AtomicBool::new(false),
+            orphan: AtomicBool::new(false),
+            queue: Mutex::default(),
+            writer: Notify::new(),
+            streams: Mutex::default(),
+            next_stream: AtomicU32::new(1),
+            peer_version: AtomicU8::new(0),
+            tasks: Mutex::default(),
+            synack: Mutex::default(),
+            on_close: Mutex::default(),
+            on_stream_end: None,
+        })
+    }
+
+    /// Frames a peer sends after it authenticated, truncated or garbled, end the session or are
+    /// read past; none panics.
+    #[test]
+    fn hostile_frames_are_errors() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let read = |bytes: &[u8], client: bool| {
+            runtime.block_on(async {
+                let (near, mut far) = tokio::io::duplex(1 << 20);
+                far.write_all(bytes).await.unwrap();
+                drop(far);
+                let (mut conn, _) = tokio::io::split(Box::new(near) as Conn);
+                let shared = shared(client);
+                lock(&shared.streams).insert(1, Half::new(1));
+                let accept: Option<Accept> = (!client).then(|| Box::new(drop) as Accept);
+                let _ = read_frames(&mut conn, &shared, accept).await;
+            })
+        };
+        let md5 = Padding::default_scheme().md5;
+        let from_client = [
+            frame(
+                SETTINGS,
+                0,
+                format!("v=2\nclient=test\npadding-md5={md5}").as_bytes(),
+            ),
+            frame(SYN, 2, &[]),
+            frame(PSH, 2, b"data"),
+            frame(WASTE, 0, &[0; 8]),
+            frame(HEART_REQUEST, 0, &[]),
+            frame(FIN, 2, &[]),
+            frame(ALERT, 0, b"bye"),
+        ]
+        .concat();
+        ours_testkit::hostile_inputs(&from_client, |bytes| read(bytes, false));
+        let from_server = [
+            frame(SERVER_SETTINGS, 0, b"v=2"),
+            frame(SYNACK, 1, &[]),
+            frame(PSH, 1, b"data"),
+            frame(UPDATE_PADDING_SCHEME, 0, b"stop=2\n0=30-30\n1=100-400"),
+            frame(HEART_RESPONSE, 0, &[]),
+            frame(SYNACK, 1, b"refused"),
+            frame(FIN, 1, &[]),
+            frame(ALERT, 0, b"bye"),
+        ]
+        .concat();
+        ours_testkit::hostile_inputs(&from_server, |bytes| read(bytes, true));
+    }
+
+    /// A server's scheme may name a record larger than a WASTE frame's length holds: written as
+    /// the scheme asks, its length wraps and the stream falls out of step (a size large enough
+    /// takes down the process allocating it instead). Every frame must cover what follows it.
+    #[tokio::test]
+    async fn a_scheme_past_a_frame_does_not_break_the_stream() {
+        let (near, mut far) = tokio::io::duplex(1 << 20);
+        let (_, conn) = tokio::io::split(Box::new(near) as Conn);
+        let padding = Arc::new(ArcSwap::from_pointee(
+            Padding::new(b"stop=3\n1=70000-70000\n2=70000-70000").unwrap(),
+        ));
+        let mut writer = Writer {
+            conn,
+            padding,
+            pad: true,
+            packets: 0,
+        };
+        writer.packet(Vec::new()).await.unwrap();
+        writer.packet(frame(PSH, 1, b"data")).await.unwrap();
+        drop(writer);
+        let mut out = Vec::new();
+        far.read_to_end(&mut out).await.unwrap();
+        let mut at = 0;
+        while at + HEADER <= out.len() {
+            at += HEADER + usize::from(u16::from_be_bytes([out[at + 5], out[at + 6]]));
+        }
+        assert_eq!(
+            at,
+            out.len(),
+            "the frames do not cover the {} bytes written",
+            out.len()
+        );
+    }
+}

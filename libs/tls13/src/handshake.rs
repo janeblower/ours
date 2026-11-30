@@ -1,0 +1,1026 @@
+//! The client side of a full TLS 1.3 handshake (RFC 8446), with a HelloRetryRequest when the
+//! server asks for one; no PSK, no early data. Only TLS 1.3: a server that picks an older
+//! version is an error.
+
+use std::io::{self, Read};
+use std::sync::Arc;
+
+use rustls::SignatureScheme;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::sign::CertifiedKey;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use super::codec::{Reader, Truncated, handshake};
+use super::conn::{Incoming, TlsStream};
+use super::hello::{Hello, Preset};
+use super::kx::{self, X25519};
+use super::reality;
+use super::record::{self, ALERT, APPLICATION_DATA, CHANGE_CIPHER_SPEC, HANDSHAKE, Keys};
+use super::schedule::{Suite, Transcript};
+use crate::verify::ServerVerifier;
+
+pub mod quic;
+
+const SERVER_HELLO: u8 = 2;
+const ENCRYPTED_EXTENSIONS: u8 = 8;
+const CERTIFICATE: u8 = 11;
+const CERTIFICATE_REQUEST: u8 = 13;
+const CERTIFICATE_VERIFY: u8 = 15;
+const FINISHED: u8 = 20;
+const COMPRESSED_CERTIFICATE: u8 = 25;
+
+/// The random of a ServerHello that is a HelloRetryRequest.
+const RETRY_RANDOM: [u8; 32] = [
+    0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
+    0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
+];
+
+/// Alerts this client sends when it gives up on a handshake.
+#[derive(Clone, Copy)]
+pub enum Alert {
+    UnexpectedMessage = 10,
+    HandshakeFailure = 40,
+    BadCertificate = 42,
+    IllegalParameter = 47,
+    DecodeError = 50,
+    DecryptError = 51,
+    ProtocolVersion = 70,
+    UnsupportedExtension = 110,
+}
+
+pub struct Failure {
+    alert: Option<Alert>,
+    message: String,
+}
+
+/// What a REALITY client says when the server did not prove it holds the private key: the
+/// server passed the connection to its site, as it does for anyone not its client.
+pub const REALITY_UNAUTHENTICATED: &str = "REALITY: the server did not authenticate: public_key or short_id (or mldsa65_verify) does not match the server's, or the clocks are apart past its max_time_difference";
+
+fn fail(alert: Alert, message: impl Into<String>) -> Failure {
+    Failure {
+        alert: Some(alert),
+        message: message.into(),
+    }
+}
+
+impl From<Truncated> for Failure {
+    fn from(_: Truncated) -> Failure {
+        fail(Alert::DecodeError, "malformed handshake message")
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Failure {
+        Failure {
+            alert: None,
+            message: error.to_string(),
+        }
+    }
+}
+
+/// What a connection is set up with, apart from where it goes.
+pub struct Config {
+    pub preset: &'static Preset,
+    pub alpn: Vec<Vec<u8>>,
+    pub verifier: Arc<ServerVerifier>,
+    pub identity: Option<Arc<CertifiedKey>>,
+    pub reality: Option<RealityClient>,
+    pub session_id: Option<SessionId>,
+    pub fragment: crate::fragment::Options,
+}
+
+/// Fills the session ID of a ClientHello, given the hello as a handshake message with a
+/// session ID of zeros: for a protocol that signs its hello there (ShadowTLS v3).
+pub type SessionId = Arc<dyn Fn(&[u8], &mut [u8; 32]) + Send + Sync>;
+
+/// The REALITY server's public key and the short ID to present to it.
+#[derive(Clone)]
+pub struct RealityClient {
+    pub public_key: [u8; 32],
+    pub short_id: [u8; 8],
+    /// `mldsa65_verify`: the server must also sign the handshake with the ML-DSA-65 key of it.
+    pub mldsa65_verify: Option<Arc<reality::Mldsa65Verify>>,
+    /// The time the session ID carries.
+    pub clock: crate::verify::Clock,
+}
+
+/// Runs the handshake over `io`. `sni` is the name the hello carries, if any; `server_name` is
+/// the one the certificate must be valid for. The hello is the preset's as it is, with no
+/// record_size_limit of its own, which would set it apart from the browser's.
+pub async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
+    config: &Config,
+    mut io: S,
+    sni: Option<&str>,
+    server_name: &ServerName<'static>,
+) -> io::Result<TlsStream<S>> {
+    let mut incoming = Incoming::default();
+    let mut write_keys = None;
+    let mut state = State::new(config, sni);
+    match state
+        .run(config, &mut io, &mut incoming, server_name, &mut write_keys)
+        .await
+    {
+        Ok(done) => Ok(TlsStream::new(io, incoming, done)),
+        Err(failure) => {
+            if let Some(alert) = failure.alert {
+                let mut out = Vec::new();
+                match &mut write_keys {
+                    Some(keys) => keys.seal(ALERT, &[2, alert as u8], &mut out),
+                    None => out = record::plain(ALERT, 0x0303, &[2, alert as u8]),
+                }
+                let _ = io.write_all(&out).await;
+            }
+            Err(io::Error::other(format!(
+                "TLS handshake: {}",
+                failure.message
+            )))
+        }
+    }
+}
+
+/// What the stream takes over once the handshake is done.
+pub struct Done {
+    pub read: Keys,
+    pub write: Keys,
+    pub alpn: Option<Vec<u8>>,
+    /// The record_size_limit the server asked for, as plaintext per record.
+    pub max_plaintext: usize,
+    /// Whether that limit is the server's rather than the default.
+    pub peer_limit: bool,
+    /// Handshake messages that came after the server's Finished.
+    pub pending: Vec<u8>,
+    /// False when REALITY was asked for and the server is not one.
+    pub verified: bool,
+}
+
+struct State {
+    hello: Hello,
+    transcript: Transcript,
+    /// Handshake bytes read but not yet split into messages.
+    messages: Vec<u8>,
+    sent_change_cipher_spec: bool,
+    reality_auth: Option<[u8; 32]>,
+    /// The last ClientHello and the ServerHello, as sent: what an ML-DSA-65 signature covers.
+    sent_hello: Vec<u8>,
+    server_hello: Vec<u8>,
+}
+
+impl State {
+    fn new(config: &Config, sni: Option<&str>) -> State {
+        // Xray refuses a REALITY hello without the hybrid group; sing-box and our server take
+        // X25519 out of it when they prefer that, so keeping it costs no compatibility.
+        State {
+            hello: Hello::new(config.preset, sni, &config.alpn),
+            transcript: Transcript::new(),
+            messages: Vec::new(),
+            sent_change_cipher_spec: false,
+            reality_auth: None,
+            sent_hello: Vec::new(),
+            server_hello: Vec::new(),
+        }
+    }
+
+    /// Seals who the client is into the session ID, by the key REALITY derives from the X25519
+    /// share and the server's public key.
+    fn seal_reality(&mut self, reality: &RealityClient) -> Result<(), Failure> {
+        let share = (self.hello.shares.iter().find(|share| share.group == X25519))
+            .or_else(|| {
+                self.hello
+                    .shares
+                    .iter()
+                    .find(|share| share.group == kx::X25519MLKEM768)
+            })
+            .and_then(|share| share.x25519());
+        let secret = share
+            .ok_or_else(|| fail(Alert::HandshakeFailure, "REALITY needs an X25519 key share"))?;
+        let shared = kx::x25519(secret, &reality.public_key)
+            .ok_or_else(|| fail(Alert::HandshakeFailure, "invalid REALITY public key"))?;
+        let auth = reality::auth_key(&shared, &self.hello.random);
+        let now = reality.clock.unix_seconds();
+        self.hello.session_id = [0; 32];
+        let unsealed = self.hello.encode();
+        let plain = reality::session_plaintext(now, &reality.short_id);
+        self.hello.session_id =
+            reality::seal_session_id(&auth, &self.hello.random, plain, &unsealed);
+        self.reality_auth = Some(auth);
+        Ok(())
+    }
+
+    async fn run<S: AsyncRead + AsyncWrite + Unpin>(
+        &mut self,
+        config: &Config,
+        io: &mut S,
+        incoming: &mut Incoming,
+        server_name: &ServerName<'static>,
+        write_keys: &mut Option<Keys>,
+    ) -> Result<Done, Failure> {
+        if let Some(reality) = &config.reality {
+            self.seal_reality(reality)?;
+        }
+        if let Some(seal) = &config.session_id {
+            self.hello.session_id = [0; 32];
+            let unsealed = self.hello.encode();
+            seal(&unsealed, &mut self.hello.session_id);
+        }
+        let first = self.hello.encode();
+        self.transcript.add(&first);
+        self.sent_hello.clone_from(&first);
+        crate::fragment::write_hello(
+            io,
+            &record::plain(HANDSHAKE, 0x0301, &first),
+            config.fragment,
+        )
+        .await?;
+        io.flush().await?;
+
+        let mut retried: Option<Suite> = None;
+        let (suite, shared) = loop {
+            let message = self.plain_message(io, incoming).await?;
+            let server_hello = ServerHello::parse(&message)?;
+            if server_hello.version != Some(0x0304) {
+                return Err(fail(
+                    Alert::ProtocolVersion,
+                    "server selected TLS 1.2 or older; only TLS 1.3 is supported",
+                ));
+            }
+            if server_hello.session_id != self.hello.session_id {
+                return Err(fail(
+                    Alert::IllegalParameter,
+                    "server echoed the wrong session ID",
+                ));
+            }
+            let suite = Suite::by_id(server_hello.cipher)
+                .filter(|suite| self.hello.ciphers().any(|offered| offered == suite.id))
+                .ok_or_else(|| {
+                    fail(
+                        Alert::IllegalParameter,
+                        "server chose an unoffered cipher suite",
+                    )
+                })?;
+            if server_hello.random == RETRY_RANDOM {
+                if retried.is_some() {
+                    return Err(fail(
+                        Alert::UnexpectedMessage,
+                        "server sent two HelloRetryRequest messages",
+                    ));
+                }
+                retried = Some(suite);
+                self.transcript.start(suite.hash);
+                self.transcript.restart_with_message_hash();
+                self.transcript.add(&message);
+                if server_hello.selected_group.is_none() && server_hello.cookie.is_none() {
+                    return Err(fail(
+                        Alert::IllegalParameter,
+                        "server sent an unnecessary HelloRetryRequest message",
+                    ));
+                }
+                self.hello
+                    .retry(server_hello.selected_group, server_hello.cookie)
+                    .map_err(|error| fail(Alert::IllegalParameter, error))?;
+                let second = self.hello.encode();
+                self.transcript.add(&second);
+                self.sent_hello.clone_from(&second);
+                let mut out = record::plain(CHANGE_CIPHER_SPEC, 0x0303, &[1]);
+                out.extend(record::plain(HANDSHAKE, 0x0303, &second));
+                self.sent_change_cipher_spec = true;
+                io.write_all(&out).await?;
+                io.flush().await?;
+                continue;
+            }
+            if retried.is_some_and(|retried| retried.id != suite.id) {
+                return Err(fail(
+                    Alert::IllegalParameter,
+                    "server changed cipher suite after a HelloRetryRequest",
+                ));
+            }
+            let (group, data) = server_hello
+                .share
+                .ok_or_else(|| fail(Alert::HandshakeFailure, "server sent no key share"))?;
+            let index = self
+                .hello
+                .shares
+                .iter()
+                .position(|share| share.group == group)
+                .ok_or_else(|| {
+                    fail(Alert::IllegalParameter, "server selected unsupported group")
+                })?;
+            let share = self.hello.shares.swap_remove(index);
+            let shared = share
+                .agree(&data)
+                .ok_or_else(|| fail(Alert::IllegalParameter, "invalid server key share"))?;
+            if retried.is_none() {
+                self.transcript.start(suite.hash);
+            }
+            self.transcript.add(&message);
+            self.server_hello = message;
+            break (suite, shared);
+        };
+
+        let hash = suite.hash;
+        let zeros = vec![0; hash.len()];
+        let early = hash.extract(&[], &zeros);
+        let derived = hash.derive_secret(&early, "derived", &hash.hash(&[]));
+        let handshake_secret = hash.extract(&derived, &shared);
+        let transcript = self.transcript.current();
+        let client_secret = hash.derive_secret(&handshake_secret, "c hs traffic", &transcript);
+        let server_secret = hash.derive_secret(&handshake_secret, "s hs traffic", &transcript);
+        let mut read = Keys::new(suite, server_secret.clone());
+        *write_keys = Some(Keys::new(suite, client_secret.clone()));
+
+        let message = self.encrypted_message(io, incoming, &mut read).await?;
+        let extensions = EncryptedExtensions::parse(&message, &self.hello)?;
+        self.transcript.add(&message);
+
+        let mut message = self.encrypted_message(io, incoming, &mut read).await?;
+        let mut requested = None;
+        if message[0] == CERTIFICATE_REQUEST {
+            requested = Some(CertificateRequest::parse(&message)?);
+            self.transcript.add(&message);
+            message = self.encrypted_message(io, incoming, &mut read).await?;
+        }
+        let chain = match message[0] {
+            CERTIFICATE => Certificate::parse(&message[4..])?,
+            COMPRESSED_CERTIFICATE => Certificate::parse(&decompress(&message[4..], &self.hello)?)?,
+            _ => return Err(fail(Alert::UnexpectedMessage, "expected a certificate")),
+        };
+        self.transcript.add(&message);
+        let (end_entity, intermediates) = chain
+            .chain
+            .split_first()
+            .ok_or_else(|| fail(Alert::DecodeError, "server sent no certificate"))?;
+        // A REALITY server proves itself by the HMAC; anything else must be a real certificate
+        // of the name, and then this is not the REALITY server.
+        let mldsa65 = config
+            .reality
+            .as_ref()
+            .and_then(|reality| reality.mldsa65_verify.as_deref());
+        let verified = self.reality_auth.is_none_or(|auth| {
+            reality::verify_certificate(
+                &auth,
+                end_entity,
+                mldsa65.map(|key| (key, &self.sent_hello[..], &self.server_hello[..])),
+            )
+        });
+        if self.reality_auth.is_none() || !verified {
+            config.verifier.verify(end_entity, intermediates, server_name, &chain.ocsp).map_err(|error| {
+                let why = crate::verify::describe(&error);
+                match self.reality_auth {
+                    Some(_) => fail(Alert::BadCertificate, format!("{REALITY_UNAUTHENTICATED}; it answered with a certificate that does not verify ({why})")),
+                    None => fail(Alert::BadCertificate, why),
+                }
+            })?;
+        }
+
+        let message = self.encrypted_message(io, incoming, &mut read).await?;
+        if message[0] != CERTIFICATE_VERIFY {
+            return Err(fail(
+                Alert::UnexpectedMessage,
+                "expected a certificate verify",
+            ));
+        }
+        let mut body = Reader::new(&message[4..]);
+        let scheme = SignatureScheme::from(body.u16()?);
+        let signature = body.u16_prefixed()?;
+        let signed = signed_content(
+            b"TLS 1.3, server CertificateVerify",
+            &self.transcript.current(),
+        );
+        config
+            .verifier
+            .verify_tls13(end_entity, scheme, &signed, signature)
+            .map_err(|error| fail(Alert::DecryptError, error.to_string()))?;
+        self.transcript.add(&message);
+
+        let message = self.encrypted_message(io, incoming, &mut read).await?;
+        if message[0] != FINISHED {
+            return Err(fail(Alert::UnexpectedMessage, "expected finished"));
+        }
+        if !finished_matches(
+            suite,
+            &server_secret,
+            &self.transcript.current(),
+            &message[4..],
+        ) {
+            return Err(fail(Alert::DecryptError, "invalid server finished hash"));
+        }
+        self.transcript.add(&message);
+
+        let server_finished = self.transcript.current();
+        let derived = hash.derive_secret(&handshake_secret, "derived", &hash.hash(&[]));
+        let master = hash.extract(&derived, &zeros);
+        let client_application = hash.derive_secret(&master, "c ap traffic", &server_finished);
+        let server_application = hash.derive_secret(&master, "s ap traffic", &server_finished);
+
+        let mut out = Vec::new();
+        if !self.sent_change_cipher_spec {
+            out = record::plain(CHANGE_CIPHER_SPEC, 0x0303, &[1]);
+        }
+        let keys = write_keys.as_mut().expect("handshake keys");
+        // As uTLS: ALPS is answered with empty settings, sing-box giving it none.
+        if let Some(code) = extensions.application_settings {
+            let message = handshake(ENCRYPTED_EXTENSIONS, |w| {
+                w.prefixed(2, |w| {
+                    w.u16(code);
+                    w.u16(0);
+                })
+            });
+            self.transcript.add(&message);
+            keys.seal(HANDSHAKE, &message, &mut out);
+        }
+        if let Some(request) = requested {
+            for message in self.client_certificate(config, &request)? {
+                self.transcript.add(&message);
+                keys.seal(HANDSHAKE, &message, &mut out);
+            }
+        }
+        let verify_data = finished(suite, &client_secret, &self.transcript.current());
+        let message = handshake(FINISHED, |w| w.slice(&verify_data));
+        keys.seal(HANDSHAKE, &message, &mut out);
+        io.write_all(&out).await?;
+        io.flush().await?;
+
+        Ok(Done {
+            read: Keys::new(suite, server_application),
+            write: Keys::new(suite, client_application),
+            alpn: extensions.alpn,
+            max_plaintext: extensions.max_plaintext,
+            peer_limit: extensions.record_size_limit.is_some(),
+            pending: std::mem::take(&mut self.messages),
+            verified,
+        })
+    }
+
+    /// The client's Certificate and, with a key that can sign one of the schemes asked for,
+    /// its CertificateVerify.
+    fn client_certificate(
+        &self,
+        config: &Config,
+        request: &CertificateRequest,
+    ) -> Result<Vec<Vec<u8>>, Failure> {
+        let signer = config.identity.as_ref().and_then(|identity| {
+            let offered: Vec<SignatureScheme> = request
+                .schemes
+                .iter()
+                .copied()
+                .filter(|&scheme| crate::verify::supported_in_tls13(scheme))
+                .map(SignatureScheme::from)
+                .collect();
+            identity
+                .key
+                .choose_scheme(&offered)
+                .map(|signer| (identity, signer))
+        });
+        let certificate = handshake(CERTIFICATE, |w| {
+            w.u8_prefixed(&request.context);
+            w.prefixed(3, |w| {
+                for certificate in signer
+                    .as_ref()
+                    .map(|(identity, _)| &identity.cert[..])
+                    .unwrap_or_default()
+                {
+                    w.prefixed(3, |w| w.slice(certificate));
+                    w.u16(0);
+                }
+            })
+        });
+        let Some((_, signer)) = signer else {
+            return Ok(vec![certificate]);
+        };
+        let mut through = self.transcript.clone();
+        through.add(&certificate);
+        let current = through.current();
+        let signed = signed_content(b"TLS 1.3, client CertificateVerify", &current);
+        let signature = signer
+            .sign(&signed)
+            .map_err(|error| fail(Alert::HandshakeFailure, error.to_string()))?;
+        let verify = handshake(CERTIFICATE_VERIFY, |w| {
+            w.u16(u16::from(signer.scheme()));
+            w.u16_prefixed(&signature);
+        });
+        Ok(vec![certificate, verify])
+    }
+
+    /// The next handshake message before encryption starts.
+    async fn plain_message<S: AsyncRead + Unpin>(
+        &mut self,
+        io: &mut S,
+        incoming: &mut Incoming,
+    ) -> Result<Vec<u8>, Failure> {
+        loop {
+            if let Some(message) = take_message(&mut self.messages)? {
+                return Ok(message);
+            }
+            let (header, payload) = read_record(io, incoming).await?;
+            match header[0] {
+                HANDSHAKE => self.messages.extend_from_slice(&payload),
+                // Middlebox compatibility: a server may send one after a HelloRetryRequest.
+                CHANGE_CIPHER_SPEC if payload == [1] && self.sent_change_cipher_spec => continue,
+                ALERT => return Err(alert_received(&payload)),
+                _ => {
+                    return Err(fail(
+                        Alert::UnexpectedMessage,
+                        "unexpected record before server hello",
+                    ));
+                }
+            }
+        }
+    }
+
+    /// The next handshake message under the handshake keys; a ChangeCipherSpec from a server in
+    /// middlebox compatibility mode is skipped.
+    async fn encrypted_message<S: AsyncRead + Unpin>(
+        &mut self,
+        io: &mut S,
+        incoming: &mut Incoming,
+        keys: &mut Keys,
+    ) -> Result<Vec<u8>, Failure> {
+        loop {
+            if let Some(message) = take_message(&mut self.messages)? {
+                return Ok(message);
+            }
+            let (header, mut payload) = read_record(io, incoming).await?;
+            match header[0] {
+                CHANGE_CIPHER_SPEC if payload == [1] => continue,
+                APPLICATION_DATA => {}
+                ALERT => return Err(alert_received(&payload)),
+                _ => {
+                    return Err(fail(
+                        Alert::UnexpectedMessage,
+                        "unexpected record in handshake",
+                    ));
+                }
+            }
+            let (kind, length) = keys
+                .open(&header, &mut payload)
+                .map_err(|_| fail(Alert::DecryptError, "bad record MAC"))?;
+            match kind {
+                HANDSHAKE => self.messages.extend_from_slice(&payload[..length]),
+                ALERT => return Err(alert_received(&payload[..length])),
+                _ => {
+                    return Err(fail(
+                        Alert::UnexpectedMessage,
+                        "unexpected record in handshake",
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// A whole handshake message off the front of `messages`, if one is there.
+fn take_message(messages: &mut Vec<u8>) -> Result<Option<Vec<u8>>, Failure> {
+    if messages.len() < 4 {
+        return Ok(None);
+    }
+    let length =
+        usize::from(messages[1]) << 16 | usize::from(messages[2]) << 8 | usize::from(messages[3]);
+    if length > 1 << 18 {
+        return Err(fail(Alert::DecodeError, "handshake message too large"));
+    }
+    if messages.len() < 4 + length {
+        return Ok(None);
+    }
+    let rest = messages.split_off(4 + length);
+    Ok(Some(std::mem::replace(messages, rest)))
+}
+
+async fn read_record<S: AsyncRead + Unpin>(
+    io: &mut S,
+    incoming: &mut Incoming,
+) -> Result<([u8; 5], Vec<u8>), Failure> {
+    loop {
+        match incoming.take_record() {
+            Ok(Some((header, payload))) => return Ok((header, incoming.payload(payload).to_vec())),
+            Ok(None) => {}
+            Err(()) => return Err(fail(Alert::DecodeError, "oversized record")),
+        }
+        let read = io.read(incoming.spare()).await?;
+        if read == 0 {
+            return Err(Failure {
+                alert: None,
+                message: "connection closed during handshake".to_string(),
+            });
+        }
+        incoming.filled(read);
+    }
+}
+
+fn alert_received(payload: &[u8]) -> Failure {
+    let alert = payload.get(1).copied().unwrap_or_default();
+    let what = format!("{:?}", rustls::AlertDescription::from(alert));
+    Failure {
+        alert: None,
+        message: format!(
+            "the peer refused the handshake with TLS alert `{}`",
+            crate::verify::words(&what)
+        ),
+    }
+}
+
+fn signed_content(context: &[u8], transcript: &[u8]) -> Vec<u8> {
+    let mut content = vec![0x20; 64];
+    content.extend_from_slice(context);
+    content.push(0);
+    content.extend_from_slice(transcript);
+    content
+}
+
+fn finished(suite: Suite, secret: &[u8], transcript: &[u8]) -> Vec<u8> {
+    let key = suite
+        .hash
+        .expand_label(secret, "finished", &[], suite.hash.len());
+    suite.hash.hmac_sign(&key, transcript)
+}
+
+fn finished_matches(suite: Suite, secret: &[u8], transcript: &[u8], received: &[u8]) -> bool {
+    let key = suite
+        .hash
+        .expand_label(secret, "finished", &[], suite.hash.len());
+    suite.hash.hmac_verify(&key, transcript, received)
+}
+
+struct ServerHello {
+    random: [u8; 32],
+    session_id: Vec<u8>,
+    cipher: u16,
+    version: Option<u16>,
+    share: Option<(u16, Vec<u8>)>,
+    selected_group: Option<u16>,
+    cookie: Option<Vec<u8>>,
+}
+
+impl ServerHello {
+    fn parse(message: &[u8]) -> Result<ServerHello, Failure> {
+        if message[0] != SERVER_HELLO {
+            return Err(fail(Alert::UnexpectedMessage, "expected a server hello"));
+        }
+        let mut r = Reader::new(&message[4..]);
+        let legacy = r.u16()?;
+        let random: [u8; 32] = r.take(32)?.try_into().expect("32 bytes");
+        let session_id = r.u8_prefixed()?.to_vec();
+        let cipher = r.u16()?;
+        if r.u8()? != 0 {
+            return Err(fail(
+                Alert::IllegalParameter,
+                "server selected unsupported compression format",
+            ));
+        }
+        let retry = random == RETRY_RANDOM;
+        let mut hello = ServerHello {
+            random,
+            session_id,
+            cipher,
+            version: None,
+            share: None,
+            selected_group: None,
+            cookie: None,
+        };
+        if r.is_empty() {
+            hello.version = Some(legacy);
+            return Ok(hello);
+        }
+        let mut extensions = Reader::new(r.u16_prefixed()?);
+        while !extensions.is_empty() {
+            let kind = extensions.u16()?;
+            let mut body = Reader::new(extensions.u16_prefixed()?);
+            match kind {
+                0x002b => hello.version = Some(body.u16()?),
+                0x0033 if retry => hello.selected_group = Some(body.u16()?),
+                0x0033 => {
+                    let group = body.u16()?;
+                    hello.share = Some((group, body.u16_prefixed()?.to_vec()));
+                }
+                0x002c => hello.cookie = Some(body.u16_prefixed()?.to_vec()),
+                _ => {}
+            }
+        }
+        if hello.version.is_none() {
+            hello.version = Some(legacy);
+        }
+        Ok(hello)
+    }
+}
+
+struct EncryptedExtensions {
+    alpn: Option<Vec<u8>>,
+    /// The record_size_limit the server set, as plaintext per record; none when it set none.
+    record_size_limit: Option<u16>,
+    max_plaintext: usize,
+    /// The ALPS code point the server answered on.
+    application_settings: Option<u16>,
+}
+
+impl EncryptedExtensions {
+    fn parse(message: &[u8], hello: &Hello) -> Result<EncryptedExtensions, Failure> {
+        if message[0] != ENCRYPTED_EXTENSIONS {
+            return Err(fail(
+                Alert::UnexpectedMessage,
+                "expected encrypted extensions",
+            ));
+        }
+        let mut r = Reader::new(&message[4..]);
+        let mut extensions = Reader::new(r.u16_prefixed()?);
+        let mut parsed = EncryptedExtensions {
+            alpn: None,
+            record_size_limit: None,
+            max_plaintext: record::MAX_PLAINTEXT,
+            application_settings: None,
+        };
+        while !extensions.is_empty() {
+            let kind = extensions.u16()?;
+            let mut body = Reader::new(extensions.u16_prefixed()?);
+            match kind {
+                0x0010 => {
+                    let mut list = Reader::new(body.u16_prefixed()?);
+                    let protocol = list.u8_prefixed()?.to_vec();
+                    if !list.is_empty() || !hello.alpn().contains(&protocol) {
+                        return Err(fail(
+                            Alert::IllegalParameter,
+                            "server selected unadvertised ALPN protocol",
+                        ));
+                    }
+                    parsed.alpn = Some(protocol);
+                }
+                0x001c => {
+                    let limit = usize::from(body.u16()?);
+                    if limit < 64 {
+                        return Err(fail(Alert::IllegalParameter, "invalid record_size_limit"));
+                    }
+                    parsed.record_size_limit = Some(limit as u16);
+                    parsed.max_plaintext = (limit - 1).min(record::MAX_PLAINTEXT);
+                }
+                17513 | 17613 => parsed.application_settings = Some(kind),
+                _ => {}
+            }
+        }
+        if parsed.application_settings.is_some() && parsed.alpn.is_none() {
+            return Err(fail(
+                Alert::UnsupportedExtension,
+                "server sent application settings without ALPN",
+            ));
+        }
+        Ok(parsed)
+    }
+}
+
+struct CertificateRequest {
+    context: Vec<u8>,
+    schemes: Vec<u16>,
+}
+
+impl CertificateRequest {
+    fn parse(message: &[u8]) -> Result<CertificateRequest, Failure> {
+        let mut r = Reader::new(&message[4..]);
+        let context = r.u8_prefixed()?.to_vec();
+        let mut extensions = Reader::new(r.u16_prefixed()?);
+        let mut schemes = Vec::new();
+        while !extensions.is_empty() {
+            let kind = extensions.u16()?;
+            let mut body = Reader::new(extensions.u16_prefixed()?);
+            if kind == 0x000d {
+                let mut list = Reader::new(body.u16_prefixed()?);
+                while !list.is_empty() {
+                    schemes.push(list.u16()?);
+                }
+            }
+        }
+        Ok(CertificateRequest { context, schemes })
+    }
+}
+
+struct Certificate {
+    chain: Vec<CertificateDer<'static>>,
+    /// The OCSP response stapled to the leaf.
+    ocsp: Vec<u8>,
+}
+
+impl Certificate {
+    fn parse(body: &[u8]) -> Result<Certificate, Failure> {
+        let mut r = Reader::new(body);
+        r.u8_prefixed()?;
+        let mut list = Reader::new(r.u24_prefixed()?);
+        let mut parsed = Certificate {
+            chain: Vec::new(),
+            ocsp: Vec::new(),
+        };
+        while !list.is_empty() {
+            let certificate = list.u24_prefixed()?;
+            let mut extensions = Reader::new(list.u16_prefixed()?);
+            while !extensions.is_empty() {
+                let kind = extensions.u16()?;
+                let mut body = Reader::new(extensions.u16_prefixed()?);
+                if kind == 0x0005 && parsed.chain.is_empty() && body.u8()? == 1 {
+                    parsed.ocsp = body.u24_prefixed()?.to_vec();
+                }
+            }
+            parsed
+                .chain
+                .push(CertificateDer::from(certificate.to_vec()));
+        }
+        Ok(parsed)
+    }
+}
+
+const MAX_CERTIFICATE: usize = 1 << 24;
+
+/// Each parser a server's handshake message reaches on the client, against hellos that offer
+/// every certificate compression between them.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn parse_server_message(message: &[u8]) {
+    for preset in [&super::presets::CHROME, &super::presets::FIREFOX] {
+        let hello = Hello::new(preset, None, &[b"h2".to_vec()]);
+        let _ = ServerHello::parse(message);
+        let _ = EncryptedExtensions::parse(message, &hello);
+        let _ = CertificateRequest::parse(message);
+        let _ = Certificate::parse(&message[4..]);
+        if let Ok(certificate) = decompress(&message[4..], &hello) {
+            let _ = Certificate::parse(&certificate);
+        }
+    }
+}
+
+/// RFC 8879: the Certificate inside a CompressedCertificate, by an algorithm the hello offered.
+fn decompress(body: &[u8], hello: &Hello) -> Result<Vec<u8>, Failure> {
+    let mut r = Reader::new(body);
+    let algorithm = r.u16()?;
+    let length = r.u24()?;
+    let compressed = r.u24_prefixed()?;
+    if !hello.compression().contains(&algorithm) {
+        return Err(fail(
+            Alert::IllegalParameter,
+            "server compressed the certificate by an unoffered algorithm",
+        ));
+    }
+    if length > MAX_CERTIFICATE {
+        return Err(fail(
+            Alert::BadCertificate,
+            "compressed certificate too large",
+        ));
+    }
+    let mut out = Vec::with_capacity(length);
+    let limit = length as u64 + 1;
+    let read = match algorithm {
+        1 => flate2::read::ZlibDecoder::new(compressed)
+            .take(limit)
+            .read_to_end(&mut out),
+        2 => brotli_decompressor::Decompressor::new(compressed, 4096)
+            .take(limit)
+            .read_to_end(&mut out),
+        // The decoder reserves the whole window the frame declares up front.
+        3 => ruzstd::decoding::StreamingDecoder::new_with_max_window_size(
+            compressed,
+            MAX_CERTIFICATE as u64,
+        )
+        .map_err(io::Error::other)
+        .and_then(|decoder| decoder.take(limit).read_to_end(&mut out)),
+        _ => {
+            return Err(fail(
+                Alert::BadCertificate,
+                "unsupported certificate compression",
+            ));
+        }
+    };
+    if read.is_err() || out.len() != length {
+        return Err(fail(
+            Alert::BadCertificate,
+            "invalid compressed certificate",
+        ));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::presets;
+    use super::*;
+
+    fn compressed(algorithm: u16, length: usize, data: &[u8]) -> Vec<u8> {
+        let mut body = algorithm.to_be_bytes().to_vec();
+        body.extend_from_slice(&(length as u32).to_be_bytes()[1..]);
+        body.extend_from_slice(&(data.len() as u32).to_be_bytes()[1..]);
+        body.extend_from_slice(data);
+        body
+    }
+
+    fn certificate() -> Vec<u8> {
+        let chunk: Vec<u8> = (0..300u32).map(|i| (i * i * 31 % 251) as u8).collect();
+        (0..12u8)
+            .flat_map(|i| chunk.iter().copied().chain([i, b'x']))
+            .collect()
+    }
+
+    fn alert(result: Result<Vec<u8>, Failure>) -> Option<Alert> {
+        match result {
+            Err(failure) => failure.alert,
+            Ok(_) => panic!("decompression must fail"),
+        }
+    }
+
+    fn message(kind: u8, body: &[u8]) -> Vec<u8> {
+        let mut message = vec![kind];
+        message.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+        message.extend_from_slice(body);
+        message
+    }
+
+    /// A server's handshake messages, truncated or garbled, are errors on the client, whichever
+    /// parser and decompressor they reach.
+    #[test]
+    fn hostile_server_messages_are_errors() {
+        let mut server_hello = vec![3, 3];
+        server_hello.extend_from_slice(&[7; 32]);
+        server_hello.push(32);
+        server_hello.extend_from_slice(&[9; 32]);
+        server_hello.extend_from_slice(&[
+            0x13, 0x01, 0, 0, 0x2e, 0, 0x2b, 0, 2, 3, 4, 0, 0x33, 0, 0x24, 0, 0x1d, 0, 0x20,
+        ]);
+        server_hello.extend_from_slice(&[5; 32]);
+        let extensions = [
+            0, 15, 0, 0x10, 0, 5, 0, 3, 2, b'h', b'2', 0, 0x1c, 0, 2, 0x40, 1,
+        ];
+        let mut entry = vec![
+            0, 0, 4, 0x30, 2, 5, 0, 0, 11, 0, 5, 0, 7, 1, 0, 0, 3, b'a', b'b', b'c',
+        ];
+        let mut certificate = vec![0];
+        certificate.extend_from_slice(&(entry.len() as u32).to_be_bytes()[1..]);
+        certificate.append(&mut entry);
+        let parsed = Certificate::parse(&certificate).ok().unwrap();
+        assert_eq!((parsed.chain.len(), &parsed.ocsp[..]), (1, &b"abc"[..]));
+        let hello = Hello::new(&presets::FIREFOX, None, &[]);
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut zlib, &certificate).unwrap();
+        let zlib = compressed(1, certificate.len(), &zlib.finish().unwrap());
+        let zstd = compressed(
+            3,
+            certificate.len(),
+            &zstd::bulk::compress(&certificate, 3).unwrap(),
+        );
+        for body in [&zlib, &zstd] {
+            assert_eq!(decompress(body, &hello).ok().as_ref(), Some(&certificate));
+        }
+        let messages = [
+            message(SERVER_HELLO, &server_hello),
+            message(ENCRYPTED_EXTENSIONS, &extensions),
+            message(CERTIFICATE_REQUEST, &[0, 0, 8, 0, 0x0d, 0, 4, 0, 2, 4, 3]),
+            message(CERTIFICATE, &certificate),
+            message(COMPRESSED_CERTIFICATE, &zlib),
+            message(COMPRESSED_CERTIFICATE, &zstd),
+        ];
+        for message in messages {
+            crate::hostile::hostile_inputs(&message, |message| {
+                if message.len() >= 4 {
+                    parse_server_message(message);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn zstd_inflates_what_the_reference_encoder_compressed() {
+        let hello = Hello::new(&presets::FIREFOX, None, &[]);
+        let plain = certificate();
+        for level in [1, 3, 19] {
+            let data = zstd::bulk::compress(&plain, level).unwrap();
+            assert!(data.len() < plain.len() / 2);
+            assert_eq!(
+                decompress(&compressed(3, plain.len(), &data), &hello).ok(),
+                Some(plain.clone()),
+                "level {level}"
+            );
+        }
+    }
+
+    #[test]
+    fn broken_zstd_is_a_bad_certificate() {
+        let hello = Hello::new(&presets::FIREFOX, None, &[]);
+        let plain = certificate();
+        let data = zstd::bulk::compress(&plain, 3).unwrap();
+        let mut magic = data.clone();
+        magic[0] ^= 0xff;
+        for broken in [&data[..data.len() / 2], &magic[..], &[][..]] {
+            assert!(matches!(
+                alert(decompress(&compressed(3, plain.len(), broken), &hello)),
+                Some(Alert::BadCertificate)
+            ));
+        }
+        for length in [plain.len() - 1, plain.len() + 1, 0] {
+            let result = decompress(&compressed(3, length, &data), &hello);
+            assert!(
+                matches!(alert(result), Some(Alert::BadCertificate)),
+                "declared {length}"
+            );
+        }
+    }
+
+    #[test]
+    fn zstd_is_refused_where_the_hello_did_not_offer_it() {
+        let hello = Hello::new(&presets::CHROME, None, &[]);
+        let plain = certificate();
+        let data = zstd::bulk::compress(&plain, 3).unwrap();
+        assert!(matches!(
+            alert(decompress(&compressed(3, plain.len(), &data), &hello)),
+            Some(Alert::IllegalParameter)
+        ));
+    }
+}

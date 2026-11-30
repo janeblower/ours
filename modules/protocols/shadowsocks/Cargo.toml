@@ -1,0 +1,69 @@
+[package]
+name = "ours-mod-shadowsocks"
+description = "The Shadowsocks (legacy AEAD and 2022) inbound and outbound of ours"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-wire = { workspace = true, features = ["addr"] }
+ours-config.workspace = true
+ours-runtime.workspace = true
+ours-codec.workspace = true
+ours-json.workspace = true
+aes = "0.9"
+aes-gcm.workspace = true
+arc-swap.workspace = true
+base64.workspace = true
+blake3.workspace = true
+chacha20 = { workspace = true, features = ["xchacha"] }
+hkdf.workspace = true
+md-5.workspace = true
+getrandom.workspace = true
+ring.workspace = true
+ours-api.workspace = true
+ours-bufpool.workspace = true
+ours-tls-options = { workspace = true, optional = true }
+ours-transport-api = { workspace = true, optional = true }
+ours-uot.workspace = true
+ours-relay.workspace = true
+ours-net-sys.workspace = true
+ours-ntp-wire.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[dev-dependencies]
+chacha20poly1305.workspace = true
+ours-mod-dial.workspace = true
+ours-mod-mux = { workspace = true, features = ["default"] }
+ours-testkit.workspace = true
+ours-mod-dispatch.workspace = true
+ours-mod-cache = { workspace = true, features = ["persistence"] }
+ours-kernel.workspace = true
+ours-mod-direct.workspace = true
+ours-mod-router = { workspace = true, features = ["sniff"] }
+ours-mod-tls.workspace = true
+ours-mod-transport-ws.workspace = true
+ours-tls-options.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true
+
+[features]
+default = ["mux", "mux-smux", "mux-yamux", "mux-h2", "mux-xray", "mux-brutal", "mux-padding", "v2ray-plugin"]
+mux = ["ours-wire/sing-mux"]
+mux-smux = ["mux"]
+mux-yamux = ["mux"]
+mux-h2 = ["mux"]
+mux-xray = ["mux"]
+mux-brutal = ["mux"]
+mux-padding = ["mux"]
+v2ray-plugin = ["dep:ours-tls-options", "ours-mod-tls/implementation", "dep:ours-transport-api", "ours-wire/cool"]

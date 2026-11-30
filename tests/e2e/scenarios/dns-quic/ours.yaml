@@ -1,0 +1,68 @@
+log:
+  level: debug
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  rules:
+    - do: sniff
+    - match:
+        protocol: dns
+      to: hijack-dns
+  final:
+    outbound: direct
+
+dns:
+  upstreams:
+    target:
+      udp: 203.0.113.10
+    doq:
+      quic: 203.0.113.10
+      tls:
+        sni: example.com
+        certificate_path: /run/proxy/ca.pem
+    doh3:
+      h3: 203.0.113.10
+      tls:
+        sni: example.com
+        certificate_path: /run/proxy/ca.pem
+    doq-wrong-name:
+      quic: 203.0.113.10
+      tls:
+        sni: wrong.example
+        certificate_path: /run/proxy/ca.pem
+  rules:
+    - match:
+        outbound: "*"
+      to:
+        upstream: target
+    - match:
+        domain_suffix: doq.example
+      to:
+        upstream: doq
+    - match:
+        domain_suffix: doh3.example
+      to:
+        upstream: doh3
+    - match:
+        domain_suffix: wrong.example
+      to:
+        upstream: doq-wrong-name
+  final:
+    upstream: target
+  cache:
+    disabled: true
+
+reload:
+  connections: reroute_changed

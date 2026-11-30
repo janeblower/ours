@@ -1,0 +1,72 @@
+# End-to-end testbed: client -> proxy (tproxy gateway) -> target.
+#
+# The client's default route is the proxy, which has forwarding disabled, so every packet that
+# reaches the target went through the implementation under test. Target services live on
+# 203.0.113.10, which Docker does not know about: with br_netfilter on, the host drops bridged
+# packets addressed to container IPs from another network. Driven by run.sh:
+#   SCENARIO  directory under scenarios/ mounted at /scenario
+#   PROXY     implementation in the proxy role: sing-box | xray | ours
+#   OURS_BIN  our binary on the host, mounted when PROXY=ours
+#   PROXY_CPUS, PEER_CPUS  CPUs for the proxy and for the client and target; unset, all of them
+
+services:
+  target:
+    image: sbrs-e2e/base
+    build: { context: ., target: base }
+    init: true
+    cpuset: ${PEER_CPUS:-}
+    ulimits: &nofile
+      nofile: 1048576
+    cap_add: [NET_ADMIN]
+    volumes: [./bin:/e2e/bin:ro]
+    command: [/e2e/bin/target.sh]
+    networks:
+      wan: { ipv4_address: 10.200.2.10, interface_name: wan0 }
+    healthcheck: &listening
+      test: [CMD-SHELL, "ss -Hltn | grep -q :8080"]
+      interval: 200ms
+      start_period: 10s
+      start_interval: 100ms
+
+  proxy:
+    image: sbrs-e2e/${PROXY:?}
+    build: { context: ., target: "${PROXY:?}" }
+    init: true
+    cpuset: ${PROXY_CPUS:-}
+    ulimits: *nofile
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: 0
+    environment: [PROXY]
+    volumes:
+      - ./bin:/e2e/bin:ro
+      - ./scenarios/${SCENARIO:?}:/scenario:ro
+      - ${OURS_BIN:-/dev/null}:/usr/local/bin/ours:ro
+    command: [/e2e/bin/gateway.sh]
+    networks:
+      lan: { ipv4_address: 10.200.1.254, interface_name: lan0 }
+      wan: { ipv4_address: 10.200.2.254, interface_name: wan0, gw_priority: 1 }
+    healthcheck:
+      <<: *listening
+      test: [CMD-SHELL, "ss -Hltn | grep -q :7895"]
+    depends_on:
+      target: { condition: service_healthy }
+
+  client:
+    image: sbrs-e2e/base
+    init: true
+    cpuset: ${PEER_CPUS:-}
+    ulimits: *nofile
+    cap_add: [NET_ADMIN]
+    volumes: [./bin:/e2e/bin:ro]
+    command: [sh, -c, "ip route replace default via 10.200.1.254 && exec sleep infinity"]
+    networks:
+      lan: { ipv4_address: 10.200.1.10, interface_name: lan0 }
+    depends_on:
+      proxy: { condition: service_healthy }
+
+networks:
+  lan:
+    ipam: { config: [{ subnet: 10.200.1.0/24 }] }
+  wan:
+    ipam: { config: [{ subnet: 10.200.2.0/24 }] }

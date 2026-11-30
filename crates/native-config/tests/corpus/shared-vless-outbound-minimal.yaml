@@ -1,0 +1,12 @@
+outbounds:
+  vless:
+    vless:
+      server: example.com:443
+      uuid: ""
+
+route:
+  final:
+    outbound: vless
+
+reload:
+  connections: reroute_changed

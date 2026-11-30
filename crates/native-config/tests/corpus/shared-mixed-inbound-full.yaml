@@ -1,0 +1,22 @@
+inbounds:
+  m:
+    mixed:
+      listen: 0.0.0.0:2080
+      users:
+        - username: u
+          password: p
+      set_system_proxy: true
+
+    listener:
+      udp:
+        timeout: 5m
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

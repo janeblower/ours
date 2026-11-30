@@ -1,0 +1,33 @@
+[package]
+name = "ours-mod-dispatch"
+description = "The dispatcher: routes what inbounds accept by the rules, sniffs, hijacks DNS and relays to the chosen outbound"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-swap.workspace = true
+ours-api.workspace = true
+ours-route-api.workspace = true
+ours-bufpool.workspace = true
+ours-metrics.workspace = true
+ours-net-sys.workspace = true
+ours-relay.workspace = true
+ours-sniff.workspace = true
+ours-tracker.workspace = true
+tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true
+
+[features]
+default = ["sniff"]
+sniff = ["ours-sniff/all"]

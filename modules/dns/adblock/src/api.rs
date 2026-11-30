@@ -1,0 +1,514 @@
+//! The module's Admin API, under `/api/v1/adblock/`: state, statistics, the query log, and the
+//! controls that change no configuration — pause, stop, update lists, check a name.
+
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::UNIX_EPOCH;
+
+use ours_json::{Member, Node, Value};
+
+use crate::engine::Verdict;
+use crate::runtime::{Shared, now};
+use crate::stats::Outcome;
+use crate::syntax::{BlockResponse, Source};
+
+pub struct Endpoints(pub Arc<Shared>);
+
+fn text(value: impl ToString) -> Value {
+    Value::String(value.to_string())
+}
+
+fn number(value: u64) -> Value {
+    Value::Number(value.into())
+}
+
+fn object(members: Vec<(&str, Value)>) -> Value {
+    Value::Object(
+        members
+            .into_iter()
+            .map(|(key, value)| Member::new(key, value))
+            .collect(),
+    )
+}
+
+fn array(values: impl IntoIterator<Item = Value>) -> Value {
+    Value::Array(values.into_iter().map(Node::new).collect())
+}
+
+fn field<'a>(body: &'a Value, key: &str) -> Option<&'a Value> {
+    match body {
+        Value::Object(members) => members
+            .iter()
+            .rev()
+            .find(|member| member.key == key)
+            .map(|member| &member.value.value),
+        _ => None,
+    }
+}
+
+fn field_text<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
+    match field(body, key) {
+        Some(Value::String(value)) => Some(value),
+        _ => None,
+    }
+}
+
+fn field_number(body: &Value, key: &str) -> Option<u64> {
+    match field(body, key) {
+        Some(Value::Number(value)) => value.as_str().parse().ok(),
+        Some(Value::String(value)) => value.parse().ok(),
+        _ => None,
+    }
+}
+
+/// `a=1&b=x` as pairs, `+` and `%XX` decoded.
+fn query(text: &str) -> Vec<(String, String)> {
+    let decode = |text: &str| -> String {
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut at = 0;
+        while at < bytes.len() {
+            match bytes[at] {
+                b'+' => out.push(b' '),
+                b'%' if let Some(byte) = bytes.get(at + 1..at + 3).and_then(|hex| {
+                    u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
+                }) =>
+                {
+                    out.push(byte);
+                    at += 2;
+                }
+                byte => out.push(byte),
+            }
+            at += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    text.split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode(key), decode(value))
+        })
+        .collect()
+}
+
+fn source(source: &Source) -> Value {
+    match source {
+        Source::Url { url, update, via } => object(vec![
+            ("url", text(url)),
+            ("update", number(update.as_secs())),
+            ("via", via.as_ref().map_or(Value::Null, text)),
+        ]),
+        Source::Path(path) => object(vec![("path", text(path.display()))]),
+    }
+}
+
+impl Endpoints {
+    fn status(&self) -> Value {
+        let shared = &self.0;
+        let Some(engine) = shared.engine() else {
+            return object(vec![("configured", Value::Bool(false))]);
+        };
+        let options = &engine.options;
+        let paused = shared.paused_until.load(Ordering::Relaxed);
+        let list = |name: &str,
+                    kind: &str,
+                    enabled: bool,
+                    source_value: Value,
+                    compiled: Option<&crate::list::Compiled>,
+                    status: Option<crate::runtime::Status>| {
+            let warnings = compiled
+                .map(|compiled| {
+                    array(compiled.warnings.iter().map(|warning| {
+                        object(vec![
+                            ("line", number(u64::from(warning.line))),
+                            ("text", text(&warning.text)),
+                        ])
+                    }))
+                })
+                .unwrap_or(Value::Array(Vec::new()));
+            let status = status.unwrap_or_default();
+            object(vec![
+                ("name", text(name)),
+                ("kind", text(kind)),
+                ("enabled", Value::Bool(enabled)),
+                ("source", source_value),
+                ("loaded", Value::Bool(compiled.is_some())),
+                (
+                    "rules",
+                    number(compiled.map_or(0, |compiled| compiled.rules as u64)),
+                ),
+                (
+                    "skipped",
+                    number(compiled.map_or(0, |compiled| compiled.skipped as u64)),
+                ),
+                (
+                    "bytes",
+                    number(compiled.map_or(0, |compiled| compiled.heap_bytes() as u64)),
+                ),
+                (
+                    "updated",
+                    status
+                        .updated
+                        .and_then(|updated| updated.duration_since(UNIX_EPOCH).ok())
+                        .map_or(Value::Null, |since| number(since.as_secs())),
+                ),
+                ("error", status.error.map_or(Value::Null, text)),
+                ("warnings", warnings),
+            ])
+        };
+        let mut lists = Vec::new();
+        for (entries, allow) in [(&options.lists, false), (&options.allow_lists, true)] {
+            for entry in entries {
+                let loaded = shared.loaded_for(&entry.source, allow);
+                let compiled = loaded
+                    .as_ref()
+                    .and_then(|loaded| loaded.compiled.load_full());
+                lists.push(list(
+                    &entry.name,
+                    if allow { "allow" } else { "block" },
+                    entry.enabled,
+                    source(&entry.source),
+                    compiled.as_deref(),
+                    loaded.map(|loaded| loaded.status()),
+                ));
+            }
+        }
+        if let Some(rules) = engine.lists.iter().find(|list| &*list.name == crate::RULES) {
+            lists.push(list(
+                crate::RULES,
+                "rules",
+                true,
+                array(options.rules.iter().map(text)),
+                Some(&rules.compiled),
+                None,
+            ));
+        }
+        let clients = options.clients.iter().map(|client| {
+            object(vec![
+                ("name", text(&client.name)),
+                (
+                    "source",
+                    array(
+                        client
+                            .sources
+                            .iter()
+                            .map(|(base, bits)| text(format!("{base}/{bits}"))),
+                    ),
+                ),
+                ("inbound", array(client.inbounds.iter().map(text))),
+                ("user", array(client.users.iter().map(text))),
+                (
+                    "lists",
+                    client
+                        .lists
+                        .as_ref()
+                        .map_or(Value::Null, |lists| array(lists.iter().map(text))),
+                ),
+                ("enabled", Value::Bool(client.enabled)),
+            ])
+        });
+        let block_response = match &options.block_response {
+            BlockResponse::NullIp => text("null_ip"),
+            BlockResponse::NxDomain => text("nxdomain"),
+            BlockResponse::Refused => text("refused"),
+            BlockResponse::Addresses(addresses) => {
+                object(vec![("ip", array(addresses.iter().map(text)))])
+            }
+        };
+        object(vec![
+            ("configured", Value::Bool(true)),
+            ("enabled", Value::Bool(options.enabled)),
+            ("active", Value::Bool(shared.active(&engine))),
+            (
+                "stopped",
+                Value::Bool(shared.stopped.load(Ordering::Relaxed)),
+            ),
+            (
+                "paused_until",
+                if paused > now() {
+                    number(paused)
+                } else {
+                    Value::Null
+                },
+            ),
+            ("rules", number(engine.rules() as u64)),
+            ("bytes", number(engine.heap_bytes() as u64)),
+            ("block_response", block_response),
+            ("blocked_ttl", number(u64::from(options.blocked_ttl))),
+            ("check_answers", Value::Bool(options.check_answers)),
+            ("enforce_on_route", Value::Bool(options.enforce_on_route)),
+            ("retention", number(options.retention.as_secs())),
+            (
+                "stats_path",
+                options
+                    .path
+                    .as_ref()
+                    .map_or(Value::Null, |path| text(path.display())),
+            ),
+            ("log_size", number(options.log_size as u64)),
+            (
+                "log_file",
+                options
+                    .log_file
+                    .as_ref()
+                    .map_or(Value::Null, |path| text(path.display())),
+            ),
+            ("anonymize_client", Value::Bool(options.anonymize_client)),
+            ("lists", array(lists)),
+            ("clients", array(clients)),
+        ])
+    }
+
+    fn stats(&self, period: u64) -> Value {
+        let summary = self
+            .0
+            .stats
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .summary(period, now());
+        let pairs = |items: Vec<(String, u64)>| {
+            array(
+                items
+                    .into_iter()
+                    .map(|(name, count)| array([text(name), number(count)])),
+            )
+        };
+        object(vec![
+            ("total", number(summary.total)),
+            ("blocked", number(summary.blocked)),
+            ("allowed", number(summary.allowed)),
+            ("rewritten", number(summary.rewritten)),
+            ("cached", number(summary.cached)),
+            ("micros", number(summary.micros)),
+            ("bucket", number(summary.bucket)),
+            (
+                "series",
+                array(summary.series.into_iter().map(|(start, total, blocked)| {
+                    array([number(start), number(total), number(blocked)])
+                })),
+            ),
+            ("top_queried", pairs(summary.top_queried)),
+            ("top_blocked", pairs(summary.top_blocked)),
+            (
+                "top_clients",
+                array(
+                    summary
+                        .top_clients
+                        .into_iter()
+                        .map(|(name, total, blocked)| {
+                            array([text(name), number(total), number(blocked)])
+                        }),
+                ),
+            ),
+            ("lists", pairs(summary.lists)),
+            (
+                "upstreams",
+                array(
+                    summary
+                        .upstreams
+                        .into_iter()
+                        .map(|(name, count, micros, skipped)| {
+                            array([text(name), number(count), number(micros), number(skipped)])
+                        }),
+                ),
+            ),
+        ])
+    }
+
+    fn log(&self, filters: &[(String, String)]) -> Value {
+        let get = |key: &str| {
+            filters
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.as_str())
+                .unwrap_or("")
+        };
+        let limit: usize = get("limit").parse().unwrap_or(200).min(5000);
+        let search = get("search").to_lowercase();
+        let result = get("result");
+        let client = get("client");
+        let log = self
+            .0
+            .log
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let wanted = |outcome: Outcome| match result {
+            "" | "all" => true,
+            "blocked" => outcome.blocked(),
+            other => outcome.name() == other,
+        };
+        let entries = log
+            .entries()
+            .filter(|entry| wanted(entry.outcome))
+            .filter(|entry| {
+                client.is_empty()
+                    || &*entry.client == client
+                    || entry.who.as_deref() == Some(client)
+            })
+            .filter(|entry| {
+                search.is_empty()
+                    || entry.name.contains(&search)
+                    || entry.client.contains(&search)
+                    || entry
+                        .who
+                        .as_deref()
+                        .is_some_and(|who| who.to_lowercase().contains(&search))
+                    || entry
+                        .rule
+                        .as_deref()
+                        .is_some_and(|rule| rule.contains(&search))
+            })
+            .take(limit)
+            .map(|entry| {
+                object(vec![
+                    ("time", number(entry.time)),
+                    ("client", text(&entry.client)),
+                    ("who", entry.who.as_deref().map_or(Value::Null, text)),
+                    ("name", text(&entry.name)),
+                    ("qtype", text(ours_api::options::DNSQueryType(entry.qtype))),
+                    ("result", text(entry.outcome.name())),
+                    ("rule", entry.rule.as_deref().map_or(Value::Null, text)),
+                    ("list", entry.list.as_deref().map_or(Value::Null, text)),
+                    ("target", entry.target.as_deref().map_or(Value::Null, text)),
+                    ("upstream", text(&entry.upstream)),
+                    ("micros", number(entry.micros)),
+                    ("cached", Value::Bool(entry.cached)),
+                ])
+            });
+        let entries = array(entries);
+        let clients: std::collections::BTreeSet<&str> =
+            log.entries().map(|entry| &*entry.client).collect();
+        object(vec![
+            ("entries", entries),
+            ("clients", array(clients.into_iter().map(text))),
+        ])
+    }
+
+    /// What the filter says of a name, as a client at `client` would be told.
+    fn check(&self, body: &Value) -> Result<Value, String> {
+        let engine = self.0.engine().ok_or("adblock is not configured")?;
+        let domain = field_text(body, "domain")
+            .ok_or("missing string: domain")?
+            .trim()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let qtype = field_text(body, "qtype")
+            .and_then(crate::rules::type_code)
+            .unwrap_or(ours_dns_types::message::TYPE_A);
+        let address: Option<IpAddr> =
+            field_text(body, "client").and_then(|client| client.parse().ok());
+        let profile_name = field_text(body, "profile");
+        let profile = profile_name.and_then(|name| engine.profile_named(name));
+        let (result, hit) = match engine.verdict(&domain, qtype, address, profile) {
+            Verdict::Pass => ("answered", None),
+            Verdict::Allow(hit) => ("allowed", Some(hit)),
+            Verdict::Block(hit) => ("blocked", Some(hit)),
+            Verdict::Rewrite(hit, _) => ("rewritten", Some(hit)),
+        };
+        let list = hit
+            .as_ref()
+            .and_then(|hit| engine.lists.get(hit.list))
+            .map(|list| text(&*list.name));
+        Ok(object(vec![
+            ("domain", text(domain)),
+            ("result", text(result)),
+            ("rule", hit.map_or(Value::Null, |hit| text(hit.text))),
+            ("list", list.unwrap_or(Value::Null)),
+        ]))
+    }
+}
+
+impl ours_api::admin::Endpoints for Endpoints {
+    fn get(&self, path: &str) -> Result<Value, String> {
+        let (path, query_text) = path.split_once('?').unwrap_or((path, ""));
+        let filters = query(query_text);
+        match path {
+            "status" => Ok(self.status()),
+            "stats" => {
+                let period = filters
+                    .iter()
+                    .find(|(key, _)| key == "period")
+                    .and_then(|(_, value)| value.parse().ok())
+                    .unwrap_or(24 * 3600);
+                Ok(self.stats(period))
+            }
+            "log" => Ok(self.log(&filters)),
+            _ => Err("unknown endpoint".into()),
+        }
+    }
+
+    fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let shared = &self.0;
+        match path {
+            "pause" => {
+                let minutes = field_number(body, "minutes").ok_or("missing number: minutes")?;
+                let until = if minutes == 0 {
+                    0
+                } else {
+                    now() + minutes * 60
+                };
+                shared.paused_until.store(until, Ordering::Relaxed);
+                tracing::info!(
+                    "adblock: {}",
+                    if minutes == 0 {
+                        "resumed".to_string()
+                    } else {
+                        format!("paused for {minutes} min")
+                    }
+                );
+                Ok(self.status())
+            }
+            "stop" => {
+                let stopped = matches!(field(body, "stopped"), Some(Value::Bool(true)));
+                shared.stopped.store(stopped, Ordering::Relaxed);
+                if !stopped {
+                    shared.paused_until.store(0, Ordering::Relaxed);
+                }
+                tracing::info!(
+                    "adblock: {} at run time",
+                    if stopped { "stopped" } else { "started" }
+                );
+                Ok(self.status())
+            }
+            "update" => {
+                let started =
+                    shared.update(field_text(body, "name").filter(|name| !name.is_empty()))?;
+                Ok(object(vec![("started", number(started as u64))]))
+            }
+            "clear_stats" => {
+                shared
+                    .stats
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clear();
+                shared
+                    .log
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clear();
+                Ok(object(vec![("cleared", Value::Bool(true))]))
+            }
+            "check" => self.check(body),
+            _ => Err("unknown endpoint".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_query_string_decodes() {
+        assert_eq!(
+            query("search=a%2Eb+c&limit=5&x"),
+            [
+                ("search".into(), "a.b c".into()),
+                ("limit".into(), "5".into()),
+                ("x".into(), String::new())
+            ]
+        );
+    }
+}

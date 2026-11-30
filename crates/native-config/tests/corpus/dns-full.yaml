@@ -1,0 +1,33 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+dns:
+  upstreams:
+    u:
+      udp: 1.1.1.1
+  rules:
+    - match:
+        domain: a.com
+      to:
+        upstream: u
+  final:
+    upstream: u
+  strategy: prefer_ipv4
+  timeout: 5s
+  client_subnet: 1.2.3.0/24
+  cache:
+    capacity: 4096
+    optimistic:
+      enabled: true
+      timeout: 72h
+    disabled: true
+    disable_expire: true
+  reverse_mapping: true
+
+reload:
+  connections: reroute_changed

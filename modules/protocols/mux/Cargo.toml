@@ -1,0 +1,44 @@
+[package]
+name = "ours-mod-mux"
+description = "Multiplexed streams over one connection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-codec.workspace = true
+bytes.workspace = true
+ours-bufpool.workspace = true
+ours-config.workspace = true
+ours-net-sys = { workspace = true, optional = true }
+ours-h2 = { workspace = true, optional = true }
+rand_core = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+ours-api.workspace = true
+ours-wire = { workspace = true, features = ["addr", "sing-mux"] }
+ours-json.workspace = true
+tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[features]
+default = ["smux", "yamux", "h2mux", "cool", "brutal", "padding"]
+smux = ["ours-wire/smux"]
+yamux = ["ours-wire/yamux"]
+h2mux = ["dep:ours-h2"]
+cool = ["ours-wire/cool"]
+brutal = ["dep:ours-net-sys"]
+padding = ["dep:getrandom", "dep:rand_core"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[[test]]
+name = "interop"
+required-features = ["smux", "yamux", "h2mux", "cool", "brutal", "padding"]
+
+[lints]
+workspace = true

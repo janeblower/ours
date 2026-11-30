@@ -1,0 +1,13 @@
+0:	from all lookup local
+9000:	from all uidrange 0-0 goto 9010
+9001:	from all to 172.19.0.0/30 lookup 2022
+9002:	from all lookup 2022 suppress_prefixlength 0
+9003:	not from all dport 53 lookup main suppress_prefixlength 0
+9003:	from all iif tun0 goto 9010
+9004:	not from all iif lo lookup 2022
+9004:	from 0.0.0.0 iif lo lookup 2022
+9004:	from 172.19.0.0/30 iif lo lookup 2022
+9010:	from all nop
+32766:	from all lookup main
+32767:	from all lookup default
+

@@ -1,0 +1,19 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+dns:
+  upstreams:
+    m:
+      mdns:
+        neighbor_domain: local
+        interface: [eth0, wlan0]
+  final:
+    upstream: m
+
+reload:
+  connections: reroute_changed

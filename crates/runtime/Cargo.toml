@@ -1,0 +1,26 @@
+[package]
+name = "ours-runtime"
+description = "Shared Linux runtime services for the kernel and protocol modules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-api.workspace = true
+ours-metrics.workspace = true
+ours-net-info.workspace = true
+ours-net-sys.workspace = true
+tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tracing-subscriber.workspace = true
+rustix = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

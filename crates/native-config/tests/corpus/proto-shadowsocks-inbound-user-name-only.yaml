@@ -1,0 +1,19 @@
+inbounds:
+  in:
+    shadowsocks:
+      listen: 127.0.0.1:1080
+      method: ""
+      users:
+        - name: a
+          password: ""
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

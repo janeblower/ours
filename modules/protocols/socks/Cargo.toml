@@ -1,0 +1,34 @@
+[package]
+name = "ours-mod-socks"
+description = "The SOCKS4, SOCKS4a and SOCKS5 inbound and outbound of ours"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-proto = { workspace = true, features = ["socks-server"] }
+ours-config.workspace = true
+ours-codec.workspace = true
+ours-api.workspace = true
+ours-uot.workspace = true
+ours-wire = { workspace = true, features = ["addr"] }
+socket2.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+ours-bufpool.workspace = true
+ours-mod-dial.workspace = true
+ours-testkit.workspace = true
+ours-mod-dispatch.workspace = true
+ours-mod-cache = { workspace = true, features = ["persistence"] }
+ours-kernel.workspace = true
+ours-mod-direct.workspace = true
+ours-mod-tls.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

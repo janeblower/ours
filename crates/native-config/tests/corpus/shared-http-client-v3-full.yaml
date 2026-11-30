@@ -1,0 +1,21 @@
+http_clients:
+  c:
+    version: 3
+    idle_timeout: 2m
+    keep_alive_period: 10s
+    stream_receive_window: 1mb
+    connection_receive_window: 2 GB
+    max_concurrent_streams: 8
+    initial_packet_size: 1350
+    disable_path_mtu_discovery: true
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

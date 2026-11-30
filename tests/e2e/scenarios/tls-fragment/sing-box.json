@@ -1,0 +1,435 @@
+{
+  "log": {
+    "level": "info"
+  },
+  "inbounds": [
+    {
+      "type": "tproxy",
+      "tag": "tproxy-in",
+      "listen": "0.0.0.0",
+      "listen_port": 7895,
+      "network": [
+        "tcp",
+        "udp"
+      ]
+    },
+    {
+      "type": "vless",
+      "tag": "vless-in",
+      "listen": "127.0.0.1",
+      "listen_port": 8443,
+      "users": [
+        {
+          "name": "user",
+          "uuid": "bf000d23-0752-40b4-affe-68f7707a9661"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "certificate_path": "/scenario/server.pem",
+        "key_path": "/scenario/server.key"
+      }
+    },
+    {
+      "type": "socks",
+      "tag": "go-packet-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1080
+    },
+    {
+      "type": "socks",
+      "tag": "go-record-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1081
+    },
+    {
+      "type": "socks",
+      "tag": "go-both-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1082
+    },
+    {
+      "type": "socks",
+      "tag": "chrome-packet-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1083
+    },
+    {
+      "type": "socks",
+      "tag": "chrome-record-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1084
+    },
+    {
+      "type": "socks",
+      "tag": "chrome-both-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1085
+    },
+    {
+      "type": "socks",
+      "tag": "randomized-packet-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1086
+    },
+    {
+      "type": "socks",
+      "tag": "randomized-record-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1087
+    },
+    {
+      "type": "socks",
+      "tag": "randomized-both-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1088
+    },
+    {
+      "type": "socks",
+      "tag": "tls12-record-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1089
+    },
+    {
+      "type": "socks",
+      "tag": "go-badname-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1090
+    },
+    {
+      "type": "socks",
+      "tag": "chrome-badname-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1091
+    },
+    {
+      "type": "socks",
+      "tag": "randomized-badname-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1092
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    },
+    {
+      "type": "vless",
+      "tag": "go-packet",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com",
+        "certificate_path": "/scenario/ca.pem",
+        "fragment": true,
+        "record_fragment": false,
+        "fragment_fallback_delay": "1ms"
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "go-record",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com",
+        "certificate_path": "/scenario/ca.pem",
+        "fragment": false,
+        "record_fragment": true,
+        "fragment_fallback_delay": "1ms"
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "go-both",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com",
+        "certificate_path": "/scenario/ca.pem",
+        "fragment": true,
+        "record_fragment": true,
+        "fragment_fallback_delay": "1ms"
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "chrome-packet",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com",
+        "certificate_path": "/scenario/ca.pem",
+        "fragment": true,
+        "record_fragment": false,
+        "fragment_fallback_delay": "1ms",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "chrome-record",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com",
+        "certificate_path": "/scenario/ca.pem",
+        "fragment": false,
+        "record_fragment": true,
+        "fragment_fallback_delay": "1ms",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "chrome-both",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com",
+        "certificate_path": "/scenario/ca.pem",
+        "fragment": true,
+        "record_fragment": true,
+        "fragment_fallback_delay": "1ms",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "randomized-packet",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com",
+        "certificate_path": "/scenario/ca.pem",
+        "fragment": true,
+        "record_fragment": false,
+        "fragment_fallback_delay": "1ms",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "randomized"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "randomized-record",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com",
+        "certificate_path": "/scenario/ca.pem",
+        "fragment": false,
+        "record_fragment": true,
+        "fragment_fallback_delay": "1ms",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "randomized"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "randomized-both",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com",
+        "certificate_path": "/scenario/ca.pem",
+        "fragment": true,
+        "record_fragment": true,
+        "fragment_fallback_delay": "1ms",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "randomized"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "tls12-record",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.com",
+        "certificate_path": "/scenario/ca.pem",
+        "fragment": false,
+        "record_fragment": true,
+        "fragment_fallback_delay": "1ms",
+        "max_version": "1.2"
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "go-badname",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.org",
+        "certificate_path": "/scenario/ca.pem",
+        "fragment": true,
+        "record_fragment": true,
+        "fragment_fallback_delay": "1ms"
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "chrome-badname",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.org",
+        "certificate_path": "/scenario/ca.pem",
+        "fragment": true,
+        "record_fragment": true,
+        "fragment_fallback_delay": "1ms",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "randomized-badname",
+      "server": "127.0.0.1",
+      "server_port": 8443,
+      "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
+      "tls": {
+        "enabled": true,
+        "server_name": "example.org",
+        "certificate_path": "/scenario/ca.pem",
+        "fragment": true,
+        "record_fragment": true,
+        "fragment_fallback_delay": "1ms",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "randomized"
+        }
+      }
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "inbound": [
+          "vless-in"
+        ],
+        "outbound": "direct"
+      },
+      {
+        "inbound": [
+          "go-packet-in"
+        ],
+        "outbound": "go-packet"
+      },
+      {
+        "inbound": [
+          "go-record-in"
+        ],
+        "outbound": "go-record"
+      },
+      {
+        "inbound": [
+          "go-both-in"
+        ],
+        "outbound": "go-both"
+      },
+      {
+        "inbound": [
+          "chrome-packet-in"
+        ],
+        "outbound": "chrome-packet"
+      },
+      {
+        "inbound": [
+          "chrome-record-in"
+        ],
+        "outbound": "chrome-record"
+      },
+      {
+        "inbound": [
+          "chrome-both-in"
+        ],
+        "outbound": "chrome-both"
+      },
+      {
+        "inbound": [
+          "randomized-packet-in"
+        ],
+        "outbound": "randomized-packet"
+      },
+      {
+        "inbound": [
+          "randomized-record-in"
+        ],
+        "outbound": "randomized-record"
+      },
+      {
+        "inbound": [
+          "randomized-both-in"
+        ],
+        "outbound": "randomized-both"
+      },
+      {
+        "inbound": [
+          "tls12-record-in"
+        ],
+        "outbound": "tls12-record"
+      },
+      {
+        "inbound": [
+          "go-badname-in"
+        ],
+        "outbound": "go-badname"
+      },
+      {
+        "inbound": [
+          "chrome-badname-in"
+        ],
+        "outbound": "chrome-badname"
+      },
+      {
+        "inbound": [
+          "randomized-badname-in"
+        ],
+        "outbound": "randomized-badname"
+      }
+    ],
+    "final": "direct"
+  }
+}

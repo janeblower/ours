@@ -1,0 +1,27 @@
+[package]
+name = "ours-dns-types"
+description = "DNS messages and routing interfaces without a resolver or transports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-config.workspace = true
+ours-tls-options.workspace = true
+ours-api.workspace = true
+ours-route-api.workspace = true
+ours-json.workspace = true
+ours-codec.workspace = true
+ours-dns-wire.workspace = true
+
+[features]
+default = ["records"]
+# The parser and printer of the records of a `dns` section.
+records = []
+
+[lints]
+workspace = true

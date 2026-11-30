@@ -1,0 +1,31 @@
+inbounds:
+  v:
+    vless:
+      listen: "[::]:443"
+      users:
+        - name: alice
+          uuid: bf000d23-0752-40b4-affe-68f7707a9661
+          flow: xtls-rprx-vision
+        - name: bob
+          uuid: b
+      tls:
+        sni: example.com
+      transport:
+        ws:
+          path: /ws
+      mux:
+        padding: true
+        brutal:
+          up_mbps: 100
+          down_mbps: 200
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

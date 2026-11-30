@@ -1,0 +1,13 @@
+outbounds:
+  http:
+    http:
+      server: example.com:443
+      headers:
+        a:
+
+route:
+  final:
+    outbound: http
+
+reload:
+  connections: reroute_changed

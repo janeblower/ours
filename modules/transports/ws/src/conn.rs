@@ -1,0 +1,848 @@
+//! A WebSocket connection as a byte stream: what the protocol reads and writes is its own
+//! bytes, carried in binary frames.
+//!
+//! The shape follows sing-box's `WebsocketConn` in `transport/v2raywebsocket/conn.go`. Reads
+//! hand back the payload of binary and continuation frames in order, skip text frames, and
+//! answer control frames interleaved in a fragmented message where they arrive. Writes are one
+//! binary frame per non-empty write and are never fragmented, as the reference writes them. A
+//! close frame from the peer ends the read: `Ok(0)` for the normal or no-status code, an error
+//! otherwise, as `wrapWsError` maps it.
+
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+
+use ours_api::Stream;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+use crate::frame::{
+    self, CloseBody, Header, OP_BINARY, OP_CLOSE, OP_CONTINUATION, OP_PING, OP_PONG, OP_TEXT, Side,
+    apply_mask, encode_header, header_extra,
+};
+
+/// A frame larger than this is refused rather than reassembled: a peer-declared length is how one
+/// frame pins memory. This cap is ours, not the reference's — gobwas has no limit and sing-box
+/// sets none either, so a frame over it is one sing-box would carry.
+pub const MAX_FRAME: u64 = 32 * 1024 * 1024;
+
+/// One read from the socket fills at most this much.
+const CHUNK: usize = 16 * 1024;
+
+/// Bytes read from the socket and not yet consumed. Payload is mostly read straight into the
+/// caller's buffer, so this holds headers and what one read brought past them. The allocation is
+/// reused while data flows and let go when a read waits, so an idle connection keeps none.
+#[derive(Default)]
+struct Buffered {
+    bytes: Vec<u8>,
+    start: usize,
+}
+
+impl Buffered {
+    fn as_slice(&self) -> &[u8] {
+        &self.bytes[self.start..]
+    }
+
+    fn len(&self) -> usize {
+        self.bytes.len() - self.start
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn consume(&mut self, count: usize) {
+        self.start += count;
+        debug_assert!(self.start <= self.bytes.len());
+        if self.start == self.bytes.len() {
+            self.bytes.clear();
+            self.start = 0;
+        }
+    }
+
+    fn release_if_empty(&mut self) {
+        if self.is_empty() {
+            let _ = ours_bufpool::recycle_vec(std::mem::take(self).bytes);
+        }
+    }
+
+    fn extend(&mut self, data: &[u8]) {
+        if self.start > 0 {
+            self.bytes.drain(..self.start);
+            self.start = 0;
+        }
+        if self.bytes.capacity() == 0 {
+            self.bytes = ours_bufpool::take_vec(CHUNK);
+        }
+        self.bytes.extend_from_slice(data);
+    }
+}
+
+/// A WebSocket connection over a stream.
+pub struct Conn {
+    stream: Stream,
+    side: Side,
+    buffered: Buffered,
+    /// The payload of the frame being read, when one is in progress.
+    current: Option<Current>,
+    /// Whether a fragmented message has started and not seen its final frame.
+    in_message: bool,
+    /// Whether the message being read is text and is therefore skipped whole, fragments and all.
+    discard_message: bool,
+    /// How the peer closed, once its close frame has been read; reads end here.
+    close_end: Option<CloseEnd>,
+    /// The socket itself ended.
+    eof: bool,
+    /// An error met after a read had already put payload in the caller's buffer.
+    read_error: Option<io::Error>,
+    /// Control bytes to send before the next read can proceed: a pong or a close answer.
+    outbox: Vec<u8>,
+    outbox_written: usize,
+    /// A close frame has been written, so shutdown does not write another.
+    sent_close: bool,
+    /// A frame `poll_write` has not finished sending; `buf[..len]` was its payload.
+    write_frame: Option<WriteFrame>,
+    write_waiter: Option<Waker>,
+    /// The allocation of the last sent frame, reused by the next one until a flush.
+    spare: Vec<u8>,
+}
+
+struct Current {
+    fin: bool,
+    mask: [u8; 4],
+    masked: bool,
+    remaining: u64,
+    consumed: u64,
+    discard: bool,
+}
+
+struct WriteFrame {
+    /// The frame as it goes on the wire: header, mask and masked payload.
+    bytes: Vec<u8>,
+    /// How many payload bytes the caller's buffer held, once the frame is out.
+    payload_len: usize,
+    sent: usize,
+}
+
+impl Conn {
+    /// Wraps `stream`, whose handshake is done, with bytes read past the handshake answered
+    /// first.
+    pub fn new(stream: Stream, leftover: Vec<u8>, side: Side) -> Conn {
+        Conn {
+            stream,
+            side,
+            buffered: Buffered {
+                bytes: leftover,
+                start: 0,
+            },
+            current: None,
+            in_message: false,
+            discard_message: false,
+            close_end: None,
+            eof: false,
+            read_error: None,
+            outbox: Vec::new(),
+            outbox_written: 0,
+            sent_close: false,
+            write_frame: None,
+            write_waiter: None,
+            spare: Vec::new(),
+        }
+    }
+
+    /// The peer's address, when the stream is a plain TCP connection that knows it.
+    pub fn peer(&self) -> Option<std::net::SocketAddr> {
+        match &self.stream {
+            Stream::Tcp(tcp) => tcp.peer_addr().ok(),
+            _ => None,
+        }
+    }
+
+    /// Appends a control frame to the outbox.
+    fn queue_control(&mut self, opcode: u8, payload: &[u8]) {
+        let mask = self.side.masks_outgoing().then(random_mask);
+        encode_header(true, opcode, mask, payload.len() as u64, &mut self.outbox);
+        match mask {
+            Some(key) => {
+                let mut masked = payload.to_vec();
+                apply_mask(&mut masked, key, 0);
+                self.outbox.extend_from_slice(&masked);
+            }
+            None => self.outbox.extend_from_slice(payload),
+        }
+    }
+
+    /// Writes as much of the outbox as the socket takes.
+    fn poll_outbox(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        std::task::ready!(self.poll_frame(cx))?;
+        while self.outbox_written < self.outbox.len() {
+            match Pin::new(&mut self.stream).poll_write(cx, &self.outbox[self.outbox_written..]) {
+                Poll::Ready(Ok(0)) => {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "websocket write stalled",
+                    )));
+                }
+                Poll::Ready(Ok(written)) => self.outbox_written += written,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        self.outbox.clear();
+        self.outbox_written = 0;
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_frame(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(frame) = self.write_frame.as_mut() {
+            while frame.sent < frame.bytes.len() {
+                match Pin::new(&mut self.stream).poll_write(cx, &frame.bytes[frame.sent..]) {
+                    Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
+                    Poll::Ready(Ok(written)) => frame.sent += written,
+                    Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                    Poll::Pending => return Poll::Pending,
+                }
+            }
+            if let Some(waiter) = self.write_waiter.take()
+                && !waiter.will_wake(cx.waker())
+            {
+                waiter.wake();
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    /// Reads more bytes into `buffered` unless the socket has ended.
+    fn poll_fill(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.eof {
+            return Poll::Ready(Ok(()));
+        }
+        let mut chunk = [0u8; CHUNK];
+        let mut read = ReadBuf::new(&mut chunk);
+        match Pin::new(&mut self.stream).poll_read(cx, &mut read) {
+            Poll::Ready(Ok(())) => {
+                if read.filled().is_empty() {
+                    self.eof = true;
+                } else {
+                    self.buffered.extend(read.filled());
+                }
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// Takes the next frame header into `current`, or reports the end of the stream.
+    fn poll_next_header(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Option<Header>>> {
+        loop {
+            if self.buffered.len() >= 2 {
+                let extra = header_extra(self.buffered.as_slice()[1]);
+                if self.buffered.len() >= 2 + extra {
+                    let header = frame::decode_header(&self.buffered.as_slice()[..2 + extra])?;
+                    frame::check_header(&header, self.side, self.in_message)?;
+                    if header.is_control()
+                        && self.buffered.len() < 2 + extra + header.length as usize
+                    {
+                        if self.eof {
+                            return Poll::Ready(Err(unexpected_eof()));
+                        }
+                        std::task::ready!(self.poll_fill(cx))?;
+                        continue;
+                    }
+                    self.buffered.consume(2 + extra);
+                    return Poll::Ready(Ok(Some(header)));
+                }
+            }
+            if self.eof {
+                return Poll::Ready(if self.buffered.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(unexpected_eof())
+                });
+            }
+            match self.poll_fill(cx) {
+                Poll::Ready(Ok(())) => continue,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+}
+
+fn protocol_error(message: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("websocket protocol error: {message}"),
+    )
+}
+
+fn unexpected_eof() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "websocket stream ended inside a frame",
+    )
+}
+
+fn random_mask() -> [u8; 4] {
+    let mut mask = [0u8; 4];
+    rand_core::Rng::fill_bytes(&mut rand_core::UnwrapErr(getrandom::SysRng), &mut mask);
+    mask
+}
+
+impl AsyncRead for Conn {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if let Some(error) = this.read_error.take() {
+            return Poll::Ready(Err(error));
+        }
+        // An error returned with the payload already put in `buf` would drop that payload, so
+        // the payload goes back first and the error with the next read.
+        let start = buf.filled().len();
+        match this.poll_frames(cx, buf) {
+            Poll::Ready(Err(error)) if buf.filled().len() > start => {
+                this.read_error = Some(error);
+                Poll::Ready(Ok(()))
+            }
+            poll => poll,
+        }
+    }
+}
+
+impl Conn {
+    fn poll_frames(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let this = self;
+        // Whether this call has already given the caller bytes. A read that would block after
+        // some bytes hands those back instead of waiting for more, so a fragmented message and
+        // the data after it can arrive in one call; a read that would block with nothing hands
+        // the task back.
+        let mut filled = false;
+        macro_rules! pending {
+            () => {{
+                if filled {
+                    return Poll::Ready(Ok(()));
+                }
+                this.buffered.release_if_empty();
+                return Poll::Pending;
+            }};
+        }
+        loop {
+            if !this.outbox.is_empty() {
+                match this.poll_outbox(cx) {
+                    Poll::Ready(Ok(())) => {}
+                    Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                    Poll::Pending => pending!(),
+                }
+            }
+            // The answer to a close frame goes out before reads end, so the peer sees it.
+            if let Some(end) = this.close_end {
+                if filled {
+                    return Poll::Ready(Ok(()));
+                }
+                return Poll::Ready(end.result());
+            }
+            if let Some(current) = this.current.as_mut() {
+                if current.remaining == 0 {
+                    let fin = current.fin;
+                    this.current = None;
+                    if fin {
+                        this.in_message = false;
+                        this.discard_message = false;
+                    }
+                    continue;
+                }
+                if buf.remaining() == 0 {
+                    return Poll::Ready(Ok(()));
+                }
+                if this.buffered.is_empty() {
+                    if this.eof {
+                        return Poll::Ready(Err(unexpected_eof()));
+                    }
+                    // Reads go straight into the caller's buffer, all of it: a stream below
+                    // that is offered less than a record keeps the rest aside in a copy. What
+                    // lands past this frame moves to `buffered`.
+                    if !current.discard {
+                        let mut direct = ReadBuf::new(buf.initialize_unfilled());
+                        match Pin::new(&mut this.stream).poll_read(cx, &mut direct) {
+                            Poll::Ready(Ok(())) => {
+                                let total = direct.filled().len();
+                                if total == 0 {
+                                    this.eof = true;
+                                    continue;
+                                }
+                                let read = (total as u64).min(current.remaining) as usize;
+                                if read < total {
+                                    this.buffered.extend(&direct.filled()[read..]);
+                                }
+                                let start = buf.filled().len();
+                                buf.advance(read);
+                                if current.masked {
+                                    apply_mask(
+                                        &mut buf.filled_mut()[start..],
+                                        current.mask,
+                                        current.consumed as usize,
+                                    );
+                                }
+                                current.remaining -= read as u64;
+                                current.consumed += read as u64;
+                                filled = true;
+                                continue;
+                            }
+                            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                            Poll::Pending => pending!(),
+                        }
+                    }
+                    match this.poll_fill(cx) {
+                        Poll::Ready(Ok(())) => continue,
+                        Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                        Poll::Pending => pending!(),
+                    }
+                }
+                let current = this.current.as_mut().expect("the frame was just checked");
+                let take = (buf.remaining() as u64)
+                    .min(current.remaining)
+                    .min(this.buffered.len() as u64) as usize;
+                if !current.discard {
+                    let start = buf.filled().len();
+                    buf.put_slice(&this.buffered.as_slice()[..take]);
+                    if current.masked {
+                        apply_mask(
+                            &mut buf.filled_mut()[start..],
+                            current.mask,
+                            current.consumed as usize,
+                        );
+                    }
+                    filled = true;
+                }
+                this.buffered.consume(take);
+                current.remaining -= take as u64;
+                current.consumed += take as u64;
+                continue;
+            }
+            // No room left for data: hand back what was read. A control frame is not consumed
+            // here, so it stays queued ahead of the next data byte.
+            if buf.remaining() == 0 {
+                return Poll::Ready(Ok(()));
+            }
+            let header = match this.poll_next_header(cx) {
+                Poll::Ready(Ok(Some(header))) => header,
+                Poll::Ready(Ok(None)) => {
+                    this.eof = true;
+                    return Poll::Ready(Ok(()));
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => pending!(),
+            };
+            if let Err(error) = frame::check_header(&header, this.side, this.in_message) {
+                return Poll::Ready(Err(error));
+            }
+            if header.length > MAX_FRAME {
+                return Poll::Ready(Err(protocol_error("frame over the message limit")));
+            }
+            if header.is_control() {
+                let length = header.length as usize;
+                let mut payload = this.buffered.as_slice()[..length].to_vec();
+                this.buffered.consume(length);
+                if header.masked {
+                    apply_mask(&mut payload, header.mask, 0);
+                }
+                match header.opcode {
+                    OP_PING => this.queue_control(OP_PONG, &payload),
+                    OP_PONG => {}
+                    _ => {
+                        let end = match CloseBody::decode(&payload) {
+                            Ok(body) => {
+                                if !this.sent_close {
+                                    this.queue_control(
+                                        OP_CLOSE,
+                                        &frame::close_response(&body).encode(),
+                                    );
+                                    this.sent_close = true;
+                                }
+                                CloseEnd::from(body.code)
+                            }
+                            Err(_) => {
+                                if !this.sent_close {
+                                    let answer = CloseBody {
+                                        code: Some(frame::CLOSE_PROTOCOL_ERROR),
+                                        reason: String::new(),
+                                    };
+                                    this.queue_control(OP_CLOSE, &answer.encode());
+                                    this.sent_close = true;
+                                }
+                                CloseEnd::Abnormal(frame::CLOSE_PROTOCOL_ERROR)
+                            }
+                        };
+                        this.close_end = Some(end);
+                    }
+                }
+                continue;
+            }
+            if header.opcode != OP_CONTINUATION {
+                this.discard_message = header.opcode == OP_TEXT;
+            }
+            if !header.fin {
+                this.in_message = true;
+            }
+            this.current = Some(Current {
+                fin: header.fin,
+                mask: header.mask,
+                masked: header.masked,
+                remaining: header.length,
+                consumed: 0,
+                discard: this.discard_message,
+            });
+        }
+    }
+}
+
+/// How a connection ended, from the close frame the peer sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseEnd {
+    /// The normal or no-status code: the peer closed the WebSocket, which reads as end of stream.
+    Clean,
+    Abnormal(u16),
+}
+
+impl CloseEnd {
+    fn from(code: Option<u16>) -> CloseEnd {
+        match code {
+            None | Some(frame::CLOSE_NORMAL) => CloseEnd::Clean,
+            Some(code) => CloseEnd::Abnormal(code),
+        }
+    }
+
+    fn result(self) -> io::Result<()> {
+        match self {
+            CloseEnd::Clean => Ok(()),
+            CloseEnd::Abnormal(code) => Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                format!("websocket closed: {code}"),
+            )),
+        }
+    }
+}
+
+impl AsyncWrite for Conn {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        if this.write_frame.is_none() && !this.outbox.is_empty() {
+            match this.poll_outbox(cx) {
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        // One binary frame per write, never fragmented, as `Writer.WriteBuffer` writes them. The
+        // whole frame is built first so a partial socket write resumes at the right byte.
+        if this.write_frame.is_none() {
+            let key = this.side.masks_outgoing().then(random_mask);
+            let mut bytes = std::mem::take(&mut this.spare);
+            if bytes.capacity() == 0 {
+                bytes = ours_bufpool::take_vec(14 + buf.len());
+            }
+            bytes.clear();
+            bytes.reserve(14 + buf.len());
+            encode_header(true, OP_BINARY, key, buf.len() as u64, &mut bytes);
+            let header_len = bytes.len();
+            bytes.extend_from_slice(buf);
+            if let Some(key) = key {
+                apply_mask(&mut bytes[header_len..], key, 0);
+            }
+            this.write_frame = Some(WriteFrame {
+                payload_len: buf.len(),
+                bytes,
+                sent: 0,
+            });
+        }
+        this.write_waiter = Some(cx.waker().clone());
+        std::task::ready!(this.poll_frame(cx))?;
+        let Some(frame) = this.write_frame.take() else {
+            return Poll::Ready(Ok(0));
+        };
+        this.spare = frame.bytes;
+        Poll::Ready(Ok(frame.payload_len))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        std::task::ready!(this.poll_outbox(cx))?;
+        // A flush is where a relay goes idle, so the frame buffer is not kept across waits.
+        let _ = ours_bufpool::recycle_vec(std::mem::take(&mut this.spare));
+        Pin::new(&mut this.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if !this.sent_close {
+            this.sent_close = true;
+            this.queue_control(OP_CLOSE, &CloseBody::normal().encode());
+        }
+        match this.poll_outbox(cx) {
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(error)) => {
+                if error.kind() != io::ErrorKind::BrokenPipe {
+                    return Poll::Ready(Err(error));
+                }
+            }
+            Poll::Pending => return Poll::Pending,
+        }
+        Pin::new(&mut this.stream).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    fn frame_bytes(opcode: u8, fin: bool, payload: &[u8], mask: Option<[u8; 4]>) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        encode_header(fin, opcode, mask, payload.len() as u64, &mut bytes);
+        let mut body = payload.to_vec();
+        if let Some(key) = mask {
+            apply_mask(&mut body, key, 0);
+        }
+        bytes.extend_from_slice(&body);
+        bytes
+    }
+
+    async fn pair() -> (Conn, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = tokio::spawn(async move { TcpStream::connect(address).await.unwrap() });
+        let (server, _) = listener.accept().await.unwrap();
+        let client = client.await.unwrap();
+        (
+            Conn::new(Stream::Tcp(server), Vec::new(), Side::Server),
+            client,
+        )
+    }
+
+    #[tokio::test]
+    async fn data_reads_across_frames_and_fragments() {
+        let (mut conn, mut peer) = pair().await;
+        let mut bytes = frame_bytes(OP_BINARY, false, b"hel", Some([1, 2, 3, 4]));
+        bytes.extend(frame_bytes(
+            OP_CONTINUATION,
+            false,
+            b"lo",
+            Some([5, 6, 7, 8]),
+        ));
+        bytes.extend(frame_bytes(OP_CONTINUATION, true, b"!", Some([9, 9, 9, 9])));
+        peer.write_all(&bytes).await.unwrap();
+        let mut read = vec![0u8; 16];
+        let filled = conn.read(&mut read).await.unwrap();
+        assert_eq!(&read[..filled], b"hello!");
+    }
+
+    #[tokio::test]
+    async fn payload_before_eof_inside_a_frame_is_read_before_the_error() {
+        let (near, mut far) = tokio::io::duplex(64);
+        far.shutdown().await.unwrap();
+        let mut bytes = frame_bytes(OP_BINARY, true, b"abcdef", Some([1, 2, 3, 4]));
+        bytes.truncate(bytes.len() - 3);
+        let mut conn = Conn::new(Stream::Boxed(Box::new(near)), bytes, Side::Server);
+        let mut read = vec![0u8; 16];
+        let filled = conn.read(&mut read).await.unwrap();
+        assert_eq!(&read[..filled], b"abc");
+        let error = conn.read(&mut read).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[tokio::test]
+    async fn a_large_masked_frame_unmasks_across_small_reads_and_keeps_no_buffer() {
+        let (mut conn, mut peer) = pair().await;
+        let payload: Vec<u8> = (0..100_003u32).map(|i| (i * 7 + i / 251) as u8).collect();
+        let mut bytes = frame_bytes(OP_BINARY, true, &payload, Some([0x12, 0x34, 0x56, 0x78]));
+        bytes.extend(frame_bytes(OP_BINARY, true, b"tail", Some([9, 8, 7, 6])));
+        let writer = tokio::spawn(async move {
+            for chunk in bytes.chunks(4093) {
+                peer.write_all(chunk).await.unwrap();
+            }
+            peer
+        });
+        let mut read = vec![0u8; payload.len() + 4];
+        let mut at = 0;
+        while at < read.len() {
+            let end = (at + 1000).min(read.len());
+            let count = conn.read(&mut read[at..end]).await.unwrap();
+            assert_ne!(count, 0, "stream ended at {at} of {}", read.len());
+            at += count;
+        }
+        let _peer = writer.await.unwrap();
+        let mismatch = read[..payload.len()]
+            .iter()
+            .zip(&payload)
+            .position(|(got, want)| got != want);
+        assert_eq!(mismatch, None, "first mismatching payload byte");
+        assert_eq!(&read[payload.len()..], b"tail");
+        let mut more = [0u8; 1];
+        let waited =
+            tokio::time::timeout(std::time::Duration::from_millis(50), conn.read(&mut more)).await;
+        assert!(
+            waited.is_err(),
+            "a read with nothing sent did not wait: {waited:?}"
+        );
+        assert_eq!(
+            conn.buffered.bytes.capacity(),
+            0,
+            "a waiting connection keeps its read buffer"
+        );
+    }
+
+    #[tokio::test]
+    async fn control_frames_are_answered_between_fragments() {
+        let (mut conn, mut peer) = pair().await;
+        let mut bytes = frame_bytes(OP_BINARY, false, b"ab", Some([1, 1, 1, 1]));
+        bytes.extend(frame_bytes(OP_PING, true, b"p", Some([2, 2, 2, 2])));
+        bytes.extend(frame_bytes(
+            OP_CONTINUATION,
+            true,
+            b"cd",
+            Some([3, 3, 3, 3]),
+        ));
+        peer.write_all(&bytes).await.unwrap();
+        let mut read = [0u8; 2];
+        conn.read_exact(&mut read).await.unwrap();
+        assert_eq!(&read, b"ab");
+
+        // The ping is met by the next read, which answers it and then continues the message;
+        // the answer is on the socket, without a mask (the server does not mask) and before
+        // the payload that follows it.
+        let mut rest = [0u8; 2];
+        conn.read_exact(&mut rest).await.unwrap();
+        assert_eq!(&rest, b"cd");
+        let mut pong = [0u8; 3];
+        peer.read_exact(&mut pong).await.unwrap();
+        assert_eq!(pong, [0x8a, 0x01, b'p']);
+    }
+
+    #[tokio::test]
+    async fn a_new_data_frame_inside_a_fragmented_message_is_an_error() {
+        let (mut conn, mut peer) = pair().await;
+        let mut bytes = frame_bytes(OP_BINARY, false, b"a", Some([1, 1, 1, 1]));
+        bytes.extend(frame_bytes(OP_BINARY, true, b"b", Some([2, 2, 2, 2])));
+        peer.write_all(&bytes).await.unwrap();
+        let mut read = vec![0u8; 4];
+        let mut message = Vec::new();
+        let error = loop {
+            match conn.read(&mut read).await {
+                Ok(count) => message.extend_from_slice(&read[..count]),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(message, b"a");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn text_frames_are_skipped() {
+        let (mut conn, mut peer) = pair().await;
+        let mut bytes = frame_bytes(OP_TEXT, true, b"ignored", Some([0, 0, 0, 1]));
+        bytes.extend(frame_bytes(OP_BINARY, true, b"kept", Some([0, 0, 0, 2])));
+        peer.write_all(&bytes).await.unwrap();
+        let mut read = vec![0u8; 8];
+        let filled = conn.read(&mut read).await.unwrap();
+        assert_eq!(&read[..filled], b"kept");
+    }
+
+    #[tokio::test]
+    async fn empty_final_frame_is_not_data() {
+        let (mut conn, mut peer) = pair().await;
+        let mut bytes = frame_bytes(OP_BINARY, false, b"", Some([0, 0, 0, 0]));
+        bytes.extend(frame_bytes(OP_CONTINUATION, true, b"x", Some([0, 0, 0, 0])));
+        peer.write_all(&bytes).await.unwrap();
+        let mut read = vec![0u8; 4];
+        let filled = conn.read(&mut read).await.unwrap();
+        assert_eq!(&read[..filled], b"x");
+    }
+
+    #[tokio::test]
+    async fn a_close_frame_ends_the_read_and_is_answered() {
+        let (mut conn, mut peer) = pair().await;
+        peer.write_all(&frame_bytes(
+            OP_CLOSE,
+            true,
+            &[0x03, 0xe8],
+            Some([1, 2, 3, 4]),
+        ))
+        .await
+        .unwrap();
+        let mut read = vec![0u8; 4];
+        assert_eq!(conn.read(&mut read).await.unwrap(), 0);
+
+        let mut answer = [0u8; 4];
+        peer.read_exact(&mut answer).await.unwrap();
+        assert_eq!(answer, [0x88, 0x02, 0x03, 0xe8]);
+    }
+
+    #[tokio::test]
+    async fn an_abnormal_close_is_an_error() {
+        let (mut conn, mut peer) = pair().await;
+        peer.write_all(&frame_bytes(
+            OP_CLOSE,
+            true,
+            &[0x03, 0xed],
+            Some([1, 2, 3, 4]),
+        ))
+        .await
+        .unwrap();
+        let mut read = vec![0u8; 4];
+        let error = conn.read(&mut read).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+    }
+
+    #[tokio::test]
+    async fn an_unmasked_client_frame_is_an_error() {
+        let (mut conn, mut peer) = pair().await;
+        peer.write_all(&frame_bytes(OP_BINARY, true, b"x", None))
+            .await
+            .unwrap();
+        let mut read = vec![0u8; 4];
+        assert_eq!(
+            conn.read(&mut read).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oversized_frame_header_is_refused_before_its_body() {
+        let (mut conn, mut peer) = pair().await;
+        let mut header = Vec::new();
+        encode_header(true, OP_BINARY, None, MAX_FRAME + 1, &mut header);
+        peer.write_all(&header).await.unwrap();
+        let mut read = vec![0u8; 4];
+        assert_eq!(
+            conn.read(&mut read).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[tokio::test]
+    async fn writes_are_masked_binary_frames() {
+        let (mut client, mut peer) = pair().await;
+        client.side = Side::Client;
+        client.write_all(b"hi").await.unwrap();
+        let mut bytes = [0u8; 8];
+        peer.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(bytes[0], 0x82);
+        assert_eq!(bytes[1] & 0x80, 0x80, "a client masks its frames");
+        assert_eq!(bytes[1] & 0x7f, 2);
+        let mut payload = bytes[6..8].to_vec();
+        let key = [bytes[2], bytes[3], bytes[4], bytes[5]];
+        apply_mask(&mut payload, key, 0);
+        assert_eq!(payload, b"hi");
+    }
+}

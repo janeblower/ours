@@ -1,0 +1,15 @@
+http_clients:
+  c:
+    version: 2
+    stream_receive_window: 1p
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,18 @@
+inbounds:
+  direct:
+    direct:
+      listen: 127.0.0.1:1080
+    listener:
+      udp:
+        timeout: 5m
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,124 @@
+[English](../../../architecture/differences/protocols.md) | Русский
+
+# Протоколы
+
+Эталон: `include/registry.go` sing-box v1.14.4 и `proxy/` Xray. У нас: модули
+`modules/protocols/*`, список сборки — `app/ours/src/modules.rs`. Тип, которого нет ни в
+одном модуле, — ошибка ``unknown inbound type `x` ``.
+
+## Отсутствующие типы
+
+| Что | Эталон | Оценка |
+|---|---|---|
+| Вход и выход `vmess` | sing-box, Xray | сделать: самый частый протокол в подписках, который мы пропускаем |
+| Вход и выход `naive` | sing-box | сделать, низкий приоритет (выход требует Chromium-стека в эталоне) |
+| Вход и выход `snell` | sing-box 1.14 | низкий приоритет: закрытый протокол Surge |
+| Выход `ssh` | sing-box | низкий приоритет |
+| Выход `tor` | sing-box | низкий приоритет: тянет tor-клиент |
+| Выход `bridge`, вход `cloudflared` | sing-box 1.14 | низкий приоритет |
+| Endpoint'ы `tailscale`, `openconnect`, `openvpn` | sing-box 1.14 (секция `endpoints`) | низкий приоритет; `wireguard` есть, см. ниже |
+| Вход и выход `wireguard` Xray | Xray | нет: есть endpoint `wireguard` в форме sing-box |
+| Endpoint'ы `masque-client`, `masque-server` (CONNECT-IP, RFC 9484) | sing-box 1.15-alpha.7; выход и транспорт `masque` в Xray v26.9.30 | низкий приоритет: нужен L3-стек, как для `tun` |
+| Вход и выход `tailcat` (WireGuard через DERP без control plane Tailscale) | sing-box 1.15-alpha.5 | низкий приоритет |
+| Выход `wireguard` (старый) | заглушка в sing-box, удалён | мусор: заменён endpoint'ом |
+| ShadowsocksR | заглушка в sing-box, удалён в 1.6 | мусор |
+| Выход `dns` | удалён в sing-box 1.12 | мусор: у нас `to: hijack-dns` |
+| `selector`, `urltest`, `block` как outbound | sing-box | иначе: [группы](groups.md), `to: block` — см. [design.md](design.md) |
+| Xray `dokodemo-door`/`tunnel` | Xray | есть как вход `direct` |
+| Xray `freedom`, `blackhole`, `loopback` | Xray | иначе: `direct`, `to: block`; `loopback` — нет, низкий приоритет |
+| Xray reverse: `bridge`/`portal` и `reverse` у пользователя и выхода VLESS | Xray (`infra/conf/vless.go`) | низкий приоритет |
+
+## Общие поля входов
+
+| Что | Статус | Где | Оценка |
+|---|---|---|---|
+| `detour`: вход, который принимает чужое соединение | **частично**: `shadowsocks`, `socks`, `trojan`, `vless`; у эталона ещё `http`, `mixed` (`TCPInjectableInbound`), у нас — ``this inbound cannot be a detour`` | `Inbound::inject` в `modules/protocols/*/src/inbound.rs` | сделать |
+| `detour` UDP-потока | **иначе**: у эталона нет `UDPInjectableInbound`, поток отбрасывается (``inbound detour is not UDP injectable``); у нас его принимают `shadowsocks` и `direct`, остальные — ``this inbound cannot be a UDP detour`` | `Inbound::inject_packet`; `tests/e2e/scenarios/detour` (только ours) | — |
+| `netns` у `tproxy` | **иначе**: каждый сокет ответа UDP (по одному на адрес назначения потока) создаётся отдельным потоком, вошедшим в пространство имён; `auto_nft` с `netns` — ошибка: правила ставятся в пространстве самого процесса | `libs/net-sys/src/tproxy.rs`, `crates/relay/src/tproxy.rs` | — |
+
+## Ответ чужому клиенту на входах с TLS
+
+Входы `trojan`, `vless` и `anytls` без `fallbacks` и REALITY отвечают соединению, которое прошло
+TLS, но не оказалось их клиентом, как Caddy 2 без сайта для этого имени (Go `crypto/tls` и
+`net/http` — ближе всего к нашему стеку). sing-box в `N.CloseOnHandshakeFailure` молча шлёт
+`close_notify` и RST — так не закрывает соединение ни один веб-сервер, и зонд по этому узнаёт
+прокси. Намеренное отличие: код — `crates/proto/src/decoy.rs`, проверка —
+`tests/e2e/bin/tls_close.py` в сценариях `trojan`, `anytls`, `tls-fragment` только для ours
+(на sing-box пропускается).
+
+| Что | Статус | Где | Оценка |
+|---|---|---|---|
+| HTTP/1-запрос | пустой `200`, `Server: Caddy`, `Date`, `Content-Length: 0`, keep-alive; сверено с Caddy 2.11.9 | `decoy.rs` (`http`) | — |
+| Не HTTP | `400 Bad Request` Go `net/http`: на конце первой строки, конце соединения или по истечении времени на запрос; затем `close_notify` и FIN, на TLS 1.3 и 1.2 | `decoy.rs` (`read_head`) | — |
+| `Alt-Svc: h3=":443"` | **нет**: Caddy по умолчанию шлёт его, но HTTP/3 на этом порту нет; так отвечает Caddy с `protocols h1 h2` | `decoy.rs` | — |
+| Ожидание следующего запроса | **иначе**: не дольше `listener.first_request` (60 с) от приёма соединения; Caddy держит простаивающее соединение 5 мин | `decoy.rs` (`within`) | низкий приоритет |
+| Голова длиннее 64 КиБ | **иначе**: `431` на 64 КиБ, у Go — на 1 МиБ | `decoy.rs` (`TOO_LARGE`) | низкий приоритет |
+| HTTP/2 (ALPN `h2`) | ответ `200` с `server`, `content-length`, `date` по своему h2; **иначе**: Go шлёт свой SETTINGS сразу после рукопожатия, мы — только когда протокол уже отказал (раньше нельзя: настоящему клиенту это сломало бы поток); в SETTINGS нет `HEADER_TABLE_SIZE`, на кривой preface — GOAWAY, а Go молча закрывает; HPACK — своё кодирование | `decoy.rs` (`h2`), `libs/h2` | низкий приоритет |
+| Порог решения | Trojan и AnyTLS — первое чтение (как sing-box), VLESS — первый байт версии или UUID, которого нет у пользователей; данные до решения уже прочитаны и достаются ответу | `modules/protocols/{trojan,vless,anytls}/src/inbound.rs` | — |
+| Неверный пароль у своего клиента | **иначе**: клиент Trojan с чужим паролем получает `400` как данные назначения, как за `fallbacks` на веб-сервер; подсказка «closed before any reply» осталась только для UDP | `modules/system/dispatch/src/lib.rs` (`server_hint`) | — |
+| Поток транспорта, в котором отказал протокол | закрывается штатно для транспорта: WebSocket close, END_STREAM; раньше рвался | `Conn::refuse` | — |
+| Без TLS (`vless`, `anytls` на голом TCP) | тот же HTTP-ответ и FIN; sing-box — RST | `decoy.rs` | — |
+
+## По протоколам
+
+| Протокол | Что | Статус | Где | Оценка |
+|---|---|---|---|---|
+| `http` вход | `set_system_proxy` | **нет** | `crates/proto/src/http/inbound.rs` | платформа: на роутере не нужно |
+| `http`, `mixed` вход | `domain_resolver` | **нет** | там же | сделать |
+| `mixed` вход | SOCKS поверх TLS | **нет**: ``SOCKS over TLS on a mixed inbound is not supported`` (в эталоне работает) | `modules/protocols/mixed/src/lib.rs` | сделать: SOCKS-сторона обслуживает только голый TCP |
+| `socks` вход | `domain_resolver` | **нет** | `crates/proto/src/socks/inbound.rs` | сделать вместе с `http` |
+| `http` вход и выход | HTTP/2, HTTP/3, UDP через CONNECT-UDP | **нет**: только HTTP/1.1 `CONNECT` | `crates/proto/src/http/inbound.rs`, `modules/protocols/http/src/outbound.rs` | сделать к выходу sing-box 1.15 (1.15-alpha.7): там выход по умолчанию HTTP/2 с откатом на 1.1 |
+| `socks` выход | UDP через SOCKS4 | **нет** (протокол не умеет) | `modules/protocols/socks/src/outbound.rs` | — |
+| `shadowsocks` вход | `managed` (SSM API) | **нет** | там же | низкий приоритет: нужен сервис `ssm-api` |
+| `shadowsocks` вход | `destinations` (relay) | **нет** | там же | низкий приоритет |
+| `trojan`, `vless` вход | `fallbacks` (Xray), `fallback`/`fallback_for_alpn` (sing-box, trojan) | **иначе**: одни правила Xray (`name`, `alpn`, `path`, `xver`) у обоих входов, в YAML — `fallbacks`; соединение идёт через маршрутизацию, как в sing-box (Xray набирает `dest` сам), поэтому `dest` — только `host:port` или порт, unix-сокетов и `serve-ws-none` нет; ALPN без своего правила идёт к правилу без `alpn` (sing-box у trojan закрывает соединение) | `crates/proto/src/fallback.rs`, `modules/protocols/{trojan,vless}/src/inbound.rs` | — |
+| `trojan`, `vless` вход | fallback по ALPN под TLS 1.2 | **нет**: согласованный ALPN виден только у TLS 1.3, под 1.2 действуют правила без `alpn` | `modules/system/tls/src/lib.rs` (`TcpTls::alpn_protocol`) | низкий приоритет |
+| `vless` вход/выход | Vision поверх транспорта без VLESS Encryption | **нет** (как в Xray) | `modules/protocols/vless/src/inbound.rs`, `outbound.rs` | — |
+| `vless` | `packetaddr` с доменным назначением | **нет** (как в эталоне) | `modules/protocols/vless/src/packet.rs`, `outbound.rs` | — |
+| `vless` выход | `encryption.cipher` кроме `aes-256-gcm`/`chacha20-poly1305` | **нет** | `modules/protocols/vless/src/outbound.rs` | — |
+| `anytls` выход | `dial.tcp.fast_open` | **нет** (как в эталоне) | `modules/protocols/anytls/src/outbound.rs` | — |
+| `hysteria2` вход и выход | `realm` (и сервис realm) | **нет** | `modules/protocols/hysteria2/src/inbound.rs`, `outbound.rs` | низкий приоритет |
+| `hysteria2` выход | рукопожатие как у Chrome (`ChromeParrot`): датаграммы после рукопожатия | **иначе**: первый пакет 1-RTT у нас — проба PMTUD quinn (~1350 байт), у эталона — короткий ACK; Initial и Handshake совпадают | `crates/quic/src/chrome.rs`, форк quinn | низкий приоритет |
+| `hysteria2` вход и выход | `bbr_profile`: учёт потерь при разгоне, агрегация ACK, защита от переоценки | **нет**: у BBR quinn этих ручек нет; усиления и длина разгона — как в эталоне | `libs/quinn-ext/src/congestion.rs` | — |
+| `hysteria2` вход | `masquerade: {type: file}`: несколько диапазонов `Range`, `If-None-Match`/`If-Match`/`If-Range`, типы из `/etc/mime.types` | **нет**: несколько диапазонов — весь файл, тип — встроенная таблица Go и сигнатуры | `modules/protocols/hysteria2/src/masquerade.rs` | — |
+| `hysteria2` вход | HTTP/3 сервера: SETTINGS, `date` и `content-length` в ответах маскировки — как у quic-go | **иначе**: транспортные параметры QUIC и кодирование QPACK — quinn и свои, не quic-go: зонд, читающий их, отличит сервер | `libs/quinn-ext/src/h3.rs`, `modules/protocols/hysteria2/src/masquerade.rs` | — |
+| `hysteria2` вход | `masquerade: {type: proxy}` по HTTP/2 к `https`-сайту | **нет**: всегда HTTP/1.1 | `modules/protocols/hysteria2/src/masquerade.rs` | — |
+| `shadowtls` вход | v1/v2 с TLS 1.3 у handshake-сервера | **нет** (как в эталоне) | `modules/protocols/shadowtls/src/inbound.rs` | — |
+| `direct` выход | `override_address`, `override_port` | **нет** (удалены и в эталоне) | `crates/config/src/options/direct.rs` | мусор: есть `do: options` |
+| `direct` | `detour` в «direct-контексте» (DNS, NTP) | **нет** (как в эталоне) | `modules/protocols/direct/src/lib.rs` | — |
+| `tun` вход | `stack: gvisor`, `mixed` | **иначе**: стек всегда системный; ICMP echo отвечается на месте, а не уходит по правилам | `modules/protocols/tun/src/stack.rs` | — |
+| `tun` вход | пакетное чтение (`BatchRead`), vnet-заголовок и offload (TSO, TCP/UDP GRO) | **нет**: пакет на `read`/`write`, устройство без `IFF_VNET_HDR`, таблица TCP (`TcpNat`) под одним мьютексом на все шарды; см. [ограничения](../../usage/protocols/tun.md#ограничения-производительности) | `modules/protocols/tun/src/stack.rs` (`run`), `nat.rs`, `lib.rs` (`FLAGS`) | сделать: `ours_wireguard::offload` уже умеет vnet-заголовок |
+| `tun` вход | `route_address_set`, `route_exclude_address_set` | **нет**: ``not implemented yet`` — нужно извлечение `ip_cidr` из rule-set'ов `router` и обновление по ним | `modules/protocols/tun/src/settings.rs` | сделать |
+| `tun` вход | `netns` | **нет**: ``not implemented yet`` | там же | сделать вместе с `netns` у слушателей |
+| `tun` вход | предварительное сопоставление `auto_redirect` через nfqueue (`auto_redirect_nfqueue`, `auto_redirect_reset_mark`) | **нет**: поля принимаются, отказ правилом — после рукопожатия | `modules/protocols/tun/src/redirect.rs` | низкий приоритет |
+| `tun` вход | `dns_mode: native` (DNS интерфейса в systemd-resolved) | **нет**: принимается с предупреждением; перехват `hijack` есть | `modules/protocols/tun/src/lib.rs` | низкий приоритет: на роутере resolved нет |
+| `tun` вход | правила Docker при `auto_redirect` | **нет**; правила fw4 OpenWrt есть | `modules/protocols/tun/src/redirect.rs` | низкий приоритет |
+| `tun` вход | поля Android (`include_package`, `exclude_package`, `include_android_user`), `platform` | ошибка ``is for Android only`` (эталон на Linux их не применяет) | `modules/protocols/tun/src/config.rs` | — |
+| `tun` вход | `udp_timeout` | **иначе**: `listener.udp.timeout`, как у остальных входов | там же | — |
+| `wireguard` endpoint | `system: false` (стек gVisor) | **иначе**: всегда TUN и стек ядра, как `system: true`; `system` читается и не влияет | `modules/protocols/wireguard/src/lib.rs` | — |
+| `wireguard` endpoint | `mode: kernel\|userspace\|auto` | расширение: `kernel` — модуль `wireguard`/`amneziawg` через generic netlink, перехват соединений пиров через nftables `tproxy`; `auto` — kernel, если модуль есть и конфигурация ему по силам | `modules/protocols/wireguard/src/kernel.rs` | — |
+| `wireguard` endpoint | `awg`, `ciphers` | расширение: `awg` — AmneziaWG 3.1 (подмножества — 1.x и 2.0) в userspace и через модуль `amneziawg`; `persistent_keepalive_interval` пира принимает диапазон `N-M`; `ciphers` — шифры транспорта (ChaCha20-Poly1305, AES-GCM-128/256), согласование как у janeblower/amneziawg-go `feat/aes-gcm`, только userspace | `modules/protocols/wireguard/src/options.rs`, `src/awg.rs`, `libs/wireguard/src/ciphers.rs` | — |
+| `wireguard` endpoint | `config_file` | расширение: файл `wg`/`awg` (`[Interface]`, `[Peer]`, ключи AWG и `Ciphers`) — источник всего, что он выражает; совпадающие поля endpoint'а не действуют, с предупреждением; `PostUp` и т.п. пропускаются с предупреждением; у пира `name` (`# Name =`) | `modules/protocols/wireguard/src/conf.rs` | — |
+| `wireguard` endpoint | `listen: auto\|all\|<интерфейс>\|<адрес>` | расширение; **по умолчанию `auto`** — только адреса WAN (маршруты по умолчанию, оба семейства, следит за сменой), в sing-box — все адреса; без маршрута по умолчанию — все адреса с предупреждением. Ограничение — таблица nftables `inet ours-wg-listen-<интерфейс>`, сокет слушает все адреса | `modules/protocols/wireguard/src/listen.rs` | — |
+| `wireguard` endpoint | `public_endpoint`, `name` пира | расширение: адрес, который выдаётся клиентам (`auto` — WAN), и имя пира для людей; на работу не влияют | `modules/protocols/wireguard/src/options.rs` | — |
+| `wireguard` endpoint | маршруты к `allowed_ips` пиров | расширение: добавляются в `main` с метрикой `0x7fff0000` (ниже любых системных) — ответы через туннель проходят loose `rp_filter` | `modules/protocols/wireguard/src/tun.rs` | — |
+| `wireguard` endpoint | приём соединений пиров | **иначе**: в userspace — переписывание на слушатель endpoint'а в самом процессе (как system-стек sing-tun), ICMP к чужим адресам отбрасывается; в kernel — nftables `tproxy`, обращения к адресам хоста идут прямо к хосту | `modules/protocols/wireguard/src/nat.rs`, `kernel.rs` | — |
+| `wireguard` endpoint | `workers`, `on_demand` | **нет**: читаются и не влияют | `modules/protocols/wireguard/src/lib.rs` | — |
+| `wireguard` endpoint | `detour` (блок `dial`) | **иначе**: только userspace (в `auto` — с сообщением); сокет endpoint'а слушает loopback, у каждого пира с адресом — свой loopback-сокет, который пересылает датаграммы через пакетное соединение выхода; пир без адреса достижим, только если сам пришёл через выход | `modules/protocols/wireguard/src/detour.rs` | — |
+
+## QUIC
+
+QUIC для Hysteria, TUIC и Hysteria2 реализован на quinn, а в sing-box его реализует
+quic-go. Обычные подключения quinn используют rustls. Режим ChromeParrot доступен
+клиенту Hysteria2 и отключается параметром `disable_chrome_parrot`.
+
+## Блоки протоколов
+
+Какие блоки принимает протокол, объявляет его модуль (`Provide::Blocks` в
+`modules/protocols/*/src/lib.rs`). Сравнение с эталоном:
+
+| Блок | У нас | В sing-box | Оценка |
+|---|---|---|---|
+| `mux` у входа и выхода | `vless`, `trojan`, `shadowsocks` | плюс `vmess` | придёт с vmess |
+| `transport` | `vless`, `trojan` | плюс `vmess` | придёт с vmess |
+| `tls` у `shadowsocks`/`socks` | нет | нет | — |

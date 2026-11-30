@@ -1,0 +1,79 @@
+[package]
+name = "ours-mod-dns"
+description = "DNS of ours: messages, servers, the cache and the rules queries are routed by"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-config.workspace = true
+ring.workspace = true
+ours-http = { workspace = true, optional = true }
+ours-tls-options.workspace = true
+http = { workspace = true, optional = true }
+ours-quinn-ext = { workspace = true, optional = true }
+ours-quic = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+ours-json.workspace = true
+ours-dns-types = { workspace = true, features = ["records"] }
+ours-api.workspace = true
+ours-codec.workspace = true
+ours-bufpool.workspace = true
+ours-net-info.workspace = true
+ours-net-sys.workspace = true
+socket2.workspace = true
+tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[dev-dependencies]
+ours-kernel.workspace = true
+h2.workspace = true
+bytes.workspace = true
+ours-mod-cache = { workspace = true, features = ["persistence"] }
+ours-mod-dial.workspace = true
+ours-mod-direct.workspace = true
+ours-mod-tls.workspace = true
+rustls.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true
+
+[features]
+default = ["udp", "tcp", "tls", "https", "quic", "h3", "local", "mdns", "hosts", "fakeip"]
+udp = ["tcp"]
+tcp = []
+tls = ["ours-mod-tls/implementation", "tcp"]
+https = ["ours-mod-tls/implementation", "dep:ours-http", "dep:http", "dep:base64"]
+quic = ["ours-mod-tls/implementation", "ours-mod-tls/quic", "dep:ours-quic"]
+h3 = ["ours-mod-tls/implementation", "ours-mod-tls/quic", "dep:ours-quic", "dep:ours-quinn-ext", "dep:http"]
+local = ["udp", "tcp", "hosts", "mdns"]
+mdns = []
+hosts = []
+fakeip = []
+
+unstable-ktls = ["ours-mod-tls/unstable-ktls"]
+
+[[example]]
+name = "quic_endpoint"
+required-features = ["quic", "h3"]
+
+[[test]]
+name = "quic"
+required-features = ["quic", "h3", "hosts", "udp"]
+
+[[test]]
+name = "encrypted"
+required-features = ["tls", "https", "udp", "hosts"]
+
+[[example]]
+name = "encrypted_endpoint"
+required-features = ["tls", "https"]
+
+[[test]]
+name = "transports"
+required-features = ["udp", "tcp"]

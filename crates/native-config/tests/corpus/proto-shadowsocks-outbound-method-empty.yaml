@@ -1,0 +1,13 @@
+outbounds:
+  shadowsocks:
+    shadowsocks:
+      server: example.com:8388
+      method: ""
+      password: p
+
+route:
+  final:
+    outbound: shadowsocks
+
+reload:
+  connections: reroute_changed

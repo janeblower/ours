@@ -1,0 +1,204 @@
+[package]
+name = "ours"
+description = "A proxy platform for Linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[dependencies]
+argon2.workspace = true
+base64.workspace = true
+ours-alloc.workspace = true
+ours-bufpool.workspace = true
+ours-config.workspace = true
+ours-metrics.workspace = true
+ours-codec.workspace = true
+ours-native-config.workspace = true
+ours-yaml.workspace = true
+rand_core.workspace = true
+getrandom.workspace = true
+rustix = { workspace = true, features = ["termios"] }
+x25519-dalek.workspace = true
+ours-json.workspace = true
+ours-api.workspace = true
+ours-route-api.workspace = true
+ours-mod-dial.workspace = true
+ours-mod-dispatch.workspace = true
+ours-kernel.workspace = true
+ours-sniff.workspace = true
+ours-mod-tls.workspace = true
+ours-tls-options.workspace = true
+ours-tls13 = { workspace = true, optional = true }
+ours-mod-transport.workspace = true
+ours-mod-mux = { workspace = true, optional = true }
+ours-mod-transport-grpc = { workspace = true, optional = true }
+ours-mod-transport-http = { workspace = true, optional = true }
+ours-mod-transport-httpupgrade = { workspace = true, optional = true }
+ours-mod-transport-ws = { workspace = true, optional = true }
+ours-mod-transport-xhttp = { workspace = true, optional = true }
+ours-net-sys.workspace = true
+ours-auto-nft = { workspace = true, optional = true }
+ours-mod-dns = { workspace = true, optional = true }
+ours-mod-adblock = { workspace = true, optional = true }
+ours-mod-router = { workspace = true, optional = true }
+ours-mod-rule-process = { workspace = true, optional = true }
+ours-mod-subscriptions.workspace = true
+ours-http = { workspace = true, optional = true }
+ours-mod-cache.workspace = true
+ours-mod-ntp = { workspace = true, optional = true }
+ours-mod-group = { workspace = true, optional = true }
+ours-mod-block = { workspace = true, optional = true }
+ours-mod-direct = { workspace = true, optional = true }
+ours-mod-tproxy = { workspace = true, optional = true }
+ours-mod-redirect = { workspace = true, optional = true }
+ours-mod-tun = { workspace = true, optional = true }
+ours-mod-wireguard = { workspace = true, optional = true }
+ours-mod-clients = { workspace = true, optional = true }
+ours-mod-vless = { workspace = true, optional = true }
+ours-mod-trojan = { workspace = true, optional = true }
+ours-mod-anytls = { workspace = true, optional = true }
+ours-mod-shadowtls = { workspace = true, optional = true }
+ours-mod-mtproto = { workspace = true, optional = true }
+ours-mod-hysteria = { workspace = true, optional = true }
+ours-mod-hysteria2 = { workspace = true, optional = true }
+ours-mod-tuic = { workspace = true, optional = true }
+ours-mod-http = { workspace = true, optional = true }
+ours-mod-mixed = { workspace = true, optional = true }
+ours-mod-shadowsocks = { workspace = true, optional = true }
+ours-mod-socks = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["signal", "io-std", "io-util"] }
+tracing = { workspace = true, default-features = false, features = ["std"] }
+tracing-subscriber.workspace = true
+ui.workspace = true
+
+[features]
+# The jemalloc allocator on x86_64 and aarch64; without it, or on other targets, the system one.
+jemalloc = ["ours-alloc/jemalloc"]
+# mimalloc in place of jemalloc when both are on; it takes more memory idle and per connection.
+mimalloc = ["ours-alloc/mimalloc"]
+default = ["jemalloc", "tls", "block", "direct", "http", "mixed", "shadowsocks", "socks", "tproxy", "redirect", "tun", "trojan", "anytls", "shadowtls", "mtproto", "hysteria", "hysteria2", "tuic", "ntp", "cache", "sniff", "vless", "mux-cool", "vlessenc", "mux", "ss-v2ray-plugin", "dashboard", "router", "rule-conditions", "rule-set-inline", "rule-set-local", "rule-set-remote", "rule-set-binary", "rule-set-dat", "group", "group-probe", "dns", "adblock", "dns-udp", "dns-tcp", "dns-tls", "dns-https", "dns-quic", "dns-h3", "dns-local", "dns-mdns", "dns-hosts", "dns-fakeip", "transport-grpc", "transport-http", "transport-httpupgrade", "transport-ws", "transport-xhttp", "sub-links", "sub-xray", "sub-clash", "auto-nft", "wireguard", "wireguard-awg", "wireguard-ciphers", "clients", "tools"]
+# `--dashboard`: the loopback Admin API, and with `dashboard` the browser UI next to it.
+api = ["ui/api"]
+dashboard = ["api", "ui/dashboard"]
+block = ["dep:ours-mod-block"]
+direct = ["dep:ours-mod-direct"]
+http = ["dep:ours-mod-http"]
+mixed = ["dep:ours-mod-mixed"]
+shadowsocks = ["dep:ours-mod-shadowsocks"]
+socks = ["dep:ours-mod-socks"]
+tproxy = ["dep:ours-mod-tproxy"]
+redirect = ["dep:ours-mod-redirect"]
+# The `tun` inbound: a TUN device with `auto_route` and `auto_redirect`.
+tun = ["dep:ours-mod-tun"]
+wireguard = ["dep:ours-mod-wireguard"]
+# The extensions of the wireguard endpoint: AmneziaWG (`awg`) and cipher negotiation (`ciphers`).
+wireguard-awg = ["wireguard", "ours-mod-wireguard/awg"]
+wireguard-ciphers = ["wireguard", "ours-mod-wireguard/ciphers"]
+# `ours client`, the Admin API's clients: WireGuard peers and configurations, share links.
+clients = ["dep:ours-mod-clients", "wireguard"]
+# `auto_nft` of the tproxy inbound: its nftables table, policy routing and real DNS answers.
+auto-nft = ["dep:ours-auto-nft", "tproxy", "router"]
+trojan = ["dep:ours-mod-trojan", "tls"]
+anytls = ["dep:ours-mod-anytls", "tls"]
+shadowtls = ["dep:ours-mod-shadowtls", "tls"]
+mtproto = ["dep:ours-mod-mtproto"]
+hysteria = ["dep:ours-mod-hysteria", "tls", "ours-mod-tls/quic"]
+hysteria2 = ["dep:ours-mod-hysteria2", "tls", "ours-mod-tls/quic"]
+tuic = ["dep:ours-mod-tuic", "tls", "ours-mod-tls/quic"]
+vless = ["dep:ours-mod-vless"]
+
+
+# `ours tools fetch` and `connect`: through an outbound of the configuration.
+tools = ["dep:ours-http"]
+
+# Subscriptions, and the formats they are read in.
+subscriptions = ["dep:ours-http", "ours-mod-subscriptions/runtime"]
+sub-links = ["subscriptions", "ours-mod-subscriptions/links"]
+sub-xray = ["subscriptions", "ours-mod-subscriptions/xray"]
+sub-clash = ["subscriptions", "ours-mod-subscriptions/clash"]
+
+router = ["dep:ours-mod-router"]
+group = ["dep:ours-mod-group"]
+# Groups that choose by probing: the prober and its HTTP client.
+group-probe = ["group", "ours-mod-group/probe"]
+dns = ["dep:ours-mod-dns", "router"]
+# DNS filtering by AdGuard, hosts and domain lists (`adblock` section).
+adblock = ["dep:ours-mod-adblock", "dns"]
+dns-udp = ["dns", "ours-mod-dns/udp"]
+dns-tcp = ["dns", "ours-mod-dns/tcp"]
+dns-tls = ["dns", "ours-mod-dns/tls", "ours-mod-tls/implementation"]
+dns-https = ["dns", "ours-mod-dns/https", "ours-mod-tls/implementation"]
+dns-quic = ["dns", "ours-mod-dns/quic", "ours-mod-tls/implementation", "ours-mod-tls/quic"]
+dns-h3 = ["dns", "ours-mod-dns/h3", "ours-mod-tls/implementation", "ours-mod-tls/quic"]
+dns-local = ["dns", "ours-mod-dns/local"]
+dns-mdns = ["dns", "ours-mod-dns/mdns"]
+dns-hosts = ["dns", "ours-mod-dns/hosts"]
+dns-fakeip = ["dns", "ours-mod-dns/fakeip"]
+transport-grpc = ["dep:ours-mod-transport-grpc"]
+transport-http = ["dep:ours-mod-transport-http"]
+transport-httpupgrade = ["dep:ours-mod-transport-httpupgrade"]
+transport-ws = ["dep:ours-mod-transport-ws"]
+transport-xhttp = ["dep:ours-mod-transport-xhttp", "ours-mod-tls/quic", "ours-mod-transport/quic"]
+
+mux = ["mux-smux", "mux-yamux", "mux-h2", "mux-xray", "mux-brutal", "mux-padding"]
+# The multiplexers of the `mux` block, and its `brutal` and `padding`, one at a time.
+mux-smux = ["dep:ours-mod-mux", "ours-mod-mux/smux", "ours-mod-vless?/mux-smux", "ours-mod-trojan?/mux-smux", "ours-mod-shadowsocks?/mux-smux"]
+mux-yamux = ["dep:ours-mod-mux", "ours-mod-mux/yamux", "ours-mod-vless?/mux-yamux", "ours-mod-trojan?/mux-yamux", "ours-mod-shadowsocks?/mux-yamux"]
+mux-h2 = ["dep:ours-mod-mux", "ours-mod-mux/h2mux", "ours-mod-vless?/mux-h2", "ours-mod-trojan?/mux-h2", "ours-mod-shadowsocks?/mux-h2"]
+# The mux.cool client: the `xray` key of a VLESS outbound and `v2ray-plugin` (`mux-cool` is the
+# server of a VLESS inbound).
+mux-xray = ["dep:ours-mod-mux", "ours-mod-mux/cool", "ours-mod-vless?/mux-xray", "ours-mod-trojan?/mux-xray", "ours-mod-shadowsocks?/mux-xray"]
+mux-brutal = ["dep:ours-mod-mux", "ours-mod-mux/brutal", "ours-mod-vless?/mux-brutal", "ours-mod-trojan?/mux-brutal", "ours-mod-shadowsocks?/mux-brutal"]
+mux-padding = ["dep:ours-mod-mux", "ours-mod-mux/padding", "ours-mod-vless?/mux-padding", "ours-mod-trojan?/mux-padding", "ours-mod-shadowsocks?/mux-padding"]
+# Shadowsocks `v2ray-plugin`: WebSocket, TLS and mux.cool.
+ss-v2ray-plugin = ["shadowsocks", "mux-xray", "tls", "transport-ws", "ours-mod-shadowsocks/v2ray-plugin"]
+vlessenc = ["vless", "ours-mod-vless/vlessenc"]
+
+sniff = ["ours-sniff/all", "ours-mod-dispatch/sniff"]
+sniff-dns = ["ours-sniff/dns"]
+sniff-tls = ["ours-sniff/tls"]
+sniff-http = ["ours-sniff/http"]
+sniff-bittorrent = ["ours-sniff/bittorrent"]
+sniff-ssh = ["ours-sniff/ssh"]
+sniff-rdp = ["ours-sniff/rdp"]
+sniff-quic = ["ours-sniff/quic"]
+sniff-stun = ["ours-sniff/stun"]
+sniff-dtls = ["ours-sniff/dtls"]
+sniff-ntp = ["ours-sniff/ntp"]
+
+ntp = ["dep:ours-mod-ntp"]
+cache = ["ours-mod-cache/persistence", "ours-mod-subscriptions/cache"]
+
+rule-set-inline = ["router", "ours-mod-router/rule-set-inline"]
+rule-set-local = ["router", "ours-mod-router/rule-set-local"]
+rule-set-remote = ["router", "ours-mod-router/rule-set-remote"]
+rule-set-binary = ["router", "ours-mod-router/rule-set-binary"]
+rule-set-dat = ["router", "ours-mod-router/rule-set-dat"]
+
+rule-conditions = ["router", "ours-mod-router/rule-conditions", "rule-process"]
+rule-metadata = ["router", "ours-mod-router/rule-metadata"]
+rule-ip = ["router", "ours-mod-router/rule-ip"]
+rule-domain = ["router", "ours-mod-router/rule-domain"]
+rule-dns = ["router", "ours-mod-router/rule-dns"]
+rule-port = ["router", "ours-mod-router/rule-port"]
+rule-process = ["router", "dep:ours-mod-rule-process"]
+rule-network = ["router", "ours-mod-router/rule-network"]
+rule-neighbor = ["router", "ours-mod-router/rule-neighbor"]
+
+tls = ["ours-mod-tls/implementation", "dep:ours-tls13"]
+unstable-ktls = ["tls", "ours-mod-tls/unstable-ktls", "ours-mod-vless?/unstable-ktls", "ours-mod-trojan?/unstable-ktls"]
+
+mux-cool = ["vless", "ours-mod-vless/mux-cool"]
+
+[dev-dependencies]
+ours-testkit.workspace = true
+
+[lints]
+workspace = true

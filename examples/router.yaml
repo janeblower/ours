@@ -1,0 +1,17 @@
+# An explicit local proxy that accepts web traffic and rejects other destinations.
+inbounds:
+  local:
+    mixed:
+      listen: 127.0.0.1:1082
+outbounds:
+  internet:
+    direct:
+route:
+  rules:
+    - match:
+        port: [80, 443]
+      to:
+        outbound: internet
+    - to: block
+  final:
+    outbound: internet

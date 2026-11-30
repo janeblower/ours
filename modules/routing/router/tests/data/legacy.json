@@ -1,0 +1,1 @@
+{"version": 1, "rules": [{"domain": ["b.example"], "domain_suffix": ["a.example", ".c.example"]}]}

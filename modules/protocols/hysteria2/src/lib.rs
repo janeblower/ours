@@ -1,0 +1,185 @@
+//! Hysteria2 (sing-box `protocol/hysteria2` over `sing-quic/hysteria2`): a QUIC connection the
+//! client authenticates with one HTTP/3 request, then a stream per TCP connection and QUIC
+//! datagrams for UDP, at a rate the two sides agree on.
+
+mod inbound;
+pub mod masquerade;
+pub mod options;
+mod outbound;
+pub mod protocol;
+mod udp;
+
+pub use inbound::build as build_inbound;
+pub use outbound::build as build_outbound;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ours_quic::{IdleTimeout, TransportConfig, VarInt};
+
+/// `hysteria.MbpsToBps`: bytes per second in a megabit per second.
+const MBPS: u64 = 125_000;
+/// `C.TCPTimeout`: how long the handshake and the authentication may take.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The reference's transport parameters, with BBR of `bbr_profile` (bounded on heavy loss) until
+/// a rate is agreed, and Brutal's reports under `brutal_debug`'s label once one is.
+fn transport(
+    options: &ours_config::options::QUICOptions,
+    server: bool,
+    bbr_profile: &str,
+    brutal_debug: Option<&str>,
+    budget: &ours_quic::QuicWindowBudget,
+) -> Result<Arc<TransportConfig>, String> {
+    transport_config(options, server, bbr_profile, brutal_debug, budget).map(Arc::new)
+}
+
+fn transport_config(
+    options: &ours_config::options::QUICOptions,
+    server: bool,
+    bbr_profile: &str,
+    brutal_debug: Option<&str>,
+    budget: &ours_quic::QuicWindowBudget,
+) -> Result<TransportConfig, String> {
+    let mut config = TransportConfig::default();
+    config.stream_receive_window(VarInt::from_u32(8 << 20));
+    config.receive_window(VarInt::from_u32(20 << 20));
+    config.max_idle_timeout(Some(
+        IdleTimeout::try_from(Duration::from_secs(30)).expect("thirty seconds fit"),
+    ));
+    config.keep_alive_interval(Some(Duration::from_secs(10)));
+    if server {
+        // The reference sets no limit. quinn keeps state for every stream a peer may open, so
+        // the limit is what one client's connections at a time can reasonably be.
+        config.max_concurrent_bidi_streams(VarInt::from_u32(1024));
+    }
+    let bbr = ours_quinn_ext::congestion::BoundedFactory::new(ours_quinn_ext::congestion::bbr(
+        bbr_profile,
+    )?);
+    config.congestion_controller_factory(match brutal_debug {
+        Some(label) => ours_quinn_ext::congestion::SwitchFactory::debugged(bbr, label),
+        None => ours_quinn_ext::congestion::SwitchFactory::new(bbr),
+    });
+    ours_quic::transport(&mut config, options, budget)?;
+    Ok(config)
+}
+
+fn obfs(
+    options: Option<&crate::options::Hysteria2Obfs>,
+) -> Result<Option<Arc<dyn ours_quinn_ext::Obfs>>, String> {
+    let Some(options) = options else {
+        return Ok(None);
+    };
+    if options.password.is_empty() {
+        return Err("missing obfs password".to_string());
+    }
+    match options.type_name.as_str() {
+        "salamander" => Ok(Some(Arc::new(ours_quinn_ext::Salamander::new(
+            &options.password,
+        )))),
+        "gecko" => Ok(Some(Arc::new(ours_quinn_ext::Gecko::new(
+            &options.password,
+            options.gecko_options.min_packet_size,
+            options.gecko_options.max_packet_size,
+        )?))),
+        other => Err(format!("unknown obfs type: {other}")),
+    }
+}
+
+/// Port hopping: the ports to hop over and how often.
+const HOP: &[(&str, &str)] = &[
+    ("ports", "server_ports"),
+    ("interval", "hop_interval"),
+    ("interval_max", "hop_interval_max"),
+];
+
+fn obfs_schema() -> [(&'static str, ours_json::Value); 2] {
+    [
+        (
+            "salamander",
+            ours_config::schema::block(vec!["password".into()]),
+        ),
+        (
+            "gecko",
+            ours_config::schema::block(vec![
+                "password".into(),
+                "min_packet_size".into(),
+                "max_packet_size".into(),
+            ]),
+        ),
+    ]
+}
+
+/// `obfs: {salamander: {password}}`: the kind is the key.
+pub fn decode_inbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {
+    let mut members = ours_config::listener_members(node, "inbound")?;
+    ours_config::ungroup(&mut members, "quic", ours_config::QUIC, None)?;
+    ours_config::unkind(&mut members, "obfs")?;
+    Ok(ours_config::hot_users(ours_config::decode_members::<
+        options::Hysteria2InboundOptions,
+    >(members, node.span)?))
+}
+
+/// `hop: {ports, interval, interval_max}` and `obfs: {salamander: {password}}`.
+pub fn decode_outbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {
+    let mut members = ours_config::server_members(node, "outbound")?;
+    ours_config::ungroup(&mut members, "hop", HOP, None)?;
+    ours_config::ungroup(&mut members, "quic", ours_config::QUIC, None)?;
+    ours_config::unkind(&mut members, "obfs")?;
+    ours_config::decode_members::<options::Hysteria2OutboundOptions>(members, node.span)
+}
+
+pub const MODULE: ours_api::Module = ours_api::Module {
+    name: "hysteria2",
+    requires: &["dial", "tls"],
+    provides: &[
+        ours_api::Provide::Blocks {
+            section: "inbounds",
+            key: "hysteria2",
+            blocks: &["tls"],
+        },
+        ours_api::Provide::Blocks {
+            section: "outbounds",
+            key: "hysteria2",
+            blocks: &["tls", "dial"],
+        },
+        ours_api::Provide::Schema {
+            name: "inbounds.hysteria2",
+            schema: |_| {
+                ours_config::schema::kinded(
+                    ours_config::schema::grouped(
+                        ours_config::schema::inbound::<options::Hysteria2InboundOptions>(),
+                        "quic",
+                        ours_config::QUIC,
+                        false,
+                    ),
+                    "obfs",
+                    &obfs_schema(),
+                )
+            },
+        },
+        ours_api::Provide::Inbound {
+            key: "hysteria2",
+            decode: decode_inbound,
+            build: |tag, blocks, cx| build_inbound(tag, blocks.protocol()?, blocks, cx.services),
+        },
+        ours_api::Provide::Schema {
+            name: "outbounds.hysteria2",
+            schema: |_| {
+                let part = ours_config::schema::grouped(
+                    ours_config::schema::outbound::<options::Hysteria2OutboundOptions>(),
+                    "hop",
+                    HOP,
+                    false,
+                );
+                let part = ours_config::schema::grouped(part, "quic", ours_config::QUIC, false);
+                ours_config::schema::kinded(part, "obfs", &obfs_schema())
+            },
+        },
+        ours_api::Provide::Outbound {
+            key: "hysteria2",
+            decode: decode_outbound,
+            build: |tag, blocks, cx| build_outbound(tag, blocks.protocol()?, blocks, cx),
+        },
+    ],
+};

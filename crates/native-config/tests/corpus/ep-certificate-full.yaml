@@ -1,0 +1,16 @@
+certificate:
+  store: mozilla
+  certificate: "-----BEGIN CERTIFICATE-----"
+  certificate_path: [/etc/ca1.pem, /etc/ca2.pem]
+  certificate_directory_path: /etc/ssl/certs
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

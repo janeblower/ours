@@ -1,0 +1,14 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        protocol: dns
+      to: hijack-dns
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

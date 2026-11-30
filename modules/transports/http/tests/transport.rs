@@ -1,0 +1,450 @@
+use ours_proto::h2::Config;
+use ours_proto::h2::{Client, Options, Server, SessionMode};
+use ours_testkit::transport::{echo, exchange, pair};
+
+use ours_api::{Destination, Stream};
+use ours_transport_api::{ClientTransport, Request, ServerTransport, Setup};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn request() -> Request {
+    Request::new(Destination::Socket("127.0.0.1:9999".parse().unwrap()))
+}
+
+#[tokio::test]
+async fn h1_and_h2_early_bulk_half_close() {
+    for tls in [false, true] {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let o = Options::new(&Config {
+                path: "/test".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            let setup = Setup {
+                tls,
+                ..Default::default()
+            };
+            let client = Client::new(o.clone(), setup.clone());
+            let server = Server::new(o, setup);
+            let (c, s) = pair().await;
+            let task = tokio::spawn(async move {
+                let mut incoming = server
+                    .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                    .await
+                    .unwrap();
+                let conn = incoming.receiver.recv().await.unwrap().unwrap();
+                let worker = tokio::spawn(echo(conn.stream));
+                if tls {
+                    let _ = incoming.receiver.recv().await;
+                }
+                worker.await.unwrap();
+            });
+            let conn = client
+                .connect(c, request().with_early(b"early".to_vec()))
+                .await
+                .unwrap();
+            exchange(conn.stream, b"early").await;
+            drop(client);
+            task.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+}
+#[tokio::test]
+async fn h2_reuses_one_connection_for_multiple_streams() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let setup = Setup {
+            tls: true,
+            ..Default::default()
+        };
+        let o = Options::new(&Config {
+            session_mode: "shared".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let client = Client::new(o.clone(), setup.clone());
+        let server = Server::new(o, setup);
+        let (c, s) = pair().await;
+        let task = tokio::spawn(async move {
+            let mut incoming = server
+                .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                .await
+                .unwrap();
+            let mut workers = Vec::new();
+            for _ in 0..3 {
+                let conn = incoming.receiver.recv().await.unwrap().unwrap();
+                workers.push(tokio::spawn(echo(conn.stream)));
+            }
+            let _ = incoming.receiver.recv().await;
+            for t in workers {
+                t.await.unwrap();
+            }
+        });
+        let first = client
+            .connect(c, request().with_early(b"one".to_vec()))
+            .await
+            .unwrap();
+        let second = client
+            .reuse(request().with_early(b"two".to_vec()))
+            .await
+            .unwrap()
+            .unwrap();
+        let third = client
+            .reuse(request().with_early(b"three".to_vec()))
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::join!(
+            exchange(first.stream, b"one"),
+            exchange(second.stream, b"two"),
+            exchange(third.stream, b"three")
+        );
+        drop(client);
+        task.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+#[tokio::test]
+async fn h1_content_length_is_returned_before_coalesced_tunnel_bytes() {
+    let server = Server::new(Options::new(&Config::default()).unwrap(), Setup::default());
+    let (mut c, s) = pair().await;
+    let task = tokio::spawn(async move {
+        let mut conn = server
+            .accept(s, "127.0.0.1:80".parse().unwrap())
+            .await
+            .unwrap();
+        let mut data = [0; 8];
+        conn.stream.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"bodytail");
+    });
+    c.write_all(b"PUT / HTTP/1.1\r\nHost: foo\r\nContent-Length: 4\r\n\r\nbodytail")
+        .await
+        .unwrap();
+    task.await.unwrap();
+}
+#[tokio::test]
+async fn h1_rejects_oversized_body_before_allocating() {
+    let server = Server::new(Options::new(&Config::default()).unwrap(), Setup::default());
+    let (mut c, s) = pair().await;
+    let task = tokio::spawn(async move {
+        assert!(
+            server
+                .accept(s, "127.0.0.1:80".parse().unwrap())
+                .await
+                .is_err()
+        );
+    });
+    c.write_all(b"PUT / HTTP/1.1\r\nHost: foo\r\nContent-Length: 999999999\r\n\r\n")
+        .await
+        .unwrap();
+    let mut got = String::new();
+    c.read_to_string(&mut got).await.unwrap();
+    assert!(got.starts_with("HTTP/1.1 413"));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn silent_peer_times_out_and_reuse_without_session_does_not_dial() {
+    let o = Options::new(&Config::default()).unwrap();
+    let server = Server::new(
+        o.clone(),
+        Setup {
+            handshake_timeout: Duration::from_millis(20),
+            ..Default::default()
+        },
+    );
+    let (_c, s) = pair().await;
+    assert_eq!(
+        server
+            .accept(s, "127.0.0.1:80".parse().unwrap())
+            .await
+            .err()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::TimedOut
+    );
+    assert!(
+        Client::new(
+            o,
+            Setup {
+                tls: true,
+                ..Default::default()
+            }
+        )
+        .reuse(request())
+        .await
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[tokio::test]
+async fn h2_responds_early_before_body_and_driver_survives_single_accept() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let o = Options::new(&Config::default()).unwrap();
+        let setup = Setup {
+            tls: true,
+            ..Default::default()
+        };
+        let client = Client::new(o.clone(), setup.clone());
+        let server = Server::new(o, setup);
+        let (c, s) = pair().await;
+        let task = tokio::spawn(async move {
+            let conn = server
+                .accept(s, "127.0.0.1:80".parse().unwrap())
+                .await
+                .unwrap();
+            echo(conn.stream).await;
+        });
+        let mut conn = client.connect(c, request()).await.unwrap();
+        conn.stream.write_all(b"hello").await.unwrap();
+        let mut got = [0; 5];
+        conn.stream.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"hello");
+        conn.stream.shutdown().await.unwrap();
+        let mut rest = Vec::new();
+        conn.stream.read_to_end(&mut rest).await.unwrap();
+        task.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// A shard is a thread with a runtime of its own: with `per_shard`, another thread does not get
+/// this one's session and dials its own, while a second stream on the same thread joins it.
+#[test]
+fn sessions_per_shard_stay_with_their_thread() {
+    for per_shard in [false, true] {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mode = if per_shard { "" } else { "shared" };
+        let config = Config {
+            session_mode: mode.into(),
+            ..Default::default()
+        };
+        let o = Options::new(&config).unwrap();
+        let setup = Setup {
+            tls: true,
+            ..Default::default()
+        };
+        let client = std::sync::Arc::new(Client::new(o.clone(), setup.clone()));
+        let server = Server::new(o, setup);
+        let reused = runtime.block_on(async {
+            let (c, s) = pair().await;
+            tokio::spawn(async move {
+                let mut incoming = server
+                    .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                    .await
+                    .unwrap();
+                let mut held = Vec::new();
+                while let Some(conn) = incoming.receiver.recv().await {
+                    held.push(conn);
+                }
+            });
+            let first = client
+                .connect(c, request().with_early(b"one".to_vec()))
+                .await
+                .unwrap();
+            let same = client.reuse(request()).await.unwrap();
+            assert!(
+                same.is_some(),
+                "a second stream on the shard joins its busy session"
+            );
+            let other = std::sync::Arc::clone(&client);
+            let reused = tokio::task::spawn_blocking(move || {
+                let shard = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                shard
+                    .block_on(tokio::time::timeout(
+                        Duration::from_secs(5),
+                        other.reuse(request()),
+                    ))
+                    .unwrap()
+                    .unwrap()
+                    .is_some()
+            })
+            .await
+            .unwrap();
+            drop((first, same));
+            reused
+        });
+        assert_eq!(reused, !per_shard, "session_mode = {mode:?}");
+    }
+}
+
+/// With `per_stream` a stream does not join a session another stream is using: the
+/// client dials one more, which closes with its stream, while the first stays for later ones.
+#[tokio::test]
+async fn busy_sessions_are_not_shared_and_extra_ones_close_with_their_stream() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let setup = Setup {
+            tls: true,
+            ..Default::default()
+        };
+        let o = Options::new(&Config {
+            session_mode: "per_stream".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let client = Client::new(o.clone(), setup.clone());
+        let server = std::sync::Arc::new(Server::new(o, setup));
+        let serve = |s: Stream| {
+            let server = std::sync::Arc::clone(&server);
+            tokio::spawn(async move {
+                let mut incoming = server
+                    .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                    .await
+                    .unwrap();
+                let mut streams = 0;
+                while let Some(conn) = incoming.receiver.recv().await {
+                    tokio::spawn(echo(conn.unwrap().stream));
+                    streams += 1;
+                }
+                streams
+            })
+        };
+        let (c1, s1) = pair().await;
+        let first_session = serve(s1);
+        let first = client
+            .connect(c1, request().with_early(b"one".to_vec()))
+            .await
+            .unwrap();
+        assert!(
+            client.reuse(request()).await.unwrap().is_none(),
+            "a busy session must not be reused"
+        );
+        let (c2, s2) = pair().await;
+        let second_session = serve(s2);
+        let second = client
+            .connect(c2, request().with_early(b"two".to_vec()))
+            .await
+            .unwrap();
+        tokio::join!(
+            exchange(first.stream, b"one"),
+            exchange(second.stream, b"two")
+        );
+        assert_eq!(
+            second_session.await.unwrap(),
+            1,
+            "the extra session ends with its stream"
+        );
+        let third = client
+            .reuse(request().with_early(b"three".to_vec()))
+            .await
+            .unwrap()
+            .expect("the idle first session");
+        exchange(third.stream, b"three").await;
+        drop(client);
+        assert_eq!(first_session.await.unwrap(), 2);
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn session_mode_and_its_deprecated_flags() {
+    use SessionMode::*;
+    for (mode, per_shard, share, expected) in [
+        ("", false, false, Ok(SessionMode::default())),
+        ("per_shard", false, false, Ok(PerShard)),
+        ("shared", false, false, Ok(Shared)),
+        ("per_stream", false, false, Ok(PerStream)),
+        ("", true, false, Ok(PerShard)),
+        ("", false, true, Ok(Shared)),
+        ("per_shard", true, false, Ok(PerShard)),
+        ("shared", false, true, Ok(Shared)),
+        ("", true, true, Err(())),
+        ("shared", true, false, Err(())),
+        ("per_stream", false, true, Err(())),
+        ("per_shard", true, true, Err(())),
+        ("pooled", false, false, Err(())),
+    ] {
+        let got = SessionMode::resolve(mode, per_shard, share).map_err(|_| ());
+        assert_eq!(
+            got, expected,
+            "session_mode = {mode:?}, session_per_shard = {per_shard}, share_session = {share}"
+        );
+    }
+}
+
+#[test]
+fn deprecated_flags_reach_the_options() {
+    let config = Config {
+        session_per_shard: true,
+        share_session: true,
+        ..Default::default()
+    };
+    assert!(Options::new(&config).is_err());
+    let config = Config {
+        session_mode: "shared".into(),
+        session_per_shard: true,
+        ..Default::default()
+    };
+    assert!(Options::new(&config).is_err());
+}
+
+/// What came back until the peer stopped for a moment, with the `Date` value as `<date>`.
+async fn answer(stream: &mut Stream) -> String {
+    let mut got = Vec::new();
+    let mut chunk = [0; 4096];
+    while let Ok(Ok(n)) =
+        tokio::time::timeout(Duration::from_millis(200), stream.read(&mut chunk)).await
+    {
+        if n == 0 {
+            got.extend_from_slice(b"<closed>");
+            break;
+        }
+        got.extend_from_slice(&chunk[..n]);
+    }
+    let text = String::from_utf8(got).unwrap();
+    let mut parts = text.split("Date: ");
+    let mut out = parts.next().unwrap_or("").to_owned();
+    for part in parts {
+        assert_eq!(part.find(" GMT\r\n"), Some(25), "{text:?}");
+        out.push_str("Date: <date>");
+        out.push_str(&part[29..]);
+    }
+    out
+}
+
+// sing-box answers through Go's server: a refusal keeps the connection, which then takes the
+// tunnel; the tunnel's head is Go's, with the chunked body it announces but never sends.
+#[tokio::test]
+async fn h1_answers_as_go_does() {
+    let mut headers = ours_codec::types::HttpHeader::default();
+    headers.insert("x-served-by".into(), vec!["edge".to_string()].into());
+    let options = Options::new(&Config {
+        path: "/tunnel".into(),
+        headers,
+        ..Default::default()
+    })
+    .unwrap();
+    let server = Server::new(options, Setup::default());
+    let (mut client, stream) = pair().await;
+    let task = tokio::spawn(async move {
+        server
+            .accept(stream, "127.0.0.1:80".parse().unwrap())
+            .await
+            .unwrap()
+    });
+    client.write_all(b"GET / HTTP/1.1\r\nHost: foo\r\n\r\nPUT /tunnel HTTP/1.1\r\nHost: foo\r\nContent-Length: 4\r\n\r\nbody").await.unwrap();
+    assert_eq!(
+        answer(&mut client).await,
+        "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n\
+         HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nX-Served-By: edge\r\nDate: <date>\r\nTransfer-Encoding: chunked\r\n\r\n"
+    );
+    let mut body = [0; 4];
+    task.await
+        .unwrap()
+        .stream
+        .read_exact(&mut body)
+        .await
+        .unwrap();
+    assert_eq!(&body, b"body");
+}

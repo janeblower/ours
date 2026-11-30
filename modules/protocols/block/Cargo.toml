@@ -1,0 +1,17 @@
+[package]
+name = "ours-mod-block"
+description = "The block outbound of ours"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-api.workspace = true
+ours-config.workspace = true
+
+[lints]
+workspace = true

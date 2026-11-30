@@ -1,0 +1,36 @@
+log:
+  level: debug
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  rules:
+    - do: sniff
+    - match:
+        protocol: dns
+      to: hijack-dns
+    - match:
+        source_mac_address: 02:42:0a:c8:01:0a
+      to: block
+    - match:
+        source_hostname: blocked-client
+      to: block
+  final:
+    outbound: direct
+  find_process: true
+  find_neighbor: true
+  dhcp_lease_files: /run/proxy/dhcp.leases
+
+reload:
+  connections: reroute_changed

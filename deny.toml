@@ -1,0 +1,58 @@
+# cargo-deny: known vulnerabilities, licenses, duplicate crates and where crates come from.
+#
+#     cargo deny check
+#
+# Exceptions carry the reason next to them.
+
+[graph]
+# Only what the release binary can link: Linux targets. Crates for Windows or WASM in
+# Cargo.lock are never built.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+]
+all-features = true
+
+[advisories]
+# Unmaintained and unsound crates fail as well as vulnerable ones; a yanked version too.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# GPL-3.0-or-later is ours (the workspace crates); everything else is permissive and compatible
+# with it. A crate under a license not listed here needs a look before it is added.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "GPL-3.0-or-later",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# The workspace crates are not published; their license is the repository's.
+ignore = true
+
+[bans]
+# Duplicates come from crates between major versions (RustCrypto, syn) and go with upgrades.
+multiple-versions = "warn"
+# The workspace crates depend on each other by path without a version, which cargo-deny counts
+# as a wildcard; they are never published.
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# The quinn fork, pinned by rev in Cargo.toml (docs/architecture/build.md, "The quinn fork").
+allow-git = ["https://github.com/janeblower/quinn"]

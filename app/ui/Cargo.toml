@@ -1,0 +1,55 @@
+[package]
+name = "ours-ui"
+description = "Admin API and dashboard of a running ours process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ui"
+
+[dependencies]
+ours-config.workspace = true
+ours-codec.workspace = true
+ours-runtime.workspace = true
+subtle.workspace = true
+ours-api.workspace = true
+ours-route-api.workspace = true
+ours-metrics.workspace = true
+ours-kernel.workspace = true
+ours-tracker.workspace = true
+ours-json.workspace = true
+ours-native-config = { workspace = true, optional = true }
+tokio.workspace = true
+tracing.workspace = true
+argon2 = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+
+[build-dependencies]
+flate2.workspace = true
+
+[features]
+default = ["api", "dashboard"]
+# The loopback HTTP Admin API: state, preview/apply, groups, connections.
+api = ["dep:ours-native-config", "dep:argon2", "dep:base64", "dep:hmac", "dep:sha2"]
+# The browser dashboard served next to the API.
+dashboard = ["api", "dep:flate2"]
+
+# Opens the request reader and the credential check to the fuzz targets.
+fuzzing = ["dashboard"]
+
+[dev-dependencies]
+argon2.workspace = true
+base64.workspace = true
+ours-dns-types = { workspace = true, features = ["records"] }
+rustix = { workspace = true, features = ["process"] }
+
+[lints]
+workspace = true

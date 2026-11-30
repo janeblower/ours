@@ -1,0 +1,23 @@
+# HTTP CONNECT: the authority a request names, 443 when it names no port.
+parse "example.com:80" => domain "example.com" 80
+parse "example.com" => domain "example.com" 443
+parse "example.com:" => error invalid port in authority "example.com:"
+parse ":80" => error invalid authority ":80": no host
+parse "192.0.2.1:443" => socket 192.0.2.1:443
+parse "192.0.2.1" => socket 192.0.2.1:443
+parse "[2001:db8::1]:443" => socket [2001:db8::1]:443
+parse "[2001:db8::1]" => socket [2001:db8::1]:443
+parse "2001:db8::1" => error too many colons in authority "2001:db8::1"
+parse "::1:443" => socket [::1]:443
+parse "[::1]x" => error invalid authority "[::1]x"
+parse "[::1" => error missing ']' in authority "[::1"
+parse "[::1]:x" => error invalid port in authority "[::1]:x"
+parse "example.com:99999" => error invalid port in authority "example.com:99999"
+parse "example.com:+80" => error invalid port in authority "example.com:+80"
+parse "[::ffff:192.0.2.7]:80" => socket [::ffff:192.0.2.7]:80
+parse "::ffff:192.0.2.7:80" => socket [::ffff:192.0.2.7]:80
+parse "[example.com]:80" => domain "example.com" 80
+parse "a:b:c" => error too many colons in authority "a:b:c"
+parse "1.2.3.4:080" => socket 1.2.3.4:80
+parse "[]:80" => error invalid authority "[]:80": no host
+parse "[a:b]c:80" => error invalid authority "[a:b]c:80"

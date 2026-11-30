@@ -1,0 +1,97 @@
+[package]
+name = "ours-mod-router"
+description = "Route rules of ours: conditions compiled for matching, and their actions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-config.workspace = true
+ours-http-config.workspace = true
+ours-json.workspace = true
+ours-api.workspace = true
+ours-route-api.workspace = true
+ours-codec.workspace = true
+ours-dns-types.workspace = true
+ours-http = { workspace = true, optional = true }
+ours-sniff.workspace = true
+ours-srs = { workspace = true, optional = true }
+ours-geodat = { workspace = true, optional = true }
+arc-swap.workspace = true
+ours-net-sys.workspace = true
+ours-net-info.workspace = true
+ours-tls-options = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
+tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[dev-dependencies]
+flate2.workspace = true
+ours-testkit.workspace = true
+ours-mod-cache = { workspace = true, features = ["persistence"] }
+ours-mod-dispatch.workspace = true
+ours-mod-dial.workspace = true
+ours-tracker.workspace = true
+ours-bufpool.workspace = true
+ours-kernel.workspace = true
+ours-mod-dns = { workspace = true, features = ["hosts", "fakeip", "udp", "tcp", "local"] }
+ours-mod-direct.workspace = true
+ours-mod-rule-process.workspace = true
+ours-mod-tls = { workspace = true, features = ["implementation"] }
+ours-tls-options.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["rule-conditions", "sniff", "rule-set-inline", "rule-set-local", "rule-set-remote", "rule-set-binary", "rule-set-dat"]
+sniff = ["ours-sniff/all"]
+rule-set-inline = []
+rule-set-local = []
+rule-set-remote = ["dep:ours-http", "dep:ours-tls-options"]
+rule-set-binary = ["dep:ours-srs", "ours-srs/binary"]
+# V2Ray/Xray geosite.dat and geoip.dat as rule-set files (`format: dat`).
+rule-set-dat = ["dep:ours-geodat"]
+
+rule-conditions = ["rule-metadata", "rule-ip", "rule-domain", "rule-dns", "rule-port", "rule-network", "rule-neighbor"]
+rule-metadata = []
+rule-ip = ["dep:ours-srs"]
+rule-domain = ["dep:ours-srs", "dep:regex"]
+rule-dns = ["ours-dns-types/records"]
+rule-port = []
+rule-network = []
+rule-neighbor = []
+
+[[test]]
+name = "rule_sets"
+required-features = ["rule-conditions", "rule-set-inline", "rule-set-local", "rule-set-binary"]
+[[test]]
+name = "remote_rule_sets"
+required-features = ["rule-conditions", "rule-set-remote", "rule-set-binary"]
+[[test]]
+name = "rule_set_updates"
+required-features = ["rule-conditions", "rule-set-inline", "rule-set-local", "rule-set-remote", "rule-set-binary"]
+[[test]]
+name = "dns_live"
+required-features = ["rule-conditions", "rule-dns", "rule-set-inline"]
+[[test]]
+name = "live"
+required-features = ["rule-conditions", "sniff"]
+
+[[test]]
+name = "rules"
+required-features = ["rule-conditions"]
+[[test]]
+name = "dns_rules"
+required-features = ["rule-conditions"]
+
+[[test]]
+name = "dns_router"
+required-features = ["rule-conditions"]
+[[test]]
+name = "rule_set_files"
+required-features = ["rule-conditions", "rule-set-local", "rule-set-binary"]

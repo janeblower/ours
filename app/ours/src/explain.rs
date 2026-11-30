@@ -1,0 +1,237 @@
+//! `explain`: where a connection would go, and which rules said so; with `--dns`, where a DNS
+//! query would go.
+//!
+//! The rules are walked as for a live connection, through the same matching code and the same
+//! rule-sets, but on a connection described by flags. What sniffing would find is given as flags
+//! too. No server is asked: DNS rules that match on an answer are shown undecided.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use ours_api::config::Config;
+#[cfg(feature = "dns")]
+use ours_api::options::DNSQueryType;
+use ours_api::route::RejectMethod;
+use ours_api::{Destination, Metadata, Network};
+use ours_kernel::graph::effective_tag;
+use ours_kernel::{Instance, Runtime};
+#[cfg(feature = "dns")]
+use ours_mod_dns::rules::Query;
+use ours_route_api::walk::{Decision, walk};
+
+/// The protocols sniffing reports, which `--protocol` takes.
+const PROTOCOLS: &[&str] = &[
+    "tls",
+    "http",
+    "quic",
+    "dns",
+    "stun",
+    "bittorrent",
+    "dtls",
+    "ssh",
+    "rdp",
+    "ntp",
+];
+
+pub(crate) fn destination(text: &str) -> Result<Destination, String> {
+    if let Ok(addr) = text.parse::<SocketAddr>() {
+        return Ok(Destination::Socket(addr));
+    }
+    let (host, port) = text
+        .rsplit_once(':')
+        .ok_or_else(|| format!("destination without a port: {text}"))?;
+    let port = port
+        .parse()
+        .map_err(|_| format!("invalid port in destination: {text}"))?;
+    Ok(Destination::Domain(host.into(), port))
+}
+
+pub(crate) fn connection(
+    options: &Config,
+    flags: &HashMap<String, String>,
+) -> Result<Metadata, String> {
+    let flag = |name: &str| flags.get(name).map(String::as_str);
+    let inbound = flag("inbound").ok_or("explain needs --inbound")?;
+    let inbound_type = options
+        .inbounds
+        .iter()
+        .enumerate()
+        .find_map(|(index, (name, blocks))| {
+            if effective_tag(name, index) == inbound {
+                blocks.kind()
+            } else {
+                None
+            }
+        })
+        .and_then(|kind| crate::modules::get().key("inbounds", kind))
+        .ok_or_else(|| format!("inbound not found: {inbound}"))?;
+    let network = match flag("network").unwrap_or("tcp") {
+        "tcp" => Network::Tcp,
+        "udp" => Network::Udp,
+        other => return Err(format!("unknown network: {other}")),
+    };
+    let source = flag("source")
+        .unwrap_or("0.0.0.0:0")
+        .parse()
+        .map_err(|_| "--source takes an address and a port")?;
+    let destination = destination(flag("destination").ok_or("explain needs --destination")?)?;
+    let mut metadata = Metadata::new(inbound.into(), inbound_type, network, source, destination);
+    if let Some(protocol) = flag("protocol") {
+        let known = PROTOCOLS
+            .iter()
+            .find(|known| **known == protocol)
+            .ok_or_else(|| format!("unknown protocol: {protocol}"))?;
+        metadata.learn().protocol = Some(known);
+    }
+    if let Some(domain) = flag("domain") {
+        metadata.learn().domain = Some(Arc::from(domain));
+    }
+    if let Some(client) = flag("client") {
+        metadata.learn().client = Some(Arc::from(client));
+    }
+    Ok(metadata)
+}
+
+pub fn run(options: &Config, flags: &HashMap<String, String>) -> Result<(), String> {
+    if let Some(domain) = flags.get("dns") {
+        return run_dns(options, flags, domain);
+    }
+    let metadata = connection(options, flags)?;
+    let instance = started(options)?;
+    let rules = instance.rules();
+    let mut trace = Vec::new();
+    let (decision, evaluation, routed) = walk(rules.as_ref(), &metadata, Some(&mut trace));
+    for traced in &trace {
+        let rule = if traced.rule.is_empty() {
+            "(any connection)"
+        } else {
+            &traced.rule
+        };
+        let verdict = if traced.matched {
+            "matched"
+        } else {
+            "no match"
+        };
+        println!(
+            "rule[{}] {rule} => {}: {verdict}",
+            traced.index, traced.action
+        );
+        if !traced.why.is_empty() {
+            println!("    {}", traced.why);
+        }
+    }
+    let rule = evaluation
+        .rule
+        .map(|index| format!(" (rule[{index}])"))
+        .unwrap_or_default();
+    match decision {
+        Decision::Outbound(tag) => println!("=> outbound {tag}{rule}"),
+        Decision::Default => {
+            println!(
+                "=> outbound {} (route.final: no rule decided)",
+                instance.default_outbound().tag()
+            );
+        }
+        Decision::Reject(method) => {
+            let method = match method {
+                RejectMethod::Default => "",
+                RejectMethod::Drop => " (drop)",
+                RejectMethod::Reply => " (reply)",
+            };
+            println!("=> reject{method}{rule}");
+        }
+        Decision::HijackDns => println!("=> hijack-dns{rule}"),
+    }
+    if routed.destination != metadata.destination {
+        println!("   to {}", routed.destination);
+    }
+    Ok(())
+}
+
+/// The configuration built, its rule-sets loaded and DNS started, nothing opened.
+fn started(options: &Config) -> Result<Instance, String> {
+    let instance = Instance::new(options, crate::modules::get())?;
+    let runtime = Runtime::new(&[]).map_err(|error| format!("start runtime: {error}"))?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("start runtime: {error}"))?
+        .block_on(instance.start_rule_sets(&runtime))?;
+    instance.dns().start()?;
+    Ok(instance)
+}
+
+#[cfg(feature = "dns")]
+fn run_dns(options: &Config, flags: &HashMap<String, String>, domain: &str) -> Result<(), String> {
+    let query_type = match flags.get("type") {
+        None => DNSQueryType(1),
+        Some(name) => DNSQueryType::from_name(name)
+            .or_else(|| name.parse().ok().map(DNSQueryType))
+            .ok_or_else(|| format!("unknown query type: {name}"))?,
+    };
+    let metadata = match flags.get("inbound") {
+        Some(_) => {
+            let mut flags = flags.clone();
+            flags
+                .entry("destination".to_string())
+                .or_insert_with(|| "0.0.0.0:53".to_string());
+            flags
+                .entry("network".to_string())
+                .or_insert_with(|| "udp".to_string());
+            Some(connection(options, &flags)?)
+        }
+        None => None,
+    };
+    let instance = started(options)?;
+    let module = Arc::clone(instance.dns())
+        .as_any()
+        .downcast::<ours_mod_dns::module::Module>()
+        .map_err(|_| "DNS is not built in".to_string())?;
+    let ip_version = match query_type.0 {
+        1 => 4,
+        28 => 6,
+        _ => 0,
+    };
+    let query = Query {
+        metadata: metadata.as_ref(),
+        domain: domain.trim_end_matches('.').to_string(),
+        query_type: query_type.0,
+        ip_version,
+        ..Query::default()
+    };
+    let explained = module.router().explain(&query);
+    if explained.legacy {
+        println!("legacy mode: address conditions filter the answers of a rule's server");
+    }
+    for step in &explained.steps {
+        let rule = if step.rule.is_empty() {
+            "(any query)"
+        } else {
+            &step.rule
+        };
+        let verdict = match step.matched {
+            Some(true) => "matched",
+            Some(false) => "no match",
+            None => "undecided",
+        };
+        println!(
+            "dns rule[{}] {rule} => {}: {verdict}",
+            step.index, step.action
+        );
+        if !step.why.is_empty() {
+            println!("    {}", step.why);
+        }
+    }
+    println!("=> {}", explained.decision);
+    Ok(())
+}
+
+#[cfg(not(feature = "dns"))]
+fn run_dns(
+    _options: &Config,
+    _flags: &HashMap<String, String>,
+    _domain: &str,
+) -> Result<(), String> {
+    Err("DNS is not built in (feature `dns`)".into())
+}

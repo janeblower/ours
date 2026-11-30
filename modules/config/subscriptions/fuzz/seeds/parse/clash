@@ -1,0 +1,36 @@
+mixed-port: 7890
+proxies:
+  - name: "Estonia"
+    type: vless
+    server: ee.example.test
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000001
+    tls: true
+    servername: ee.example.test
+    network: ws
+    ws-opts:
+      path: /ws
+  - name: SG
+    type: ss
+    server: sg.example.test
+    port: "8388"
+    cipher: chacha20-ietf-poly1305
+    password: pw
+  - name: Hy2
+    type: hysteria2
+    server: hy.example.test
+    port: 443
+    ports: 20000-30000
+    password: pw
+  - name: Chain
+    type: trojan
+    server: tr.example.test
+    port: 443
+    password: pw
+    dialer-proxy: SG
+  - name: Out
+    type: direct
+proxy-groups:
+  - name: Auto
+    type: select
+    proxies: [Estonia, SG, DIRECT]

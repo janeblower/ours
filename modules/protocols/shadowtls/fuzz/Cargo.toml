@@ -1,0 +1,45 @@
+[package]
+name = "ours-shadowtls-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+tokio = { version = "1.54", features = ["rt", "io-util"] }
+libfuzzer-sys = "0.4"
+ours-mod-shadowtls = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client_hello"
+path = "fuzz_targets/client_hello.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signed_hello"
+path = "fuzz_targets/signed_hello.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "v3_stream"
+path = "fuzz_targets/v3_stream.rs"
+test = false
+doc = false
+bench = false

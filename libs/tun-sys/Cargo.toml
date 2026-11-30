@@ -1,0 +1,21 @@
+[package]
+name = "ours-tun-sys"
+description = "The system calls of ours that need unsafe code to open a TUN device: its ioctls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2"
+
+# The workspace forbids unsafe code; this crate holds the ioctls neither nix nor rustix offers.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"

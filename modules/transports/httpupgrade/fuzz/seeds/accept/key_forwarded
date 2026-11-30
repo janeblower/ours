@@ -1,0 +1,8 @@
+GET /up HTTP/1.1
+Host: cdn.test
+Connection: Upgrade
+Upgrade: websocket
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+X-Forwarded-For: 1.2.3.4
+
+tail

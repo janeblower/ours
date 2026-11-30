@@ -1,0 +1,15 @@
+http_clients:
+  c:
+    engine: go
+    version: 1
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

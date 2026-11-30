@@ -1,0 +1,663 @@
+//! Owned TCP/UDP zerocopy writes. The completion collector, not the sending task, owns buffers
+//! until Linux releases them. Shared UDP sockets share one ID sequence via SO_COOKIE.
+use nix::{getsockopt_impl, setsockopt_impl, sockopt_impl};
+use nix::{
+    libc,
+    sys::socket::{self, ControlMessage, ControlMessageOwned, MsgFlags, SockaddrStorage},
+};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io::{self, IoSlice, IoSliceMut},
+    net::SocketAddr,
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering},
+        mpsc,
+    },
+    task::{Context, Poll, ready},
+    time::Duration,
+};
+use tokio::io::Interest;
+use tokio::io::unix::AsyncFd;
+use tokio::net::{TcpStream, UdpSocket};
+sockopt_impl!(ZeroCopy, SetOnly, libc::SOL_SOCKET, libc::SO_ZEROCOPY, bool);
+sockopt_impl!(
+    SocketCookie,
+    GetOnly,
+    libc::SOL_SOCKET,
+    libc::SO_COOKIE,
+    u64
+);
+// Linux UAPI linux/errqueue.h (not exported by the current libc crate).
+const ORIGIN_ZEROCOPY: u8 = 5;
+const CODE_COPIED: u8 = 1;
+const MAX_IDENTITIES: usize = 4096;
+pub const MIN_WRITE: usize = 10 * 1024;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+/// Slices in one zerocopy send at most.
+pub const MAX_SLICES: usize = 64;
+/// Data a zerocopy send leaves with the kernel until it reports the send complete. The value is
+/// boxed before [`Owned::slices`] is asked for them and stays so until then, so the slices only
+/// have to lie in memory the value owns or keeps alive.
+pub trait Owned: Send + Sync + 'static {
+    /// Fills `out` with the data to send, in order; how many slices it filled.
+    fn slices<'a>(&'a self, out: &mut [IoSlice<'a>]) -> usize;
+}
+/// A shared buffer from `offset` on.
+struct Tail<B>(Arc<B>, usize);
+impl<B: AsRef<[u8]> + Send + Sync + 'static> Owned for Tail<B> {
+    fn slices<'a>(&'a self, out: &mut [IoSlice<'a>]) -> usize {
+        match (out.first_mut(), (*self.0).as_ref().get(self.1..)) {
+            (Some(slot), Some(bytes)) => {
+                *slot = IoSlice::new(bytes);
+                1
+            }
+            _ => 0,
+        }
+    }
+}
+struct Reservation(usize);
+impl Reservation {
+    fn new(bytes: usize) -> io::Result<Self> {
+        let mut current = IN_FLIGHT.load(Ordering::Relaxed);
+        loop {
+            let next = current
+                .checked_add(bytes)
+                .filter(|n| *n <= MAX_BYTES)
+                .ok_or(io::ErrorKind::Unsupported)?;
+            match IN_FLIGHT.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Ok(Self(bytes)),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
+struct Pending {
+    _owner: Box<dyn Owned>,
+    _reservation: Reservation,
+}
+/// How far zerocopy goes: `runtime.zerocopy` of the configuration, which [`set_extent`] sets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Extent {
+    /// Every send copies.
+    Off,
+    /// A whole buffer the relay read itself into a plain TCP socket, and UDP batches.
+    #[default]
+    Basic,
+    /// Also the relay's ranges and pieces into a plain TCP socket and the record batches of our
+    /// TLS, with at most [`ALL_IN_FLIGHT`] sends in flight on a TCP socket.
+    All,
+}
+/// What `OURS_ZEROCOPY` asks for: `0` turns zerocopy off and `all` makes it go all the way,
+/// whatever the configuration says; `force` keeps it on a route the kernel copies for (between
+/// namespaces the copy falls to the receiving CPU, so a bench can see what a sender saves on a
+/// real NIC); anything else or nothing leaves it to the configuration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Env {
+    extent: Option<Extent>,
+    forced: bool,
+}
+fn parse_env(value: Option<&std::ffi::OsStr>) -> Env {
+    match value.and_then(|v| v.to_str()) {
+        Some("0") => Env {
+            extent: Some(Extent::Off),
+            forced: false,
+        },
+        Some("all") => Env {
+            extent: Some(Extent::All),
+            forced: false,
+        },
+        Some("force") => Env {
+            extent: None,
+            forced: true,
+        },
+        _ => Env::default(),
+    }
+}
+static ENV: OnceLock<Env> = OnceLock::new();
+fn env() -> Env {
+    *ENV.get_or_init(|| parse_env(std::env::var_os("OURS_ZEROCOPY").as_deref()))
+}
+/// Forces zerocopy on, as `OURS_ZEROCOPY=force` does, unless the variable was already read: for
+/// tests over loopback, which copies. Whether it is forced now.
+pub fn force() -> bool {
+    ENV.get_or_init(|| Env {
+        extent: None,
+        forced: true,
+    })
+    .forced
+}
+/// One for the process, not one per instance, as the rest of zerocopy is: one collector of
+/// completions, one registry of the buffers the kernel holds and one count in flight serve every
+/// socket, `OURS_ZEROCOPY` overrides it for the process, and the relay reads it on every route.
+static EXTENT: AtomicU8 = AtomicU8::new(Extent::Basic as u8);
+/// Sets how far zerocopy goes from the next send on, unless `OURS_ZEROCOPY` overrides it.
+pub fn set_extent(extent: Extent) {
+    EXTENT.store(extent as u8, Ordering::Relaxed);
+}
+/// How far zerocopy goes now.
+pub fn extent() -> Extent {
+    env()
+        .extent
+        .unwrap_or_else(|| match EXTENT.load(Ordering::Relaxed) {
+            0 => Extent::Off,
+            2 => Extent::All,
+            _ => Extent::Basic,
+        })
+}
+/// Whether zerocopy goes [`Extent::All`] the way now.
+pub fn all() -> bool {
+    extent() == Extent::All
+}
+fn enabled() -> bool {
+    extent() != Extent::Off
+}
+fn forced() -> bool {
+    env().forced
+}
+const MAX_IN_FLIGHT: usize = 8;
+/// Sends in flight on one TCP socket at most with [`Extent::All`]. Each holds a buffer the next
+/// read cannot take; with eight, memory grew by 10–16 MiB on a TLS relay without it going faster.
+pub const ALL_IN_FLIGHT: usize = 2;
+type Shared = Arc<Mutex<State>>;
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    pub sent: u64,
+    pub completed: u64,
+    pub copied: bool,
+    pub pending: usize,
+}
+struct Identity {
+    next: AtomicU32,
+    enabled: AtomicBool,
+}
+struct Entry {
+    state: Weak<Mutex<State>>,
+    identity: Arc<Identity>,
+}
+struct State {
+    socket: OwnedFd,
+    cookie: u64,
+    /// A TCP socket has one writer, which keeps one `Cache` for as long as it writes: no later
+    /// flow takes over its ID sequence, so its identity goes with the state.
+    stream: bool,
+    pending: BTreeMap<u32, Pending>,
+    identity: Arc<Identity>,
+    listed: bool,
+    stats: Stats,
+}
+impl Drop for State {
+    fn drop(&mut self) {
+        if self.stream {
+            let mut registry = registry();
+            if registry
+                .get(&self.cookie)
+                .is_some_and(|entry| entry.state.strong_count() == 0)
+            {
+                registry.remove(&self.cookie);
+            }
+        }
+    }
+}
+impl State {
+    fn drain(&mut self) {
+        for err in drain(self.socket.as_fd()) {
+            self.completed(&err);
+        }
+    }
+    fn completed(&mut self, err: &libc::sock_extended_err) {
+        if err.ee_errno != 0 || err.ee_origin != ORIGIN_ZEROCOPY {
+            return;
+        }
+        if err.ee_code == CODE_COPIED && !forced() {
+            self.identity.enabled.store(false, Ordering::Relaxed); // Loopback and copying routes should use ordinary writes after this probe.
+            self.stats.copied = true;
+        }
+        let before = self.pending.len();
+        self.pending
+            .retain(|id, _| id.wrapping_sub(err.ee_info) > err.ee_data.wrapping_sub(err.ee_info));
+        self.stats.completed += (before - self.pending.len()) as u64;
+    }
+}
+/// Reads the socket's error queue empty; the extended errors it held.
+fn drain(socket: BorrowedFd<'_>) -> Vec<libc::sock_extended_err> {
+    let mut errors = Vec::new();
+    loop {
+        let mut byte = [0];
+        let mut iov = [IoSliceMut::new(&mut byte)];
+        let mut control = nix::cmsg_space!(libc::sock_extended_err, libc::sockaddr_in6);
+        let message = match socket::recvmsg::<SockaddrStorage>(
+            socket.as_raw_fd(),
+            &mut iov,
+            Some(&mut control),
+            MsgFlags::MSG_ERRQUEUE | MsgFlags::MSG_DONTWAIT,
+        ) {
+            Ok(message) => message,
+            Err(_) => return errors,
+        };
+        if message.flags.contains(MsgFlags::MSG_CTRUNC) {
+            continue;
+        }
+        let Ok(messages) = message.cmsgs() else {
+            continue;
+        };
+        for message in messages {
+            if let ControlMessageOwned::Ipv4RecvErr(err, _)
+            | ControlMessageOwned::Ipv6RecvErr(err, _) = message
+            {
+                errors.push(err);
+            }
+        }
+    }
+}
+fn collector() -> io::Result<mpsc::Sender<Shared>> {
+    static COLLECTOR: OnceLock<Result<mpsc::Sender<Shared>, String>> = OnceLock::new();
+    COLLECTOR
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<Shared>();
+            std::thread::Builder::new()
+                .name("udp-zerocopy".into())
+                .spawn(move || {
+                    let mut active: Vec<Shared> = Vec::new();
+                    loop {
+                        let received = if active.is_empty() {
+                            rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                        } else {
+                            rx.recv_timeout(Duration::from_millis(5))
+                        };
+                        match received {
+                            Ok(state) => active.push(state),
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        }
+                        active.extend(rx.try_iter());
+                        active.retain(|shared| {
+                            let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                            state.drain();
+                            let pending = !state.pending.is_empty();
+                            if !pending {
+                                state.listed = false;
+                            }
+                            pending
+                        });
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(tx)
+        })
+        .clone()
+        .map_err(io::Error::other)
+}
+fn registry() -> std::sync::MutexGuard<'static, HashMap<u64, Entry>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<u64, Entry>>> = OnceLock::new();
+    REGISTRY
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+fn state(socket: &impl AsFd) -> io::Result<Shared> {
+    let cookie = socket::getsockopt(socket, SocketCookie)?;
+    let mut registry = registry();
+    if let Some(shared) = registry
+        .get(&cookie)
+        .and_then(|entry| entry.state.upgrade())
+    {
+        return Ok(shared);
+    }
+    // Keep a bounded identity/counter after the last sender disappears: SO_ZEROCOPY's
+    // counter belongs to the socket, which may outlive a flow (e.g. Shadowsocks replies).
+    // Never evict an identity and restart its ID sequence on a still-live socket.
+    let identity = match registry.get(&cookie) {
+        Some(entry) => Arc::clone(&entry.identity),
+        None if registry.len() < MAX_IDENTITIES => Arc::new(Identity {
+            next: AtomicU32::new(0),
+            enabled: AtomicBool::new(true),
+        }),
+        None => return Err(io::ErrorKind::Unsupported.into()),
+    };
+    if !identity.enabled.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    socket::setsockopt(socket, ZeroCopy, &true)?;
+    let stream = socket::getsockopt(socket, nix::sys::socket::sockopt::SockType)
+        .is_ok_and(|kind| kind == socket::SockType::Stream);
+    let shared = Arc::new(Mutex::new(State {
+        socket: socket.as_fd().try_clone_to_owned()?,
+        cookie,
+        stream,
+        pending: BTreeMap::new(),
+        identity: Arc::clone(&identity),
+        listed: false,
+        stats: Stats::default(),
+    }));
+    registry.insert(
+        cookie,
+        Entry {
+            state: Arc::downgrade(&shared),
+            identity,
+        },
+    );
+    Ok(shared)
+}
+/// The socket's cookie, by which [`stats`] finds it once the socket has been handed on.
+pub fn cookie(socket: &impl AsFd) -> io::Result<u64> {
+    Ok(socket::getsockopt(socket, SocketCookie)?)
+}
+/// What zerocopy did on the socket with `cookie` so far, while a sender keeps it prepared.
+pub fn stats(cookie: u64) -> Option<Stats> {
+    let shared = registry().get(&cookie)?.state.upgrade()?;
+    let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+    state.drain();
+    Some(Stats {
+        pending: state.pending.len(),
+        ..state.stats
+    })
+}
+#[derive(Default)]
+pub struct Cache {
+    attempted: bool,
+    state: Option<Shared>,
+}
+impl Cache {
+    pub fn stats(&self) -> Stats {
+        self.state.as_ref().map_or(Stats::default(), |shared| {
+            let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+            state.drain();
+            Stats {
+                pending: state.pending.len(),
+                ..state.stats
+            }
+        })
+    }
+    /// Probe through safe nix sockopt wrappers. A known copying route stays disabled.
+    pub fn prepare(&mut self, socket: &impl AsFd) -> bool {
+        if !enabled() {
+            return false;
+        }
+        if !self.attempted {
+            self.attempted = true;
+            self.state = state(socket).ok();
+        }
+        self.state.as_ref().is_some_and(|state| {
+            state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .identity
+                .enabled
+                .load(Ordering::Relaxed)
+        })
+    }
+    /// On success data belongs to completion tracking. On error ownership is restored for
+    /// the ordinary copying fallback, with exactly the same datagram bytes and boundaries.
+    pub fn send(
+        &mut self,
+        socket: &UdpSocket,
+        data: &mut Option<Box<[u8]>>,
+        destination: SocketAddr,
+        segment_size: u16,
+    ) -> io::Result<()> {
+        if std::env::var_os("OURS_UDP_ZEROCOPY").is_some_and(|v| v == "0") {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let owner = Arc::new(
+            data.take()
+                .ok_or_else(|| io::Error::other("missing zerocopy buffer"))?,
+        );
+        match self.send_owned(
+            socket,
+            Box::new(Tail(owner.clone(), 0)),
+            Some(destination),
+            Some(segment_size),
+        ) {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                *data = Some(Arc::try_unwrap(owner).expect("failed send cannot retain its buffer"));
+                Err(error)
+            }
+        }
+    }
+    /// The immutable owner remains pinned across partial TCP writes and task cancellation.
+    pub fn send_tcp<B: AsRef<[u8]> + Send + Sync + 'static>(
+        &mut self,
+        socket: &TcpStream,
+        owner: Arc<B>,
+        offset: usize,
+    ) -> io::Result<usize> {
+        if offset > (*owner).as_ref().len() {
+            return Err(io::Error::other("zerocopy offset exceeds owner"));
+        }
+        self.send_owned(socket, Box::new(Tail(owner, offset)), None, None)
+    }
+    /// [`Cache::send_tcp`] for data in several slices, sent as one `sendmsg`. Fails with
+    /// `Unsupported`, sending nothing, below [`MIN_WRITE`] bytes or while the socket has as many
+    /// sends in flight as it may: the caller sends the same bytes by copying then.
+    pub fn send_tcp_owned(&mut self, socket: &TcpStream, owner: impl Owned) -> io::Result<usize> {
+        self.send_owned(socket, Box::new(owner), None, None)
+    }
+    fn send_owned(
+        &mut self,
+        socket: &impl AsFd,
+        owner: Box<dyn Owned>,
+        destination: Option<SocketAddr>,
+        segment_size: Option<u16>,
+    ) -> io::Result<usize> {
+        let mut iov = [IoSlice::new(&[]); MAX_SLICES];
+        let count = owner.slices(&mut iov).min(MAX_SLICES);
+        let iov = &iov[..count];
+        let length: usize = iov.iter().map(|slice| slice.len()).sum();
+        if length < MIN_WRITE || !self.prepare(socket) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let collector = collector()?;
+        let shared = self.state.as_ref().ok_or(io::ErrorKind::Unsupported)?;
+        let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+        state.drain();
+        let limit = if state.stream && all() {
+            ALL_IN_FLIGHT
+        } else {
+            MAX_IN_FLIGHT
+        };
+        if !state.identity.enabled.load(Ordering::Relaxed) || state.pending.len() >= limit {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let next = state.identity.next.load(Ordering::Relaxed);
+        if state
+            .pending
+            .keys()
+            .any(|id| next.wrapping_sub(*id) >= u32::MAX / 2)
+        {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        // Account all the data offered even for a partial write; accounting shared references
+        // twice is conservative and keeps cancellation memory bounded process-wide.
+        let reservation = Reservation::new(length)?;
+        let address = destination.map(SockaddrStorage::from);
+        let control: Vec<_> = segment_size
+            .as_ref()
+            .map(ControlMessage::UdpGsoSegments)
+            .into_iter()
+            .collect();
+        let flags = MsgFlags::MSG_DONTWAIT | MsgFlags::from_bits_retain(libc::MSG_ZEROCOPY);
+        let sent = match socket::sendmsg(
+            state.socket.as_raw_fd(),
+            iov,
+            &control,
+            flags,
+            address.as_ref(),
+        ) {
+            Ok(sent) => sent,
+            Err(error) => {
+                if !matches!(error, nix::errno::Errno::EAGAIN | nix::errno::Errno::EINTR) {
+                    state.identity.enabled.store(false, Ordering::Relaxed);
+                }
+                return Err(error.into());
+            }
+        };
+        if sent == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        let id = state.identity.next.fetch_add(1, Ordering::Relaxed);
+        state.pending.insert(
+            id,
+            Pending {
+                _owner: owner,
+                _reservation: reservation,
+            },
+        );
+        state.stats.sent += 1;
+        if !state.listed {
+            state.listed = true;
+            if collector.send(Arc::clone(shared)).is_err() {
+                std::mem::forget(Arc::clone(shared));
+            }
+        }
+        Ok(sent)
+    }
+}
+/// A non-blocking `writev` on a socket's descriptor.
+pub fn writev(socket: BorrowedFd<'_>, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+    rustix::io::writev(socket, bufs).map_err(io::Error::from)
+}
+/// Write readiness that a zerocopy completion does not spoil.
+///
+/// A completion notice raises EPOLLERR, which tokio keeps as a final write-closed state: from
+/// then on the socket's own readiness reports a full socket as writable, and a writer that polls
+/// it spins until the task's budget runs out, starving whatever else the task does (the other
+/// direction of a relay). Once a write finds the socket full right after it was reported
+/// writable, writes wait on a registration of their own, made anew whenever a notice reaches it.
+#[derive(Default)]
+pub struct Writable {
+    spoiled: bool,
+    waiter: Option<AsyncFd<OwnedFd>>,
+    state: Option<Option<Shared>>,
+}
+impl Writable {
+    /// Runs `write`, a non-blocking write on the socket's descriptor, once `socket` takes data.
+    pub fn poll_tcp<R>(
+        &mut self,
+        cx: &mut Context<'_>,
+        socket: &TcpStream,
+        mut write: impl FnMut(BorrowedFd<'_>) -> io::Result<R>,
+    ) -> Poll<io::Result<R>> {
+        let mut blocked = false;
+        while !self.spoiled {
+            ready!(socket.poll_write_ready(cx))?;
+            match socket.try_io(Interest::WRITABLE, || write(socket.as_fd())) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    self.spoiled = blocked;
+                    blocked = true;
+                }
+                result => return Poll::Ready(result),
+            }
+        }
+        self.poll_spoiled(cx, socket.as_fd(), write)
+    }
+    /// [`Writable::poll_tcp`] for a UDP socket.
+    pub fn poll_udp<R>(
+        &mut self,
+        cx: &mut Context<'_>,
+        socket: &UdpSocket,
+        mut write: impl FnMut(BorrowedFd<'_>) -> io::Result<R>,
+    ) -> Poll<io::Result<R>> {
+        let mut blocked = false;
+        while !self.spoiled {
+            ready!(socket.poll_send_ready(cx))?;
+            match socket.try_io(Interest::WRITABLE, || write(socket.as_fd())) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    self.spoiled = blocked;
+                    blocked = true;
+                }
+                result => return Poll::Ready(result),
+            }
+        }
+        self.poll_spoiled(cx, socket.as_fd(), write)
+    }
+    /// Writes `bufs` to `socket` as one `writev`.
+    pub fn poll_writev(
+        &mut self,
+        cx: &mut Context<'_>,
+        socket: &TcpStream,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        self.poll_tcp(cx, socket, |fd| writev(fd, bufs))
+    }
+    fn poll_spoiled<R>(
+        &mut self,
+        cx: &mut Context<'_>,
+        socket: BorrowedFd<'_>,
+        mut write: impl FnMut(BorrowedFd<'_>) -> io::Result<R>,
+    ) -> Poll<io::Result<R>> {
+        loop {
+            let waiter = match &mut self.waiter {
+                Some(waiter) => waiter,
+                // As in `watch`: the replacement is unsafe, and an `OwnedFd` keeps what it asks.
+                #[allow(deprecated, reason = "the replacement requires unsafe code")]
+                waiter => waiter.insert(AsyncFd::with_interest(
+                    socket.try_clone_to_owned()?,
+                    Interest::WRITABLE,
+                )?),
+            };
+            let mut guard = ready!(waiter.poll_write_ready(cx))?;
+            // A notice spoils this registration too, and for good: a full socket must not be
+            // retried on it, or the write spins.
+            let closed = guard.ready().is_write_closed();
+            if guard.ready().is_writable() {
+                match guard.try_io(|fd| write(fd.get_ref().as_fd())) {
+                    Ok(result) => return Poll::Ready(result),
+                    Err(_would_block) if !closed => continue,
+                    Err(_would_block) => {}
+                }
+            }
+            drop(guard);
+            // Write-closed without writable: an error of the socket itself, or a notice.
+            let error: i32 = socket::getsockopt(&socket, nix::sys::socket::sockopt::SocketError)?;
+            if error != 0 {
+                return Poll::Ready(Err(io::Error::from_raw_os_error(error)));
+            }
+            let state = self.state.get_or_insert_with(|| {
+                let cookie = socket::getsockopt(&socket, SocketCookie).ok()?;
+                registry().get(&cookie)?.state.upgrade()
+            });
+            match state {
+                Some(shared) => shared.lock().unwrap_or_else(|p| p.into_inner()).drain(),
+                None => drop(drain(socket)),
+            }
+            self.waiter = None;
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{Env, Extent, parse_env};
+    use std::ffi::OsStr;
+
+    #[test]
+    fn the_variable_overrides_the_extent_or_forces_zerocopy() {
+        for (value, extent, forced) in [
+            (None, None, false),
+            (Some("0"), Some(Extent::Off), false),
+            (Some("all"), Some(Extent::All), false),
+            (Some("force"), None, true),
+            (Some("1"), None, false),
+            (Some(""), None, false),
+        ] {
+            assert_eq!(
+                parse_env(value.map(OsStr::new)),
+                Env { extent, forced },
+                "OURS_ZEROCOPY={value:?}"
+            );
+        }
+    }
+}

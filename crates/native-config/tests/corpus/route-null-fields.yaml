@@ -1,0 +1,12 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+  dial:
+    fallback_delay: 1s
+
+reload:
+  connections: reroute_changed

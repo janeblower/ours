@@ -1,0 +1,13 @@
+outbounds:
+  out:
+    hysteria:
+      server: example.com:443
+      hop:
+        ports: 2080:3000
+
+route:
+  final:
+    outbound: out
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,14 @@
+outbounds:
+  direct:
+    direct:
+
+rule_sets:
+  geo:
+    remote: https://example.com/geo%zz.srs
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

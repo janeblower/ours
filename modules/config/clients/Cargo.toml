@@ -1,0 +1,41 @@
+[package]
+name = "ours-mod-clients"
+description = "What clients of an ours host are given: WireGuard peers and configurations, share links"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-api.workspace = true
+ours-codec.workspace = true
+ours-json.workspace = true
+ours-native-config.workspace = true
+ours-net-info.workspace = true
+ours-mod-wireguard.workspace = true
+ours-wire = { workspace = true, features = ["addr"] }
+ours-wireguard.workspace = true
+base64.workspace = true
+qrcodegen.workspace = true
+x25519-dalek.workspace = true
+
+[dev-dependencies]
+ours-kernel.workspace = true
+ours-mod-dial.workspace = true
+ours-mod-dispatch.workspace = true
+ours-mod-tls.workspace = true
+ours-mod-tproxy.workspace = true
+ours-mod-transport.workspace = true
+ours-mod-transport-ws.workspace = true
+ours-mod-mux = { workspace = true, features = ["default"] }
+ours-mod-vless.workspace = true
+ours-mod-hysteria2.workspace = true
+ours-mod-tuic.workspace = true
+ours-mod-subscriptions = { workspace = true, features = ["links"] }
+ours-mod-wireguard = { workspace = true, features = ["awg", "ciphers"] }
+
+[lints]
+workspace = true

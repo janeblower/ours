@@ -1,0 +1,17 @@
+[package]
+name = "ours-auto-nft"
+description = "auto_nft of ours: the nftables table, policy routing and conntrack entries of the tproxy capture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+nix = { workspace = true, features = ["socket", "net", "time"] }
+ours-net-info.workspace = true
+
+[lints]
+workspace = true

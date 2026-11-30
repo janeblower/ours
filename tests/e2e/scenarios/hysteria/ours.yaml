@@ -1,0 +1,54 @@
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+  hysteria-in:
+    hysteria:
+      listen: 0.0.0.0:8443
+      up_mbps: 500
+      down_mbps: 500
+      obfs:
+        xplus:
+          password: Vq3mZ0cTn1
+      users:
+        - name: user
+          auth_str: 8JCsPssfgS8
+      tls:
+        sni: example.com
+        certificate_path: /scenario/server.pem
+        key_path: /scenario/server.key
+
+outbounds:
+  proxy:
+    hysteria:
+      server: 127.0.0.1:8443
+      up_mbps: 400
+      down_mbps: 400
+      obfs:
+        xplus:
+          password: Vq3mZ0cTn1
+      auth_str: 8JCsPssfgS8
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        inbound: hysteria-in
+      to:
+        outbound: direct
+  final:
+    outbound: proxy
+
+reload:
+  connections: reroute_changed

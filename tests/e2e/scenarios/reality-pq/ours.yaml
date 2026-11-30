@@ -1,0 +1,85 @@
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+  reality-in:
+    vless:
+      listen: 0.0.0.0:8443
+      users:
+        - name: user
+          uuid: b831381d-6324-4d53-ad4f-8cda48b30811
+      tls:
+        sni: example.com
+        reality:
+          handshake:
+            server: 127.0.0.1:8444
+          private_key: WOmdL6BqBzE3Wvxv2UGJs46oooZ6xqEGH07IaW_T9mM
+          short_id: ["0123456789abcdef"]
+          max_time_difference: 1m
+          mldsa65_seed: 9fbWl4Uq1PrzglJYDNqYsVBq4nemJqLjuGTTieOSQ0k
+  site:
+    http:
+      listen: 127.0.0.1:8444
+      tls:
+        certificate_path: /scenario/chain.pem
+        key_path: /scenario/server.key
+
+outbounds:
+  chrome:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: b831381d-6324-4d53-ad4f-8cda48b30811
+      tls:
+        sni: example.com
+        utls:
+          fingerprint: chrome
+        reality:
+          public_key: ReL2_LTF3ypm_gkvHWH1zjNUHcRan0JOVDY_LkPn7wU
+          short_id: "0123456789abcdef"
+          mldsa65_verify: eaQQv4_jtQmuJjOsryIldsaW2hj0pz--5yp9g4sU0nxOAElEps2HpH32bXDMqgNRY7YzSAJxUrOJ9bJWfTJP_QDJkEedKrRB9R06K_eO0iLAALZX9zPdo1Ped_G4b62DVFxSpt38pZN62f5ikV3sjkMz0mwWFNcaBGGM1W40DAM8ChbEBZtHT3cSPW5Ini-InZTf-yPmQCLhSxiiaFdRRcZI3XFJkRUtn0Dp-KeA3H60SFhaLT7tHBmmHTt-JPIcyfHMHGFogC_EAHxnHGsYluAaQZFFt_FIo5J1DpMwEHaDOIZwU8MEVaWcRfpnHd7L86acH-ZI4ric-l7ho_aJ5HE-OoVFhsCJba3vQksqjamq3Bl61Odt9hZMcfFNp4mslUGHQMLLQFOcJBUa-m-vfoby_cOpY5nHND1S-QRn9sZxrirVIrY9w1FGoyyw0p9CcLHp2fX7ksxOfxdHuHgFFGF0jmF0EYOtd018vL1lcXgStfq2v0JjhuyPO3HpMBRZPAjDCZcsS3pspoKjMXKj652KvP3Fhxu0AVj6b2Dn6zdFuTZRkzbtWkh6VpEseNETGbBbjNkEHm5fKQR3e4y9_j3WDrKzOH4ZooellEmOeLhdCWbbYL8AVbhc1EQrABMk7zPC9IaG4yheoeRIGGyOjklNzsbqrClGFikmM-htWIhl1VWpHJ_Era8-2wk9_8BpIwLqabi0muXTjVbpmjD7LC9v53GRQXYu8jHo1hGqn_57PXr67wvtGQPJJsRcyRwd1SJlweg9Mzoh-3DEsHZ0M5S58Z5AzhgUsMMatvAQZt8ACkUMJNOONnHJmLABhP6Gzp1swjNTAeIgYvgGcfjVb-RWjro3KfbkdMr9qwFjgKAv7_xqCd3Oas2ZxXIZBX0rMQb-R8gj0kSEbpfoFhufm34aEBPYGICk7LBphKSGiaS5tcbBkwei0vKeZRsmExn9VRVXgJJLMrOAzbCW_Xc4PjIkJr6CqbFB8XWXd_lbHZhqjgfDFbJ_gUz8x1rQq27bsrHi5c4t_iisI1c9hCTaKjvhQaqmQKV3nyNCgncOAoXsyqBjOWoU566syEZg81r3sNVZ9Wck_c-_xmRm5oEnPKGwituOZ8WHmlKlZfICULbRC2N9G6gRYVpJBIuwELMKrYip73RFilbSMHF3N-7aR8etziKGcpyjWv7u5tdT-ZKreE9stdCF_3xs6fIx6ZxlRf4xZHyEc0ZSptEHUGOsce_QM_EyKUAhLu98t0YuLnnLEHnnQp0EzZU5iOiJnshlSHsKi0v2LQrvW_EbZSdWaHQ-GwYyqxMrfbDERrbSN9JJHEsIppNbRX_pmvPN8yl0WFN-Ov5QmfLJG7yW7yQ9khdZsNy0GiuuILAvpTMxm7Y3FAIrQgCfKSAQDwO29bxb1X3zfRm1tx7Hd1y3tvd3Ob-jTAsf8XCnLCBmJVbRr1WE1sH8PVSf1XrM1ykDCMpX-cuuKfoMRh4sJ5uxw77cu3ycYEHeYINKIeAOgOi68R2hZOGk7gmuqibju57HZzHR_ca3G4_TUE1z61AaNls_2ce74Oqt1JuH1mll5WVOMYOrj9PX9tm2o8Usq5KTRuKcHds9D8B5Sw6HwXFXhdyB2FZIydQ-5NH9K0WgY7ixYG-w--_-2954w3eaQGHbhRWugHJIwhb2-XpRSKP0-hdKqN-Ya_rLhlHGEhRxJtERxszZD_D-PcVkR8d2SLobG4yn9M9BuHiAvskVTYdk1lmnjR8tYFsji3oBBbeLwlEth7nd0lwCQ5DKq8MKik59XzXoC0F8BtgXjKX1m7PhA5J-lUGTU4VFQYNdRVkZ1yNrvqA34cm5e8yN5Dt5p2IjmDhof8XF1TrsoDjdABGDoLsymNzpGuRUyqy1T5L36qLBN-wJED5ek6eg6nitd6ZAEcnqk9scoTJbrQyRXkau57awY9ohrh7BMQROkl4tmuFrRFzbKiScbtNbdzpy_CVmthQN3tZigHW4MSiu28nMlWa92LFLK5LPzCSaJwW4RjJB3Qk8T4onkvidXhWHy41Mos7FswKyYzngU-6g6b0tSyoGzrtu1pglT0DJlOPh1k1TplxqwGCbgVH4e2U6UDwqpXxKweiprS3dCjdUvOe9-V2D0xx_rZvJiPhmnnWRiT2gREmAGCEi1rgeaO_TmpzBjgdlisR2M0zjmCKfBaENhKfVgzKVP9tfNWmVcsts2b-u9gvd6AGv1PkBvrpwzEud4z-AEKqxqq4tFMaIBodyP9LOkfWxHoxTPlnk-1seYCIrGxPimOYqhE3EHeKszOZufQTT-IkoB33jnx5vZ6dzztEtXiEPfqTHTcsIBEhCC0dL7csq3AGIVKshgEW2aXBeon63-U7gzQu1HGEOD5WhHWFG8hqszCmCOpwK4ggXIolnK9nmelQcS05kdbnkDyWcpkLzwlhzr0zLAt6cGfzs-nEVMl9qnNuHYcjPahz2D1DQH3TjIOATth18V0-ocb-fshnhUb45gCTBnXBb68bXo_0-k8jx3MBbLUbIRx2oXpxCjWBN8FpL8q2HBBtG86i8WHd8KEALLITsLJfzgvjGXYW8l8KLErrdK4B4qM3byMgGR2w
+  firefox:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: b831381d-6324-4d53-ad4f-8cda48b30811
+      tls:
+        sni: example.com
+        utls:
+          fingerprint: firefox
+        reality:
+          public_key: ReL2_LTF3ypm_gkvHWH1zjNUHcRan0JOVDY_LkPn7wU
+          short_id: "0123456789abcdef"
+          mldsa65_verify: eaQQv4_jtQmuJjOsryIldsaW2hj0pz--5yp9g4sU0nxOAElEps2HpH32bXDMqgNRY7YzSAJxUrOJ9bJWfTJP_QDJkEedKrRB9R06K_eO0iLAALZX9zPdo1Ped_G4b62DVFxSpt38pZN62f5ikV3sjkMz0mwWFNcaBGGM1W40DAM8ChbEBZtHT3cSPW5Ini-InZTf-yPmQCLhSxiiaFdRRcZI3XFJkRUtn0Dp-KeA3H60SFhaLT7tHBmmHTt-JPIcyfHMHGFogC_EAHxnHGsYluAaQZFFt_FIo5J1DpMwEHaDOIZwU8MEVaWcRfpnHd7L86acH-ZI4ric-l7ho_aJ5HE-OoVFhsCJba3vQksqjamq3Bl61Odt9hZMcfFNp4mslUGHQMLLQFOcJBUa-m-vfoby_cOpY5nHND1S-QRn9sZxrirVIrY9w1FGoyyw0p9CcLHp2fX7ksxOfxdHuHgFFGF0jmF0EYOtd018vL1lcXgStfq2v0JjhuyPO3HpMBRZPAjDCZcsS3pspoKjMXKj652KvP3Fhxu0AVj6b2Dn6zdFuTZRkzbtWkh6VpEseNETGbBbjNkEHm5fKQR3e4y9_j3WDrKzOH4ZooellEmOeLhdCWbbYL8AVbhc1EQrABMk7zPC9IaG4yheoeRIGGyOjklNzsbqrClGFikmM-htWIhl1VWpHJ_Era8-2wk9_8BpIwLqabi0muXTjVbpmjD7LC9v53GRQXYu8jHo1hGqn_57PXr67wvtGQPJJsRcyRwd1SJlweg9Mzoh-3DEsHZ0M5S58Z5AzhgUsMMatvAQZt8ACkUMJNOONnHJmLABhP6Gzp1swjNTAeIgYvgGcfjVb-RWjro3KfbkdMr9qwFjgKAv7_xqCd3Oas2ZxXIZBX0rMQb-R8gj0kSEbpfoFhufm34aEBPYGICk7LBphKSGiaS5tcbBkwei0vKeZRsmExn9VRVXgJJLMrOAzbCW_Xc4PjIkJr6CqbFB8XWXd_lbHZhqjgfDFbJ_gUz8x1rQq27bsrHi5c4t_iisI1c9hCTaKjvhQaqmQKV3nyNCgncOAoXsyqBjOWoU566syEZg81r3sNVZ9Wck_c-_xmRm5oEnPKGwituOZ8WHmlKlZfICULbRC2N9G6gRYVpJBIuwELMKrYip73RFilbSMHF3N-7aR8etziKGcpyjWv7u5tdT-ZKreE9stdCF_3xs6fIx6ZxlRf4xZHyEc0ZSptEHUGOsce_QM_EyKUAhLu98t0YuLnnLEHnnQp0EzZU5iOiJnshlSHsKi0v2LQrvW_EbZSdWaHQ-GwYyqxMrfbDERrbSN9JJHEsIppNbRX_pmvPN8yl0WFN-Ov5QmfLJG7yW7yQ9khdZsNy0GiuuILAvpTMxm7Y3FAIrQgCfKSAQDwO29bxb1X3zfRm1tx7Hd1y3tvd3Ob-jTAsf8XCnLCBmJVbRr1WE1sH8PVSf1XrM1ykDCMpX-cuuKfoMRh4sJ5uxw77cu3ycYEHeYINKIeAOgOi68R2hZOGk7gmuqibju57HZzHR_ca3G4_TUE1z61AaNls_2ce74Oqt1JuH1mll5WVOMYOrj9PX9tm2o8Usq5KTRuKcHds9D8B5Sw6HwXFXhdyB2FZIydQ-5NH9K0WgY7ixYG-w--_-2954w3eaQGHbhRWugHJIwhb2-XpRSKP0-hdKqN-Ya_rLhlHGEhRxJtERxszZD_D-PcVkR8d2SLobG4yn9M9BuHiAvskVTYdk1lmnjR8tYFsji3oBBbeLwlEth7nd0lwCQ5DKq8MKik59XzXoC0F8BtgXjKX1m7PhA5J-lUGTU4VFQYNdRVkZ1yNrvqA34cm5e8yN5Dt5p2IjmDhof8XF1TrsoDjdABGDoLsymNzpGuRUyqy1T5L36qLBN-wJED5ek6eg6nitd6ZAEcnqk9scoTJbrQyRXkau57awY9ohrh7BMQROkl4tmuFrRFzbKiScbtNbdzpy_CVmthQN3tZigHW4MSiu28nMlWa92LFLK5LPzCSaJwW4RjJB3Qk8T4onkvidXhWHy41Mos7FswKyYzngU-6g6b0tSyoGzrtu1pglT0DJlOPh1k1TplxqwGCbgVH4e2U6UDwqpXxKweiprS3dCjdUvOe9-V2D0xx_rZvJiPhmnnWRiT2gREmAGCEi1rgeaO_TmpzBjgdlisR2M0zjmCKfBaENhKfVgzKVP9tfNWmVcsts2b-u9gvd6AGv1PkBvrpwzEud4z-AEKqxqq4tFMaIBodyP9LOkfWxHoxTPlnk-1seYCIrGxPimOYqhE3EHeKszOZufQTT-IkoB33jnx5vZ6dzztEtXiEPfqTHTcsIBEhCC0dL7csq3AGIVKshgEW2aXBeon63-U7gzQu1HGEOD5WhHWFG8hqszCmCOpwK4ggXIolnK9nmelQcS05kdbnkDyWcpkLzwlhzr0zLAt6cGfzs-nEVMl9qnNuHYcjPahz2D1DQH3TjIOATth18V0-ocb-fshnhUb45gCTBnXBb68bXo_0-k8jx3MBbLUbIRx2oXpxCjWBN8FpL8q2HBBtG86i8WHd8KEALLITsLJfzgvjGXYW8l8KLErrdK4B4qM3byMgGR2w
+  wrong-key:
+    vless:
+      server: 127.0.0.1:8443
+      uuid: b831381d-6324-4d53-ad4f-8cda48b30811
+      tls:
+        sni: example.com
+        utls:
+          fingerprint: chrome
+        reality:
+          public_key: ReL2_LTF3ypm_gkvHWH1zjNUHcRan0JOVDY_LkPn7wU
+          short_id: "0123456789abcdef"
+          mldsa65_verify: U0FAFdmiaCeadXLZycRvSSEO5Qbvs9uVPIs3kmh6M7I-OFsYquptImlcFE09HG8IVJqXte5XxcEE7CkC2d892iq8WBlWt3ZfvQkMiJ2VOO4z1eKt_4Lg-a-YJ3uepCtRV8oC9yVLeJWGSVi6gwkZSYfUSOZHwovBhC5IcT9AQa_TTLAeoWzsNIXrpyAACStSjzTxv5HKV6Ry-74pDp6_e4JF5Yv7pim1U41RFWGpnlaFgoOVyNiT7AI4UV26fhE_zzwkLOohj2X73Xn_M4RnS_YSY4fGXQh3RMhxOQZfBNLxtjWifqQ0a3w_jpoA1FVYx4GQaVulf1qTQ8QnR7GRDM_JhwYienR6fPZbKnaNIUkisSV_qqLWD_3FKGzcHeJ-6gzY0KkymA_Xjgpil-YnwZ1cJYyImiovNyElGIVrpiMaoKwxneD9WpVdyemVldSHT0DQpLXFyIrLeuu5CWTS3H_-NRHosTjZ4Yi7-mVwBFY9l5MS5f-82DXdG3Jm4bEqbU6_pZsRYq9FuZtYXnZBHvZis2X3zUJjDaaIozoHe2TiIxDZAEHTIMFYm_MOqLeG2CydSfstPPhlIyJVHX7DGTZTalv8OQqu_1UWbQ5s4QgmP1qcpUBNNFPrCOysObUcNeViJy2s5NgW9LJw3_YpsArry9iqB-ZcjWX7f8H-bRuTedlD2oU7fClaltwS4i986ILp8ATIOoXCHEqALlnkGeC1ookimJ509WixlB0t23bmQIebFECwsRE-t3BkMOp8fuVG_TPTU1H6A-teIGMkOjGdw80dMTPdRmezHV6T4068N-zC_zzekJfcUQIOriPZtfcmTjlBsODab9I2zhZ5fk76AOmOl_1qwXsxVOQDLxz6YFjRZRD_RPEqGGJlLbetT8bKg7-sIYhG49SU81r8wr69DZi7Yp5-KyAN31wDaQPMuAg3vJRnVx882GtIODVfuhRUl0DPYLxsS526oA61uvnZhXBIXX6nZrOEuTaZuXJs_t7WrVzLWTw3EduNlkFaIUO2WE6TDogXqJtbS0gGBq5OFvA8voggi7l4uKyWnqVQHypaQCR4XFTrVIQ2I6v8yuegn4aEDIvOAeZh0oBsPxtpXdPhJ4wYQirT8rQmt2W49a1Dqo_zioc_xzDBd_trlymLo7J3GjTq9ABzMT-0lm-62KzKnu8g_hFP_0CkO4r7nzD1atE-spdgOMTl6uaTZz3Xw31Lsy8ccACq7KZURwJDrw1tR-UqkhmH9rnGPKCDj2Mr2-eMU6OMZNBxmaulQYxODalo8F2UsY2AFXRATjBnhgnVDTiHj-thTFEXaIsepCEIcsAcSy66L9UA_XOv3IHTPuNkWXCCTYB-ev9nsgfoGChxAhd3A_IHSzLqZ90ZDpEEvr_v2TajPr8kxLjGULrfmo6ST0eRtzn2W5JvFFislNfHfWfAHsoR5YhKuTMCg84vbLTY_vMeswEUinqCEHsvQhWgLhvZec3WTybc-Q6NNaWYqFtwAscAzoJfJkHATNCmSNSwPuRW8HtybQoQrsNxwTwwFtOgwCJ1vttPSzeI7xmzhtGfr_w6FbHF6a5C2vSTUfeNMa4wC9ZpKhUD9pgG7rVZQbtKNc6SIg-4fZ7lSdoc7PtsoNMD0AkI1RSz4cReLHC-_n3i_IjzKoHuxCARxUVlGuFmkl9hHXa8vUSqGlqp98VbgSGP0ifmLqu94JSuzJ8p_h9LbKAt9475bU1D8ycoLbyU6Om0XuWushFX-mPQDceb5c7os4z8THwa2rJg6-fnhOHbnhbXxCv3xUChGmXG0a9pPv8AV8liXhTEM6qk9m3fOX9lU60FSUFewft_IHxdEHPcibdKIhsQ2-5yCsh-iiKABgz4hs4u-NZUeZ5iINpYwLrUze2cpR3BknMQLRU005O5UwnFkLZJ6Xta89ku_j1sIHMPuy0z7bGRPVOgpmTjnVV6oBE-cEnXyAtKXC3hiU-rFjtDJtNse3T2FGAgk4Grnvl5M8P7galuZywd8GG7drxAGYWKDNjodh8bPDvK3Qsjwn3as-HTS3mS8OIMiDKSjPTBM_8vEkQ7ygWoubpY0WQBuk1NaO4CYmy51hAQYsOvP0fkOuDr5xUhpHHG8UUXhDwifUhIyf1tc70avUn9NpT3KQlkmchjhu1lrvqKpf7oUqjFXGCw4VwjWIOJPg9dEH5vQHkDxDeccHP685J6iO6P-CKOTZ_OsEj0h2tOpyX4u4BkOgJl6IaAtpQUONMOkVv2atSydo0hB-qVu2AnaGjcgPwyCbd8F04X_e8ZJHJ1TW3gjHsjccpV33Kj6CESQsxbp27w9fsnMMeEWksFSY0wFUdEo7lkx1elTAXOzTvWa_GynTiIJf9-0njY2BnvqAyYDgo8rJ8c1ck2fUtX_vMWcRLnrtp7TvpzGSNDYxMo2JqsI-J_DpbKAAKxuw8EnWjN-hm2tOZulEs9wxql10dPkYDDaJ0DwAoFSvVyOJXC4Tvmw9eDM2AXykflkXYFbKjo2-m6lJrova3AwewBTjsF2tSph_7LeBj0sdqn7bo02LyuQPfUnHUNhrxme6gGhy06iyjCMfJ2CF5bg7x7gaRvdyHKcZs
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        inbound: [reality-in, site]
+      to:
+        outbound: direct
+    - match:
+        port: 8080
+      to:
+        outbound: firefox
+    - match:
+        port: 5201
+      to:
+        outbound: wrong-key
+  final:
+    outbound: chrome

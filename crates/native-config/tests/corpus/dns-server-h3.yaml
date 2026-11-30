@@ -1,0 +1,18 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+dns:
+  upstreams:
+    h:
+      h3: 1.1.1.1
+      path: /q
+  final:
+    upstream: h
+
+reload:
+  connections: reroute_changed

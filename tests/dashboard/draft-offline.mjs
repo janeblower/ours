@@ -1,0 +1,67 @@
+// Stale data when the process is unreachable, and the config draft against loss.
+// DASHBOARD_URL_FILE contains the locally printed URL. Requires a running Chromium
+// with --remote-debugging-port=18773 and a fresh `run … --dashboard` process (it applies and
+// rolls back). With OURS_PID set, the process is stopped at the end to check the real outage.
+// Never prints the URL/token.
+import fs from 'node:fs/promises';
+import assert from 'node:assert/strict';
+const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
+await fs.mkdir(root,{recursive:true});
+const url=(await fs.readFile(process.env.DASHBOARD_URL_FILE||'/tmp/dashboard-live-url','utf8')).trim();
+const pages=await (await fetch(process.env.CDP_URL||'http://127.0.0.1:18773/json')).json();
+const ws=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);
+await new Promise(r=>ws.onopen=r);
+let seq=0;const pending=new Map(),errors=[],checks=[],failed=[];
+ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text);};
+const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));});
+async function evaluate(expression){const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true,replMode:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;}
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(expression){for(let i=0;i<120;i++){if(await evaluate(expression))return;await delay(50);}throw Error('Timeout: '+expression);}
+async function check(name,expression){const value=await evaluate(expression);if(value===true)checks.push(name);else failed.push(`${name}: ${JSON.stringify(value)}`);}
+async function capture(name){await delay(100);const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(root+'/'+name+'.png',Buffer.from(r.data,'base64'));}
+const offline=on=>send('Network.emulateNetworkConditions',{offline:on,latency:0,downloadThroughput:-1,uploadThroughput:-1});
+// The page reports the outage instead of the last good status.
+const stale=`(()=>{const h=$('health').textContent,n=$('notice').textContent;return !h.includes('Процесс доступен')&&/[а-я]/i.test(n)&&!n.includes('Failed to fetch')&&$('preview').disabled&&document.querySelector('main').classList.contains('stale')||{health:h,notice:n,preview:$('preview').disabled,main:document.querySelector('main').className};})()`;
+await send('Page.enable');await send('Runtime.enable');await send('Network.enable');
+await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
+await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
+await evaluate('paused=true');
+
+await offline(true);await evaluate('await refresh()');
+await check('unreachable process: status, notice and actions show stale data',stale);
+await capture('offline-overview');
+await offline(false);await evaluate('await refresh()');
+await check('reconnect restores status and actions','$("health").textContent.includes("Процесс доступен")&&!$("preview").disabled&&!document.querySelector("main").classList.contains("stale")||$("health").textContent');
+await evaluate('window.__token=token;token="0".repeat(64);await refresh()');
+await check('rejected token explains what to do in Russian','(()=>{const n=$("notice").textContent;return /токен/i.test(n)&&!n.includes("open the dashboard")&&!$("health").textContent.includes("Процесс доступен")||n;})()');
+await evaluate('token=window.__token;await refresh()');
+
+await evaluate('tab("config");configView(true);$("source").value+="\\n# applied\\n";invalidate();await preview();$("apply").click()');await until('!busy&&!refreshing&&state.can_rollback');
+await evaluate('$("source").value+="# my unsaved work\\n";invalidate()');
+await check('a changed draft guards the page from unload','(()=>{const e=new Event("beforeunload",{cancelable:true});dispatchEvent(e);return e.defaultPrevented;})()');
+await evaluate('window.__asked=[];window.confirm=m=>{__asked.push(m);return false;};window.__revision=state.revision;$("rollback").click()');await until('!busy&&!refreshing');await evaluate('await refresh()');
+await check('rollback with a changed draft asks first and can be declined','__asked.length===1&&state.revision===__revision&&$("source").value.includes("# my unsaved work")||{asked:__asked.length,revision:state.revision}');
+await evaluate('window.confirm=m=>{__asked.push(m);return true;};$("rollback").click()');await until('!busy&&!refreshing');await evaluate('await refresh()');
+await check('confirmed rollback keeps the draft','state.revision!==__revision&&$("source").value.includes("# my unsaved work")||{revision:state.revision,draft:$("source").value.slice(-40)}');
+await capture('rollback-keeps-draft');
+await evaluate('$("reset-draft")?.click()');await until('!busy&&!refreshing');
+await check('draft resets to the active config','$("source").value===state.source||$("source").value.slice(-40)');
+await check('a clean draft does not guard unload','(()=>{const e=new Event("beforeunload",{cancelable:true});dispatchEvent(e);return !e.defaultPrevented;})()');
+await evaluate('configView(false);selectObject("route.rules[0]");window.__before=$("source").value;$("object-source").value=$("object-source").value.replace(/^/,"# edited\\n");$("object-form").requestSubmit()');await until('!busy&&!refreshing');
+await check('object edit changes the draft','$("source").value!==__before');
+await check('undo is offered after a programmatic edit','!!$("undo-draft")&&!$("undo-draft").disabled||String($("undo-draft")?.disabled)');
+await evaluate('$("undo-draft")?.click()');await until('!busy&&!refreshing');
+await check('undo restores the previous draft','$("source").value===__before||$("source").value.slice(0,60)');
+await capture('config-undo');
+
+if(process.env.OURS_PID){
+  process.kill(+process.env.OURS_PID,'SIGTERM');await delay(1500);await evaluate('tab("overview");await refresh()');
+  await check('stopped process: status, notice and actions show stale data',stale);
+  await capture('process-stopped');
+}
+await offline(false);
+assert.deepEqual(errors,[],'uncaught browser exceptions');
+await fs.writeFile(root+'/draft-offline-results.json',JSON.stringify({checks,failed},null,2));
+assert.deepEqual(failed,[],'failed checks');
+console.log(`PASS ${checks.length} browser checks; artifacts: ${root}`);ws.close();

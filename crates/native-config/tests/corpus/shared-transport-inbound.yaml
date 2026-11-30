@@ -1,0 +1,18 @@
+inbounds:
+  vless:
+    vless:
+      listen: 127.0.0.1:1080
+      transport:
+        grpc:
+          service_name: s
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

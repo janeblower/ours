@@ -1,0 +1,17 @@
+outbounds:
+  trojan:
+    trojan:
+      server: example.com:443
+      password: p
+      transport:
+        grpc:
+          service_name: Svc
+          idle_timeout: 1m30s
+          permit_without_stream: true
+
+route:
+  final:
+    outbound: trojan
+
+reload:
+  connections: reroute_changed

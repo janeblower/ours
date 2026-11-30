@@ -1,0 +1,133 @@
+{
+  "format": "Clash",
+  "servers": [
+    {
+      "name": "🇪🇪 Estonia #1",
+      "outbound": {
+        "vless": {
+          "server": "ee.example.test:443",
+          "uuid": "00000000-0000-4000-8000-000000000001",
+          "flow": "xtls-rprx-vision",
+          "packet_encoding": "xudp",
+          "tls": {
+            "sni": "ee.example.test",
+            "utls": {
+              "fingerprint": "firefox"
+            },
+            "reality": {
+              "public_key": "pNp7ISODU1pq9kSqV5mU2Bv1f9A4XwfRN9xDck_VnUc",
+              "short_id": "f4350eccd241d607"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "🇸🇬 Singapore",
+      "outbound": {
+        "shadowsocks": {
+          "server": "sg.example.test:8388",
+          "password": "00000000-0000-4000-8000-000000000002",
+          "method": "chacha20-ietf-poly1305"
+        }
+      }
+    },
+    {
+      "name": "🇺🇸 Los Angeles",
+      "outbound": {
+        "vless": {
+          "server": "la.example.test:443",
+          "network": "tcp",
+          "uuid": "00000000-0000-4000-8000-000000000003",
+          "tls": {
+            "sni": "la.example.test",
+            "utls": {
+              "fingerprint": "chrome"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "🇩🇪 Frankfurt hop",
+      "outbound": {
+        "hysteria2": {
+          "server": "de.example.test:443",
+          "hop": {
+            "ports": [
+              "20000:30000"
+            ],
+            "interval": "30s"
+          },
+          "up_mbps": 50,
+          "down_mbps": 200,
+          "password": "00000000-0000-4000-8000-000000000005",
+          "obfs": {
+            "salamander": {
+              "password": "obfs-secret"
+            }
+          },
+          "tls": {
+            "sni": "de.example.test"
+          }
+        }
+      }
+    },
+    {
+      "name": "🇳🇱 Amsterdam relay",
+      "detour": "🇪🇪 Estonia #1",
+      "outbound": {
+        "trojan": {
+          "server": "nl.example.test:443",
+          "network": "tcp",
+          "password": "00000000-0000-4000-8000-000000000006",
+          "tls": {
+            "sni": "nl.example.test"
+          }
+        }
+      }
+    },
+    {
+      "name": "Direct chain",
+      "outbound": {
+        "socks": {
+          "server": "chain.example.test:1080",
+          "network": "tcp",
+          "version": "5"
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Proxies",
+      "members": [
+        "🇪🇪 Estonia #1"
+      ],
+      "rank": null
+    }
+  ],
+  "skipped": [
+    {
+      "label": "Clash server 4 (🇯🇵 Tokyo ws)",
+      "reason": "protocol vmess is not supported"
+    },
+    {
+      "label": "Clash server 7 (TUIC v4 node)",
+      "reason": "TUIC v4 is not supported"
+    },
+    {
+      "label": "Clash server 8 (SOCKS over TLS)",
+      "reason": "SOCKS over TLS is not supported"
+    },
+    {
+      "label": "Clash server 9 (ShadowTLS node)",
+      "reason": "Clash shadow-tls-opts changes the handshake and is not supported"
+    },
+    {
+      "label": "Clash server 10 (HTTP masquerade)",
+      "reason": "protocol vmess is not supported"
+    }
+  ]
+}
+

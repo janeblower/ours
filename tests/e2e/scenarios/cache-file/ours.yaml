@@ -1,0 +1,49 @@
+log:
+  level: debug
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  rules:
+    - do: sniff
+    - match:
+        protocol: dns
+      to: hijack-dns
+  final:
+    outbound: direct
+
+dns:
+  upstreams:
+    target:
+      udp: 203.0.113.10
+  fakeip:
+    inet4: 198.18.0.0/15
+  rules:
+    - match:
+        outbound: "*"
+      to:
+        upstream: target
+    - match:
+        domain_suffix: fake.example
+      do: fakeip
+  final:
+    upstream: target
+
+cache:
+  path: /run/proxy/cache.db
+  store: [fakeip]
+  fakeip_flush_interval: 1s
+
+reload:
+  connections: reroute_changed

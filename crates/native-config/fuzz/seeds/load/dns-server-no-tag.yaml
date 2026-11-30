@@ -1,0 +1,17 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+dns:
+  upstreams:
+    udp:
+      udp: 1.1.1.1
+  final:
+    upstream: udp
+
+reload:
+  connections: reroute_changed

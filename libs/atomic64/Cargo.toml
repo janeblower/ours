@@ -1,0 +1,13 @@
+[package]
+name = "ours-atomic64"
+description = "A 64-bit atomic counter on every target, with a lock where the target has no 64-bit atomics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

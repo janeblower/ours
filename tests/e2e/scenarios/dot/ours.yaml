@@ -1,0 +1,51 @@
+log:
+  level: debug
+
+inbounds:
+  in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+
+outbounds:
+  dns-direct:
+    direct:
+    dial:
+      interface: wan0
+
+route:
+  rules:
+    - match:
+        port: 53
+      to: hijack-dns
+  final:
+    outbound: dns-direct
+
+dns:
+  upstreams:
+    encrypted:
+      dot: upstream.example:8853
+      via: dns-direct
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+      bootstrap:
+        upstream: bootstrap
+        strategy: ipv4_only
+    bootstrap:
+      udp: 203.0.113.10
+  rules:
+    - match:
+        outbound: "*"
+      to:
+        upstream: bootstrap
+  final:
+    upstream: encrypted
+  cache:
+    disabled: true
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,13 @@
+outbounds:
+  socks:
+    socks:
+      server: example.com:443
+      udp_over_tcp:
+        version: 1
+
+route:
+  final:
+    outbound: socks
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,66 @@
+[package]
+name = "ours-native-config-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ours-native-config = { path = ".." }
+ours-codec = { path = "../../../libs/codec" }
+ours-api = { path = "../../../crates/api" }
+ours-config = { path = "../../../crates/config" }
+ours-json = { path = "../../../libs/json" }
+ours-yaml = { path = "../../../libs/yaml" }
+ours-http-config = { path = "../../../crates/http-config" }
+ours-dns-types = { path = "../../../crates/dns-types", default-features = false, features = ["records"] }
+ours-kernel = { path = "../../../crates/kernel", default-features = false }
+ours-mod-mux = { path = "../../../modules/protocols/mux", default-features = false, features = ["default"] }
+ours-mod-tls = { path = "../../../modules/system/tls", default-features = false }
+ours-tls-options = { path = "../../../crates/tls-options" }
+ours-mod-dial = { path = "../../../modules/system/dial" }
+ours-mod-tproxy = { path = "../../../modules/protocols/tproxy" }
+ours-mod-router = { path = "../../../modules/routing/router", default-features = false, features = ["rule-conditions"] }
+ours-mod-rule-process = { path = "../../../modules/routing/rule-process" }
+ours-mod-subscriptions = { path = "../../../modules/config/subscriptions", default-features = false, features = ["runtime"] }
+ours-mod-ntp = { path = "../../../modules/system/ntp" }
+ours-mod-cache = { path = "../../../modules/system/cache", default-features = false }
+ours-mod-dns = { path = "../../../modules/dns/dns", default-features = false }
+ours-mod-group = { path = "../../../modules/routing/group", default-features = false, features = ["probe"] }
+ours-mod-shadowtls = { path = "../../../modules/protocols/shadowtls" }
+ours-mod-anytls = { path = "../../../modules/protocols/anytls" }
+ours-mod-hysteria = { path = "../../../modules/protocols/hysteria" }
+ours-mod-hysteria2 = { path = "../../../modules/protocols/hysteria2" }
+ours-mod-shadowsocks = { path = "../../../modules/protocols/shadowsocks", default-features = false }
+ours-mod-trojan = { path = "../../../modules/protocols/trojan", default-features = false }
+ours-mod-tuic = { path = "../../../modules/protocols/tuic" }
+ours-mod-vless = { path = "../../../modules/protocols/vless", default-features = false }
+ours-mod-socks = { path = "../../../modules/protocols/socks" }
+ours-mod-http = { path = "../../../modules/protocols/http", default-features = false }
+ours-mod-mixed = { path = "../../../modules/protocols/mixed" }
+ours-proto = { path = "../../../crates/proto", features = ["http-server", "socks-server"] }
+ours-mod-direct = { path = "../../../modules/protocols/direct" }
+ours-mod-transport = { path = "../../../modules/transports/transport" }
+ours-mod-transport-grpc = { path = "../../../modules/transports/grpc" }
+ours-mod-transport-http = { path = "../../../modules/transports/http" }
+ours-mod-transport-httpupgrade = { path = "../../../modules/transports/httpupgrade" }
+ours-mod-transport-ws = { path = "../../../modules/transports/ws" }
+ours-mod-transport-xhttp = { path = "../../../modules/transports/xhttp" }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "load"
+path = "fuzz_targets/load.rs"
+test = false
+doc = false
+bench = false
+
+[patch.crates-io]
+quinn = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }
+quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }
+quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }

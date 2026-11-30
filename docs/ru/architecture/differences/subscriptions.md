@@ -1,0 +1,66 @@
+[English](../../../architecture/differences/subscriptions.md) | Русский
+
+# Подписки
+
+У нас: `modules/config/subscriptions` — читатели `links.rs`, `xray.rs`, `clash.rs` (+ `common.rs`,
+`xhttp.rs`), применение к конфигурации — `config.rs`, загрузка — `runtime.rs`. В sing-box
+подписок нет; эталон здесь — то, что отдают панели: share-ссылки, Xray JSON, Clash/mihomo YAML.
+Сервер, который нельзя выразить, пропускается с причиной (`Skipped`), остальные импортируются.
+
+## Форматы
+
+| Что | Статус | Где | Оценка |
+|---|---|---|---|
+| sing-box JSON (outbounds с `type`) | **нет**: не распознаётся | `modules/config/subscriptions/src/lib.rs` (`READERS`) | сделать: панели отдают его клиентам sing-box; формат близок к нашим опциям |
+| SIP008 (Shadowsocks JSON) | **нет** | там же | сделать: простой |
+| Clash `proxy-providers`, `rule-providers`, правила Clash | **нет**: берутся только `proxies` и `proxy-groups` | `clash.rs` (`read`) | providers — сделать; правила — мусор (у нас свои rule-set'ы) |
+| Xray `routing` из подписки | **нет**: берутся `outbounds`, балансировщики и `observatory` | `xray.rs` | мусор: маршруты задаёт пользователь |
+
+## Протоколы
+
+| Что | Где пропускается | Оценка |
+|---|---|---|
+| VMess | `links.rs`, `clash.rs`, `xray.rs` | сделать вместе с протоколом ([protocols.md](protocols.md)) |
+| naive, mieru, Snell, SSH, TrustTunnel, `http2://`, `http3://` | `links.rs`, `clash.rs` | naive/SSH/Snell — с протоколами; mieru, TrustTunnel — низкий приоритет |
+| ShadowsocksR | `links.rs`, `clash.rs` (`REMOVED`) | мусор: удалён в sing-box 1.6 |
+| ShadowQUIC, GOST relay, ZeroTier | `clash.rs` (`REMOVED`) | мусор |
+| WireGuard | `clash.rs` (`REMOVED`) | сделать вместе с endpoint'ом |
+| TUIC v4 | `links.rs`, `clash.rs` | мусор: v4 устарел |
+| SOCKS поверх TLS (Clash `tls: true`) | `clash.rs` | низкий приоритет |
+| Протокол, которого нет в сборке | `lib.rs` (`finish`, `is not built in`) | — |
+
+## Параметры серверов
+
+| Что | Статус | Где | Оценка |
+|---|---|---|---|
+| VLESS `flow` кроме `xtls-rprx-vision` (`-udp443` → vision) | **нет** | `common.rs` (`vless_flow`) | мусор: прочие flow удалены в Xray |
+| Shadowsocks-слой trojan-go | **нет** | `clash.rs` | мусор: trojan-go заброшен |
+| Clash `shadow-tls-opts`, `restls-opts`, `jls-opts` как слой | **нет**: «changes the handshake» | `clash.rs` | `shadow-tls-opts` — сделать через `shadowtls` + `detour`; restls/jls — низкий приоритет |
+| Clash маскировка `http` у Shadowsocks | **нет** | `clash.rs` | низкий приоритет |
+| Транспорты: V2Ray QUIC, неизвестные; TCP-заголовок `http` поверх TLS | **нет** | `links.rs`, `xray.rs` | см. [transports.md](transports.md) |
+| Транспорты/безопасность Xray у Shadowsocks | **частично** | `links.rs` | — |
+| XHTTP `download-settings` у Clash (mihomo пишет их не так, как `downloadSettings` Xray) | **нет**: сервер выпадает | `clash.rs`, `xhttp.rs` (`download_settings`) | низкий приоритет |
+| `finalmask` Xray: `sudoku`, `header-custom`, `salamander` вне Hysteria 2 | **нет**; `fragment`, `noise` игнорируются | `common.rs` (`masks`), `links.rs`, `xray.rs` | см. [transports.md](transports.md) |
+| Hysteria (v1) `protocol` кроме `udp` (`wechat-video`, `faketcp`) | **нет** | `links.rs`, `clash.rs` | мусор: `faketcp` требует raw-сокетов, `wechat-video` — маскировка без смысла |
+| Опции, ссылающиеся на файлы (`cert`, `ca` в ссылках) | **нет** | `links.rs` | мусор: пути чужой машины |
+| REALITY с отпечатком uTLS, которого у нас нет | **нет** | `common.rs` | вместе с пресетами `libs/tls13` |
+| Цепочка на сервер вне подписки (Xray `proxySettings`, Clash `dialer-proxy`) | **нет**: сервер пропускается | `lib.rs` (`finish`), `config.rs` (`drop_dependents`) | — (дизайн: состав подписки самодостаточен) |
+| `vcn`/`verifyPeerCertByName`, `pcs`/`pinnedPeerCertSha256` | есть: `tls.verify_names`, `tls.certificate_sha256` | `common.rs` | — |
+
+## Группы провайдера
+
+| Что | Статус | Где | Оценка |
+|---|---|---|---|
+| Clash `relay` | **нет** | `clash.rs` (`read_group`) | см. [groups.md](groups.md) |
+| Clash `url-test`/`fallback`: `lazy`, `timeout`, `max-failed-times`, `expected-status` | **молча** | `clash.rs` | низкий приоритет |
+| Xray `leastLoad` кроме `expected`/`sampling` | **молча** | `xray.rs` (`balancer_rank`) | см. [groups.md](groups.md) |
+
+## Загрузка
+
+| Что | Статус | Где | Оценка |
+|---|---|---|---|
+| `User-Agent` по умолчанию | `ours/<версия>`: панель, не узнавшая клиента, отдаёт ссылки | `modules/config/subscriptions/src/runtime.rs`, `ours_http::USER_AGENT` | — |
+| Разбор `subscription-userinfo` | есть, показывается в дашборде | `runtime.rs` (`userinfo`) | — |
+| `profile-update-interval`, `profile-title` и прочие заголовки панелей | **нет** | `runtime.rs` | сделать: `profile-update-interval` может задавать `update` по умолчанию |
+| Загрузка через `http_clients` | **нет**: свой клиент, только `via` и `headers` | `runtime.rs` (`get`) | низкий приоритет |
+| `check --fetch` печатает имена до `rename` и фильтров | **иначе** | `app/ours/src/subscriptions.rs` (`check_fetch`) | сделать: показывать и итоговые имена |

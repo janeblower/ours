@@ -1,0 +1,51 @@
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+  tuic-in:
+    tuic:
+      listen: 0.0.0.0:8443
+      users:
+        - name: user
+          uuid: a3482e88-686a-4a58-8126-99c9df64b7bf
+          password: 8JCsPssfgS8
+      congestion_control: bbr
+      tls:
+        sni: example.com
+        alpn: h3
+        certificate_path: /scenario/server.pem
+        key_path: /scenario/server.key
+
+outbounds:
+  proxy:
+    tuic:
+      server: 127.0.0.1:8443
+      uuid: a3482e88-686a-4a58-8126-99c9df64b7bf
+      password: 8JCsPssfgS8
+      congestion_control: bbr
+      tls:
+        sni: example.com
+        alpn: h3
+        certificate_path: /scenario/ca.pem
+      relay: quic
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        inbound: tuic-in
+      to:
+        outbound: direct
+  final:
+    outbound: proxy
+
+reload:
+  connections: reroute_changed

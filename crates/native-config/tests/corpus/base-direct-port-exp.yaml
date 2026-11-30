@@ -1,0 +1,15 @@
+inbounds:
+  direct:
+    direct:
+      listen: ":100"
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

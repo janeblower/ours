@@ -1,0 +1,22 @@
+[package]
+name = "ours-tracker"
+description = "The table of live connections, their counters and what the dashboard observes of them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-api.workspace = true
+ours-route-api.workspace = true
+ours-atomic64.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

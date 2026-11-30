@@ -1,0 +1,17 @@
+inbounds:
+  http:
+    http:
+      listen: 127.0.0.1:1080
+      tls:
+        sni: a
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

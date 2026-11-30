@@ -1,0 +1,65 @@
+{
+  "log": {
+    "level": "debug"
+  },
+  "inbounds": [
+    {
+      "type": "tproxy",
+      "tag": "in",
+      "listen": "0.0.0.0",
+      "listen_port": 7895,
+      "network": [
+        "tcp",
+        "udp"
+      ]
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "dns-direct",
+      "bind_interface": "wan0"
+    }
+  ],
+  "dns": {
+    "servers": [
+      {
+        "type": "https",
+        "tag": "encrypted",
+        "server": "upstream.example",
+        "server_port": 8443,
+        "domain_resolver": {
+          "server": "bootstrap",
+          "strategy": "ipv4_only"
+        },
+        "detour": "dns-direct",
+        "tls": {
+          "server_name": "example.com",
+          "certificate_path": "/scenario/ca.pem"
+        },
+        "method": "POST",
+        "path": "/dns-query",
+        "headers": {
+          "X-Test": "present"
+        }
+      },
+      {
+        "type": "udp",
+        "tag": "bootstrap",
+        "server": "203.0.113.10"
+      }
+    ],
+    "final": "encrypted",
+    "disable_cache": true
+  },
+  "route": {
+    "rules": [
+      {
+        "port": 53,
+        "action": "hijack-dns"
+      }
+    ],
+    "final": "dns-direct",
+    "default_domain_resolver": "bootstrap"
+  }
+}

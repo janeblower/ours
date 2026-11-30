@@ -1,0 +1,10 @@
+groups:
+  out:
+    members: []
+
+route:
+  final:
+    group: out
+
+reload:
+  connections: reroute_changed

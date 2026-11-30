@@ -1,0 +1,14 @@
+outbounds:
+  out:
+    hysteria2:
+      server: example.com:443
+      obfs:
+        salamander:
+          password: p
+
+route:
+  final:
+    outbound: out
+
+reload:
+  connections: reroute_changed

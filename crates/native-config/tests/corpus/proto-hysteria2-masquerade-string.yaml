@@ -1,0 +1,22 @@
+inbounds:
+  in:
+    hysteria2:
+      listen: 127.0.0.1:1080
+      masquerade:
+        type: string
+        status_code: 404
+        headers:
+          Content-Type: text/plain
+          X: [a, b]
+        content: not found
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

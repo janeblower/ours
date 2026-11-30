@@ -1,0 +1,46 @@
+[package]
+name = "ours-mod-group"
+description = "Outbound selection and health-checked groups for ours"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+[dependencies]
+ours-config.workspace = true
+ours-codec.workspace = true
+ours-json.workspace = true
+ours-api.workspace = true
+ours-atomic64.workspace = true
+ours-bufpool.workspace = true
+ours-http = { workspace = true, optional = true }
+ours-tls-options.workspace = true
+http = { workspace = true, optional = true }
+tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+[dev-dependencies]
+ours-testkit.workspace = true
+ours-mod-cache = { workspace = true, features = ["persistence"] }
+ours-mod-dispatch.workspace = true
+ours-mod-dial.workspace = true
+ours-kernel.workspace = true
+ours-mod-direct.workspace = true
+ours-mod-router.workspace = true
+ours-mod-tls.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+[lints]
+workspace = true
+
+[features]
+default = ["probe"]
+# Ranks other than `manual`: the prober and its HTTP client.
+probe = ["dep:ours-http", "dep:http"]
+
+[[test]]
+name = "groups"
+required-features = ["probe"]
+[[test]]
+name = "lifecycle"
+required-features = ["probe"]

@@ -1,0 +1,40 @@
+[package]
+name = "ours-ui-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+ours-ui = { path = "..", features = ["fuzzing"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
+base64 = "0.23"
+tokio = { version = "1", features = ["rt", "time"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "request"
+path = "fuzz_targets/request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "credentials"
+path = "fuzz_targets/credentials.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "accept_encoding"
+path = "fuzz_targets/accept_encoding.rs"
+test = false
+doc = false
+bench = false

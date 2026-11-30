@@ -1,0 +1,132 @@
+//! Trojan-go's multiplexing (`transport/trojan/mux.go` in sing-box 1.14.4): command 0x7f turns
+//! the connection into an smux session without keepalive, whose every stream starts with a
+//! command and a destination.
+
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ours_api::mux::SessionServer;
+use ours_api::{Destination, Dispatch, Metadata, Network, Stream};
+use ours_wire::addr::Variant;
+use tokio::io::AsyncReadExt;
+use tracing::{error, info};
+
+use crate::conn::Conn;
+use crate::protocol::{COMMAND_TCP, COMMAND_UDP, address_error};
+
+const TYPE: &str = "trojan";
+
+/// The smux server of this build, if it has one.
+pub(crate) fn server(services: &ours_api::Services) -> Option<SessionServer> {
+    services
+        .get::<ours_api::Extensions>()?
+        .get::<ours_api::mux::Sessions>("mux", "smux-server")?
+        .server
+}
+
+pub(crate) struct Router {
+    pub dispatcher: Arc<dyn Dispatch>,
+    pub tag: Arc<str>,
+    pub user: Option<Arc<str>>,
+    pub source: SocketAddr,
+    pub udp_timeout: Duration,
+}
+
+pub(crate) async fn serve(server: SessionServer, conn: Stream, router: Router) -> io::Result<()> {
+    let session = server(conn)?;
+    let router = Arc::new(router);
+    loop {
+        let stream = session.accept().await?;
+        let router = Arc::clone(&router);
+        ours_api::task::spawn(async move {
+            if let Err(error) = serve_stream(stream, &router).await {
+                error!(
+                    "inbound/{TYPE}[{}]: process trojan-go multiplex connection: {error}",
+                    router.tag
+                );
+            }
+        });
+    }
+}
+
+async fn serve_stream(mut stream: Stream, router: &Router) -> io::Result<()> {
+    let mut head = Vec::with_capacity(64);
+    let (command, destination, used) = loop {
+        let mut chunk = [0u8; 512];
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        head.extend_from_slice(&chunk[..read]);
+        if let Some((destination, used)) = Destination::read(Variant::SING, &head[1..])
+            .map_err(|error| crate::protocol::invalid(address_error(error)))?
+        {
+            break (head[0], destination, used + 1);
+        }
+        if head.len() > 1 + 1 + 1 + 255 + 2 {
+            return Err(crate::protocol::invalid("destination too long"));
+        }
+    };
+    let pending = head.split_off(used);
+    let network = match command {
+        COMMAND_TCP => Network::Tcp,
+        COMMAND_UDP => Network::Udp,
+        command => {
+            return Err(crate::protocol::invalid(format!(
+                "unknown command {command}"
+            )));
+        }
+    };
+    let mut metadata = Metadata::new(
+        Arc::clone(&router.tag),
+        TYPE,
+        network,
+        router.source,
+        destination.clone(),
+    );
+    if let Some(user) = &router.user {
+        metadata.learn().user = Some(Arc::clone(user));
+    }
+    let conn = match stream {
+        Stream::Boxed(stream) => Conn::Other(stream),
+        stream => Conn::Transport(stream),
+    };
+    if network == Network::Tcp {
+        info!(
+            "inbound/{TYPE}[{}]: inbound multiplex connection to {destination}",
+            router.tag
+        );
+        router
+            .dispatcher
+            .route_stream(conn.into_stream(pending), metadata);
+    } else {
+        info!(
+            "inbound/{TYPE}[{}]: inbound multiplex packet connection to {destination}",
+            router.tag
+        );
+        router.dispatcher.route_packet(
+            Box::new(crate::udp::PacketConn::server(conn, pending, destination)),
+            metadata,
+            router.udp_timeout,
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    #[test]
+    fn the_smux_server_is_the_mux_module_s() {
+        let mut services = ours_api::Services::new();
+        services.insert(Arc::new(ours_api::Extensions::new(&[])));
+        assert!(super::server(&services).is_none());
+        services.insert(Arc::new(ours_api::Extensions::new(&[
+            &ours_mod_mux::MODULE,
+        ])));
+        assert!(super::server(&services).is_some());
+    }
+}

@@ -1,0 +1,44 @@
+{
+  "log": {
+    "level": "debug"
+  },
+  "inbounds": [
+    {
+      "type": "tproxy",
+      "tag": "in",
+      "listen": "0.0.0.0",
+      "listen_port": 7895,
+      "network": [
+        "tcp",
+        "udp"
+      ]
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "urltest",
+      "tag": "choice",
+      "outbounds": [
+        "bad",
+        "good"
+      ],
+      "url": "http://203.0.113.10:8080/",
+      "interval": "1s",
+      "idle_timeout": "1m"
+    },
+    {
+      "type": "http",
+      "tag": "bad",
+      "server": "127.0.0.1",
+      "server_port": 9
+    },
+    {
+      "type": "direct",
+      "tag": "good"
+    }
+  ],
+  "route": {
+    "rules": [],
+    "final": "choice"
+  }
+}

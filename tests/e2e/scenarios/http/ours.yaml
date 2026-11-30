@@ -1,0 +1,50 @@
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+  http-in:
+    http:
+      listen: 0.0.0.0:1080
+      users:
+        - username: u
+          password: p
+
+outbounds:
+  proxy:
+    http:
+      server: 127.0.0.1:1080
+      username: u
+      password: p
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        inbound: http-in
+      to:
+        outbound: direct
+  final:
+    outbound: proxy
+
+dns:
+  upstreams:
+    dns:
+      udp: 203.0.113.10
+  rules:
+    - match:
+        outbound: "*"
+      to:
+        upstream: dns
+  final:
+    upstream: dns
+
+reload:
+  connections: reroute_changed

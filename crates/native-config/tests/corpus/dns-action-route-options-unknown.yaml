@@ -1,0 +1,17 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+dns:
+  rules:
+    - match:
+        domain: a
+      do:
+        options:
+          cache: false
+reload:
+  connections: reroute_changed

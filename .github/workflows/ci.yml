@@ -1,0 +1,219 @@
+# Checks of the repository: build, tests, Clippy, the static musl binary, the oldest supported
+# Rust, an aarch64 cross build, dependencies against deny.toml, a short run of every fuzz target
+# and the end-to-end scenarios in Docker.
+#
+# The e2e job is the long one (Docker images, a musl build, about fifty scenarios twice); it can
+# be left to a schedule instead (`schedule: [{cron: "0 3 * * *"}]`) or limited with `if:`.
+
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new run of the same branch makes the old one pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  # tests/run.py prunes old build dirs; a fresh runner has nothing to prune.
+  OURS_SWEEP: "0"
+  # Full debug info is most of the size and link time of test binaries (and of the cache and the
+  # runner's disk); line tables keep backtraces readable.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  check:
+    name: build, tests, clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain, its components and the musl target come from rust-toolchain.toml.
+      - run: rustup toolchain install
+      # What needs no build first, so that a formatting slip fails in a minute, not an hour.
+      - run: cargo fmt --all -- --check
+      - run: python3 tests/layers.py
+      - run: python3 tests/tracked.py
+      - run: python3 -m unittest discover -s tests -p test_runner.py
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      # kTLS tests skip themselves without the `tls` module; with it they run.
+      - run: sudo modprobe tls
+      - run: python3 tests/run.py -- cargo build --workspace --all-targets
+      - run: python3 tests/run.py -- cargo test --workspace
+      # kTLS is unstable and out of the default build; its tests run apart so it does not rot.
+      - run: python3 tests/run.py -- cargo test -p ours-mod-tls -p ours-tls13 -p ours-relay -p ours-mod-vless -p ours-mod-http --features unstable-ktls
+      - run: python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
+      - run: python3 tests/run.py -- python3 tests/features.py --crates
+      - run: python3 tests/run.py -- cargo build -p ours
+      - run: python3 tests/run.py -- python3 tests/dashboard/test_admin.py
+      - run: python3 tests/run.py -- python3 tests/dashboard/test_demo.py
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-logs
+          path: /tmp/ours-check-*.log
+
+  musl:
+    name: static musl binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - run: python3 tests/run.py -- cargo build -p ours --profile dist --target x86_64-unknown-linux-musl
+      - run: target/x86_64-unknown-linux-musl/dist/ours version
+      # The binary links third-party code whose licenses ask for their texts to go with it.
+      - run: python3 dist/third-party-licenses.py --target x86_64-unknown-linux-musl -o THIRD-PARTY-LICENSES.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ours-x86_64-unknown-linux-musl
+          path: |
+            target/x86_64-unknown-linux-musl/dist/ours
+            LICENSE
+            THIRD-PARTY-LICENSES.txt
+
+  # rust-version in Cargo.toml is a promise: the oldest Rust that builds the tree.
+  msrv:
+    name: oldest supported Rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the toolchain of rust-version
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$msrv" --profile minimal
+          echo "MSRV=$msrv" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - run: cargo +"$MSRV" check --workspace --all-targets
+
+  # aarch64 is what most routers and small servers run; the binary is cross-built and started
+  # under qemu, the tests stay on x86_64.
+  aarch64:
+    name: aarch64 cross build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+      CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+      AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
+      - run: rustup toolchain install && rustup target add aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - run: python3 tests/run.py -- cargo build -p ours --release --target aarch64-unknown-linux-gnu
+      - run: qemu-aarch64 -L /usr/aarch64-linux-gnu target/aarch64-unknown-linux-gnu/release/ours version
+
+  # Advisories change without a commit here: this job is the one worth a schedule.
+  deps:
+    name: dependencies (cargo deny)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # A prebuilt binary: the cargo-deny action pulls a container image on every run.
+      - uses: taiki-e/install-action@v2.90.4
+        with:
+          tool: cargo-deny
+      - run: cargo deny check advisories licenses bans sources
+
+  fuzz:
+    name: fuzzing (short)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      # cargo-fuzz builds with sanitizers, which take nightly flags.
+      - run: rustup toolchain install nightly --profile minimal
+      # cargo-fuzz has no prebuilt binaries; building it takes minutes, so the binary is kept.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2
+      - run: command -v cargo-fuzz || cargo +nightly install cargo-fuzz --version 0.13.2 --locked
+      # Every target: the inputs it once failed on, then 15 seconds from the committed seeds
+      # (fuzz/corpus is gitignored, so it only collects what the run finds). With about a hundred
+      # targets a minute each would outlast the job. One target dir for every fuzz crate, so the
+      # sanitized dependencies are built once.
+      - name: Fuzz every target
+        run: |
+          set -euo pipefail
+          for fuzz in $(git ls-files '*/fuzz/Cargo.toml' | xargs -n1 dirname); do
+            cd "$GITHUB_WORKSPACE/$(dirname "$fuzz")"
+            for target in $(cargo +nightly fuzz list); do
+              if [ -d "fuzz/regressions/$target" ]; then
+                cargo +nightly fuzz run --target-dir "$GITHUB_WORKSPACE/target/fuzz" "$target" "fuzz/regressions/$target" -- -runs=0
+              fi
+              mkdir -p "fuzz/corpus/$target"
+              dirs=("fuzz/corpus/$target")
+              opts=(-max_total_time=15)
+              if [ -d "fuzz/seeds/$target" ]; then dirs+=("fuzz/seeds/$target"); fi
+              if [ -f "fuzz/$target.dict" ]; then opts+=("-dict=fuzz/$target.dict"); fi
+              cargo +nightly fuzz run --target-dir "$GITHUB_WORKSPACE/target/fuzz" "$target" "${dirs[@]}" -- "${opts[@]}"
+            done
+          done
+      - name: Keep the crashes
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: '**/fuzz/artifacts/'
+
+  e2e:
+    name: e2e (${{ matrix.proxy }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # ours, and the reference: a check that fails on sing-box is a wrong check.
+        proxy: [ours, sing-box]
+    steps:
+      - uses: actions/checkout@v4
+      # Only PROXY=ours builds anything; the reference runs released binaries.
+      - if: matrix.proxy == 'ours'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - if: matrix.proxy == 'ours'
+        run: rustup toolchain install
+      - if: matrix.proxy == 'ours'
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      # compose.yaml names interfaces (interface_name), which needs Docker Engine 28.1; the
+      # runner image ships an older one.
+      - uses: docker/setup-docker-action@v4
+        with:
+          version: v28.5.2
+      # run.sh loads the nftables modules the containers share with the host itself.
+      - run: tests/e2e/run.sh
+        env:
+          PROXY: ${{ matrix.proxy }}
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs-${{ matrix.proxy }}
+          path: /tmp/ours-check-*.log

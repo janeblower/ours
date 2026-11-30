@@ -1,0 +1,17 @@
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "0.0.0.0", "listen_port": 7895, "network": ["tcp", "udp"] },
+    { "type": "socks", "tag": "socks-in", "listen": "0.0.0.0", "listen_port": 1080, "users": [{ "username": "u", "password": "p" }] }
+  ],
+  "outbounds": [
+    { "type": "socks", "tag": "proxy", "server": "127.0.0.1", "server_port": 1080, "version": "5", "username": "u", "password": "p" },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rules": [
+      { "inbound": ["socks-in"], "outbound": "direct" }
+    ],
+    "final": "proxy"
+  }
+}

@@ -1,0 +1,14 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+dns:
+  cache:
+    optimistic: false
+
+reload:
+  connections: reroute_changed

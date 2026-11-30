@@ -1,0 +1,63 @@
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+  shadowtls-in:
+    shadowtls:
+      listen: 0.0.0.0:8443
+      detour: ss-in
+      version: 3
+      users:
+        - name: user
+          password: 8JCsPssfgS8
+      handshake:
+        server: 127.0.0.1:8444
+      strict_mode: true
+  ss-in:
+    shadowsocks:
+      listen: 127.0.0.1:8388
+      method: 2022-blake3-aes-128-gcm
+      password: MTIzNDU2Nzg5MDEyMzQ1Ng==
+  handshake:
+    http:
+      listen: 127.0.0.1:8444
+      tls:
+        certificate_path: /scenario/server.pem
+        key_path: /scenario/server.key
+
+outbounds:
+  proxy:
+    shadowsocks:
+      method: 2022-blake3-aes-128-gcm
+      password: MTIzNDU2Nzg5MDEyMzQ1Ng==
+    dial:
+      detour: shadowtls
+  shadowtls:
+    shadowtls:
+      server: 127.0.0.1:8443
+      version: 3
+      password: 8JCsPssfgS8
+      tls:
+        sni: example.com
+        certificate_path: /scenario/ca.pem
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        inbound: [ss-in, handshake]
+      to:
+        outbound: direct
+  final:
+    outbound: proxy
+
+reload:
+  connections: reroute_changed

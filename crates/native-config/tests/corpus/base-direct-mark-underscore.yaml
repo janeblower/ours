@@ -1,0 +1,17 @@
+inbounds:
+  direct:
+    direct:
+      listen: 127.0.0.1:1080
+    listener:
+      fwmark: 0x3e8
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

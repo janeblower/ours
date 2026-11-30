@@ -1,0 +1,8 @@
+{
+  "log": { "disabled": true },
+  "outbounds": [
+    { "type": "direct", "tag": "direct" },
+    { "type": "socks", "tag": "socks", "server": "127.0.0.1", "server_port": 1080, "version": "5", "username": "u", "password": "p" }
+  ],
+  "route": { "final": "direct" }
+}

@@ -1,0 +1,30 @@
+[package]
+name = "ours-http-client-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = { version = "0.4", features = ["arbitrary-derive"] }
+tokio = { version = "1", features = ["rt", "io-util"] }
+ours-http-client = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "response"
+path = "fuzz_targets/response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chunked_roundtrip"
+path = "fuzz_targets/chunked_roundtrip.rs"
+test = false
+doc = false
+bench = false

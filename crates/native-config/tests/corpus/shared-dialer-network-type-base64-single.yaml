@@ -1,0 +1,13 @@
+outbounds:
+  direct:
+    direct:
+    dial:
+      interfaces:
+        type: cellular
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

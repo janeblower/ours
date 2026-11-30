@@ -1,0 +1,23 @@
+# WireGuard clients: the host and port of the endpoint a client config names, 51820 by default.
+parse "example.com:80" => "example.com" 80
+parse "example.com" => "example.com" 51820
+parse "example.com:" => error public_endpoint "example.com:": invalid port ""
+parse ":80" => "" 80
+parse "192.0.2.1:443" => "192.0.2.1" 443
+parse "192.0.2.1" => "192.0.2.1" 51820
+parse "[2001:db8::1]:443" => "2001:db8::1" 443
+parse "[2001:db8::1]" => "2001:db8::1" 51820
+parse "2001:db8::1" => error public_endpoint "2001:db8::1": too many colons
+parse "::1:443" => "::1" 443
+parse "[::1]x" => error public_endpoint "[::1]x": unexpected text after ']'
+parse "[::1" => error public_endpoint "[::1": missing ']'
+parse "[::1]:x" => error public_endpoint "[::1]:x": invalid port "x"
+parse "example.com:99999" => error public_endpoint "example.com:99999": invalid port "99999"
+parse "example.com:+80" => error public_endpoint "example.com:+80": invalid port "+80"
+parse "[::ffff:192.0.2.7]:80" => "::ffff:192.0.2.7" 80
+parse "::ffff:192.0.2.7:80" => "::ffff:192.0.2.7" 80
+parse "[example.com]:80" => "example.com" 80
+parse "a:b:c" => error public_endpoint "a:b:c": too many colons
+parse "1.2.3.4:080" => "1.2.3.4" 80
+parse "[]:80" => "" 80
+parse "[a:b]c:80" => error public_endpoint "[a:b]c:80": unexpected text after ']'

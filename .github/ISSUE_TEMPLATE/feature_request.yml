@@ -1,0 +1,21 @@
+name: Feature request
+description: A protocol, option or behaviour ours lacks.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        What sing-box and Xray have and ours does not is listed in
+        docs/usage/limitations.md; say if it is one of those. English or Russian.
+  - type: textarea
+    id: what
+    attributes:
+      label: What you need
+      description: The task it solves, not only the option.
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: How others do it
+      description: The same in sing-box or Xray, if they have it, with a configuration example.

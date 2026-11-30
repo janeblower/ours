@@ -1,0 +1,16 @@
+outbounds:
+  direct:
+    direct:
+
+rule_sets:
+  cn:
+    file: /etc/{tag}.srs
+  us:
+    file: /etc/{tag}.srs
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

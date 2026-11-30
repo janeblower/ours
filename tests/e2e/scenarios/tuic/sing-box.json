@@ -1,0 +1,30 @@
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "0.0.0.0", "listen_port": 7895, "network": ["tcp", "udp"] },
+    {
+      "type": "tuic", "tag": "tuic-in", "listen": "0.0.0.0", "listen_port": 8443,
+      "congestion_control": "bbr",
+      "users": [{ "name": "user", "uuid": "a3482e88-686a-4a58-8126-99c9df64b7bf", "password": "8JCsPssfgS8" }],
+      "tls": {
+        "enabled": true, "server_name": "example.com", "alpn": ["h3"],
+        "certificate_path": "/scenario/server.pem", "key_path": "/scenario/server.key"
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "tuic", "tag": "proxy", "server": "127.0.0.1", "server_port": 8443,
+      "uuid": "a3482e88-686a-4a58-8126-99c9df64b7bf", "password": "8JCsPssfgS8",
+      "congestion_control": "bbr", "udp_relay_mode": "quic",
+      "tls": { "enabled": true, "server_name": "example.com", "alpn": ["h3"], "certificate_path": "/scenario/ca.pem" }
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rules": [
+      { "inbound": ["tuic-in"], "outbound": "direct" }
+    ],
+    "final": "proxy"
+  }
+}

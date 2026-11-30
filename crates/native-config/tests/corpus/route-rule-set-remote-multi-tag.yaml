@@ -1,0 +1,20 @@
+outbounds:
+  direct:
+    direct:
+
+rule_sets:
+  a:
+    remote:
+      url: https://x/{tag}.srs
+      initial_path: /var/{tag}.srs
+  b:
+    remote:
+      url: https://x/{tag}.srs
+      initial_path: /var/{tag}.srs
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

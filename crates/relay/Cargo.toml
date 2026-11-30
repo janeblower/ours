@@ -1,0 +1,34 @@
+[package]
+name = "ours-relay"
+description = "Relaying streams and packet flows between two sides, in the kernel where it can, and the UDP NAT of inbounds"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-runtime.workspace = true
+ours-codec.workspace = true
+bytes.workspace = true
+ours-api.workspace = true
+ours-bufpool.workspace = true
+ours-net-sys.workspace = true
+ours-tracker.workspace = true
+tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[dev-dependencies]
+ours-mod-tls.workspace = true
+ours-testkit.workspace = true
+ours-tls-options.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true
+
+[features]
+default = []
+unstable-ktls = ["ours-mod-tls/unstable-ktls"]

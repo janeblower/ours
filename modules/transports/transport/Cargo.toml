@@ -1,0 +1,33 @@
+[package]
+name = "ours-mod-transport"
+description = "Transports protocols run over"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-config.workspace = true
+ours-runtime = { workspace = true, optional = true }
+ours-tls-options.workspace = true
+ours-json.workspace = true
+ours-transport-api.workspace = true
+ours-api.workspace = true
+tokio = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true, default-features = false, features = ["std"] }
+ours-quic = { workspace = true, optional = true }
+
+[features]
+quic = [
+    "dep:ours-quic", "dep:ours-runtime", "dep:tokio",
+    "dep:tracing", "ours-transport-api/quic",
+]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+
+[lints]
+workspace = true

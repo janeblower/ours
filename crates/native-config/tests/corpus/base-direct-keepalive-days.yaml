@@ -1,0 +1,19 @@
+inbounds:
+  direct:
+    direct:
+      listen: 127.0.0.1:1080
+    listener:
+      tcp:
+        keep_alive:
+          idle: 36h
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,49 @@
+[package]
+name = "ours-wire"
+description = "Sans-IO codecs for what proxy protocols put on the wire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+addr = []
+anytls = []
+cool = ["addr"]
+frag = []
+sing-mux = ["addr", "varint"]
+smux = []
+uuid = []
+varint = []
+yamux = []
+
+[[test]]
+name = "addr"
+required-features = ["addr"]
+
+[[test]]
+name = "frag"
+required-features = ["frag"]
+
+[[test]]
+name = "frames"
+required-features = ["anytls", "cool", "sing-mux", "smux", "yamux"]
+
+[[test]]
+name = "text"
+required-features = ["addr"]
+
+[[test]]
+name = "uuid"
+required-features = ["uuid"]
+
+[[test]]
+name = "varint"
+required-features = ["varint"]
+
+[lints]
+workspace = true

@@ -1,0 +1,72 @@
+[package]
+name = "ours-proto"
+description = "What the proxy protocol modules share"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+decoy = [
+    "http1", "dep:ours-api", "dep:ours-h2", "dep:ours-runtime", "dep:ours-tls-options", "dep:tokio",
+    "dep:tracing",
+]
+fallback = ["dep:ours-api", "dep:ours-codec", "dep:ours-config", "dep:ours-json"]
+http-server = [
+    "dep:arc-swap", "dep:base64", "dep:ours-api", "dep:ours-bufpool", "dep:ours-codec",
+    "dep:ours-config", "dep:ours-net-sys", "dep:ours-relay", "dep:ours-runtime",
+    "dep:ours-tls-options", "dep:ours-wire", "ours-wire/addr", "dep:subtle", "dep:tokio",
+    "dep:tracing",
+]
+users = ["dep:arc-swap"]
+http1 = ["dep:http", "dep:ours-api", "dep:ours-bufpool", "dep:ours-codec", "dep:tokio"]
+h2 = [
+    "http1", "dep:bytes", "dep:flate2", "dep:ours-h2", "dep:ours-runtime", "dep:ours-transport-api",
+    "dep:getrandom", "dep:rand_core", "dep:tracing",
+]
+socks-server = [
+    "users", "dep:nix", "dep:ours-api", "dep:ours-bufpool", "dep:ours-codec",
+    "dep:ours-config", "dep:ours-net-sys", "dep:ours-runtime", "dep:ours-uot",
+    "dep:ours-wire", "ours-wire/addr", "dep:subtle", "dep:tokio", "dep:tracing",
+]
+
+[dependencies]
+ours-api = { workspace = true, optional = true }
+ours-codec = { workspace = true, optional = true }
+ours-config = { workspace = true, optional = true }
+ours-json = { workspace = true, optional = true }
+arc-swap = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+nix = { workspace = true, optional = true }
+ours-bufpool = { workspace = true, optional = true }
+ours-h2 = { workspace = true, optional = true }
+ours-net-sys = { workspace = true, optional = true }
+ours-relay = { workspace = true, optional = true }
+ours-runtime = { workspace = true, optional = true }
+ours-tls-options = { workspace = true, optional = true }
+ours-transport-api = { workspace = true, optional = true }
+ours-uot = { workspace = true, optional = true }
+ours-wire = { workspace = true, optional = true }
+rand_core = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+subtle = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true, default-features = false, features = ["std"] }
+
+[dev-dependencies]
+h2.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[[test]]
+name = "decoy"
+required-features = ["decoy"]
+
+[lints]
+workspace = true

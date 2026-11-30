@@ -1,0 +1,39 @@
+log:
+  level: debug
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  rules:
+    - do: sniff
+    - match:
+        domain_suffix: blocked.example
+      to: block
+    - match:
+        protocol: quic
+        domain: www.google.com
+      to: block
+    - match:
+        port: 9999
+      do:
+        options:
+          override: ":8080"
+    - match:
+        protocol: bittorrent
+      to: block
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

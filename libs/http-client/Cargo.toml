@@ -1,0 +1,23 @@
+[package]
+name = "ours-http-client"
+description = "HTTP/1.1 requests and upgrades over a given stream, and pooled HTTP/2 connections on ours-h2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+http.workspace = true
+ours-h2.workspace = true
+ours-wire = { workspace = true, features = ["addr"] }
+tokio.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

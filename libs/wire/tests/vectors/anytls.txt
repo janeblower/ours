@@ -1,0 +1,18 @@
+# anytls::session::{push_frame, read_frames} (sing-anytls): command, stream id and length, big endian, then the data
+# encode <command> <stream> <data length>: the header, then how much data follows it
+encode 1 1 0 => 01000000010000 +0
+encode 2 1 4 => 02000000010004 +4
+encode 4 0 30 => 0400000000001e +30
+encode 0 0 8 => 00000000000008 +8
+encode 2 3735928559 65535 => 02deadbeefffff +65535
+# a length past 16 bits keeps its low bits, and all the data follows
+encode 2 1 65536 => 02000000010000 +65536
+encode 6 0 70000 => 06000000001170 +70000
+# decode <header>: every command reads, unknown ones included; the session decides
+decode 01000000010000 => command 1 stream 1 length 0 | incomplete*7
+decode 02000000010004 => command 2 stream 1 length 4 | incomplete*7
+decode 0400000000001e => command 4 stream 0 length 30 | incomplete*7
+decode 07000000020007 => command 7 stream 2 length 7 | incomplete*7
+decode 0a000000000003 => command 10 stream 0 length 3 | incomplete*7
+decode 0b000000000000 => command 11 stream 0 length 0 | incomplete*7
+decode ffffffffffffff => command 255 stream 4294967295 length 65535 | incomplete*7

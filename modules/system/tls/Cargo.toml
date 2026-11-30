@@ -1,0 +1,69 @@
+[package]
+name = "ours-mod-tls"
+description = "TLS of ours: clients, servers and the certificate store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = { workspace = true, optional = true }
+ours-api.workspace = true
+ours-codec.workspace = true
+ours-config.workspace = true
+ours-json.workspace = true
+ours-tls-options.workspace = true
+ours-net-sys.workspace = true
+ours-quic = { workspace = true, optional = true }
+ours-ntp-wire.workspace = true
+arc-swap = { workspace = true, optional = true }
+ours-tls13.workspace = true
+ring = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
+tokio.workspace = true
+tokio-rustls = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true, default-features = false, features = ["std"] }
+x25519-dalek = { workspace = true, optional = true }
+
+[build-dependencies]
+base64.workspace = true
+
+[dev-dependencies]
+ours-tls13 = { workspace = true, features = ["fixtures"] }
+rand_core.workspace = true
+getrandom.workspace = true
+ours-ktls-sys.workspace = true
+webpki.workspace = true
+rustls = { workspace = true, features = ["brotli", "zlib"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tracing-subscriber.workspace = true
+zstd.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["implementation"]
+implementation = ["dep:arc-swap", "dep:ring", "dep:rustls", "dep:rustls-native-certs", "ours-tls13/implementation", "dep:tokio-rustls", "dep:tracing", "dep:x25519-dalek", "dep:base64"]
+unstable-ktls = ["implementation", "ours-tls13/unstable-ktls"]
+quic = ["dep:ours-quic"]
+
+[[test]]
+name = "ktls"
+required-features = ["implementation", "unstable-ktls"]
+
+[[test]]
+name = "handshake"
+required-features = ["implementation"]
+
+[[test]]
+name = "reality"
+required-features = ["implementation"]
+
+[[test]]
+name = "time"
+required-features = ["implementation"]

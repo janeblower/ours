@@ -1,0 +1,13 @@
+outbounds:
+  out:
+    anytls:
+      server: ":443"
+      idle_session:
+        min: 5
+
+route:
+  final:
+    outbound: out
+
+reload:
+  connections: reroute_changed

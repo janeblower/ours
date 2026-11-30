@@ -1,0 +1,16 @@
+network_namespaces:
+  a:
+    path: /run/netns/a
+  b:
+    path: /proc/1/ns/net
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

@@ -1,0 +1,45 @@
+# vless::protocol::{parse_canonical, format_uuid}
+# canonical
+parse 6ba7b810-9dad-11d1-80b4-00c04fd430c8 => 6ba7b8109dad11d180b400c04fd430c8
+# upper case
+parse 6BA7B810-9DAD-11D1-80B4-00C04FD430C8 => 6ba7b8109dad11d180b400c04fd430c8
+# braced
+parse {6ba7b810-9dad-11d1-80b4-00c04fd430c8} => 6ba7b8109dad11d180b400c04fd430c8
+# URN
+parse urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8 => 6ba7b8109dad11d180b400c04fd430c8
+# URN, upper-case prefix
+parse URN:UUID:6ba7b810-9dad-11d1-80b4-00c04fd430c8 => invalid
+# 32 digits
+parse 6ba7b8109dad11d180b400c04fd430c8 => 6ba7b8109dad11d180b400c04fd430c8
+# 32 digits, braced
+parse {6ba7b8109dad11d180b400c04fd430c8} => 6ba7b8109dad11d180b400c04fd430c8
+# 32 digits, URN
+parse urn:uuid:6ba7b8109dad11d180b400c04fd430c8 => 6ba7b8109dad11d180b400c04fd430c8
+# URN, braced inside
+parse urn:uuid:{6ba7b810-9dad-11d1-80b4-00c04fd430c8} => invalid
+# braced URN
+parse {urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8} => invalid
+# a dash out of place
+parse 6ba7b8109-dad-11d1-80b4-00c04fd430c8 => invalid
+# a plus sign for a digit
+parse +ba7b810-9dad-11d1-80b4-00c04fd430c8 => invalid
+# 32 digits with a plus sign
+parse +ba7b8109dad11d180b400c04fd430c8 => invalid
+# not hex
+parse gba7b810-9dad-11d1-80b4-00c04fd430c8 => invalid
+# short
+parse 6ba7b810 => invalid
+# empty
+parse - => invalid
+# a name
+parse hello => invalid
+# 36 bytes, not ASCII
+parse жжжжжжжжжжжжжжжжжж => invalid
+# leading space
+parse  ba7b810-9dad-11d1-80b4-00c04fd430c8 => invalid
+# unbalanced brace
+parse {6ba7b810-9dad-11d1-80b4-00c04fd430c8) => invalid
+# formatting
+format 6ba7b8109dad11d180b400c04fd430c8 => 6ba7b810-9dad-11d1-80b4-00c04fd430c8
+format 00000000000000000000000000000000 => 00000000-0000-0000-0000-000000000000
+format ffffffffffffffffffffffffffffffff => ffffffff-ffff-ffff-ffff-ffffffffffff

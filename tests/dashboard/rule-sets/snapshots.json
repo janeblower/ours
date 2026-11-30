@@ -1,0 +1,33 @@
+{
+  "compiled": "ours rule-set compile -o <file> <source>",
+  "files": [
+    {
+      "file": "chatgpt.srs",
+      "source": "chatgpt.json",
+      "url": "https://rules.example.com/chatgpt.srs",
+      "bytes": 95,
+      "sha256": "4370b75f80a88099e15f8319c2d0bedabc12d1bfe5e7d2678f4a091a376df4c0"
+    },
+    {
+      "file": "github.srs",
+      "source": "github.json",
+      "url": "https://rules.example.com/github.srs",
+      "bytes": 97,
+      "sha256": "b9f699494039f70f54eaf23b4645a88b8ba07d77eb40e9991ac2316eb53e2f33"
+    },
+    {
+      "file": "claude.srs",
+      "source": "claude.json",
+      "url": "https://rules.example.com/claude.srs",
+      "bytes": 97,
+      "sha256": "df3a60d755c1ab0a3d5f9a2a36c3b8ca283524a74b5a8c66e505a379cde0e13e"
+    },
+    {
+      "file": "telegram.srs",
+      "source": "telegram.json",
+      "url": "https://rules.example.com/telegram.srs",
+      "bytes": 161,
+      "sha256": "aec67b84d52726a7d4ba79a6a79d760e707bd3d31049b7a34d5c12e2999baa00"
+    }
+  ]
+}

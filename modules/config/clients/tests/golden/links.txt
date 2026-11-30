@@ -1,0 +1,4 @@
+vless://b831381d-6324-4d53-ad4f-8cda48b30811@proxy.example.com:443?encryption=none&security=reality&sni=www.example.com&fp=chrome&pbk=zEb3mQCQL9TQiNCyIDDPXYyJt1_ksA_WqsVztEINyV0&sid=0123456789abcdef&flow=xtls-rprx-vision&type=tcp#alice
+vless://b831381d-6324-4d53-ad4f-8cda48b30811@proxy.example.com:8443?encryption=none&security=tls&sni=cdn.example.com&type=ws&path=%2Fws%3Fed%3D2048&host=cdn.example.com#user1
+hysteria2://p%40ss%20word@proxy.example.com:443/?sni=h.example.com&obfs=salamander&obfs-password=ob%20fs#bob
+tuic://b831381d-6324-4d53-ad4f-8cda48b30811:secret@proxy.example.com:8443?congestion_control=bbr&udp_relay_mode=native&sni=t.example.com&alpn=h3#carol

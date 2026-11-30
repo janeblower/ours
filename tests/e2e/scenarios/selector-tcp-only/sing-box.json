@@ -1,0 +1,55 @@
+{
+  "log": {
+    "level": "debug"
+  },
+  "inbounds": [
+    {
+      "type": "tproxy",
+      "tag": "in",
+      "listen": "0.0.0.0",
+      "listen_port": 7895,
+      "network": [
+        "tcp",
+        "udp"
+      ]
+    },
+    {
+      "type": "http",
+      "tag": "http-backend",
+      "listen": "127.0.0.1",
+      "listen_port": 18080
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "choice",
+      "outbounds": [
+        "bad",
+        "good"
+      ],
+      "default": "bad"
+    },
+    {
+      "type": "http",
+      "tag": "bad",
+      "server": "127.0.0.1",
+      "server_port": 18080
+    },
+    {
+      "type": "direct",
+      "tag": "good"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "inbound": [
+          "http-backend"
+        ],
+        "outbound": "good"
+      }
+    ],
+    "final": "choice"
+  }
+}

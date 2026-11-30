@@ -1,0 +1,23 @@
+[package]
+name = "ours-srs-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+ours-srs = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "read"
+path = "fuzz_targets/read.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,7 @@
+vless://00000000-0000-4000-8000-000000000002@ee.example.test:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=ee.example.test&fp=firefox&pbk=pNp7ISODU1pq9kSqV5mU2Bv1f9A4XwfRN9xDck_VnUc&sid=f4350eccd241d607&type=tcp#Estonia
+trojan://secret@tr.example.test:443?sni=tr.example.test&type=ws&path=%2Fws#Trojan
+hysteria2://pass@hy2.example.test:9999/?sni=hy2.example.test&obfs=salamander&obfs-password=x&mport=20000-30000#Hy2
+tuic://00000000-0000-4000-8000-000000000003:pw@tu.example.test:443?congestion_control=bbr&alpn=h3#Tuic
+ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@ss1.example.test:8388#SS
+vmess://eyJ2IjoiMiIsInBzIjoiVk1lc3MiLCJhZGQiOiJ2bS5leGFtcGxlLnRlc3QiLCJwb3J0IjoiNDQzIiwiaWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJhaWQiOiIwIiwibmV0Ijoid3MiLCJ0eXBlIjoibm9uZSIsImhvc3QiOiJ2bS5leGFtcGxlLnRlc3QiLCJwYXRoIjoiL3ciLCJ0bHMiOiJ0bHMifQ==
+https://example.test/subscribe

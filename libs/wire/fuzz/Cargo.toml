@@ -1,0 +1,86 @@
+[package]
+name = "ours-wire-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ours-wire = { path = "..", features = ["anytls", "addr", "cool", "frag", "sing-mux", "smux", "uuid", "varint", "yamux"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "addr"
+path = "fuzz_targets/addr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frag"
+path = "fuzz_targets/frag.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text"
+path = "fuzz_targets/text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "uuid"
+path = "fuzz_targets/uuid.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "varint"
+path = "fuzz_targets/varint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cool"
+path = "fuzz_targets/cool.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "sing_mux"
+path = "fuzz_targets/sing_mux.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "anytls"
+path = "fuzz_targets/anytls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "smux"
+path = "fuzz_targets/smux.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "yamux"
+path = "fuzz_targets/yamux.rs"
+test = false
+doc = false
+bench = false

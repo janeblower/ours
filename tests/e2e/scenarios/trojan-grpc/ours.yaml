@@ -1,0 +1,65 @@
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+  trojan-in:
+    trojan:
+      listen: 0.0.0.0:8443
+      users:
+        - name: user
+          password: 8JCsPssfgS8
+      tls:
+        sni: example.com
+        certificate: "-----BEGIN CERTIFICATE-----\nMIIBsDCCAVegAwIBAgIUAw/rTjmp13ShDbvh/UbMeqcP4ykwCgYIKoZIzj0EAwIw\nFzEVMBMGA1UEAwwMb3VycyB0ZXN0IENBMCAXDTI2MTEyMDEwNDUxM1oYDzIxMjYx\nMDI3MTA0NTEzWjARMQ8wDQYDVQQDDAZzZXJ2ZXIwWTATBgcqhkjOPQIBBggqhkjO\nPQMBBwNCAAT4hJSK5WkaGf1sxfbek7y75ZEMRzjZAUlg67tN0+3TIgSQoajaaOGD\nFKTMs1ELEf50aguDjX3LQiQ+8u69LQ+ao4GEMIGBMAwGA1UdEwEB/wQCMAAwEwYD\nVR0lBAwwCgYIKwYBBQUHAwEwHAYDVR0RBBUwE4ILZXhhbXBsZS5jb22HBH8AAAEw\nHQYDVR0OBBYEFJ/khmlmCI+GRE7C7nwlxs0svOgdMB8GA1UdIwQYMBaAFGpoBBL3\n7VyuwhCrYHQS7WlnSqXPMAoGCCqGSM49BAMCA0cAMEQCIHp4UaW31HP0bx3fSUyv\nbQ3nQRzcVuSX/KbvaLENN2owAiBMJ7MfrXmCSfUQY++mmjxvYWZUU0kataZjNbxj\nuwsCrQ==\n-----END CERTIFICATE-----\n"
+        key: "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgfd0Vv16EwksR++jL\nXg4Z9XaAEDTpgSMnoneol/Aln36hRANCAAT4hJSK5WkaGf1sxfbek7y75ZEMRzjZ\nAUlg67tN0+3TIgSQoajaaOGDFKTMs1ELEf50aguDjX3LQiQ+8u69LQ+a\n-----END PRIVATE KEY-----\n"
+      transport:
+        grpc:
+          service_name: TrojanService
+
+outbounds:
+  proxy:
+    trojan:
+      server: 127.0.0.1:8443
+      password: 8JCsPssfgS8
+      tls:
+        sni: example.com
+        certificate: "-----BEGIN CERTIFICATE-----\nMIIBljCCATugAwIBAgIUJdpJ+lXlPyqdL7oDVjOQ408JXo4wCgYIKoZIzj0EAwIw\nFzEVMBMGA1UEAwwMb3VycyB0ZXN0IENBMCAXDTI2MTEyMDEwNDUxM1oYDzIxMjYx\nMDI3MTA0NTEzWjAXMRUwEwYDVQQDDAxvdXJzIHRlc3QgQ0EwWTATBgcqhkjOPQIB\nBggqhkjOPQMBBwNCAAQ7oxWSpZ6zBFFYsmYWVaClElMpxeh6V35xh4YEw1+xshgk\nOgoL787MNhRKbbyPIyjByKPoPa4DQKvnJJsj1aNDo2MwYTAPBgNVHRMBAf8EBTAD\nAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUamgEEvftXK7CEKtgdBLtaWdK\npc8wHwYDVR0jBBgwFoAUamgEEvftXK7CEKtgdBLtaWdKpc8wCgYIKoZIzj0EAwID\nSQAwRgIhAPdtpYtfyO5IU0R01BtLi/IyYWjMC7Uj+8/md36zST0mAiEA0lLJapUV\nC5r54WNO0x0LUsHpN03Az7zyIBVBKMDxka0=\n-----END CERTIFICATE-----\n"
+      transport:
+        grpc:
+          service_name: TrojanService
+  # Only for the check of ours's messages: a service the server does not have.
+  wrong-service:
+    trojan:
+      server: 127.0.0.1:8443
+      password: 8JCsPssfgS8
+      tls:
+        sni: example.com
+        certificate: "-----BEGIN CERTIFICATE-----\nMIIBljCCATugAwIBAgIUJdpJ+lXlPyqdL7oDVjOQ408JXo4wCgYIKoZIzj0EAwIw\nFzEVMBMGA1UEAwwMb3VycyB0ZXN0IENBMCAXDTI2MTEyMDEwNDUxM1oYDzIxMjYx\nMDI3MTA0NTEzWjAXMRUwEwYDVQQDDAxvdXJzIHRlc3QgQ0EwWTATBgcqhkjOPQIB\nBggqhkjOPQMBBwNCAAQ7oxWSpZ6zBFFYsmYWVaClElMpxeh6V35xh4YEw1+xshgk\nOgoL787MNhRKbbyPIyjByKPoPa4DQKvnJJsj1aNDo2MwYTAPBgNVHRMBAf8EBTAD\nAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUamgEEvftXK7CEKtgdBLtaWdK\npc8wHwYDVR0jBBgwFoAUamgEEvftXK7CEKtgdBLtaWdKpc8wCgYIKoZIzj0EAwID\nSQAwRgIhAPdtpYtfyO5IU0R01BtLi/IyYWjMC7Uj+8/md36zST0mAiEA0lLJapUV\nC5r54WNO0x0LUsHpN03Az7zyIBVBKMDxka0=\n-----END CERTIFICATE-----\n"
+      transport:
+        grpc:
+          service_name: WrongService
+  direct:
+    direct:
+
+route:
+  rules:
+    - match:
+        inbound: trojan-in
+      to:
+        outbound: direct
+    - match:
+        port: 8092
+      to:
+        outbound: wrong-service
+  final:
+    outbound: proxy
+
+reload:
+  connections: reroute_changed

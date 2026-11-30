@@ -1,0 +1,12 @@
+outbounds:
+  trojan:
+    trojan:
+      server: example.com:443
+      password: p
+
+route:
+  final:
+    outbound: trojan
+
+reload:
+  connections: reroute_changed

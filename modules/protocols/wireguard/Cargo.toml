@@ -1,0 +1,40 @@
+[package]
+name = "ours-mod-wireguard"
+description = "The WireGuard endpoint of ours"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-config.workspace = true
+ours-runtime.workspace = true
+ours-api.workspace = true
+ours-bufpool.workspace = true
+ours-codec.workspace = true
+ours-json.workspace = true
+ours-net-info.workspace = true
+ours-net-sys.workspace = true
+ours-relay.workspace = true
+ours-tun-sys.workspace = true
+ours-wireguard.workspace = true
+nix.workspace = true
+rustix.workspace = true
+tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[features]
+default = ["awg", "ciphers"]
+# The `awg` block: AmneziaWG obfuscation, timer and keepalive ranges.
+awg = ["ours-wireguard/awg"]
+# The `ciphers` field: transport cipher negotiation.
+ciphers = ["ours-wireguard/ciphers"]
+
+[dev-dependencies]
+ours-testkit.workspace = true
+
+[lints]
+workspace = true

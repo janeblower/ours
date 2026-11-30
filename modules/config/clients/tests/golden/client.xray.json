@@ -1,0 +1,24 @@
+{
+  "protocol": "wireguard",
+  "tag": "wg-laptop",
+  "settings": {
+    "secretKey": "YFsKGxxS1VBXFikmJUj5Mfq8BALT2DfVqqvlaB9yp34=",
+    "address": [
+      "10.8.0.3/32",
+      "fd00::3/128"
+    ],
+    "peers": [
+      {
+        "publicKey": "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=",
+        "preSharedKey": "YFsKGxxS1VBXFikmJUj5Mfq8BALT2DfVqqvlaB9yp34=",
+        "endpoint": "vpn.example.com:51820",
+        "allowedIPs": [
+          "0.0.0.0/0",
+          "::/0"
+        ],
+        "keepAlive": 25
+      }
+    ],
+    "mtu": 1420
+  }
+}

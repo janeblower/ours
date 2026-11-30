@@ -1,0 +1,19 @@
+[package]
+name = "ours-http-config"
+description = "Configuration for named and inline HTTP clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-codec.workspace = true
+ours-config.workspace = true
+ours-json.workspace = true
+ours-tls-options.workspace = true
+
+[lints]
+workspace = true

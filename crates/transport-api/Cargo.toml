@@ -1,0 +1,28 @@
+[package]
+name = "ours-transport-api"
+description = "The contract between protocols and the transports they run over"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-api.workspace = true
+ours-codec.workspace = true
+ours-json.workspace = true
+ours-runtime.workspace = true
+ours-tls-options.workspace = true
+ours-quic = { workspace = true, optional = true }
+tokio.workspace = true
+
+[features]
+quic = ["dep:ours-quic"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+
+[lints]
+workspace = true

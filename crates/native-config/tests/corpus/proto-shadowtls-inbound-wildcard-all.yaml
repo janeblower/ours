@@ -1,0 +1,18 @@
+inbounds:
+  in:
+    shadowtls:
+      listen: 127.0.0.1:1080
+      handshake:
+        server: ""
+      wildcard_sni: all
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

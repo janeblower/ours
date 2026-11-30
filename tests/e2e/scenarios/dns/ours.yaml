@@ -1,0 +1,95 @@
+log:
+  level: debug
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+      nat:
+        mapping: endpoint_independent
+        filtering: endpoint_independent
+        max_flows: 4096
+  hop-server:
+    socks:
+      listen: 127.0.0.1:11080
+
+outbounds:
+  direct:
+    direct:
+  hop:
+    socks:
+      server: 127.0.0.1:11080
+      version: "5"
+
+route:
+  rules:
+    - do: sniff
+    - match:
+        protocol: dns
+      to: hijack-dns
+    - match:
+        inbound: hop-server
+      do:
+        options:
+          udp:
+            disable_domain_unmapping: true
+    - match:
+        inbound: tproxy-in
+        network: udp
+        domain_suffix: fake.example
+      to:
+        outbound: hop
+    - match:
+        port: 8081
+      do:
+        options:
+          override: www.target.example:8080
+    - match:
+        port: 8082
+      do:
+        options:
+          override: www.resolve.example:8080
+    - match:
+        domain_suffix: resolve.example
+      do: resolve
+    - match:
+        ip_cidr: 203.0.113.10/32
+        port: 8080
+      to: block
+  final:
+    outbound: direct
+
+dns:
+  upstreams:
+    target:
+      udp: 203.0.113.10
+    fixed:
+      hosts:
+        predefined:
+          fixed.example: 192.0.2.1
+  fakeip:
+    inet4: 198.18.0.0/15
+  rules:
+    - match:
+        outbound: "*"
+      to:
+        upstream: target
+    - match:
+        domain_suffix: fake.example
+      do: fakeip
+    - match:
+        domain_suffix: fake.example
+      to:
+        upstream: target
+    - match:
+        domain: blocked.example
+      to: block
+    - match:
+        domain: fixed.example
+      to:
+        upstream: fixed
+  final:
+    upstream: target
+
+reload:
+  connections: reroute_changed

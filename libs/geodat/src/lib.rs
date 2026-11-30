@@ -1,0 +1,316 @@
+//! V2Ray/Xray geodata files (`routercommon.proto` of v2fly, `common/geodata/geodat.proto` of
+//! Xray): `geosite.dat` is a list of codes, each with its domains; `geoip.dat` a list of codes,
+//! each with its address prefixes. Both are protobuf, and an entry is found by its code without
+//! decoding the others.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+/// What an entry is picked by: `cn`, `google@cn` (domains having every attribute after `@`),
+/// `!cn` (addresses outside the code's prefixes), as Xray writes them after `geosite:` and
+/// `geoip:`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selector {
+    pub code: String,
+    pub attrs: Vec<String>,
+    pub reverse: bool,
+}
+
+impl Selector {
+    pub fn parse(text: &str) -> Result<Selector, String> {
+        let mut rest = text.trim();
+        let mut reverse = false;
+        while let Some(stripped) = rest.strip_prefix('!') {
+            rest = stripped;
+            reverse = !reverse;
+        }
+        let mut parts = rest.split('@');
+        let code = parts.next().unwrap_or_default();
+        if code.is_empty() {
+            return Err(format!("{text}: empty code"));
+        }
+        let attrs: Vec<String> = parts.map(str::to_ascii_lowercase).collect();
+        if attrs.iter().any(String::is_empty) {
+            return Err(format!("{text}: empty attribute"));
+        }
+        Ok(Selector {
+            code: code.to_ascii_uppercase(),
+            attrs,
+            reverse,
+        })
+    }
+}
+
+/// How a domain of a geosite entry matches (`Domain.Type`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DomainType {
+    /// `Substr`: the domain contains the value.
+    Keyword,
+    Regex,
+    /// `Domain`: the value and its subdomains.
+    Suffix,
+    /// `Full`: the value alone.
+    Full,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Domain {
+    pub kind: DomainType,
+    pub value: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cidr {
+    pub ip: IpAddr,
+    pub prefix: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Site(Vec<Domain>),
+    /// `reverse` is the entry's own `reverse_match` flipped by the selector's `!`.
+    Ip {
+        cidrs: Vec<Cidr>,
+        reverse: bool,
+    },
+}
+
+/// The entry `selector` names, filtered by its attributes.
+pub fn find(data: &[u8], selector: &Selector) -> Result<Entry, String> {
+    let mut fields = Fields(data);
+    while let Some((number, value)) = fields.next_field()? {
+        let (1, Value::Bytes(entry)) = (number, value) else {
+            continue;
+        };
+        if code(entry)?.is_some_and(|code| code.eq_ignore_ascii_case(&selector.code)) {
+            return decode(entry, selector);
+        }
+    }
+    Err(format!("no code `{}` in the file", selector.code))
+}
+
+/// The codes of the file, in its order.
+pub fn codes(data: &[u8]) -> Result<Vec<String>, String> {
+    let mut fields = Fields(data);
+    let mut codes = Vec::new();
+    while let Some((number, value)) = fields.next_field()? {
+        if let (1, Value::Bytes(entry)) = (number, value) {
+            codes.extend(code(entry)?.map(str::to_string));
+        }
+    }
+    Ok(codes)
+}
+
+fn code(entry: &[u8]) -> Result<Option<&str>, String> {
+    let mut fields = Fields(entry);
+    while let Some((number, value)) = fields.next_field()? {
+        if let (1, Value::Bytes(code)) = (number, value) {
+            return std::str::from_utf8(code)
+                .map(Some)
+                .map_err(|_| "a code is not UTF-8".to_string());
+        }
+    }
+    Ok(None)
+}
+
+/// An entry is a `GeoSite` or a `GeoIP`: the same code field, then domains or prefixes, told
+/// apart by the wire types of their fields.
+fn decode(entry: &[u8], selector: &Selector) -> Result<Entry, String> {
+    let (mut domains, mut cidrs, mut reverse, mut ip) = (Vec::new(), Vec::new(), false, false);
+    let mut fields = Fields(entry);
+    while let Some((number, value)) = fields.next_field()? {
+        match (number, value) {
+            (2, Value::Bytes(item)) => match item_kind(item)? {
+                Some(ItemKind::Cidr) => {
+                    ip = true;
+                    cidrs.push(cidr(item)?);
+                }
+                Some(ItemKind::Domain) => {
+                    if let Some(domain) = domain(item, &selector.attrs)? {
+                        domains.push(domain);
+                    }
+                }
+                None => {}
+            },
+            (3, Value::Varint(flag)) => {
+                ip = true;
+                reverse = flag != 0;
+            }
+            _ => {}
+        }
+    }
+    if ip && !domains.is_empty() {
+        return Err(format!(
+            "code `{}` holds both domains and addresses",
+            selector.code
+        ));
+    }
+    if ip {
+        if !selector.attrs.is_empty() {
+            return Err(format!(
+                "code `{}` holds addresses, which have no attributes",
+                selector.code
+            ));
+        }
+        return Ok(Entry::Ip {
+            cidrs,
+            reverse: reverse != selector.reverse,
+        });
+    }
+    if selector.reverse {
+        return Err(format!(
+            "code `{}` holds domains, which `!` does not invert",
+            selector.code
+        ));
+    }
+    Ok(Entry::Site(domains))
+}
+
+enum ItemKind {
+    Domain,
+    Cidr,
+}
+
+/// `Domain` has a varint type and a string value; `CIDR` has bytes and a varint prefix. Fields
+/// left at their defaults are not written, so whichever comes first tells.
+fn item_kind(item: &[u8]) -> Result<Option<ItemKind>, String> {
+    let mut fields = Fields(item);
+    while let Some((number, value)) = fields.next_field()? {
+        return Ok(match (number, value) {
+            (1, Value::Varint(_)) | (2, Value::Bytes(_)) | (3, _) => Some(ItemKind::Domain),
+            (1, Value::Bytes(_)) | (2, Value::Varint(_)) => Some(ItemKind::Cidr),
+            _ => continue,
+        });
+    }
+    Ok(None)
+}
+
+fn domain(item: &[u8], wanted: &[String]) -> Result<Option<Domain>, String> {
+    let (mut kind, mut value, mut has) = (0, "", vec![false; wanted.len()]);
+    let mut fields = Fields(item);
+    while let Some((number, field)) = fields.next_field()? {
+        match (number, field) {
+            (1, Value::Varint(number)) => kind = number,
+            (2, Value::Bytes(bytes)) => {
+                value =
+                    std::str::from_utf8(bytes).map_err(|_| "a domain is not UTF-8".to_string())?
+            }
+            (3, Value::Bytes(attribute)) if !wanted.is_empty() => {
+                let mut attribute = Fields(attribute);
+                while let Some((number, field)) = attribute.next_field()? {
+                    if let (1, Value::Bytes(key)) = (number, field) {
+                        for (index, want) in wanted.iter().enumerate() {
+                            has[index] |= key == want.as_bytes();
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if has.contains(&false) {
+        return Ok(None);
+    }
+    let kind = match kind {
+        0 => DomainType::Keyword,
+        1 => DomainType::Regex,
+        2 => DomainType::Suffix,
+        3 => DomainType::Full,
+        other => return Err(format!("unknown domain type {other}: {value}")),
+    };
+    Ok(Some(Domain {
+        kind,
+        value: value.to_string(),
+    }))
+}
+
+fn cidr(item: &[u8]) -> Result<Cidr, String> {
+    let (mut ip, mut prefix) = (&[][..], 0u64);
+    let mut fields = Fields(item);
+    while let Some((number, field)) = fields.next_field()? {
+        match (number, field) {
+            (1, Value::Bytes(bytes)) => ip = bytes,
+            (2, Value::Varint(number)) => prefix = number,
+            _ => {}
+        }
+    }
+    let ip = match ip.len() {
+        4 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(ip).expect("four bytes"))),
+        16 => IpAddr::V6(Ipv6Addr::from(
+            <[u8; 16]>::try_from(ip).expect("sixteen bytes"),
+        )),
+        length => return Err(format!("an address of {length} bytes")),
+    };
+    let width = if ip.is_ipv4() { 32 } else { 128 };
+    if prefix > width {
+        return Err(format!(
+            "{ip}/{prefix}: the prefix is longer than the address"
+        ));
+    }
+    Ok(Cidr {
+        ip,
+        prefix: prefix as u8,
+    })
+}
+
+enum Value<'a> {
+    Varint(u64),
+    Bytes(&'a [u8]),
+    Fixed,
+}
+
+/// The fields of one protobuf message.
+struct Fields<'a>(&'a [u8]);
+
+impl<'a> Fields<'a> {
+    fn next_field(&mut self) -> Result<Option<(u64, Value<'a>)>, String> {
+        if self.0.is_empty() {
+            return Ok(None);
+        }
+        let key = self.varint()?;
+        let value = match key & 7 {
+            0 => Value::Varint(self.varint()?),
+            1 => {
+                self.take(8)?;
+                Value::Fixed
+            }
+            2 => {
+                let length = usize::try_from(self.varint()?).map_err(|_| truncated())?;
+                Value::Bytes(self.take(length)?)
+            }
+            5 => {
+                self.take(4)?;
+                Value::Fixed
+            }
+            other => return Err(format!("unsupported protobuf wire type {other}")),
+        };
+        Ok(Some((key >> 3, value)))
+    }
+
+    fn varint(&mut self) -> Result<u64, String> {
+        let mut value = 0u64;
+        for (index, &byte) in self.0.iter().enumerate().take(10) {
+            value |= u64::from(byte & 0x7f) << (7 * index);
+            if byte < 0x80 {
+                self.0 = &self.0[index + 1..];
+                return Ok(value);
+            }
+        }
+        Err(truncated())
+    }
+
+    fn take(&mut self, length: usize) -> Result<&'a [u8], String> {
+        if length > self.0.len() {
+            return Err(truncated());
+        }
+        let (taken, rest) = self.0.split_at(length);
+        self.0 = rest;
+        Ok(taken)
+    }
+}
+
+fn truncated() -> String {
+    "not a geodata file: truncated protobuf".to_string()
+}
+
+#[cfg(test)]
+mod tests;

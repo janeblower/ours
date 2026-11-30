@@ -1,0 +1,14 @@
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+dns:
+  rules:
+    - to: block
+
+reload:
+  connections: reroute_changed

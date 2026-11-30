@@ -1,0 +1,13 @@
+outbounds:
+  http:
+    http:
+      server: proxy.example.com:8080
+      headers:
+        Host: [a.example.com, b.example.com]
+
+route:
+  final:
+    outbound: http
+
+reload:
+  connections: reroute_changed

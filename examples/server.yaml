@@ -1,0 +1,11 @@
+# This SOCKS server has no authentication. Keep the listener on loopback.
+inbounds:
+  local:
+    socks:
+      listen: 127.0.0.1:1081
+outbounds:
+  internet:
+    direct:
+route:
+  final:
+    outbound: internet

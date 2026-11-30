@@ -1,0 +1,5 @@
+route:
+  final: block
+
+reload:
+  connections: reroute_changed

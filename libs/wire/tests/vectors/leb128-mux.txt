@@ -1,0 +1,34 @@
+# mux::protocol::{read_uvarint, write_uvarint}
+# nothing
+read - => incomplete | 
+# one byte
+read 00 => 0 1 | incomplete*1
+read 7f => 127 1 | incomplete*1
+# two bytes
+read 8001 => 128 2 | incomplete*2
+read ac02 => 300 2 | incomplete*2
+read ff7f => 16383 2 | incomplete*2
+# three bytes
+read 808001 => 16384 3 | incomplete*3
+# nine bytes
+read ffffffffffffffff7f => 9223372036854775807 9 | incomplete*9
+# ten bytes: the largest
+read ffffffffffffffffff01 => 18446744073709551615 10 | incomplete*10
+# ten bytes: past 64 bits
+read ffffffffffffffffff02 => invalid too-long | incomplete*10
+# ten bytes: zero, padded
+read 80808080808080808000 => 0 10 | incomplete*10
+# eleven bytes
+read 8080808080808080808000 => invalid too-long | incomplete*10, invalid too-long*1
+# then more
+read ac0299 => 300 2 | incomplete*2, 300 2*1
+# writing
+put 0 => 00
+put 1 => 01
+put 127 => 7f
+put 128 => 8001
+put 300 => ac02
+put 16383 => ff7f
+put 16384 => 808001
+put 4294967295 => ffffffff0f
+put 18446744073709551615 => ffffffffffffffffff01

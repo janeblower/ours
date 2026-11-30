@@ -1,0 +1,15 @@
+certificate:
+  store: chrome
+  certificate: a
+  certificate_path: /b
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

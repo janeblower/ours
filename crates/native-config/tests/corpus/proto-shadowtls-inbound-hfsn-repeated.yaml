@@ -1,0 +1,22 @@
+inbounds:
+  shadowtls:
+    shadowtls:
+      listen: 127.0.0.1:1080
+      handshake:
+        server: ""
+        by_sni:
+          b.com:
+            server: "3"
+          a.com:
+            server: "2"
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

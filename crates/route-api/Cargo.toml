@@ -1,0 +1,20 @@
+[package]
+name = "ours-route-api"
+description = "The walk through the rules and the conditions a rule keeps as written, outside the contract"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-api.workspace = true
+ours-config.workspace = true
+ours-codec.workspace = true
+ours-json.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

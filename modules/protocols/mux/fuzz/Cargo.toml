@@ -1,0 +1,44 @@
+[package]
+name = "ours-mux-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ours-mod-mux = { path = ".." }
+tokio = { version = "1", features = ["rt", "time", "io-util", "test-util"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "cool"
+path = "fuzz_targets/cool.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request"
+path = "fuzz_targets/request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "smux"
+path = "fuzz_targets/smux.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "yamux"
+path = "fuzz_targets/yamux.rs"
+test = false
+doc = false
+bench = false

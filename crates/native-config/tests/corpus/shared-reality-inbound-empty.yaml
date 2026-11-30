@@ -1,0 +1,17 @@
+inbounds:
+  vless:
+    vless:
+      listen: 127.0.0.1:1080
+      users:
+        - uuid: bf000d23-0752-40b4-affe-68f7707a9661
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

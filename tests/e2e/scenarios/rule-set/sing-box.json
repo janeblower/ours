@@ -1,0 +1,22 @@
+{
+  "log": { "level": "debug" },
+  "inbounds": [
+    { "type": "tproxy", "tag": "tproxy-in", "listen": "0.0.0.0", "listen_port": 7895, "network": ["tcp", "udp"] }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rule_set": [
+      { "tag": "inline", "rules": [{ "domain_suffix": "inline.example" }] },
+      { "type": "local", "tag": "local", "path": "/run/proxy/local.json" },
+      { "type": "local", "tag": "binary", "path": "/run/proxy/binary.srs" },
+      { "type": "remote", "tag": "remote", "url": "http://203.0.113.10:8080/rule-set.json" }
+    ],
+    "rules": [
+      { "action": "sniff" },
+      { "rule_set": ["inline", "local", "binary", "remote"], "action": "reject" }
+    ],
+    "final": "direct"
+  }
+}

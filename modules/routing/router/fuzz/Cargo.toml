@@ -1,0 +1,25 @@
+[package]
+name = "ours-router-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+ours-mod-router = { path = "..", features = ["rule-conditions"] }
+ours-codec = { path = "../../../../libs/codec" }
+ours-api = { path = "../../../../crates/api" }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "rules"
+path = "fuzz_targets/rules.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,19 @@
+[package]
+name = "ours-net-info"
+description = "Network state of the host for ours: interfaces, the default route, process owners and neighbours"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+nix = { workspace = true, features = ["socket", "net", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }
+
+[lints]
+workspace = true

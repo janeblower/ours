@@ -1,0 +1,16 @@
+log:
+  disabled: true
+  level: debug
+  output: box.log
+  timestamp: true
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

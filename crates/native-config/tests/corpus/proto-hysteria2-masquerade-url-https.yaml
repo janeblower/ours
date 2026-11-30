@@ -1,0 +1,18 @@
+inbounds:
+  in:
+    hysteria2:
+      listen: 127.0.0.1:1080
+      masquerade:
+        type: proxy
+        url: https://example.com/path?q=1#frag
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

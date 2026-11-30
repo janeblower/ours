@@ -1,0 +1,674 @@
+{
+ "log": {
+  "loglevel": "warning"
+ },
+ "inbounds": [
+  {
+   "tag": "x-plain",
+   "listen": "0.0.0.0",
+   "port": 31101,
+   "protocol": "vless",
+   "settings": {
+    "clients": [
+     {
+      "id": "bf000d23-0752-40b4-affe-68f7707a9661"
+     }
+    ],
+    "decryption": "none"
+   },
+   "streamSettings": {
+    "network": "xhttp",
+    "security": "tls",
+    "tlsSettings": {
+     "certificates": [
+      {
+       "certificateFile": "/scenario/server.pem",
+       "keyFile": "/scenario/server.key"
+      }
+     ]
+    },
+    "xhttpSettings": {
+     "path": "/a"
+    }
+   }
+  },
+  {
+   "tag": "x-shaped",
+   "listen": "127.0.0.1",
+   "port": 31102,
+   "protocol": "vless",
+   "settings": {
+    "clients": [
+     {
+      "id": "bf000d23-0752-40b4-affe-68f7707a9661"
+     }
+    ],
+    "decryption": "none"
+   },
+   "streamSettings": {
+    "network": "xhttp",
+    "security": "tls",
+    "tlsSettings": {
+     "certificates": [
+      {
+       "certificateFile": "/scenario/server.pem",
+       "keyFile": "/scenario/server.key"
+      }
+     ]
+    },
+    "xhttpSettings": {
+     "path": "/b",
+     "xPaddingObfsMode": true,
+     "xPaddingPlacement": "header",
+     "xPaddingHeader": "X-Pad",
+     "xPaddingMethod": "tokenish",
+     "sessionIDPlacement": "header",
+     "seqPlacement": "query",
+     "uplinkHTTPMethod": "PUT",
+     "noGRPCHeader": true,
+     "noSSEHeader": true
+    }
+   }
+  },
+  {
+   "tag": "x-header",
+   "listen": "127.0.0.1",
+   "port": 31103,
+   "protocol": "vless",
+   "settings": {
+    "clients": [
+     {
+      "id": "bf000d23-0752-40b4-affe-68f7707a9661"
+     }
+    ],
+    "decryption": "none"
+   },
+   "streamSettings": {
+    "network": "xhttp",
+    "security": "tls",
+    "tlsSettings": {
+     "certificates": [
+      {
+       "certificateFile": "/scenario/server.pem",
+       "keyFile": "/scenario/server.key"
+      }
+     ]
+    },
+    "xhttpSettings": {
+     "path": "/c",
+     "mode": "packet-up",
+     "uplinkHTTPMethod": "GET",
+     "uplinkDataPlacement": "header"
+    }
+   }
+  },
+  {
+   "tag": "x-h3",
+   "listen": "127.0.0.1",
+   "port": 31104,
+   "protocol": "vless",
+   "settings": {
+    "clients": [
+     {
+      "id": "bf000d23-0752-40b4-affe-68f7707a9661"
+     }
+    ],
+    "decryption": "none"
+   },
+   "streamSettings": {
+    "network": "xhttp",
+    "security": "tls",
+    "tlsSettings": {
+     "certificates": [
+      {
+       "certificateFile": "/scenario/server.pem",
+       "keyFile": "/scenario/server.key"
+      }
+     ],
+     "alpn": [
+      "h3"
+     ]
+    },
+    "xhttpSettings": {
+     "path": "/d"
+    }
+   }
+  },
+  {
+   "tag": "x-grpc",
+   "listen": "127.0.0.1",
+   "port": 31105,
+   "protocol": "vless",
+   "settings": {
+    "clients": [
+     {
+      "id": "bf000d23-0752-40b4-affe-68f7707a9661"
+     }
+    ],
+    "decryption": "none"
+   },
+   "streamSettings": {
+    "network": "grpc",
+    "security": "tls",
+    "tlsSettings": {
+     "certificates": [
+      {
+       "certificateFile": "/scenario/server.pem",
+       "keyFile": "/scenario/server.key"
+      }
+     ]
+    },
+    "grpcSettings": {
+     "serviceName": "TestService"
+    }
+   }
+  },
+  {
+   "tag": "socks-c-plain",
+   "listen": "0.0.0.0",
+   "port": 31201,
+   "protocol": "socks",
+   "settings": {
+    "udp": false
+   }
+  },
+  {
+   "tag": "socks-c-shaped",
+   "listen": "0.0.0.0",
+   "port": 31202,
+   "protocol": "socks",
+   "settings": {
+    "udp": false
+   }
+  },
+  {
+   "tag": "socks-c-h3",
+   "listen": "0.0.0.0",
+   "port": 31203,
+   "protocol": "socks",
+   "settings": {
+    "udp": false
+   }
+  },
+  {
+   "tag": "socks-c-options",
+   "listen": "0.0.0.0",
+   "port": 31204,
+   "protocol": "socks",
+   "settings": {
+    "udp": false
+   }
+  },
+  {
+   "tag": "socks-c-multi",
+   "listen": "0.0.0.0",
+   "port": 31205,
+   "protocol": "socks",
+   "settings": {
+    "udp": false
+   }
+  },
+  {
+   "tag": "socks-c-gun",
+   "listen": "0.0.0.0",
+   "port": 31206,
+   "protocol": "socks",
+   "settings": {
+    "udp": false
+   }
+  },
+  {
+   "tag": "socks-c-download",
+   "listen": "0.0.0.0",
+   "port": 31207,
+   "protocol": "socks",
+   "settings": {
+    "udp": false
+   }
+  },
+  {
+   "tag": "socks-c-one",
+   "listen": "0.0.0.0",
+   "port": 31208,
+   "protocol": "socks",
+   "settings": {
+    "udp": false
+   }
+  },
+  {
+   "tag": "socks-c-h3-stream",
+   "listen": "0.0.0.0",
+   "port": 31209,
+   "protocol": "socks",
+   "settings": {
+    "udp": false
+   }
+  }
+ ],
+ "outbounds": [
+  {
+   "tag": "direct",
+   "protocol": "freedom",
+   "settings": {
+    "finalRules": [
+     {
+      "action": "allow"
+     }
+    ]
+   }
+  },
+  {
+   "tag": "c-plain",
+   "protocol": "vless",
+   "settings": {
+    "vnext": [
+     {
+      "address": "127.0.0.1",
+      "port": 31301,
+      "users": [
+       {
+        "id": "bf000d23-0752-40b4-affe-68f7707a9661",
+        "encryption": "none"
+       }
+      ]
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "xhttp",
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "example.com",
+     "certificates": [
+      {
+       "usage": "verify",
+       "certificateFile": "/scenario/ca.pem"
+      }
+     ]
+    },
+    "xhttpSettings": {
+     "path": "/a"
+    }
+   }
+  },
+  {
+   "tag": "c-shaped",
+   "protocol": "vless",
+   "settings": {
+    "vnext": [
+     {
+      "address": "127.0.0.1",
+      "port": 31302,
+      "users": [
+       {
+        "id": "bf000d23-0752-40b4-affe-68f7707a9661",
+        "encryption": "none"
+       }
+      ]
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "xhttp",
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "example.com",
+     "certificates": [
+      {
+       "usage": "verify",
+       "certificateFile": "/scenario/ca.pem"
+      }
+     ]
+    },
+    "xhttpSettings": {
+     "path": "/b",
+     "xPaddingObfsMode": true,
+     "xPaddingPlacement": "header",
+     "xPaddingHeader": "X-Pad",
+     "xPaddingMethod": "tokenish",
+     "sessionIDPlacement": "header",
+     "seqPlacement": "query",
+     "uplinkHTTPMethod": "PUT",
+     "noGRPCHeader": true,
+     "noSSEHeader": false,
+     "mode": "stream-up"
+    }
+   }
+  },
+  {
+   "tag": "c-h3",
+   "protocol": "vless",
+   "settings": {
+    "vnext": [
+     {
+      "address": "127.0.0.1",
+      "port": 31303,
+      "users": [
+       {
+        "id": "bf000d23-0752-40b4-affe-68f7707a9661",
+        "encryption": "none"
+       }
+      ]
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "xhttp",
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "example.com",
+     "certificates": [
+      {
+       "usage": "verify",
+       "certificateFile": "/scenario/ca.pem"
+      }
+     ],
+     "alpn": [
+      "h3"
+     ]
+    },
+    "xhttpSettings": {
+     "path": "/d"
+    }
+   }
+  },
+  {
+   "tag": "c-options",
+   "protocol": "vless",
+   "settings": {
+    "vnext": [
+     {
+      "address": "127.0.0.1",
+      "port": 31301,
+      "users": [
+       {
+        "id": "bf000d23-0752-40b4-affe-68f7707a9661",
+        "encryption": "none"
+       }
+      ]
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "xhttp",
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "example.com",
+     "certificates": [
+      {
+       "usage": "verify",
+       "certificateFile": "/scenario/ca.pem"
+      }
+     ]
+    },
+    "xhttpSettings": {
+     "path": "/a",
+     "mode": "packet-up",
+     "uplinkHTTPMethod": "OPTIONS"
+    }
+   }
+  },
+  {
+   "tag": "c-multi",
+   "protocol": "vless",
+   "settings": {
+    "vnext": [
+     {
+      "address": "127.0.0.1",
+      "port": 31305,
+      "users": [
+       {
+        "id": "bf000d23-0752-40b4-affe-68f7707a9661",
+        "encryption": "none"
+       }
+      ]
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "grpc",
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "example.com",
+     "certificates": [
+      {
+       "usage": "verify",
+       "certificateFile": "/scenario/ca.pem"
+      }
+     ]
+    },
+    "grpcSettings": {
+     "serviceName": "TestService",
+     "multiMode": true
+    }
+   }
+  },
+  {
+   "tag": "c-gun",
+   "protocol": "vless",
+   "settings": {
+    "vnext": [
+     {
+      "address": "127.0.0.1",
+      "port": 31305,
+      "users": [
+       {
+        "id": "bf000d23-0752-40b4-affe-68f7707a9661",
+        "encryption": "none"
+       }
+      ]
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "grpc",
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "example.com",
+     "certificates": [
+      {
+       "usage": "verify",
+       "certificateFile": "/scenario/ca.pem"
+      }
+     ]
+    },
+    "grpcSettings": {
+     "serviceName": "TestService"
+    }
+   }
+  },
+  {
+   "tag": "c-download",
+   "protocol": "vless",
+   "settings": {
+    "vnext": [
+     {
+      "address": "127.0.0.1",
+      "port": 31301,
+      "users": [
+       {
+        "id": "bf000d23-0752-40b4-affe-68f7707a9661",
+        "encryption": "none"
+       }
+      ]
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "xhttp",
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "example.com",
+     "certificates": [
+      {
+       "usage": "verify",
+       "certificateFile": "/scenario/ca.pem"
+      }
+     ]
+    },
+    "xhttpSettings": {
+     "path": "/a",
+     "mode": "stream-up",
+     "downloadSettings": {
+      "address": "127.0.0.2",
+      "port": 31301,
+      "network": "xhttp",
+      "security": "tls",
+      "tlsSettings": {
+       "serverName": "example.com",
+       "certificates": [
+        {
+         "usage": "verify",
+         "certificateFile": "/scenario/ca.pem"
+        }
+       ]
+      },
+      "xhttpSettings": {
+       "path": "/a"
+      }
+     }
+    }
+   }
+  },
+  {
+   "tag": "c-one",
+   "protocol": "vless",
+   "settings": {
+    "vnext": [
+     {
+      "address": "127.0.0.1",
+      "port": 31301,
+      "users": [
+       {
+        "id": "bf000d23-0752-40b4-affe-68f7707a9661",
+        "encryption": "none"
+       }
+      ]
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "xhttp",
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "example.com",
+     "certificates": [
+      {
+       "usage": "verify",
+       "certificateFile": "/scenario/ca.pem"
+      }
+     ]
+    },
+    "xhttpSettings": {
+     "path": "/a",
+     "mode": "stream-one"
+    }
+   }
+  },
+  {
+   "tag": "c-h3-stream",
+   "protocol": "vless",
+   "settings": {
+    "vnext": [
+     {
+      "address": "127.0.0.1",
+      "port": 31303,
+      "users": [
+       {
+        "id": "bf000d23-0752-40b4-affe-68f7707a9661",
+        "encryption": "none"
+       }
+      ]
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "xhttp",
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "example.com",
+     "certificates": [
+      {
+       "usage": "verify",
+       "certificateFile": "/scenario/ca.pem"
+      }
+     ],
+     "alpn": [
+      "h3"
+     ]
+    },
+    "xhttpSettings": {
+     "path": "/d",
+     "mode": "stream-up"
+    }
+   }
+  }
+ ],
+ "routing": {
+  "rules": [
+   {
+    "type": "field",
+    "inboundTag": [
+     "socks-c-plain"
+    ],
+    "outboundTag": "c-plain"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "socks-c-shaped"
+    ],
+    "outboundTag": "c-shaped"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "socks-c-h3"
+    ],
+    "outboundTag": "c-h3"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "socks-c-options"
+    ],
+    "outboundTag": "c-options"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "socks-c-multi"
+    ],
+    "outboundTag": "c-multi"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "socks-c-gun"
+    ],
+    "outboundTag": "c-gun"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "socks-c-download"
+    ],
+    "outboundTag": "c-download"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "socks-c-one"
+    ],
+    "outboundTag": "c-one"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "socks-c-h3-stream"
+    ],
+    "outboundTag": "c-h3-stream"
+   }
+  ]
+ }
+}

@@ -1,0 +1,16 @@
+inbounds:
+  shadowsocks:
+    shadowsocks:
+      listen: ":8388"
+      method: aes-256-gcm
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct
+
+reload:
+  connections: reroute_changed

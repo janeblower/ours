@@ -1,0 +1,37 @@
+[package]
+name = "ours-vless-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+ours-mod-vless = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "request"
+path = "fuzz_targets/request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vision_read"
+path = "fuzz_targets/vision_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vision_stream"
+path = "fuzz_targets/vision_stream.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,9 @@
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    { "type": "http", "tag": "http-in", "listen": "0.0.0.0", "listen_port": 7895, "users": [{ "username": "user", "password": "pass" }] }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "direct" }
+  ]
+}

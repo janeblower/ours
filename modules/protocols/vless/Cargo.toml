@@ -1,0 +1,68 @@
+[package]
+name = "ours-mod-vless"
+description = "The VLESS inbound and outbound of ours, with Vision and XUDP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-config.workspace = true
+ours-proto = { workspace = true, features = ["decoy", "fallback", "users"] }
+ours-wire = { workspace = true, features = ["addr", "cool", "uuid"] }
+ours-runtime.workspace = true
+ours-codec.workspace = true
+bytes.workspace = true
+memchr.workspace = true
+ours-vlessenc = { workspace = true, optional = true }
+rand_core.workspace = true
+getrandom.workspace = true
+ring.workspace = true
+ours-json.workspace = true
+ours-api.workspace = true
+ours-bufpool.workspace = true
+ours-net-sys.workspace = true
+ours-tls13.workspace = true
+ours-tls-options.workspace = true
+ours-transport-api.workspace = true
+tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
+
+[dev-dependencies]
+ours-mod-transport.workspace = true
+ours-mod-tls.workspace = true
+ours-mod-dial.workspace = true
+ours-mod-direct.workspace = true
+ours-testkit.workspace = true
+ours-mod-mux = { workspace = true, features = ["default"] }
+ours-native-config.workspace = true
+ours-mod-dispatch.workspace = true
+ours-mod-cache = { workspace = true, features = ["persistence"] }
+ours-tracker.workspace = true
+ours-kernel.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+ours-ktls-sys.workspace = true
+ours-mod-router.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+x25519-dalek.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["mux-cool", "tls", "mux", "mux-smux", "mux-yamux", "mux-h2", "mux-xray", "mux-brutal", "mux-padding", "vlessenc"]
+mux = []
+mux-smux = ["mux"]
+mux-yamux = ["mux"]
+mux-h2 = ["mux"]
+mux-xray = ["mux"]
+mux-brutal = ["mux"]
+mux-padding = ["mux"]
+vlessenc = ["dep:ours-vlessenc"]
+tls = ["ours-mod-tls/implementation"]
+unstable-ktls = ["tls", "ours-mod-tls/unstable-ktls", "ours-tls13/unstable-ktls"]
+mux-cool = []

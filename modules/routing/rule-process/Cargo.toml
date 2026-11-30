@@ -1,0 +1,26 @@
+[package]
+name = "ours-mod-rule-process"
+description = "Rule conditions on the process behind a connection: its executables and its user"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-api.workspace = true
+ours-codec.workspace = true
+ours-config.workspace = true
+ours-json.workspace = true
+ours-net-info.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+ours-mod-router = { workspace = true, features = ["rule-conditions", "rule-set-inline", "rule-set-local", "rule-set-binary"] }
+ours-dns-types.workspace = true
+ours-route-api.workspace = true
+
+[lints]
+workspace = true

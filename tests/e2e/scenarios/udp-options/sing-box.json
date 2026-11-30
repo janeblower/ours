@@ -1,0 +1,132 @@
+{
+  "log": {
+    "level": "info"
+  },
+  "inbounds": [
+    {
+      "type": "tproxy",
+      "tag": "tproxy-in",
+      "listen": "0.0.0.0",
+      "listen_port": 7895,
+      "udp_fragment": true
+    },
+    {
+      "type": "socks",
+      "tag": "allow",
+      "listen": "0.0.0.0",
+      "listen_port": 1080,
+      "udp_fragment": true
+    },
+    {
+      "type": "socks",
+      "tag": "deny-out",
+      "listen": "0.0.0.0",
+      "listen_port": 1081,
+      "udp_fragment": true
+    },
+    {
+      "type": "socks",
+      "tag": "default-out",
+      "listen": "0.0.0.0",
+      "listen_port": 1082,
+      "udp_fragment": true
+    },
+    {
+      "type": "socks",
+      "tag": "domain-ip",
+      "listen": "0.0.0.0",
+      "listen_port": 1083,
+      "udp_fragment": true
+    },
+    {
+      "type": "socks",
+      "tag": "domain-name",
+      "listen": "0.0.0.0",
+      "listen_port": 1084,
+      "udp_fragment": true
+    },
+    {
+      "type": "socks",
+      "tag": "deny-in",
+      "listen": "0.0.0.0",
+      "listen_port": 1085,
+      "udp_fragment": false
+    },
+    {
+      "type": "socks",
+      "tag": "proxy-hop",
+      "listen": "0.0.0.0",
+      "listen_port": 1086,
+      "udp_fragment": true
+    },
+    {
+      "type": "socks",
+      "tag": "hop-server",
+      "listen": "127.0.0.1",
+      "listen_port": 11080,
+      "udp_fragment": true
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "allow",
+      "udp_fragment": true
+    },
+    {
+      "type": "direct",
+      "tag": "deny",
+      "udp_fragment": false
+    },
+    {
+      "type": "direct",
+      "tag": "default"
+    },
+    {
+      "type": "socks",
+      "tag": "hop",
+      "server": "127.0.0.1",
+      "server_port": 11080,
+      "version": "5",
+      "udp_fragment": true
+    }
+  ],
+  "dns": {
+    "servers": [
+      {
+        "type": "udp",
+        "tag": "dns",
+        "server": "203.0.113.10"
+      }
+    ]
+  },
+  "route": {
+    "default_domain_resolver": "dns",
+    "rules": [
+      {
+        "inbound": "deny-out",
+        "outbound": "deny"
+      },
+      {
+        "inbound": "default-out",
+        "outbound": "default"
+      },
+      {
+        "inbound": "domain-ip",
+        "outbound": "allow",
+        "udp_connect": true,
+        "udp_disable_domain_unmapping": true
+      },
+      {
+        "inbound": "domain-name",
+        "outbound": "allow"
+      },
+      {
+        "inbound": "proxy-hop",
+        "outbound": "hop",
+        "udp_connect": true
+      }
+    ],
+    "final": "allow"
+  }
+}
