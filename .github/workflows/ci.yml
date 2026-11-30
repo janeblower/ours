@@ -62,6 +62,9 @@ jobs:
       # kTLS is unstable and out of the default build; its tests run apart so it does not rot.
       - run: python3 tests/run.py -- cargo test -p ours-mod-tls -p ours-tls13 -p ours-relay -p ours-mod-vless -p ours-mod-http --features unstable-ktls
       - run: python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
+      - uses: taiki-e/install-action@v2.90.4
+        with:
+          tool: cargo-hack
       - run: python3 tests/run.py -- python3 tests/features.py --crates
       - run: python3 tests/run.py -- cargo build -p ours
       - run: python3 tests/run.py -- python3 tests/dashboard/test_admin.py
