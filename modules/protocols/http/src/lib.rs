@@ -59,7 +59,12 @@ pub const MODULE: ours_api::Module = ours_api::Module {
         },
         ours_api::Provide::Schema {
             name: "inbounds.http",
-            schema: |_| ours_config::schema::inbound::<HTTPMixedInboundOptions>(),
+            schema: |_| {
+                ours_config::schema::without(
+                    ours_config::schema::inbound::<HTTPMixedInboundOptions>(),
+                    &["domain_resolver", "set_system_proxy"],
+                )
+            },
         },
         ours_api::Provide::Inbound {
             key: "http",

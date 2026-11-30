@@ -101,6 +101,7 @@ pub fn route(
             .map_err(|error| located(error, offset))?;
         let rules = decoded.written.clone();
         cx.sections.borrow_mut().insert("route.rules", decoded);
+        unreachable(cx, &written);
         // Each rule keeps the position of the first item it was written as; a rule written as
         // two items is followed by the next rule two items later.
         let starts: Vec<Option<usize>> = rules
@@ -156,6 +157,36 @@ pub fn route(
         .map_err(|error| located(error, offset))?;
     cx.sections.borrow_mut().insert("route", decoded);
     Ok(())
+}
+
+/// A rule that takes every connection leaves the rules after it and `final` without any.
+fn unreachable(cx: &Context, written: &[Node]) {
+    let Some(index) = written.iter().position(takes_every_connection) else {
+        return;
+    };
+    let after = if index + 1 == written.len() {
+        "`route.final` never applies"
+    } else {
+        "the rules after it and `route.final` never apply"
+    };
+    cx.warn(format!(
+        "route.rules[{index}] has no `match` and so takes every connection: {after}; write its `to` as `route.final`"
+    ));
+}
+
+fn takes_every_connection(rule: &Node) -> bool {
+    let Value::Object(members) = &rule.value else {
+        return false;
+    };
+    members.iter().any(|member| member.key == "to")
+        && members.iter().all(|member| {
+            member.key != "match"
+                || match &member.value.value {
+                    Value::Null => true,
+                    Value::Object(conditions) => conditions.is_empty(),
+                    _ => false,
+                }
+        })
 }
 
 enum Final {

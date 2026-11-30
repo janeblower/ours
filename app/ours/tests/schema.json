@@ -1,0 +1,3539 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ours configuration",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "version": {
+      "$ref": "#/$defs/version"
+    },
+    "log": {
+      "$ref": "#/$defs/log"
+    },
+    "ntp": {
+      "$ref": "#/$defs/ntp"
+    },
+    "certificate": {
+      "$ref": "#/$defs/certificate"
+    },
+    "network_namespaces": {
+      "$ref": "#/$defs/network_namespaces"
+    },
+    "http_clients": {
+      "$ref": "#/$defs/http_clients"
+    },
+    "inbounds": {
+      "$ref": "#/$defs/inbounds"
+    },
+    "outbounds": {
+      "$ref": "#/$defs/outbounds"
+    },
+    "endpoints": {
+      "$ref": "#/$defs/endpoints"
+    },
+    "groups": {
+      "$ref": "#/$defs/groups"
+    },
+    "subscriptions": {
+      "$ref": "#/$defs/subscriptions"
+    },
+    "rule_sets": {
+      "$ref": "#/$defs/rule_sets"
+    },
+    "route": {
+      "$ref": "#/$defs/route"
+    },
+    "dns": {
+      "$ref": "#/$defs/dns"
+    },
+    "adblock": {
+      "$ref": "#/$defs/adblock"
+    },
+    "reload": {
+      "$ref": "#/$defs/reload"
+    },
+    "runtime": {
+      "$ref": "#/$defs/runtime"
+    },
+    "cache": {
+      "$ref": "#/$defs/cache"
+    },
+    "admin": {
+      "$ref": "#/$defs/admin"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "version": {
+      "type": "integer",
+      "enum": [
+        1
+      ]
+    },
+    "dial": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "connect_timeout": {},
+        "detour": {},
+        "fallback_delay": {},
+        "fwmark": {},
+        "interface": {},
+        "netns": {},
+        "reuse_addr": {},
+        "interfaces": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "strategy": {},
+            "type": {},
+            "fallback": {}
+          },
+          "additionalProperties": false
+        },
+        "bind": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "inet4": {},
+            "inet6": {},
+            "no_port": {}
+          },
+          "additionalProperties": false
+        },
+        "udp": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "fragment": {}
+          },
+          "additionalProperties": false
+        },
+        "tcp": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "fast_open": {},
+            "multi_path": {},
+            "congestion": {},
+            "keep_alive": {
+              "anyOf": [
+                {
+                  "const": false
+                },
+                {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "idle": {},
+                    "interval": {}
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "log": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "disabled": {},
+        "level": {},
+        "output": {},
+        "format": {},
+        "timestamp": {}
+      },
+      "additionalProperties": false
+    },
+    "certificate": {},
+    "network_namespaces": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {}
+    },
+    "http_clients": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {}
+    },
+    "listener": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "interface": {},
+        "fwmark": {},
+        "reuse_addr": {},
+        "netns": {},
+        "tcp": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "fast_open": {},
+            "multi_path": {},
+            "congestion": {},
+            "keep_alive": {
+              "anyOf": [
+                {
+                  "const": false
+                },
+                {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "idle": {},
+                    "interval": {}
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "udp": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "timeout": {},
+            "fragment": {}
+          },
+          "additionalProperties": false
+        },
+        "first_request": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "timeout": {},
+            "limit": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "inbounds": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "anytls": {
+            "$ref": "#/$defs/inbounds.anytls"
+          },
+          "direct": {
+            "$ref": "#/$defs/inbounds.direct"
+          },
+          "http": {
+            "$ref": "#/$defs/inbounds.http"
+          },
+          "hysteria": {
+            "$ref": "#/$defs/inbounds.hysteria"
+          },
+          "hysteria2": {
+            "$ref": "#/$defs/inbounds.hysteria2"
+          },
+          "mtproto": {
+            "$ref": "#/$defs/inbounds.mtproto"
+          },
+          "shadowsocks": {
+            "$ref": "#/$defs/inbounds.shadowsocks"
+          },
+          "shadowtls": {
+            "$ref": "#/$defs/inbounds.shadowtls"
+          },
+          "socks": {
+            "$ref": "#/$defs/inbounds.socks"
+          },
+          "mixed": {
+            "$ref": "#/$defs/inbounds.mixed"
+          },
+          "tproxy": {
+            "$ref": "#/$defs/inbounds.tproxy"
+          },
+          "redirect": {
+            "$ref": "#/$defs/inbounds.redirect"
+          },
+          "tun": {
+            "$ref": "#/$defs/inbounds.tun"
+          },
+          "trojan": {
+            "$ref": "#/$defs/inbounds.trojan"
+          },
+          "tuic": {
+            "$ref": "#/$defs/inbounds.tuic"
+          },
+          "vless": {
+            "$ref": "#/$defs/inbounds.vless"
+          },
+          "listener": {
+            "$ref": "#/$defs/listener"
+          },
+          "reload": {}
+        },
+        "additionalProperties": false
+      }
+    },
+    "outbounds": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "anytls": {
+            "$ref": "#/$defs/outbounds.anytls"
+          },
+          "direct": {
+            "$ref": "#/$defs/outbounds.direct"
+          },
+          "http": {
+            "$ref": "#/$defs/outbounds.http"
+          },
+          "hysteria": {
+            "$ref": "#/$defs/outbounds.hysteria"
+          },
+          "hysteria2": {
+            "$ref": "#/$defs/outbounds.hysteria2"
+          },
+          "shadowsocks": {
+            "$ref": "#/$defs/outbounds.shadowsocks"
+          },
+          "shadowtls": {
+            "$ref": "#/$defs/outbounds.shadowtls"
+          },
+          "socks": {
+            "$ref": "#/$defs/outbounds.socks"
+          },
+          "trojan": {
+            "$ref": "#/$defs/outbounds.trojan"
+          },
+          "tuic": {
+            "$ref": "#/$defs/outbounds.tuic"
+          },
+          "vless": {
+            "$ref": "#/$defs/outbounds.vless"
+          },
+          "dial": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "connect_timeout": {},
+              "detour": {},
+              "fallback_delay": {},
+              "fwmark": {},
+              "interface": {},
+              "netns": {},
+              "reuse_addr": {},
+              "interfaces": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "strategy": {},
+                  "type": {},
+                  "fallback": {}
+                },
+                "additionalProperties": false
+              },
+              "bind": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "inet4": {},
+                  "inet6": {},
+                  "no_port": {}
+                },
+                "additionalProperties": false
+              },
+              "udp": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "fragment": {}
+                },
+                "additionalProperties": false
+              },
+              "tcp": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "fast_open": {},
+                  "multi_path": {},
+                  "congestion": {},
+                  "keep_alive": {
+                    "anyOf": [
+                      {
+                        "const": false
+                      },
+                      {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "idle": {},
+                          "interval": {}
+                        },
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "reload": {}
+        },
+        "additionalProperties": false
+      }
+    },
+    "endpoints": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "wireguard": {
+            "$ref": "#/$defs/endpoints.wireguard"
+          },
+          "dial": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "connect_timeout": {},
+              "detour": {},
+              "fallback_delay": {},
+              "fwmark": {},
+              "interface": {},
+              "netns": {},
+              "reuse_addr": {},
+              "interfaces": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "strategy": {},
+                  "type": {},
+                  "fallback": {}
+                },
+                "additionalProperties": false
+              },
+              "bind": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "inet4": {},
+                  "inet6": {},
+                  "no_port": {}
+                },
+                "additionalProperties": false
+              },
+              "udp": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "fragment": {}
+                },
+                "additionalProperties": false
+              },
+              "tcp": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "fast_open": {},
+                  "multi_path": {},
+                  "congestion": {},
+                  "keep_alive": {
+                    "anyOf": [
+                      {
+                        "const": false
+                      },
+                      {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "idle": {},
+                          "interval": {}
+                        },
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "reload": {}
+        },
+        "additionalProperties": false
+      }
+    },
+    "subscriptions": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "remote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "url": {
+                    "type": "string"
+                  },
+                  "update": {
+                    "type": "string"
+                  },
+                  "via": {
+                    "type": "string"
+                  },
+                  "headers": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "hwid": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "group": {},
+          "import_groups": {},
+          "rename": {
+            "type": "array",
+            "items": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "pattern": {
+                  "type": "string"
+                },
+                "to": {}
+              },
+              "additionalProperties": false
+            }
+          },
+          "include": {
+            "type": "string"
+          },
+          "exclude": {
+            "type": "string"
+          },
+          "protocols": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "patch": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "anytls": {
+                "$ref": "#/$defs/outbounds.anytls"
+              },
+              "direct": {
+                "$ref": "#/$defs/outbounds.direct"
+              },
+              "http": {
+                "$ref": "#/$defs/outbounds.http"
+              },
+              "hysteria": {
+                "$ref": "#/$defs/outbounds.hysteria"
+              },
+              "hysteria2": {
+                "$ref": "#/$defs/outbounds.hysteria2"
+              },
+              "shadowsocks": {
+                "$ref": "#/$defs/outbounds.shadowsocks"
+              },
+              "shadowtls": {
+                "$ref": "#/$defs/outbounds.shadowtls"
+              },
+              "socks": {
+                "$ref": "#/$defs/outbounds.socks"
+              },
+              "trojan": {
+                "$ref": "#/$defs/outbounds.trojan"
+              },
+              "tuic": {
+                "$ref": "#/$defs/outbounds.tuic"
+              },
+              "vless": {
+                "$ref": "#/$defs/outbounds.vless"
+              },
+              "dial": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "connect_timeout": {},
+                  "detour": {},
+                  "fallback_delay": {},
+                  "fwmark": {},
+                  "interface": {},
+                  "netns": {},
+                  "reuse_addr": {},
+                  "interfaces": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "strategy": {},
+                      "type": {},
+                      "fallback": {}
+                    },
+                    "additionalProperties": false
+                  },
+                  "bind": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "inet4": {},
+                      "inet6": {},
+                      "no_port": {}
+                    },
+                    "additionalProperties": false
+                  },
+                  "udp": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "fragment": {}
+                    },
+                    "additionalProperties": false
+                  },
+                  "tcp": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "fast_open": {},
+                      "multi_path": {},
+                      "congestion": {},
+                      "keep_alive": {
+                        "anyOf": [
+                          {
+                            "const": false
+                          },
+                          {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "idle": {},
+                              "interval": {}
+                            },
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              },
+              "reload": {},
+              "tls": {
+                "$ref": "#/$defs/tls"
+              },
+              "transport": {
+                "$ref": "#/$defs/transport"
+              },
+              "mux": {
+                "$ref": "#/$defs/mux.outbound"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "reload": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "connections": {}
+      },
+      "additionalProperties": false
+    },
+    "runtime": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "cpus": {},
+        "cpu_affinity": {},
+        "shards": {},
+        "stream_placement": {},
+        "quic_window_budget": {},
+        "zerocopy": {}
+      },
+      "additionalProperties": false
+    },
+    "admin": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "users": {
+          "type": "array",
+          "items": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "username": {},
+              "password_hash": {},
+              "role": {}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "tls": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "alpn": {},
+        "certificate": {},
+        "certificate_path": {},
+        "certificate_public_key_sha256": {},
+        "certificate_sha256": {},
+        "cipher_suites": {},
+        "curve_preferences": {},
+        "disable_sni": {},
+        "engine": {},
+        "handshake_timeout": {},
+        "insecure": {},
+        "key": {},
+        "key_path": {},
+        "max_version": {},
+        "min_version": {},
+        "sni": {},
+        "verify_names": {},
+        "reality": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "handshake": {},
+            "max_time_difference": {},
+            "mldsa65_seed": {},
+            "mldsa65_verify": {},
+            "private_key": {},
+            "public_key": {},
+            "short_id": {}
+          },
+          "additionalProperties": false
+        },
+        "utls": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "fingerprint": {}
+          },
+          "additionalProperties": false
+        },
+        "fragment": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "packet": {},
+            "record": {},
+            "fallback_delay": {}
+          },
+          "additionalProperties": false
+        },
+        "ktls": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "tx": {},
+            "rx": {}
+          },
+          "additionalProperties": false
+        },
+        "spoof": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "sni": {},
+            "method": {}
+          },
+          "additionalProperties": false
+        },
+        "client": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "certificate": {},
+            "certificate_path": {},
+            "key": {},
+            "key_path": {}
+          },
+          "additionalProperties": false
+        },
+        "client_auth": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "mode": {},
+            "certificate": {},
+            "certificate_path": {},
+            "public_key_sha256": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "cache": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "path": {},
+        "cache_id": {},
+        "rdrc_timeout": {},
+        "fakeip_flush_interval": {},
+        "store": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "fakeip",
+              "rdrc",
+              "dns"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "transport": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "http": {
+          "$ref": "#/$defs/transport.http"
+        },
+        "grpc": {
+          "$ref": "#/$defs/transport.grpc"
+        },
+        "httpupgrade": {
+          "$ref": "#/$defs/transport.httpupgrade"
+        },
+        "ws": {
+          "$ref": "#/$defs/transport.ws"
+        },
+        "xhttp": {
+          "$ref": "#/$defs/transport.xhttp"
+        }
+      },
+      "additionalProperties": false
+    },
+    "transport.http": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "host": {},
+        "path": {},
+        "method": {},
+        "headers": {},
+        "idle_timeout": {},
+        "ping_timeout": {},
+        "session_mode": {},
+        "session_per_shard": {},
+        "share_session": {}
+      },
+      "additionalProperties": false
+    },
+    "transport.grpc": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "service_name": {},
+        "idle_timeout": {},
+        "ping_timeout": {},
+        "permit_without_stream": {},
+        "session_mode": {},
+        "session_per_shard": {},
+        "share_session": {}
+      },
+      "additionalProperties": false
+    },
+    "transport.httpupgrade": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "host": {},
+        "path": {},
+        "headers": {}
+      },
+      "additionalProperties": false
+    },
+    "transport.ws": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "path": {},
+        "headers": {},
+        "max_early_data": {},
+        "early_data_header_name": {}
+      },
+      "additionalProperties": false
+    },
+    "transport.xhttp": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "host": {},
+        "path": {},
+        "headers": {},
+        "mode": {},
+        "http_version": {},
+        "no_grpc_header": {},
+        "no_sse_header": {},
+        "posts": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "max_bytes": {},
+            "max_buffered": {},
+            "min_interval": {}
+          },
+          "additionalProperties": false
+        },
+        "padding_obfs": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "key": {},
+            "header": {},
+            "placement": {},
+            "method": {}
+          },
+          "additionalProperties": false
+        },
+        "uplink": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "method": {},
+            "data_placement": {},
+            "data_key": {},
+            "chunk_size": {}
+          },
+          "additionalProperties": false
+        },
+        "session": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "placement": {},
+            "key": {},
+            "table": {},
+            "length": {}
+          },
+          "additionalProperties": false
+        },
+        "seq": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "placement": {},
+            "key": {}
+          },
+          "additionalProperties": false
+        },
+        "padding": {},
+        "h2": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "max_concurrent_streams": {},
+            "stream_window": {},
+            "connection_window": {},
+            "max_frame_size": {}
+          },
+          "additionalProperties": false
+        },
+        "download": {},
+        "xmux": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "max_concurrency": {},
+            "max_connections": {},
+            "max_reuse_times": {},
+            "max_request_times": {},
+            "max_reusable": {},
+            "keep_alive_period": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "ntp": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "interval": {},
+        "write_to_system": {},
+        "server": {},
+        "dial": {
+          "$ref": "#/$defs/dial"
+        }
+      },
+      "additionalProperties": false
+    },
+    "mux.inbound": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "padding": {},
+        "brutal": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "up_mbps": {},
+            "down_mbps": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "mux.outbound": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "h2mux": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "max_connections": {},
+            "min_streams": {},
+            "max_streams": {},
+            "padding": {},
+            "brutal": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "up_mbps": {},
+                "down_mbps": {}
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "smux": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "max_connections": {},
+            "min_streams": {},
+            "max_streams": {},
+            "padding": {},
+            "brutal": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "up_mbps": {},
+                "down_mbps": {}
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "yamux": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "max_connections": {},
+            "min_streams": {},
+            "max_streams": {},
+            "padding": {},
+            "brutal": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "up_mbps": {},
+                "down_mbps": {}
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "route": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "find_process": {},
+        "find_neighbor": {},
+        "dhcp_lease_files": {},
+        "auto_detect_interface": {},
+        "override_android_vpn": {},
+        "tcp_half_close_timeout": {},
+        "default_http_client": {},
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "match": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "inbound": {},
+                  "ip_version": {},
+                  "network": {},
+                  "auth_user": {},
+                  "protocol": {},
+                  "client": {},
+                  "domain": {},
+                  "domain_suffix": {},
+                  "domain_keyword": {},
+                  "domain_regex": {},
+                  "geosite": {},
+                  "source_geoip": {},
+                  "geoip": {},
+                  "source_ip_cidr": {},
+                  "source_ip_is_private": {},
+                  "ip_cidr": {},
+                  "ip_is_private": {},
+                  "source_port": {},
+                  "source_port_range": {},
+                  "port": {},
+                  "port_range": {},
+                  "network_type": {},
+                  "source_mac_address": {},
+                  "source_hostname": {},
+                  "rule_set": {},
+                  "rule_set_ip_cidr_match_source": {},
+                  "geoip": {},
+                  "geosite": {},
+                  "process_name": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
+                  },
+                  "process_path": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
+                  },
+                  "process_path_regex": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
+                  },
+                  "user": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
+                  },
+                  "user_id": {},
+                  "any": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "all": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "not": {}
+                },
+                "additionalProperties": false
+              },
+              "do": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "sniff",
+                      "resolve"
+                    ]
+                  },
+                  {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "sniff": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "protocols": {},
+                          "timeout": {}
+                        },
+                        "additionalProperties": false
+                      },
+                      "resolve": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "timeout": {},
+                          "strategy": {},
+                          "rewrite_ttl": {},
+                          "client_subnet": {},
+                          "cache": {
+                            "anyOf": [
+                              {
+                                "const": false
+                              },
+                              {
+                                "const": true
+                              },
+                              {
+                                "type": [
+                                  "object",
+                                  "null"
+                                ],
+                                "properties": {
+                                  "optimistic": {}
+                                },
+                                "additionalProperties": false
+                              }
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "options": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "fallback_delay": {},
+                          "reload": {},
+                          "override": {},
+                          "interfaces": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "strategy": {},
+                              "type": {},
+                              "fallback": {}
+                            },
+                            "additionalProperties": false
+                          },
+                          "udp": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "timeout": {},
+                              "connect": {},
+                              "disable_domain_unmapping": {}
+                            },
+                            "additionalProperties": false
+                          },
+                          "tls": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "fragment": {
+                                "type": [
+                                  "object",
+                                  "null"
+                                ],
+                                "properties": {
+                                  "packet": {},
+                                  "record": {},
+                                  "fallback_delay": {}
+                                },
+                                "additionalProperties": false
+                              },
+                              "spoof": {
+                                "type": [
+                                  "object",
+                                  "null"
+                                ],
+                                "properties": {
+                                  "sni": {},
+                                  "method": {}
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "to": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "block",
+                      "hijack-dns",
+                      "bypass"
+                    ]
+                  },
+                  {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "outbound": {
+                        "type": "string"
+                      },
+                      "group": {
+                        "type": "string"
+                      },
+                      "block": {
+                        "enum": [
+                          "default",
+                          "drop",
+                          "reply"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "final": {
+          "anyOf": [
+            {
+              "enum": [
+                "block",
+                "hijack-dns",
+                "bypass"
+              ]
+            },
+            {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "outbound": {
+                  "type": "string"
+                },
+                "group": {
+                  "type": "string"
+                },
+                "block": {
+                  "enum": [
+                    "default",
+                    "drop",
+                    "reply"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "dial": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "interface": {},
+            "fwmark": {},
+            "fallback_delay": {},
+            "interfaces": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "strategy": {},
+                "type": {},
+                "fallback": {}
+              },
+              "additionalProperties": false
+            },
+            "tcp": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "congestion": {}
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "rule_sets": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "remote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "url": {},
+                  "initial_path": {},
+                  "http_client": {},
+                  "update": {},
+                  "via": {},
+                  "format": {},
+                  "category": {}
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "path": {},
+                  "format": {},
+                  "category": {}
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "inline": {
+            "type": "array",
+            "items": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "query_type": {},
+                "network": {},
+                "domain": {},
+                "domain_suffix": {},
+                "domain_keyword": {},
+                "domain_regex": {},
+                "source_ip_cidr": {},
+                "ip_cidr": {},
+                "source_port": {},
+                "source_port_range": {},
+                "port": {},
+                "port_range": {},
+                "process_name": {},
+                "process_path": {},
+                "process_path_regex": {},
+                "network_type": {},
+                "geoip": {},
+                "geosite": {},
+                "any": {
+                  "type": "array",
+                  "items": {}
+                },
+                "all": {
+                  "type": "array",
+                  "items": {}
+                },
+                "not": {}
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "dns": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "reverse_mapping": {},
+        "strategy": {},
+        "timeout": {},
+        "client_subnet": {},
+        "strategy": {},
+        "timeout": {},
+        "client_subnet": {},
+        "upstreams": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "headers": {},
+              "method": {},
+              "path": {},
+              "udp": {
+                "type": "string"
+              },
+              "tcp": {
+                "type": "string"
+              },
+              "dot": {
+                "type": "string"
+              },
+              "https": {
+                "type": "string"
+              },
+              "quic": {
+                "type": "string"
+              },
+              "h3": {
+                "type": "string"
+              },
+              "local": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "prefer_go": {},
+                  "neighbor_domain": {}
+                },
+                "additionalProperties": false
+              },
+              "hosts": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "path": {},
+                  "predefined": {}
+                },
+                "additionalProperties": false
+              },
+              "mdns": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "prefer_go": {},
+                  "neighbor_domain": {},
+                  "interface": {}
+                },
+                "additionalProperties": false
+              },
+              "via": {
+                "type": "string"
+              },
+              "bootstrap": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "timeout": {},
+                      "strategy": {},
+                      "rewrite_ttl": {},
+                      "client_subnet": {},
+                      "upstream": {
+                        "type": "string"
+                      },
+                      "cache": {
+                        "anyOf": [
+                          {
+                            "const": false
+                          },
+                          {
+                            "const": true
+                          },
+                          {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "optimistic": {}
+                            },
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "tls": {
+                "$ref": "#/$defs/tls"
+              },
+              "dial": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "connect_timeout": {},
+                  "detour": {},
+                  "domain_strategy": {},
+                  "fallback_delay": {},
+                  "fwmark": {},
+                  "interface": {},
+                  "netns": {},
+                  "reuse_addr": {},
+                  "interfaces": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "strategy": {},
+                      "type": {},
+                      "fallback": {}
+                    },
+                    "additionalProperties": false
+                  },
+                  "bind": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "inet4": {},
+                      "inet6": {},
+                      "no_port": {}
+                    },
+                    "additionalProperties": false
+                  },
+                  "udp": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "fragment": {}
+                    },
+                    "additionalProperties": false
+                  },
+                  "tcp": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "fast_open": {},
+                      "multi_path": {},
+                      "congestion": {},
+                      "keep_alive": {
+                        "anyOf": [
+                          {
+                            "const": false
+                          },
+                          {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "idle": {},
+                              "interval": {}
+                            },
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              },
+              "skip_adblock": {}
+            },
+            "additionalProperties": false
+          }
+        },
+        "bootstrap": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "timeout": {},
+                "strategy": {},
+                "rewrite_ttl": {},
+                "client_subnet": {},
+                "upstream": {
+                  "type": "string"
+                },
+                "cache": {
+                  "anyOf": [
+                    {
+                      "const": false
+                    },
+                    {
+                      "const": true
+                    },
+                    {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "optimistic": {}
+                      },
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "fakeip": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "inet4": {},
+            "inet6": {}
+          },
+          "additionalProperties": false
+        },
+        "listen": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "match": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "inbound": {},
+                  "ip_version": {},
+                  "query_type": {},
+                  "query_client_subnet": {},
+                  "query_dnssec": {},
+                  "network": {},
+                  "auth_user": {},
+                  "protocol": {},
+                  "domain": {},
+                  "domain_suffix": {},
+                  "domain_keyword": {},
+                  "domain_regex": {},
+                  "source_ip_cidr": {},
+                  "source_ip_is_private": {},
+                  "source_port": {},
+                  "source_port_range": {},
+                  "port": {},
+                  "port_range": {},
+                  "outbound": {},
+                  "network_type": {},
+                  "source_mac_address": {},
+                  "source_hostname": {},
+                  "rule_set": {},
+                  "rule_set_ip_cidr_match_source": {},
+                  "geosite": {},
+                  "source_geoip": {},
+                  "geoip": {},
+                  "geoip": {},
+                  "geosite": {},
+                  "process_name": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
+                  },
+                  "process_path": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
+                  },
+                  "process_path_regex": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
+                  },
+                  "user": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
+                  },
+                  "user_id": {},
+                  "any": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "all": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "not": {}
+                },
+                "additionalProperties": false
+              },
+              "do": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "fakeip"
+                    ]
+                  },
+                  {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "options": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "timeout": {},
+                          "strategy": {},
+                          "rewrite_ttl": {},
+                          "client_subnet": {},
+                          "remove_client_subnet": {},
+                          "cache": {
+                            "anyOf": [
+                              {
+                                "const": false
+                              },
+                              {
+                                "const": true
+                              },
+                              {
+                                "type": [
+                                  "object",
+                                  "null"
+                                ],
+                                "properties": {
+                                  "optimistic": {}
+                                },
+                                "additionalProperties": false
+                              }
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "to": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "block"
+                    ]
+                  },
+                  {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "upstream": {
+                        "type": "string"
+                      },
+                      "block": {
+                        "enum": [
+                          "default",
+                          "drop"
+                        ]
+                      },
+                      "skip_adblock": {}
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "final": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "upstream": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "cache": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "capacity": {},
+            "optimistic": {},
+            "disabled": {},
+            "disable_expire": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "adblock": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {},
+        "block_response": {
+          "anyOf": [
+            {
+              "enum": [
+                "null_ip",
+                "nxdomain",
+                "refused"
+              ]
+            },
+            {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "ip": {}
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "blocked_ttl": {},
+        "check_answers": {},
+        "enforce_on_route": {},
+        "lists": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "url": {},
+                  "update": {},
+                  "via": {},
+                  "path": {},
+                  "enabled": {}
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "allow_lists": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "url": {},
+                  "update": {},
+                  "via": {},
+                  "path": {},
+                  "enabled": {}
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "clients": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "match": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "source": {},
+                  "inbound": {},
+                  "user": {}
+                },
+                "additionalProperties": false
+              },
+              "lists": {},
+              "enabled": {}
+            },
+            "additionalProperties": false
+          }
+        },
+        "stats": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "retention": {},
+            "path": {}
+          },
+          "additionalProperties": false
+        },
+        "log": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "size": {},
+            "file": {},
+            "anonymize_client": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "groups": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "interrupt_exist_connections": {},
+          "members": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "match": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "match": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "rank": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "manual": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "default": {}
+                    },
+                    "additionalProperties": false
+                  },
+                  "order": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "pick": {},
+                      "spread": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "sticky": {
+                                "type": [
+                                  "object",
+                                  "null"
+                                ],
+                                "properties": {
+                                  "ttl": {
+                                    "type": "string"
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "probe": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "url": {},
+                          "interval": {},
+                          "idle_timeout": {},
+                          "tolerance": {},
+                          "recovery": {}
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "delay": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "pick": {},
+                      "spread": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "sticky": {
+                                "type": [
+                                  "object",
+                                  "null"
+                                ],
+                                "properties": {
+                                  "ttl": {
+                                    "type": "string"
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "probe": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "url": {},
+                          "interval": {},
+                          "idle_timeout": {},
+                          "tolerance": {},
+                          "recovery": {}
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "stable": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "samples": {},
+                      "max_failures": {},
+                      "pick": {},
+                      "spread": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "sticky": {
+                                "type": [
+                                  "object",
+                                  "null"
+                                ],
+                                "properties": {
+                                  "ttl": {
+                                    "type": "string"
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "probe": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "url": {},
+                          "interval": {},
+                          "idle_timeout": {},
+                          "tolerance": {},
+                          "recovery": {}
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "reload": {}
+        },
+        "additionalProperties": false
+      }
+    },
+    "inbounds.anytls": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "detour": {},
+        "users": {},
+        "padding_scheme": {},
+        "tls": {
+          "$ref": "#/$defs/tls"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outbounds.anytls": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "server": {},
+        "password": {},
+        "client_metadata": {},
+        "idle_session": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "check_interval": {},
+            "timeout": {},
+            "min": {}
+          },
+          "additionalProperties": false
+        },
+        "tls": {
+          "$ref": "#/$defs/tls"
+        }
+      },
+      "additionalProperties": false
+    },
+    "inbounds.direct": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "detour": {},
+        "network": {},
+        "override": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outbounds.direct": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "override_address": {},
+        "override_port": {},
+        "proxy_protocol": {}
+      },
+      "additionalProperties": false
+    },
+    "inbounds.http": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "detour": {},
+        "users": {},
+        "tls": {
+          "$ref": "#/$defs/tls"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outbounds.http": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "server": {},
+        "username": {},
+        "password": {},
+        "path": {},
+        "headers": {},
+        "tls": {
+          "$ref": "#/$defs/tls"
+        }
+      },
+      "additionalProperties": false
+    },
+    "inbounds.hysteria": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "detour": {},
+        "up": {},
+        "up_mbps": {},
+        "down": {},
+        "down_mbps": {},
+        "users": {},
+        "recv_window_conn": {},
+        "recv_window_client": {},
+        "max_conn_client": {},
+        "disable_mtu_discovery": {},
+        "quic": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "idle_timeout": {},
+            "keep_alive_period": {},
+            "stream_receive_window": {},
+            "connection_receive_window": {},
+            "max_concurrent_streams": {},
+            "initial_packet_size": {},
+            "disable_path_mtu_discovery": {}
+          },
+          "additionalProperties": false
+        },
+        "obfs": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "xplus": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "password": {}
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "tls": {
+          "$ref": "#/$defs/tls"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outbounds.hysteria": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "server": {},
+        "up": {},
+        "up_mbps": {},
+        "down": {},
+        "down_mbps": {},
+        "auth": {},
+        "auth_str": {},
+        "recv_window_conn": {},
+        "recv_window": {},
+        "disable_mtu_discovery": {},
+        "network": {},
+        "hop": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "ports": {},
+            "interval": {}
+          },
+          "additionalProperties": false
+        },
+        "quic": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "idle_timeout": {},
+            "keep_alive_period": {},
+            "stream_receive_window": {},
+            "connection_receive_window": {},
+            "max_concurrent_streams": {},
+            "initial_packet_size": {},
+            "disable_path_mtu_discovery": {}
+          },
+          "additionalProperties": false
+        },
+        "obfs": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "xplus": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "password": {}
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "tls": {
+          "$ref": "#/$defs/tls"
+        }
+      },
+      "additionalProperties": false
+    },
+    "inbounds.hysteria2": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "detour": {},
+        "up_mbps": {},
+        "down_mbps": {},
+        "users": {},
+        "ignore_client_bandwidth": {},
+        "masquerade": {},
+        "bbr_profile": {},
+        "brutal_debug": {},
+        "realm": {},
+        "quic": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "idle_timeout": {},
+            "keep_alive_period": {},
+            "stream_receive_window": {},
+            "connection_receive_window": {},
+            "max_concurrent_streams": {},
+            "initial_packet_size": {},
+            "disable_path_mtu_discovery": {}
+          },
+          "additionalProperties": false
+        },
+        "obfs": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "salamander": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "password": {}
+              },
+              "additionalProperties": false
+            },
+            "gecko": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "password": {},
+                "min_packet_size": {},
+                "max_packet_size": {}
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "tls": {
+          "$ref": "#/$defs/tls"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outbounds.hysteria2": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "server": {},
+        "up_mbps": {},
+        "down_mbps": {},
+        "password": {},
+        "network": {},
+        "bbr_profile": {},
+        "brutal_debug": {},
+        "disable_chrome_parrot": {},
+        "realm": {},
+        "hop": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "ports": {},
+            "interval": {},
+            "interval_max": {}
+          },
+          "additionalProperties": false
+        },
+        "quic": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "idle_timeout": {},
+            "keep_alive_period": {},
+            "stream_receive_window": {},
+            "connection_receive_window": {},
+            "max_concurrent_streams": {},
+            "initial_packet_size": {},
+            "disable_path_mtu_discovery": {}
+          },
+          "additionalProperties": false
+        },
+        "obfs": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "salamander": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "password": {}
+              },
+              "additionalProperties": false
+            },
+            "gecko": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "password": {},
+                "min_packet_size": {},
+                "max_packet_size": {}
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "tls": {
+          "$ref": "#/$defs/tls"
+        }
+      },
+      "additionalProperties": false
+    },
+    "inbounds.mtproto": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "detour": {},
+        "users": {},
+        "ipv6": {},
+        "fallbacks": {
+          "type": "array",
+          "items": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "server": {},
+              "name": {
+                "type": "string"
+              },
+              "alpn": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "xver": {}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "inbounds.shadowsocks": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "detour": {},
+        "network": {},
+        "method": {},
+        "password": {},
+        "users": {},
+        "mux": {
+          "$ref": "#/$defs/mux.inbound"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outbounds.shadowsocks": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "server": {},
+        "method": {},
+        "password": {},
+        "plugin": {},
+        "network": {},
+        "udp_over_tcp": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "version": {}
+          },
+          "additionalProperties": false
+        },
+        "plugin": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "plugin": {}
+          },
+          "additionalProperties": false
+        },
+        "mux": {
+          "$ref": "#/$defs/mux.outbound"
+        }
+      },
+      "additionalProperties": false
+    },
+    "inbounds.shadowtls": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "detour": {},
+        "version": {},
+        "password": {},
+        "users": {},
+        "strict_mode": {},
+        "wildcard_sni": {},
+        "handshake": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "server": {
+              "type": "string"
+            },
+            "dial": {
+              "$ref": "#/$defs/dial"
+            },
+            "by_sni": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "server": {
+                    "type": "string"
+                  },
+                  "dial": {
+                    "$ref": "#/$defs/dial"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "outbounds.shadowtls": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "server": {},
+        "version": {},
+        "password": {},
+        "tls": {
+          "$ref": "#/$defs/tls"
+        }
+      },
+      "additionalProperties": false
+    },
+    "inbounds.socks": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "detour": {},
+        "users": {}
+      },
+      "additionalProperties": false
+    },
+    "outbounds.socks": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "server": {},
+        "version": {},
+        "username": {},
+        "password": {},
+        "network": {},
+        "udp_over_tcp": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "version": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "inbounds.mixed": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "detour": {},
+        "users": {},
+        "tls": {
+          "$ref": "#/$defs/tls"
+        }
+      },
+      "additionalProperties": false
+    },
+    "inbounds.tproxy": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "detour": {},
+        "network": {},
+        "nat": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "mapping": {},
+            "filtering": {},
+            "max_flows": {}
+          },
+          "additionalProperties": false
+        },
+        "auto_nft": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "interfaces": {},
+            "capture": {},
+            "router": {},
+            "dns": {},
+            "exclude": {},
+            "fakeip_for_direct": {},
+            "mark": {},
+            "route_table": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "inbounds.redirect": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {}
+      },
+      "additionalProperties": false
+    },
+    "inbounds.tun": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "interface_name": {},
+        "mtu": {},
+        "address": {},
+        "dns_mode": {},
+        "dns_address": {},
+        "auto_route": {},
+        "iproute2_table_index": {},
+        "iproute2_rule_index": {},
+        "auto_redirect": {},
+        "auto_redirect_input_mark": {},
+        "auto_redirect_output_mark": {},
+        "auto_redirect_reset_mark": {},
+        "auto_redirect_nfqueue": {},
+        "auto_redirect_iproute2_fallback_rule_index": {},
+        "exclude_mptcp": {},
+        "loopback_address": {},
+        "strict_route": {},
+        "route_address": {},
+        "route_exclude_address": {},
+        "include_interface": {},
+        "exclude_interface": {},
+        "include_uid": {},
+        "include_uid_range": {},
+        "exclude_uid": {},
+        "exclude_uid_range": {},
+        "include_mac_address": {},
+        "exclude_mac_address": {},
+        "udp_timeout": {},
+        "stack": {},
+        "nat": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "mapping": {},
+            "filtering": {},
+            "max_flows": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "inbounds.trojan": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "detour": {},
+        "users": {},
+        "fallbacks": {
+          "type": "array",
+          "items": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "server": {},
+              "name": {
+                "type": "string"
+              },
+              "alpn": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "xver": {}
+            },
+            "additionalProperties": false
+          }
+        },
+        "tls": {
+          "$ref": "#/$defs/tls"
+        },
+        "transport": {
+          "$ref": "#/$defs/transport"
+        },
+        "mux": {
+          "$ref": "#/$defs/mux.inbound"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outbounds.trojan": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "server": {},
+        "password": {},
+        "network": {},
+        "tls": {
+          "$ref": "#/$defs/tls"
+        },
+        "transport": {
+          "$ref": "#/$defs/transport"
+        },
+        "mux": {
+          "$ref": "#/$defs/mux.outbound"
+        }
+      },
+      "additionalProperties": false
+    },
+    "inbounds.tuic": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "listen": {},
+        "detour": {},
+        "users": {},
+        "congestion_control": {},
+        "auth_timeout": {},
+        "zero_rtt_handshake": {},
+        "heartbeat": {},
+        "quic": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "idle_timeout": {},
+            "keep_alive_period": {},
+            "stream_receive_window": {},
+            "connection_receive_window": {},
+            "max_concurrent_streams": {},
+            "initial_packet_size": {},
+            "disable_path_mtu_discovery": {}
+          },
+          "additionalProperties": false
+        },
+        "tls": {
+          "$ref": "#/$defs/tls"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outbounds.tuic": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "server": {},
+        "uuid": {},
+        "password": {},
+        "congestion_control": {},
+        "zero_rtt_handshake": {},
+        "heartbeat": {},
+        "network": {},
+        "quic": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "idle_timeout": {},
+            "keep_alive_period": {},
+            "stream_receive_window": {},
+            "connection_receive_window": {},
+            "max_concurrent_streams": {},
+            "initial_packet_size": {},
+            "disable_path_mtu_discovery": {}
+          },
+          "additionalProperties": false
+        },
+        "relay": {
+          "enum": [
+            "native",
+            "quic",
+            "stream"
+          ]
+        },
+        "tls": {
+          "$ref": "#/$defs/tls"
+        }
+      },
+      "additionalProperties": false
+    },
+    "endpoints.wireguard": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "system": {},
+        "name": {},
+        "mtu": {},
+        "address": {},
+        "private_key": {},
+        "listen_port": {},
+        "peers": {},
+        "udp_timeout": {},
+        "udp_mapping": {},
+        "udp_filtering": {},
+        "udp_nat_max": {},
+        "workers": {},
+        "on_demand": {},
+        "mode": {},
+        "ciphers": {},
+        "awg": {},
+        "config_file": {},
+        "listen": {},
+        "public_endpoint": {}
+      },
+      "additionalProperties": false
+    },
+    "inbounds.vless": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "decryption": {},
+        "listen": {},
+        "detour": {},
+        "users": {},
+        "fallbacks": {
+          "type": "array",
+          "items": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "server": {},
+              "name": {
+                "type": "string"
+              },
+              "alpn": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "xver": {}
+            },
+            "additionalProperties": false
+          }
+        },
+        "tls": {
+          "$ref": "#/$defs/tls"
+        },
+        "transport": {
+          "$ref": "#/$defs/transport"
+        },
+        "mux": {
+          "$ref": "#/$defs/mux.inbound"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outbounds.vless": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "server": {},
+        "uuid": {},
+        "flow": {},
+        "network": {},
+        "packet_encoding": {},
+        "encryption": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "key": {},
+                "cipher": {}
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "tls": {
+          "$ref": "#/$defs/tls"
+        },
+        "transport": {
+          "$ref": "#/$defs/transport"
+        },
+        "mux": {
+          "$ref": "#/$defs/mux.outbound"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

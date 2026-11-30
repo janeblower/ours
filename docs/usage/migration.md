@@ -28,6 +28,7 @@ inbound or outbound, `action` and `outbound` in a rule, a list instead of a mapp
 | `server` + `server_port`, `listen` + `listen_port` | One `host:port` string: `server: de.example.com:443`, `listen: 127.0.0.1:1080` |
 | `"listen": "::"` | `listen: :1080` — all addresses |
 | `bind_interface`, `routing_mark`, `tcp_fast_open` on an inbound | The [`listener`](blocks/listen.md) block next to the protocol block |
+| `"udp_timeout": 300` (seconds) | `listener: {udp: {timeout: 5m}}` — a duration always has its unit |
 | Dial fields of an outbound (`detour`, `bind_interface`, `routing_mark`, `connect_timeout`, …) | The [`dial`](blocks/dial.md) block: `interface`, `fwmark`, `detour` |
 | `tls.server_name` | `tls.sni`; `tls`, `transport`, `multiplex` are written inside the protocol block, and `multiplex` is `mux` |
 | `transport: {"type": "ws", …}` | `transport: {ws: {…}}` — the kind is a key too |
@@ -127,7 +128,7 @@ a version 5 UUID of the text (as sing-box and Xray do). `check` and startup warn
 ## Format version and renames
 
 The ours format has a version number, the top-level field `version` (currently `1`; without the
-field, the file is read as the current version; see
+field, the file is read as version `1`; see
 [Configuration](config/README.md#format-version)). The compatibility rules:
 
 - A file of a newer version than the build understands is not loaded: ``configuration format

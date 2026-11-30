@@ -323,6 +323,10 @@ impl Names {
 
     /// The closest name of `kind`, or of either kind, to a misspelt one.
     fn hint(&self, name: &str, kind: Option<Kind>) -> String {
+        if name == "defaults" {
+            return ": `defaults` in `outbounds` is not an outbound but the blocks every outbound shares"
+                .to_string();
+        }
         let names = self
             .order
             .iter()

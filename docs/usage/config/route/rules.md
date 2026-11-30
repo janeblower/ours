@@ -26,6 +26,9 @@ route:
 `do` and `to` in one rule are an error, as is a rule without either. A rule has no other keys:
 `action`, `outbound`, `type`, `mode`, `invert` from sing-box are an error with a hint.
 
+A `to` rule without `match` takes every connection, so the rules after it and `final` never apply:
+`check` and startup warn about it. Such a rule is `final`: write its `to` there.
+
 Actions are in [Actions](actions.md), conditions in [Conditions](conditions.md).
 
 ## How conditions combine

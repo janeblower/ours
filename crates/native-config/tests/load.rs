@@ -872,3 +872,73 @@ fn the_first_bad_rule_set_name_is_reported() {
         assert!(error.contains("`a/b`"), "{error}");
     }
 }
+
+fn warnings(source: &str) -> Vec<String> {
+    ours_native_config::load_with(source, &decoders())
+        .unwrap_or_else(|error| panic!("{}", error.located(source.as_bytes())))
+        .warnings
+}
+
+/// A rule without `match` takes every connection: what follows it, `final` included, is dead.
+#[test]
+fn a_rule_that_takes_every_connection_is_told() {
+    let rules = |rules: &str| {
+        format!(
+            "outbounds:\n  direct:\n    direct:\nroute:\n  rules:\n{rules}  final:\n    outbound: direct\n"
+        )
+    };
+    let last = warnings(&rules("    - to: block\n"));
+    assert!(
+        last.iter().any(|warning| warning.contains("route.rules[0]")
+            && warning.contains("`route.final` never applies")),
+        "{last:?}"
+    );
+    let before = warnings(&rules(
+        "    - match: {}\n      to: block\n    - match: {port: 80}\n      to: {outbound: direct}\n",
+    ));
+    assert!(
+        before
+            .iter()
+            .any(|warning| warning.contains("the rules after it")),
+        "{before:?}"
+    );
+    let matched = warnings(&rules(
+        "    - match: {port: 80}\n      to: block\n    - do: sniff\n",
+    ));
+    assert!(matched.is_empty(), "{matched:?}");
+}
+
+/// `defaults` is not an outbound, and a reference to it says so.
+#[test]
+fn a_reference_to_defaults_names_what_it_is() {
+    let error = load_text(
+        "outbounds:\n  defaults:\n    dial: {}\n  direct:\n    direct:\nroute:\n  final:\n    outbound: defaults\n",
+    )
+    .unwrap_err();
+    assert!(error.contains("blocks every outbound shares"), "{error}");
+}
+
+/// A duration has its unit everywhere, the UDP timeout of an inbound too.
+#[test]
+fn the_udp_timeout_takes_its_unit() {
+    let inbound = |timeout: &str| {
+        format!(
+            "inbounds:\n  in:\n    socks:\n      listen: 127.0.0.1:1080\n    listener:\n      udp:\n        timeout: {timeout}\n{MINIMAL}"
+        )
+    };
+    load_text(&inbound("30s")).unwrap();
+    let error = load_text(&inbound("30")).unwrap_err();
+    assert!(error.contains("write `30s`"), "{error}");
+    assert!(load_text(&inbound("-5")).is_err());
+}
+
+/// A bare `5` in YAML is a number: the SOCKS version takes it as well as `"5"`.
+#[test]
+fn the_socks_version_is_a_number_or_a_string() {
+    for version in ["5", "\"5\"", "4", "\"4a\""] {
+        load_text(&format!(
+            "outbounds:\n  p:\n    socks:\n      server: 127.0.0.1:1080\n      version: {version}\nroute:\n  final:\n    outbound: p\n"
+        ))
+        .unwrap_or_else(|error| panic!("version {version}: {error}"));
+    }
+}

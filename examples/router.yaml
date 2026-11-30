@@ -1,4 +1,5 @@
 # An explicit local proxy that accepts web traffic and rejects other destinations.
+version: 1
 inbounds:
   local:
     mixed:
@@ -12,6 +13,4 @@ route:
         port: [80, 443]
       to:
         outbound: internet
-    - to: block
-  final:
-    outbound: internet
+  final: block

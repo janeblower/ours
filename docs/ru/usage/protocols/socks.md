@@ -23,7 +23,7 @@ SOCKS4, SOCKS4a и SOCKS5. Совместим с `socks` sing-box.
 | Поле | Тип | По умолчанию | Значение |
 |---|---|---|---|
 | `server` | `host:port` | обязательно | Адрес SOCKS-сервера |
-| `version` | `"4"`, `"4a"`, `"5"` | `"5"` | Версия протокола |
+| `version` | `4`, `"4a"`, `5` (число или строка) | `5` | Версия протокола |
 | `username`, `password` | строка | — | Аутентификация (SOCKS4 — только `username`) |
 | `network` | `tcp`, `udp` или список | оба | Что пропускать через этот outbound |
 | `udp_over_tcp` | блок | — | UDP внутри TCP: [udp_over_tcp](../blocks/udp_over_tcp.md) |

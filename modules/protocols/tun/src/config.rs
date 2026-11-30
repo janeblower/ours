@@ -94,7 +94,14 @@ pub fn decode(node: &ours_json::Node) -> Result<Decoded> {
 /// The block in the schema, as [`decode`] reads it.
 pub fn schema(_: &ours_api::config::Decoders) -> Value {
     use ours_config::schema::{block, fields_of, with};
-    let names = fields_of::<TunInboundOptions>(&["udp_mapping", "udp_filtering", "udp_nat_max"]);
+    let names = fields_of::<TunInboundOptions>(&[
+        "udp_mapping",
+        "udp_filtering",
+        "udp_nat_max",
+        "netns",
+        "route_address_set",
+        "route_exclude_address_set",
+    ]);
     with(
         names,
         &[(

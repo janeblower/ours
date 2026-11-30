@@ -14,14 +14,17 @@ The list of keys is fixed in the loader (`TOP_LEVEL` in `entity.rs`):
 
 | Key | Who reads it |
 | --- | --- |
-| `log`, `reload` | the kernel (`own`) |
-| `ntp`, `certificate`, `network_namespaces`, `http_clients`, `cache`, `dns`, `subscriptions` | the section's module (`Provide::Section`) |
+| `version` | the loader: taken out before anything else (`version::migrate`) |
+| `log`, `reload`, `runtime` | the kernel (`own`) |
+| `ntp`, `certificate`, `network_namespaces`, `http_clients`, `cache`, `dns`, `adblock`, `subscriptions` | the section's module (`Provide::Section`) |
+| `admin` | the Admin API (`app/ui`) |
 | `inbounds`, `outbounds`, `endpoints`, `groups` | the loader: per entity, blocks — to modules |
 | `rule_sets` | the loader: name and source, the body — to a module (`Provide::RuleSet`) |
 | `route` | the loader + modules: `route.rules` and `route.<key>` — to modules, the rest — to the kernel |
 
 A module cannot add a new top-level key: it is rejected by `root.finish` as
-"unknown field". Only the `route` subkeys are open (see [sections](sections.md)).
+"unknown field". Only the `route` subkeys are open (see [sections](sections.md)). The sing-box
+`experimental` is read before that check and only for its old `cache_file` name ([migration](../../usage/migration.md#format-version-and-renames)).
 
 ## What the loader knows itself
 

@@ -20,7 +20,12 @@ pub const MODULE: ours_api::Module = ours_api::Module {
         },
         ours_api::Provide::Schema {
             name: "inbounds.socks",
-            schema: |_| ours_config::schema::inbound::<SocksInboundOptions>(),
+            schema: |_| {
+                ours_config::schema::without(
+                    ours_config::schema::inbound::<SocksInboundOptions>(),
+                    &["domain_resolver"],
+                )
+            },
         },
         ours_api::Provide::Inbound {
             key: "socks",

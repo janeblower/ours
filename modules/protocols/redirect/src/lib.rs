@@ -137,7 +137,12 @@ pub const MODULE: ours_api::Module = ours_api::Module {
         },
         ours_api::Provide::Schema {
             name: "inbounds.redirect",
-            schema: |_| ours_config::schema::inbound::<RedirectInboundOptions>(),
+            schema: |_| {
+                ours_config::schema::without(
+                    ours_config::schema::inbound::<RedirectInboundOptions>(),
+                    &["detour"],
+                )
+            },
         },
     ],
 };
