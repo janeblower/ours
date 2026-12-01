@@ -52,13 +52,12 @@ impl KeyType for Len {
 }
 
 /// TLS 1.3 `HKDF-Expand-Label` with an empty context.
-fn expand_label(secret: &Prk, label: &str, len: usize) -> Vec<u8> {
-    let full = [b"tls13 ", label.as_bytes()].concat();
-    let header = [(len >> 8) as u8, len as u8, full.len() as u8];
-    let info = [&header[..], &full, &[0u8]];
-    let mut out = vec![0; len];
+fn expand_label<const N: usize>(secret: &Prk, label: &str) -> [u8; N] {
+    let header = [(N >> 8) as u8, N as u8, (6 + label.len()) as u8];
+    let info = [&header[..], b"tls13 ", label.as_bytes(), &[0u8]];
+    let mut out = [0; N];
     secret
-        .expand(&info, Len(len))
+        .expand(&info, Len(N))
         .and_then(|okm| okm.fill(&mut out))
         .expect("lengths fit HKDF-SHA256");
     out
@@ -121,42 +120,43 @@ pub(crate) fn sniff(
         _ => (&SALT_OLD, ["quic hp", "quic key", "quic iv"]),
     };
     let initial = Salt::new(HKDF_SHA256, salt).extract(dcid);
-    let secret = Prk::new_less_safe(HKDF_SHA256, &expand_label(&initial, "client in", 32));
-    let hp = HeaderProtectionKey::new(&AES_128, &expand_label(&secret, labels[0], 16))
+    let secret = Prk::new_less_safe(HKDF_SHA256, &expand_label::<32>(&initial, "client in"));
+    let hp = HeaderProtectionKey::new(&AES_128, &expand_label::<16>(&secret, labels[0]))
         .expect("16-byte key");
     let mask = hp
         .new_mask(sample)
         .map_err(|_| invalid("header protection"))?;
 
-    let mut header = packet[..header_len + 4].to_vec();
-    header[0] ^= mask[0] & 0x0f;
-    let pn_len = usize::from(header[0] & 0x3) + 1;
+    // Unprotected in one copy: the header is the AEAD's associated data, the rest its input.
+    let mut unprotected = packet[..header_len + packet_len].to_vec();
+    unprotected[0] ^= mask[0] & 0x0f;
+    let pn_len = usize::from(unprotected[0] & 0x3) + 1;
     if pn_len > packet_len {
         return Err(invalid("invalid argument"));
     }
     let mut packet_number = 0u64;
     for i in 0..pn_len {
-        header[header_len + i] ^= mask[1 + i];
-        packet_number = packet_number << 8 | u64::from(header[header_len + i]);
+        unprotected[header_len + i] ^= mask[1 + i];
+        packet_number = packet_number << 8 | u64::from(unprotected[header_len + i]);
     }
-    header.truncate(header_len + pn_len);
+    let (header, payload) = unprotected.split_at_mut(header_len + pn_len);
 
-    let key =
-        UnboundKey::new(&AES_128_GCM, &expand_label(&secret, labels[1], 16)).expect("16-byte key");
-    let mut nonce = <[u8; 12]>::try_from(expand_label(&secret, labels[2], 12)).expect("12-byte IV");
+    let key = UnboundKey::new(&AES_128_GCM, &expand_label::<16>(&secret, labels[1]))
+        .expect("16-byte key");
+    let mut nonce = expand_label::<12>(&secret, labels[2]);
     for (byte, pn) in nonce[4..].iter_mut().zip(packet_number.to_be_bytes()) {
         *byte ^= pn;
     }
-    let mut payload = packet[header_len + pn_len..header_len + packet_len].to_vec();
     let decrypted = LessSafeKey::new(key)
         .open_in_place(
             Nonce::assume_unique_for_key(nonce),
-            Aad::from(&header),
-            &mut payload,
+            Aad::from(&*header),
+            payload,
         )
         .map_err(|_| invalid("cipher: message authentication failed"))?;
 
-    let mut frames = Vec::new();
+    // A frame takes a byte at least.
+    let mut frames = Vec::with_capacity(decrypted.len());
     let mut fragments = Vec::new();
     let mut reader = Reader::new(decrypted);
     while let Some(frame) = reader.u8() {
@@ -186,10 +186,7 @@ pub(crate) fn sniff(
                     return Err(invalid("invalid argument"));
                 }
                 let payload = reader.bytes(length as usize).expect("checked above");
-                fragments.push(Fragment {
-                    offset,
-                    payload: payload.to_vec(),
-                });
+                fragments.push((offset, payload));
             }
             FRAME_CONNECTION_CLOSE => {
                 reader.varint().ok_or_else(eof)?;
@@ -204,34 +201,45 @@ pub(crate) fn sniff(
             _ => return Err(invalid("invalid argument")),
         }
     }
-    fragments.append(carried);
+    // This packet's fragments first, then those carried from earlier ones.
+    let all = || {
+        fragments.iter().copied().chain(
+            carried
+                .iter()
+                .map(|fragment| (fragment.offset, &fragment.payload[..])),
+        )
+    };
 
     // A TLS record of the fragments that follow one another from offset 0; its length counts
     // them all, so a gap leaves it short and the parser asks for more.
-    let total: usize = fragments
-        .iter()
-        .map(|fragment| fragment.payload.len())
-        .sum();
-    let mut record = vec![0x16, 0x03, 0x03];
+    let total: usize = all().map(|(_, payload)| payload.len()).sum();
+    let mut record = Vec::with_capacity(5 + total);
+    record.extend_from_slice(&[0x16, 0x03, 0x03]);
     record.extend_from_slice(&(total as u16).to_be_bytes());
     let mut index = 0u64;
-    while let Some(next) = fragments
-        .iter()
-        .find(|fragment| fragment.offset == index && !fragment.payload.is_empty())
+    while let Some((offset, payload)) =
+        all().find(|&(offset, payload)| offset == index && !payload.is_empty())
     {
-        record.extend_from_slice(&next.payload);
-        index = next.offset + next.payload.len() as u64;
+        record.extend_from_slice(payload);
+        index = offset + payload.len() as u64;
     }
 
     sniffed.protocol = Some("quic");
     let Ok(hello) = ja3::parse(&record) else {
-        *carried = fragments;
+        carried.splice(
+            0..0,
+            fragments.into_iter().map(|(offset, payload)| Fragment {
+                offset,
+                payload: payload.to_vec(),
+            }),
+        );
         return Err(Error::NeedMoreData);
     };
-    sniffed.domain = Some(hello.server_name.clone()).filter(|name| !name.is_empty());
+    carried.clear();
     if sniffed.client.is_none() {
         sniffed.client = Some(client(&frames, &hello).to_string());
     }
+    sniffed.domain = Some(hello.server_name).filter(|name| !name.is_empty());
     Ok(())
 }
 

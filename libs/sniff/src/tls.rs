@@ -2,6 +2,9 @@
 //! it has parsed the ClientHello, so this follows Go's record layer and `clientHelloMsg`
 //! parsing for what decides between a hello, more data and garbage.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
+
 use crate::{Error, Reader, Sniffed, domain_of};
 
 const RECORD_HANDSHAKE: u8 = 22;
@@ -21,7 +24,7 @@ pub(crate) fn sniff(data: &[u8], sniffed: &mut Sniffed) -> Result<(), Error> {
 }
 
 /// The first handshake message, reassembled from as many records as it takes.
-fn handshake_message(mut data: &[u8]) -> Result<Vec<u8>, Error> {
+fn handshake_message(mut data: &[u8]) -> Result<Cow<'_, [u8]>, Error> {
     let mut message = Vec::new();
     loop {
         if data.len() < 5 {
@@ -46,24 +49,35 @@ fn handshake_message(mut data: &[u8]) -> Result<Vec<u8>, Error> {
             return Err(Error::invalid("tls: unexpected record"));
         }
         let body = data.get(5..5 + length).ok_or(Error::NeedMoreData)?;
-        message.extend_from_slice(body);
         data = &data[5 + length..];
-        if message.len() >= 4 {
-            let size = u32::from_be_bytes([0, message[1], message[2], message[3]]) as usize;
-            if size > MAX_HANDSHAKE {
-                return Err(Error::invalid("tls: handshake message too large"));
-            }
-            if message.len() >= 4 + size {
-                message.truncate(4 + size);
-                return Ok(message);
-            }
+        if message.is_empty()
+            && let Some(size) = complete(body)?
+        {
+            return Ok(Cow::Borrowed(&body[..size]));
+        }
+        message.extend_from_slice(body);
+        if let Some(size) = complete(&message)? {
+            message.truncate(size);
+            return Ok(Cow::Owned(message));
         }
     }
 }
 
+/// The length of the handshake message `message` starts with, once it holds all of it.
+fn complete(message: &[u8]) -> Result<Option<usize>, Error> {
+    if message.len() < 4 {
+        return Ok(None);
+    }
+    let size = u32::from_be_bytes([0, message[1], message[2], message[3]]) as usize;
+    if size > MAX_HANDSHAKE {
+        return Err(Error::invalid("tls: handshake message too large"));
+    }
+    Ok((message.len() >= 4 + size).then_some(4 + size))
+}
+
 /// The server name of a ClientHello as Go's `clientHelloMsg.unmarshal` reads it: `None` for a
 /// message it rejects, an empty name for a hello without one.
-fn client_hello_server_name(message: &[u8]) -> Option<String> {
+fn client_hello_server_name(message: &[u8]) -> Option<Cow<'_, str>> {
     let mut reader = Reader::new(message);
     if reader.u8()? != 1 {
         return None;
@@ -81,18 +95,25 @@ fn client_hello_server_name(message: &[u8]) -> Option<String> {
     }
     reader.u8_prefixed()?;
     if reader.is_empty() {
-        return Some(String::new());
+        return Some(Cow::Borrowed(""));
     }
     let mut extensions = Reader::new(reader.u16_prefixed()?);
     if !reader.is_empty() {
         return None;
     }
-    let mut seen = std::collections::HashSet::new();
-    let mut server_name = String::new();
+    // Hellos carry a few dozen extensions; only a crafted one spills into the set.
+    let (mut seen, mut count, mut more) = ([0u16; 64], 0, HashSet::new());
+    let mut server_name = Cow::Borrowed("");
     while !extensions.is_empty() {
         let kind = extensions.u16()?;
         let mut data = Reader::new(extensions.u16_prefixed()?);
-        if !seen.insert(kind) {
+        if seen[..count].contains(&kind) {
+            return None;
+        }
+        if count < seen.len() {
+            seen[count] = kind;
+            count += 1;
+        } else if !more.insert(kind) {
             return None;
         }
         if kind != 0 {
@@ -114,7 +135,7 @@ fn client_hello_server_name(message: &[u8]) -> Option<String> {
             if !server_name.is_empty() {
                 return None;
             }
-            server_name = String::from_utf8_lossy(name).into_owned();
+            server_name = String::from_utf8_lossy(name);
             if server_name.ends_with('.') {
                 return None;
             }
@@ -201,6 +222,28 @@ mod tests {
             None,
             "an address is no domain"
         );
+    }
+
+    #[test]
+    fn a_repeated_extension_is_no_hello_however_many_come_first() {
+        let with = |kinds: &[u16]| {
+            let mut message = vec![1, 0, 0, 0, 3, 3];
+            message.extend_from_slice(&[7; 32]);
+            message.extend_from_slice(&[0, 0, 2, 0x13, 0x01, 1, 0]);
+            message.extend_from_slice(&((kinds.len() * 4) as u16).to_be_bytes());
+            for kind in kinds {
+                message.extend_from_slice(&kind.to_be_bytes());
+                message.extend_from_slice(&[0, 0]);
+            }
+            client_hello_server_name(&message).map(String::from)
+        };
+        let kinds: Vec<u16> = (1..=100).collect();
+        assert_eq!(with(&kinds).as_deref(), Some(""));
+        for repeated in [5, 70, 100] {
+            let mut kinds = kinds.clone();
+            kinds.push(repeated);
+            assert_eq!(with(&kinds), None, "{repeated} twice");
+        }
     }
 
     #[test]

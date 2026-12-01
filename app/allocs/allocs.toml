@@ -50,11 +50,11 @@ bytes = 6000
 peak = 6
 
 [sniff_tls]
-allocs = 5000
+allocs = 1000
 reallocs = 0
-deallocs = 5000
-bytes = 646000
-peak = 631
+deallocs = 1000
+bytes = 15000
+peak = 15
 
 [sniff_http]
 allocs = 3000
@@ -64,11 +64,11 @@ bytes = 126000
 peak = 111
 
 [sniff_quic]
-allocs = 24000
-reallocs = 4000
-deallocs = 24000
-bytes = 2327000
-peak = 2173
+allocs = 13000
+reallocs = 2000
+deallocs = 13000
+bytes = 2143000
+peak = 2134
 
 [config_yaml]
 allocs = 134
