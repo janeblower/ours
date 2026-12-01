@@ -6,6 +6,7 @@
 // Never prints the URL/token.
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
 const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
 await fs.mkdir(root,{recursive:true});
 const url=(await fs.readFile(process.env.DASHBOARD_URL_FILE||'/tmp/dashboard-live-url','utf8')).trim();
@@ -22,48 +23,48 @@ async function check(name,expression){const value=await evaluate(expression);if(
 async function capture(name){await delay(100);const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(root+'/'+name+'.png',Buffer.from(r.data,'base64'));}
 // What Rust's Debug and the server's English leave in a text.
 const leaks=`t=>/Outbound\\(|Default|Reject\\(|Updated|Added|Removed|DependencyChanged|ComponentId|\\b(keep|close|reroute|active|closed|rejected|dial failed)\\b|message=|destination without/.test(t)`;
-await send('Page.enable');await send('Runtime.enable');
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
 await evaluate('paused=true;window.__leaks='+leaks);
 
-const route=async destination=>{await evaluate(`$('notice').hidden=true;$('route-result').textContent='';$('destination').value=${JSON.stringify(destination)};$('route-form').requestSubmit()`);await until('!busy&&!refreshing');};
+const route=async destination=>{await evaluate(`clearNotice();$('destination').value=${JSON.stringify(destination)};$('route-form').requestSubmit()`);await until('!busy&&!refreshing');};
 await route('www.example.org:443');
-await check('route to an outbound is named in Russian','(t=>/выход/i.test(t)&&t.includes("B")&&!__leaks(t)||t)($("route-result").querySelector("h3")?.textContent||"")');
+await check('route to an outbound is named in Russian','(t=>/выход/i.test(t)&&t.includes("B")&&!__leaks(t)||t)($("route-result").querySelector(".result b")?.textContent||"")');
 await route('zzz.test:443');
-await check('default route is named in Russian','(t=>/по умолчанию/i.test(t)&&t.includes("choice")&&!__leaks(t)||t)($("route-result").querySelector("h3")?.textContent||"")');
+await check('default route is named in Russian','(t=>/по умолчанию/i.test(t)&&t.includes("choice")&&!__leaks(t)||t)($("route-result").querySelector(".result b")?.textContent||"")');
 await route('blocked.test:443');
-await check('rejecting route is named in Russian','(t=>/отклон/i.test(t)&&!__leaks(t)||t)($("route-result").querySelector("h3")?.textContent||"")');
+await check('rejecting route is named in Russian','(t=>/отклон/i.test(t)&&!__leaks(t)||t)($("route-result").querySelector(".result b")?.textContent||"")');
 await route('nonsense');
 await check('a refused route check explains itself in Russian','(t=>/[а-я]/i.test(t)&&!__leaks(t)||t)($("notice").textContent)');
 await capture('texts-route');
 
-await evaluate('tab("config");configView(true);$("source").value=state.source.replace("group: choice","outbound: B");invalidate();await preview()');
+await evaluate('tab("config");configView(true);setSource(state.source.replace("group: choice","outbound: B"));invalidate();await preview()');
 await check('preview names changes in Russian','(t=>/изменён|добавлен|удалён/i.test(t)&&!__leaks(t)||t)($("preview-result").textContent)');
 await capture('texts-preview');
-await evaluate('$("source").value=state.source;invalidate();$("preview-result").hidden=true');
+await evaluate('setSource(state.source);invalidate();clearPreview()');
 
-await evaluate('tab("connections");$("connection-state").value="all";renderConnections()');
+await evaluate('tab("connections");renderConnections()');
 const row=`[...$('connection-rows').rows].find(r=>r.textContent.includes(DEST))`;
-const blocked=row.replace('DEST','"blocked.test"'),open=`[...$('connection-rows').rows].find(r=>!r.textContent.includes("blocked.test")&&r.querySelector("[data-close]"))`;
-await check('a rejected connection says so instead of «Выбор маршрута…»',`(r=>r&&!r.cells[2].textContent.includes("Выбор маршрута")&&/отклон/i.test(r.cells[2].textContent+r.cells[4].textContent)&&!__leaks(r.textContent)||r?.textContent)(${blocked})`);
-await check('an open connection is «активно»',`(r=>r&&/активно/i.test(r.cells[4].textContent)&&!__leaks(r.cells[4].textContent)||r?.textContent)(${open})`);
-await check('durations are minutes and seconds, not «s»',`(r=>r&&!/\\d s\\b/.test(r.cells[4].textContent)&&/\\d+\\s?с/.test(r.cells[4].textContent)||r?.cells[4].textContent)(${open})`);
+const blocked=row.replace('DEST','"blocked.test"'),open=`[...$('connection-rows').rows].find(r=>!r.textContent.includes("blocked.test")&&!r.classList.contains("closed"))`;
+await check('a rejected connection says so instead of «Выбор маршрута…»',`(r=>r&&!r.cells[1].textContent.includes("Выбор маршрута")&&/отклон/i.test(r.cells[1].textContent+r.cells[3].textContent)&&!__leaks(r.textContent)||r?.textContent)(${blocked})`);
+await check('an open connection is «активно»',`(r=>r&&/активно/i.test(r.cells[3].textContent)&&!__leaks(r.cells[3].textContent)||r?.textContent)(${open})`);
+await check('durations are minutes and seconds, not «s»',`(r=>r&&!/\\d s\\b/.test(r.cells[3].textContent)&&/\\d+\\s?с/.test(r.cells[3].textContent)||r?.cells[3].textContent)(${open})`);
 await evaluate('const c=state.connections.find(c=>!c.closed);c.elapsed_ms=90061000;renderConnections()');
-await check('a day-long connection reads as days and hours',`(r=>/1\\s?д\\s?1\\s?ч/.test(r?.cells[4].textContent)||r?.cells[4].textContent)(${open})`);
-await evaluate(`(${open}).querySelector('[data-detail]').click()`);
+await check('a day-long connection reads as days and hours',`(r=>/1\\s?д\\s?1\\s?ч/.test(r?.cells[3].textContent)||r?.cells[3].textContent)(${open})`);
+await evaluate(`(${open}).click()`);
 await check('connection detail shows when it started','(t=>/Начало/.test(t)&&/\\d{1,2}:\\d{2}:\\d{2}/.test(t)||t)($("connection-detail").textContent)');
 await capture('texts-connections');
-await evaluate(`(${blocked}).querySelector('[data-events]')?.click()`);
+await evaluate(`(${blocked}).click();ours.flush();$("connection-detail").querySelector('[data-events]')?.click()`);
 await check('a rejected connection links to its events','(()=>{const id=state.connections.find(c=>c.destination.startsWith("blocked.test")).id;return !$("events").hidden&&$("event-filter").value==="["+id+"]"&&$("event-rows").querySelectorAll(".event").length>0||{events:!$("events").hidden,filter:$("event-filter").value};})()');
 
-await evaluate('$("event-filter").value="";tab("events");renderEvents()');
+await evaluate('$("event-filter").value="";$("event-filter").dispatchEvent(new Event("input",{bubbles:true}));tab("events");renderEvents()');
 await check('events carry no «message=» and each has a time','(()=>{const rows=[...$("event-rows").querySelectorAll(".event")];return rows.length>0&&rows.every(r=>!r.textContent.includes("message=")&&r.querySelector("time[datetime]"))||rows.slice(0,3).map(r=>r.textContent);})()');
 await check('an event names its connection as a link','!!$("event-rows").querySelector("[data-conn]")||$("event-rows").textContent.slice(0,200)');
 await capture('texts-events');
 await evaluate('$("event-rows").querySelector("[data-conn]")?.click()');
-await check('the link opens that connection','(()=>!$("connections").hidden&&!$("connection-detail").hidden&&$("connection-detail").textContent.includes("#"+selectedId)||{tab:$("connections").hidden,selected:selectedId})()');
+await check('the link opens that connection','(()=>!$("connections").hidden&&!$("connection-detail").hidden&&$("connection-detail").textContent.includes(selectedId)||{tab:$("connections").hidden,selected:selectedId})()');
 
 assert.deepEqual(errors,[],'uncaught browser exceptions');
 await fs.writeFile(root+'/texts-results.json',JSON.stringify({checks,failed},null,2));

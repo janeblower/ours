@@ -34,6 +34,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - Build profiles: `build.toml` and `dist/build.py`; the inbound and outbound of a protocol build
   separately (`<protocol>-inbound`, `<protocol>-outbound`).
 - The dashboard in English: a language switch next to the theme one.
+- The dashboard on SolidJS: one layout for every section, centred on a wide screen, with a
+  tab bar at the bottom on a phone.
 - Oldest supported Rust: 1.99.
 
 ### Removed

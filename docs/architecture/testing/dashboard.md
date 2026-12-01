@@ -48,6 +48,11 @@ Run the live dashboard, rule editor and offline scenarios with one command. This
 Chromium with a temporary profile and a fresh `ours` process for each scenario. It requires Node
 with built-in WebSocket support, Chromium and a built dashboard-enabled `ours` binary.
 
+The scenarios read and change the page through the names in `page.mjs` (`state`, `tab()`,
+`selectObject()`, `setSource()`…): they are installed before the page loads, over the modules the
+dashboard exposes as `window.ours`, and every write is applied to the DOM at once. The page is in
+Russian in the scenarios unless the browser already chose another language.
+
 ```sh
 python3 tests/run.py -- python3 tests/dashboard/test_browser.py
 ```
@@ -75,7 +80,7 @@ as above. For scenarios that need other fixtures, start Chromium and the fixture
 | `draft-offline.mjs` | a live `run … --dashboard` | no connection and a foreign token — the "no connection" status, Russian text, actions blocked; `beforeunload` and `confirm` with a changed draft, rollback does not touch the draft, "Undo edit" and "Reset draft"; with `OURS_PID` — a real stop of the process |
 | `texts.mjs` | a live `run … --dashboard`, the rule `domain_suffix: blocked.test` → `to: block`, two connections through SOCKS: an open one and one to `blocked.test:443` | server texts in Russian and without `{:?}`: the route check, preview changes, connection states; durations in `м`/`ч`/`д`, connection start, event times, the "event ↔ connection" links |
 | `first-open.mjs` | a live `run … --dashboard` without `admin.users` | in a separate context: without a token — only the login form with a `journalctl` hint, a wrong token is called wrong; `localhost` and another port (a tunnel) are accepted; a foreign `Host` on `/` — an HTML hint, on the API — `403` |
-| `phone.mjs` | a live `run … --dashboard` (applies a group member with a long tag) | 390 px: no section scrolls sideways, fields do not overflow the panel; the theme button does not cover the sections |
+| `phone.mjs` | a live `run … --dashboard` (applies a group member with a long tag) | 390 px: no section scrolls sideways, fields do not overflow the panel; the bottom tab bar does not hide the end of the page, the theme is in the «more» menu |
 | `graph-zoom.mjs` | a live `run … --dashboard` (a large config only as a draft) | 60 outbounds, 6 groups, 81 rules: fitting no smaller than 60 % from the inbounds, zooming with the wheel and pinch around a point, a long tag does not hide a rule condition; a small graph on a phone |
 | `graph-groups.mjs` | a live `run … --dashboard` (applies groups of eight members: `manual`, `delay` with `pick: 3` and `pick: 7`, probes — to the scenario's local HTTP server) | no more than five members, the chosen ones first and marked, "K more" expands and collapses (with the mouse and the keyboard), links of collapsed ones go from that row; zoom below 60 % by hand; zoom, position and expanded groups are not written to `localStorage` before leaving and survive `visibilitychange`/navigation, the position is bounded by the graph, for another graph — only the zoom; "Expand"/"Collapse"/`Esc`, focus on the button; 390 px without sideways scrolling |
 | `config-errors.mjs` | a live `run … --dashboard` | an error with a position — just one, line numbers in the editor, the link puts the cursor at the line and column, including from editing an object in the graph |

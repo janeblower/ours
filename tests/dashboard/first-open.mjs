@@ -6,6 +6,7 @@
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
 const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
 await fs.mkdir(root,{recursive:true});
 const url=new URL((await fs.readFile(process.env.DASHBOARD_URL_FILE||'/tmp/dashboard-live-url','utf8')).trim());
@@ -33,10 +34,10 @@ const get=(path,headers)=>new Promise((resolve,reject)=>http.get({host:url.hostn
 const signin=`(()=>{const shown=e=>!!e&&e.getClientRects().length>0,t=document.body.innerText;
   const visible=['header','nav','footer','#overview','#groups'].filter(s=>shown(document.querySelector(s)));
   return shown($('auth'))&&!visible.length&&!/Загрузка|Ожидание Admin API|Получение состояния/.test(t)&&!/open the dashboard|enter its token/.test(t)||{visible,text:t.slice(0,300)};})()`;
-await send('Page.enable');await send('Runtime.enable');
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 
-await send('Page.navigate',{url:bare});await delay(300);await until('typeof refreshing!=="undefined"&&!refreshing&&!$("auth").hidden');
+await send('Page.navigate',{url:bare});await delay(300);await until('typeof refreshing!=="undefined"&&!refreshing&&!!$("auth")');
 await check('without a token only the sign-in form is shown',signin);
 await check('the form says where the token is printed','(t=>/journalctl/.test(t)&&/токен/i.test(t)||t)($("auth").innerText)');
 await capture('first-open');
@@ -45,10 +46,10 @@ await check('a wrong token is said to be wrong','(t=>/не подош/i.test(t)|
 await check('a wrong token keeps the rest hidden',signin);
 await capture('first-open-wrong-token');
 await evaluate(`$("token").value=${JSON.stringify(secret)};$("login").click()`);await until('typeof state!=="undefined"&&!!state&&!refreshing');
-await check('the right token opens the dashboard','(e=>e.getClientRects().length>0&&$("auth").hidden)(document.querySelector("header"))');
+await check('the right token opens the dashboard','(e=>e.getClientRects().length>0&&!$("auth"))(document.querySelector("header"))');
 
 await send('Page.navigate',{url:`http://localhost:${url.port}/#token=${secret}`});await delay(300);
-await until('document.readyState==="complete"&&(typeof state==="undefined"||!!state||!$("notice").hidden)');
+await until('document.readyState==="complete"&&(typeof state==="undefined"||!!state||!!$("notice"))');
 await check('localhost is a valid address of the dashboard','typeof state!=="undefined"&&!!state||document.body.innerText.slice(0,200)');
 
 const tunnel=await get('/api/v1/status',{Host:'127.0.0.1:8080',Authorization:'Bearer '+secret});

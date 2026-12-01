@@ -4,6 +4,7 @@
 // route is long (60+ characters). Never prints the URL/token.
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
 const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
 await fs.mkdir(root,{recursive:true});
 const url=(await fs.readFile(process.env.DASHBOARD_URL_FILE||'/tmp/dashboard-live-url','utf8')).trim();
@@ -28,18 +29,18 @@ async function until(expression){for(let i=0;i<120;i++){if(await evaluate(expres
 async function check(name,expression){const value=await evaluate(expression);if(value===true)checks.push(name);else failed.push(`${name}: ${JSON.stringify(value)}`);}
 async function capture(name){await delay(100);const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(root+'/'+name+'.png',Buffer.from(r.data,'base64'));}
 // Every live row's traffic, time and close button lie inside the table panel.
-const fits=`(()=>{const panel=document.querySelector('#connections .panel.scroll').getBoundingClientRect(),table=document.querySelector('#connections table');const out=[...document.querySelectorAll('#connection-rows [data-close]')].map(b=>b.closest('tr')).filter(tr=>{const cells=[tr.querySelector('[data-close]'),...tr.querySelectorAll('td.mono')];return cells.some(c=>{const r=c.getBoundingClientRect();return r.right>panel.right+1||r.left<panel.left-1;});}).map(tr=>tr.querySelector('[data-detail]').textContent);const wide=table.scrollWidth>table.parentElement.clientWidth+1;return !out.length&&!wide&&document.documentElement.scrollWidth<=innerWidth||{rowsOutside:out.slice(0,5),table:table.scrollWidth,panel:table.parentElement.clientWidth,page:document.documentElement.scrollWidth};})()`;
-await send('Page.enable');await send('Runtime.enable');
+const fits=`(()=>{const box=document.querySelector('#connections .conn-scroll'),panel=box.getBoundingClientRect(),table=box.querySelector('table');const out=[...document.querySelectorAll('#connection-rows tr:not(.closed)')].filter(tr=>[...tr.querySelectorAll('td.r')].some(c=>{const r=c.getBoundingClientRect();return r.right>panel.right+1||r.left<panel.left-1;})).map(tr=>tr.dataset.detail);const wide=table.scrollWidth>box.clientWidth+1;return !out.length&&!wide&&document.documentElement.scrollWidth<=innerWidth||{rowsOutside:out.slice(0,5),table:table.scrollWidth,panel:box.clientWidth,page:document.documentElement.scrollWidth};})()`;
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');
 await send('Fetch.enable',{patterns:[{urlPattern:'*/api/v1/connections',requestStage:'Response'}]});
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
 await evaluate('paused=true;tab("connections")');
 await check('a long live connection is present','state.connections.some(c=>!c.closed&&(c.destination.length>=60||c.chain.join(" → ").length>=60))');
-await check('1280 px: traffic, time and close stay inside the panel',fits);
+await check('1280 px: traffic and time stay inside the panel',fits);
 await capture('connections-1280');
 await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await delay(150);
-await check('390 px: traffic, time and close stay inside the panel',fits);
+await check('390 px: traffic and time stay inside the panel',fits);
 await capture('connections-390');
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});await delay(150);
 
@@ -51,12 +52,12 @@ await evaluate('document.querySelector("#connection-rows [data-detail]").focus()
 await evaluate('window.__focused=document.activeElement.dataset.detail;await refresh()');
 await check('keyboard focus survives polling','document.activeElement?.dataset?.detail===window.__focused||document.activeElement?.tagName');
 for(const q of ['elapsed_ms','trace','false','synthetic']){
-  await evaluate(`$("filter").value=${JSON.stringify(q)};$("filter").dispatchEvent(new Event("input"))`);
+  await evaluate(`$("filter").value=${JSON.stringify(q)};$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()`);
   await check(`search does not match field name "${q}"`,'document.querySelectorAll("#connection-rows [data-detail]").length===0||$("connection-count").textContent');
 }
-await evaluate('$("filter").value="node-4242.";$("filter").dispatchEvent(new Event("input"))');
+await evaluate('$("filter").value="node-4242.";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()');
 await check('search finds a destination','[...document.querySelectorAll("#connection-rows [data-detail]")].map(b=>b.dataset.detail).join()==="104242"||$("connection-count").textContent');
-await evaluate('$("filter").value="";$("filter").dispatchEvent(new Event("input"))');
+await evaluate('$("filter").value="";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()');
 await check('table has sortable headers','document.querySelectorAll("#connections th [data-sort]").length>=3||document.querySelectorAll("#connections th [data-sort]").length');
 await evaluate('document.querySelector("#connections th [data-sort=traffic]")?.click()');
 await check('sort by traffic puts the busiest connection first','(()=>{const top=Math.max(...state.connections.map(c=>c.up+c.down));const first=state.connections.find(c=>c.id===document.querySelector("#connection-rows [data-detail]").dataset.detail);return first.up+first.down===top||first.up+first.down;})()');

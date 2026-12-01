@@ -4,6 +4,7 @@
 // Requires a running Chromium with --remote-debugging-port=18773. Never prints the URL/token.
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
 const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
 await fs.mkdir(root,{recursive:true});
 const url=(await fs.readFile(process.env.DASHBOARD_URL_FILE||'/tmp/dashboard-live-url','utf8')).trim();
@@ -19,7 +20,7 @@ async function until(expression){for(let i=0;i<120;i++){if(await evaluate(expres
 async function check(name,expression){const value=await evaluate(expression);if(value===true)checks.push(name);else failed.push(`${name}: ${JSON.stringify(value)}`);}
 async function capture(name){await delay(100);const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(root+'/'+name+'.png',Buffer.from(r.data,'base64'));}
 const long='provider-subscription-de-frankfurt-premium-node-0042-wireguard';
-await send('Page.enable');await send('Runtime.enable');
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
@@ -30,18 +31,19 @@ await evaluate('tab("overview");await refresh()');await delay(300);
 // Nothing sideways: the page is no wider than the screen, and no control sticks out of its panel.
 const fits=`(()=>{const w=document.documentElement.clientWidth,out=[...document.querySelectorAll('main select,main input,main button,main textarea')].filter(e=>e.getClientRects().length&&!e.closest('.graph,.tscroll,.scroll')).filter(e=>e.getBoundingClientRect().right>Math.min(w,(e.closest('.panel')||document.querySelector('main')).getBoundingClientRect().right)+0.5).map(e=>e.id||e.textContent.slice(0,30));return document.documentElement.scrollWidth<=w&&!out.length||{scroll:document.documentElement.scrollWidth,width:w,out};})()`;
 await check('overview does not scroll sideways with a long member tag',fits);
-// The theme switch must not cover the sections at any scroll position.
-const theme=`(()=>{const t=$('theme-toggle').getBoundingClientRect(),m=document.querySelector('main').getBoundingClientRect();const over=!(t.bottom<=m.top||t.top>=m.bottom||t.right<=m.left||t.left>=m.right);return t.width>0&&!over||{theme:[t.left,t.top,t.right,t.bottom],main:[m.left,m.top,m.right,m.bottom]};})()`;
-await check('theme switch lies over nothing at the top',theme);
+// The tab bar at the bottom must not cover the end of a section.
+const bar=`(()=>{const b=document.querySelector('.tabbar').getBoundingClientRect(),last=document.querySelector('.view:not([hidden]) .body').lastElementChild.getBoundingClientRect();return b.height>0&&b.bottom<=innerHeight+0.5&&(last.bottom<=b.top+0.5||last.top>=innerHeight)||{bar:[b.top,b.bottom],last:[last.top,last.bottom]};})()`;
+await check('tab bar stays in the window','(()=>{const b=document.querySelector(".tabbar").getBoundingClientRect();return b.height>0&&b.left>=0&&b.right<=innerWidth+0.5&&b.bottom<=innerHeight+0.5||[b.left,b.top,b.right,b.bottom];})()');
 await evaluate('scrollTo(0,document.documentElement.scrollHeight)');await delay(100);
-await check('theme switch lies over nothing at the bottom',theme);
+await check('tab bar covers nothing at the end of the page',bar);
 await capture('phone-overview');
 await evaluate('scrollTo(0,0)');
 for(const name of ['config','connections','events','clients']){
   await evaluate(`tab(${JSON.stringify(name)});await refresh()`);await delay(200);
   await check(`${name} does not scroll sideways`,fits);
 }
-await check('theme switch still switches','(()=>{const before=document.documentElement.dataset.theme;$("theme-toggle").click();const after=document.documentElement.dataset.theme;$("theme-toggle").click();$("theme-toggle").click();return before!==after||after;})()');
+await evaluate('document.querySelector(".tabbar button:last-child").click();ours.flush()');
+await check('theme switch in the «more» menu still switches','(()=>{const t=document.querySelector(".sheet .icon-btn"),before=document.documentElement.dataset.theme;t.click();const after=document.documentElement.dataset.theme;t.click();t.click();return before!==after||after;})()');
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 await evaluate('tab("overview")');
 assert.deepEqual(errors,[],'uncaught browser exceptions');

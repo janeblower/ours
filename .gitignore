@@ -5,3 +5,4 @@ __pycache__/
 /.claude/
 /CLAUDE.md
 /CLAUDE.local.md
+node_modules/

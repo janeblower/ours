@@ -3,6 +3,7 @@
 // with --remote-debugging-port=18773. Never prints the URL/token.
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
 import { installGraphChecks } from './graph-checks.mjs';
 const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
 await fs.mkdir(root,{recursive:true});
@@ -18,7 +19,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(expression){for(let i=0;i<80;i++){if(await evaluate(expression))return;await delay(50);}throw Error('Timeout: '+expression);}
 async function check(name,expression){assert.ok(await evaluate(expression),name);checks.push(name);}
 async function capture(name){await delay(100);const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(root+'/'+name+'.png',Buffer.from(r.data,'base64'));}
-await send('Page.enable');await send('Runtime.enable');
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');
 await send('Emulation.setDeviceMetricsOverride',{width:1600,height:1000,deviceScaleFactor:1,mobile:false});
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined" && state && !refreshing');
@@ -47,19 +48,19 @@ await capture('nested-groups-desktop');
 // Split TCP/UDP and no-health states are explicit client presentation fixtures, not fake probe results.
 await evaluate('const savedGroups=state.groups;state.groups=state.groups.map(g=>g.tag==="root"?{...g,tcp:"choice",udp:"B",chosen:{tcp:["choice"],udp:["B"]}}:g);updateGraphGroups()');
 await check('different TCP/UDP selections highlight both concrete paths','[...document.querySelectorAll(".edge-line")].filter(p=>p.dataset.from==="outbound[root]"&&p.dataset.kind==="sel").length===2 && graphView.el.get("outbound[root]").textContent.includes("UDP")');
-await evaluate('state.groups=savedGroups;const rootConfig=draftConfig.outbounds.find(o=>o.tag==="root");const savedRank=rootConfig.rank;rootConfig.rank={delay:{}};$("source").value+=" ";updateGraphGroups()');
+await evaluate('state.groups=savedGroups;const rootConfig=draftConfig.outbounds.find(o=>o.tag==="root");const savedRank=rootConfig.rank;rootConfig.rank={delay:{}};setSource($("source").value+" ");updateGraphGroups()');
 await check('unprobed draft group does not pretend its first member is selected','graphView.el.get("outbound[root]").textContent.includes("выбор не определён") && !__g.edgeRendered("outbound[root]","outbound[choice]","sel")');
-await evaluate('rootConfig.rank=savedRank;$("source").value=state.source;updateGraphGroups()');
-await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});await check('system theme follows dark OS preference','getComputedStyle(document.documentElement).getPropertyValue("--bg").trim()==="#15191e"');
-await evaluate('$("theme-toggle").click()');await check('explicit light overrides dark OS','document.documentElement.dataset.theme==="light" && getComputedStyle(document.documentElement).getPropertyValue("--bg").trim()==="#f2f4f6"');await capture('graph-theme-light');
-await evaluate('$("theme-toggle").click()');await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});await check('explicit dark overrides light OS','document.documentElement.dataset.theme==="dark" && getComputedStyle(document.documentElement).getPropertyValue("--bg").trim()==="#15191e"');await capture('graph-theme-dark');
+await evaluate('rootConfig.rank=savedRank;setSource(state.source);updateGraphGroups()');
+await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});await check('system theme follows dark OS preference','getComputedStyle(document.documentElement).getPropertyValue("--bg").trim()==="#13171c"');
+await evaluate('$("theme-toggle").click()');await check('explicit light overrides dark OS','document.documentElement.dataset.theme==="light" && getComputedStyle(document.documentElement).getPropertyValue("--bg").trim()==="#f3f5f7"');await capture('graph-theme-light');
+await evaluate('$("theme-toggle").click()');await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});await check('explicit dark overrides light OS','document.documentElement.dataset.theme==="dark" && getComputedStyle(document.documentElement).getPropertyValue("--bg").trim()==="#13171c"');await capture('graph-theme-dark');
 await send('Page.reload');await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');await check('theme survives reload','themeMode==="dark" && document.documentElement.dataset.theme==="dark"');
 await check('theme button at lower left on desktop','(()=>{const r=$("theme-toggle").getBoundingClientRect();return r.left<40&&r.bottom>innerHeight-40&&r.bottom<=innerHeight})()');
-await evaluate('$("theme-toggle").click()');await check('third mode returns to OS preference','themeMode==="system" && getComputedStyle(document.documentElement).getPropertyValue("--bg").trim()==="#f2f4f6"');
+await evaluate('$("theme-toggle").click()');await check('third mode returns to OS preference','themeMode==="system" && getComputedStyle(document.documentElement).getPropertyValue("--bg").trim()==="#f3f5f7"');
 await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await evaluate('tab("config");$("graph-fit").click()');await delay(100);
 await check('fit on mobile: whole graph or readable scale, no page overflow','(graphView.width*graphView.scale<=$("graph").clientWidth && graphView.height*graphView.scale<=$("graph").clientHeight || graphView.scale>=READABLE_SCALE) && document.documentElement.scrollWidth<=innerWidth');
-await check('theme button in the top bar on mobile, above the sections','(()=>{const r=$("theme-toggle").getBoundingClientRect(),m=document.querySelector("main").getBoundingClientRect();return r.width>0&&r.right<=innerWidth&&r.bottom<=m.top})()');await capture('free-graph-mobile');
-await evaluate('$("theme-toggle").focus()');await send('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32});await send('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32});await check('theme button works with keyboard','themeMode==="light"');
+await evaluate('document.querySelector(".tabbar button:last-child").click();ours.flush()');await check('theme button in the «more» menu on mobile, inside the window','(()=>{const r=document.querySelector(".sheet .icon-btn").getBoundingClientRect();return r.width>0&&r.right<=innerWidth&&r.bottom<=innerHeight})()');await capture('free-graph-mobile');
+await evaluate('document.querySelector(".sheet .icon-btn").focus()');await send('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32});await send('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32});await check('theme button works with keyboard','themeMode==="light"');
 await evaluate('themeMode="system";applyTheme();localStorage.removeItem("dashboard-theme");await api("rollback",{});await refresh()');
 assert.deepEqual(errors,[],'uncaught browser errors');
 await fs.writeFile(root+'/graph-theme-results.json',JSON.stringify({checks,errors,viewports:['1600x1000','390x844'],notes:['Real API nested selectors and selection changes. Split TCP/UDP and unprobed-draft presentation are explicitly injected client fixtures.']},null,2));

@@ -5,6 +5,7 @@
 // Never prints the URL/token.
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
 const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
 await fs.mkdir(root,{recursive:true});
 const url=(await fs.readFile(process.env.DASHBOARD_URL_FILE||'/tmp/dashboard-live-url','utf8')).trim();
@@ -21,8 +22,8 @@ async function check(name,expression){const value=await evaluate(expression);if(
 async function capture(name){await delay(100);const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(root+'/'+name+'.png',Buffer.from(r.data,'base64'));}
 const offline=on=>send('Network.emulateNetworkConditions',{offline:on,latency:0,downloadThroughput:-1,uploadThroughput:-1});
 // The page reports the outage instead of the last good status.
-const stale=`(()=>{const h=$('health').textContent,n=$('notice').textContent;return !h.includes('Процесс доступен')&&/[а-я]/i.test(n)&&!n.includes('Failed to fetch')&&$('preview').disabled&&document.querySelector('main').classList.contains('stale')||{health:h,notice:n,preview:$('preview').disabled,main:document.querySelector('main').className};})()`;
-await send('Page.enable');await send('Runtime.enable');await send('Network.enable');
+const stale=`(()=>{const l=$('live').textContent,n=$('notice')?.textContent||'';return $('live').classList.contains('off')&&/[а-я]/i.test(n)&&!n.includes('Failed to fetch')&&off('preview')&&off('apply')&&document.querySelector('main').classList.contains('stale')||{live:l,notice:n,main:document.querySelector('main').className};})()`;
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');await send('Network.enable');
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
@@ -32,13 +33,13 @@ await offline(true);await evaluate('await refresh()');
 await check('unreachable process: status, notice and actions show stale data',stale);
 await capture('offline-overview');
 await offline(false);await evaluate('await refresh()');
-await check('reconnect restores status and actions','$("health").textContent.includes("Процесс доступен")&&!$("preview").disabled&&!document.querySelector("main").classList.contains("stale")||$("health").textContent');
+await check('reconnect restores status and actions','$("live").classList.contains("on")&&!$("notice")&&!document.querySelector("main").classList.contains("stale")||$("live").textContent');
 await evaluate('window.__token=token;token="0".repeat(64);await refresh()');
-await check('rejected token explains what to do in Russian','(()=>{const n=$("notice").textContent;return /токен/i.test(n)&&!n.includes("open the dashboard")&&!$("health").textContent.includes("Процесс доступен")||n;})()');
+await check('rejected token explains what to do in Russian','(()=>{const n=$("notice").textContent;return /токен/i.test(n)&&!n.includes("open the dashboard")&&$("live").classList.contains("off")||n;})()');
 await evaluate('token=window.__token;await refresh()');
 
-await evaluate('tab("config");configView(true);$("source").value+="\\n# applied\\n";invalidate();await preview();$("apply").click()');await until('!busy&&!refreshing&&state.can_rollback');
-await evaluate('$("source").value+="# my unsaved work\\n";invalidate()');
+await evaluate('tab("config");configView(true);setSource($("source").value+"\\n# applied\\n");invalidate();await preview();$("apply").click()');await until('!busy&&!refreshing&&state.can_rollback');
+await evaluate('setSource($("source").value+"# my unsaved work\\n");invalidate()');
 await check('a changed draft guards the page from unload','(()=>{const e=new Event("beforeunload",{cancelable:true});dispatchEvent(e);return e.defaultPrevented;})()');
 await evaluate('window.__asked=[];window.confirm=m=>{__asked.push(m);return false;};window.__revision=state.revision;$("rollback").click()');await until('!busy&&!refreshing');await evaluate('await refresh()');
 await check('rollback with a changed draft asks first and can be declined','__asked.length===1&&state.revision===__revision&&$("source").value.includes("# my unsaved work")||{asked:__asked.length,revision:state.revision}');

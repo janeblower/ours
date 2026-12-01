@@ -3,6 +3,7 @@
 // with --remote-debugging-port=18773. Never prints the URL/token.
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
 import { installGraphChecks } from './graph-checks.mjs';
 const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
 await fs.mkdir(root,{recursive:true});
@@ -18,20 +19,20 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(expression){for(let i=0;i<80;i++){if(await evaluate(expression))return;await delay(50);}throw Error('Timeout: '+expression);}
 async function check(name,expression){assert.ok(await evaluate(expression),name);checks.push(name);}
 async function capture(name){await delay(100);const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(root+'/'+name+'.png',Buffer.from(r.data,'base64'));}
-await send('Page.enable');await send('Runtime.enable');
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');
 await send('Emulation.setDeviceMetricsOverride',{width:1800,height:1100,deviceScaleFactor:1,mobile:false});
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
-await check('demo visibly labelled / synthetic records only','state.demo && !$("demo-banner").hidden && state.connections.length===10 && state.connections.every(c=>c.synthetic&&c.trace.length)');
+await check('demo visibly labelled / synthetic records only','state.demo && !!document.querySelector(".view:not([hidden]) .demo-chip") && state.connections.length===10 && state.connections.every(c=>c.synthetic&&c.trace.length)');
 await evaluate('tab("config");selectObject("route")');await delay(100);
 await check('configured DNS shown as a rule block, no phantom DNS/log nodes','draftGraph.some(n=>n.id==="dns") && !draftGraph.some(n=>n.id==="log") && document.querySelector(".gb-dns") && !document.querySelector("[data-node=dns]") && !document.querySelector("[data-node=log]")');
 await check('TPROXY inbound and five rule sets visible','[...document.querySelectorAll("[data-node]")].some(n=>n.dataset.node==="inbound[transparent]"&&n.textContent.includes("tproxy")) && draftGraph.filter(n=>n.kind==="rule-set").length===5');
 await evaluate(installGraphChecks);await check('blocks and cards laid out without overlap','__g.noOverlap()&&__g.columnsInOrder()');
-await check('demo changes disabled','$("apply").disabled&&$("preview").disabled&&$("save").disabled&&$("rollback").disabled&&$("source").readOnly');
+await check('demo changes disabled','off("apply")&&off("preview")&&off("save")&&off("rollback")&&$("source").readOnly');
 await capture('demo-graph-desktop');
 await evaluate('selectObject("rule-set[claude]")');await check('remote rule set opens route configuration','$("object-title").textContent==="rule-set[claude]" && $("object-source").value.includes("rules.example.com")');
 await evaluate('tab("connections")');await check('ten rows and no close buttons for fake connections','document.querySelectorAll("[data-detail]").length===10&&!document.querySelector("[data-close]")');
-await evaluate('selectedId="demo-01";renderDetail()');await check('AI trace calculated by explain','$("connection-detail").textContent.includes("Трассировка симуляции")&&$("connection-detail").textContent.includes("ai → america")');
+await evaluate('selectedId="demo-01";renderDetail();$("trace-graph").click();ours.flush()');await check('AI trace calculated by explain','$("connection-detail").textContent.includes("симуляция explain")&&$("connection-detail").textContent.includes("ai → america")');
 await evaluate('selectedId="demo-05";renderDetail()');await check('trace graph keeps only blocks that routed the connection','(()=>{const g=document.querySelector("#connection-detail .tgraph"),chain=[...g.querySelectorAll("[data-chain]")].map(n=>n.textContent);return g.querySelector("[data-in]").textContent.includes("transparent")&&chain.length===3&&chain[0].includes("media")&&chain[2].includes("europe")&&g.querySelector(".grow.skip")&&g.querySelector(".grow.decision").textContent.includes("telegram")&&g.querySelectorAll(".edge-line").length===5&&g.querySelector("[data-step]")})()');
 await evaluate('document.querySelector("#connection-detail [data-expand]").click()');await check('collapsed misses expand to every evaluated rule','document.querySelectorAll("#connection-detail .tgraph .grow").length===state.connections.find(c=>c.id==="demo-05").trace.length');
 await evaluate('selectedId="demo-02";renderDetail()');await check('FakeIP step sits between the inbound and the rules','(()=>{const s=document.querySelector("#connection-detail .tgraph [data-step]");return s&&s.textContent.includes("FakeIP · fakeip")&&s.textContent.includes("198.18.0.4 → claude.ai")&&document.querySelector("#connection-detail .edge-line.k-dns")&&document.querySelectorAll("#connection-detail .tgraph .edge-line.k-input").length===1})()');
@@ -54,9 +55,9 @@ await evaluate('selectedId="demo-10";renderDetail()');await check('unmatched con
 await capture('demo-connections-desktop');
 await evaluate('$("connection-detail").scrollIntoView({block:"start"})');await capture('demo-trace-desktop');await evaluate('scrollTo(0,0)');
 for(let i=1;i<=10;i++){await evaluate(`selectedId="demo-${String(i).padStart(2,'0')}";renderDetail()`);await check(`trace available for sample ${i}`,'!$("connection-detail").hidden && $("connection-detail").querySelectorAll(".trace li").length>0');}
-await evaluate('$("filter").value="telegram.org:443";$("filter").dispatchEvent(new Event("input"))');await check('fake samples can be filtered','document.querySelectorAll("[data-detail]").length===1');await evaluate('$("filter").value="";$("filter").dispatchEvent(new Event("input"))');
+await evaluate('$("filter").value="telegram.org:443";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()');await check('fake samples can be filtered','document.querySelectorAll("[data-detail]").length===1');await evaluate('$("filter").value="";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()');
 await evaluate('tab("overview");$("destination").value="github.com:443";$("route-form").requestSubmit()');await until('!busy&&!refreshing');await check('interactive simulator uses real explain','$("route-result").textContent.includes("direct") && $("route-result").textContent.includes("совпало")');
 await check('server rejects config mutations','await api("apply",{source:"{}"}).then(()=>false,e=>e.message.includes("Демо только для просмотра"))');
-await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await evaluate('tab("connections");selectedId="demo-08";renderDetail()');await check('demo remains usable on mobile','document.documentElement.scrollWidth<=innerWidth && !$("demo-banner").hidden');await capture('demo-mobile');
+await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await evaluate('tab("connections");selectedId="demo-08";renderDetail()');await check('demo remains usable on mobile','document.documentElement.scrollWidth<=innerWidth && !!document.querySelector(".view:not([hidden]) .demo-chip")');await capture('demo-mobile');
 assert.deepEqual(errors,[],'uncaught browser errors');
 await fs.writeFile(root+'/demo-browser-results.json',JSON.stringify({checks,errors,viewports:['1800x1100','390x844']},null,2));console.log(`PASS ${checks.length} demo browser checks; artifacts: ${root}`);ws.close();

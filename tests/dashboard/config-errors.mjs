@@ -5,6 +5,7 @@
 // Never prints the URL/token.
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
 const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
 await fs.mkdir(root,{recursive:true});
 const url=(await fs.readFile(process.env.DASHBOARD_URL_FILE||'/tmp/dashboard-live-url','utf8')).trim();
@@ -19,17 +20,17 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(expression){for(let i=0;i<120;i++){if(await evaluate(expression))return;await delay(50);}throw Error('Timeout: '+expression);}
 async function check(name,expression){const value=await evaluate(expression);if(value===true)checks.push(name);else failed.push(`${name}: ${JSON.stringify(value)}`);}
 async function capture(name){await delay(100);const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(root+'/'+name+'.png',Buffer.from(r.data,'base64'));}
-await send('Page.enable');await send('Runtime.enable');
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
 await evaluate('paused=true');
 // Shown where: each visible place that holds the error's text.
-const places=`[$('notice'),$('toast'),$('preview-result'),$('object-error')].filter(e=>!e.hidden&&e.textContent.includes(NEEDLE)).map(e=>e.id)`;
+const places=`[$('notice'),$('toast'),$('preview-result'),$('object-error')].filter(e=>e&&!e.hidden&&e.textContent.includes(NEEDLE)).map(e=>e.id)`;
 // Where the cursor is, as line:column from 1.
 const cursor=`(()=>{const t=$('source'),before=t.value.slice(0,t.selectionStart).split('\\n');return before.length+':'+(before.at(-1).length+1);})()`;
 // A broken rule far down a long file.
-await evaluate('tab("config");configView(true);window.__broken="#\\n".repeat(80)+state.source.replace("outbound: B","outbound: nosuch");$("source").value=__broken;invalidate()');
+await evaluate('tab("config");configView(true);window.__broken="#\\n".repeat(80)+state.source.replace("outbound: B","outbound: nosuch");setSource(__broken);invalidate()');
 const line=await evaluate('__broken.split("\\n").findIndex(l=>l.includes("nosuch"))+1');
 await evaluate('$("preview").click()');await until('!busy&&!refreshing');
 const message=await evaluate('$("preview-result").textContent');
@@ -42,13 +43,13 @@ await check('line numbers follow the editor scroll','(()=>{const g=$("source-vie
 await capture('config-error-line');
 
 // An object edited in the graph: the position is in the whole file, which the link opens.
-await evaluate('$("source").value=state.source;invalidate();$("preview-result").hidden=true;configView(false);await syncDraft();for(let i=0;i<state.config.route.rules.length&&!$("object-source").value.includes("outbound: B");i++)selectObject(`route.rules[${i}]`);$("object-source").value=$("object-source").value.replace("outbound: B","outbound: nosuch");$("object-form").requestSubmit()');
+await evaluate('setSource(state.source);invalidate();clearPreview();configView(false);await syncDraft();for(let i=0;i<state.config.route.rules.length&&!($("object-source")?.value||"").includes("outbound: B");i++)selectObject(`route.rules[${i}]`);$("object-source").value=$("object-source").value.replace("outbound: B","outbound: nosuch");$("object-form").requestSubmit()');
 await until('!busy&&!refreshing');
 await check('an object edit error is shown once with a link',`(p=>p.length===1&&!!document.querySelector('[data-line]:not([hidden])')||p)(${places.replace('NEEDLE','"nosuch"')})`);
 await evaluate('document.querySelector("#notice [data-line],#preview-result [data-line],#object-error [data-line]")?.click()');
 await check('the link opens the source on that line',`(()=>{const a=document.querySelector('#notice [data-line],#preview-result [data-line],#object-error [data-line]');return !$('source-view').hidden&&a&&${cursor}===a.dataset.line+':'+a.dataset.column||{view:$('source-view').hidden,at:${cursor},link:a?.outerHTML};})()`);
 await capture('config-error-object');
-await evaluate('$("source").value=state.source;invalidate();$("notice").hidden=true;configView(false);tab("overview")');
+await evaluate('setSource(state.source);invalidate();clearNotice();configView(false);tab("overview")');
 assert.deepEqual(errors,[],'uncaught browser exceptions');
 await fs.writeFile(root+'/config-errors-results.json',JSON.stringify({checks,failed},null,2));
 assert.deepEqual(failed,[],'failed checks');
