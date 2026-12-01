@@ -50,7 +50,12 @@ impl Set {
 
     /// The same with the `index`th key as `key(index)`.
     fn build_with<'k>(count: usize, key: impl Fn(usize) -> &'k [u8]) -> Set {
-        let (mut leaves, mut bitmap, mut labels) = (Vec::new(), Vec::new(), Vec::new());
+        // Each node but the root has a label, and there are no more of them than key bytes:
+        // reserved once, the vectors are not copied as they grow; `new` gives back the rest.
+        let bytes: usize = (0..count).map(|index| key(index).len()).sum();
+        let mut labels = Vec::with_capacity(bytes);
+        let mut bitmap = Vec::with_capacity((2 * bytes + 1).div_ceil(64));
+        let mut leaves = Vec::with_capacity((bytes + 1).div_ceil(64));
         let mut label_index = 0;
         // Breadth first: only the nodes of a level or two wait at a time.
         let mut queue = std::collections::VecDeque::from([(0u32, count as u32, 0u32)]);
