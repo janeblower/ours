@@ -9,8 +9,8 @@ downloads, servers for inbounds, the root store. rustls with ring; our own TLS 1
 | | |
 |---|---|
 | Crate | `ours-mod-tls`, `modules/system/tls` |
-| Binary feature | the module is always in the list; `tls` → `ours-mod-tls/implementation`, `ktls` → `ours-mod-tls/ktls`; `hysteria`, `hysteria2`, `tuic`, `dns-quic`, `dns-h3`, `transport-xhttp` → `ours-mod-tls/quic` |
-| Crate features | `implementation` (rustls, ring, `ours-tls13/implementation`, …), `ktls` (+ `ours-tls13/ktls`), `quic` (`ours-quic`: QUIC TLS, with `implementation`) |
+| Binary feature | the module is always in the list; `tls` → `ours-mod-tls/implementation`, `unstable-ktls` → `ours-mod-tls/unstable-ktls`; `hysteria`, `hysteria2`, `tuic`, `dns-quic`, `dns-h3`, `transport-xhttp` → `ours-mod-tls/quic` |
+| Crate features | `implementation` (rustls, ring, `ours-tls13/implementation`, …), `unstable-ktls` (+ `ours-tls13/unstable-ktls`), `quic` (`ours-quic`: QUIC TLS, with `implementation`) |
 
 ## `requires`
 
@@ -74,7 +74,7 @@ files), `ours-api`, `ours-codec`, `ours-json`, `rustls`, `tokio-rustls`, `ring`,
 
 ## kTLS
 
-With `ktls`, the TLS 1.3 keys are handed to the kernel after the handshake (`ktls.tx`/`ktls.rx`, in the options `kernel_tx`/`kernel_rx`), and the relay
+With `unstable-ktls`, the TLS 1.3 keys are handed to the kernel after the handshake (`ktls.tx`/`ktls.rx`, in the options `kernel_tx`/`kernel_rx`), and the relay
 moves data as over an ordinary socket. Without the feature, `kernel_*` are rejected when the client
 or the server is built ("kTLS is not built in"). Protocols with Vision (VLESS) enable kTLS for a direction when
 Vision finishes padding.

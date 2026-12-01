@@ -36,4 +36,4 @@ v1.14.4.
 | REALITY, uTLS, `fragment`, kTLS поверх QUIC | **нет** (Hysteria, TUIC, DoQ) | `modules/system/tls/src/client.rs`, `server.rs` | как в эталоне — REALITY и uTLS поверх QUIC нет и там |
 | REALITY + `spoof`, `verify_names`, `certificate_sha256`, `disable_sni` | **нет** | `modules/system/tls/src/client.rs` | — |
 | REALITY-сервер: параметры dial у `handshake` кроме адреса | **нет**: ``reality.handshake: dialer options are not implemented yet`` | `modules/system/tls/src/server.rs` | сделать |
-| kTLS (`ktls: {tx, rx}`; в sing-box `kernel_tx`, `kernel_rx`) | есть под feature `ktls`; только наборы с поддержкой ядра | `libs/tls13/src/ktls.rs` | — |
+| kTLS (`ktls: {tx, rx}`; в sing-box `kernel_tx`, `kernel_rx`) | есть под feature `unstable-ktls`; только наборы с поддержкой ядра | `libs/tls13/src/ktls.rs` | — |

@@ -36,7 +36,7 @@ undocumented_unsafe_blocks = "deny"
 
 ## Кто использует
 
-`ours-tls13` (feature `ktls`, необязательная зависимость). Как dev-зависимость — тесты
+`ours-tls13` (feature `unstable-ktls`, необязательная зависимость). Как dev-зависимость — тесты
 `ours-mod-tls` и `ours-mod-vless`.
 
 ## Особенности

@@ -9,7 +9,7 @@ FakeIP and the `dns.listen` listeners. A port of sing-box 1.14.4's `dns/`.
 |---|---|
 | Crate | `ours-mod-dns`, `modules/dns/dns` |
 | Binary feature | `dns` (enables `router`); the transports `dns-udp`, `dns-tcp`, `dns-tls`, `dns-https`, `dns-quic`, `dns-h3`, `dns-local`, `dns-mdns`, `dns-hosts`, `dns-fakeip` |
-| Crate features | `udp` (+`tcp`), `tcp`, `tls`, `https` (`ours-http`), `quic` (`ours-quic`), `h3` (`ours-quinn-ext`, `ours-quic`); the binary's `dns-tls`, `dns-https`, `dns-quic`, `dns-h3` enable the TLS implementation (`ours-mod-tls/implementation`, for QUIC also `quic`), `local` (= `udp`, `tcp`, `hosts`, `mdns`), `mdns`, `hosts`, `fakeip`, `ktls` |
+| Crate features | `udp` (+`tcp`), `tcp`, `tls`, `https` (`ours-http`), `quic` (`ours-quic`), `h3` (`ours-quinn-ext`, `ours-quic`); the binary's `dns-tls`, `dns-https`, `dns-quic`, `dns-h3` enable the TLS implementation (`ours-mod-tls/implementation`, for QUIC also `quic`), `local` (= `udp`, `tcp`, `hosts`, `mdns`), `mdns`, `hosts`, `fakeip`, `unstable-ktls` |
 
 ## `requires`
 

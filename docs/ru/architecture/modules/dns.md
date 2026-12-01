@@ -9,7 +9,7 @@ FakeIP и слушатели `dns.listen`. Порт `dns/` sing-box 1.14.4.
 |---|---|
 | Крейт | `ours-mod-dns`, `modules/dns/dns` |
 | Feature бинарника | `dns` (включает `router`); транспорты `dns-udp`, `dns-tcp`, `dns-tls`, `dns-https`, `dns-quic`, `dns-h3`, `dns-local`, `dns-mdns`, `dns-hosts`, `dns-fakeip` |
-| Features крейта | `udp` (+`tcp`), `tcp`, `tls`, `https` (`ours-http`), `quic` (`ours-quic`), `h3` (`ours-quinn-ext`, `ours-quic`); `dns-tls`, `dns-https`, `dns-quic`, `dns-h3` бинарника включают реализацию TLS (`ours-mod-tls/implementation`, для QUIC ещё `quic`), `local` (= `udp`, `tcp`, `hosts`, `mdns`), `mdns`, `hosts`, `fakeip`, `ktls` |
+| Features крейта | `udp` (+`tcp`), `tcp`, `tls`, `https` (`ours-http`), `quic` (`ours-quic`), `h3` (`ours-quinn-ext`, `ours-quic`); `dns-tls`, `dns-https`, `dns-quic`, `dns-h3` бинарника включают реализацию TLS (`ours-mod-tls/implementation`, для QUIC ещё `quic`), `local` (= `udp`, `tcp`, `hosts`, `mdns`), `mdns`, `hosts`, `fakeip`, `unstable-ktls` |
 
 ## `requires`
 

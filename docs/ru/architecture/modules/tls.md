@@ -9,8 +9,8 @@ TLS так, как sing-box 1.14.4 собирает его из опций (`com
 | | |
 |---|---|
 | Крейт | `ours-mod-tls`, `modules/system/tls` |
-| Feature бинарника | модуль всегда в списке; `tls` → `ours-mod-tls/implementation`, `ktls` → `ours-mod-tls/ktls`; `hysteria`, `hysteria2`, `tuic`, `dns-quic`, `dns-h3`, `transport-xhttp` → `ours-mod-tls/quic` |
-| Features крейта | `implementation` (rustls, ring, `ours-tls13/implementation`, …), `ktls` (+ `ours-tls13/ktls`), `quic` (`ours-quic`: TLS для QUIC, вместе с `implementation`) |
+| Feature бинарника | модуль всегда в списке; `tls` → `ours-mod-tls/implementation`, `unstable-ktls` → `ours-mod-tls/unstable-ktls`; `hysteria`, `hysteria2`, `tuic`, `dns-quic`, `dns-h3`, `transport-xhttp` → `ours-mod-tls/quic` |
+| Features крейта | `implementation` (rustls, ring, `ours-tls13/implementation`, …), `unstable-ktls` (+ `ours-tls13/unstable-ktls`), `quic` (`ours-quic`: TLS для QUIC, вместе с `implementation`) |
 
 ## `requires`
 
@@ -75,7 +75,7 @@ TLS так, как sing-box 1.14.4 собирает его из опций (`com
 
 ## kTLS
 
-С `ktls` ключи TLS 1.3 после рукопожатия передаются ядру (`ktls.tx`/`ktls.rx`, в опциях `kernel_tx`/`kernel_rx`), и relay
+С `unstable-ktls` ключи TLS 1.3 после рукопожатия передаются ядру (`ktls.tx`/`ktls.rx`, в опциях `kernel_tx`/`kernel_rx`), и relay
 переносит данные как по обычному сокету. Без feature `kernel_*` отклоняются на сборке клиента
 или сервера («kTLS is not built in»). Протоколы с Vision (VLESS) включают kTLS направления, когда
 Vision заканчивает паддинг.

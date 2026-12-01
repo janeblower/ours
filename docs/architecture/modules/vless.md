@@ -10,7 +10,7 @@ encryption and sing-mux multiplexing.
 |---|---|
 | Crate | `ours-mod-vless`, `modules/protocols/vless` |
 | Binary feature | `vless`; `mux-cool` → `ours-mod-vless/mux-cool`; `vlessenc` → `ours-mod-vless/vlessenc`; `mux-*` → the feature of the same name of `ours-mod-vless` + the `mux` module (`mux-xray`: the mux.cool client) |
-| Crate features | `mux` (the `mux` block), `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` — enable `mux` and gate only the crate's own code (`mux-xray`: `ours-wire/cool`; the binary's `mux-*` switch on `ours-mod-mux`), `vlessenc` (`ours-vlessenc`), `mux-cool`, `tls` (the tests' `ours-mod-tls` implementation), `ktls` (the tests' `ours-mod-tls`) |
+| Crate features | `mux` (the `mux` block), `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` — enable `mux` and gate only the crate's own code (`mux-xray`: `ours-wire/cool`; the binary's `mux-*` switch on `ours-mod-mux`), `vlessenc` (`ours-vlessenc`), `mux-cool`, `tls` (the tests' `ours-mod-tls` implementation), `unstable-ktls` (the tests' `ours-mod-tls`) |
 
 ## `requires`
 
@@ -58,7 +58,7 @@ X25519), `ours-net-sys`, `ours-bufpool`, `ours-api`, `ours-codec`, `ours-json`, 
 
 ## The hot path and kTLS
 
-With `ktls: {tx, rx}` (the `ktls` feature) VLESS hands a direction over to the kernel when Vision
+With `ktls: {tx, rx}` (the `unstable-ktls` feature) VLESS hands a direction over to the kernel when Vision
 has finished padding in it without switching to direct (`poll_kernel_rx`/`poll_kernel_tx` in `conn.rs`);
 after that the relay drives the connection as an ordinary socket through splice.
 

@@ -36,7 +36,7 @@ Every `unsafe` block must have a `// SAFETY:` comment.
 
 ## Who uses it
 
-`ours-tls13` (the `ktls` feature, an optional dependency). As a dev dependency — the tests of
+`ours-tls13` (the `unstable-ktls` feature, an optional dependency). As a dev dependency — the tests of
 `ours-mod-tls` and `ours-mod-vless`.
 
 ## Specifics

@@ -11,7 +11,7 @@ The inbound's server is `ours_proto::http` (the `http-server` feature of `ours-p
 |---|---|
 | Crate | `ours-mod-http`, `modules/protocols/http` |
 | Binary feature | `http` |
-| Crate features | `tls`, `ktls` — only the TLS of the tests (`ours-mod-tls`, a dev-dependency); the binary links the crate without them |
+| Crate features | `tls`, `unstable-ktls` — only the TLS of the tests (`ours-mod-tls`, a dev-dependency); the binary links the crate without them |
 
 ## `requires`
 

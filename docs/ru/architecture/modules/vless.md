@@ -10,7 +10,7 @@ encryption Xray и мультиплексирование sing-mux.
 |---|---|
 | Крейт | `ours-mod-vless`, `modules/protocols/vless` |
 | Feature бинарника | `vless`; `mux-cool` → `ours-mod-vless/mux-cool`; `vlessenc` → `ours-mod-vless/vlessenc`; `mux-*` → одноимённая feature `ours-mod-vless` + модуль `mux` (`mux-xray` — клиент mux.cool) |
-| Features крейта | `mux` (блок `mux`), `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` — включают `mux` и гейтят только код крейта (`mux-xray` — `ours-wire/cool`; `ours-mod-mux` включают `mux-*` бинарника), `vlessenc` (`ours-vlessenc`), `mux-cool`, `tls` (реализация `ours-mod-tls` тестов), `ktls` (`ours-mod-tls` тестов) |
+| Features крейта | `mux` (блок `mux`), `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` — включают `mux` и гейтят только код крейта (`mux-xray` — `ours-wire/cool`; `ours-mod-mux` включают `mux-*` бинарника), `vlessenc` (`ours-vlessenc`), `mux-cool`, `tls` (реализация `ours-mod-tls` тестов), `unstable-ktls` (`ours-mod-tls` тестов) |
 
 ## `requires`
 
@@ -58,7 +58,7 @@ X25519), `ours-net-sys`, `ours-bufpool`, `ours-api`, `ours-codec`, `ours-json`, 
 
 ## Горячий путь и kTLS
 
-С `ktls: {tx, rx}` (feature `ktls`) VLESS передаёт направление ядру, когда Vision
+С `ktls: {tx, rx}` (feature `unstable-ktls`) VLESS передаёт направление ядру, когда Vision
 закончил в нём паддинг без перехода в direct (`poll_kernel_rx`/`poll_kernel_tx` в `conn.rs`);
 после этого relay ведёт соединение как обычный сокет через splice.
 
