@@ -35,6 +35,10 @@ const RETRY: Duration = Duration::from_secs(5 * 60);
 /// Lists compile one at a time, so their peaks of scratch memory never add up.
 static COMPILING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "list ages are compared with file modification times, the host's wall time"
+)]
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -474,6 +478,10 @@ async fn fetch(source: &Source, reach: Option<&Reach>) -> Result<Vec<u8>, String
 
 /// Keeps one source compiled: from disk at first, then downloaded on its schedule or read again
 /// when its file changes, and whenever woken.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "list ages are compared with file modification times, the host's wall time"
+)]
 async fn follow(
     shared: Weak<Shared>,
     loaded: Arc<Loaded>,
@@ -670,6 +678,10 @@ impl Filter for Shared {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "list ages are compared with file modification times, the host's wall time"
+    )]
     fn answered(
         &self,
         asked: &Asked<'_>,

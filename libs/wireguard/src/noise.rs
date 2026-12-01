@@ -368,6 +368,10 @@ mod tests {
     use crate::ext::{Plain, Vanilla};
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "TAI64N timestamps must not step with the NTP offset"
+    )]
     fn a_handshake_derives_matching_sessions() {
         let initiator = StaticKeys::new(random());
         let responder = StaticKeys::new(random());

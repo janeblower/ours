@@ -190,6 +190,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test certificate is checked against the host's time"
+    )]
     fn generated_certificate_verifies_for_its_name() {
         let now = SystemTime::now();
         let generated = generate("example.com", now).unwrap();

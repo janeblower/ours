@@ -146,6 +146,10 @@ fn http_request(host: &str, body: &[u8]) -> Vec<u8> {
 }
 
 /// simple-obfs's ClientHello, its session ticket carrying `data` (`makeClientHelloMsg`).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the hello time of the obfs plugin is not checked by a server"
+)]
 fn client_hello(data: &[u8], server: &str) -> Vec<u8> {
     let (data_len, server_len) = (data.len() as u16, server.len() as u16);
     let mut hello = Vec::with_capacity(217 + data.len() + server.len());

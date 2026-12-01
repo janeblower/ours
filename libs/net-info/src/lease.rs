@@ -110,6 +110,10 @@ impl Leases {
     }
 
     /// Adds one file's leases, choosing the format by the name sing-box chooses it by.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "lease files hold the host's wall time"
+    )]
     pub fn parse(&mut self, name: &str, text: &str) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -457,6 +461,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "lease files hold the host's wall time"
+    )]
     fn an_odhcpd_line_leases_both_families() {
         let mut leases = Leases::default();
         let now = std::time::SystemTime::now()

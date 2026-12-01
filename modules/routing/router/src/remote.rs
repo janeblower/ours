@@ -128,6 +128,10 @@ impl Remote {
 
     /// The rules to start with: those the cache file saved, else those of `initial_path`, else
     /// downloaded ones. Says when they were last downloaded, if they were.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "rule set download times are compared with file times, the host's wall time"
+    )]
     pub async fn initial(
         &self,
         tag: &str,
@@ -171,6 +175,10 @@ impl Remote {
     }
 
     /// Downloads the rules; `None` when they have not changed.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "rule set download times are compared with file times, the host's wall time"
+    )]
     pub async fn fetch(&self, tag: &str, client: &Client) -> Result<Option<Content>, String> {
         debug!("updating rule-set {tag} from URL: {}", self.url);
         let etag = self

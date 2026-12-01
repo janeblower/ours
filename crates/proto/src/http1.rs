@@ -144,6 +144,10 @@ pub fn reason(code: u16) -> &'static str {
 }
 
 /// The current time as `http.TimeFormat` writes it: `Mon, 02 Jan 2006 15:04:05 GMT`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the Date of a decoy response; no instance clock reaches it"
+)]
 pub fn date() -> String {
     const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
     const MONTHS: [&str; 12] = [

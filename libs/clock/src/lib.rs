@@ -17,6 +17,7 @@ pub struct Clock {
 
 impl Clock {
     /// The system time moved by the current offset.
+    #[expect(clippy::disallowed_methods, reason = "the clock itself")]
     pub fn now(&self) -> SystemTime {
         self.offset().apply(SystemTime::now())
     }
@@ -111,6 +112,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the clock itself")]
     fn now_follows_the_offset() {
         let clock = Clock::default();
         let other = Clock::default();

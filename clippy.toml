@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "use the instance Clock (ours_clock::Clock): it is NTP-corrected" },
+]

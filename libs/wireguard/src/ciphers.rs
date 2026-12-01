@@ -292,6 +292,10 @@ mod tests {
     }
 
     /// A handshake between the two negotiations: the ciphers each side ends with.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "TAI64N timestamps must not step with the NTP offset"
+    )]
     fn handshake(
         initiator: &dyn Negotiation,
         responder: &dyn Negotiation,
@@ -428,6 +432,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "TAI64N timestamps must not step with the NTP offset"
+    )]
     fn a_flipped_index_bit_fails_the_handshake() {
         let pair = pair();
         let ours = list("aes-gcm-256,aes-gcm-128,chacha20-poly1305");

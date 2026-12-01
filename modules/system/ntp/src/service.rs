@@ -143,6 +143,10 @@ impl Clock {
     }
 
     /// The local time moved by the last offset: sing's `TimeFunc`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "measures the host's clock against the servers'"
+    )]
     pub fn now(&self) -> SystemTime {
         self.offset().apply(SystemTime::now())
     }
@@ -208,6 +212,10 @@ pub async fn update(clock: &Clock, options: &Options) {
 
 /// Asks the server once and parses what it says. The local send and receive instants are read
 /// around the datagram, so the offset includes the network delay within its accuracy.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "measures the host's clock against the servers'"
+)]
 pub async fn exchange(options: &Options) -> Result<Response, String> {
     let (destination, metadata) = options.destination();
     let sent = SystemTime::now();
@@ -351,6 +359,10 @@ mod tests {
 
     /// A server that answers as sing's reference does: the request's transmit time back as the
     /// origin, its own receive and transmit moved by `skew`, which may be negative.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "measures the host's clock against the servers'"
+    )]
     async fn mock_server(skew: i64) -> SocketAddr {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = socket.local_addr().unwrap();
@@ -438,6 +450,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "measures the host's clock against the servers'"
+    )]
     async fn the_service_applies_the_offset_its_server_reports() {
         let address = mock_server(90).await;
         let service = Service::start(Arc::new(options_for(address)), Clock::new());

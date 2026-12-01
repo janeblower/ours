@@ -526,6 +526,10 @@ mod tests {
     }
 
     /// A rustls handshake in memory between configurations from `provider`; the group agreed on.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test certificate is checked against the host's time"
+    )]
     fn agreed_group(
         client: &[CurvePreference],
         server: &[CurvePreference],

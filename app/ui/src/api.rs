@@ -618,6 +618,10 @@ impl State {
         self.saved = true;
         Ok(())
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a connection's start is shown in the host's wall time"
+    )]
     fn connections(&self) -> Value {
         array(self.monitor.snapshot().iter().map(|s| {
             let m = &s.metadata;

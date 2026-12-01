@@ -370,6 +370,10 @@ impl Device {
 
     /// A handshake initiation to `peer`, with what the wire sends before it; `None` while one is
     /// in flight and not yet due for a retry.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "TAI64N timestamps must not step with the NTP offset"
+    )]
     pub fn initiate(&self, peer: &Peer, now: Instant, retry: bool) -> Option<Vec<Vec<u8>>> {
         let mut state = lock(&peer.state);
         if let Some((_, sent)) = &state.initiated

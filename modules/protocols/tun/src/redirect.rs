@@ -1020,6 +1020,7 @@ impl Routes {
 }
 
 /// A table for the local routes that holds no route yet.
+#[expect(clippy::disallowed_methods, reason = "a seed, not a time")]
 pub fn free_table(avoid: u32) -> io::Result<u32> {
     let used: Vec<u32> = ours_net_info::netlink::routes()?
         .iter()

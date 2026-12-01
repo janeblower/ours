@@ -9,6 +9,10 @@ use ours_clock::ClockOffset;
 use ours_mod_shadowsocks::Method;
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test compares with the host's time"
+)]
 fn headers_carry_the_ntp_time() {
     let ahead = Duration::from_secs(3600);
     let clock = Clock::default();

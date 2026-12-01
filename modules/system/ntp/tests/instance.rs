@@ -28,6 +28,10 @@ fn instance(text: &str) -> Result<Instance, String> {
 
 /// A server answering SNTP requests: its receive and transmit times are exactly now, so the
 /// measured offset is the network's, a few milliseconds at most.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test compares with the host's time"
+)]
 async fn time_server() -> std::net::SocketAddr {
     use ours_mod_ntp::Message;
     use tokio::net::UdpSocket;

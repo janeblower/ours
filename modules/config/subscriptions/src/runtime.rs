@@ -69,6 +69,10 @@ fn warnings(store: &Store, subscriptions: &[Subscription]) -> Vec<String> {
 
 /// What a subscription holds before anything is downloaded: its file, or what the cache file
 /// saved of its URL.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the update time is persisted and compared with file times, the host's wall time"
+)]
 fn initial(subscription: &Subscription, cache: Option<&CacheFileOptions>) -> Held {
     let mut held = Held {
         source: Some(subscription.source.clone()),
@@ -148,6 +152,10 @@ pub fn read(content: &[u8], supported: &dyn Fn(&str) -> bool) -> Result<Parsed, 
 
 /// Takes in content read or downloaded now, and with it what `update` sets. Says whether the
 /// servers changed; content that fails to read leaves the servers as they were.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the update time is persisted and compared with file times, the host's wall time"
+)]
 fn take_in(
     store: &Store,
     subscription: &Subscription,
@@ -707,6 +715,10 @@ pub async fn get(
 
 /// Downloads a subscription and takes it in, saving it in the cache file. Says whether the
 /// servers changed.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the update time is persisted and compared with file times, the host's wall time"
+)]
 async fn download(
     store: &Store,
     subscription: &Subscription,

@@ -74,6 +74,10 @@ fn main() {
 /// `OURS_COMMIT` (the abbreviated hash, `-dirty` with uncommitted changes, `unknown` outside a git
 /// checkout), `OURS_BUILD_DATE` (UTC; `SOURCE_DATE_EPOCH` when set, for a reproducible build),
 /// `OURS_TARGET` and `OURS_PROFILE`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the build timestamp is the host's time"
+)]
 fn build_info(root: &Path) {
     let git = |args: &[&str]| {
         let output = Command::new("git")

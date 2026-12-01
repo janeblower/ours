@@ -136,6 +136,10 @@ impl Masquerade {
 
 /// What quic-go's server adds to the head a handler wrote: `content-length` when the whole body
 /// fit in what it holds back before sending the head, and `date`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the Date of a decoy response; no instance clock reaches it"
+)]
 fn finish(head: &mut Vec<(String, String)>, body: Option<usize>) {
     const HELD_BACK: usize = 4096;
     let status = head
@@ -768,6 +772,10 @@ impl Proxy {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the Date of a decoy response; no instance clock reaches it"
+    )]
     async fn serve(
         &self,
         fields: &Fields,

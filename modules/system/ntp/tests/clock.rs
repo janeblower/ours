@@ -23,6 +23,10 @@ static MODULES: LazyLock<Modules> = LazyLock::new(|| Modules::new(LIST).unwrap()
 const AHEAD: Duration = Duration::from_secs(3600);
 
 /// A server whose clock is an hour ahead of this one.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test compares with the host's time"
+)]
 async fn time_server() -> std::net::SocketAddr {
     use ours_mod_ntp::Message;
     use tokio::net::UdpSocket;
@@ -48,6 +52,10 @@ async fn time_server() -> std::net::SocketAddr {
     address
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test compares with the host's time"
+)]
 fn ahead(clock: &Clock) -> Duration {
     clock
         .now()

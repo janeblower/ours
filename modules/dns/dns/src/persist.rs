@@ -14,6 +14,10 @@ use crate::client::Subnet;
 use crate::message::{Message, Question};
 
 /// When an instant is by the wall clock, which goes on across restarts.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "persisted expiry is compared across restarts in the host's wall time"
+)]
 pub(crate) fn wall(at: Instant) -> SystemTime {
     let (now, wall) = (Instant::now(), SystemTime::now());
     if at >= now {
@@ -24,6 +28,10 @@ pub(crate) fn wall(at: Instant) -> SystemTime {
 }
 
 /// The instant of a wall clock time, if this process can tell it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "persisted expiry is compared across restarts in the host's wall time"
+)]
 pub(crate) fn monotonic(at: SystemTime) -> Option<Instant> {
     match at.duration_since(SystemTime::now()) {
         Ok(ahead) => Instant::now().checked_add(ahead),
@@ -158,6 +166,10 @@ fn key(tag: &str, question: &Question) -> RdrcKey {
 
 impl Rdrc {
     /// The rejections `cache` holds and have not expired.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "persisted expiry is compared across restarts in the host's wall time"
+    )]
     pub fn load(cache: &dyn Cache) -> HashMap<RdrcKey, SystemTime> {
         let now = SystemTime::now();
         let mut entries = HashMap::new();
@@ -223,6 +235,10 @@ impl Rdrc {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "persisted expiry is compared across restarts in the host's wall time"
+    )]
     pub fn rejected(&self, tag: &str, question: &Question) -> bool {
         let key = key(tag, question);
         let mut entries = self
@@ -239,6 +255,10 @@ impl Rdrc {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "persisted expiry is compared across restarts in the host's wall time"
+    )]
     pub fn save(&self, tag: &str, question: &Question) {
         let expires = SystemTime::now() + self.timeout;
         let key = key(tag, question);
@@ -271,6 +291,10 @@ fn rejected_record((tag, name, qtype): &RdrcKey, expires: SystemTime) -> Vec<u8>
 }
 
 impl Snapshot for Rdrc {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "persisted expiry is compared across restarts in the host's wall time"
+    )]
     fn snapshot(&self) -> Vec<Vec<u8>> {
         let now = SystemTime::now();
         let entries = self

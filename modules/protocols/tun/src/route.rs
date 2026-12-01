@@ -433,6 +433,7 @@ pub fn clear_priorities(priorities: &[u32]) -> io::Result<()> {
 }
 
 /// A table no route is in, above the kernel's (sing-tun picks one at random).
+#[expect(clippy::disallowed_methods, reason = "a seed, not a time")]
 fn free_table() -> io::Result<u32> {
     let routes = ours_net_info::netlink::routes()?;
     let used: Vec<u32> = routes.iter().map(|route| u32::from(route.table)).collect();

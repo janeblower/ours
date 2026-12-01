@@ -580,6 +580,10 @@ impl Wire for Awg {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "TAI64N timestamps must not step with the NTP offset"
+    )]
     fn before_initiation(&self, out: &mut Vec<Vec<u8>>) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

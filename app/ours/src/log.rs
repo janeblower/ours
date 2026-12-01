@@ -297,6 +297,10 @@ fn json_line(line: &mut String, event: &Event<'_>, timestamp: bool) {
 struct Timestamp(std::time::Duration);
 
 impl Timestamp {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "log lines carry the host's wall time"
+    )]
     fn now() -> Timestamp {
         Timestamp(
             std::time::SystemTime::now()
@@ -508,6 +512,10 @@ pub fn events() -> Vec<(std::time::SystemTime, String, String)> {
         .unwrap_or_default();
     events.into_iter().rev().collect()
 }
+#[expect(
+    clippy::disallowed_methods,
+    reason = "log lines carry the host's wall time"
+)]
 fn record_event(event: &Event<'_>) {
     let Some(events) = EVENTS.get() else { return };
     struct Fields(String);
