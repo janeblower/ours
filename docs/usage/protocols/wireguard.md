@@ -165,6 +165,20 @@ endpoints:
   the packets look like on the wire (with the fork, its AWG parameters that it knows).
 - The chosen cipher is written to the log at the `debug` level: `peer N: session with aes-gcm-256`.
 
+### Differences from the fork
+
+On the wire ours and the fork are equal byte for byte: vectors from a Go harness over the fork
+check it. What differs is the behaviour around the scheme:
+
+| | The fork, `feat/aes-gcm` | ours |
+|---|---|---|
+| Default list | always `chacha20-poly1305, aes-gcm-256` | `[chacha20-poly1305, aes-gcm-256]` only if the processor has AES instructions, otherwise `[chacha20-poly1305]` |
+| AES without hardware acceleration | logs once when AES is negotiated | warns when the endpoint is built if the list has AES |
+| Kernel | its own `amneziawg-linux-kernel-module` with AES-GCM | the kernel modules do not negotiate: `mode: kernel` with AES is a configuration error, `auto` picks userspace |
+| Where it is set | `Ciphers` in `[Interface]`, UAPI `ciphers=`, a patched `wg` | the `ciphers` field or `Ciphers` in [`config_file`](#config_file) |
+| Changing the list at runtime | sessions survive, the list applies from the next handshake | a reload rebuilds the endpoint, the peers handshake again |
+| Which cipher was chosen | `wg show`, the peer's `cipher:` line | the log at the `debug` level |
+
 ## `config_file`
 
 A path to an ordinary `wg`/`awg` file (`wg0.conf`, `awg0.conf`; a relative one is taken from the
