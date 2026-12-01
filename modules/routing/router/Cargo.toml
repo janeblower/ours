@@ -23,7 +23,7 @@ ours-srs = { workspace = true, optional = true }
 ours-geodat = { workspace = true, optional = true }
 arc-swap.workspace = true
 ours-net-sys.workspace = true
-ours-net-info.workspace = true
+ours-net-info = { workspace = true, optional = true }
 ours-tls-options = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
 tokio.workspace = true
@@ -64,7 +64,7 @@ rule-domain = ["dep:ours-srs", "dep:regex"]
 rule-dns = ["ours-dns-types/records"]
 rule-port = []
 rule-network = []
-rule-neighbor = []
+rule-neighbor = ["dep:ours-net-info"]
 
 [[test]]
 name = "rule_sets"

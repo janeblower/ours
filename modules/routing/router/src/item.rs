@@ -61,12 +61,18 @@ const _: () = assert!(size_of::<Subject<'static>>() == 40);
 pub(crate) struct Asked<'a> {
     pub query: &'a Query<'a>,
     /// The answer the answer conditions look at.
-    #[cfg_attr(not(any(feature = "rule-dns", feature = "rule-ip")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "rule-dns", feature = "rule-ip")),
+        allow(dead_code, reason = "only the answer and address conditions read it")
+    )]
     pub response: Option<&'a Message>,
     /// The answers rules with `match_response` pick theirs from.
     pub responses: Responses<'a>,
     /// The destination address conditions look at the answer's addresses.
-    #[cfg_attr(not(any(feature = "rule-ip", feature = "rule-dns")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "rule-ip", feature = "rule-dns")),
+        allow(dead_code, reason = "only the address conditions read it")
+    )]
     pub from_response: bool,
     /// Legacy pre-matching: the destination address conditions are left for the answer.
     pub ignore_destination_ip: bool,
@@ -109,7 +115,10 @@ pub(crate) struct Scope {
     /// looks at the source address.
     pub match_source: bool,
     /// Legacy `rule_set_ip_cidr_accept_empty`: `ip_cidr` matches an answer without addresses.
-    #[cfg_attr(not(feature = "rule-ip"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "rule-ip"),
+        allow(dead_code, reason = "only `ip_cidr` reads it")
+    )]
     pub accept_empty: bool,
 }
 
@@ -610,9 +619,7 @@ impl Item {
                 feature = "rule-ip",
                 feature = "rule-domain",
                 feature = "rule-dns",
-                feature = "rule-port",
-                feature = "rule-network",
-                feature = "rule-neighbor"
+                feature = "rule-port"
             ))]
             _ => ours_api::route::Needs::default(),
         }
@@ -890,15 +897,11 @@ impl Item {
             })),
             #[cfg(any(
                 feature = "rule-metadata",
-                feature = "rule-ip",
-                feature = "rule-domain",
                 feature = "rule-dns",
                 feature = "rule-port",
                 feature = "rule-network",
                 feature = "rule-neighbor"
             ))]
-            // The kinds the other features add; with only rule-domain or rule-ip there are none.
-            #[allow(unreachable_patterns)]
             _ => Truth::Unknown,
         }
     }

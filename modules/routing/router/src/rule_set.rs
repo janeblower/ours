@@ -90,7 +90,10 @@ enum Source {
         feature = "rule-set-local",
         feature = "rule-set-remote"
     )),
-    allow(dead_code)
+    allow(
+        dead_code,
+        reason = "without a rule-set source no rules are read that name another module's conditions"
+    )
 )]
 pub(crate) struct Foreign(pub(crate) Option<Arc<ours_api::Extensions>>);
 
@@ -101,7 +104,7 @@ impl Foreign {
             feature = "rule-set-local",
             feature = "rule-set-remote"
         )),
-        allow(dead_code)
+        allow(dead_code, reason = "only the rule-set sources take the extensions")
     )]
     pub fn of(cx: &Context<'_>) -> Foreign {
         Foreign(cx.services.get::<ours_api::Extensions>())
@@ -140,7 +143,10 @@ impl Foreign {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Format {
     pub name: String,
-    #[cfg_attr(not(feature = "rule-set-dat"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "rule-set-dat"),
+        allow(dead_code, reason = "only dat files have categories")
+    )]
     pub category: Vec<String>,
 }
 
@@ -231,12 +237,12 @@ impl ours_api::RuleSet for RuleSet {
     }
 
     fn close(&self) {
-        if let Some(task) = self
+        let task = self
             .task
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        {
+            .take();
+        if let Some(task) = task {
             task.abort();
         }
     }
