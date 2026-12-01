@@ -54,6 +54,14 @@ fn status(error: &str) -> u16 {
 }
 const UNKNOWN: &str = "unknown endpoint";
 
+/// The clock of `instance`, which its `ntp` service sets.
+fn clock(instance: &Instance) -> ours_clock::Clock {
+    instance
+        .service::<ours_clock::Clock>()
+        .map(|clock| ours_clock::Clock::clone(&clock))
+        .unwrap_or_default()
+}
+
 /// Milliseconds since the Unix epoch, as the browser's `Date` takes them.
 fn unix_ms(time: std::time::SystemTime) -> u64 {
     time.duration_since(std::time::UNIX_EPOCH)
@@ -286,7 +294,7 @@ impl State {
                     ("graph", graph(&self.options)),
                 ])),
                 "connections" => Ok(obj([
-                    ("connections", self.connections()),
+                    ("connections", self.connections(&clock(instance))),
                     ("total_live", number(tracker(instance).len() as u64)),
                     (
                         "omitted",
@@ -618,11 +626,7 @@ impl State {
         self.saved = true;
         Ok(())
     }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a connection's start is shown in the host's wall time"
-    )]
-    fn connections(&self) -> Value {
+    fn connections(&self, clock: &ours_clock::Clock) -> Value {
         array(self.monitor.snapshot().iter().map(|s| {
             let m = &s.metadata;
             obj([
@@ -643,7 +647,7 @@ impl State {
                 ("closed", Value::Bool(s.closed)),
                 (
                     "started_ms",
-                    number(unix_ms(std::time::SystemTime::now() - s.started.elapsed())),
+                    number(unix_ms(clock.now() - s.started.elapsed())),
                 ),
                 ("elapsed_ms", number(s.elapsed_ms)),
                 (

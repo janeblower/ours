@@ -13,6 +13,7 @@ publish.workspace = true
 name = "ui"
 
 [dependencies]
+ours-clock.workspace = true
 ours-config.workspace = true
 ours-codec.workspace = true
 ours-runtime.workspace = true

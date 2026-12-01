@@ -2130,6 +2130,7 @@ dependencies = [
  "flate2",
  "hmac",
  "ours-api",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-dns-types",
