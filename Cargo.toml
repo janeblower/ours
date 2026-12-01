@@ -105,9 +105,9 @@ ours-sys = { path = "libs/sys" }
 arc-swap = "1.9"
 saphyr-parser = "0.4"
 base64 = "0.23"
-sha1 = "0.11"
-sha2 = "0.11"
-md-5 = "0.11"
+sha1 = { version = "0.11", default-features = false, features = ["alloc"] }
+sha2 = { version = "0.11", default-features = false, features = ["alloc"] }
+md-5 = { version = "0.11", default-features = false, features = ["alloc"] }
 memchr = "2"
 hmac = "0.13"
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
