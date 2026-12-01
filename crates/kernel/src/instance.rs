@@ -743,13 +743,10 @@ fn build(
         let kind = blocks
             .kind()
             .ok_or_else(|| format!("inbound `{tag}`: no protocol block"))?;
-        let namespaces = cx.services.get::<ours_net_sys::netns::Namespaces>();
-        let built = ours_net_sys::netns::with_declared(namespaces, || {
-            modules
-                .inbound(kind)
-                .and_then(|build| build(&tag, blocks, &cx))
-        })
-        .map_err(|error| format!("inbound `{tag}`: {error}"))?;
+        let built = modules
+            .inbound(kind)
+            .and_then(|build| build(&tag, blocks, &cx))
+            .map_err(|error| format!("inbound `{tag}`: {error}"))?;
         built
             .attach(&cx, outbound_table)
             .map_err(|error| format!("inbound `{tag}`: {error}"))?;

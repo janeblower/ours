@@ -68,7 +68,7 @@ pub fn build(
             reuse_addr: listen.reuse_addr,
             tcp_congestion: ours_config::options::tcp_congestion(&listen.tcp_congestion)?,
             udp_fragment: listen.udp_fragment.unwrap_or(false),
-            netns: ours_net_sys::netns::listen_path(&listen.netns)?,
+            netns: ours_config::dial::namespaces(services).listen_path(&listen.netns)?,
             ..SocketOptions::default()
         },
         identity: listen.socket_identity(),

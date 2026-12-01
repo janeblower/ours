@@ -110,7 +110,7 @@ impl ListenOptions {
             tcp_multi_path: self.tcp_multi_path,
             tcp_congestion: tcp_congestion(&self.tcp_congestion)?,
             udp_fragment: self.udp_fragment.unwrap_or(false),
-            netns: ours_net_sys::netns::listen_path(&self.netns)?,
+            netns: crate::dial::namespaces(services).listen_path(&self.netns)?,
             handshake_timeout: duration(&self.handshake_timeout),
             max_handshakes: (self.max_handshakes > 0).then_some(self.max_handshakes as usize),
             ..ours_net_sys::SocketOptions::default()

@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use nix::sched::{CloneFlags, setns};
 
@@ -42,49 +41,22 @@ impl Namespaces {
                 .unwrap_or_else(|| PathBuf::from(NAMED).join(name_or_path))
         }
     }
+
+    /// The namespace a listener's `netns` names, probed so that one the process cannot enter
+    /// fails the build rather than the start; none when the field is empty.
+    pub fn listen_path(&self, name_or_path: &str) -> Result<Option<PathBuf>, String> {
+        if name_or_path.is_empty() {
+            return Ok(None);
+        }
+        let path = self.resolve(name_or_path);
+        probe(&path).map_err(|error| format!("netns: {error}"))?;
+        Ok(Some(path))
+    }
 }
 
 /// The path a `netns` field means when nothing is declared.
 pub fn resolve(path_or_name: &str) -> PathBuf {
     Namespaces::default().resolve(path_or_name)
-}
-
-thread_local! {
-    static DECLARED: std::cell::RefCell<Option<Arc<Namespaces>>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Runs `f` with `namespaces` as what [`listen_path`] resolves names by. Inbounds are built
-/// from their options alone; the configuration's `network_namespaces` reach them this way, for
-/// the length of the build.
-pub fn with_declared<T>(namespaces: Option<Arc<Namespaces>>, f: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Arc<Namespaces>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let previous = self.0.take();
-            DECLARED.with(|declared| *declared.borrow_mut() = previous);
-        }
-    }
-    let _restore = Restore(DECLARED.with(|declared| declared.replace(namespaces)));
-    f()
-}
-
-/// The namespace a listener's `netns` names, by the declared namespaces when an inbound is being
-/// built ([`with_declared`]), probed so that one the process cannot enter fails the build rather
-/// than the start; none when the field is empty.
-pub fn listen_path(name_or_path: &str) -> Result<Option<PathBuf>, String> {
-    if name_or_path.is_empty() {
-        return Ok(None);
-    }
-    let path = DECLARED
-        .with(|declared| {
-            declared
-                .borrow()
-                .as_ref()
-                .map(|namespaces| namespaces.resolve(name_or_path))
-        })
-        .unwrap_or_else(|| resolve(name_or_path));
-    probe(&path).map_err(|error| format!("netns: {error}"))?;
-    Ok(Some(path))
 }
 
 fn enter(path: &Path) -> io::Result<File> {
@@ -197,22 +169,21 @@ mod tests {
     }
 
     #[test]
-    fn a_listener_resolves_by_the_declared_namespaces_while_they_are_in_scope() {
-        let declared = Arc::new(Namespaces::new([(
+    fn a_listener_resolves_by_the_declared_namespaces() {
+        let declared = Namespaces::new([(
             "blue".to_string(),
             PathBuf::from("/nonexistent/declared/blue"),
-        )]));
-        let inside = with_declared(Some(declared), || listen_path("blue").unwrap_err());
+        )]);
         assert_eq!(
-            inside,
+            declared.listen_path("blue").unwrap_err(),
             "netns: open network namespace /nonexistent/declared/blue: No such file or directory (os error 2)"
         );
-        let outside = listen_path("blue").unwrap_err();
+        let undeclared = Namespaces::default().listen_path("blue").unwrap_err();
         assert!(
-            outside.contains("/var/run/netns/blue"),
-            "outside the build a name is an `ip netns` one, got: {outside}"
+            undeclared.contains("/var/run/netns/blue"),
+            "an undeclared name is an `ip netns` one, got: {undeclared}"
         );
-        assert_eq!(listen_path(""), Ok(None));
+        assert_eq!(declared.listen_path(""), Ok(None));
     }
 
     #[test]

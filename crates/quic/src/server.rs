@@ -41,7 +41,7 @@ impl Listen {
                 own_mark: ours_config::options::own_mark(services),
                 reuse_addr: listen.reuse_addr,
                 udp_fragment: listen.udp_fragment.unwrap_or(false),
-                netns: ours_net_sys::netns::listen_path(&listen.netns)?,
+                netns: ours_config::dial::namespaces(services).listen_path(&listen.netns)?,
                 ..SocketOptions::default()
             },
             udp_timeout: u64::try_from(listen.udp_timeout.0.as_nanos())
