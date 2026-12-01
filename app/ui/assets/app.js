@@ -94,7 +94,7 @@ tabs.addEventListener('keydown', e => {
 });
 $('login').onclick=()=>{token=$('token').value.trim();sessionStorage.setItem('admin-token',token);refresh();};$('token').onkeydown=e=>{if(e.key==='Enter')$('login').click();};
 $('refresh').onclick=()=>refresh();$('update-subscriptions').onclick=()=>action(async()=>{const result=await api('subscriptions/update',{});toast(T('Обновление запущено: ')+result.started.join(', '));});$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?T('Продолжить'):T('Пауза');$('pause').setAttribute('aria-pressed',paused);if(!paused)refresh();};
-function bytes(n){if(n<1024)return n+' B';const units=['KiB','MiB','GiB'];let i=-1;do{n/=1024;i++;}while(n>=1024&&i<2);return n.toFixed(1)+' '+units[i];}
+function bytes(n){if(n<1024)return Math.round(n)+' B';const units=['KiB','MiB','GiB'];let i=-1;do{n/=1024;i++;}while(n>=1024&&i<2);return n.toFixed(1)+' '+units[i];}
 function invalidate(){previewSource=null;previewRevision=null;$('apply').disabled=true;markDirty();}
 const draftDirty=()=>!!state&&$('source').value!==state.source;
 // Line numbers of the editor; the textarea does not wrap, so each number stands by its line.
