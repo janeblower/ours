@@ -75,7 +75,6 @@ ours-mod-shadowsocks = { workspace = true, optional = true }
 ours-mod-socks = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["signal", "io-std", "io-util"] }
 tracing = { workspace = true, default-features = false, features = ["std"] }
-tracing-subscriber.workspace = true
 ui.workspace = true
 
 [features]

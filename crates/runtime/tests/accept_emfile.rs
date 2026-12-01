@@ -2,7 +2,7 @@
 //! serves the waiting connection once descriptors are back. Alone in its binary: it lowers the
 //! process's descriptor limit.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -10,20 +10,40 @@ use std::time::Duration;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tokio::io::AsyncWriteExt;
 
+/// Counts the events whose fields mention `accept:`, as a log reader would see them.
 #[derive(Clone)]
 struct Errors(Arc<AtomicUsize>);
 
-impl Write for Errors {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if String::from_utf8_lossy(buf).contains("accept:") {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-        Ok(buf.len())
+impl tracing::Subscriber for Errors {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
     }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Text(String);
+        impl tracing::field::Visit for Text {
+            fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.push_str(&format!("{value:?} "));
+            }
+        }
+        let mut text = Text(String::new());
+        event.record(&mut text);
+        if text.0.contains("accept:") {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
 }
 
 /// User and system CPU time of the process, in clock ticks, from `/proc/self/stat` opened while
@@ -45,11 +65,7 @@ fn cpu_ticks(file: &std::fs::File) -> u64 {
 #[test]
 fn accept_out_of_descriptors_waits_quietly_and_recovers() {
     let errors = Errors(Arc::new(AtomicUsize::new(0)));
-    let writer = errors.clone();
-    tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .init();
+    tracing::subscriber::set_global_default(errors.clone()).unwrap();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

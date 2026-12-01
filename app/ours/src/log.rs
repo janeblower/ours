@@ -1,32 +1,27 @@
 //! The `log` section: level, destination, format and timestamps of what the process prints.
 //!
-//! The level and the destination sit behind reload handles, so a reload can change them.
+//! The level and the destination are swapped in place, so a reload can change them.
 
-use std::fs::OpenOptions;
-use std::io::IsTerminal;
+use std::fmt::Write as _;
+use std::fs::{File, OpenOptions};
+use std::io::{IsTerminal, Write as _};
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 use ours_config::options::LogOptions;
 use ours_json::{Member, Number, Value};
 use tracing::field::{Field, Visit};
-use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::fmt::format::Writer;
-use tracing_subscriber::fmt::time::{FormatTime, SystemTime};
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter};
-use tracing_subscriber::layer::{Layered, SubscriberExt};
-use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{Layer, Registry, reload};
-
-type Output = Option<Box<dyn Layer<Registry> + Send + Sync>>;
-type WithOutput = Layered<reload::Layer<Output, Registry>, Registry>;
+use tracing::level_filters::LevelFilter;
+use tracing::span::{Attributes, Id, Record};
+use tracing::subscriber::Interest;
+use tracing::{Event, Level, Metadata};
 
 /// A `log` section opened and checked, not yet in effect.
 pub struct Prepared {
     options: LogOptions,
     level: LevelFilter,
-    output: Output,
+    output: Option<Output>,
     stderr: bool,
 }
 
@@ -149,19 +144,9 @@ pub fn prepare(options: Option<&LogOptions>) -> Result<Prepared, String> {
     let timestamp = options
         .timestamp
         .unwrap_or(!(to_stderr && std::env::var_os("JOURNAL_STREAM").is_some()));
-    let output = match options.output.as_str() {
-        "" | "stderr" => output(
-            json,
-            timestamp,
-            std::io::stderr().is_terminal(),
-            std::io::stderr,
-        ),
-        "stdout" => output(
-            json,
-            timestamp,
-            std::io::stdout().is_terminal(),
-            std::io::stdout,
-        ),
+    let (sink, terminal) = match options.output.as_str() {
+        "" | "stderr" => (Sink::Stderr, std::io::stderr().is_terminal()),
+        "stdout" => (Sink::Stdout, std::io::stdout().is_terminal()),
         path => {
             let file = OpenOptions::new()
                 .create(true)
@@ -169,71 +154,190 @@ pub fn prepare(options: Option<&LogOptions>) -> Result<Prepared, String> {
                 .append(true)
                 .open(path)
                 .map_err(|error| format!("open log file {path}: {error}"))?;
-            output(json, timestamp, false, Mutex::new(file))
+            (Sink::File(Mutex::new(file)), false)
         }
     };
     Ok(Prepared {
         options,
         level,
-        output: Some(output.and_then(Events).boxed()),
+        output: Some(Output {
+            json,
+            timestamp,
+            ansi: terminal && !json,
+            events: true,
+            sink,
+        }),
         stderr: to_stderr,
     })
 }
 
-fn output<W>(
+enum Sink {
+    Stderr,
+    Stdout,
+    File(Mutex<File>),
+}
+
+struct Output {
     json: bool,
     timestamp: bool,
     ansi: bool,
-    writer: W,
-) -> Box<dyn Layer<Registry> + Send + Sync>
-where
-    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
-{
-    let layer = tracing_subscriber::fmt::layer()
-        .with_target(false)
-        .with_ansi(ansi && !json)
-        .with_writer(writer);
-    if json {
-        layer.event_format(JsonEvent { timestamp }).boxed()
-    } else if timestamp {
-        layer.boxed()
-    } else {
-        layer.without_time().boxed()
-    }
+    /// Whether the dashboard's event stream sees what is written.
+    events: bool,
+    sink: Sink,
 }
 
-struct JsonEvent {
-    timestamp: bool,
-}
-
-impl<S, N> FormatEvent<S, N> for JsonEvent
-where
-    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
-    N: for<'a> FormatFields<'a> + 'static,
-{
-    fn format_event(
-        &self,
-        _: &FmtContext<'_, S, N>,
-        mut writer: Writer<'_>,
-        event: &tracing::Event<'_>,
-    ) -> std::fmt::Result {
-        let metadata = event.metadata();
-        let mut record = vec![Member::new(
-            "level",
-            Value::String(metadata.level().to_string()),
-        )];
-        if self.timestamp {
-            let mut time = String::new();
-            SystemTime.format_time(&mut Writer::new(&mut time))?;
-            record.push(Member::new("timestamp", Value::String(time)));
-        }
-        let mut fields = JsonFields(Vec::new());
-        event.record(&mut fields);
-        record.push(Member::new("fields", Value::Object(fields.0)));
+impl Output {
+    fn write(&self, event: &Event<'_>) {
         let mut line = String::new();
-        ours_json::write_compact(&mut line, &Value::Object(record));
-        writeln!(writer, "{line}")
+        if self.json {
+            json_line(&mut line, event, self.timestamp);
+        } else {
+            self.text_line(&mut line, event);
+        }
+        // A line nobody can be told about is dropped, as tracing-subscriber's fmt drops it.
+        let _ = match &self.sink {
+            Sink::Stderr => std::io::stderr().lock().write_all(line.as_bytes()),
+            Sink::Stdout => std::io::stdout().lock().write_all(line.as_bytes()),
+            Sink::File(file) => file
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .write_all(line.as_bytes()),
+        };
     }
+
+    /// The layout of tracing-subscriber's `fmt` without targets, which scenarios and log readers
+    /// already match: `TIME LEVEL message key=value`.
+    fn text_line(&self, line: &mut String, event: &Event<'_>) {
+        if self.timestamp {
+            match self.ansi {
+                true => line.push_str(&format!("\x1b[2m{} \x1b[0m", Timestamp::now())),
+                false => line.push_str(&format!("{} ", Timestamp::now())),
+            }
+        }
+        let level = event.metadata().level();
+        match self.ansi {
+            true => {
+                let color = match *level {
+                    Level::TRACE => 35,
+                    Level::DEBUG => 34,
+                    Level::INFO => 32,
+                    Level::WARN => 33,
+                    Level::ERROR => 31,
+                };
+                line.push_str(&format!("\x1b[{color}m{:>5}\x1b[0m ", level.as_str()));
+            }
+            false => line.push_str(&format!("{:>5} ", level.as_str())),
+        }
+        event.record(&mut TextFields {
+            line,
+            ansi: self.ansi,
+            empty: true,
+        });
+        line.push('\n');
+    }
+}
+
+struct TextFields<'a> {
+    line: &'a mut String,
+    ansi: bool,
+    empty: bool,
+}
+
+impl Visit for TextFields<'_> {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        let name = field.name();
+        if name.starts_with("log.") {
+            return;
+        }
+        if !std::mem::take(&mut self.empty) {
+            self.line.push(' ');
+        }
+        let _ = match (name, self.ansi) {
+            ("message", _) => write!(self.line, "{value:?}"),
+            (name, true) => write!(
+                self.line,
+                "\x1b[3m{}\x1b[0m\x1b[2m=\x1b[0m{value:?}",
+                name.trim_start_matches("r#")
+            ),
+            (name, false) => write!(self.line, "{}={value:?}", name.trim_start_matches("r#")),
+        };
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        match field.name() {
+            "message" => self.record_debug(field, &format_args!("{value}")),
+            _ => self.record_debug(field, &value),
+        }
+    }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        self.record_debug(field, &format_args!("{value}"));
+    }
+}
+
+fn json_line(line: &mut String, event: &Event<'_>, timestamp: bool) {
+    let mut record = vec![Member::new(
+        "level",
+        Value::String(event.metadata().level().to_string()),
+    )];
+    if timestamp {
+        record.push(Member::new(
+            "timestamp",
+            Value::String(Timestamp::now().to_string()),
+        ));
+    }
+    let mut fields = JsonFields(Vec::new());
+    event.record(&mut fields);
+    record.push(Member::new("fields", Value::Object(fields.0)));
+    ours_json::write_compact(line, &Value::Object(record));
+    line.push('\n');
+}
+
+/// RFC 3339 in UTC with microseconds, as tracing-subscriber's `SystemTime` writes it.
+struct Timestamp(std::time::Duration);
+
+impl Timestamp {
+    fn now() -> Timestamp {
+        Timestamp(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default(),
+        )
+    }
+}
+
+impl std::fmt::Display for Timestamp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let seconds = self.0.as_secs();
+        let (year, month, day) = civil_from_days((seconds / 86_400) as i64);
+        let time = seconds % 86_400;
+        write!(
+            f,
+            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:06}Z",
+            time / 3600,
+            time / 60 % 60,
+            time % 60,
+            self.0.subsec_micros()
+        )
+    }
+}
+
+/// Howard Hinnant's `civil_from_days`.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    (year_of_era + era * 400 + i64::from(month <= 2), month, day)
 }
 
 struct JsonFields(Vec<Member>);
@@ -267,39 +371,114 @@ impl Visit for JsonFields {
     }
 }
 
+/// The level, as `LevelFilter` orders them: 0 is off, 5 is trace.
+static LEVEL: AtomicUsize = AtomicUsize::new(0);
+static OUTPUT: RwLock<Option<Arc<Output>>> = RwLock::new(None);
+
+fn index(level: LevelFilter) -> usize {
+    match level.into_level() {
+        None => 0,
+        Some(Level::ERROR) => 1,
+        Some(Level::WARN) => 2,
+        Some(Level::INFO) => 3,
+        Some(Level::DEBUG) => 4,
+        Some(Level::TRACE) => 5,
+    }
+}
+
+fn current() -> LevelFilter {
+    [
+        LevelFilter::OFF,
+        LevelFilter::ERROR,
+        LevelFilter::WARN,
+        LevelFilter::INFO,
+        LevelFilter::DEBUG,
+        LevelFilter::TRACE,
+    ][LEVEL.load(Ordering::Relaxed)]
+}
+
+fn set(level: LevelFilter, output: Option<Output>) {
+    *OUTPUT.write().unwrap_or_else(|error| error.into_inner()) = output.map(Arc::new);
+    LEVEL.store(index(level), Ordering::Relaxed);
+    tracing::callsite::rebuild_interest_cache();
+}
+
+/// The process's subscriber: no spans are kept, as nothing in the log names them.
+struct Subscriber;
+
+impl tracing::Subscriber for Subscriber {
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        match self.enabled(metadata) {
+            true => Interest::always(),
+            false => Interest::never(),
+        }
+    }
+
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        *metadata.level() <= current()
+    }
+
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Some(current())
+    }
+
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+    fn event(&self, event: &Event<'_>) {
+        let output = OUTPUT
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        if let Some(output) = output {
+            output.write(event);
+            if output.events {
+                record_event(event);
+            }
+        }
+    }
+
+    fn enter(&self, _: &Id) {}
+
+    fn exit(&self, _: &Id) {}
+}
+
+fn install(level: LevelFilter, output: Option<Output>) {
+    set(level, output);
+    tracing::subscriber::set_global_default(Subscriber)
+        .expect("the log is set up once per process");
+}
+
 pub struct Logger {
     options: Mutex<LogOptions>,
-    level: reload::Handle<LevelFilter, WithOutput>,
-    output: reload::Handle<Output, Registry>,
 }
 
 pub fn init(prepared: Prepared) -> Logger {
     ON_STDERR.store(prepared.stderr, Ordering::Relaxed);
-    let (output, output_handle) = reload::Layer::new(prepared.output);
-    let (level, level_handle) = reload::Layer::new(prepared.level);
-    tracing_subscriber::registry()
-        .with(output)
-        .with(level)
-        .init();
+    install(prepared.level, prepared.output);
     Logger {
         options: Mutex::new(prepared.options),
-        level: level_handle,
-        output: output_handle,
     }
 }
 
 /// What `check` prints of the components it builds: their warnings, on stderr.
 pub fn init_check() {
     ON_STDERR.store(true, Ordering::Relaxed);
-    tracing_subscriber::registry()
-        .with(output(
-            false,
-            false,
-            std::io::stderr().is_terminal(),
-            std::io::stderr,
-        ))
-        .with(LevelFilter::WARN)
-        .init();
+    install(
+        LevelFilter::WARN,
+        Some(Output {
+            json: false,
+            timestamp: false,
+            ansi: std::io::stderr().is_terminal(),
+            events: false,
+            sink: Sink::Stderr,
+        }),
+    );
 }
 
 impl Logger {
@@ -308,7 +487,8 @@ impl Logger {
             .options
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        self.apply_layers(prepared, &mut options)
+        apply_layers(prepared, &mut options);
+        Ok(())
     }
 
     /// Reopens the active file after rotation, independently of the config on disk.
@@ -321,20 +501,15 @@ impl Logger {
             return Ok(());
         }
         let prepared = prepare(Some(&options))?;
-        self.apply_layers(prepared, &mut options)
-    }
-
-    fn apply_layers(&self, prepared: Prepared, options: &mut LogOptions) -> Result<(), String> {
-        self.output
-            .reload(prepared.output)
-            .map_err(|error| error.to_string())?;
-        self.level
-            .reload(prepared.level)
-            .map_err(|error| error.to_string())?;
-        ON_STDERR.store(prepared.stderr, Ordering::Relaxed);
-        *options = prepared.options;
+        apply_layers(prepared, &mut options);
         Ok(())
     }
+}
+
+fn apply_layers(prepared: Prepared, options: &mut LogOptions) {
+    set(prepared.level, prepared.output);
+    ON_STDERR.store(prepared.stderr, Ordering::Relaxed);
+    *options = prepared.options;
 }
 
 // Bounded in-memory event stream, enabled only by --dashboard.
@@ -351,34 +526,49 @@ pub fn events() -> Vec<(std::time::SystemTime, String, String)> {
         .unwrap_or_default();
     events.into_iter().rev().collect()
 }
-struct Events;
-impl<S: tracing::Subscriber> Layer<S> for Events {
-    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        let Some(events) = EVENTS.get() else { return };
-        struct Fields(String);
-        impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                use std::fmt::Write;
-                if self.0.len() < 2048 {
-                    let _ = match field.name() {
-                        "message" => write!(&mut self.0, "{value:?} "),
-                        name => write!(&mut self.0, "{name}={value:?} "),
-                    };
-                }
+fn record_event(event: &Event<'_>) {
+    let Some(events) = EVENTS.get() else { return };
+    struct Fields(String);
+    impl Visit for Fields {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if self.0.len() < 2048 {
+                let _ = match field.name() {
+                    "message" => write!(&mut self.0, "{value:?} "),
+                    name => write!(&mut self.0, "{name}={value:?} "),
+                };
             }
         }
-        let mut fields = Fields(String::new());
-        event.record(&mut fields);
-        fields.0.truncate(fields.0.floor_char_boundary(2048));
-        let time = std::time::SystemTime::now();
-        let mut events = events.lock().unwrap_or_else(|e| e.into_inner());
-        if events.len() == 256 {
-            events.pop_front();
-        }
-        events.push_back((
-            time,
-            event.metadata().level().to_string(),
-            fields.0.trim_end().to_string(),
-        ));
+    }
+    let mut fields = Fields(String::new());
+    event.record(&mut fields);
+    fields.0.truncate(fields.0.floor_char_boundary(2048));
+    let time = std::time::SystemTime::now();
+    let mut events = events.lock().unwrap_or_else(|e| e.into_inner());
+    if events.len() == 256 {
+        events.pop_front();
+    }
+    events.push_back((
+        time,
+        event.metadata().level().to_string(),
+        fields.0.trim_end().to_string(),
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_timestamp_is_rfc3339_in_utc_with_microseconds() {
+        let time = Timestamp(std::time::Duration::new(1_764_579_947, 123_456_789));
+        assert_eq!(time.to_string(), "2025-12-01T09:05:47.123456Z");
+        assert_eq!(
+            Timestamp(std::time::Duration::ZERO).to_string(),
+            "1970-01-01T00:00:00.000000Z"
+        );
+        assert_eq!(
+            Timestamp(std::time::Duration::from_secs(951_782_400)).to_string(),
+            "2000-02-29T00:00:00.000000Z"
+        );
     }
 }
