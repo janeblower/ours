@@ -1386,6 +1386,7 @@ dependencies = [
  "arc-swap",
  "flate2",
  "ours-api",
+ "ours-atomic64",
  "ours-bufpool",
  "ours-clock",
  "ours-codec",

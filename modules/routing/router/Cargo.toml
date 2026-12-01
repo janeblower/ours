@@ -25,6 +25,7 @@ ours-geodat = { workspace = true, optional = true }
 arc-swap.workspace = true
 ours-net-sys.workspace = true
 ours-net-info = { workspace = true, optional = true }
+ours-atomic64 = { workspace = true, optional = true }
 ours-tls-options = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
 tokio.workspace = true
@@ -52,7 +53,7 @@ workspace = true
 default = ["rule-conditions", "sniff", "rule-set-inline", "rule-set-local", "rule-set-remote", "rule-set-binary", "rule-set-dat"]
 sniff = ["ours-sniff/all"]
 rule-set-inline = []
-rule-set-local = []
+rule-set-local = ["dep:ours-atomic64"]
 rule-set-remote = ["dep:ours-clock", "dep:ours-http", "dep:ours-tls-options"]
 rule-set-binary = ["dep:ours-srs", "ours-srs/binary"]
 # V2Ray/Xray geosite.dat and geoip.dat as rule-set files (`format: dat`).

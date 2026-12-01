@@ -11,7 +11,10 @@ use std::collections::HashMap;
 #[cfg(feature = "rule-set-local")]
 use std::path::{Path, PathBuf};
 #[cfg(feature = "rule-set-local")]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
+
+#[cfg(feature = "rule-set-local")]
+use ours_atomic64::AtomicU64;
 use std::sync::{Arc, Mutex, Weak};
 #[cfg(feature = "rule-set-remote")]
 use std::time::Duration;
