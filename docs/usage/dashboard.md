@@ -41,8 +41,9 @@ password. See [Login](#login).
 - The Admin API works only together with `run`. Without `--dashboard` and `admin.listen` nothing
   is opened and no extra memory is spent on watching connections.
 
-The dashboard interface is in Russian; the names of its buttons and sections are given below as
-they appear on the page, with a translation.
+The dashboard is in Russian and English: the button next to the theme switch in the bottom left
+changes the language, and on the first visit the browser's language picks it. The names of buttons
+and sections below are given as they appear in Russian, with a translation.
 
 ## Login
 

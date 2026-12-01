@@ -369,6 +369,7 @@ impl Asset {
         }
         let (body, kind): (&'static [u8], _) = match path {
             "/" => (gz!("index.html"), "text/html; charset=utf-8"),
+            "/i18n.js" => (gz!("i18n.js"), "text/javascript; charset=utf-8"),
             "/app.js" => (gz!("app.js"), "text/javascript; charset=utf-8"),
             "/adblock.js" => (gz!("adblock.js"), "text/javascript; charset=utf-8"),
             "/style.css" => (gz!("style.css"), "text/css; charset=utf-8"),

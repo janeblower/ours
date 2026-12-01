@@ -10,7 +10,7 @@
 
 /* Free graph plane. Node coordinates are snapped by layout/drag, never by CSS columns. */
 aside{position:sticky;top:0;height:100dvh;align-self:start;display:flex;flex-direction:column}
-.theme-control{margin-top:auto;padding:12px 8px 0}.theme-control button{width:100%;text-align:left}
+.theme-control{margin-top:auto;padding:12px 8px 0;display:flex;gap:6px}.theme-control button{width:100%;text-align:left}.theme-control button{white-space:nowrap}.theme-control #lang-toggle{width:auto;flex:none}
 .graph{display:block;position:relative;height:560px;min-height:360px;overflow:hidden;border:1px solid var(--rule);border-radius:6px;background:var(--bg);touch-action:none;cursor:grab;isolation:isolate}
 .graph:active{cursor:grabbing}.graph-world{position:absolute;left:0;top:0;transform-origin:0 0}
 .graph-tools{gap:6px}.graph-tools output{font-size:12px;color:var(--muted);min-width:42px;text-align:center}.graph-tools .note{margin-left:6px;flex:1;min-width:160px}

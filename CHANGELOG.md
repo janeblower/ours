@@ -33,6 +33,7 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - The YAML configuration format, version 1.
 - Build profiles: `build.toml` and `dist/build.py`; the inbound and outbound of a protocol build
   separately (`<protocol>-inbound`, `<protocol>-outbound`).
+- The dashboard in English: a language switch next to the theme one.
 - Oldest supported Rust: 1.99.
 
 ### Removed
