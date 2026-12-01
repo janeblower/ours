@@ -74,6 +74,9 @@ jobs:
       - run: sudo modprobe tls
       - run: python3 tests/run.py -- cargo build --workspace --all-targets
       - run: python3 tests/run.py -- cargo test --workspace
+      # Heap allocations of fixed scenarios against app/allocs/allocs.toml. Built alone, not with
+      # the workspace: unified features could take other code paths.
+      - run: python3 tests/run.py -- cargo run -p ours-allocs
       # kTLS is unstable and out of the default build; its tests run apart so it does not rot.
       - run: python3 tests/run.py -- cargo test -p ours-mod-tls -p ours-tls13 -p ours-relay -p ours-mod-vless -p ours-mod-http --features unstable-ktls
       - run: python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
