@@ -773,6 +773,7 @@ dependencies = [
  "ours-api",
  "ours-auto-nft",
  "ours-bufpool",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-http",
@@ -909,6 +910,7 @@ name = "ours-dns-types"
 version = "0.1.0"
 dependencies = [
  "ours-api",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-dns-wire",
@@ -1311,6 +1313,7 @@ dependencies = [
  "http",
  "ours-api",
  "ours-bufpool",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-http",
@@ -1969,6 +1972,7 @@ dependencies = [
  "http",
  "ours-api",
  "ours-bufpool",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-h2",

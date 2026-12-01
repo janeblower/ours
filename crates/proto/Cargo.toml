@@ -23,7 +23,9 @@ http-server = [
     "dep:tracing",
 ]
 users = ["dep:arc-swap"]
-http1 = ["dep:http", "dep:ours-api", "dep:ours-bufpool", "dep:ours-codec", "dep:tokio"]
+http1 = [
+    "dep:http", "dep:ours-api", "dep:ours-bufpool", "dep:ours-clock", "dep:ours-codec", "dep:tokio",
+]
 h2 = [
     "http1", "dep:bytes", "dep:flate2", "dep:ours-h2", "dep:ours-runtime", "dep:ours-transport-api",
     "dep:getrandom", "dep:rand_core", "dep:tracing",
@@ -45,6 +47,7 @@ bytes = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 ours-bufpool = { workspace = true, optional = true }
+ours-clock = { workspace = true, optional = true }
 ours-h2 = { workspace = true, optional = true }
 ours-net-sys = { workspace = true, optional = true }
 ours-relay = { workspace = true, optional = true }

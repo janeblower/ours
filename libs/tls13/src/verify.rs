@@ -355,7 +355,7 @@ pub fn describe(error: &rustls::Error) -> String {
 /// `2025-01-01T00:00:00Z`.
 fn date(time: UnixTime) -> String {
     let seconds = time.as_secs();
-    let (year, month, day) = crate::keypair::civil(seconds / 86400);
+    let (year, month, day) = ours_clock::civil_from_days((seconds / 86400) as i64);
     let clock = seconds % 86400;
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",

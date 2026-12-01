@@ -12,12 +12,17 @@
 - `Clock` — время процесса (`now`, `unix_seconds`): системное со смещением, которое последним
   поставил сервис `ntp` (`set_offset`), как `ntp.TimeFuncFromContext` sing. Клоны его разделяют;
   одно на экземпляр. Смещение больше ±292 лет обрезается.
+- `civil_from_days`, `days_from_civil` — дни от 1970-01-01 в григорианскую дату и обратно
+  (алгоритмы Говарда Хиннанта), для всего, что пишет или читает дату: метки времени лога,
+  HTTP `Date`, срок действия сертификата, время `RRSIG` в DNS, дата сборки бинаря.
 
 ## Кто использует
 
 `ours-mod-ntp` ставит смещение; `ours-kernel` хранит часы экземпляра, `ours-config` выдаёт их из
 сервисов; их читают проверка сертификатов (`ours-tls13`, `ours-mod-tls`), REALITY и
-Shadowsocks 2022. `ours-ntp-wire` реэкспортирует `ClockOffset` для своего обмена.
+Shadowsocks 2022. `ours-ntp-wire` реэкспортирует `ClockOffset` для своего обмена. Перевод дат
+используют `ours-proto` (`http1`), `ours-dns-types`, `ours-tls13`, `ours-mod-ntp`,
+`ours-mod-hysteria2` и бинарь (лог и `build.rs`).
 
 ## Особенности
 

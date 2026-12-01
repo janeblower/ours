@@ -135,7 +135,7 @@ fn time(at: SystemTime) -> Vec<u8> {
     let seconds = at
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let (year, month, day) = civil(seconds / 86400);
+    let (year, month, day) = ours_clock::civil_from_days((seconds / 86400) as i64);
     let clock = seconds % 86400;
     let rest = format!(
         "{month:02}{day:02}{:02}{:02}{:02}Z",
@@ -148,25 +148,6 @@ fn time(at: SystemTime) -> Vec<u8> {
     } else {
         tlv(0x18, format!("{year:04}{rest}").as_bytes())
     }
-}
-
-/// The date `days` after 1970-01-01 (Howard Hinnant's `civil_from_days`).
-pub(crate) fn civil(days: u64) -> (u64, u64, u64) {
-    let z = days + 719_468;
-    let era = z / 146_097;
-    let day_of_era = z - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-    let year = year_of_era + era * 400 + u64::from(month <= 2);
-    (year, month, day)
 }
 
 fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
@@ -199,13 +180,6 @@ pub fn mldsa65_public_key(seed: &[u8; 32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn civil_dates() {
-        assert_eq!(civil(0), (1970, 1, 1));
-        assert_eq!(civil(11016), (2000, 2, 29));
-        assert_eq!(civil(20760), (2026, 11, 3));
-    }
 
     #[test]
     fn times_switch_encoding_in_2050() {

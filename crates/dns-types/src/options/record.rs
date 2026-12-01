@@ -379,36 +379,13 @@ fn time_to_string(t: u32) -> String {
 fn format_utc(seconds: i64) -> String {
     let days = seconds.div_euclid(86400);
     let rest = seconds.rem_euclid(86400);
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day) = ours_clock::civil_from_days(days);
     format!(
         "{year:04}{month:02}{day:02}{:02}{:02}{:02}",
         rest / 3600,
         rest % 3600 / 60,
         rest % 60
     )
-}
-
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day)
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let yoe = year.rem_euclid(400);
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
 }
 
 /// miekg `StringToTime`: Go's `time.Parse("20060102150405", s)`, then serial arithmetic.
@@ -458,7 +435,10 @@ fn string_to_time(s: &str) -> Option<u32> {
     if day < 1 || day > month_days {
         return None;
     }
-    let unix = days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
+    let unix = ours_clock::days_from_civil(year, month as u32, day as u32) * 86400
+        + hour * 3600
+        + minute * 60
+        + second;
     let modulus = (unix / YEAR68 - 1).max(0);
     Some((unix - modulus * YEAR68) as u32)
 }

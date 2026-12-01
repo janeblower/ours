@@ -12,12 +12,17 @@ measured last.
 - `Clock` — the process time (`now`, `unix_seconds`): the system time with the offset last set by
   the `ntp` service (`set_offset`), like sing's `ntp.TimeFuncFromContext`. Clones share it; one per
   instance. Beyond ±292 years the offset is clamped.
+- `civil_from_days`, `days_from_civil` — days since 1970-01-01 to a Gregorian date and back
+  (Howard Hinnant's algorithms), for whatever writes or reads a date: log timestamps, HTTP
+  `Date`, certificate validity, DNS `RRSIG` times, the binary's build date.
 
 ## Who uses it
 
 `ours-mod-ntp` sets the offset; `ours-kernel` keeps the instance's clock and `ours-config` hands it
 out from the services; certificate verification (`ours-tls13`, `ours-mod-tls`), REALITY and
-Shadowsocks 2022 read it. `ours-ntp-wire` re-exports `ClockOffset` for its exchange.
+Shadowsocks 2022 read it. `ours-ntp-wire` re-exports `ClockOffset` for its exchange. The date
+conversion is used by `ours-proto` (`http1`), `ours-dns-types`, `ours-tls13`, `ours-mod-ntp`,
+`ours-mod-hysteria2` and the binary (its log and `build.rs`).
 
 ## Specifics
 
