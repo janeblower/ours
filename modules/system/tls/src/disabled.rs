@@ -36,12 +36,12 @@ pub mod roots {
         }
         pub fn with_clock(
             options: Option<&CertificateOptions>,
-            _clock: ours_ntp_wire::clock::Clock,
+            _clock: ours_clock::Clock,
         ) -> Result<Arc<Self>, String> {
             Self::new(options)
         }
-        pub fn clock(&self) -> ours_ntp_wire::clock::Clock {
-            ours_ntp_wire::clock::Clock::default()
+        pub fn clock(&self) -> ours_clock::Clock {
+            ours_clock::Clock::default()
         }
         pub fn prepare(
             &self,
@@ -129,7 +129,7 @@ impl Server {
     }
     pub fn timed(
         _options: &InboundTLSOptions,
-        _clock: ours_ntp_wire::clock::Clock,
+        _clock: ours_clock::Clock,
     ) -> Result<Arc<Self>, String> {
         Err(UNAVAILABLE.into())
     }

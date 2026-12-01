@@ -4,10 +4,10 @@
 use std::path::Path;
 use std::time::Duration;
 
+use ours_clock::Clock;
+use ours_clock::ClockOffset;
 use ours_codec::types::Listable;
 use ours_mod_tls::{Certificates, Client, Server};
-use ours_ntp_wire::ClockOffset;
-use ours_ntp_wire::clock::Clock;
 use ours_tls_options::{InboundTLSOptions, OutboundTLSOptions, OutboundUTLSOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

@@ -276,9 +276,7 @@ mod tests {
             let fixed = |length: usize| {
                 [
                     &[HEADER_CLIENT][..],
-                    &ours_ntp_wire::clock::Clock::default()
-                        .unix_seconds()
-                        .to_be_bytes(),
+                    &ours_clock::Clock::default().unix_seconds().to_be_bytes(),
                     &(length as u16).to_be_bytes(),
                 ]
                 .concat()

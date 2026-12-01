@@ -43,7 +43,7 @@ sing, sing-quic, sing-mux, sing-tun, sing-vmess, sing-shadowsocks, sing-shadowtl
   https://github.com/SagerNet
   Copyright (C) 2022 by nekohasekai <contact-sagernet@sekai.icu>
   GPL-3.0-or-later
-  libs/ntp-wire (ported from sing common/ntp), libs/json, libs/srs, crates/uot;
+  libs/ntp-wire and libs/clock (ported from sing common/ntp), libs/json, libs/srs, crates/uot;
   modules/protocols: hysteria, hysteria2 and tuic (sing-quic), mux (sing-mux), tun (sing-tun),
   vless and trojan (sing-vmess), shadowsocks, shadowtls, anytls.
 

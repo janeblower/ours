@@ -34,6 +34,7 @@ write `#![forbid(unsafe_code)]` in `lib.rs`.
 | Library | Purpose |
 |---|---|
 | [atomic64](atomic64.md) | a 64-bit counter on any target, including MIPS32 |
+| [clock](clock.md) | the process time: the system clock moved by the `ntp` offset |
 | [bufpool](bufpool.md) | buffers with headroom and their pools |
 | [codec](codec.md) | decoding/encoding options by Go's `encoding/json` rules |
 | [codec-derive](codec-derive.md) | `#[derive(Options)]` for `ours-codec` |
@@ -45,7 +46,7 @@ write `#![forbid(unsafe_code)]` in `lib.rs`.
 | [ktls-sys](ktls-sys.md) | the only `unsafe`: kTLS system calls |
 | [net-info](net-info.md) | the host's network: netlink, `INET_DIAG`, `/proc`, nftables, conntrack |
 | [net-sys](net-sys.md) | Linux sockets: tproxy, mark, splice, zerocopy, netns |
-| [ntp-wire](ntp-wire.md) | the SNTP packet, computing the clock offset and the process time from it |
+| [ntp-wire](ntp-wire.md) | the SNTP packet, computing the clock offset |
 | [quinn-ext](quinn-ext.md) | what quinn lacks for hysteria/hysteria2/tuic |
 | [sniff](sniff.md) | detecting the protocol and domain from the first bytes |
 | [srs](srs.md) | the binary `.srs` rule-set format and its matchers |

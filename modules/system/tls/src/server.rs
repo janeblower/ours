@@ -26,7 +26,7 @@ use crate::TcpTls;
 use crate::keypair;
 use crate::tls13::{self, Accepted, Dial, RealityServer};
 use crate::verify::AnyClient;
-use ours_ntp_wire::clock::Clock;
+use ours_clock::Clock;
 
 pub struct Server {
     options: InboundTLSOptions,

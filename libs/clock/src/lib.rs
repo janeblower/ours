@@ -4,11 +4,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ours_atomic64::AtomicU64;
-
-use crate::ClockOffset;
 
 /// The clock of one instance; clones share it. The system's own time until an offset is set.
 #[derive(Clone, Default)]
@@ -49,10 +47,36 @@ impl std::fmt::Debug for Clock {
     }
 }
 
+/// How far the local clock is from the server's: added to the local time, it gives the server's.
+///
+/// Signed, unlike [`Duration`]: a local clock that runs ahead needs a negative offset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClockOffset(i128);
+
+impl ClockOffset {
+    pub fn from_nanos(nanos: i128) -> ClockOffset {
+        ClockOffset(nanos)
+    }
+
+    pub fn as_nanos(self) -> i128 {
+        self.0
+    }
+
+    /// `time` moved by the offset.
+    pub fn apply(self, time: SystemTime) -> SystemTime {
+        let nanos = u64::try_from(self.0.unsigned_abs()).unwrap_or(u64::MAX);
+        let magnitude = Duration::new(nanos / 1_000_000_000, (nanos % 1_000_000_000) as u32);
+        if self.0 >= 0 {
+            time + magnitude
+        } else {
+            time - magnitude
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn now_follows_the_offset() {

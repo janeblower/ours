@@ -28,7 +28,7 @@ use ours_api::plan::Plan;
 pub struct Ntp {
     options: Arc<Options>,
     /// The instance's time, which the service moves.
-    clock: message::clock::Clock,
+    clock: ours_clock::Clock,
     service: Mutex<Option<Service>>,
 }
 
@@ -158,7 +158,7 @@ struct Unit(Running);
 struct Built {
     running: Running,
     ntp: Option<Arc<Ntp>>,
-    clock: message::clock::Clock,
+    clock: ours_clock::Clock,
 }
 
 impl ours_api::Unit for Unit {

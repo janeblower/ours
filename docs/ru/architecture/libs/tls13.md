@@ -24,7 +24,7 @@
   клиенту отвечает своим рукопожатием поверх ServerHello сайта с записями той же длины,
   остальных молча проксирует к сайту. `browse` — поход к сайту за образцом. С ключом ML-DSA-65
   (`mldsa65Seed` Xray) сертификат сервера несёт подпись обоих hello; клиент с открытым ключом
-  (`mldsa65Verify`) её проверяет. Время в session ID — по `ours_ntp_wire::clock`.
+  (`mldsa65Verify`) её проверяет. Время в session ID — по `ours_clock::Clock`.
 - `schedule`, `record`, `kx`, `codec` — key schedule на HMAC (секреты остаются доступны для
   kTLS и REALITY), записи AEAD, обмен ключами X25519/P-256/P-384/X25519MLKEM768, разбор.
   `RUSTLS_X25519MLKEM768` — та же гибридная группа для rustls (в rustls она есть только с
@@ -48,7 +48,7 @@
   старых ключах. Секреты rustls — через `KeyLog`.
 - `fragment` — фрагментация первого ClientHello; зашифрованные записи не трогаются.
 - `verify` — проверка сертификата пира: по корням, по закреплённым ключам или никак; время
-  проверки — `ours_ntp_wire::clock` (поправка сервиса `ntp`), для rustls — `verify::Time`.
+  проверки — `ours_clock::Clock` (поправка сервиса `ntp`), для rustls — `verify::Time`.
 - `keypair` — самоподписанный сертификат на имя клиента (ECDSA P-256, а не RSA 2048 Go:
   слишком медленно на каждое имя); `mldsa65_public_key` — открытый ключ ML-DSA-65 по seed, как
   его печатает `xray mldsa65`.
@@ -57,7 +57,7 @@
 
 - `implementation` (по умолчанию) — всё выше; зависимости `rustls`, `tokio-rustls`, `ring`,
   `webpki`, `x25519-dalek`, `ml-kem`, `ml-dsa`, `brotli-decompressor`, `flate2`, `ruzstd`
-  (сжатие сертификатов), `ours-ntp-wire` (время) и др.
+  (сжатие сертификатов), `ours-clock` (время) и др.
 - `unstable-ktls` — `ours-ktls-sys`; включает `implementation`.
 - Без `implementation` остаётся `stub`: необитаемые `NoTlsStream`/`KernelStream`, чтобы
   интерфейс splice компилировался без реализации.

@@ -71,7 +71,7 @@ struct Own {
     /// The outbounds a `detour` names, which every dialer of the configuration reaches.
     dial_table: Arc<DialTable>,
     own_mark: ours_net_sys::OwnMark,
-    clock: ours_ntp_wire::clock::Clock,
+    clock: ours_clock::Clock,
     quic_window_budget: Arc<QuicWindowBudget>,
 }
 
@@ -81,7 +81,7 @@ impl Default for Own {
             dns_cell: DnsCell::new(),
             dial_table: DialTable::new(),
             own_mark: ours_net_sys::OwnMark::default(),
-            clock: ours_ntp_wire::clock::Clock::default(),
+            clock: ours_clock::Clock::default(),
             quic_window_budget: Arc::default(),
         }
     }
@@ -486,7 +486,7 @@ impl Instance {
     }
 
     /// The time of this instance, which its `ntp` service corrects.
-    pub fn clock(&self) -> &ours_ntp_wire::clock::Clock {
+    pub fn clock(&self) -> &ours_clock::Clock {
         &self.own.clock
     }
 

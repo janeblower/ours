@@ -801,9 +801,7 @@ mod tests {
                 if method.method_2022().is_some() {
                     plain.push(header);
                     plain.extend_from_slice(
-                        &ours_ntp_wire::clock::Clock::default()
-                            .unix_seconds()
-                            .to_be_bytes(),
+                        &ours_clock::Clock::default().unix_seconds().to_be_bytes(),
                     );
                     if header == HEADER_SERVER {
                         plain.extend_from_slice(&42u64.to_be_bytes());
@@ -980,11 +978,8 @@ mod tests {
             let psk = method.client_psk().to_vec();
             for (kind, extra) in [(HEADER_CLIENT, 0), (HEADER_SERVER, 8)] {
                 let mut header = vec![kind];
-                header.extend_from_slice(
-                    &ours_ntp_wire::clock::Clock::default()
-                        .unix_seconds()
-                        .to_be_bytes(),
-                );
+                header
+                    .extend_from_slice(&ours_clock::Clock::default().unix_seconds().to_be_bytes());
                 for len in 1..header.len() + extra + 2 {
                     let mut plain = header.clone();
                     plain.resize(len, 0);

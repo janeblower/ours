@@ -4,9 +4,9 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ours_clock::Clock;
+use ours_clock::ClockOffset;
 use ours_mod_shadowsocks::Method;
-use ours_ntp_wire::ClockOffset;
-use ours_ntp_wire::clock::Clock;
 
 #[test]
 fn headers_carry_the_ntp_time() {

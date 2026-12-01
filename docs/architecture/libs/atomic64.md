@@ -17,7 +17,7 @@ Code that writes `ours_atomic64::AtomicU64` builds both on x86_64 and on MIPS wi
 
 ## Who uses it
 
-`ours-tracker` (connection counters), `ours-mod-group` (probe results), `ours-quinn-ext`
+`ours-tracker` (connection counters), `ours-clock` (the offset), `ours-mod-group` (probe results), `ours-quinn-ext`
 (Brutal's rate).
 
 ## Specifics

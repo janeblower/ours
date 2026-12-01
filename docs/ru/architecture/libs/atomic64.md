@@ -17,7 +17,7 @@
 
 ## Кто использует
 
-`ours-tracker` (счётчики соединений), `ours-mod-group` (результаты проб), `ours-quinn-ext`
+`ours-tracker` (счётчики соединений), `ours-clock` (смещение), `ours-mod-group` (результаты проб), `ours-quinn-ext`
 (скорость Brutal).
 
 ## Особенности

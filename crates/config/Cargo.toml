@@ -14,7 +14,7 @@ ours-api.workspace = true
 ours-codec.workspace = true
 ours-json.workspace = true
 ours-net-sys.workspace = true
-ours-ntp-wire.workspace = true
+ours-clock.workspace = true
 
 [lints]
 workspace = true

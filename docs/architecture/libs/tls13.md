@@ -24,7 +24,7 @@ a client without a fingerprint) is rustls in `ours-mod-tls`.
   with its own handshake on top of the site's ServerHello with records of the same length,
   and silently proxies the others to the site. `browse` — a visit to the site for a sample. With an ML-DSA-65 key
   (Xray's `mldsa65Seed`) the server certificate carries a signature over both hellos; a client with the public key
-  (`mldsa65Verify`) checks it. The time in the session ID comes from `ours_ntp_wire::clock`.
+  (`mldsa65Verify`) checks it. The time in the session ID comes from `ours_clock::Clock`.
 - `schedule`, `record`, `kx`, `codec` — the key schedule on HMAC (the secrets stay available for
   kTLS and REALITY), AEAD records, X25519/P-256/P-384/X25519MLKEM768 key exchange, parsing.
   `RUSTLS_X25519MLKEM768` — the same hybrid group for rustls (rustls has it only with
@@ -48,7 +48,7 @@ a client without a fingerprint) is rustls in `ours-mod-tls`.
   old keys. The rustls secrets — through `KeyLog`.
 - `fragment` — fragmentation of the first ClientHello; encrypted records are not touched.
 - `verify` — verifying the peer's certificate: by roots, by pinned keys or not at all; the
-  verification time is `ours_ntp_wire::clock` (the `ntp` service's correction), for rustls — `verify::Time`.
+  verification time is `ours_clock::Clock` (the `ntp` service's correction), for rustls — `verify::Time`.
 - `keypair` — a self-signed certificate for the client's name (ECDSA P-256, not Go's RSA 2048:
   too slow for every name); `mldsa65_public_key` — the ML-DSA-65 public key from a seed, as
   `xray mldsa65` prints it.
@@ -57,7 +57,7 @@ a client without a fingerprint) is rustls in `ours-mod-tls`.
 
 - `implementation` (default) — everything above; the dependencies `rustls`, `tokio-rustls`, `ring`,
   `webpki`, `x25519-dalek`, `ml-kem`, `ml-dsa`, `brotli-decompressor`, `flate2`, `ruzstd`
-  (certificate compression), `ours-ntp-wire` (time) and others.
+  (certificate compression), `ours-clock` (time) and others.
 - `unstable-ktls` — `ours-ktls-sys`; turns on `implementation`.
 - Without `implementation`, `stub` remains: uninhabited `NoTlsStream`/`KernelStream`, so that
   the splice interface compiles without an implementation.

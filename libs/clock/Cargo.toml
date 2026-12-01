@@ -1,0 +1,16 @@
+[package]
+name = "ours-clock"
+description = "The time of an instance: the system clock moved by a measured offset"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+ours-atomic64.workspace = true
+
+[lints]
+workspace = true

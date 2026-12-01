@@ -5,8 +5,8 @@ use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use ours_api::Module;
+use ours_clock::Clock;
 use ours_kernel::{Instance, Modules, Runtime};
-use ours_ntp_wire::clock::Clock;
 
 static LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,

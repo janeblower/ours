@@ -32,7 +32,7 @@ ours-transport-api = { workspace = true, optional = true }
 ours-uot.workspace = true
 ours-relay.workspace = true
 ours-net-sys.workspace = true
-ours-ntp-wire.workspace = true
+ours-clock.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 tokio.workspace = true

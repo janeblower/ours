@@ -115,7 +115,7 @@ fn nanos(nanos: i64) -> Duration {
 pub struct Clock {
     offset: Mutex<ClockOffset>,
     /// The instance's time, which TLS and the protocols read.
-    shared: message::clock::Clock,
+    shared: ours_clock::Clock,
 }
 
 impl Clock {
@@ -125,7 +125,7 @@ impl Clock {
     }
 
     /// A clock that also moves `shared`.
-    pub fn of(shared: message::clock::Clock) -> Arc<Clock> {
+    pub fn of(shared: ours_clock::Clock) -> Arc<Clock> {
         Arc::new(Clock {
             offset: Mutex::default(),
             shared,

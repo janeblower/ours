@@ -26,7 +26,7 @@ pub struct Certificates {
     current: ArcSwap<Loaded>,
     watching: Mutex<Vec<AbortHandle>>,
     /// The instance's time, which certificates are checked at.
-    clock: ours_ntp_wire::clock::Clock,
+    clock: ours_clock::Clock,
 }
 
 /// A store read from its options.
@@ -47,13 +47,13 @@ impl fmt::Debug for Certificates {
 
 impl Certificates {
     pub fn new(options: Option<&CertificateOptions>) -> Result<Arc<Certificates>, String> {
-        Certificates::with_clock(options, ours_ntp_wire::clock::Clock::default())
+        Certificates::with_clock(options, ours_clock::Clock::default())
     }
 
     /// A store whose clients and servers read the time from `clock`.
     pub fn with_clock(
         options: Option<&CertificateOptions>,
-        clock: ours_ntp_wire::clock::Clock,
+        clock: ours_clock::Clock,
     ) -> Result<Arc<Certificates>, String> {
         let loaded = Loaded::read(normalized(options), None)?;
         Ok(Arc::new(Certificates {
@@ -63,7 +63,7 @@ impl Certificates {
         }))
     }
 
-    pub fn clock(&self) -> &ours_ntp_wire::clock::Clock {
+    pub fn clock(&self) -> &ours_clock::Clock {
         &self.clock
     }
 

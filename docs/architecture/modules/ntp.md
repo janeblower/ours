@@ -4,7 +4,7 @@ English | [Русский](../../ru/architecture/modules/ntp.md)
 
 The SNTP client of the `ntp` section: an exchange at start, then once per interval; it keeps the clock offset and, where
 sing-box does it (Linux, `write_to_system`), writes the system time. The offset is also the process
-time (`ours_ntp_wire::clock`) by which TLS, REALITY and Shadowsocks 2022 check
+time (`ours_clock::Clock`) by which TLS, REALITY and Shadowsocks 2022 check
 certificates and timestamps; without an `ntp` section it is reset to the system time after a reload,
 and after the system time is written it is zeroed. Errors are logged and do not bring down the configuration:
 an unavailable time server must not get in the proxy's way.
@@ -33,7 +33,7 @@ Syntax: [`ntp`](../../usage/config/ntp.md).
 
 ## Dependencies
 
-`ours-ntp-wire` (the SNTP packet and the offset computation), `ours-api`, `ours-bufpool`,
+`ours-ntp-wire` (the SNTP packet and the offset computation), `ours-clock` (the process time), `ours-api`, `ours-bufpool`,
 `ours-codec`, `ours-json`, `rustix` (`time`, writing the system clock).
 
 ## Design

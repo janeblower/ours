@@ -908,6 +908,13 @@ name = "ours-bufpool"
 version = "0.1.0"
 
 [[package]]
+name = "ours-clock"
+version = "0.1.0"
+dependencies = [
+ "ours-atomic64",
+]
+
+[[package]]
 name = "ours-codec"
 version = "0.1.0"
 dependencies = [
@@ -929,10 +936,10 @@ name = "ours-config"
 version = "0.1.0"
 dependencies = [
  "ours-api",
+ "ours-clock",
  "ours-codec",
  "ours-json",
  "ours-net-sys",
- "ours-ntp-wire",
 ]
 
 [[package]]
@@ -1028,6 +1035,7 @@ version = "0.1.0"
 dependencies = [
  "ours-api",
  "ours-bufpool",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-dns-types",
@@ -1041,7 +1049,6 @@ dependencies = [
  "ours-mod-router",
  "ours-mod-tls",
  "ours-net-sys",
- "ours-ntp-wire",
  "ours-runtime",
  "ours-testkit",
  "ours-tls-options",
@@ -1424,6 +1431,7 @@ version = "0.1.0"
 dependencies = [
  "ours-api",
  "ours-bufpool",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-json",
@@ -1522,6 +1530,7 @@ dependencies = [
  "md-5",
  "ours-api",
  "ours-bufpool",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-json",
@@ -1535,7 +1544,6 @@ dependencies = [
  "ours-mod-tls",
  "ours-mod-transport-ws",
  "ours-net-sys",
- "ours-ntp-wire",
  "ours-relay",
  "ours-runtime",
  "ours-testkit",
@@ -1625,12 +1633,12 @@ dependencies = [
  "base64",
  "getrandom 0.4.3",
  "ours-api",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-json",
  "ours-ktls-sys",
  "ours-net-sys",
- "ours-ntp-wire",
  "ours-quic",
  "ours-tls-options",
  "ours-tls13",
@@ -1983,7 +1991,7 @@ dependencies = [
 name = "ours-ntp-wire"
 version = "0.1.0"
 dependencies = [
- "ours-atomic64",
+ "ours-clock",
 ]
 
 [[package]]
@@ -2147,9 +2155,9 @@ dependencies = [
  "ml-dsa",
  "ml-kem",
  "ours-bufpool",
+ "ours-clock",
  "ours-ktls-sys",
  "ours-net-sys",
- "ours-ntp-wire",
  "rand_core",
  "ring",
  "rustls",

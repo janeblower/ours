@@ -7,7 +7,7 @@
 //! sing took that file from beevik/ntp: Copyright 2015-2017 Brett Vickers, BSD-2-Clause, see
 //! `LICENSES/beevik-ntp.txt` and `NOTICE`.
 
-pub mod clock;
+pub use ours_clock::ClockOffset;
 
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -144,33 +144,6 @@ impl Message {
     /// The wire form of an instant, for a server or a test filling a message in.
     pub fn stamp(at: SystemTime) -> u64 {
         NtpTime::from_time(at).0
-    }
-}
-
-/// How far the local clock is from the server's: added to the local time, it gives the server's.
-///
-/// Signed, unlike [`Duration`]: a local clock that runs ahead needs a negative offset.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ClockOffset(i128);
-
-impl ClockOffset {
-    pub fn from_nanos(nanos: i128) -> ClockOffset {
-        ClockOffset(nanos)
-    }
-
-    pub fn as_nanos(self) -> i128 {
-        self.0
-    }
-
-    /// `time` moved by the offset.
-    pub fn apply(self, time: SystemTime) -> SystemTime {
-        let nanos = u64::try_from(self.0.unsigned_abs()).unwrap_or(u64::MAX);
-        let magnitude = Duration::new(nanos / 1_000_000_000, (nanos % 1_000_000_000) as u32);
-        if self.0 >= 0 {
-            time + magnitude
-        } else {
-            time - magnitude
-        }
     }
 }
 

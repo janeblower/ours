@@ -6,7 +6,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use ours_ntp_wire::clock::Clock;
+use ours_clock::Clock;
 use sha2::{Digest, Sha256};
 
 use std::cell::RefCell;

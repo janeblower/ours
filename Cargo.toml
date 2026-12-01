@@ -25,6 +25,7 @@ ours-bufpool = { path = "libs/bufpool" }
 ours-metrics = { path = "libs/metrics" }
 ours-alloc = { path = "libs/alloc", default-features = false }
 ours-atomic64 = { path = "libs/atomic64" }
+ours-clock = { path = "libs/clock" }
 ours-ntp-wire = { path = "libs/ntp-wire" }
 ours-mod-cache = { default-features = false, path = "modules/system/cache" }
 ours-journal = { path = "libs/journal" }
@@ -186,6 +187,7 @@ module-lattice = { opt-level = 3 }
 ours-api = { opt-level = 3 }
 ours-atomic64 = { opt-level = 3 }
 ours-bufpool = { opt-level = 3 }
+ours-clock = { opt-level = 3 }
 ours-codec = { opt-level = 3 }
 ours-kernel = { opt-level = 3 }
 ours-metrics = { opt-level = 3 }

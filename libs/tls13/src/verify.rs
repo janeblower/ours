@@ -12,7 +12,7 @@ use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_t
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 
-pub use ours_ntp_wire::clock::Clock;
+pub use ours_clock::Clock;
 
 /// The time certificates are checked at: the instance's, which its `ntp` service corrects.
 pub fn now(clock: &Clock) -> UnixTime {

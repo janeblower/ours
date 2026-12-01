@@ -2,8 +2,7 @@
 
 # ours-ntp-wire
 
-`libs/ntp-wire` — SNTP-пакет, то, что обмен с сервером говорит о его часах, и время процесса
-по нему.
+`libs/ntp-wire` — SNTP-пакет, и то, что обмен с сервером говорит о его часах.
 
 ## Устройство
 
@@ -13,24 +12,19 @@
 - `Message` — пакет: `request`, `encode`, `decode`, `stamp`, `transmit_time`; `Leap`.
 - `Response::validate`/`answers` — ответ пригоден, только если он свежий и близок к своим
   опорным часам; `ClockError` — почему нет.
-- `ClockOffset` — смещение и задержка, вычисленные по четырём меткам; `apply` — к времени.
+- `ClockOffset` (из [`ours-clock`](clock.md)) — смещение, вычисленное по четырём меткам.
 - `exchange` — один обмен «запрос → ответ → смещение» над переданным сокетом.
-- `clock` — время процесса (`now`, `unix_seconds`): системное со смещением, которое последним
-  поставил сервис `ntp` (`set_offset`), как `ntp.TimeFuncFromContext` sing. Одно на процесс:
-  конфигурация работает одна. Его читают проверка сертификатов (`ours-tls13`, `ours-mod-tls`),
-  REALITY и Shadowsocks 2022; на 32-битном MIPS — через `ours-atomic64`.
 Сокет и дозвон — не здесь: их даёт модуль.
 
 ## Кто использует
 
-`ours-mod-ntp` (`modules/system/ntp`), который реэкспортирует её как `ours_mod_ntp::Message` и т.п.,
-и ставит смещение `clock`; `ours-tls13`, `ours-mod-tls`, `ours-mod-shadowsocks` читают `clock`.
+`ours-mod-ntp` (`modules/system/ntp`), который реэкспортирует её как `ours_mod_ntp::Message` и т.п.
 
 ## Особенности
 
-Зависит только от `ours-atomic64`.
+Зависит только от `ours-clock`.
 
 ## Тесты
 
-Юнит-тесты в `src/lib.rs`, `src/clock.rs`; сценарий с сервером времени —
-`modules/system/ntp/tests/instance.rs`, время процесса от него — `tests/clock.rs` там же.
+Юнит-тесты в `src/lib.rs`; сценарий с сервером времени —
+`modules/system/ntp/tests/instance.rs`.

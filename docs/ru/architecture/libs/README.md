@@ -34,6 +34,7 @@ inotify-fd через устаревший `AsyncFd::new` (`#[allow(deprecated)]
 | Библиотека | Назначение |
 |---|---|
 | [atomic64](atomic64.md) | 64-битный счётчик на любой цели, включая MIPS32 |
+| [clock](clock.md) | время процесса: системные часы со смещением от `ntp` |
 | [bufpool](bufpool.md) | буферы с запасом спереди и их пулы |
 | [codec](codec.md) | декодирование/кодирование опций по правилам Go `encoding/json` |
 | [codec-derive](codec-derive.md) | `#[derive(Options)]` для `ours-codec` |
@@ -45,7 +46,7 @@ inotify-fd через устаревший `AsyncFd::new` (`#[allow(deprecated)]
 | [ktls-sys](ktls-sys.md) | единственный `unsafe`: системные вызовы kTLS |
 | [net-info](net-info.md) | сеть хоста: netlink, `INET_DIAG`, `/proc`, nftables, conntrack |
 | [net-sys](net-sys.md) | сокеты Linux: tproxy, mark, splice, zerocopy, netns |
-| [ntp-wire](ntp-wire.md) | SNTP-пакет, расчёт смещения часов и время процесса по нему |
+| [ntp-wire](ntp-wire.md) | SNTP-пакет, расчёт смещения часов |
 | [quinn-ext](quinn-ext.md) | то, чего не хватает quinn для hysteria/hysteria2/tuic |
 | [sniff](sniff.md) | определение протокола и домена по первым байтам |
 | [srs](srs.md) | бинарный формат rule-set `.srs` и его матчеры |

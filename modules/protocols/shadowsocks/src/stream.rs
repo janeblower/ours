@@ -1193,9 +1193,7 @@ mod tests {
             };
             let fixed = [
                 &[HEADER_SERVER][..],
-                &ours_ntp_wire::clock::Clock::default()
-                    .unix_seconds()
-                    .to_be_bytes(),
+                &ours_clock::Clock::default().unix_seconds().to_be_bytes(),
                 &request_salt,
                 &5u16.to_be_bytes(),
             ]
@@ -1249,7 +1247,7 @@ mod tests {
         let fixed = crate::crypto::open_payload(&cipher, &mut nonce, &head[16..]).unwrap();
         assert_eq!(fixed[0], HEADER_CLIENT);
         assert!(
-            ours_ntp_wire::clock::Clock::default()
+            ours_clock::Clock::default()
                 .unix_seconds()
                 .abs_diff(u64::from_be_bytes(fixed[1..9].try_into().unwrap()))
                 < 5

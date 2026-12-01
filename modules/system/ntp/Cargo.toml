@@ -16,6 +16,7 @@ ours-api.workspace = true
 ours-bufpool.workspace = true
 ours-codec.workspace = true
 ours-json.workspace = true
+ours-clock.workspace = true
 ours-ntp-wire.workspace = true
 tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }

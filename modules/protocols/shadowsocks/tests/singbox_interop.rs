@@ -86,11 +86,7 @@ fn freshen(recorded: &[u8], method: &Method, header_len: usize) -> Vec<u8> {
     )
     .unwrap();
     let mut fixed = fixed;
-    fixed[1..9].copy_from_slice(
-        &ours_ntp_wire::clock::Clock::default()
-            .unix_seconds()
-            .to_be_bytes(),
-    );
+    fixed[1..9].copy_from_slice(&ours_clock::Clock::default().unix_seconds().to_be_bytes());
     let mut nonce = Nonce::new(cipher.nonce_len());
     let mut out = recorded[..salt_len].to_vec();
     out.extend_from_slice(&cipher.seal(nonce.as_slice(), &fixed));
@@ -149,11 +145,7 @@ fn freshen_datagram(recorded: &[u8], server: &Method, user_psk: &[u8]) -> Vec<u8
     let nonce: Vec<u8> = header[4..16].to_vec();
     let cipher = server.udp_cipher(user_psk, session_id).unwrap();
     let mut plain = cipher.open(&nonce, &recorded[32..]).unwrap();
-    plain[1..9].copy_from_slice(
-        &ours_ntp_wire::clock::Clock::default()
-            .unix_seconds()
-            .to_be_bytes(),
-    );
+    plain[1..9].copy_from_slice(&ours_clock::Clock::default().unix_seconds().to_be_bytes());
     let body = cipher.seal(&nonce, &plain);
 
     // The identity header is the user's hash XORed with the plain header, sealed under the

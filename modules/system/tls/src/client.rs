@@ -768,7 +768,7 @@ impl Client {
 fn reality_options(
     options: &OutboundTLSOptions,
     reality: &OutboundRealityOptions,
-    clock: &ours_ntp_wire::clock::Clock,
+    clock: &ours_clock::Clock,
 ) -> Result<tls13::RealityClient, String> {
     if !options.utls.as_ref().is_some_and(|utls| utls.enabled) {
         return Err("reality needs `utls`, as `utls: {fingerprint: chrome}`".to_string());

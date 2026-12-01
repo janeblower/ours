@@ -6,9 +6,9 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use ours_api::{Destination, Metadata, Module, Network, Stream};
+use ours_clock::ClockOffset;
 use ours_codec::types::Listable;
 use ours_kernel::{Instance, Modules};
-use ours_ntp_wire::ClockOffset;
 use ours_runtime::quic_budget::QuicWindowBudget;
 use ours_tls_options::{InboundTLSOptions, OutboundTLSOptions, Tls};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
