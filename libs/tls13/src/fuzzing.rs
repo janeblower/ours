@@ -282,11 +282,11 @@ async fn relay(mut from: impl AsyncRead + Unpin, mut to: impl AsyncWrite + Unpin
         for edit in edits.iter().filter(|edit| edit.record == index) {
             match edit.kind % 6 {
                 0 => {
-                    if let Some(record) = out.first_mut() {
-                        if !record.is_empty() {
-                            let at = edit.at % record.len();
-                            record[at] ^= edit.byte.max(1);
-                        }
+                    if let Some(record) = out.first_mut()
+                        && !record.is_empty()
+                    {
+                        let at = edit.at % record.len();
+                        record[at] ^= edit.byte.max(1);
                     }
                 }
                 1 => out.clear(),
