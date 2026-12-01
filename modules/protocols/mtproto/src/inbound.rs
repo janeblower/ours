@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use ours_api::component::{ComponentId, ComponentKind};
 use ours_api::session::unmap;
@@ -82,6 +81,7 @@ pub struct MtprotoInbound {
     detour: String,
     fallbacks: Option<Arc<Fallbacks>>,
     ipv6: bool,
+    clock: ours_clock::Clock,
     tasks: Tasks,
 }
 
@@ -106,6 +106,7 @@ pub fn build(
         detour: listen.detour.clone(),
         fallbacks: Fallbacks::new(&options.fallbacks)?.map(Arc::new),
         ipv6: options.ipv6,
+        clock: ours_config::options::clock(services),
         tasks: Tasks::default(),
     }))
 }
@@ -143,6 +144,7 @@ impl Inbound for MtprotoInbound {
             dispatcher: ours_api::detour::detour(dispatcher, &self.detour),
             fallbacks: self.fallbacks.clone(),
             ipv6: self.ipv6,
+            clock: self.clock.clone(),
         };
         binding.keep();
         self.tasks
@@ -174,6 +176,7 @@ struct Shared {
     dispatcher: Arc<dyn Dispatch>,
     fallbacks: Option<Arc<Fallbacks>>,
     ipv6: bool,
+    clock: ours_clock::Clock,
 }
 
 async fn accept(listener: TcpListener, options: SocketOptions, shared: Arc<Shared>) {
@@ -196,8 +199,13 @@ async fn accept(listener: TcpListener, options: SocketOptions, shared: Arc<Share
 
 async fn serve(tcp: TcpStream, source: SocketAddr, shared: &Shared) -> io::Result<()> {
     let local = tcp.local_addr().map(unmap)?;
-    let accepted =
-        listen::handshake(handshake(Stream::Tcp(tcp), &shared.users, &shared.seen)).await?;
+    let accepted = listen::handshake(handshake(
+        Stream::Tcp(tcp),
+        &shared.users,
+        &shared.seen,
+        shared.clock.unix_seconds(),
+    ))
+    .await?;
     listen::handshake_done();
     match accepted {
         Accepted::Mtproto { relay, dc, user } => {
@@ -264,7 +272,12 @@ enum Accepted {
     Other { stream: Stream, read: Vec<u8> },
 }
 
-async fn handshake(mut stream: Stream, users: &Users, seen: &Seen) -> io::Result<Accepted> {
+async fn handshake(
+    mut stream: Stream,
+    users: &Users,
+    seen: &Seen,
+    now: u64,
+) -> io::Result<Accepted> {
     let mut read = vec![0u8; faketls::HEADER];
     stream.read_exact(&mut read).await?;
     let header: [u8; faketls::HEADER] = read[..].try_into().expect("a header");
@@ -273,9 +286,6 @@ async fn handshake(mut stream: Stream, users: &Users, seen: &Seen) -> io::Result
     };
     read.resize(faketls::HEADER + length, 0);
     stream.read_exact(&mut read[faketls::HEADER..]).await?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
     // A replayed hello is a prober's: it gets the fallback as any other stranger does.
     let signed = Hello::parse(&read).and_then(|hello| {
         let (secret, user) = users
@@ -329,7 +339,7 @@ mod tests {
     }
 
     /// A ClientHello record signed as a Telegram client signs it.
-    fn hello(secret: &[u8; 16]) -> Vec<u8> {
+    fn hello(secret: &[u8; 16], now: u64) -> Vec<u8> {
         let mut body = vec![1, 0, 0, 0, 3, 3];
         body.extend_from_slice(&[0; 32]);
         body.push(32);
@@ -341,11 +351,7 @@ mod tests {
         record.extend_from_slice(&(body.len() as u16).to_be_bytes());
         record.extend_from_slice(&body);
         let mut random = faketls::hmac(secret, &[&record]);
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as u32;
-        for (byte, time) in random[28..].iter_mut().zip(now.to_le_bytes()) {
+        for (byte, time) in random[28..].iter_mut().zip((now as u32).to_le_bytes()) {
             *byte ^= time;
         }
         record[11..43].copy_from_slice(&random);
@@ -368,7 +374,8 @@ mod tests {
     async fn relays_between_client_and_datacenter() {
         let (mut client, server) = tokio::io::duplex(1 << 16);
         let (handshake_bytes, mut to_server, mut from_server) = obfs::client(&SECRET, [0xdd; 4], 2);
-        let hello = hello(&SECRET);
+        let now = ours_clock::Clock::default().unix_seconds();
+        let hello = hello(&SECRET, now);
         let mut ping = *b"ping";
         to_server.apply_keystream(&mut ping);
         let mut first = vec![0x14, 3, 3, 0, 1, 1, 0x17, 3, 3, 0, 68];
@@ -378,7 +385,7 @@ mod tests {
         client.write_all(&first).await.unwrap();
 
         let seen = Seen::new();
-        let accepted = handshake(Stream::Boxed(Box::new(server)), &users(), &seen)
+        let accepted = handshake(Stream::Boxed(Box::new(server)), &users(), &seen, now)
             .await
             .unwrap();
         let Accepted::Mtproto {
@@ -421,6 +428,7 @@ mod tests {
 
     #[tokio::test]
     async fn strangers_and_replays_get_what_they_sent_back() {
+        let now = ours_clock::Clock::default().unix_seconds();
         let seen = Seen::new();
         for (secret, case) in [
             ([0x11; 16], "other secret"),
@@ -428,12 +436,12 @@ mod tests {
             (SECRET, "replay"),
         ] {
             let (mut client, server) = tokio::io::duplex(1 << 16);
-            let hello = hello(&secret);
+            let hello = hello(&secret, now);
             let (handshake_bytes, ..) = obfs::client(&secret, [0xdd; 4], 2);
             client.write_all(&hello).await.unwrap();
             client.write_all(&[0x17, 3, 3, 0, 64]).await.unwrap();
             client.write_all(&handshake_bytes).await.unwrap();
-            let accepted = handshake(Stream::Boxed(Box::new(server)), &users(), &seen)
+            let accepted = handshake(Stream::Boxed(Box::new(server)), &users(), &seen, now)
                 .await
                 .unwrap();
             let read = match accepted {
@@ -442,6 +450,28 @@ mod tests {
             };
             let expected = (case != "first").then_some(hello);
             assert_eq!(read, expected, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_hello_is_checked_against_the_instance_clock() {
+        let clock = ours_clock::Clock::default();
+        let system = clock.unix_seconds();
+        clock.set_offset(ours_clock::ClockOffset::from_nanos(3_600_000_000_000));
+        for (checked, accepted) in [(clock.unix_seconds(), true), (system, false)] {
+            let (mut client, server) = tokio::io::duplex(1 << 16);
+            client
+                .write_all(&hello(&SECRET, clock.unix_seconds()))
+                .await
+                .unwrap();
+            client.write_all(&[0x17, 3, 3, 0, 64]).await.unwrap();
+            let (handshake_bytes, ..) = obfs::client(&SECRET, [0xdd; 4], 2);
+            client.write_all(&handshake_bytes).await.unwrap();
+            let seen = Seen::new();
+            let got = handshake(Stream::Boxed(Box::new(server)), &users(), &seen, checked)
+                .await
+                .unwrap();
+            assert_eq!(matches!(got, Accepted::Mtproto { .. }), accepted);
         }
     }
 

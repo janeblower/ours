@@ -1305,6 +1305,7 @@ dependencies = [
  "hmac",
  "ours-api",
  "ours-bufpool",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-json",

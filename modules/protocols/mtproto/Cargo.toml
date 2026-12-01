@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 ours-config.workspace = true
+ours-clock.workspace = true
 ours-proto = { workspace = true, features = ["decoy", "fallback", "users"] }
 ours-runtime.workspace = true
 ours-codec.workspace = true
