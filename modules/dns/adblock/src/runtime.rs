@@ -296,7 +296,7 @@ impl Shared {
             .as_ref()
             .is_none_or(|(rules, _)| *rules != options.rules);
         if rules_changed {
-            let compiled = Compiled::compile(options.rules.join("\n").as_bytes(), false);
+            let compiled = Compiled::compile(options.rules.join("\n").into_bytes(), false);
             for warning in &compiled.warnings {
                 warn!("adblock: rules[{}]: {}", warning.line - 1, warning.text);
             }
@@ -557,7 +557,7 @@ async fn follow(
                 let allow = loaded.allow;
                 let _compiling = COMPILING.acquire().await;
                 let Ok(compiled) =
-                    tokio::task::spawn_blocking(move || Compiled::compile(&content, allow)).await
+                    tokio::task::spawn_blocking(move || Compiled::compile(content, allow)).await
                 else {
                     return;
                 };

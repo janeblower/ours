@@ -124,11 +124,12 @@ impl Found {
 }
 
 impl Compiled {
-    pub fn compile(content: &[u8], allow_list: bool) -> Compiled {
+    pub fn compile(content: Vec<u8>, allow_list: bool) -> Compiled {
+        let hash = hash(&content);
         let parsed = rules::parse(content, allow_list);
-        let keys = parsed.split_keys();
-        let count = keys.len() + parsed.complex.len();
-        let trie = (!keys.is_empty()).then(|| TaggedSet::build(keys));
+        let count = parsed.split_keys().count() + parsed.complex.len();
+        let trie = (!parsed.keys.is_empty()).then(|| TaggedSet::build(&parsed.keys));
+        drop(parsed.keys);
         Compiled {
             trie,
             grams: Grams::new(&parsed.complex),
@@ -137,7 +138,7 @@ impl Compiled {
             rules: count,
             warnings: parsed.warnings,
             skipped: parsed.skipped,
-            hash: hash(content),
+            hash,
         }
     }
 
@@ -287,7 +288,7 @@ impl Compiled {
             0 => None,
             _ => Some(TaggedSet::read(&mut bytes)?),
         };
-        let complex = rules::parse(lines.as_bytes(), allow_list).complex;
+        let complex = rules::parse(lines.into_bytes(), allow_list).complex;
         Ok(Compiled {
             trie,
             grams: Grams::new(&complex),
@@ -308,7 +309,7 @@ mod tests {
     #[test]
     fn a_list_reads_back_as_written() {
         let content = b"||ads.example^\n@@||ok.ads.example^\n/^track[0-9]+\\./\n||x.example^$dnstype=AAAA\n||y.example^$badfilter\n||bad.example^$csp=x\n";
-        let compiled = Compiled::compile(content, false);
+        let compiled = Compiled::compile(content.to_vec(), false);
         let mut written = Vec::new();
         compiled.write(&mut written).unwrap();
         let read = Compiled::read(&written, false).unwrap();

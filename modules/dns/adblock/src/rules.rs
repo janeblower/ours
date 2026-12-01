@@ -72,10 +72,9 @@ fn push_key(keys: &mut Vec<u8>, domain: &str, bits: u8) {
 
 impl Parsed {
     /// The keys one by one, each with its tag: they end at the first byte below the tag limit.
-    pub fn split_keys(&self) -> Vec<&[u8]> {
+    pub fn split_keys(&self) -> impl Iterator<Item = &[u8]> {
         self.keys
             .split_inclusive(|byte| *byte < ours_srs::TAG_LIMIT)
-            .collect()
     }
 }
 
@@ -279,11 +278,11 @@ pub fn is_domain(text: &str) -> bool {
         })
 }
 
-/// Reads a list, whichever format it is in.
-pub fn parse(content: &[u8], allow_list: bool) -> Parsed {
+/// Reads a list, whichever format it is in. The keys of a text list take the place of its text.
+pub fn parse(mut content: Vec<u8>, allow_list: bool) -> Parsed {
     let mut parsed = Parsed::default();
     if content.starts_with(b"SRS") {
-        match srs(content) {
+        match srs(&content) {
             Ok(lines) => {
                 for (index, line) in lines.iter().enumerate() {
                     parsed.line(index as u32 + 1, line, allow_list);
@@ -293,10 +292,33 @@ pub fn parse(content: &[u8], allow_list: bool) -> Parsed {
         }
         return parsed;
     }
-    for (index, line) in content.split(|byte| *byte == b'\n').enumerate() {
-        let line = String::from_utf8_lossy(line);
-        parsed.line(index as u32 + 1, &line, allow_list);
+    // A line's keys are no longer than the line and its newline, so they are written over it.
+    // Keys that would not fit are kept aside in `parsed.keys`; their order does not matter.
+    let (mut start, mut written, mut number) = (0, 0, 0);
+    while start < content.len() {
+        let end = content[start..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(content.len(), |at| start + at);
+        number += 1;
+        let before = parsed.keys.len();
+        parsed.line(
+            number,
+            &String::from_utf8_lossy(&content[start..end]),
+            allow_list,
+        );
+        let keys = &parsed.keys[before..];
+        if written + keys.len() <= (end + 1).min(content.len()) {
+            content[written..written + keys.len()].copy_from_slice(keys);
+            written += keys.len();
+            parsed.keys.truncate(before);
+        }
+        start = end + 1;
     }
+    content.truncate(written);
+    content.extend_from_slice(&parsed.keys);
+    content.shrink_to_fit();
+    parsed.keys = content;
     parsed
 }
 

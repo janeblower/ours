@@ -43,8 +43,8 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let allow_list = flag & 1 != 0;
-    let parsed = rules::parse(content, allow_list);
-    let again = rules::parse(content, allow_list);
+    let parsed = rules::parse(content.to_vec(), allow_list);
+    let again = rules::parse(content.to_vec(), allow_list);
     assert_eq!(parsed.keys, again.keys);
     assert_eq!(parsed.warnings, again.warnings);
     assert_eq!(parsed.skipped, again.skipped);
@@ -62,8 +62,8 @@ fuzz_target!(|data: &[u8]| {
             .collect::<Vec<_>>()
     );
 
-    let list = Compiled::compile(content, allow_list);
-    assert_eq!(list.rules, parsed.split_keys().len() + parsed.complex.len());
+    let list = Compiled::compile(content.to_vec(), allow_list);
+    assert_eq!(list.rules, parsed.split_keys().count() + parsed.complex.len());
 
     let mut names = Vec::new();
     for key in parsed.split_keys() {

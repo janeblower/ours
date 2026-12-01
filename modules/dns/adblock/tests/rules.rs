@@ -24,7 +24,7 @@ fn engine_with(options: Options, lists: &[(&str, bool, &str)]) -> Engine {
         .map(|(name, allow, content)| Active {
             name: (*name).into(),
             allow: *allow,
-            compiled: Arc::new(Compiled::compile(content.as_bytes(), *allow)),
+            compiled: Arc::new(Compiled::compile(content.as_bytes().to_vec(), *allow)),
         })
         .collect();
     Engine::new(Arc::new(options), lists)
@@ -46,11 +46,11 @@ fn decide(engine: &Engine, domain: &str, qtype: u16) -> String {
 #[test]
 fn each_format_reads_with_warnings_by_line() {
     let parsed = rules::parse(
-        b"! AdGuard\n||ads.example^\n0.0.0.0 tracker.example # hosts\n127.0.0.1 localhost\nplain.example\nexample.org##.banner\n||x.example^$csp=script-src\n||y.example^$dnstype=BOGUS\n/(unclosed/\n",
+        b"! AdGuard\n||ads.example^\n0.0.0.0 tracker.example # hosts\n127.0.0.1 localhost\nplain.example\nexample.org##.banner\n||x.example^$csp=script-src\n||y.example^$dnstype=BOGUS\n/(unclosed/\n".to_vec(),
         false,
     );
     assert_eq!(
-        parsed.split_keys().len(),
+        parsed.split_keys().count(),
         3,
         "||ads, hosts entry, plain domain"
     );
@@ -63,6 +63,19 @@ fn each_format_reads_with_warnings_by_line() {
         ]
     );
     assert_eq!(parsed.skipped, 4, "three warnings and the cosmetic rule");
+}
+
+/// Keys are written over the text they come from; the last line's has no newline to grow into.
+#[test]
+fn a_key_longer_than_its_line_is_kept() {
+    let parsed = rules::parse(
+        b"one.example\n0.0.0.0 a.example b.example\ntwo.example".to_vec(),
+        false,
+    );
+    assert_eq!(
+        parsed.keys,
+        b"elpmaxe.eno\x01elpmaxe.a\x01elpmaxe.b\x01elpmaxe.owt\x01"
+    );
 }
 
 #[test]
@@ -287,7 +300,7 @@ fn an_answer_leads_to_its_cname_targets_and_addresses() {
 #[test]
 fn a_binary_rule_set_reads_into_rules() {
     let content = include_bytes!("../../../../libs/srs/tests/data/adguard.srs");
-    let compiled = Arc::new(Compiled::compile(content, false));
+    let compiled = Arc::new(Compiled::compile(content.to_vec(), false));
     let engine = Engine::new(
         Arc::new(Options::default()),
         vec![Active {

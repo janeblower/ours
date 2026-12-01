@@ -491,12 +491,24 @@ pub struct TaggedSet {
 pub const TAG_LIMIT: u8 = 0x20;
 
 impl TaggedSet {
-    /// `keys` are each a key and a tag after it; they are sorted and deduplicated here.
-    pub fn build<K: AsRef<[u8]> + Ord>(mut keys: Vec<K>) -> TaggedSet {
-        keys.sort_unstable();
-        keys.dedup();
+    /// `keys` are keys one after another, each ending in its tag, in any order and repeated
+    /// at will.
+    pub fn build(keys: &[u8]) -> TaggedSet {
+        // Spans into `keys` rather than slices: half the memory for lists of millions of keys.
+        let mut spans = Vec::with_capacity(keys.iter().filter(|byte| **byte < TAG_LIMIT).count());
+        let mut start = 0;
+        for (at, byte) in keys.iter().enumerate() {
+            if *byte < TAG_LIMIT {
+                let end = u32::try_from(at + 1).expect("keys under 4 GiB");
+                spans.push((start, end));
+                start = end;
+            }
+        }
+        let key = |(start, end): (u32, u32)| &keys[start as usize..end as usize];
+        spans.sort_unstable_by(|a, b| key(*a).cmp(key(*b)));
+        spans.dedup_by(|a, b| key(*a) == key(*b));
         TaggedSet {
-            set: Set::build(&keys),
+            set: Set::build_with(spans.len(), |at| key(spans[at])),
         }
     }
 
@@ -864,13 +876,17 @@ mod tests {
             key.push(tag);
             key
         };
-        let set = TaggedSet::build(vec![
-            key("com", 2),
-            key("com.example", 1),
-            key("com.example", 3),
-            key("com.example.www", 2),
-            key("org", 1),
-        ]);
+        let set = TaggedSet::build(
+            &[
+                key("org", 1),
+                key("com.example", 3),
+                key("com", 2),
+                key("com.example.www", 2),
+                key("com.example", 1),
+                key("com", 2),
+            ]
+            .concat(),
+        );
         let mut written = Vec::new();
         set.write(&mut written).unwrap();
         let read = TaggedSet::read(&mut &written[..]).unwrap();

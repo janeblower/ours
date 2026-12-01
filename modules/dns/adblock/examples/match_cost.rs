@@ -81,7 +81,7 @@ fn main() {
     let mut names = Vec::new();
     for (name, content) in &contents {
         let started = Instant::now();
-        let compiled = Compiled::compile(content, false);
+        let compiled = Compiled::compile(content.clone(), false);
         let elapsed = started.elapsed();
         let mut written = Vec::new();
         compiled.write(&mut written).unwrap();
