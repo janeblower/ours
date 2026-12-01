@@ -433,7 +433,7 @@ impl Awg {
             let prefix = self.prefix_len(kind);
             let expected = prefix + message_len(kind);
             if (size == expected || trailers && size > expected)
-                && self.params.headers[index(kind)].contains(Self::type_at(datagram, prefix, &hash))
+                && self.params.headers[index(kind)].contains(Self::type_at(datagram, prefix, hash))
             {
                 found = Some((kind, prefix));
                 break;
@@ -442,7 +442,7 @@ impl Awg {
         if found.is_none() {
             let prefix = self.params.prefix[3];
             if size >= prefix + TRANSPORT_MIN_LEN
-                && self.params.headers[3].contains(Self::type_at(datagram, prefix, &hash))
+                && self.params.headers[3].contains(Self::type_at(datagram, prefix, hash))
             {
                 found = Some((Kind::Transport, prefix));
             }
@@ -461,9 +461,9 @@ impl Awg {
 
     /// The type field after removing protection, `hash` being the keystream's first four bytes.
     #[inline]
-    fn type_at(datagram: &[u8], at: usize, hash: &[u8; 4]) -> u32 {
+    fn type_at(datagram: &[u8], at: usize, hash: [u8; 4]) -> u32 {
         let field: [u8; 4] = datagram[at..at + 4].try_into().expect("four bytes");
-        u32::from_le_bytes(field) ^ u32::from_le_bytes(*hash)
+        u32::from_le_bytes(field) ^ u32::from_le_bytes(hash)
     }
 }
 

@@ -7,7 +7,7 @@ use ours_api::{NetworkOptions, Resolver};
 
 use super::{AbstractDialerOptions, DomainResolveOptions, RouteOptions};
 
-fn nanos(value: &ours_codec::types::Duration) -> Option<Duration> {
+fn nanos(value: ours_codec::types::Duration) -> Option<Duration> {
     u64::try_from(value.as_nanos())
         .ok()
         .filter(|&nanos| nanos > 0)
@@ -22,7 +22,7 @@ pub fn resolver(options: &DomainResolveOptions) -> Resolver {
         disable_cache: options.disable_cache,
         disable_optimistic_cache: options.disable_optimistic_cache,
         rewrite_ttl: options.rewrite_ttl,
-        timeout: nanos(&options.timeout),
+        timeout: nanos(options.timeout),
         client_subnet: options
             .client_subnet
             .as_ref()
@@ -36,7 +36,7 @@ pub fn network_options(dialer: &AbstractDialerOptions) -> NetworkOptions {
         strategy: dialer.network_strategy,
         network_type: dialer.network_type.to_vec(),
         fallback_network_type: dialer.fallback_network_type.to_vec(),
-        fallback_delay: nanos(&dialer.fallback_delay),
+        fallback_delay: nanos(dialer.fallback_delay),
     }
 }
 
@@ -56,7 +56,7 @@ pub fn host_options(route: Option<&RouteOptions>) -> HostOptions {
             strategy: route.default_network_strategy,
             network_type: route.default_network_type.to_vec(),
             fallback_network_type: route.default_fallback_network_type.to_vec(),
-            fallback_delay: nanos(&route.default_fallback_delay),
+            fallback_delay: nanos(route.default_fallback_delay),
         },
         tcp_congestion: (!route.default_tcp_congestion.is_empty())
             .then(|| route.default_tcp_congestion.clone()),

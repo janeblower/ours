@@ -9,8 +9,8 @@
 use std::collections::{HashSet, VecDeque};
 use std::future::poll_fn;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -180,7 +180,7 @@ struct Sniffing {
 impl Dispatcher {
     pub fn new(routing: Routing) -> Arc<Self> {
         Arc::new_cyclic(|me| Dispatcher {
-            me: me.clone(),
+            me: Weak::clone(me),
             routing: ArcSwap::from_pointee(routing),
             generation: AtomicUsize::new(0),
             tracker: Tracker::new(),
@@ -392,7 +392,7 @@ impl Dispatcher {
                             {
                                 tracked.observe(|s| {
                                     s.state = "error".into();
-                                    s.reason = error.to_string();
+                                    s.reason = error.clone();
                                 });
                                 error!("[{}] {error}", metadata.id);
                                 return Err(RejectMethod::Default);
@@ -451,7 +451,7 @@ impl Dispatcher {
             {
                 Ok(()) => {
                     tracked.observe(|s| {
-                        s.metadata = shared.clone();
+                        s.metadata = Arc::clone(&shared);
                         s.state = "dialing".into();
                         s.chain.clear();
                         let mut member = &outbound;
@@ -853,16 +853,16 @@ fn log_neighbour(id: usize, mac: Option<[u8; 6]>, hostname: Option<&str>) {
     match (mac, hostname) {
         (Some(mac), Some(hostname)) => tracing::debug!(
             "[{id}] found neighbor: {}, hostname: {hostname}",
-            format_mac(&mac)
+            format_mac(mac)
         ),
-        (Some(mac), None) => tracing::debug!("[{id}] found neighbor: {}", format_mac(&mac)),
+        (Some(mac), None) => tracing::debug!("[{id}] found neighbor: {}", format_mac(mac)),
         (None, Some(hostname)) => tracing::debug!("[{id}] found neighbor hostname: {hostname}"),
         (None, None) => {}
     }
 }
 
 /// A MAC address as sing-box prints it.
-fn format_mac(mac: &[u8; 6]) -> String {
+fn format_mac(mac: [u8; 6]) -> String {
     mac.iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<Vec<_>>()
@@ -972,7 +972,7 @@ async fn hijack_stream(mut stream: Stream, metadata: &Metadata, dns: &dyn Dns, t
         Err(error) => {
             _tracked.observe(|s| {
                 s.state = "error".into();
-                s.reason = error.to_string();
+                s.reason = error.clone();
             });
             debug!("[{id}] connection closed: {error}");
         }

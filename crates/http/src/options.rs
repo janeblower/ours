@@ -217,7 +217,7 @@ mod tests {
         let options = Options::from_client(&client).unwrap();
         assert_eq!(options.version, Version::Http2);
         assert!(options.tls.enabled);
-        let mut explicit = client.clone();
+        let mut explicit = client;
         explicit.version = 1;
         assert_eq!(
             Options::from_client(&explicit).unwrap().version,

@@ -22,7 +22,7 @@ const HEARTBEAT: Duration = Duration::from_secs(10);
 /// `C.TCPTimeout`: how long the QUIC handshake may take.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
-fn duration(value: &ours_codec::types::Duration) -> Option<Duration> {
+fn duration(value: ours_codec::types::Duration) -> Option<Duration> {
     u64::try_from(value.as_nanos())
         .ok()
         .filter(|&nanos| nanos > 0)

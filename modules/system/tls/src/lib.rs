@@ -138,7 +138,7 @@ pub type BoxFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[cfg(feature = "implementation")]
-fn handshake_timeout(option: &ours_codec::types::Duration) -> Duration {
+fn handshake_timeout(option: ours_codec::types::Duration) -> Duration {
     u64::try_from(option.as_nanos())
         .ok()
         .filter(|&nanos| nanos > 0)
@@ -474,12 +474,12 @@ mod tests {
     fn cipher_suites_choose_among_tls12() {
         let provider =
             provider(&["TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".to_string()], &[]).unwrap();
-        let tls12: Vec<_> = provider
+        let tls12 = provider
             .cipher_suites
             .iter()
             .filter(|suite| suite.tls13().is_none())
-            .collect();
-        assert_eq!(tls12.len(), 1);
+            .count();
+        assert_eq!(tls12, 1);
         assert_eq!(
             provider
                 .cipher_suites

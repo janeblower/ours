@@ -180,15 +180,16 @@ impl Session {
             last_received: Mutex::new(Instant::now()),
             go_away: AtomicBool::new(false),
         });
-        let reader_task = ours_api::task::spawn(read_loop(inner.clone(), read_half, accepted_tx));
+        let reader_task =
+            ours_api::task::spawn(read_loop(Arc::clone(&inner), read_half, accepted_tx));
         ours_api::task::spawn(write_loop(
             write_half,
             commands,
-            inner.clone(),
+            Arc::clone(&inner),
             reader_task.abort_handle(),
         ));
         let session = Arc::new(Session {
-            inner: inner.clone(),
+            inner: Arc::clone(&inner),
             reader: Mutex::new(Some(reader_task)),
             accepted: tokio::sync::Mutex::new(accepted),
             next_stream_id: AtomicU32::new(if client { 1 } else { 0 }),
@@ -236,7 +237,7 @@ impl Session {
             .streams
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id, state.clone());
+            .insert(id, Arc::clone(&state));
         self.inner.num_streams.fetch_add(1, Ordering::SeqCst);
         let sent = match self.inner.send_frame(SYN, id, Vec::new()) {
             // A dropped reply means the writer task is gone; that is a failed send like any
@@ -257,7 +258,7 @@ impl Session {
             self.inner.num_streams.fetch_sub(1, Ordering::SeqCst);
             return Err(self.inner.closed_error());
         }
-        Ok(Stream::new(self.inner.clone(), state))
+        Ok(Stream::new(Arc::clone(&self.inner), state))
     }
 
     /// Waits for the next stream the peer opens. The receiver stays in the session, so an accept
@@ -489,11 +490,11 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     if streams.contains_key(&sid) {
                         continue;
                     }
-                    streams.insert(sid, state.clone());
+                    streams.insert(sid, Arc::clone(&state));
                 }
                 shared.num_streams.fetch_add(1, Ordering::SeqCst);
                 if accepted
-                    .send(Stream::new(shared.clone(), state))
+                    .send(Stream::new(Arc::clone(&shared), state))
                     .await
                     .is_err()
                 {
@@ -761,7 +762,7 @@ mod tests {
         let session = Session::client(client_conn, Config::default()).unwrap();
         let mut tasks = Vec::new();
         for _ in 0..64 {
-            let session = session.clone();
+            let session = Arc::clone(&session);
             tasks.push(tokio::spawn(
                 async move { session.open().await.unwrap().id() },
             ));

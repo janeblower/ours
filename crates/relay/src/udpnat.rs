@@ -154,7 +154,7 @@ impl UdpNat {
         let mut flows = self.lock();
         let tick = flows.tick();
         let charge = packet.capacity().max(1) as u32;
-        let Ok(total) = self.bytes.clone().try_acquire_many_owned(charge) else {
+        let Ok(total) = Arc::clone(&self.bytes).try_acquire_many_owned(charge) else {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return None;
         };
@@ -166,7 +166,7 @@ impl UdpNat {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
                 return None;
             }
-            let Ok(bytes) = flow.bytes.clone().try_acquire_many_owned(charge) else {
+            let Ok(bytes) = Arc::clone(&flow.bytes).try_acquire_many_owned(charge) else {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
                 return None;
             };
@@ -202,7 +202,7 @@ impl UdpNat {
         }
         let (sender, receiver) = mpsc::channel(QUEUE);
         let bytes = Arc::new(Semaphore::new(FLOW_BYTES));
-        let Ok(permit) = bytes.clone().try_acquire_many_owned(charge) else {
+        let Ok(permit) = Arc::clone(&bytes).try_acquire_many_owned(charge) else {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return None;
         };
@@ -695,14 +695,14 @@ mod tests {
         let reply = replies(&sent);
 
         let one = nat
-            .push(client, first.clone(), packet(b"one"), reply)
+            .push(client, first, packet(b"one"), reply)
             .expect("first destination opens a flow");
         assert!(
             nat.push(client, same_address, packet(b"two"), reply)
                 .is_none()
         );
         let two = nat
-            .push(client, second.clone(), packet(b"three"), reply)
+            .push(client, second, packet(b"three"), reply)
             .expect("another destination opens another flow");
         assert_eq!(nat.len(), 2);
 
@@ -762,7 +762,7 @@ mod tests {
             *sent
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
-            [(b"answer".to_vec(), remote.clone(), client)]
+            [(b"answer".to_vec(), remote, client)]
         );
     }
 }

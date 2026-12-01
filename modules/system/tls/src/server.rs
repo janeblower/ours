@@ -82,7 +82,7 @@ impl Server {
             Some(reality) => Mode::Reality(reality_server(options, reality, dial, &clock)?),
             None => Mode::Rustls(ArcSwap::from_pointee(build(
                 options,
-                secrets.clone(),
+                Arc::clone(&secrets),
                 &clock,
             )?)),
         };
@@ -90,7 +90,7 @@ impl Server {
             options: options.clone(),
             mode,
             secrets,
-            handshake_timeout: crate::handshake_timeout(&options.handshake_timeout),
+            handshake_timeout: crate::handshake_timeout(options.handshake_timeout),
             watching: Mutex::new(Vec::new()),
             clock,
         }))
@@ -319,7 +319,7 @@ async fn rebuild(server: Weak<Server>, mut watcher: Watcher) {
         let Mode::Rustls(current) = &server.mode else {
             return;
         };
-        match build(&server.options, server.secrets.clone(), &server.clock) {
+        match build(&server.options, Arc::clone(&server.secrets), &server.clock) {
             Ok(config) => {
                 current.store(Arc::new(config));
                 info!("reloaded TLS certificate");

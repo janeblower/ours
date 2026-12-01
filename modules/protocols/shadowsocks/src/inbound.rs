@@ -285,7 +285,7 @@ impl ShadowsocksInbound {
     fn shared(&self, dispatcher: Arc<dyn Dispatch>) -> Shared {
         Shared {
             tag: Arc::clone(&self.tag),
-            method: self.method.clone(),
+            method: Arc::clone(&self.method),
             users: Arc::clone(&self.users),
             multi: self.multi,
             replay: Arc::clone(&self.replay),
@@ -395,7 +395,8 @@ async fn serve(mut stream: Stream, source: SocketAddr, shared: &Shared) -> io::R
         _ => None,
     };
     let user = named.then(|| Arc::clone(&label));
-    let mut ss = crate::stream::Stream::server(stream, shared.method.clone(), psk, request.read);
+    let mut ss =
+        crate::stream::Stream::server(stream, Arc::clone(&shared.method), psk, request.read);
     ours_api::stream::Splice::put_back(&mut ss, payload);
     let stream = Stream::Spliced(Box::new(ss));
     #[cfg(feature = "mux")]
@@ -511,7 +512,7 @@ fn push<T: ReplySender + 'static>(
             out: out(),
             writer: ServerWriter::new(Arc::clone(sessions)),
             psk: psk.into_owned(),
-            method: shared.method.clone(),
+            method: Arc::clone(&shared.method),
             client_session: opened.session_id,
         }) as Box<dyn ReplySender>
     };

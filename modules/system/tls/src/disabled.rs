@@ -1,5 +1,9 @@
 //! Typed boundaries retained without TLS. Handshake construction fails before opening sockets.
 //! Stream handles are uninhabited, preserving the splice interface without an implementation.
+#![expect(
+    clippy::unused_async,
+    reason = "keeps the signatures of the enabled build"
+)]
 use ours_tls_options::{InboundTLSOptions, OutboundTLSOptions};
 use std::{io, sync::Arc};
 

@@ -139,12 +139,12 @@ impl TrojanOutbound {
                     .into_stream(Vec::new()))
             },
             || {
-                let dialer = self.dialer.clone();
-                let tls = self.tls.clone();
+                let dialer = Arc::clone(&self.dialer);
+                let tls = Arc::clone(&self.tls);
                 let metadata = to_server();
                 Arc::new(move || {
-                    let dialer = dialer.clone();
-                    let tls = tls.clone();
+                    let dialer = Arc::clone(&dialer);
+                    let tls = Arc::clone(&tls);
                     let metadata = metadata.clone();
                     Box::pin(async move {
                         let stream = dialer.stream(&metadata).await?;

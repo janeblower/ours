@@ -181,7 +181,7 @@ fn an_outer_group_that_matched_stays_matched() {
             r#"{"source_port": 2000}"#,
             www.clone(),
         ),
-        (r#""port": 443"#, r#"{"port": 8443}"#, www.clone()),
+        (r#""port": 443"#, r#"{"port": 8443}"#, www),
         (
             r#""ip_cidr": "203.0.113.0/24""#,
             r#"{"ip_cidr": "198.51.100.0/24"}"#,

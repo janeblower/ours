@@ -270,7 +270,7 @@ mod tests {
             Throttled {
                 inner,
                 chunk,
-                polled: polled.clone(),
+                polled: Arc::clone(&polled),
             },
             polled,
         )

@@ -80,10 +80,10 @@ fn launch(inner: Arc<Inner>, jobs: &mut JoinSet<()>, slots: &Arc<Semaphore>) {
         return;
     }
     let mut guard = Checked {
-        inner: inner.clone(),
+        inner: Arc::clone(&inner),
         finished: false,
     };
-    let slots = slots.clone();
+    let slots = Arc::clone(slots);
     jobs.spawn(ours_api::task::boxed(async move {
         let result = check(&inner, slots).await;
         guard.finish(result);
@@ -222,7 +222,7 @@ async fn check(inner: &Arc<Inner>, slots: Arc<Semaphore>) -> Result<Delays, Stri
                 let outbound = inner
                     .member(&tag)
                     .filter(|o| o.supports(ours_api::Network::Tcp));
-                let slots = slots.clone();
+                let slots = Arc::clone(&slots);
                 let url = test.url.clone();
                 let tls = inner.tls.clone();
                 jobs.spawn(ours_api::task::boxed(async move {

@@ -51,7 +51,7 @@ async fn endpoint_with_barrier(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let count = Arc::new(AtomicUsize::new(0));
-    let accepted = count.clone();
+    let accepted = Arc::clone(&count);
     let kind = kind.to_owned();
     let tls = ours_mod_tls::Server::new(&ours_tls_options::InboundTLSOptions {
         enabled: true,
@@ -66,8 +66,8 @@ async fn endpoint_with_barrier(
     tokio::spawn(async move {
         loop {
             let (tcp, _) = listener.accept().await.unwrap();
-            let tls = tls.clone();
-            let count = accepted.clone();
+            let tls = Arc::clone(&tls);
+            let count = Arc::clone(&accepted);
             let kind = kind.clone();
             let barrier = barrier.clone();
             tokio::spawn(async move {
@@ -228,7 +228,7 @@ fn build(
         &context,
     )
     .unwrap();
-    cell.set(dns.clone(), None);
+    cell.set(Arc::clone(&dns), None);
     (dns, cell)
 }
 #[tokio::test]
@@ -443,7 +443,7 @@ async fn unchanged_reload_keeps_dot_pool_and_failed_reload_keeps_bootstrap_live(
         &context,
     )
     .unwrap();
-    cell.set(new.clone(), None);
+    cell.set(Arc::clone(&new), None);
     new.exchange(&query(2).write(), &meta, false).await.unwrap();
     assert_eq!(count.load(Ordering::SeqCst), 1);
     let mut bad = options.clone();
@@ -494,7 +494,7 @@ async fn dot_reuses_all_warmed_connections_at_eight_query_concurrency() {
         for wave in 0..2 {
             let mut tasks = Vec::new();
             for id in 0..8 {
-                let dns = dns.clone();
+                let dns = Arc::clone(&dns);
                 tasks.push(tokio::spawn(async move {
                     let q = Message::query(Question::new(
                         Name::parse(&format!("wave{wave}-{id}.example")).unwrap(),

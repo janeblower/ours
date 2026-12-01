@@ -118,7 +118,7 @@ impl Tracker {
     }
 
     pub fn enable_monitor(&self) -> Arc<crate::observe::Monitor> {
-        self.monitor.get_or_init(Arc::default).clone()
+        Arc::clone(self.monitor.get_or_init(Arc::default))
     }
     pub fn monitor(&self) -> Option<&Arc<crate::observe::Monitor>> {
         self.monitor.get()
@@ -137,7 +137,7 @@ impl Tracker {
     ) -> Tracked {
         let id = metadata.id;
         if let Some(monitor) = self.monitor() {
-            monitor.register(metadata.clone());
+            monitor.register(Arc::clone(&metadata));
         }
         self.stripe(id).insert(
             id,
@@ -381,7 +381,7 @@ mod tests {
     async fn a_connection_closed_before_its_task_is_attached_stops_the_task() {
         let tracker = Tracker::new();
         let metadata = metadata();
-        let tracked = tracker.register(metadata.clone(), None);
+        let tracked = tracker.register(Arc::clone(&metadata), None);
         tracker
             .routed(&tracked, metadata, Arc::new(Named("out")), || true)
             .unwrap();
@@ -403,7 +403,7 @@ mod tests {
     fn an_entry_is_invisible_until_routed() {
         let tracker = Tracker::new();
         let metadata = metadata();
-        let tracked = tracker.register(metadata.clone(), None);
+        let tracked = tracker.register(Arc::clone(&metadata), None);
         assert!(tracker.is_empty(), "not routed yet");
         tracker
             .routed(&tracked, metadata, Arc::new(Named("out")), || true)
@@ -416,7 +416,7 @@ mod tests {
     fn a_connection_routed_by_a_replaced_snapshot_is_not_shown() {
         let tracker = Tracker::new();
         let metadata = metadata();
-        let tracked = tracker.register(metadata.clone(), None);
+        let tracked = tracker.register(Arc::clone(&metadata), None);
         assert!(
             tracker
                 .routed(&tracked, metadata, Arc::new(Named("out")), || false)
@@ -430,7 +430,7 @@ mod tests {
         let tracker = Tracker::new();
         let metadata = metadata();
         {
-            let tracked = tracker.register(metadata.clone(), None);
+            let tracked = tracker.register(Arc::clone(&metadata), None);
             tracker
                 .routed(&tracked, metadata, Arc::new(Named("out")), || true)
                 .unwrap();
@@ -445,9 +445,9 @@ mod tests {
         let old: Arc<dyn Outbound> = Arc::new(Named("old"));
         let latest: Arc<dyn Outbound> = Arc::new(Named("latest"));
         for _ in 0..10000 {
-            assert!(sender.send(old.clone()));
+            assert!(sender.send(Arc::clone(&old)));
         }
-        assert!(sender.send(latest.clone()));
+        assert!(sender.send(Arc::clone(&latest)));
         assert_eq!(
             Arc::strong_count(&old),
             1,

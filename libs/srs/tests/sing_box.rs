@@ -348,7 +348,7 @@ fn malformed_files_fail() {
         ),
         (
             "huge_domain_matcher_bitmap",
-            [one_default.clone(), vec![2, 0x00], uvarint(1 << 40)].concat(),
+            [one_default, vec![2, 0x00], uvarint(1 << 40)].concat(),
         ),
         (
             "deep_logical_nesting",

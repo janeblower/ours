@@ -56,7 +56,7 @@ async fn serve_with(
 ) -> io::Result<()> {
     loop {
         let stream = session.accept().await?;
-        let handler = handler.clone();
+        let handler = Arc::clone(&handler);
         let socket = socket.clone();
         ours_api::task::spawn(async move {
             if let Err(error) = serve_stream(stream, handler, brutal, socket).await {

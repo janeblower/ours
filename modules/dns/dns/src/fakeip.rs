@@ -863,7 +863,7 @@ mod cache_tests {
         let (one, two) = (directory("reload-one"), directory("reload-two"));
         let first = cache(&one, None);
         let table = store("198.18.0.0/16");
-        let first_shared: Arc<dyn Cache> = first.clone();
+        let first_shared: Arc<dyn Cache> = Arc::clone(&first) as _;
         table.attach("fake", Some(&first_shared));
         table.create("a.example", false).unwrap();
         table.attach("fake", Some(&first_shared));
@@ -896,7 +896,7 @@ mod cache_tests {
         };
         let cache = CacheFile::open(&options, None).unwrap();
         let table = store("198.18.0.0/16");
-        table.attach("fake", Some(&(cache.clone() as Arc<dyn Cache>)));
+        table.attach("fake", Some(&(Arc::clone(&cache) as Arc<dyn Cache>)));
         table.create("a.example", false).unwrap();
         cache.flush();
         assert!(cache.load(Store::FakeIp("fake")).is_empty());

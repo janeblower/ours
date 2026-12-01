@@ -131,7 +131,7 @@ impl Stream {
         }
         drop(state);
         Poll::Ready(Ok(Some(Frames::new(
-            self.shared.clone(),
+            Arc::clone(&self.shared),
             self.id,
             buf.get(),
             &room,

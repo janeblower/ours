@@ -193,7 +193,7 @@ impl Client {
             let tc = (cfg.mode == Mode::Random).then(|| ctr(&united, &iv));
             return Ok(
                 Encrypted::new(io, united, tx, None, tc, None, Some(self.aes))
-                    .with_resume(self.ticket.clone(), cfg.mode == Mode::Random),
+                    .with_resume(Arc::clone(&self.ticket), cfg.mode == Mode::Random),
             );
         }
         let (kem, ek) = MlKem768::generate_keypair_from_rng(&mut UnwrapErr(SysRng));
@@ -851,7 +851,7 @@ mod tests {
                     for iteration in 0..2 {
                         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                         let addr = listener.local_addr().unwrap();
-                        let task_server = server.clone();
+                        let task_server = Arc::clone(&server);
                         let task = tokio::spawn(async move {
                             let (tcp, _) = listener.accept().await.unwrap();
                             let mut s = task_server.accept(tcp).await.unwrap();

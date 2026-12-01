@@ -559,7 +559,7 @@ impl Item {
                 .iter()
                 .map(|address| {
                     ours_net_info::lease::parse_mac(address)
-                        .map(|mac| (mac, format_mac(&mac)))
+                        .map(|mac| (mac, format_mac(mac)))
                         .ok_or_else(|| format!("invalid MAC address: {address}"))
                 })
                 .collect::<Result<_, _>>()?;
@@ -983,7 +983,7 @@ pub(crate) fn private_ranges() -> Vec<(IpAddr, Option<IpAddr>)> {
 
 /// A MAC address as sing-box prints it, lowercase and with leading zeros.
 #[cfg(feature = "rule-neighbor")]
-pub(crate) fn format_mac(mac: &[u8; 6]) -> String {
+pub(crate) fn format_mac(mac: [u8; 6]) -> String {
     mac.iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<Vec<_>>()

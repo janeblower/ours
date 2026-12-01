@@ -28,7 +28,7 @@ async fn modes_versions_and_pool() {
             let task = tokio::spawn(async move {
                 loop {
                     let (io, peer) = listener.accept().await.unwrap();
-                    let server = server.clone();
+                    let server = Arc::clone(&server);
                     tokio::spawn(async move {
                         let mut incoming =
                             server.accept_session(Stream::Tcp(io), peer).await.unwrap();
@@ -55,7 +55,7 @@ async fn modes_versions_and_pool() {
                 let c = match client.reuse(r.clone()).await.unwrap() {
                     Some(c) => c,
                     None => client
-                        .connect_dial(dial().await.unwrap(), r, dial.clone())
+                        .connect_dial(dial().await.unwrap(), r, Arc::clone(&dial))
                         .await
                         .unwrap(),
                 };
@@ -107,7 +107,7 @@ async fn a_full_h2_carrier_rotates_without_closing_held_streams() {
     let accept = tokio::spawn(async move {
         loop {
             let (io, peer) = listener.accept().await.unwrap();
-            let server = server.clone();
+            let server = Arc::clone(&server);
             tokio::spawn(async move {
                 let mut incoming = server.accept_session(Stream::Tcp(io), peer).await.unwrap();
                 while let Some(Ok(c)) = incoming.receiver.recv().await {
@@ -120,9 +120,9 @@ async fn a_full_h2_carrier_rotates_without_closing_held_streams() {
         }
     });
     let dials = Arc::new(AtomicUsize::new(0));
-    let count = dials.clone();
+    let count = Arc::clone(&dials);
     let dial: ours_transport_api::Dial = Arc::new(move || {
-        let count = count.clone();
+        let count = Arc::clone(&count);
         Box::pin(async move {
             count.fetch_add(1, Ordering::Relaxed);
             Ok(Stream::Tcp(tokio::net::TcpStream::connect(addr).await?))
@@ -145,7 +145,7 @@ async fn a_full_h2_carrier_rotates_without_closing_held_streams() {
         {
             Some(c) => c,
             None => client
-                .connect_dial(dial().await.unwrap(), request, dial.clone())
+                .connect_dial(dial().await.unwrap(), request, Arc::clone(&dial))
                 .await
                 .unwrap(),
         };
@@ -194,7 +194,7 @@ async fn xmux_rotates_requests_and_bounds_concurrency() {
     let accept = tokio::spawn(async move {
         loop {
             let (io, peer) = listener.accept().await.unwrap();
-            let server = server.clone();
+            let server = Arc::clone(&server);
             tokio::spawn(async move {
                 let mut incoming = server.accept_session(Stream::Tcp(io), peer).await.unwrap();
                 while let Some(Ok(c)) = incoming.receiver.recv().await {
@@ -207,9 +207,9 @@ async fn xmux_rotates_requests_and_bounds_concurrency() {
         }
     });
     let counter = Arc::new(AtomicUsize::new(0));
-    let count = counter.clone();
+    let count = Arc::clone(&counter);
     let dial: ours_transport_api::Dial = Arc::new(move || {
-        let count = count.clone();
+        let count = Arc::clone(&count);
         Box::pin(async move {
             count.fetch_add(1, Ordering::Relaxed);
             Ok(Stream::Tcp(tokio::net::TcpStream::connect(addr).await?))
@@ -229,7 +229,7 @@ async fn xmux_rotates_requests_and_bounds_concurrency() {
     let client = ours_mod_transport_xhttp::Client::new(&options, &Setup::default()).unwrap();
     let request = Request::new(addr.into());
     let mut c = client
-        .connect_dial(dial().await.unwrap(), request.clone(), dial.clone())
+        .connect_dial(dial().await.unwrap(), request.clone(), Arc::clone(&dial))
         .await
         .unwrap();
     assert!(
@@ -257,7 +257,7 @@ async fn xmux_rotates_requests_and_bounds_concurrency() {
     one.xmux.c_max_reuse_times = 1;
     let client = ours_mod_transport_xhttp::Client::new(&one, &Setup::default()).unwrap();
     let c = client
-        .connect_dial(dial().await.unwrap(), request.clone(), dial.clone())
+        .connect_dial(dial().await.unwrap(), request.clone(), Arc::clone(&dial))
         .await
         .unwrap();
     drop(c);
@@ -318,7 +318,7 @@ async fn relays_move_whole_buffers_in_every_mode() {
             let task = tokio::spawn(async move {
                 loop {
                     let (io, peer) = listener.accept().await.unwrap();
-                    let server = server.clone();
+                    let server = Arc::clone(&server);
                     tokio::spawn(async move {
                         let mut incoming =
                             server.accept_session(Stream::Tcp(io), peer).await.unwrap();
@@ -342,7 +342,7 @@ async fn relays_move_whole_buffers_in_every_mode() {
             });
             let r = Request::new(ours_api::Destination::Socket(addr));
             let c = client
-                .connect_dial(dial().await.unwrap(), r, dial.clone())
+                .connect_dial(dial().await.unwrap(), r, Arc::clone(&dial))
                 .await
                 .unwrap();
             let (app, near) = tokio::io::duplex(256 * 1024);
@@ -409,7 +409,7 @@ async fn packet_session_with(
     tokio::spawn(async move {
         loop {
             let (io, peer) = listener.accept().await.unwrap();
-            let (server, tx) = (server.clone(), tx.clone());
+            let (server, tx) = (Arc::clone(&server), tx.clone());
             tokio::spawn(async move {
                 let mut incoming = server.accept_session(Stream::Tcp(io), peer).await.unwrap();
                 while let Some(Ok(c)) = incoming.receiver.recv().await {
@@ -424,7 +424,7 @@ async fn packet_session_with(
     });
     let r = Request::new(ours_api::Destination::Socket(addr));
     let near = client
-        .connect_dial(dial().await.unwrap(), r, dial.clone())
+        .connect_dial(dial().await.unwrap(), r, Arc::clone(&dial))
         .await
         .unwrap();
     let far = tokio::time::timeout(std::time::Duration::from_secs(10), accepted.recv())
@@ -610,7 +610,7 @@ async fn placements_methods_and_padding_modes_carry_a_connection() {
             let task = tokio::spawn(async move {
                 loop {
                     let (io, peer) = listener.accept().await.unwrap();
-                    let server = server.clone();
+                    let server = Arc::clone(&server);
                     tokio::spawn(async move {
                         let mut incoming =
                             server.accept_session(Stream::Tcp(io), peer).await.unwrap();
@@ -634,7 +634,7 @@ async fn placements_methods_and_padding_modes_carry_a_connection() {
             let request = Request::new(ours_api::Destination::Socket(addr)).with_early(vec![7; 10]);
             let case = format!("{version} {} {}", options.mode, options.uplink_http_method);
             let c = client
-                .connect_dial(dial().await.unwrap(), request, dial.clone())
+                .connect_dial(dial().await.unwrap(), request, Arc::clone(&dial))
                 .await
                 .unwrap_or_else(|e| panic!("{case}: {e}"));
             let payload: Vec<_> = (0..50_000).map(|n| (n % 251) as u8).collect();

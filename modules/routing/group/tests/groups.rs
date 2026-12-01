@@ -285,9 +285,9 @@ fn table(group: &Arc<Group>, backends: &[Arc<Backend>]) -> Arc<DialTable> {
     let table = DialTable::new();
     let mut entries: HashMap<String, Arc<dyn Outbound>> = HashMap::new();
     for b in backends {
-        entries.insert(b.tag.clone(), b.clone());
+        entries.insert(b.tag.clone(), Arc::clone(b) as _);
     }
-    entries.insert(group.tag().into(), group.clone());
+    entries.insert(group.tag().into(), Arc::clone(group) as _);
     table.set(entries);
     group.set_table(&table);
     table
@@ -325,7 +325,7 @@ async fn pinned_selection_freezes_the_dial_and_still_observes_interrupts() {
         let a = backend("A", false, true, 0).await;
         let b = backend("B", false, true, 0).await;
         let group = selector(interrupt);
-        let _table = table(&group, &[a.clone(), b.clone()]);
+        let _table = table(&group, &[Arc::clone(&a), Arc::clone(&b)]);
         let snapshot: HashMap<String, Arc<dyn Outbound>> = HashMap::from([
             ("A".into(), a as Arc<dyn Outbound>),
             ("B".into(), b as Arc<dyn Outbound>),
@@ -374,7 +374,7 @@ async fn selection_interrupts_idle_tcp_udp_and_an_inflight_dial() {
     let a = backend("A", false, true, 0).await;
     let b = backend("B", false, true, 0).await;
     let group = selector(true);
-    let _table = table(&group, &[a.clone(), b]);
+    let _table = table(&group, &[Arc::clone(&a), b]);
     let meta = metadata(Network::Tcp);
     let mut stream = group.connect_stream(&meta).await.unwrap();
     assert_eq!(stream.read_u8().await.unwrap(), b'A');
@@ -401,7 +401,7 @@ async fn selection_interrupts_idle_tcp_udp_and_an_inflight_dial() {
     );
     group.select("A").unwrap();
     a.delay.store(500, Ordering::Relaxed);
-    let worker = group.clone();
+    let worker = Arc::clone(&group);
     let pending = tokio::spawn(async move {
         worker
             .connect_stream(&metadata(Network::Tcp))
@@ -434,7 +434,7 @@ async fn urltest_tolerance_failure_and_separate_udp_selection() {
         &tls(),
     )
     .unwrap();
-    let _table = table(&group, &[slow.clone(), fast.clone()]);
+    let _table = table(&group, &[Arc::clone(&slow), Arc::clone(&fast)]);
     group.probe_once().await.unwrap();
     assert_eq!(
         group.selected().as_deref(),
@@ -446,8 +446,8 @@ async fn urltest_tolerance_failure_and_separate_udp_selection() {
     assert_eq!(group.selected().as_deref(), Some("fast"));
     assert_eq!(group.selected_for(Network::Udp), "slow");
     let snapshot: HashMap<String, Arc<dyn Outbound>> = HashMap::from([
-        ("fast".into(), fast.clone() as Arc<dyn Outbound>),
-        ("slow".into(), slow.clone() as Arc<dyn Outbound>),
+        ("fast".into(), Arc::clone(&fast) as Arc<dyn Outbound>),
+        ("slow".into(), Arc::clone(&slow) as Arc<dyn Outbound>),
     ]);
     let tcp = group.resolve_group(&snapshot, &metadata(Network::Tcp));
     let udp = group.resolve_group(&snapshot, &metadata(Network::Udp));
@@ -488,7 +488,7 @@ async fn urltest_pauses_when_idle_and_resumes_on_traffic_then_stops() {
         ..Default::default()
     };
     let group = Group::urltest("auto", &config, &tls()).unwrap();
-    let _table = table(&group, &[a.clone(), b.clone()]);
+    let _table = table(&group, &[Arc::clone(&a), Arc::clone(&b)]);
     let calls = || a.calls.load(Ordering::Relaxed) + b.calls.load(Ordering::Relaxed);
     let wait_for_calls = async |minimum| {
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -576,7 +576,7 @@ fn selector_restores_only_valid_explicit_choices_and_keeps_modes_in_cache() {
     use ours_api::cache::Cache;
     fn published(cache: &std::sync::Arc<ours_mod_cache::CacheFile>) -> ours_api::Services {
         let mut services = ours_api::Services::new();
-        ours_api::cache::publish(&mut services, cache.clone());
+        ours_api::cache::publish(&mut services, Arc::clone(cache) as _);
         services
     }
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -684,7 +684,14 @@ async fn fallback_priority_recovery_reset_and_all_down() {
     let backup = backend("B", true, true, 1).await;
     let reserve = backend("A", true, true, 2).await;
     let group = fallback(0, false); // Default: three recovery successes.
-    let _table = table(&group, &[primary.clone(), backup.clone(), reserve.clone()]);
+    let _table = table(
+        &group,
+        &[
+            Arc::clone(&primary),
+            Arc::clone(&backup),
+            Arc::clone(&reserve),
+        ],
+    );
     assert_eq!(group.kind(), "order");
     assert!(group.selected().is_none());
     group
@@ -776,7 +783,7 @@ async fn fallback_switch_keeps_or_interrupts_existing_tcp_and_udp() {
         let backup = backend("B", true, true, 0).await;
         let reserve = backend("A", true, true, 0).await;
         let group = fallback(1, interrupt);
-        let _table = table(&group, &[primary.clone(), backup, reserve]);
+        let _table = table(&group, &[Arc::clone(&primary), backup, reserve]);
         group.probe_once().await.unwrap();
         let mut stream = group.connect_stream(&metadata(Network::Tcp)).await.unwrap();
         let mut packets = group.connect_packet(&metadata(Network::Udp)).await.unwrap();
@@ -820,7 +827,7 @@ async fn fallback_comes_back_at_once_after_an_outage() {
     let backup = backend("B", true, true, 0).await;
     let config = ours_codec::section::<Vec<FallbackOutboundOptions>>(br#"{"outbounds":[{"outbounds":["Z","B"],"url":"http://probe.invalid/","interval":"1h","idle_timeout":"2h"}]}"#, "outbounds").unwrap();
     let group = Group::fallback("outage", &config[0], &tls()).unwrap();
-    let _table = table(&group, &[primary.clone(), backup.clone()]);
+    let _table = table(&group, &[Arc::clone(&primary), Arc::clone(&backup)]);
     group
         .connect_stream(&metadata(Network::Tcp))
         .await
@@ -864,7 +871,7 @@ async fn fallback_idle_discards_partial_recovery() {
     let config = ours_codec::section::<Vec<FallbackOutboundOptions>>(br#"{"outbounds":[{"outbounds":["Z","B","A"],"url":"http://probe.invalid/","interval":"10ms","idle_timeout":"50ms","recovery_successes":3}]}"#, "outbounds").unwrap();
     let options = &config[0];
     let group = Group::fallback("idle", options, &tls()).unwrap();
-    let _table = table(&group, &[primary.clone(), backup, reserve]);
+    let _table = table(&group, &[Arc::clone(&primary), backup, reserve]);
     primary.fail.store(true, Ordering::Relaxed);
     group.probe_once().await.unwrap();
     primary.fail.store(false, Ordering::Relaxed);
@@ -909,7 +916,7 @@ fn fallback_config_roundtrip_references_and_validation() {
     let options = &config[0];
     assert_eq!(options.recovery_successes, 5);
     assert!(Group::fallback("x", options, &tls()).is_ok());
-    for members in [vec![], vec!["".into()], vec!["A".into(), "A".into()]] {
+    for members in [vec![], vec![String::new()], vec!["A".into(), "A".into()]] {
         assert!(
             Group::fallback(
                 "x",
@@ -980,7 +987,12 @@ fn to(site: &str) -> Metadata {
 fn member(group: &Arc<Group>, backends: &[Arc<Backend>], site: &str) -> String {
     let snapshot: HashMap<String, Arc<dyn Outbound>> = backends
         .iter()
-        .map(|backend| (backend.tag.clone(), backend.clone() as Arc<dyn Outbound>))
+        .map(|backend| {
+            (
+                backend.tag.clone(),
+                Arc::clone(backend) as Arc<dyn Outbound>,
+            )
+        })
         .collect();
     let pinned = group.resolve_group(&snapshot, &to(site));
     pinned.connection_member().unwrap().tag().to_string()

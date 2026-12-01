@@ -96,7 +96,7 @@ async fn partial_tcp_write_keeps_immutable_owner_across_sender_cancellation() {
     let mut cache = Cache::default();
     source.writable().await.unwrap();
     let written = match source.try_io(tokio::io::Interest::WRITABLE, || {
-        cache.send_tcp(&source, owner.clone(), 0)
+        cache.send_tcp(&source, Arc::clone(&owner), 0)
     }) {
         Ok(written) => written,
         Err(e)
@@ -143,7 +143,7 @@ async fn a_full_socket_waits_after_a_completion_notice() {
     let owner = Arc::new(vec![1u8; 64 * 1024]);
     socket
         .try_io(tokio::io::Interest::WRITABLE, || {
-            cache.send_tcp(&socket, owner.clone(), 0)
+            cache.send_tcp(&socket, Arc::clone(&owner), 0)
         })
         .unwrap();
     // Lets the runtime poll the notice's EPOLLERR, as it does between a relay's writes.

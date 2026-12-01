@@ -874,7 +874,7 @@ async fn unread_streams_leave_window_to_the_others() {
     }
     for _ in 0..2 {
         let (_, mut stream) = sender.send_request(&request("/stall"), false).unwrap();
-        let taken = taken.clone();
+        let taken = Arc::clone(&taken);
         tokio::spawn(async move {
             let block = Bytes::from(pattern(16 * 1024, 1));
             loop {

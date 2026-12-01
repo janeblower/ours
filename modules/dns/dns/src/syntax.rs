@@ -254,7 +254,7 @@ fn parts(node: &Node, scope: &dyn Scope) -> Result<(Node, Vec<DNSRule>, Vec<Span
             } else if host == Host::Name {
                 named.push((servers.len(), item.key_span, item.key.clone()));
             }
-            upstreams.hosts.insert(item.key.clone(), host);
+            upstreams.hosts.insert(item.key, host);
             servers.push(server);
         }
     }

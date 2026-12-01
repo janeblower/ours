@@ -96,8 +96,7 @@ impl Server {
     ) {
         let source = unmap(source);
         let mut stream = stream;
-        match self
-            .clone()
+        match Arc::clone(&self)
             .serve_inner(&mut stream, source, dispatcher)
             .await
         {

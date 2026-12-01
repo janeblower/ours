@@ -180,11 +180,11 @@ impl VlessOutbound {
                         .into_stream())
                 },
                 || {
-                    let dialer = self.dialer.clone();
+                    let dialer = Arc::clone(&self.dialer);
                     let tls = self.tls.clone();
                     let metadata = to_server();
                     Arc::new(move || {
-                        let dialer = dialer.clone();
+                        let dialer = Arc::clone(&dialer);
                         let tls = tls.clone();
                         let metadata = metadata.clone();
                         Box::pin(async move {

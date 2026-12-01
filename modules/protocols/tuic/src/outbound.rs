@@ -109,7 +109,7 @@ pub fn build(
         password: options.password.clone(),
         relay,
         zero_rtt: options.zero_rtt_handshake,
-        heartbeat: crate::duration(&options.heartbeat).unwrap_or(HEARTBEAT),
+        heartbeat: crate::duration(options.heartbeat).unwrap_or(HEARTBEAT),
         tcp: networks.contains(&"tcp"),
         udp: networks.contains(&"udp"),
         sessions: tokio::sync::Mutex::new(HashMap::new()),

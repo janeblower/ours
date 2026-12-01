@@ -2990,7 +2990,7 @@ fn parse_rdata(rrtype: u16, c: &mut Lexer, o: &str) -> ParseResult<Vec<Field>> {
             if l.token.is_empty() || l.err {
                 return Err(ParseError::new("bad NSEC3 NextDomain", &l));
             }
-            let next = l.token.clone();
+            let next = l.token;
             let types = parse_type_bitmap(c, "bad NSEC3 TypeBitMap")?;
             return Ok(vec![
                 Field::U8(hash),
@@ -3024,7 +3024,7 @@ fn parse_rdata(rrtype: u16, c: &mut Lexer, o: &str) -> ParseResult<Vec<Field>> {
             if l.token.is_empty() || l.err {
                 return Err(ParseError::new("bad HIP Hit", &l));
             }
-            let hit = l.token.clone();
+            let hit = l.token;
             let hit_length = (hit.len() as u8) / 2;
             c.tok();
             let l = c.tok();
@@ -3152,7 +3152,7 @@ fn parse_rdata(rrtype: u16, c: &mut Lexer, o: &str) -> ParseResult<Vec<Field>> {
             if l.value != Token::String {
                 return Err(ParseError::new("bad TKEY algorithm", &l));
             }
-            let algorithm = l.token.clone();
+            let algorithm = l.token;
             c.tok();
             let key_size = parse_number(c, 8, "bad TKEY key length")? as u16;
             c.tok();
@@ -3160,7 +3160,7 @@ fn parse_rdata(rrtype: u16, c: &mut Lexer, o: &str) -> ParseResult<Vec<Field>> {
             if l.value != Token::String {
                 return Err(ParseError::new("bad TKEY key", &l));
             }
-            let key = l.token.clone();
+            let key = l.token;
             c.tok();
             let other_length = parse_number(c, 8, "bad TKEY otherdata length")? as u16;
             c.tok();

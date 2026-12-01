@@ -68,7 +68,7 @@ fn pattern(len: usize, seed: usize) -> Vec<u8> {
 
 /// A server whose connection is driven on `driver` and whose streams are handed to `handler`,
 /// one task each, running `serve` there.
-async fn serve_apart<F, T>(
+fn serve_apart<F, T>(
     io: TcpStream,
     config: Config,
     driver: &Shard,
@@ -121,8 +121,7 @@ async fn streams_echo_with_their_relay_on_another_thread() {
                 poll_fn(|cx| stream.poll_finish(cx)).await.unwrap();
             })
         },
-    )
-    .await;
+    );
     let (sender, connection) = client::handshake(c, Config::default());
     let client_driver = tokio::spawn(connection);
     let exchanges: Vec<_> = (0..4)
@@ -198,8 +197,7 @@ async fn a_relay_that_does_not_read_holds_the_sender_back_across_threads() {
                 got
             })
         },
-    )
-    .await;
+    );
     let (sender, connection) = client::handshake(c, tight);
     tokio::spawn(connection);
     let (_response, mut stream) = sender.send_request(&request(), false).unwrap();
@@ -271,8 +269,7 @@ async fn resets_and_drops_cross_threads_both_ways() {
                 }
             })
         },
-    )
-    .await;
+    );
     let (sender, connection) = client::handshake(c, Config::default());
     let client_driver = tokio::spawn(connection);
     tokio::time::timeout(Duration::from_secs(10), async {

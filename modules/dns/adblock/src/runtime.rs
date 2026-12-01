@@ -159,7 +159,7 @@ fn cache_file(path: &Path, key: &str) -> PathBuf {
 impl Shared {
     pub fn new() -> Arc<Shared> {
         Arc::new_cyclic(|me| Shared {
-            me: me.clone(),
+            me: Weak::clone(me),
             engine: ArcSwapOption::empty(),
             state: Mutex::default(),
             stats: Mutex::new(Stats::new(24 * 3600)),
@@ -229,7 +229,7 @@ impl Shared {
         lock(&self.stats).set_retention(options.retention.as_secs(), now());
         lock(&self.log).configure(options.log_size, options.log_file.clone());
         if state.flusher.is_none() && tokio::runtime::Handle::try_current().is_ok() {
-            let me = self.me.clone();
+            let me = Weak::clone(&self.me);
             state.flusher = Some(
                 ours_api::task::spawn(async move {
                     loop {
@@ -278,7 +278,7 @@ impl Shared {
             }
             if tokio::runtime::Handle::try_current().is_ok() {
                 let task = ours_api::task::spawn(follow(
-                    self.me.clone(),
+                    Weak::clone(&self.me),
                     Arc::clone(&loaded),
                     key.clone(),
                     state.reach.clone(),
@@ -734,7 +734,7 @@ impl Filter for Shared {
         let list = hit
             .as_ref()
             .and_then(|hit| engine.lists.get(hit.list))
-            .map(|list| list.name.clone());
+            .map(|list| Arc::clone(&list.name));
         let micros = u64::try_from(how.elapsed.as_micros()).unwrap_or(u64::MAX);
         let stats_client = who
             .as_deref()

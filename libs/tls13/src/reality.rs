@@ -68,11 +68,11 @@ pub fn open_session_id(
 }
 
 /// What the client puts in the session ID: its version, the time and its short ID.
-pub fn session_plaintext(unix_time: u64, short_id: &[u8; 8]) -> [u8; 16] {
+pub fn session_plaintext(unix_time: u64, short_id: [u8; 8]) -> [u8; 16] {
     let mut plain = [0u8; 16];
     plain[..3].copy_from_slice(&VERSION);
     plain[4..8].copy_from_slice(&(unix_time as u32).to_be_bytes());
-    plain[8..].copy_from_slice(short_id);
+    plain[8..].copy_from_slice(&short_id);
     plain
 }
 
@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn session_id_opens_only_with_the_same_hello() {
         let auth = auth_key(&[1; 32], &[2; 32]);
-        let plain = session_plaintext(0x1_2345_6789, &[9; 8]);
+        let plain = session_plaintext(0x1_2345_6789, [9; 8]);
         assert_eq!(&plain[..8], &[1, 8, 1, 0, 0x23, 0x45, 0x67, 0x89]);
         let sealed = seal_session_id(&auth, &[2; 32], plain, b"hello");
         assert_eq!(

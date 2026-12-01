@@ -309,8 +309,8 @@ async fn upload(
     let peer = sink(s, windows.0, windows.1, windows.2);
     let mut sealer = Sealer::new(c, room);
     configure(&mut sealer);
-    let records = sealer.records.clone();
-    let short = sealer.short.clone();
+    let records = Arc::clone(&sealer.records);
+    let short = Arc::clone(&sealer.short);
     let (sender, connection) = client::handshake(sealer, Config::default());
     let driver = tokio::spawn(connection);
     let (response, mut stream) = sender.send_request(&request(), false).unwrap();

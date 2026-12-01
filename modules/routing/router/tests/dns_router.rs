@@ -197,7 +197,7 @@ async fn evaluations_go_out_at_once_and_a_failed_one_falls_through() {
             respond("x", false),
             respond("y", false),
         ]),
-        &[x.clone(), y.clone()],
+        &[Arc::clone(&x), Arc::clone(&y)],
     );
     let started = Instant::now();
     assert_eq!(address(&exchange(&router).await.unwrap()), ip("192.0.2.2"));
@@ -273,7 +273,7 @@ async fn a_race_route_commits_once_its_answer_is_in() {
             respond("x", true),
             race_route,
         ]),
-        &[x, y, last.clone()],
+        &[x, y, Arc::clone(&last)],
     );
     let started = Instant::now();
     assert_eq!(address(&exchange(&router).await.unwrap()), ip("192.0.2.9"));
@@ -303,7 +303,7 @@ async fn a_pending_race_holds_back_the_default_server() {
     let last = fake("final", 10, RCODE_SUCCESS, Some("192.0.2.9"));
     let router_hit = router(
         &rules(&[evaluate("x", "x"), respond("x", true)]),
-        &[hit, last.clone()],
+        &[hit, Arc::clone(&last)],
     );
     assert_eq!(
         address(&exchange(&router_hit).await.unwrap()),
@@ -315,7 +315,7 @@ async fn a_pending_race_holds_back_the_default_server() {
     let last = fake("final", 10, RCODE_SUCCESS, Some("192.0.2.9"));
     let router_miss = router(
         &rules(&[evaluate("x", "x"), respond("x", true)]),
-        &[miss, last.clone()],
+        &[miss, Arc::clone(&last)],
     );
     let started = Instant::now();
     assert_eq!(
@@ -332,7 +332,7 @@ async fn a_speculative_route_is_asked_early_and_used_only_after_a_miss() {
     let last = fake("final", 10, RCODE_SUCCESS, Some("192.0.2.9"));
     let router_miss = router(
         &rules(&[evaluate("x", "x"), respond("x", true), route("final", true)]),
-        &[miss, last.clone()],
+        &[miss, Arc::clone(&last)],
     );
     let started = Instant::now();
     assert_eq!(
@@ -347,7 +347,7 @@ async fn a_speculative_route_is_asked_early_and_used_only_after_a_miss() {
     let last = fake("final", 10, RCODE_SUCCESS, Some("192.0.2.9"));
     let router_hit = router(
         &rules(&[evaluate("x", "x"), respond("x", true), route("final", true)]),
-        &[hit, last.clone()],
+        &[hit, Arc::clone(&last)],
     );
     assert_eq!(
         address(&exchange(&router_hit).await.unwrap()),
@@ -396,7 +396,7 @@ async fn a_speculative_bound_route_is_asked_as_soon_as_it_matches() {
             respond("x", true),
             bound,
         ]),
-        &[miss, y, last.clone()],
+        &[miss, y, Arc::clone(&last)],
     );
     let started = Instant::now();
     assert_eq!(address(&exchange(&router).await.unwrap()), ip("192.0.2.9"));
@@ -468,7 +468,7 @@ async fn legacy_rules_go_on_when_the_answer_fails_their_address_filter() {
     // group, either of which may match.
     let legacy =
         r#"[{"ip_is_private": true, "server": "x"}, {"ip_is_private": true, "server": "y"}]"#;
-    let router = router(legacy, &[x.clone(), y.clone(), last.clone()]);
+    let router = router(legacy, &[Arc::clone(&x), Arc::clone(&y), Arc::clone(&last)]);
     router.start().unwrap();
     let addresses = router
         .lookup(0, "race.example.org", None, None, &LookupOptions::default())
@@ -500,7 +500,7 @@ async fn reject_predefined_and_lookups_by_server() {
                   {"domain": "dropped.example", "action": "reject", "method": "drop"},
                   {"domain": "fixed.example", "action": "predefined", "answer": "*.example. IN A 192.0.2.77"},
                   {"domain_suffix": "example", "server": "x"}]"#;
-    let router = router(all, &[x.clone(), last.clone()]);
+    let router = router(all, &[Arc::clone(&x), Arc::clone(&last)]);
     router.start().unwrap();
     let ask = |name: &str| Message {
         id: 3,
@@ -567,7 +567,7 @@ fn an_explanation_asks_nobody_and_leaves_answers_undecided() {
                   {"domain_suffix": "example.org", "server": "y"}]"#;
     let x = fake("x", 0, RCODE_SUCCESS, Some("10.0.0.1"));
     let y = fake("y", 0, RCODE_SUCCESS, Some("192.0.2.2"));
-    let router = router(all, &[x.clone(), y]);
+    let router = router(all, &[Arc::clone(&x), y]);
     router.start().unwrap();
     let query = Query {
         domain: "race.example.org".to_string(),

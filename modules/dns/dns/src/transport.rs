@@ -198,7 +198,7 @@ impl Udp {
         Udp {
             tag: tag.to_string(),
             server: server.clone(),
-            tcp: Tcp::new(tag, server.clone(), Arc::clone(&dialer)),
+            tcp: Tcp::new(tag, server, Arc::clone(&dialer)),
             dialer,
             socket: Default::default(),
         }

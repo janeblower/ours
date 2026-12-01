@@ -204,7 +204,7 @@ fn each_wireguard_format_matches_its_golden_file() {
     let back = conf::parse("client.awg.conf", &wg::conf(&awg, &client, true).unwrap()).unwrap();
     assert_eq!(
         (back.awg, back.ciphers.0, back.mtu),
-        (awg.awg.clone(), awg.ciphers.clone(), 1420)
+        (awg.awg.clone(), awg.ciphers, 1420)
     );
     assert_eq!(back.peers[0].public_key, PEER);
 }

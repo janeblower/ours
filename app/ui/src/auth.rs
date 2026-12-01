@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -46,7 +46,7 @@ struct Remembered {
 }
 
 struct Users {
-    list: std::sync::Arc<[User]>,
+    list: Arc<[User]>,
     /// Bumped by each change of the users: a check that started before it remembers nothing.
     generation: u64,
     remembered: HashMap<[u8; 32], Remembered>,
@@ -182,7 +182,7 @@ impl Auth {
                 Some(_) => drop(state.remembered.remove(&mac)),
                 None => {}
             }
-            (state.list.clone(), state.generation, mac)
+            (Arc::clone(&state.list), state.generation, mac)
         };
         let value = authorization.unwrap_or_default();
         let credentials = base64::engine::general_purpose::STANDARD

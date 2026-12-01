@@ -814,11 +814,7 @@ mod tests {
                     Method::Legacy { .. } => {
                         let salt = vec![3u8; method.salt_len()];
                         let cipher = method.stream_cipher(&[], &salt);
-                        [
-                            salt.clone(),
-                            cipher.seal(&vec![0u8; cipher.nonce_len()], plain),
-                        ]
-                        .concat()
+                        [salt, cipher.seal(&vec![0u8; cipher.nonce_len()], plain)].concat()
                     }
                     Method::S2022 { .. } => {
                         seal_2022(&method, &psk, 7, packet_id, plain, true).unwrap()

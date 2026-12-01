@@ -1,4 +1,4 @@
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use std::time::Instant;
@@ -113,8 +113,8 @@ fn a_heavy_movable_task_leaves_a_saturated_shard() {
             }
         };
         runtime.shards()[0].enter(|| {
-            tokio::spawn(spin(stop.clone(), None));
-            ours_runtime::balance::spawn_movable(spin(stop.clone(), Some(seen)));
+            tokio::spawn(spin(Arc::clone(&stop), None));
+            ours_runtime::balance::spawn_movable(spin(Arc::clone(&stop), Some(seen)));
         });
         let deadline = Instant::now()
             + Duration::from_secs(if placement == StreamPlacement::Spread {

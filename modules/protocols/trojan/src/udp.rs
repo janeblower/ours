@@ -221,7 +221,7 @@ mod tests {
         use ours_api::PacketConn;
         let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let transport = conn::Conn::Other(Box::new(CountEof {
-            polls: polls.clone(),
+            polls: Arc::clone(&polls),
         }));
         let mut flow = udp::PacketConn::server(
             transport,
@@ -244,7 +244,7 @@ mod tests {
         use ours_api::PacketConn;
         let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let transport = conn::Conn::Other(Box::new(CountEof {
-            polls: polls.clone(),
+            polls: Arc::clone(&polls),
         }));
         let mut flow = udp::PacketConn::server(
             transport,

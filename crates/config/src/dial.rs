@@ -45,7 +45,7 @@ fn resolve_netns(name: &str, namespaces: &Namespaces) -> Result<PathBuf, String>
 }
 
 /// The duration a configuration's field names, or none for zero.
-fn nanos(value: &ours_codec::types::Duration) -> Option<Duration> {
+fn nanos(value: ours_codec::types::Duration) -> Option<Duration> {
     u64::try_from(value.as_nanos())
         .ok()
         .filter(|&nanos| nanos > 0)
@@ -77,7 +77,7 @@ impl DialOptions {
             || dialer.tcp_fast_open;
         let unbacked_network_type = !dialer.network_type.is_empty()
             && dialer.fallback_network_type.is_empty()
-            && nanos(&dialer.fallback_delay).is_none();
+            && nanos(dialer.fallback_delay).is_none();
         if bound && (dialer.network_strategy.is_some() || unbacked_network_type) {
             return Err("`network_strategy` is conflict with `bind_interface`, `inet4_bind_address`, `inet6_bind_address` and `tcp_fast_open`"
                 .to_string());
@@ -122,8 +122,8 @@ impl DialOptions {
                     mark => mark,
                 },
                 reuse_addr: dialer.reuse_addr,
-                tcp_keep_alive: nanos(&dialer.tcp_keep_alive),
-                tcp_keep_alive_interval: nanos(&dialer.tcp_keep_alive_interval),
+                tcp_keep_alive: nanos(dialer.tcp_keep_alive),
+                tcp_keep_alive_interval: nanos(dialer.tcp_keep_alive_interval),
                 disable_keep_alive: dialer.disable_tcp_keep_alive,
                 tcp_fast_open: dialer.tcp_fast_open,
                 tcp_multi_path: dialer.tcp_multi_path,
@@ -134,9 +134,9 @@ impl DialOptions {
                 udp_fragment: dialer.udp_fragment.unwrap_or(false),
                 ..SocketOptions::default()
             },
-            connect_timeout: nanos(&dialer.connect_timeout),
+            connect_timeout: nanos(dialer.connect_timeout),
             resolver,
-            fallback_delay: nanos(&dialer.fallback_delay),
+            fallback_delay: nanos(dialer.fallback_delay),
             network: crate::options::network_options(dialer),
         })
     }

@@ -207,8 +207,7 @@ pub fn config(text: impl AsRef<[u8]>, decoders: &Decoders) -> Config {
 /// The same, with the error of a configuration that does not load.
 pub fn try_config(text: impl AsRef<[u8]>, decoders: &Decoders) -> Result<Config, String> {
     let text = std::str::from_utf8(text.as_ref()).map_err(|error| error.to_string())?;
-    ours_native_config::load(text, decoders)
-        .map_err(|error| error.located(text.as_bytes()).to_string())
+    ours_native_config::load(text, decoders).map_err(|error| error.located(text.as_bytes()))
 }
 
 /// A loopback port free for TCP and UDP, below the ephemeral range (32768–60999 on Linux): a

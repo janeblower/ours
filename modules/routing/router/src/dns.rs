@@ -283,7 +283,7 @@ fn route_options(options: &ours_dns_types::options::AbstractDNSRouteActionOption
         disable_cache: options.disable_cache,
         disable_optimistic_cache: options.disable_optimistic_cache,
         rewrite_ttl: options.rewrite_ttl,
-        timeout: duration(&options.timeout),
+        timeout: duration(options.timeout),
         client_subnet: options
             .client_subnet
             .as_ref()

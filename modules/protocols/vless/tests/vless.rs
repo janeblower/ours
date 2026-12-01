@@ -671,7 +671,7 @@ async fn configured_multiplex_udp_reaches_multiple_targets() {
             assert!(outbound.supports(Network::Udp));
             let mut tasks = tokio::task::JoinSet::new();
             for id in 0..8 {
-                let outbound = outbound.clone();
+                let outbound = Arc::clone(&outbound);
                 let targets = targets.clone();
                 tasks.spawn(async move {
                     let metadata = Metadata::new("test".into(), "test", Network::Udp, format!("127.0.0.1:{}", 10000 + u16::from(id)).parse().unwrap(), targets[0].into());

@@ -37,7 +37,7 @@ impl Epoch {
     pub fn subscribe_version(self: &Arc<Self>, version: u64) -> Signal {
         let mut receiver = self.changed.subscribe();
         Signal {
-            epoch: self.clone(),
+            epoch: Arc::clone(self),
             version,
             changed: Box::pin(async move {
                 let _ = receiver.changed().await;

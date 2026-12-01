@@ -33,7 +33,7 @@ impl Drop for Active {
 impl Activity {
     pub fn open(&self) -> Active {
         self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Active(self.1.clone())
+        Active(Arc::clone(&self.1))
     }
 
     fn touch(&self) {

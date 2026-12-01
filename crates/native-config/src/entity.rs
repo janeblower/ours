@@ -129,7 +129,7 @@ pub fn lower(document: Node, decoders: &Decoders) -> Result<crate::Loaded> {
     }
     let mut inbounds = Vec::new();
     if let Some(entry) = root.take("inbounds") {
-        for item in entities(entry.value.clone(), "inbounds")?.drain() {
+        for item in entities(entry.value, "inbounds")?.drain() {
             if item.key.contains(tree::SUBSCRIPTION_SEPARATOR) {
                 check_name(&item.key, item.key_span)?;
             }
@@ -1120,7 +1120,7 @@ pub fn located(error: ours_codec::Error, fallback: usize) -> Error {
     // Placed at the block's key, the error still names the member inside it.
     let message = match (error.offset, error.path.is_empty()) {
         (None, false) => format!("{}: {message}", error.path),
-        _ => message.to_string(),
+        _ => message.clone(),
     };
     let offset = error.offset.unwrap_or(fallback);
     Error::at_span(ours_json::Span::new(offset, offset), message)
@@ -1313,7 +1313,7 @@ fn group(cx: &Context, entry: Member, selected: Vec<Node>) -> Result<String> {
     let protocol = Member {
         key: GROUP.to_string(),
         value: object(native, entry.value.span),
-        ..entry.clone()
+        ..entry
     };
     let mut blocks = Blocks::of(GROUP, protocol_block(cx, "outbounds", &protocol)?);
     if let Some(reload) = reload {

@@ -12,7 +12,7 @@ struct HttpDialer {
 impl ours_http::Dialer for HttpDialer {
     fn dial(&self, _destination: Destination) -> ours_http::BoxFuture<io::Result<Stream>> {
         let address = self.address.clone();
-        let dialer = self.dialer.clone();
+        let dialer = Arc::clone(&self.dialer);
         // The HTTP Host/SNI can differ; the configured DNS endpoint always owns the socket.
         Box::pin(async move { address.stream(&dialer).await })
     }
@@ -66,7 +66,7 @@ pub(super) fn build(
         format!("{host}:{port}")
     };
     let url = format!("https://{authority}{}", target(&options.path)?);
-    ours_http::Url::parse(&url).map_err(|e| e.to_string())?;
+    ours_http::Url::parse(&url)?;
     let method = match options.method.as_str() {
         "" | "POST" => http::Method::POST,
         "GET" => http::Method::GET,

@@ -135,7 +135,7 @@ impl QuicListener for Listener {
             while let Some(incoming) = accept.accept().await {
                 let transport = Arc::clone(&transport);
                 let name = Arc::clone(&name);
-                let serve = serve.clone();
+                let serve = Arc::clone(&serve);
                 balance::spawn(async move {
                     let source = unmap(incoming.remote_address());
                     let connection = match tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming).await {

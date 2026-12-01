@@ -301,7 +301,7 @@ fn the_client_takes_disable_chrome_parrot_and_refuses_an_unknown_bbr_profile() {
         Instance::new(&options, &REGISTRY).map(|_| ())
     };
     client(r#""disable_chrome_parrot": true,"#).unwrap();
-    let error = client(r#""bbr_profile": "fast","#).unwrap_err().to_string();
+    let error = client(r#""bbr_profile": "fast","#).unwrap_err();
     assert!(error.contains("unsupported BBR profile: fast"), "{error}");
 }
 

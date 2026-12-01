@@ -134,7 +134,7 @@ impl Client {
             match session.open().await {
                 Ok(stream) => {
                     return Ok(Box::new(ReleasedStream::new(
-                        self.clone(),
+                        Arc::clone(self),
                         session,
                         stream,
                         keep,
@@ -177,7 +177,7 @@ impl Client {
                         let entry = &mut sessions[index];
                         entry.streams += 1;
                         entry.last_empty = Instant::now();
-                        return Ok(entry.session.clone());
+                        return Ok(Arc::clone(&entry.session));
                     }
                     None if !self.may_open(sessions.len()) => false,
                     None => true,
@@ -191,7 +191,7 @@ impl Client {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 sessions.push(Entry {
-                    session: session.clone(),
+                    session: Arc::clone(&session),
                     streams: 1,
                     last_empty: Instant::now(),
                 });
@@ -320,7 +320,7 @@ impl Client {
             let mut closing = Vec::new();
             sessions.retain(|entry| {
                 if entry.streams == 0 && now.duration_since(entry.last_empty) >= keep {
-                    closing.push(entry.session.clone());
+                    closing.push(Arc::clone(&entry.session));
                     false
                 } else {
                     true

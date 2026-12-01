@@ -39,7 +39,7 @@ pub struct Module {
     restorable: Option<HashSet<String>>,
 }
 
-fn duration(value: &ours_codec::types::Duration) -> Option<Duration> {
+fn duration(value: ours_codec::types::Duration) -> Option<Duration> {
     u64::try_from(value.as_nanos())
         .ok()
         .filter(|&nanos| nanos > 0)
@@ -135,7 +135,7 @@ fn build_dns(
                     .to_string(),
             );
         }
-        Some(optimistic) => Some(duration(&optimistic.timeout).unwrap_or(OPTIMISTIC_TIMEOUT)),
+        Some(optimistic) => Some(duration(optimistic.timeout).unwrap_or(OPTIMISTIC_TIMEOUT)),
         None => None,
     };
 
@@ -217,7 +217,7 @@ fn build_dns(
             Arc::clone(&previous.client)
         }
         None => Client::new(ClientOptions {
-            timeout: duration(&client_options.timeout),
+            timeout: duration(client_options.timeout),
             disable_cache: client_options.disable_cache,
             disable_expire: client_options.disable_expire,
             optimistic,

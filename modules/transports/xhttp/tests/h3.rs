@@ -60,7 +60,7 @@ fn quic_server(server: Arc<Server>) -> SocketAddr {
     let address = endpoint.local_addr().unwrap();
     tokio::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
-            let server = server.clone();
+            let server = Arc::clone(&server);
             tokio::spawn(async move {
                 let Ok(connection) = incoming.await else {
                     return;
@@ -80,7 +80,7 @@ async fn tcp_server(server: Arc<Server>) -> SocketAddr {
     tokio::spawn(async move {
         loop {
             let (io, peer) = listener.accept().await.unwrap();
-            let server = server.clone();
+            let server = Arc::clone(&server);
             tokio::spawn(async move {
                 echo(server.accept_session(Stream::Tcp(io), peer).await.unwrap())
             });
@@ -225,7 +225,7 @@ async fn downloads_come_from_the_download_server() {
         ..Default::default()
     };
     let server = Arc::new(Server::new(&tcp, &Setup::default()).unwrap());
-    let up = tcp_server(server.clone()).await;
+    let up = tcp_server(Arc::clone(&server)).await;
     let down = tcp_server(server).await;
     let leg = format!(
         r#"{{"server": "127.0.0.1", "server_port": {}, "path": "/split", "http_version": "2"}}"#,

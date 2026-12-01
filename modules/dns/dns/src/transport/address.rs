@@ -85,7 +85,7 @@ impl Address {
                 port,
                 resolver: None,
                 ..
-            } => Ok(vec![Destination::Domain(host.clone(), *port)]),
+            } => Ok(vec![Destination::Domain(Arc::clone(host), *port)]),
             Self::Domain {
                 host,
                 port,

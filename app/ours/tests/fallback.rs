@@ -24,7 +24,7 @@ fn fallback_forwards_through_the_first_healthy_member_in_the_real_binary() {
     let target = endpoint.local_addr().unwrap();
     endpoint.set_nonblocking(true).unwrap();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stopping = stop.clone();
+    let stopping = std::sync::Arc::clone(&stop);
     let server = std::thread::spawn(move || {
         while !stopping.load(std::sync::atomic::Ordering::Relaxed) {
             if let Ok((mut stream, _)) = endpoint.accept() {

@@ -433,7 +433,7 @@ mod tests {
         let mut pieces = plain.clone();
         apply_mask(&mut pieces[..4], key, 0);
         apply_mask(&mut pieces[4..], key, 4);
-        let mut whole = plain.clone();
+        let mut whole = plain;
         apply_mask(&mut whole, key, 0);
         assert_eq!(pieces, whole);
     }

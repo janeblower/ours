@@ -75,7 +75,7 @@ fn router(skip: SkipFilter) -> (Router, Arc<Upstream>, Arc<Toggle>) {
     let upstream = Arc::new(Upstream {
         asked: AtomicUsize::new(0),
     });
-    let server = Server::new(upstream.clone());
+    let server = Server::new(Arc::clone(&upstream) as _);
     let client = Client::new(ClientOptions {
         timeout: None,
         disable_cache: false,
@@ -95,7 +95,7 @@ fn router(skip: SkipFilter) -> (Router, Arc<Upstream>, Arc<Toggle>) {
         skip,
     );
     let toggle = Arc::new(Toggle::default());
-    router.set_filter(Some(toggle.clone()));
+    router.set_filter(Some(Arc::clone(&toggle) as _));
     router.start().unwrap();
     (router, upstream, toggle)
 }

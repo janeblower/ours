@@ -237,7 +237,7 @@ fn route_options_change_what_later_rules_see() {
     );
     assert_eq!(
         routed.learned().original_destination,
-        Some(connection.metadata.destination.clone())
+        Some(connection.metadata.destination)
     );
     assert_eq!(
         (evaluation.udp_timeout, evaluation.reload),

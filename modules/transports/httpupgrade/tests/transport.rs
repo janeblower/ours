@@ -4,6 +4,7 @@ use ours_testkit::transport::{echo, exchange, pair};
 
 use ours_api::{Destination, Stream};
 use ours_transport_api::{ClientTransport, Request, ServerTransport, Setup};
+use std::sync::Arc;
 use std::{io, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -93,7 +94,7 @@ async fn refusals_answer_as_go_does() {
     ];
     for (request, want) in cases {
         let (mut client, stream) = pair().await;
-        let server = server.clone();
+        let server = Arc::clone(&server);
         let task = tokio::spawn(async move {
             server
                 .accept(stream, "127.0.0.1:80".parse().unwrap())

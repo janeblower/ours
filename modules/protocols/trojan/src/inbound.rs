@@ -354,7 +354,7 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
             shared.tag
         );
         async move {
-            if let Err(error) = serve(Stream::Tcp(stream), source, shared.clone()).await {
+            if let Err(error) = serve(Stream::Tcp(stream), source, Arc::clone(&shared)).await {
                 ours_runtime::listen::refused(
                     &format!("inbound/{TYPE}[{}]", shared.tag),
                     source,

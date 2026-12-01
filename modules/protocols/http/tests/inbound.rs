@@ -195,7 +195,7 @@ async fn mixed_hands_socks_to_the_socks_side() {
                 "in",
                 &options,
                 || Ok(None),
-                Some(recording.clone()),
+                Some(Arc::clone(&recording) as _),
                 &ours_api::Services::new(),
             )
             .unwrap();
@@ -262,7 +262,7 @@ async fn connect_tunnels_to_the_target() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_connect_tunnel_carries_what_came_with_the_head() {
     let target = echo_server().await;
-    let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(target))).await;
+    let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(target)));
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     // The head and the first tunnel bytes in one write, so the head reader takes both.
     let mut bytes = format!(
@@ -391,7 +391,7 @@ impl Outbound for ToOrigin {
 
 /// An HTTP or mixed inbound on loopback whose connections are routed to `outbound`, through a
 /// dispatcher of its own rather than the instance's rules: `default` is it.
-async fn forwarded(
+fn forwarded(
     inbound: &str,
     users: &str,
     outbound: Arc<dyn Outbound>,
@@ -472,7 +472,7 @@ async fn forwarded(
 async fn a_forward_request_reaches_the_origin() {
     let (origin, seen) =
         origin_server(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".to_vec()).await;
-    let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(origin))).await;
+    let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(origin)));
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     stream
         .write_all(b"GET http://www.target.example:8080/a?b HTTP/1.1\r\nHost: www.target.example:8080\r\nProxy-Connection: keep-alive\r\n\r\n")
@@ -496,7 +496,7 @@ async fn a_forward_request_reaches_the_origin() {
 async fn forward_keeps_the_connection_alive() {
     const REQUESTS: usize = 48;
     let (origin, seen) = echo_origin().await;
-    let (port, inbound) = forwarded("http", "", Arc::new(KeepOrigin(origin))).await;
+    let (port, inbound) = forwarded("http", "", Arc::new(KeepOrigin(origin)));
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     for index in 0..REQUESTS {
         let body = format!("body-{index}");
@@ -533,7 +533,7 @@ async fn forward_keeps_the_connection_alive() {
 async fn a_tunnel_follows_a_forward_request_on_one_connection() {
     let (origin, _seen) = echo_origin().await;
     let target = echo_server().await;
-    let (port, inbound) = forwarded("http", "", Arc::new(Split(origin, target))).await;
+    let (port, inbound) = forwarded("http", "", Arc::new(Split(origin, target)));
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let body = "first";
     let head = format!(
@@ -583,8 +583,7 @@ async fn forward_requires_credentials_when_users_are_configured() {
         "http",
         r#"{"username": "u", "password": "p"}"#,
         Arc::new(KeepOrigin(origin)),
-    )
-    .await;
+    );
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     stream.write_all(b"GET http://www.target.example:8080/ HTTP/1.1\r\nHost: www.target.example:8080\r\nConnection: close\r\n\r\n").await.unwrap();
     let mut response = Vec::new();
@@ -622,7 +621,7 @@ async fn forward_streams_a_large_body_both_ways() {
         .map(|index| (index % 251) as u8)
         .collect();
     let (origin, _seen) = echo_origin().await;
-    let (port, inbound) = forwarded("http", "", Arc::new(KeepOrigin(origin))).await;
+    let (port, inbound) = forwarded("http", "", Arc::new(KeepOrigin(origin)));
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let head = format!(
         "POST http://www.target.example:8080/echo HTTP/1.1\r\nHost: www.target.example:8080\r\nContent-Length: {}\r\n\r\n",

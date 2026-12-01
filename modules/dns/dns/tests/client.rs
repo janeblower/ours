@@ -94,7 +94,7 @@ fn first(response: &Message) -> IpAddr {
 #[tokio::test]
 async fn answers_are_kept_for_their_ttl() {
     let transport = Counting::new(60);
-    let server = Server::new(transport.clone());
+    let server = Server::new(Arc::clone(&transport) as _);
     let client = client(None);
     let options = QueryOptions::default();
     let fresh = client
@@ -137,7 +137,7 @@ async fn answers_are_kept_for_their_ttl() {
         3,
         "another type and a query that skips the cache are asked"
     );
-    let other = Server::new(transport.clone());
+    let other = Server::new(Arc::clone(&transport) as _);
     client
         .exchange(0, &other, &query("a.example", TYPE_A, 4), &options, None)
         .await
@@ -148,7 +148,7 @@ async fn answers_are_kept_for_their_ttl() {
 #[tokio::test]
 async fn failures_and_zero_ttls_are_not_kept() {
     let transport = Counting::new(0);
-    let server = Server::new(transport.clone());
+    let server = Server::new(Arc::clone(&transport) as _);
     let client = client(None);
     for _ in 0..2 {
         client
@@ -186,7 +186,7 @@ async fn the_same_question_is_asked_once_at_a_time() {
         delay: Duration::from_millis(50),
         ..Arc::into_inner(Counting::new(60)).unwrap()
     });
-    let server = Server::new(transport.clone());
+    let server = Server::new(Arc::clone(&transport) as _);
     let client = client(None);
     let options = QueryOptions::default();
     let asks: Vec<_> = (0..5)
@@ -219,7 +219,7 @@ async fn the_same_question_is_asked_once_at_a_time() {
 #[tokio::test]
 async fn stale_answers_are_served_while_asked_again() {
     let transport = Counting::new(1);
-    let server = Server::new(transport.clone());
+    let server = Server::new(Arc::clone(&transport) as _);
     let client = client(Some(Duration::from_secs(60)));
     let options = QueryOptions::default();
     client
@@ -284,7 +284,7 @@ async fn stale_answers_are_served_while_asked_again() {
 #[tokio::test]
 async fn options_shape_the_query_and_the_answer() {
     let transport = Counting::new(60);
-    let server = Server::new(transport.clone());
+    let server = Server::new(Arc::clone(&transport) as _);
     let client = client(None);
     let rejected = client
         .exchange(
@@ -366,7 +366,7 @@ async fn options_shape_the_query_and_the_answer() {
 #[tokio::test]
 async fn lookups_join_both_families() {
     let transport = Counting::new(60);
-    let server = Server::new(transport.clone());
+    let server = Server::new(Arc::clone(&transport) as _);
     let client = client(None);
     let prefer6 = QueryOptions {
         strategy: DomainStrategy::PreferIPv6,

@@ -468,8 +468,7 @@ pub fn addresses_of(name: &str) -> io::Result<Vec<IpAddr>> {
     let addresses = dump(RTM_GETADDR, &[0u8; 8])?
         .into_iter()
         .filter(|message| message.kind == RTM_NEWADDR)
-        .filter_map(|message| parse_interface_address(&message.payload))
-        .collect::<Vec<_>>();
+        .filter_map(|message| parse_interface_address(&message.payload));
     let links = links()?;
     let Some(index) = links
         .iter()
@@ -479,7 +478,6 @@ pub fn addresses_of(name: &str) -> io::Result<Vec<IpAddr>> {
         return Ok(Vec::new());
     };
     Ok(addresses
-        .into_iter()
         .filter(|(address_index, _)| *address_index == index)
         .map(|(_, address)| address)
         .collect())

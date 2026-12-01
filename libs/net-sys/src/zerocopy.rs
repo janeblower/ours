@@ -421,7 +421,7 @@ impl Cache {
         );
         match self.send_owned(
             socket,
-            Box::new(Tail(owner.clone(), 0)),
+            Box::new(Tail(Arc::clone(&owner), 0)),
             Some(destination),
             Some(segment_size),
         ) {

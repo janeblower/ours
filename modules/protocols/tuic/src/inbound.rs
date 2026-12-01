@@ -91,8 +91,8 @@ pub fn build(
         settings: Arc::new(Settings {
             tag: tag.into(),
             users: Users::new(users_of(options)?),
-            auth_timeout: crate::duration(&options.auth_timeout).unwrap_or(AUTH_TIMEOUT),
-            heartbeat: crate::duration(&options.heartbeat).unwrap_or(HEARTBEAT),
+            auth_timeout: crate::duration(options.auth_timeout).unwrap_or(AUTH_TIMEOUT),
+            heartbeat: crate::duration(options.heartbeat).unwrap_or(HEARTBEAT),
             udp_timeout: listen.udp_timeout,
         }),
         listen,

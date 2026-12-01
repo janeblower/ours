@@ -336,7 +336,7 @@ async fn refusals_answer_as_sing_box_does() {
     tokio::spawn(async move {
         loop {
             let (tcp, peer) = listener.accept().await.unwrap();
-            let server = server.clone();
+            let server = Arc::clone(&server);
             tokio::spawn(async move {
                 server
                     .accept(Stream::Tcp(tcp), peer)

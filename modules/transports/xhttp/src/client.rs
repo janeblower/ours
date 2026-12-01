@@ -66,7 +66,7 @@ impl Drop for Lease {
     }
 }
 impl HttpClient {
-    async fn h2_wire(o: &Options, io: Stream) -> io::Result<H2Wire> {
+    fn h2_wire(o: &Options, io: Stream) -> io::Result<H2Wire> {
         let activity = ours_proto::h2::keepalive::Activity::default();
         let (sender, mut conn) = ours_h2::client::handshake(activity.wrap(io), h2_config());
         let (guard, mut stopped) = Driver::channel();
@@ -90,9 +90,9 @@ impl HttpClient {
             born: Instant::now(),
         })
     }
-    async fn new(options: Arc<Options>, io: Stream, dial: Dial) -> io::Result<Self> {
+    fn new(options: Arc<Options>, io: Stream, dial: Dial) -> io::Result<Self> {
         let (h2, idle) = if options.h2 {
-            (Some(Self::h2_wire(&options, io).await?), Vec::new())
+            (Some(Self::h2_wire(&options, io)?), Vec::new())
         } else {
             (None, vec![(io, Instant::now())])
         };
@@ -159,7 +159,7 @@ impl HttpClient {
             }
             let w = p.as_mut().expect("a wire");
             w.requests = w.requests.saturating_add(1);
-            (w.connection.clone(), w.keep.clone())
+            (w.connection.clone(), Arc::clone(&w.keep))
         };
         let (send, receive) = connection.open_bi().await.map_err(io::Error::other)?;
         let mut body = crate::h3::Body::new(
@@ -208,12 +208,12 @@ impl HttpClient {
             _ => true,
         };
         if replace {
-            *p = Some(Self::h2_wire(&self.options, (self.dial)().await?).await?);
+            *p = Some(Self::h2_wire(&self.options, (self.dial)().await?)?);
         }
         let w = p.as_mut().unwrap();
         w.requests = w.requests.saturating_add(1);
         let (response, send) = w.sender.send_request(fields, end)?;
-        Ok((response, send, w.guard.clone()))
+        Ok((response, send, Arc::clone(&w.guard)))
     }
     async fn take_h1(&self) -> io::Result<Stream> {
         let mut p = self.h1.lock().await;
@@ -639,7 +639,7 @@ impl Posts {
             match sent {
                 Ok(reply) => {
                     drop(q);
-                    ours_api::task::spawn(self.clone().answer(reply, bytes, full, started));
+                    ours_api::task::spawn(Arc::clone(&self).answer(reply, bytes, full, started));
                 }
                 Err(error) => {
                     q.unanswered -= 1;
@@ -747,7 +747,7 @@ impl Uploader {
     fn start(&self, q: &mut Queue) {
         if !q.running {
             q.running = true;
-            ours_api::task::spawn(self.0.clone().run());
+            ours_api::task::spawn(Arc::clone(&self.0).run());
         }
     }
 }
@@ -993,13 +993,15 @@ impl DownloadLeg {
         let origin = self.options.origin(&Request::new(self.server.clone()));
         let mut pool = self.pool.lock().await;
         if let Some(slot) = choose(&mut pool, &self.options.xmux) {
-            return Ok((slot.http.clone(), origin, slot.lease()));
+            return Ok((Arc::clone(&slot.http), origin, slot.lease()));
         }
         let http = match (&self.dial, &self.quic) {
             (Some(dial), _) => {
-                HttpClient::new(self.options.clone(), dial().await?, dial.clone()).await?
+                HttpClient::new(Arc::clone(&self.options), dial().await?, Arc::clone(dial))?
             }
-            (None, Some(quic)) => HttpClient::over_quic(self.options.clone(), quic.clone()).await?,
+            (None, Some(quic)) => {
+                HttpClient::over_quic(Arc::clone(&self.options), Arc::clone(quic)).await?
+            }
             (None, None) => unreachable!("a download leg dials streams or QUIC"),
         };
         let http = Arc::new(http);
@@ -1009,7 +1011,7 @@ impl DownloadLeg {
             uses: 0,
         };
         let lease = slot.lease();
-        let http = slot.http.clone();
+        let http = Arc::clone(&slot.http);
         keep(&mut pool, slot);
         Ok((http, origin, lease))
     }
@@ -1018,7 +1020,7 @@ impl Slot {
     fn lease(&mut self) -> Lease {
         self.uses = self.uses.saturating_add(1);
         self.active.fetch_add(1, Ordering::Relaxed);
-        Lease(self.active.clone())
+        Lease(Arc::clone(&self.active))
     }
 }
 /// The slot a new session takes as `xmux` says, if not a new connection's.
@@ -1073,7 +1075,7 @@ impl Client {
             None => None,
         };
         Ok(Connection::new(
-            p.http.clone().open(r, lease, download).await?,
+            Arc::clone(&p.http).open(r, lease, download).await?,
         ))
     }
 }
@@ -1097,7 +1099,7 @@ impl ClientTransport for Client {
                     .quic
                     .clone()
                     .ok_or_else(|| bad("XHTTP dials only over HTTP/3"))?;
-                let http = Arc::new(HttpClient::over_quic(self.options.clone(), quic).await?);
+                let http = Arc::new(HttpClient::over_quic(Arc::clone(&self.options), quic).await?);
                 let mut p = Slot {
                     http,
                     active: Arc::new(AtomicU32::new(0)),
@@ -1151,7 +1153,7 @@ impl ClientTransport for Client {
     ) -> BoxFuture<'a, io::Result<Connection>> {
         Box::pin(async move {
             tokio::time::timeout(self.options.setup.handshake_timeout, async move {
-                let http = Arc::new(HttpClient::new(self.options.clone(), io, dial).await?);
+                let http = Arc::new(HttpClient::new(Arc::clone(&self.options), io, dial)?);
                 let mut p = Slot {
                     http,
                     active: Arc::new(AtomicU32::new(0)),

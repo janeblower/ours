@@ -144,7 +144,7 @@ fn build(server: &str) -> Arc<dyn ours_api::Dns> {
         &context,
     )
     .unwrap();
-    cell.set(dns.clone(), None);
+    cell.set(Arc::clone(&dns), None);
     dns
 }
 

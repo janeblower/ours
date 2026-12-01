@@ -778,7 +778,7 @@ fn default(
     Ok(Condition::Default(groups))
 }
 
-pub(crate) fn duration(value: &ours_codec::types::Duration) -> Option<Duration> {
+pub(crate) fn duration(value: ours_codec::types::Duration) -> Option<Duration> {
     u64::try_from(value.as_nanos())
         .ok()
         .filter(|&nanos| nanos > 0)
@@ -824,7 +824,7 @@ fn route_options(
     Ok(RouteOptions {
         override_address,
         override_port: Some(raw.override_port).filter(|&port| port != 0),
-        udp_timeout: duration(&raw.udp_timeout),
+        udp_timeout: duration(raw.udp_timeout),
         udp_connect: raw.udp_connect,
         udp_disable_domain_unmapping: raw.udp_disable_domain_unmapping,
         reload: raw.reload,
@@ -866,7 +866,7 @@ fn compile_action(action: &RuleAction, host: &RuleHost) -> Result<Action, String
             Action::Sniff(Sniff {
                 names,
                 selected: std::sync::Arc::new(ours_sniff::Selected { stream, packet }),
-                timeout: duration(&action.sniff_options.timeout),
+                timeout: duration(action.sniff_options.timeout),
             })
         }
         "hijack-dns" => Action::HijackDns,
@@ -878,7 +878,7 @@ fn compile_action(action: &RuleAction, host: &RuleHost) -> Result<Action, String
                 disable_cache: resolve.disable_cache,
                 disable_optimistic_cache: resolve.disable_optimistic_cache,
                 rewrite_ttl: resolve.rewrite_ttl,
-                timeout: duration(&resolve.timeout),
+                timeout: duration(resolve.timeout),
                 client_subnet: resolve
                     .client_subnet
                     .as_ref()

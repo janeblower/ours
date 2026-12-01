@@ -655,9 +655,10 @@ mod tests {
         roots
             .add(CertificateDer::from_pem_slice(&data("ca.pem")).unwrap())
             .unwrap();
-        let webpki = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-            .build()
-            .unwrap();
+        let webpki =
+            WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+                .build()
+                .unwrap();
         let verifier = Arc::new(ServerVerifier {
             pins: Vec::new(),
             roots: Some(Roots::Own(Some(webpki))),

@@ -471,7 +471,7 @@ mod tests {
         let name = Name::parse("printer.local").unwrap();
         let question = Question::new(name.clone(), TYPE_A);
         let record = Record {
-            name: name.clone(),
+            name,
             rtype: TYPE_A,
             class: 1 | CLASS_TOP_BIT,
             ttl: 120,

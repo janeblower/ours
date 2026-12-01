@@ -287,7 +287,7 @@ impl Client {
                 .map_err(|error| format!("parse certificate: {error}"))?;
                 Roots::Own(Some(verifier))
             }
-            None => Roots::Store(certificates.clone()),
+            None => Roots::Store(Arc::clone(certificates) as _),
         };
         // As Go: `insecure` skips the chain, pinned keys replace it, and without SNI the chain is
         // still checked against the name unless `insecure`.
@@ -354,7 +354,7 @@ impl Client {
         } else {
             alpn.to_vec()
         };
-        let handshake_timeout = crate::handshake_timeout(&options.handshake_timeout);
+        let handshake_timeout = crate::handshake_timeout(options.handshake_timeout);
 
         let reality = match options.reality.as_ref().filter(|reality| reality.enabled) {
             Some(reality) => Some(reality_options(options, reality, certificates.clock())?),
@@ -365,7 +365,7 @@ impl Client {
         let verifier = match reality {
             Some(_) => Arc::new(ServerVerifier {
                 pins: Vec::new(),
-                roots: Some(Roots::Store(certificates.clone())),
+                roots: Some(Roots::Store(Arc::clone(certificates) as _)),
                 names: Vec::new(),
                 certificates: Vec::new(),
                 provider: Arc::clone(&verifier.provider),
@@ -440,7 +440,7 @@ impl Client {
         // kernel, is carried on by this crate's own stream from its keys.
         config.enable_secret_extraction = true;
         let secrets = Arc::new(crate::ktls::Secrets::default());
-        config.key_log = secrets.clone();
+        config.key_log = Arc::clone(&secrets) as _;
         Ok(Client {
             engine: Engine::Rustls(TlsConnector::from(Arc::new(config))),
             disable_sni: options.disable_sni,

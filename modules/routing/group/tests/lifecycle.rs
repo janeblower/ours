@@ -76,7 +76,7 @@ async fn failed_reload_never_starts_a_new_prober_or_changes_the_active_choice() 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let probes = Arc::new(AtomicUsize::new(0));
-    let seen = probes.clone();
+    let seen = Arc::clone(&probes);
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             seen.fetch_add(1, Ordering::SeqCst);

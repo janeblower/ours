@@ -153,7 +153,7 @@ async fn setup_full(kernel: (bool, bool), mldsa65_seed: &str) -> Setup {
                 ..Default::default()
             },
             private_key: base64_url(&private.to_bytes()),
-            short_id: Listable(vec!["0123".to_string(), "".to_string()]),
+            short_id: Listable(vec!["0123".to_string(), String::new()]),
             max_time_difference: Default::default(),
             mldsa65_seed: mldsa65_seed.to_string(),
         }),

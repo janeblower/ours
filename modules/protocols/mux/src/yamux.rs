@@ -235,21 +235,22 @@ impl Session {
             next_ping: AtomicU32::new(0),
             pings: Mutex::new(HashMap::new()),
         });
-        let reader_task = ours_api::task::spawn(read_loop(inner.clone(), read_half, accepted_tx));
+        let reader_task =
+            ours_api::task::spawn(read_loop(Arc::clone(&inner), read_half, accepted_tx));
         ours_api::task::spawn(write_loop(
             write_half,
             commands,
-            inner.clone(),
+            Arc::clone(&inner),
             reader_task.abort_handle(),
         ));
         let session = Arc::new(Session {
-            inner: inner.clone(),
+            inner: Arc::clone(&inner),
             reader: Mutex::new(Some(reader_task)),
             accepted: tokio::sync::Mutex::new(accepted),
             next_stream_id: AtomicU32::new(if client { 1 } else { 2 }),
         });
         if let Some(interval) = inner.config.keepalive {
-            ours_api::task::spawn(keepalive(inner.clone(), interval));
+            ours_api::task::spawn(keepalive(Arc::clone(&inner), interval));
         }
         Ok(session)
     }
@@ -288,7 +289,7 @@ impl Session {
             .streams
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id, state.clone());
+            .insert(id, Arc::clone(&state));
         self.inner.num_streams.fetch_add(1, Ordering::SeqCst);
         let sent = match self.inner.send_frame(TYPE_WINDOW_UPDATE, FLAG_SYN, id, 0) {
             // A dropped reply means the writer task is gone; the slot goes back on that path too,
@@ -305,8 +306,8 @@ impl Session {
         }
         if self.inner.config.stream_open_timeout > Duration::ZERO {
             let timeout = self.inner.config.stream_open_timeout;
-            let inner = self.inner.clone();
-            let watched = state.clone();
+            let inner = Arc::clone(&self.inner);
+            let watched = Arc::clone(&state);
             ours_api::task::spawn(async move {
                 tokio::time::sleep(timeout).await;
                 if !watched.established.load(Ordering::SeqCst)
@@ -317,7 +318,7 @@ impl Session {
                 }
             });
         }
-        Ok(Stream::new(self.inner.clone(), state))
+        Ok(Stream::new(Arc::clone(&self.inner), state))
     }
 
     /// Waits for the next stream the peer opens. The receiver stays in the session, so an accept
@@ -641,10 +642,10 @@ async fn handle_stream_frame<R: AsyncRead + Unpin>(
                 shared.close_with(io::ErrorKind::InvalidData, "yamux: duplicate stream");
                 return false;
             }
-            streams.insert(sid, stream.clone());
+            streams.insert(sid, Arc::clone(&stream));
         }
         shared.num_streams.fetch_add(1, Ordering::SeqCst);
-        permit.send(Stream::new(shared.clone(), stream.clone()));
+        permit.send(Stream::new(Arc::clone(shared), Arc::clone(&stream)));
         // The peer's stream opens once this side answers; yamux answers from its accept call.
         shared.send_control(TYPE_WINDOW_UPDATE, FLAG_ACK, sid, 0);
         state = Some(stream);
@@ -805,7 +806,7 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        let state = self.state.clone();
+        let state = Arc::clone(&self.state);
         state
             .read
             .lock()
@@ -1055,7 +1056,7 @@ mod tests {
 
     fn test_session(conn: tokio::io::DuplexStream, client: bool) -> (Arc<Session>, Arc<Shared>) {
         let session = Session::start(conn, Config::default(), client).unwrap();
-        let shared = session.inner.clone();
+        let shared = Arc::clone(&session.inner);
         (session, shared)
     }
 
@@ -1113,7 +1114,7 @@ mod tests {
             .streams
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(2, state.clone());
+            .insert(2, Arc::clone(&state));
         shared.num_streams.fetch_add(1, Ordering::SeqCst);
         let mut input = Input {
             bytes: std::io::Cursor::new(encode_frame(TYPE_DATA, 0, 2, INITIAL_WINDOW + 1, b"")),
@@ -1142,10 +1143,10 @@ mod tests {
             .streams
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(2, queued.clone());
+            .insert(2, Arc::clone(&queued));
         shared.num_streams.fetch_add(1, Ordering::SeqCst);
         accepted
-            .try_send(Stream::new(shared.clone(), queued))
+            .try_send(Stream::new(Arc::clone(&shared), queued))
             .unwrap();
         let mut bytes = encode_frame(TYPE_WINDOW_UPDATE, FLAG_SYN, 3, 0, b"");
         bytes.extend_from_slice(&encode_frame(TYPE_DATA, 0, 3, 8, b"leftover"));
@@ -1195,9 +1196,9 @@ mod tests {
             .streams
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(3, state.clone());
+            .insert(3, Arc::clone(&state));
         shared.num_streams.fetch_add(1, Ordering::SeqCst);
-        let mut stream = Stream::new(shared.clone(), state);
+        let mut stream = Stream::new(Arc::clone(&shared), state);
         let mut bytes = encode_frame(TYPE_WINDOW_UPDATE, FLAG_RST, 3, 0, b"");
         bytes.extend_from_slice(&encode_frame(TYPE_DATA, 0, 3, 0, b""));
         let mut input = Input {
@@ -1219,7 +1220,7 @@ mod tests {
         let session = Session::client(client_conn, Config::default()).unwrap();
         let mut tasks = Vec::new();
         for _ in 0..64 {
-            let session = session.clone();
+            let session = Arc::clone(&session);
             tasks.push(tokio::spawn(
                 async move { session.open().await.unwrap().id() },
             ));

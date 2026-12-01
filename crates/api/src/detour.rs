@@ -178,7 +178,7 @@ mod tests {
     #[tokio::test]
     async fn a_stream_goes_to_the_detour_with_its_source() {
         let recorder = Arc::new(Recorder::default());
-        let dispatcher = detour(recorder.clone(), "ss-in");
+        let dispatcher = detour(Arc::clone(&recorder) as Arc<dyn Dispatch>, "ss-in");
         let (stream, _peer) = tokio::io::duplex(16);
         dispatcher.route_stream(Stream::Boxed(Box::new(stream)), metadata());
         let injected = recorder
@@ -227,7 +227,7 @@ mod tests {
             }
         }
         let recorder = Arc::new(Recorder::default());
-        let dispatcher = detour(recorder.clone(), "ss-in");
+        let dispatcher = detour(Arc::clone(&recorder) as Arc<dyn Dispatch>, "ss-in");
         dispatcher.route_packet(Box::new(Silent), metadata(), Duration::from_secs(1));
         assert_eq!(
             *recorder
@@ -249,7 +249,7 @@ mod tests {
     #[tokio::test]
     async fn a_connect_is_piped_to_the_detour() {
         let recorder = Arc::new(Recorder::default());
-        let dispatcher = detour(recorder.clone(), "ss-in");
+        let dispatcher = detour(Arc::clone(&recorder) as Arc<dyn Dispatch>, "ss-in");
         let Ok(connected) = dispatcher.connect(metadata()).await else {
             panic!("connect was refused")
         };

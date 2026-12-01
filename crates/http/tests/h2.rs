@@ -74,7 +74,7 @@ fn client(version: Version, fallback: bool) -> Client {
 }
 
 /// A TLS server offering `alpn`, secured by the test certificate.
-async fn tls_acceptor(alpn: &[&str]) -> Arc<ours_mod_tls::Server> {
+fn tls_acceptor(alpn: &[&str]) -> Arc<ours_mod_tls::Server> {
     let options = InboundTLSOptions {
         enabled: true,
         certificate: Listable(vec![text(CERTIFICATE)]),
@@ -166,7 +166,7 @@ async fn h2_server_with(
     let counted = Arc::clone(&accepted);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let acceptor = tls_acceptor(alpn).await;
+    let acceptor = tls_acceptor(alpn);
     let seen_server = Arc::clone(&seen);
     tokio::spawn(async move {
         loop {
@@ -212,7 +212,7 @@ async fn h2_server_with(
 async fn goaway_http_1_1_required_is_a_version_refusal() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let acceptor = tls_acceptor(&["h2"]).await;
+    let acceptor = tls_acceptor(&["h2"]);
     tokio::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
             let acceptor = Arc::clone(&acceptor);
@@ -416,7 +416,7 @@ async fn http2_carries_a_request_body() {
 async fn http1_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let acceptor = tls_acceptor(&["http/1.1"]).await;
+    let acceptor = tls_acceptor(&["http/1.1"]);
     tokio::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else {

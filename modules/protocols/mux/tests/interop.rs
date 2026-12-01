@@ -89,7 +89,7 @@ async fn smux_carries_many_concurrent_streams() {
     });
     let mut tasks = Vec::new();
     for index in 0..32u8 {
-        let client = client.clone();
+        let client = Arc::clone(&client);
         tasks.push(tokio::spawn(async move {
             let mut stream = client.open().await.unwrap();
             let message = vec![index; 4096];
@@ -122,7 +122,7 @@ async fn yamux_carries_many_concurrent_streams() {
     });
     let mut tasks = Vec::new();
     for index in 0..32u8 {
-        let client = client.clone();
+        let client = Arc::clone(&client);
         tasks.push(tokio::spawn(async move {
             let mut stream = client.open().await.unwrap();
             let message = vec![index; 16 * 1024];
@@ -278,7 +278,7 @@ async fn smux_session_counts_its_streams() {
 async fn the_client_opens_a_session_and_frames_the_request() {
     // One session over a channel; both sides run this crate.
     let dialed = Arc::new(AtomicUsize::new(0));
-    let counter = dialed.clone();
+    let counter = Arc::clone(&dialed);
     let (client_conn, server_conn) = duplex(1 << 20);
     let config = ServerConfig::default();
     let server = tokio::spawn(async move {
@@ -296,7 +296,7 @@ async fn the_client_opens_a_session_and_frames_the_request() {
     let shared_conn = Arc::new(tokio::sync::Mutex::new(Some(client_conn)));
     let dialer: ours_mod_mux::client::Dialer = Arc::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
-        let shared_conn = shared_conn.clone();
+        let shared_conn = Arc::clone(&shared_conn);
         Box::pin(async move {
             let conn = shared_conn.lock().await.take().expect("one session");
             Ok(Box::new(conn) as Box<dyn AsyncStream>)
@@ -412,7 +412,7 @@ async fn server_accepts_streams_with_their_requests() {
     let handler = Arc::new(Echoes {
         seen: StdMutex::new(Vec::new()),
     });
-    tokio::spawn(serve(any.clone(), handler.clone()));
+    tokio::spawn(serve(Arc::clone(&any), Arc::clone(&handler) as _));
 
     let client = smux::Session::client(client_conn, smux::Config::default()).unwrap();
     let mut stream = ClientStream::new(
@@ -589,10 +589,10 @@ fn dialer_over(
 ) -> (ours_mod_mux::client::Dialer, Arc<AtomicUsize>) {
     let shared = Arc::new(tokio::sync::Mutex::new(conns));
     let dialed = Arc::new(AtomicUsize::new(0));
-    let counter = dialed.clone();
+    let counter = Arc::clone(&dialed);
     let dialer: ours_mod_mux::client::Dialer = Arc::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
-        let shared = shared.clone();
+        let shared = Arc::clone(&shared);
         Box::pin(async move {
             let conn = shared
                 .lock()
@@ -800,7 +800,7 @@ async fn a_server_refusal_reaches_the_client_as_an_error() {
     let (client_conn, server_conn) = duplex(1 << 20);
     let server_session = smux::Session::server(server_conn, smux::Config::default()).unwrap();
     tokio::spawn(serve(
-        Arc::new(AnySession::Smux(server_session.clone())),
+        Arc::new(AnySession::Smux(Arc::clone(&server_session))),
         Arc::new(Refuses),
     ));
     let client = smux::Session::client(client_conn, smux::Config::default()).unwrap();
@@ -827,11 +827,11 @@ async fn mux_reserves_pending_dials() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let peers = Arc::new(std::sync::Mutex::new(vec![]));
     let dial = {
-        let calls = calls.clone();
-        let peers = peers.clone();
+        let calls = Arc::clone(&calls);
+        let peers = Arc::clone(&peers);
         Arc::new(move || {
-            let calls = calls.clone();
-            let peers = peers.clone();
+            let calls = Arc::clone(&calls);
+            let peers = Arc::clone(&peers);
             Box::pin(async move {
                 calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;

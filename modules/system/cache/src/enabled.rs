@@ -187,14 +187,14 @@ impl CacheFile {
         }
         let rdrc_timeout = options
             .store_rdrc
-            .then(|| duration(&options.rdrc_timeout).unwrap_or(RDRC_TIMEOUT));
+            .then(|| duration(options.rdrc_timeout).unwrap_or(RDRC_TIMEOUT));
         let interval = match &options.fakeip_flush_interval {
-            Some(interval) => duration(interval).unwrap_or(Duration::ZERO),
+            Some(interval) => duration(*interval).unwrap_or(Duration::ZERO),
             None => FLUSH_INTERVAL,
         };
         let preferences = previous
             .filter(|p| p.scope == scope)
-            .map(|p| p.preferences.clone())
+            .map(|p| Arc::clone(&p.preferences))
             .unwrap_or_else(|| {
                 preferences::Preferences::load(journal::read(
                     &scope.join("preferences"),
@@ -243,7 +243,7 @@ impl CacheFile {
                 .unwrap_or_else(|e| e.into_inner())
                 .push(Arc::downgrade(journal));
         } else {
-            let owner: Arc<dyn Snapshot> = built.preferences.clone();
+            let owner: Arc<dyn Snapshot> = Arc::clone(&built.preferences) as _;
             if let Some(journal) = built.open_journal(
                 built.scope.join("preferences"),
                 Kind::Preferences,
@@ -393,7 +393,7 @@ fn live(journals: &Mutex<Vec<Weak<Written>>>) -> Vec<Arc<Written>> {
         .collect()
 }
 
-fn duration(value: &ours_codec::types::Duration) -> Option<Duration> {
+fn duration(value: ours_codec::types::Duration) -> Option<Duration> {
     u64::try_from(value.as_nanos())
         .ok()
         .filter(|&nanos| nanos > 0)
@@ -470,7 +470,7 @@ pub(crate) mod tests {
         let cache = CacheFile::open(&options(&root), None).unwrap();
         assert_eq!(cache.load_rule_set("a/b"), None);
         cache.save_rule_set("a/b", &saved).unwrap();
-        assert_eq!(cache.load_rule_set("a/b"), Some(saved.clone()));
+        assert_eq!(cache.load_rule_set("a/b"), Some(saved));
         let other = CacheFile::open(
             &CacheFileOptions {
                 cache_id: "x".to_string(),

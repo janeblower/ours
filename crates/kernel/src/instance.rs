@@ -308,20 +308,17 @@ impl Instance {
             .filter(|(_, fresh)| !fresh)
             .map(|(started, _)| &started.id)
             .collect();
-        let retired: Vec<Started> = self
-            .inbounds
-            .iter()
-            .filter(|started| !kept.contains(&started.id))
-            .cloned()
-            .collect();
         let fresh: Vec<Started> = built
             .inbounds
             .iter()
             .filter(|(_, fresh)| *fresh)
             .map(|(started, _)| started.clone())
             .collect();
-        let (replaced, closed): (Vec<Started>, Vec<Started>) = retired
-            .into_iter()
+        let (replaced, closed): (Vec<Started>, Vec<Started>) = self
+            .inbounds
+            .iter()
+            .filter(|started| !kept.contains(&started.id))
+            .cloned()
             .partition(|started| replaced_by(&fresh, started).is_some());
         // An inbound nothing takes over lets go of its address before its successors open; one a
         // successor replaces keeps accepting until the successor has the socket, then stops.

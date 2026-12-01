@@ -98,7 +98,7 @@ pub struct Group {
     inner: Arc<Inner>,
 }
 #[cfg(feature = "probe")]
-fn duration(value: &ours_codec::types::Duration, default: Duration) -> Result<Duration, String> {
+fn duration(value: ours_codec::types::Duration, default: Duration) -> Result<Duration, String> {
     let n =
         u64::try_from(value.as_nanos()).map_err(|_| "negative or overflowing probe duration")?;
     Ok(if n == 0 {
@@ -209,11 +209,11 @@ impl Group {
         use ours_config::defaults;
         let probe = automatic.probe.clone().unwrap_or_default();
         let interval = duration(
-            &probe.interval,
+            probe.interval,
             Duration::from_secs(defaults::GROUP_TEST_INTERVAL_SECS),
         )?;
         let idle = duration(
-            &probe.idle_timeout,
+            probe.idle_timeout,
             Duration::from_secs(defaults::GROUP_IDLE_TIMEOUT_SECS),
         )?;
         if interval > idle {
@@ -223,8 +223,7 @@ impl Group {
             defaults::GROUP_TEST_URL
         } else {
             &probe.url
-        })
-        .map_err(|e| e.to_string())?;
+        })?;
         if url.https {
             tls.require_available()?;
         }
@@ -544,7 +543,7 @@ impl ours_api::adapter::Group for Group {
             epoch: self
                 .inner
                 .interrupt
-                .then(|| (self.inner.epoch.clone(), self.inner.epoch.version())),
+                .then(|| (Arc::clone(&self.inner.epoch), self.inner.epoch.version())),
         })
     }
     fn selected(&self) -> Option<String> {

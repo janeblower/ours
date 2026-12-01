@@ -156,7 +156,7 @@ impl Graph {
             references: route_references,
             defaults: Vec::new(),
             implicit: if route.r#final.is_empty() {
-                first_outbound.clone()
+                first_outbound
             } else {
                 None
             },

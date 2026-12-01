@@ -75,7 +75,7 @@ fn outbound(
     .unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let hop: Arc<dyn Outbound> = Arc::new(Hop {
-        packets: calls.clone(),
+        packets: Arc::clone(&calls),
     });
     table.set(std::collections::HashMap::from([("hop".into(), hop)]));
 

@@ -648,6 +648,10 @@ mod tests {
     fn each_thread_keeps_its_own_buffers() {
         let _counting = counting();
         let pool = Arc::new(BufPool::new(64, 0, 4));
+        #[expect(
+            clippy::needless_collect,
+            reason = "all threads must start before the first join"
+        )]
         let threads: Vec<_> = (0..4)
             .map(|_| {
                 let pool = Arc::clone(&pool);

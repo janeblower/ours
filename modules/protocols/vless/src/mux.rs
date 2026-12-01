@@ -306,14 +306,11 @@ pub async fn serve(
                     // carrier reader and starve every other UDP/TCP session on it.
                     let closed = if session.network == UDP {
                         let charge = payload.capacity().max(1) as u32;
-                        let Ok(total) = udp_bytes.clone().try_acquire_many_owned(charge) else {
+                        let Ok(total) = Arc::clone(&udp_bytes).try_acquire_many_owned(charge)
+                        else {
                             continue;
                         };
-                        let Ok(flow) = session
-                            .bytes
-                            .as_ref()
-                            .unwrap()
-                            .clone()
+                        let Ok(flow) = Arc::clone(session.bytes.as_ref().unwrap())
                             .try_acquire_many_owned(charge)
                         else {
                             continue;

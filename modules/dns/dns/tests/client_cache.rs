@@ -73,7 +73,7 @@ fn started(
         cache_capacity: 0,
         client_subnet: None,
     });
-    let server = Server::new(transport.clone());
+    let server = Server::new(Arc::clone(transport) as _);
     let servers = HashMap::from([("test".to_string(), server.clone())]);
     client.attach_cache(Some(cache), &servers, &|_| restorable);
     (client, server)
@@ -134,7 +134,7 @@ async fn rejections_outlive_a_restart_with_store_rdrc() {
     let first = cache(&path, false, true);
     let (client, server) = started(&first, &transport, true);
     let exchange = |client: Arc<Client>, server: Server| {
-        let reject = reject.clone();
+        let reject = Arc::clone(&reject);
         async move {
             client
                 .exchange(0, &server, &query(), &QueryOptions::default(), Some(reject))
@@ -143,11 +143,11 @@ async fn rejections_outlive_a_restart_with_store_rdrc() {
         }
     };
     assert!(matches!(
-        exchange(client.clone(), server.clone()).await,
+        exchange(Arc::clone(&client), server.clone()).await,
         Error::Rejected { cached: false }
     ));
     assert!(matches!(
-        exchange(client.clone(), server.clone()).await,
+        exchange(Arc::clone(&client), server.clone()).await,
         Error::Rejected { cached: true }
     ));
     assert_eq!(transport.0.load(Ordering::SeqCst), 1);
@@ -156,7 +156,7 @@ async fn rejections_outlive_a_restart_with_store_rdrc() {
     let second = cache(&path, false, true);
     let (client, server) = started(&second, &transport, true);
     assert!(matches!(
-        exchange(client.clone(), server.clone()).await,
+        exchange(Arc::clone(&client), server.clone()).await,
         Error::Rejected { cached: true }
     ));
     assert_eq!(
@@ -166,7 +166,7 @@ async fn rejections_outlive_a_restart_with_store_rdrc() {
     );
     client.forget_rejections("test");
     assert!(matches!(
-        exchange(client.clone(), server.clone()).await,
+        exchange(Arc::clone(&client), server.clone()).await,
         Error::Rejected { cached: false }
     ));
     drop((client, server, second));

@@ -200,7 +200,7 @@ impl State {
         let now = reality.clock.unix_seconds();
         self.hello.session_id = [0; 32];
         let unsealed = self.hello.encode();
-        let plain = reality::session_plaintext(now, &reality.short_id);
+        let plain = reality::session_plaintext(now, reality.short_id);
         self.hello.session_id =
             reality::seal_session_id(&auth, &self.hello.random, plain, &unsealed);
         self.reality_auth = Some(auth);

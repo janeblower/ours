@@ -114,7 +114,7 @@ fn outbound_schema(_: &ours_api::config::Decoders) -> ours_json::Value {
         #[cfg(feature = "smux")]
         ("smux", mux.clone()),
         #[cfg(feature = "yamux")]
-        ("yamux", mux.clone()),
+        ("yamux", mux),
     ])
 }
 

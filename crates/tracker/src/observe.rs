@@ -94,7 +94,7 @@ impl Monitor {
             .unwrap_or_else(|e| e.into_inner())
             .active
             .get(&id)
-            .map(|s| s.up.clone())
+            .map(|s| Arc::clone(&s.up))
     }
     pub fn finish(&self, id: usize) {
         let mut records = self.records.lock().unwrap_or_else(|e| e.into_inner());

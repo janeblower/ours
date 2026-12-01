@@ -429,7 +429,7 @@ impl Handler {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(session) = registry.map.get(id) {
-            return Ok(session.clone());
+            return Ok(Arc::clone(session));
         }
         if registry.map.len() >= 1024 {
             registry.map.retain(|_, s| !s.stale());
@@ -438,7 +438,7 @@ impl Handler {
             }
         }
         let session = Arc::new(Session::new());
-        registry.map.insert(id.into(), session.clone());
+        registry.map.insert(id.into(), Arc::clone(&session));
         if !registry.sweeping {
             registry.sweeping = true;
             ours_api::task::spawn(sweep(Arc::downgrade(&self.sessions)));
@@ -453,8 +453,7 @@ impl Handler {
     }
     /// The budget for a packet about to be read, of the largest size it may have.
     fn reserve(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
-        self.budget
-            .clone()
+        Arc::clone(&self.budget)
             .try_acquire_many_owned(self.options.post as u32)
             .ok()
     }
@@ -506,7 +505,7 @@ impl Handler {
                 up_ended: false,
                 packet: None,
                 _lease: Lease {
-                    sessions: self.sessions.clone(),
+                    sessions: Arc::clone(&self.sessions),
                     id: id.into(),
                 },
             };
@@ -703,11 +702,11 @@ impl ServerTransport for Server {
             let connection = connection.into_connection();
             let (tx, receiver) = mpsc::channel(32);
             let handler = Arc::new(Handler {
-                options: self.options.clone(),
-                sessions: self.sessions.clone(),
+                options: Arc::clone(&self.options),
+                sessions: Arc::clone(&self.sessions),
                 tx,
                 peer,
-                budget: self.budget.clone(),
+                budget: Arc::clone(&self.budget),
             });
             let (guard, mut stop) = Driver::channel();
             let timeout = self.options.setup.handshake_timeout;
@@ -716,7 +715,7 @@ impl ServerTransport for Server {
                     let _control = ours_quinn_ext::h3::open_server_control(&connection).await?;
                     ours_api::task::spawn(ours_quinn_ext::h3::drain_uni(connection.clone()));
                     while let Ok((send, receive)) = connection.accept_bi().await {
-                        let handler = handler.clone();
+                        let handler = Arc::clone(&handler);
                         let mut body = crate::h3::Body::new(
                             ours_quinn_ext::BiStream::new(send, receive, Vec::new()),
                             &connection,
@@ -782,11 +781,11 @@ impl ServerTransport for Server {
         Box::pin(async move {
             let (tx, receiver) = mpsc::channel(32);
             let handler = Arc::new(Handler {
-                options: self.options.clone(),
-                sessions: self.sessions.clone(),
+                options: Arc::clone(&self.options),
+                sessions: Arc::clone(&self.sessions),
                 tx,
                 peer,
-                budget: self.budget.clone(),
+                budget: Arc::clone(&self.budget),
             });
             let (guard, mut stop) = Driver::channel();
             let keep = Arc::downgrade(&guard);
@@ -822,7 +821,7 @@ impl ServerTransport for Server {
                         );
                         while let Some(result) = conn.accept().await {
                             let (request, stream) = result.map_err(io::Error::other)?;
-                            let handler = handler.clone();
+                            let handler = Arc::clone(&handler);
                             let Some(keep) = keep.upgrade() else { break };
                             ours_api::task::spawn(async move {
                                 let view = meta::View {
@@ -997,7 +996,7 @@ mod tests {
         .unwrap();
         let (tx, _rx) = mpsc::channel(2);
         let handler = Handler {
-            options: options.clone(),
+            options: Arc::clone(&options),
             sessions: Sessions::default(),
             tx,
             peer: "127.0.0.1:1".parse().unwrap(),
@@ -1008,7 +1007,9 @@ mod tests {
             if !session.claim(seq, options.buffered, 16)? {
                 return Ok(false);
             }
-            let permit = handler.budget.clone().try_acquire_many_owned(4).unwrap();
+            let permit = Arc::clone(&handler.budget)
+                .try_acquire_many_owned(4)
+                .unwrap();
             handler
                 .put(
                     &session,

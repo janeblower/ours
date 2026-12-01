@@ -68,13 +68,13 @@ pub async fn listen(addr: &str, users: &[AdminUser]) -> Result<Requests, String>
     let auth = Arc::new(Auth::new(token, key, authority.to_string(), users));
     auth.print_url(what);
     let (sender, receiver) = mpsc::channel(16);
-    let served = auth.clone();
+    let served = Arc::clone(&auth);
     let accepting = ours_api::task::spawn(async move {
         let permits = Arc::new(Semaphore::new(32));
         let mut accepting = ours_runtime::listen::Accepting::default();
         loop {
             let (mut socket, peer) = accepting.next(&listener, "admin").await;
-            let Ok(permit) = permits.clone().try_acquire_owned() else {
+            let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
                 // Answered at once, briefly, rather than closed without a word.
                 ours_api::task::spawn(async move {
                     let reply = Reply::error(503, "too many admin connections; retry");
@@ -84,7 +84,8 @@ pub async fn listen(addr: &str, users: &[AdminUser]) -> Result<Requests, String>
                 });
                 continue;
             };
-            let (sender, auth, authority) = (sender.clone(), auth.clone(), authority.clone());
+            let (sender, auth, authority) =
+                (sender.clone(), Arc::clone(&auth), Arc::clone(&authority));
             ours_api::task::spawn(async move {
                 let _permit = permit;
                 let _ = tokio::time::timeout(Duration::from_secs(15), async {

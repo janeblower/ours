@@ -299,7 +299,7 @@ fn lower_rule_sets(cx: &Context, mut rule_sets: Map) -> Result<()> {
             entry.key.clone(),
             ours_api::config::Blocks::of(kind, decoded),
         ));
-        cx.rule_set_order.borrow_mut().push(entry.key.clone());
+        cx.rule_set_order.borrow_mut().push(entry.key);
     }
     Ok(())
 }

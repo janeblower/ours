@@ -1,4 +1,8 @@
 //! Stand-ins for a build without the `api` feature: nothing can be listened on or served.
+#![expect(
+    clippy::unused_async,
+    reason = "keeps the signatures of the enabled build"
+)]
 use std::path::PathBuf;
 
 use ours_api::config::Config;
