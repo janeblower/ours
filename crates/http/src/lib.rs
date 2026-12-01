@@ -186,7 +186,11 @@ impl ResponseStream {
     /// The body, read to its end, failing once the server sends nothing for [`STALL`].
     async fn read_all_stalling(mut self, max_bytes: u64) -> Result<FullResponse, Error> {
         let max = self.max_body_size.min(max_bytes);
-        let mut body = Vec::new();
+        // Grown by doubling, a large body would be held twice over while it is copied.
+        let length = self
+            .header("Content-Length")
+            .and_then(|length| length.parse().ok());
+        let mut body = Vec::with_capacity(length.unwrap_or(0).min(max) as usize);
         let mut chunk = vec![0u8; 16 * 1024];
         loop {
             let read = match tokio::time::timeout(STALL, self.body.read(&mut chunk)).await {
