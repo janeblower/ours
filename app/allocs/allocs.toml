@@ -43,11 +43,11 @@ bytes = 530968
 peak = 358956
 
 [router_walk]
-allocs = 2500
-reallocs = 2900
-deallocs = 2500
-bytes = 52400
-peak = 32
+allocs = 1000
+reallocs = 0
+deallocs = 1000
+bytes = 6000
+peak = 6
 
 [sniff_tls]
 allocs = 5000

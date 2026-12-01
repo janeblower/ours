@@ -259,7 +259,15 @@ pub(crate) fn uvarint(out: &mut impl std::io::Write, mut value: u64) -> std::io:
 
 /// A domain reversed by characters, as sing's `reverseDomain` does.
 fn reverse(domain: &str) -> Vec<u8> {
-    domain.chars().rev().collect::<String>().into_bytes()
+    let mut key = Vec::with_capacity(domain.len());
+    push_reversed(&mut key, domain);
+    key
+}
+
+fn push_reversed(key: &mut Vec<u8>, domain: &str) {
+    for char in domain.chars().rev() {
+        key.extend_from_slice(char.encode_utf8(&mut [0; 4]).as_bytes());
+    }
 }
 
 fn unreverse(key: &[u8]) -> String {
@@ -298,13 +306,19 @@ impl Matcher {
     }
 
     pub fn matches(&self, domain: &str) -> bool {
-        self.has(&reverse(domain)).unwrap_or(false)
+        // Reversed by characters, an ASCII domain is its bytes backwards.
+        if domain.is_ascii() {
+            self.has(domain.bytes().rev())
+        } else {
+            self.has(reverse(domain))
+        }
+        .unwrap_or(false)
     }
 
-    fn has(&self, key: &[u8]) -> Option<bool> {
+    fn has(&self, key: impl IntoIterator<Item = u8>) -> Option<bool> {
         let set = &self.set;
         let (mut node, mut index) = (0, 0);
-        for &current in key {
+        for current in key {
             loop {
                 if set.is_end(index) {
                     return Some(false);
@@ -544,21 +558,24 @@ impl AdGuardMatcher {
     }
 
     pub fn matches(&self, domain: &str) -> bool {
-        let mut key = reverse(domain);
-        if self.has(&key, 0, 0, 0) {
+        // The key, then the key after each dot, each also tried behind a suffix label that goes
+        // in the byte before it.
+        let mut key = Vec::with_capacity(1 + domain.len());
+        key.push(SUFFIX_LABEL);
+        push_reversed(&mut key, domain);
+        if self.has(&key[1..], 0, 0, 0) {
             return true;
         }
+        let mut start = 0;
         loop {
-            let mut suffixed = Vec::with_capacity(key.len() + 1);
-            suffixed.push(SUFFIX_LABEL);
-            suffixed.extend_from_slice(&key);
-            if self.has(&suffixed, 0, 0, 0) {
+            key[start] = SUFFIX_LABEL;
+            if self.has(&key[start..], 0, 0, 0) {
                 return true;
             }
-            match key.iter().position(|&byte| byte == b'.') {
-                Some(dot) => key.drain(..=dot),
+            match key[start + 1..].iter().position(|&byte| byte == b'.') {
+                Some(dot) => start += 1 + dot,
                 None => return false,
-            };
+            }
         }
     }
 
