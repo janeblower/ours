@@ -14,6 +14,7 @@ pub mod dial_table;
 pub mod dispatch;
 pub mod dns;
 pub mod host;
+pub mod memory;
 pub mod module;
 pub mod mux;
 pub mod network;

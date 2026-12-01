@@ -59,5 +59,6 @@ pub const MODULE: ours_api::Module = ours_api::Module {
 | `session.rs`, `stream.rs` | метаданные, потоки |
 | `dial.rs`, `tls.rs`, `udp.rs` | диалер, TLS-клиенты и серверы и UDP-сторона диалера: их реализуют модули `dial` и `tls` для других модулей, `ours-http`, `ours-proto` и `ours-quic` |
 | `cache.rs` | `Cache`, `Store`, `SavedRuleSet`, `Journal` и `Snapshot` (хранилище, которое пишется вслед за владельцем): файл кеша, который модуль `cache` публикует для `dns`, `group`, `router` |
+| `memory.rs` | `set_purge`, `purge`: бинарь ставит очистку своего аллокатора (`ours-alloc`), `router` зовёт её после сборки rule-set |
 | `mux.rs` | `MuxClient`, `MuxServer`, `Session`, `Route` и ручки блока `mux` `Client`, `Server`: мультиплексоры, которые модуль `mux` реализует для `trojan`, `vless`, `shadowsocks` |
 | `options/` | общие типы опций |

@@ -16,7 +16,6 @@ ours-json.workspace = true
 ours-api.workspace = true
 ours-route-api.workspace = true
 ours-codec.workspace = true
-ours-alloc = { workspace = true, optional = true }
 ours-dns-types.workspace = true
 ours-http = { workspace = true, optional = true }
 ours-sniff.workspace = true
@@ -52,8 +51,8 @@ workspace = true
 default = ["rule-conditions", "sniff", "rule-set-inline", "rule-set-local", "rule-set-remote", "rule-set-binary", "rule-set-dat"]
 sniff = ["ours-sniff/all"]
 rule-set-inline = []
-rule-set-local = ["dep:ours-alloc"]
-rule-set-remote = ["dep:ours-alloc", "dep:ours-http", "dep:ours-tls-options"]
+rule-set-local = []
+rule-set-remote = ["dep:ours-http", "dep:ours-tls-options"]
 rule-set-binary = ["dep:ours-srs", "ours-srs/binary"]
 # V2Ray/Xray geosite.dat and geoip.dat as rule-set files (`format: dat`).
 rule-set-dat = ["dep:ours-geodat", "rule-set-binary"]

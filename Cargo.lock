@@ -1468,7 +1468,6 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "flate2",
- "ours-alloc",
  "ours-api",
  "ours-bufpool",
  "ours-codec",

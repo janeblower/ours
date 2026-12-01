@@ -437,7 +437,7 @@ impl RuleSet {
             validator(&self.tag, content.metadata)?;
         }
         self.content.store(Arc::new(content));
-        ours_alloc::purge();
+        ours_api::memory::purge();
         Ok(())
     }
 }
@@ -521,7 +521,7 @@ fn load_file(path: &Path, format: &Format, foreign: &Foreign) -> Result<Content,
     let file =
         std::fs::File::open(path).map_err(|error| format!("open {}: {error}", path.display()))?;
     let content = Content::read(std::io::BufReader::new(file), format, foreign);
-    ours_alloc::purge();
+    ours_api::memory::purge();
     content
 }
 

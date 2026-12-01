@@ -23,9 +23,6 @@ mod subscriptions;
 #[cfg(feature = "tools")]
 mod tools;
 
-// Linked for its `#[global_allocator]`, which nothing else names.
-use ours_alloc as _;
-
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -986,6 +983,7 @@ impl ui::Host for Admin<'_> {
 
 fn main() -> ExitCode {
     log::hook_panics();
+    ours_api::memory::set_purge(ours_alloc::purge);
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         // Run without a command: the usage is the answer, not a failure of something.
