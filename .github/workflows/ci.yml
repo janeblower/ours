@@ -119,6 +119,26 @@ jobs:
             target/x86_64-unknown-linux-musl/dist/ours
             LICENSE
             THIRD-PARTY-LICENSES.txt
+      # Sizes repeat with the pinned toolchain; tests/size.toml holds the ones to hold to.
+      - run: python3 tests/size.py
+      # dist strips the symbols cargo-bloat reads; release is the same code with them.
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-bloat@0.12.1
+      - name: Report the size
+        run: |
+          {
+            echo "### Binary size"
+            echo "dist: $(stat -c %s target/x86_64-unknown-linux-musl/dist/ours) bytes"
+            echo "#### Crates"
+            echo '```'
+            cargo bloat -p ours --release --target x86_64-unknown-linux-musl --crates -n 20
+            echo '```'
+            echo "#### Functions"
+            echo '```'
+            cargo bloat -p ours --release --target x86_64-unknown-linux-musl -n 15
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # rust-version in Cargo.toml is a promise: the oldest Rust that builds the tree.
   msrv:
