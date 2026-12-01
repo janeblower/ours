@@ -58,7 +58,7 @@
 - `implementation` (по умолчанию) — всё выше; зависимости `rustls`, `tokio-rustls`, `ring`,
   `webpki`, `x25519-dalek`, `ml-kem`, `ml-dsa`, `brotli-decompressor`, `flate2`, `ruzstd`
   (сжатие сертификатов), `ours-ntp-wire` (время) и др.
-- `ktls` (по умолчанию) — `ours-ktls-sys` и `nix`.
+- `unstable-ktls` — `ours-ktls-sys` и `nix`; включает `implementation`.
 - Без `implementation` остаётся `stub`: необитаемые `NoTlsStream`/`KernelStream`, чтобы
   интерфейс splice компилировался без реализации.
 
