@@ -32,6 +32,9 @@ const FLUSH: Duration = Duration::from_secs(10 * 60);
 /// A list that failed to download is tried again this soon, unless its update is sooner.
 const RETRY: Duration = Duration::from_secs(5 * 60);
 
+/// Lists compile one at a time, so their peaks of scratch memory never add up.
+static COMPILING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -552,6 +555,7 @@ async fn follow(
                     continue;
                 }
                 let allow = loaded.allow;
+                let _compiling = COMPILING.acquire().await;
                 let Ok(compiled) =
                     tokio::task::spawn_blocking(move || Compiled::compile(&content, allow)).await
                 else {
