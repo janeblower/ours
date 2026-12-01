@@ -42,6 +42,7 @@ struct Settings {
     receive_bps: u64,
     ignore_client_bandwidth: bool,
     masquerade: Masquerade,
+    clock: ours_clock::Clock,
     udp_timeout: Duration,
 }
 
@@ -89,6 +90,7 @@ pub fn build(
             receive_bps: u64::try_from(options.down_mbps).unwrap_or(0) * MBPS,
             ignore_client_bandwidth: options.ignore_client_bandwidth,
             masquerade: Masquerade::new(options, services)?,
+            clock: ours_config::options::clock(services),
             udp_timeout: listen.udp_timeout,
         }),
         listen,
@@ -263,7 +265,7 @@ async fn request(
         ours_api::task::spawn(async move {
             if let Err(error) = settings
                 .masquerade
-                .serve(&fields, &mut send, &mut receive)
+                .serve(&fields, &mut send, &mut receive, settings.clock.now())
                 .await
             {
                 debug!(

@@ -99,12 +99,14 @@ impl Masquerade {
         }
     }
 
-    /// Answers the request of `fields`, whose body is still on `receive`, and ends the stream.
+    /// Answers the request of `fields`, whose body is still on `receive`, and ends the stream;
+    /// the answer is dated `now`.
     pub async fn serve(
         &self,
         fields: &Fields,
         send: &mut SendStream,
         receive: &mut RecvStream,
+        now: SystemTime,
     ) -> io::Result<()> {
         match self {
             Masquerade::Fixed {
@@ -121,26 +123,22 @@ impl Masquerade {
                 {
                     response.push(("content-type".to_string(), sniff(body).to_string()));
                 }
-                finish(&mut response, Some(body.len()));
+                finish(&mut response, Some(body.len()), now);
                 let response: Vec<(&str, &str)> = response
                     .iter()
                     .map(|(name, value)| (name.as_str(), value.as_str()))
                     .collect();
                 h3::respond(send, &response, if head_only { &[] } else { body }).await
             }
-            Masquerade::Directory(directory) => serve_file(directory, fields, send).await,
-            Masquerade::Proxy(proxy) => proxy.serve(fields, send, receive).await,
+            Masquerade::Directory(directory) => serve_file(directory, fields, send, now).await,
+            Masquerade::Proxy(proxy) => proxy.serve(fields, send, receive, now).await,
         }
     }
 }
 
 /// What quic-go's server adds to the head a handler wrote: `content-length` when the whole body
 /// fit in what it holds back before sending the head, and `date`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the Date of a decoy response; no instance clock reaches it"
-)]
-fn finish(head: &mut Vec<(String, String)>, body: Option<usize>) {
+fn finish(head: &mut Vec<(String, String)>, body: Option<usize>, now: SystemTime) {
     const HELD_BACK: usize = 4096;
     let status = head
         .iter()
@@ -155,7 +153,7 @@ fn finish(head: &mut Vec<(String, String)>, body: Option<usize>) {
         head.push(("content-length".to_string(), length.to_string()));
     }
     if !head.iter().any(|(name, _)| name == "date") {
-        head.push(("date".to_string(), http_date(SystemTime::now())));
+        head.push(("date".to_string(), http_date(now)));
     }
 }
 
@@ -275,7 +273,12 @@ impl Reply {
 
 /// `http.FileServer(http.Dir(directory))`: a file, the `index.html` of a directory, or the
 /// directory's list, with `Last-Modified`, `If-Modified-Since` and a single `Range`.
-async fn serve_file(directory: &Path, fields: &Fields, send: &mut SendStream) -> io::Result<()> {
+async fn serve_file(
+    directory: &Path,
+    fields: &Fields,
+    send: &mut SendStream,
+    now: SystemTime,
+) -> io::Result<()> {
     let (directory, request) = (directory.to_path_buf(), fields.clone());
     let reply = tokio::task::spawn_blocking(move || answer(&directory, &request))
         .await
@@ -283,7 +286,7 @@ async fn serve_file(directory: &Path, fields: &Fields, send: &mut SendStream) ->
     let head_only = field(fields, ":method") == "HEAD";
     match reply {
         Reply::Whole { mut head, body } => {
-            finish(&mut head, Some(body.len()));
+            finish(&mut head, Some(body.len()), now);
             let head: Vec<(&str, &str)> = head
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_str()))
@@ -296,7 +299,7 @@ async fn serve_file(directory: &Path, fields: &Fields, send: &mut SendStream) ->
             start,
             length,
         } => {
-            finish(&mut head, None);
+            finish(&mut head, None, now);
             let head: Vec<(&str, &str)> = head
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_str()))
@@ -681,9 +684,9 @@ pub fn parse_http_date(text: &str) -> Option<u64> {
     Some(days * 86_400 + hour * 3600 + minute * 60 + second)
 }
 
-async fn bad_gateway(send: &mut SendStream) -> io::Result<()> {
+async fn bad_gateway(send: &mut SendStream, now: SystemTime) -> io::Result<()> {
     let mut head = vec![(":status".to_string(), "502".to_string())];
-    finish(&mut head, Some(0));
+    finish(&mut head, Some(0), now);
     let head: Vec<(&str, &str)> = head
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
@@ -772,21 +775,18 @@ impl Proxy {
         }
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the Date of a decoy response; no instance clock reaches it"
-    )]
     async fn serve(
         &self,
         fields: &Fields,
         send: &mut SendStream,
         receive: &mut RecvStream,
+        now: SystemTime,
     ) -> io::Result<()> {
         let Ok(method) = field(fields, ":method").parse::<http::Method>() else {
-            return bad_gateway(send).await;
+            return bad_gateway(send, now).await;
         };
         if method == http::Method::CONNECT {
-            return bad_gateway(send).await;
+            return bad_gateway(send, now).await;
         }
         let body = h3::read_body(receive, MAX_REQUEST_BODY).await?;
         let mut request = ours_http::RequestHead::new(method, self.url(field(fields, ":path")));
@@ -818,7 +818,7 @@ impl Proxy {
         }
         let response = match self.client.send(&request).await {
             Ok(response) => response,
-            Err(_) => return bad_gateway(send).await,
+            Err(_) => return bad_gateway(send, now).await,
         };
         let status = response.status.to_string();
         let connection = response
@@ -837,7 +837,7 @@ impl Proxy {
                 })
                 .map(|(name, value)| (name.as_str(), value.as_str())),
         );
-        let date = http_date(SystemTime::now());
+        let date = http_date(now);
         if !head
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("date"))
