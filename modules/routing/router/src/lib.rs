@@ -29,6 +29,18 @@ pub mod files;
 #[cfg(feature = "rule-set-remote")]
 mod remote;
 mod rule_set;
+// Binary and dat rule-sets are read from files and downloads: without either source the formats
+// read nothing.
+#[cfg(all(
+    feature = "rule-set-dat",
+    not(any(feature = "rule-set-local", feature = "rule-set-remote"))
+))]
+use ours_geodat as _;
+#[cfg(all(
+    feature = "rule-set-binary",
+    not(any(feature = "rule-set-local", feature = "rule-set-remote"))
+))]
+use ours_srs as _;
 
 use std::collections::HashMap;
 use std::sync::Arc;
