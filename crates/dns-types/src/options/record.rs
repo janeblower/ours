@@ -369,7 +369,7 @@ fn algorithm_from_name(name: &str) -> Option<u8> {
 /// miekg `TimeToString`: RFC 1982 serial arithmetic around the current time.
 #[expect(
     clippy::disallowed_methods,
-    reason = "RRSIG times are shown against the host's time; no instance clock reaches the formatter"
+    reason = "the time only picks the serial era, which a clock years off picks alike"
 )]
 fn time_to_string(t: u32) -> String {
     const YEAR68: i64 = 1 << 31;

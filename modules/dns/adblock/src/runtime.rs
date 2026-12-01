@@ -37,7 +37,7 @@ static COMPILING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "list ages are compared with file modification times, the host's wall time"
+    reason = "stats and pauses are read back at start, before ntp measures; the host's time keeps one frame"
 )]
 pub fn now() -> u64 {
     SystemTime::now()
@@ -681,7 +681,7 @@ impl Filter for Shared {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "list ages are compared with file modification times, the host's wall time"
+        reason = "the query log shares the host's time with the stats"
     )]
     fn answered(
         &self,
