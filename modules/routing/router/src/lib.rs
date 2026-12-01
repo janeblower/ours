@@ -83,7 +83,7 @@ pub fn compile_with(
         .iter()
         .map(|(tag, rule_set)| (tag.as_str(), RuleSet::from_core(Arc::clone(rule_set))))
         .collect();
-    let rules = rules
+    let rules: Vec<Compiled> = rules
         .iter()
         .enumerate()
         .map(|(index, rule)| {
@@ -91,7 +91,13 @@ pub fn compile_with(
                 .map_err(|error| format!("parse rule[{index}]: {error}"))
         })
         .collect::<Result<_, _>>()?;
-    Ok(Arc::new(Router { rules }))
+    let mut needs = RuleNeeds::default();
+    let mut sets = Vec::new();
+    for rule in &rules {
+        needs = needs.or(rule.condition.needs());
+        rule.condition.rule_sets(&mut sets);
+    }
+    Ok(Arc::new(Router { rules, needs, sets }))
 }
 
 /// The rule-sets rules may refer to, by tag.
@@ -99,6 +105,17 @@ type RuleSets<'a> = HashMap<&'a str, Arc<RuleSet>>;
 
 pub(crate) struct Router {
     rules: Vec<Compiled>,
+    /// What the rules' own conditions need; their rule-sets' may change with an update.
+    needs: RuleNeeds,
+    sets: Vec<Arc<RuleSet>>,
+}
+
+impl Router {
+    fn rule_needs(&self) -> RuleNeeds {
+        self.sets
+            .iter()
+            .fold(self.needs, |needs, set| needs.or(set.content.load().needs))
+    }
 }
 
 struct Compiled {
@@ -138,13 +155,7 @@ impl Rules for Router {
         // The route options a connection's routing set are the dialer's business, which knows
         // them before the rules do; what the rules add is the process, the neighbour and the
         // default interface's type.
-        let mut needs = ours_api::route::Needs::default();
-        for rule in &self.rules {
-            let rule = rule.condition.needs();
-            needs.process |= rule.process;
-            needs.neighbour |= rule.neighbour;
-            needs.network_type |= rule.network_type;
-        }
+        let mut needs: ours_api::route::Needs = self.rule_needs().into();
         // A connection with a process, neighbour or interface type already known needs no lookup.
         let learned = metadata.learned();
         needs.process &= learned.process.is_none();
@@ -154,14 +165,7 @@ impl Rules for Router {
     }
 
     fn dependencies(&self) -> ours_api::route::Needs {
-        let mut needs = ours_api::route::Needs::default();
-        for rule in &self.rules {
-            let rule = rule.condition.needs();
-            needs.process |= rule.process;
-            needs.neighbour |= rule.neighbour;
-            needs.network_type |= rule.network_type;
-        }
-        needs
+        self.rule_needs().into()
     }
 }
 
@@ -382,12 +386,9 @@ impl Groups {
             .join(" ")
     }
 
+    /// What its conditions need, its rule-sets' left out.
     fn needs(&self) -> RuleNeeds {
-        let mut needs = self
-            .rule_set
-            .as_ref()
-            .map(RuleSetItem::needs)
-            .unwrap_or_default();
+        let mut needs = RuleNeeds::default();
         for (_, item) in &self.items {
             let item = item.needs();
             needs.process |= item.process;
@@ -490,7 +491,26 @@ impl Condition {
         }
     }
 
-    /// What its conditions need looked up before the walk.
+    /// Adds the rule-sets it matches against to `sets`.
+    fn rule_sets(&self, sets: &mut Vec<Arc<RuleSet>>) {
+        match self {
+            Condition::Default(groups) => {
+                for set in groups.rule_set.iter().flat_map(|item| &item.sets) {
+                    if !sets.iter().any(|known| Arc::ptr_eq(known, set)) {
+                        sets.push(Arc::clone(set));
+                    }
+                }
+            }
+            Condition::Logical { rules, .. } => {
+                for rule in rules {
+                    rule.rule_sets(sets);
+                }
+            }
+        }
+    }
+
+    /// What its conditions need looked up before the walk, its rule-sets' left out: an update
+    /// may change those.
     pub(crate) fn needs(&self) -> RuleNeeds {
         match self {
             Condition::Default(groups) => groups.needs(),
@@ -537,6 +557,16 @@ pub(crate) struct RuleNeeds {
     process: bool,
     neighbour: bool,
     network_type: bool,
+}
+
+impl From<RuleNeeds> for ours_api::route::Needs {
+    fn from(needs: RuleNeeds) -> Self {
+        ours_api::route::Needs {
+            process: needs.process,
+            neighbour: needs.neighbour,
+            network_type: needs.network_type,
+        }
+    }
 }
 
 impl RuleNeeds {

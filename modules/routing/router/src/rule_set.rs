@@ -776,14 +776,6 @@ impl RuleSetItem {
         found
     }
 
-    pub fn needs(&self) -> crate::RuleNeeds {
-        self.sets
-            .iter()
-            .fold(crate::RuleNeeds::default(), |needs, set| {
-                needs.or(set.content.load().needs)
-            })
-    }
-
     pub fn uses(&self, tag: &str) -> bool {
         self.sets.iter().any(|set| set.tag == tag)
     }
