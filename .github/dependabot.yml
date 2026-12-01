@@ -14,3 +14,10 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /tests/e2e
+    schedule:
+      interval: monthly
+    groups:
+      docker:
+        patterns: ["*"]
