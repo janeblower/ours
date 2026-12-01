@@ -406,7 +406,6 @@ export const EN = {
 'Правила · симуляция explain': 'Rules · explain simulation',
 'сокращено': 'truncated',
 'показать': 'show',
-'Граф трассы': 'Trace graph',
 'Закрыть соединение': 'Close connection',
 'Домен, IP, вход, выход, правило': 'Domain, IP, inbound, outbound, rule',
 'Соединений по этому фильтру нет.': 'No connections match this filter.',
@@ -437,9 +436,8 @@ export const EN = {
 'включено': 'on',
 'выключено': 'off',
 'Граф трассы. Стрелки влево и вправо сдвигают граф.': 'Trace graph. The left and right arrows move it.',
-'Скрыть граф трассы': 'Hide the trace graph',
-'Свернуть панель': 'Fold the panel',
-'Развернуть панель': 'Unfold the panel',
+'Детали': 'Details',
+'Показать или скрыть панель деталей': 'Show or hide the details panel',
 };
 
 function saved() {

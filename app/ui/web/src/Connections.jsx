@@ -33,10 +33,8 @@ const KEYS = { destination: c => c.destination, route: c => c.chain.join(' → '
 export const [connFilter, setConnFilter] = createSignal('');
 export const [connMode, setConnMode] = createSignal('all');
 
-// Kept between connections: once opened, every trace is shown as a graph too.
-const [graph, setGraph] = createSignal(false);
-// The panel folds to a strip at the right edge, giving its width to the table.
-const [folded, setFolded] = createSignal(false);
+// The details panel can be hidden from the toolbar; the table then takes its width.
+const [details, setDetails] = createSignal(true);
 
 function Detail(props) {
   const c = () => props.c;
@@ -62,7 +60,7 @@ function Detail(props) {
   const close = () => action(async () => { await api('close', { id: c().id }); toast(T('Соединение закрывается')); });
   return (
     <div class="card drawer" id="connection-detail">
-      <header><h3 class="ell">{c().destination}</h3><span class="sp" /><button type="button" class="x" id="fold-detail" title={T('Свернуть панель')} aria-label={T('Свернуть панель')} onClick={() => setFolded(true)}>»</button><button type="button" class="x" aria-label={T('Закрыть панель')} onClick={() => selectedConn.set(null)}>✕</button></header>
+      <header><h3 class="ell">{c().destination}</h3><span class="sp" /><button type="button" class="x" aria-label={T('Закрыть панель')} onClick={() => selectedConn.set(null)}>✕</button></header>
       <div class="pad">
         <dl>
           <dt>{T('Маршрут')}</dt><dd><b>{routeText(c())}</b></dd>
@@ -83,7 +81,6 @@ function Detail(props) {
           <Show when={!decided() && c().chain.length}><li class="hit decision"><i>∗</i><span>{T('final — правила не совпали')}</span><span class="pill">{c().chain[0]}</span></li></Show>
         </ol>
         <div class="actions">
-          <button type="button" id="trace-graph" aria-pressed={String(graph())} onClick={() => setGraph(!graph())}>{T('Граф трассы')}</button>
           <button type="button" id="find-rule" onClick={findRule}>{T('В конфиге')}</button>
           <span class="sp" />
           <Show when={!c().closed && !c().synthetic}><button type="button" data-close={c().id} class="danger" onClick={close}>{T('Закрыть соединение')}</button></Show>
@@ -139,7 +136,6 @@ function TraceGraph(props) {
       <td colspan="4">
         <div class="tracebox" ref={el => root = el} tabindex="0" role="region" aria-label={T('Граф трассы. Стрелки влево и вправо сдвигают граф.')}
           innerHTML={html()} onPointerDown={down} onPointerMove={move} onPointerUp={() => { drag = null; }} onPointerCancel={() => { drag = null; }} onKeyDown={keys} onClick={click} />
-        <button type="button" class="x trace-close" aria-label={T('Скрыть граф трассы')} onClick={() => setGraph(false)}>✕</button>
       </td>
     </tr>
   );
@@ -172,8 +168,11 @@ export function Connections() {
             <button type="button" data-mode={k} class={{ on: connMode() === k }} aria-pressed={String(connMode() === k)} onClick={() => { setConnMode(k); setLimit(PAGE); }}>{name}</button>}</For>
         </div>
         <span id="connection-count" class="muted">{shown().length < rows().length ? T`${shown().length} из ${rows().length}` : rows().length}</span>
+        <button type="button" id="toggle-detail" class="tbtn" aria-pressed={String(details())} title={T('Показать или скрыть панель деталей')} onClick={() => setDetails(!details())}>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></svg>{T('Детали')}
+        </button>
       </div>
-      <div class={['split', { open: !!selected() && !folded(), folded: !!selected() && folded() }]}>
+      <div class={['split', { open: !!selected() && details() }]}>
         <div class="card conn-scroll">
           <table class="conn-table">
             <thead><tr><Th k="destination">{T('Назначение')}</Th><Th k="route">{T('Маршрут')}</Th><Th k="traffic" class="r">{T('Трафик')}</Th><Th k="time" class="r">{T('Время')}</Th></tr></thead>
@@ -186,20 +185,14 @@ export function Connections() {
                   <td class="r mono">{c().closed ? '—' : '↓ ' + bytes(c().down_rate || 0) + '/s'}<span class="sub">↑ {bytes(c().up)} · ↓ {bytes(c().down)}</span></td>
                   <td class="r" title={stateText(c())}>{duration(c().elapsed_ms)}<span class={['sub', { bad: failed(c()) }]}>{stateText(c())}</span></td>
                 </tr>
-                <Show when={graph() && selectedConn.get() === c().id}><TraceGraph c={c()} /></Show>
+                <Show when={selectedConn.get() === c().id}><TraceGraph c={c()} /></Show>
               </>)}</For>
             </tbody>
           </table>
           <Show when={shown().length < rows().length}><button type="button" id="connection-more" class="more" onClick={() => setLimit(limit() + PAGE)}>{T`Показать ещё ${Math.min(PAGE, rows().length - shown().length)}`}</button></Show>
         </div>
-        <Show when={selectedConn.get()}>
-          <Show when={selected()} fallback={<div class="card drawer pad" id="connection-detail">{T('Соединение вытеснено из ограниченной истории.')}</div>}>{c => (
-            <Show when={!folded()} fallback={
-              <button type="button" class="card drawer-tab" id="unfold-detail" title={T('Развернуть панель')} aria-label={T('Развернуть панель')} onClick={() => setFolded(false)}>
-                <span aria-hidden="true">«</span><span class="vert">{c().destination}</span>
-              </button>
-            }><Detail c={c()} /></Show>
-          )}</Show>
+        <Show when={selectedConn.get() && details()}>
+          <Show when={selected()} fallback={<div class="card drawer pad" id="connection-detail">{T('Соединение вытеснено из ограниченной истории.')}</div>}>{c => <Detail c={c()} />}</Show>
         </Show>
       </div>
     </Page>
