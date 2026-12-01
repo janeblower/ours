@@ -9,7 +9,7 @@ impl Prober {
     pub fn wake(&self) {
         match *self {}
     }
-    pub async fn check(&self, _group: Weak<Inner>) -> Result<Delays, String> {
+    pub fn check(&self, _group: Weak<Inner>) -> std::future::Ready<Result<Delays, String>> {
         match *self {}
     }
 }
