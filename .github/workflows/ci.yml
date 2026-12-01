@@ -76,12 +76,17 @@ jobs:
       # kTLS tests skip themselves without the `tls` module; with it they run.
       - run: sudo modprobe tls
       - run: python3 tests/run.py -- cargo build --workspace --all-targets
+      # OURS_EXPECT turns the skip of a listed capability into a failure.
       - run: python3 tests/run.py -- cargo test --workspace
+        env:
+          OURS_EXPECT: ktls,zerocopy
       # Heap allocations of fixed scenarios against app/allocs/allocs.toml. Built alone, not with
       # the workspace: unified features could take other code paths.
       - run: python3 tests/run.py -- cargo run -p ours-allocs
       # kTLS is unstable and out of the default build; its tests run apart so it does not rot.
       - run: python3 tests/run.py -- cargo test -p ours-mod-tls -p ours-tls13 -p ours-relay -p ours-mod-vless -p ours-mod-http --features unstable-ktls
+        env:
+          OURS_EXPECT: ktls,zerocopy
       - run: python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
