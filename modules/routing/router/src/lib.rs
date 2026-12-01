@@ -229,15 +229,24 @@ impl Groups {
         self.items.push((group, item));
     }
 
-    /// Which groups match (`evaluateGroups`), then whether every condition of its own does
-    /// (`evaluateForMerge`). Pre-matching for the legacy DNS mode leaves the destination
+    /// Whether every condition of its own matches (`evaluateForMerge`), then which groups do
+    /// (`evaluateGroups`). Pre-matching for the legacy DNS mode leaves the destination
     /// address conditions out and records them in `deferred` for the answer to decide.
+    ///
+    /// sing-box asks the groups first. The conditions have no side effects, and a rule whose own
+    /// condition fails matches nothing whatever its groups say, so asking the cheap ones first
+    /// changes only the cost.
     fn evaluate(
         &self,
         subject: &Subject<'_>,
         scope: Scope,
         deferred: &mut u8,
     ) -> Option<GroupMatch> {
+        for (group, item) in &self.items {
+            if matches!(group, Group::Each) && !item.matches(subject, scope) {
+                return None;
+            }
+        }
         let ignore = subject.ignores_destination_ip();
         let mut groups = GroupMatch::default();
         let (mut destination_ip, mut destination_address) = (false, false);
@@ -269,11 +278,6 @@ impl Groups {
         }
         if ignore && !scope.match_source && destination_ip && !destination_address {
             *deferred |= DESTINATION_ADDRESS;
-        }
-        for (group, item) in &self.items {
-            if matches!(group, Group::Each) && !item.matches(subject, scope) {
-                return None;
-            }
         }
         Some(groups)
     }
@@ -1064,5 +1068,220 @@ mod feature_tests {
             .err()
             .expect("omitted DNS condition must fail");
         assert!(error.contains("rule-dns"), "{error}");
+    }
+}
+
+#[cfg(all(test, feature = "rule-conditions"))]
+mod order_tests {
+    use std::net::SocketAddr;
+
+    use super::*;
+    use ours_api::{Destination, Network};
+
+    /// `Groups::evaluate` asking the groups before the conditions of their own, as sing-box does.
+    fn groups_first(
+        groups: &Groups,
+        subject: &Subject<'_>,
+        scope: Scope,
+        deferred: &mut u8,
+    ) -> Option<GroupMatch> {
+        let ignore = subject.ignores_destination_ip();
+        let mut matched = GroupMatch::default();
+        let (mut destination_ip, mut destination_address) = (false, false);
+        for (group, item) in &groups.items {
+            let bit = match group {
+                Group::Each => continue,
+                Group::SourceAddress => SOURCE_ADDRESS,
+                Group::SourcePort => SOURCE_PORT,
+                Group::DestinationAddress => {
+                    destination_address = true;
+                    DESTINATION_ADDRESS
+                }
+                Group::DestinationIp => {
+                    destination_ip = true;
+                    if scope.match_source {
+                        SOURCE_ADDRESS
+                    } else if ignore {
+                        continue;
+                    } else {
+                        DESTINATION_ADDRESS
+                    }
+                }
+                Group::DestinationPort => DESTINATION_PORT,
+            };
+            matched.required |= bit;
+            if matched.satisfied & bit == 0 && item.matches(subject, scope) {
+                matched.satisfied |= bit;
+            }
+        }
+        if ignore && !scope.match_source && destination_ip && !destination_address {
+            *deferred |= DESTINATION_ADDRESS;
+        }
+        for (group, item) in &groups.items {
+            if matches!(group, Group::Each) && !item.matches(subject, scope) {
+                return None;
+            }
+        }
+        Some(matched)
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+
+        fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+            of[self.below(of.len())]
+        }
+    }
+
+    const INBOUNDS: &[&str] = &["in", "lan", "vpn"];
+    const DOMAINS: &[&str] = &["a.example", "b.example", "example", "c.test"];
+    const CIDRS: &[&str] = &["10.0.0.0/8", "192.0.2.0/24", "2001:db8::/32", "0.0.0.0/0"];
+    const ADDRESSES: &[&str] = &["10.1.2.3", "192.0.2.7", "2001:db8::1", "203.0.113.5"];
+
+    fn rule(rng: &mut Rng, depth: usize) -> String {
+        if depth < 2 && rng.below(5) == 0 {
+            let members: Vec<String> = (0..1 + rng.below(3))
+                .map(|_| rule(rng, depth + 1))
+                .collect();
+            return format!(
+                r#"{{"type": "logical", "mode": "{}", "rules": [{}], "invert": {}}}"#,
+                rng.pick(&["and", "or"]),
+                members.join(", "),
+                rng.below(2) == 0
+            );
+        }
+        let mut fields = Vec::new();
+        while fields.is_empty() {
+            for kind in 0..11 {
+                if rng.below(4) != 0 {
+                    continue;
+                }
+                fields.push(match kind {
+                    0 => format!(r#""inbound": "{}""#, rng.pick(INBOUNDS)),
+                    1 => format!(r#""network": "{}""#, rng.pick(&["tcp", "udp"])),
+                    2 => format!(r#""protocol": "{}""#, rng.pick(&["tls", "http"])),
+                    3 => format!(r#""domain_suffix": "{}""#, rng.pick(DOMAINS)),
+                    4 => format!(r#""domain_keyword": "{}""#, rng.pick(&["a", "test"])),
+                    5 => format!(r#""ip_cidr": "{}""#, rng.pick(CIDRS)),
+                    6 => format!(r#""source_ip_cidr": "{}""#, rng.pick(CIDRS)),
+                    7 => format!(r#""port": {}"#, rng.pick(&["53", "443", "80"])),
+                    8 => format!(r#""port_range": "{}""#, rng.pick(&["1:100", "400:500"])),
+                    9 => format!(r#""source_port": {}"#, rng.pick(&["1000", "2000"])),
+                    _ => r#""ip_is_private": true"#.to_string(),
+                });
+            }
+        }
+        format!(
+            r#"{{{}, "invert": {}}}"#,
+            fields.join(", "),
+            rng.below(3) == 0
+        )
+    }
+
+    fn connection(rng: &mut Rng) -> Metadata {
+        let port = [53, 443, 80, 450][rng.below(4)];
+        let destination = if rng.below(2) == 0 {
+            Destination::Domain(rng.pick(DOMAINS).into(), port)
+        } else {
+            Destination::Socket(SocketAddr::new(rng.pick(ADDRESSES).parse().unwrap(), port))
+        };
+        let source = SocketAddr::new(
+            rng.pick(ADDRESSES).parse().unwrap(),
+            [1000, 2000][rng.below(2)],
+        );
+        let network = [Network::Tcp, Network::Udp][rng.below(2)];
+        let mut metadata = Metadata::new(
+            rng.pick(INBOUNDS).into(),
+            "test",
+            network,
+            source,
+            destination,
+        );
+        if rng.below(2) == 0 {
+            let learned = metadata.learn();
+            learned.protocol = Some("tls");
+            learned.domain = Some(rng.pick(DOMAINS).into());
+        }
+        metadata
+    }
+
+    fn every_groups<'a>(condition: &'a Condition, out: &mut Vec<&'a Groups>) {
+        match condition {
+            Condition::Default(groups) => out.push(groups),
+            Condition::Logical { rules, .. } => {
+                for rule in rules {
+                    every_groups(rule, out);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn own_conditions_first_change_no_answer() {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..2000 {
+            let rules: Vec<String> = (0..1 + rng.below(6))
+                .map(|_| {
+                    let body = rule(&mut rng, 0);
+                    format!(r#"{}, "outbound": "o"}}"#, &body[..body.len() - 1])
+                })
+                .collect();
+            let text = format!(r#"{{"route": {{"rules": [{}]}}}}"#, rules.join(", "));
+            let written: crate::options::RouteRules =
+                ours_codec::section(text.as_bytes(), "route").unwrap();
+            let compiled = compile(&written.rules, &Default::default()).unwrap();
+            let router = compiled.as_any().unwrap().downcast_ref::<Router>().unwrap();
+            let mut all = Vec::new();
+            for rule in &router.rules {
+                every_groups(&rule.condition, &mut all);
+            }
+            for _ in 0..8 {
+                let metadata = connection(&mut rng);
+                let query = ours_dns_types::rules::Query {
+                    metadata: Some(&metadata),
+                    domain: rng.pick(DOMAINS).to_string(),
+                    query_type: 1,
+                    ip_version: 0,
+                    client_subnet: None,
+                    dnssec: false,
+                    outbound: None,
+                };
+                let subjects = [
+                    Subject::Connection(&metadata),
+                    Subject::Query(Asked {
+                        query: &query,
+                        response: None,
+                        responses: Default::default(),
+                        from_response: false,
+                        ignore_destination_ip: true,
+                    }),
+                ];
+                for subject in &subjects {
+                    for groups in &all {
+                        for match_source in [false, true] {
+                            let scope = Scope {
+                                match_source,
+                                accept_empty: false,
+                            };
+                            let (mut old, mut new) = (0, 0);
+                            let want = groups_first(groups, subject, scope, &mut old);
+                            let got = groups.evaluate(subject, scope, &mut new);
+                            assert_eq!(
+                                want.map(|m| (m.required, m.satisfied, old)),
+                                got.map(|m| (m.required, m.satisfied, new)),
+                                "{text}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
