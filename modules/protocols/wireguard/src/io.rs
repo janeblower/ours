@@ -381,7 +381,7 @@ async fn read_tun(tun: &AsyncFd<OwnedFd>, buffer: &mut [u8]) -> io::Result<usize
 fn receive(
     socket: &UdpSocket,
     buffer: &mut [u8],
-    control: &mut [u8],
+    control: &mut udp::SegmentsControl,
 ) -> io::Result<(usize, SocketAddr, usize)> {
     let (len, source, segment) = udp::receive_segments(socket, buffer, control)?;
     Ok((len, unmapped(source), segment))
@@ -535,7 +535,7 @@ async fn receive_batch(
     shared: &Shared,
     socket: &UdpSocket,
     buffer: &mut [u8],
-    control: &mut [u8],
+    control: &mut udp::SegmentsControl,
 ) -> (usize, SocketAddr, usize) {
     loop {
         match socket

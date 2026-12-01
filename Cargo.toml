@@ -138,7 +138,6 @@ tikv-jemallocator = "0.7"
 tikv-jemalloc-sys = { version = "0.7", default-features = false }
 ml-kem = "0.3"
 ml-dsa = { version = "0.1.2", default-features = false }
-nix = { version = "0.32", default-features = false, features = ["socket", "net", "uio"] }
 socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1.54", features = ["rt", "net", "io-util", "time", "sync", "macros"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

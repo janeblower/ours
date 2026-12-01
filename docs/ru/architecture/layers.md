@@ -62,7 +62,7 @@ app/ours, app/ui          бинарник и Admin API/дашборд
 (`ours-yaml`, `ours-json`), кодек опций (`ours-codec`, `ours-codec-derive`), DNS-сообщения
 (`ours-dns-wire`), HTTP/2 и HTTP-клиент (`ours-h2`, `ours-http-client`), TLS 1.3 с REALITY и uTLS
 (`ours-tls13`, `ours-ktls-sys`), сниффинг (`ours-sniff`), формат `.srs` (`ours-srs`), сокеты Linux
-(`ours-net-sys`, `ours-net-info`), пулы буферов (`ours-bufpool`), журнал на диске (`ours-journal`),
+(`ours-net-sys`, `ours-sys`, `ours-net-info`), пулы буферов (`ours-bufpool`), журнал на диске (`ours-journal`),
 `ours-atomic64` и др. Подробно — [Библиотеки](libs/README.md).
 
 Правило: библиотека зависит только от других крейтов `libs/` (и внешних крейтов).

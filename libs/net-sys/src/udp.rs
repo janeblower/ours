@@ -1,20 +1,16 @@
-//! Bounded Linux UDP message batches. All syscalls and control messages use nix's safe API.
-use nix::{
-    libc,
-    sys::socket::{
-        self, ControlMessage, ControlMessageOwned, MsgFlags, MultiHeaders, SockaddrStorage,
-        setsockopt, sockopt,
-    },
-};
+//! Bounded Linux UDP message batches: `recvmmsg` and `recvmsg` through `ours-sys`, `sendmmsg`
+//! through rustix and `sendmsg` with its control message through socket2.
+use crate::cmsg;
+use socket2::{MsgHdr, SockAddr, SockRef};
 use std::{
     io::{self, IoSlice, IoSliceMut},
     net::SocketAddr,
-    os::fd::{AsFd, AsRawFd},
+    os::fd::AsFd,
     sync::OnceLock,
 };
 use tokio::{io::Interest, net::UdpSocket};
 
-pub const MAX_BATCH: usize = 64;
+pub const MAX_BATCH: usize = ours_sys::MAX_BATCH;
 pub const MAX_DATAGRAM: usize = 65535;
 /// A diagnostic switch for paired benchmarks; read once per process, not per packet.
 pub fn batch_size() -> usize {
@@ -46,124 +42,134 @@ pub struct Received {
 /// Enable ancillary destination information and GRO where supported. Original destination
 /// options remain the responsibility of the transparent socket constructor.
 pub fn configure(socket: &UdpSocket) {
-    let _ = setsockopt(socket, sockopt::Ipv4PacketInfo, &true);
-    let _ = setsockopt(socket, sockopt::Ipv6RecvPacketInfo, &true);
+    let _ = crate::set_int(socket, libc::IPPROTO_IP, libc::IP_PKTINFO, 1);
+    let _ = crate::set_int(socket, libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO, 1);
     if offloads_enabled() {
-        let _ = setsockopt(socket, sockopt::UdpGroSegment, &true);
+        let _ = enable_gro(socket);
     }
 }
 /// Turns UDP GRO on: what the socket receives may be several datagrams of one size joined.
 pub fn enable_gro(socket: &impl AsFd) -> io::Result<()> {
-    Ok(setsockopt(socket, sockopt::UdpGroSegment, &true)?)
+    crate::set_int(socket, libc::SOL_UDP, libc::UDP_GRO, 1)
 }
 
+/// The control buffer [`receive_segments`] reads into: room for the GRO segment size.
+pub type SegmentsControl = ours_sys::Control<{ cmsg::space(4) }>;
+
 /// The control buffer [`receive_segments`] reads into, to be kept from one call to the next.
-pub fn segments_control() -> Vec<u8> {
-    nix::cmsg_space!(libc::c_int)
+pub fn segments_control() -> SegmentsControl {
+    SegmentsControl::default()
 }
 
 /// Receives without waiting: the length, the source and, for datagrams UDP GRO joined, their
 /// size (zero for one datagram).
 pub fn receive_segments(
-    socket: &impl AsRawFd,
+    socket: &impl AsFd,
     buffer: &mut [u8],
-    control: &mut [u8],
+    control: &mut SegmentsControl,
 ) -> io::Result<(usize, SocketAddr, usize)> {
-    let mut slices = [IoSliceMut::new(buffer)];
-    let message = socket::recvmsg::<SockaddrStorage>(
-        socket.as_raw_fd(),
-        &mut slices,
-        Some(control),
-        MsgFlags::MSG_DONTWAIT,
-    )?;
-    let source =
-        message.address.as_ref().and_then(address).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "a datagram without a source")
-        })?;
-    let mut segment = 0;
-    for cmsg in message.cmsgs()? {
-        if let ControlMessageOwned::UdpGroSegments(size) = cmsg {
-            segment = usize::try_from(size).unwrap_or(0);
-        }
+    let message = ours_sys::recvmsg(socket, buffer, control, libc::MSG_DONTWAIT)?;
+    let source = message
+        .source
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a datagram without a source"))?;
+    let segment = cmsg::messages(&control.0[..message.control_len])
+        .filter(|&(level, kind, _)| level == libc::SOL_UDP && kind == libc::UDP_GRO)
+        .filter_map(|(_, _, data)| cmsg::int(data))
+        .last()
+        .map_or(0, |size| usize::try_from(size).unwrap_or(0));
+    Ok((message.len, source, segment))
+}
+
+/// The control message that asks UDP GSO to cut what is sent into datagrams of `size` bytes.
+fn gso_control(control: &mut [u8; cmsg::space(2)], size: u16) -> &[u8] {
+    let len = cmsg::put(
+        control,
+        libc::SOL_UDP,
+        libc::UDP_SEGMENT,
+        &size.to_ne_bytes(),
+    );
+    &control[..len]
+}
+
+/// `sendmsg` without waiting, with UDP GSO cutting the data into datagrams of `segment` bytes
+/// when it is given, and with any further `flags`.
+pub(crate) fn send_msg(
+    socket: &impl AsFd,
+    slices: &[IoSlice<'_>],
+    segment: Option<u16>,
+    to: Option<SocketAddr>,
+    flags: i32,
+) -> io::Result<usize> {
+    let mut control = [0; cmsg::space(2)];
+    let address = to.map(SockAddr::from);
+    let mut message = MsgHdr::new().with_buffers(slices);
+    if let Some(address) = &address {
+        message = message.with_addr(address);
     }
-    Ok((message.bytes, source, segment))
+    if let Some(size) = segment {
+        message = message.with_control(gso_control(&mut control, size));
+    }
+    SockRef::from(socket).sendmsg(&message, flags | libc::MSG_DONTWAIT)
 }
 
 /// Sends `slices` without waiting, as one datagram or, given `segment`, as datagrams of that
 /// many bytes but the last with UDP GSO.
 pub fn send_segments(
-    socket: &impl AsRawFd,
+    socket: &impl AsFd,
     slices: &[IoSlice<'_>],
     segment: Option<u16>,
     to: SocketAddr,
 ) -> io::Result<usize> {
-    let gso;
-    let messages: &[ControlMessage<'_>] = match segment {
-        Some(size) => {
-            gso = size;
-            &[ControlMessage::UdpGsoSegments(&gso)]
-        }
-        None => &[],
-    };
-    Ok(socket::sendmsg(
-        socket.as_raw_fd(),
-        slices,
-        messages,
-        MsgFlags::MSG_DONTWAIT,
-        Some(&SockaddrStorage::from(to)),
-    )?)
+    send_msg(socket, slices, segment, Some(to), 0)
 }
 
-fn address(addr: &SockaddrStorage) -> Option<SocketAddr> {
-    addr.as_sockaddr_in()
-        .map(|a| SocketAddr::V4((*a).into()))
-        .or_else(|| addr.as_sockaddr_in6().map(|a| SocketAddr::V6((*a).into())))
-}
-fn metadata(message: socket::RecvMsg<'_, '_, SockaddrStorage>) -> io::Result<Received> {
-    if message
-        .flags
-        .intersects(MsgFlags::MSG_TRUNC | MsgFlags::MSG_CTRUNC)
-    {
+/// Room for what [`configure`] and the transparent socket ask the kernel to tell of a datagram:
+/// its original destination, the address it came to and the GRO segment size.
+const CONTROL: usize = cmsg::space(28) + cmsg::space(12) + cmsg::space(20) + cmsg::space(4);
+
+fn metadata(message: &ours_sys::Message, control: &[u8]) -> io::Result<Received> {
+    if message.flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "truncated UDP packet or ancillary data",
         ));
     }
-    let source =
-        message.address.as_ref().and_then(address).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "UDP packet without a source")
-        })?;
+    let source = message
+        .source
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "UDP packet without a source"))?;
     let mut result = Received {
-        len: message.bytes,
+        len: message.len,
         source,
         original_destination: None,
         local_ip: None,
         segment_size: 0,
     };
-    for cmsg in message.cmsgs()? {
-        match cmsg {
-            ControlMessageOwned::Ipv4OrigDstAddr(a) => {
-                result.original_destination = Some(crate::tproxy::from_sockaddr_in(&a))
+    for (level, kind, data) in cmsg::messages(&control[..message.control_len]) {
+        match (level, kind) {
+            (libc::IPPROTO_IP, libc::IP_ORIGDSTADDR)
+            | (libc::IPPROTO_IPV6, libc::IPV6_ORIGDSTADDR) => {
+                result.original_destination = ours_sys::socket_addr(data)
             }
-            ControlMessageOwned::Ipv6OrigDstAddr(a) => {
-                result.original_destination = Some(crate::tproxy::from_sockaddr_in6(&a))
+            // `in_pktinfo`: the interface, the local address, then the header's destination.
+            (libc::IPPROTO_IP, libc::IP_PKTINFO) => {
+                if let Some(ip) = data.get(8..12).and_then(|ip| <[u8; 4]>::try_from(ip).ok()) {
+                    result.local_ip = Some(std::net::Ipv4Addr::from(ip).into());
+                }
             }
-            ControlMessageOwned::Ipv4PacketInfo(a) => {
-                result.local_ip =
-                    Some(std::net::Ipv4Addr::from(a.ipi_addr.s_addr.to_ne_bytes()).into())
+            (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO) => {
+                if let Some(ip) = data.get(..16).and_then(|ip| <[u8; 16]>::try_from(ip).ok()) {
+                    result.local_ip = Some(std::net::Ipv6Addr::from(ip).into());
+                }
             }
-            ControlMessageOwned::Ipv6PacketInfo(a) => {
-                result.local_ip = Some(std::net::Ipv6Addr::from(a.ipi6_addr.s6_addr).into())
-            }
-            ControlMessageOwned::UdpGroSegments(size) if size > 0 => {
-                result.segment_size = size as usize
-            }
-            ControlMessageOwned::UdpGroSegments(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "invalid UDP GRO segment size",
-                ));
-            }
+            (libc::SOL_UDP, libc::UDP_GRO) => match cmsg::int(data) {
+                Some(size) if size > 0 => result.segment_size = size as usize,
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid UDP GRO segment size",
+                    ));
+                }
+            },
             _ => {}
         }
     }
@@ -175,14 +181,6 @@ fn metadata(message: socket::RecvMsg<'_, '_, SockaddrStorage>) -> io::Result<Rec
     }
     Ok(result)
 }
-fn control_space() -> Vec<u8> {
-    nix::cmsg_space!(
-        libc::sockaddr_in6,
-        libc::in_pktinfo,
-        libc::in6_pktinfo,
-        libc::c_int
-    )
-}
 /// Receives up to the supplied number of full-size buffers; malformed datagrams are reported
 /// separately so one bad packet cannot discard valid neighbours. ENOSYS falls back to recvmsg.
 pub fn receive(
@@ -191,42 +189,36 @@ pub fn receive(
     batched: &mut bool,
 ) -> io::Result<Vec<io::Result<Received>>> {
     socket.try_io(Interest::READABLE, || {
+        let mut controls = [ours_sys::Control::<CONTROL>::default(); MAX_BATCH];
         if *batched && buffers.len() > 1 {
-            // Rebuild headers: recvmmsg overwrites msg_namelen/msg_controllen and nix has
-            // no public reset API. Reusing them could truncate a later IPv6 address or GRO cmsg.
-            let mut headers = MultiHeaders::<SockaddrStorage>::preallocate(
-                buffers.len().min(MAX_BATCH),
-                Some(control_space()),
-            );
-            let mut slices: Vec<_> = buffers.iter_mut().map(|b| [IoSliceMut::new(b)]).collect();
-            match socket::recvmmsg(
-                socket.as_raw_fd(),
-                &mut headers,
-                &mut slices,
-                MsgFlags::MSG_DONTWAIT,
-                None,
+            let mut messages = [ours_sys::Message::default(); MAX_BATCH];
+            match ours_sys::recvmmsg(
+                socket,
+                buffers,
+                &mut controls,
+                &mut messages,
+                libc::MSG_DONTWAIT,
             ) {
-                Ok(messages) => return Ok(messages.map(metadata).collect()),
-                Err(nix::errno::Errno::ENOSYS) => *batched = false,
-                Err(e) => return Err(e.into()),
+                Ok(count) => {
+                    return Ok(messages[..count]
+                        .iter()
+                        .zip(&controls)
+                        .map(|(message, control)| metadata(message, &control.0))
+                        .collect());
+                }
+                Err(error) if error.raw_os_error() == Some(libc::ENOSYS) => *batched = false,
+                Err(error) => return Err(error),
             }
         }
         let mut results = Vec::new();
+        let control = &mut controls[0];
         for buffer in buffers
             .iter_mut()
             .take(if *batched { MAX_BATCH } else { 1 })
         {
-            let mut control = control_space();
-            let mut slices = [IoSliceMut::new(buffer)];
-            match socket::recvmsg(
-                socket.as_raw_fd(),
-                &mut slices,
-                Some(&mut control),
-                MsgFlags::MSG_DONTWAIT,
-            ) {
-                Ok(message) => results.push(metadata(message)),
-                Err(nix::errno::Errno::EAGAIN) if !results.is_empty() => break,
-                Err(e) if results.is_empty() => return Err(e.into()),
+            match ours_sys::recvmsg(socket, buffer, control, libc::MSG_DONTWAIT) {
+                Ok(message) => results.push(metadata(&message, &control.0)),
+                Err(error) if results.is_empty() => return Err(error),
                 Err(_) => break,
             }
         }
@@ -310,17 +302,22 @@ fn send_inner(
                 }
             }
             let data = owned.expect("copying fallback retains the buffer");
-            let address = SockaddrStorage::from(destination);
-            match socket::sendmsg(
-                socket.as_raw_fd(),
+            match send_msg(
+                socket,
                 &[IoSlice::new(&data)],
-                &[ControlMessage::UdpGsoSegments(&size)],
-                MsgFlags::MSG_DONTWAIT,
-                Some(&address),
+                Some(size),
+                Some(destination),
+                0,
             ) {
                 Ok(_) => return Ok(equal),
-                Err(nix::errno::Errno::EAGAIN) => return Err(io::ErrorKind::WouldBlock.into()),
-                Err(nix::errno::Errno::EINTR) => return Err(io::ErrorKind::Interrupted.into()),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    return Err(error);
+                }
                 Err(_) => *gso = false, // Unsupported offload/route/MTU: retry the same bytes as datagrams.
             }
         }
@@ -346,25 +343,20 @@ fn send_inner(
             Err(e) => return Err(e.into()),
         }
     }
-    socket::sendto(
-        socket.as_raw_fd(),
-        packets[0].0,
-        &SockaddrStorage::from(packets[0].1),
-        MsgFlags::MSG_DONTWAIT,
-    )
-    .map(|_| 1)
-    .map_err(Into::into)
+    send_to(socket, packets[0].0, packets[0].1).map(|_| 1)
+}
+
+fn send_to(socket: &UdpSocket, packet: &[u8], to: SocketAddr) -> io::Result<usize> {
+    Ok(rustix::net::sendto(
+        socket,
+        packet,
+        rustix::net::SendFlags::DONTWAIT,
+        &to,
+    )?)
 }
 
 /// Immediate nonblocking send for a newly created reply socket which has not yet been
 /// polled by Tokio. The original scalar NAT reply path also sent directly on its fd.
 pub fn send_one(socket: &UdpSocket, packet: &[u8], destination: SocketAddr) -> io::Result<()> {
-    socket::sendto(
-        socket.as_raw_fd(),
-        packet,
-        &SockaddrStorage::from(destination),
-        MsgFlags::MSG_DONTWAIT,
-    )
-    .map(|_| ())
-    .map_err(Into::into)
+    send_to(socket, packet, destination).map(drop)
 }

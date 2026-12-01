@@ -19,12 +19,13 @@ calls. Each is an `ours-<name>` crate in `libs/<name>`.
 
 The workspace has `unsafe_code = "forbid"` (`[workspace.lints.rust]` of the root `Cargo.toml`); every
 library enables it through `[lints] workspace = true`. The exceptions are
-[`ours-ktls-sys`](ktls-sys.md), [`ours-tun-sys`](tun-sys.md) and `ours-alloc` (jemalloc's options and
-`mallctl`): they have their own `[lints]` without `forbid`,
+[`ours-ktls-sys`](ktls-sys.md), [`ours-tun-sys`](tun-sys.md), [`ours-sys`](sys.md) and `ours-alloc`
+(jemalloc's options and `mallctl`): they have their own `[lints]` without `forbid`,
 but with `unsafe_op_in_unsafe_fn = "deny"` and Clippy's `undocumented_unsafe_blocks = "deny"`.
 
-`ours-net-sys` is **not** an exception: system calls go through the safe wrappers of `nix`, `rustix` and
-`socket2`. Where a new API requires `unsafe`, the old safe one is kept: `watch.rs` registers the
+`ours-net-sys` is **not** an exception: system calls go through the safe wrappers of `rustix` and
+`socket2`, and the few they lack through `ours-sys`; control messages are read and written in safe
+code over bytes. Where a new API requires `unsafe`, the old safe one is kept: `watch.rs` registers the
 inotify fd through the deprecated `AsyncFd::new` (`#[allow(deprecated)]`), not through the `unsafe` replacement
 `register`. `ours-h2` and `ours-vlessenc` additionally
 write `#![forbid(unsafe_code)]` in `lib.rs`.
@@ -50,6 +51,7 @@ write `#![forbid(unsafe_code)]` in `lib.rs`.
 | [quinn-ext](quinn-ext.md) | what quinn lacks for hysteria/hysteria2/tuic |
 | [sniff](sniff.md) | detecting the protocol and domain from the first bytes |
 | [srs](srs.md) | the binary `.srs` rule-set format and its matchers |
+| [sys](sys.md) | `unsafe`: socket options by number, `recvmsg`/`recvmmsg` with control messages, a thread's CPU clock |
 | [tls13](tls13.md) | our own TLS 1.3: uTLS fingerprints, REALITY, kTLS, fragmentation |
 | [tun-sys](tun-sys.md) | `unsafe`: TUN device ioctls |
 | [vlessenc](vlessenc.md) | VLESS encryption (Xray): ML-KEM-768 + X25519 |

@@ -172,31 +172,28 @@ async fn a_full_socket_waits_after_a_completion_notice() {
 /// a full socket must still be waited for, not retried until the budget runs out.
 #[tokio::test(flavor = "current_thread")]
 async fn a_full_socket_waits_with_a_notice_queued() {
-    use nix::sys::socket::{self, MsgFlags};
-    use nix::{libc, setsockopt_impl, sockopt_impl};
     use ours_net_sys::zerocopy::Writable;
-    use std::os::fd::AsRawFd;
     use std::task::Poll;
-    sockopt_impl!(ZeroCopy, SetOnly, libc::SOL_SOCKET, libc::SO_ZEROCOPY, bool);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let socket = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
         .await
         .unwrap();
     let (mut peer, _) = listener.accept().unwrap();
-    if socket::setsockopt(&socket, ZeroCopy, &true).is_err() {
+    if ours_sys::setsockopt(
+        &socket,
+        libc::SOL_SOCKET,
+        libc::SO_ZEROCOPY,
+        &1i32.to_ne_bytes(),
+    )
+    .is_err()
+    {
         return;
     }
     // Nobody drains the error queue of this socket: the notice of this send stays queued.
     let data = vec![1u8; 4096];
-    let flags = MsgFlags::MSG_DONTWAIT | MsgFlags::from_bits_retain(libc::MSG_ZEROCOPY);
-    let sent = socket::sendmsg::<()>(
-        socket.as_raw_fd(),
-        &[io::IoSlice::new(&data)],
-        &[],
-        flags,
-        None,
-    )
-    .unwrap();
+    let sent = socket2::SockRef::from(&socket)
+        .send_with_flags(&data, libc::MSG_DONTWAIT | libc::MSG_ZEROCOPY)
+        .unwrap();
     assert_eq!(sent, data.len());
     std::io::Read::read_exact(&mut peer, &mut vec![0; data.len()]).unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;

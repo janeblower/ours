@@ -112,6 +112,13 @@ gobwas/ws
   MIT, LICENSES/gobwas-ws.txt
   WebSocket framing in modules/transports/ws.
 
+nix
+  https://github.com/nix-rust/nix
+  Copyright (c) 2015 Carl Lerche + nix-rust Authors
+  MIT, LICENSES/nix.txt
+  The socket option, recvmsg and recvmmsg calls of libs/sys and the control messages of
+  libs/net-sys/src/cmsg.rs, which replace what ours took from the nix crate.
+
 
 Files that follow Xray-core and REALITY
 ---------------------------------------

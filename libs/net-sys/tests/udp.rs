@@ -80,21 +80,12 @@ async fn gro_gso_and_original_destination_control_messages_preserve_boundaries()
         let receiver = UdpSocket::bind(bind).await.unwrap();
         let destination = receiver.local_addr().unwrap();
         udp::configure(&receiver);
-        if destination.is_ipv4() {
-            nix::sys::socket::setsockopt(
-                &receiver,
-                nix::sys::socket::sockopt::Ipv4OrigDstAddr,
-                &true,
-            )
-            .unwrap();
+        let (level, name) = if destination.is_ipv4() {
+            (libc::IPPROTO_IP, libc::IP_RECVORIGDSTADDR)
         } else {
-            nix::sys::socket::setsockopt(
-                &receiver,
-                nix::sys::socket::sockopt::Ipv6OrigDstAddr,
-                &true,
-            )
-            .unwrap();
-        }
+            (libc::IPPROTO_IPV6, libc::IPV6_RECVORIGDSTADDR)
+        };
+        ours_sys::setsockopt(&receiver, level, name, &1i32.to_ne_bytes()).unwrap();
         let data: Vec<Vec<u8>> = (0..16).map(|i| vec![i; 1200]).collect();
         let packets: Vec<_> = data.iter().map(|p| (p.as_slice(), destination)).collect();
         sender.writable().await.unwrap();

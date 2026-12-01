@@ -85,10 +85,8 @@ async fn sockets_carry_the_own_mark_of_their_options() {
     };
     own_mark.set(0x40);
     let mark = |options: &SocketOptions| {
-        ours_net_sys::bind_udp_in(options, None, Some(Family::V4)).map(|(socket, _)| {
-            nix::sys::socket::getsockopt(&socket, nix::sys::socket::sockopt::Mark)
-                .unwrap_or_default()
-        })
+        ours_net_sys::bind_udp_in(options, None, Some(Family::V4))
+            .map(|(socket, _)| socket2::SockRef::from(&socket).mark().unwrap_or_default())
     };
     match (mark(&options), mark(&other)) {
         (Ok(marked), Ok(plain)) => assert_eq!((marked, plain), (0x41, 0x1)),

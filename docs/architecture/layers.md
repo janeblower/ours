@@ -62,7 +62,7 @@ Reusable parts with no notion of "connection", "inbound" or "sing-box configurat
 (`ours-yaml`, `ours-json`), the option codec (`ours-codec`, `ours-codec-derive`), DNS messages
 (`ours-dns-wire`), HTTP/2 and an HTTP client (`ours-h2`, `ours-http-client`), TLS 1.3 with REALITY and uTLS
 (`ours-tls13`, `ours-ktls-sys`), sniffing (`ours-sniff`), the `.srs` format (`ours-srs`), Linux sockets
-(`ours-net-sys`, `ours-net-info`), buffer pools (`ours-bufpool`), an on-disk journal (`ours-journal`),
+(`ours-net-sys`, `ours-sys`, `ours-net-info`), buffer pools (`ours-bufpool`), an on-disk journal (`ours-journal`),
 `ours-atomic64` and others. In detail — [Libraries](libs/README.md).
 
 Rule: a library depends only on other `libs/` crates (and external crates).

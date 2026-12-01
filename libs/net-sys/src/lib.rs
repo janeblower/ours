@@ -1,7 +1,7 @@
 //! Linux sockets beyond what tokio opens by itself.
 //!
-//! Every socket here is set up through socket2, nix and rustix, which keep the system calls behind
-//! safe interfaces, and then handed to tokio.
+//! Every socket here is set up through socket2 and rustix, which keep the system calls behind safe
+//! interfaces, and `ours-sys` for the few they lack, and then handed to tokio.
 
 // Every layer above reaches the kernel through this crate, so this is where another target stops.
 #[cfg(not(target_os = "linux"))]
@@ -10,6 +10,7 @@ compile_error!(
 );
 
 pub mod batch;
+mod cmsg;
 pub mod netns;
 pub mod retry;
 pub mod splice;
@@ -53,9 +54,6 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsFd, OwnedFd};
 use std::time::Duration;
 
-use nix::libc;
-use nix::sys::socket::{SetSockOpt, sockopt};
-use nix::{getsockopt_impl, setsockopt_impl, sockopt_impl};
 use socket2::{Domain, Protocol, Socket, TcpKeepalive, Type};
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 
@@ -65,17 +63,18 @@ const TCP_KEEP_ALIVE_IDLE: Duration = Duration::from_secs(5 * 60);
 const TCP_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(75);
 /// The queue of half-open connections a listening socket may carry over TFO, the same backlog
 /// `listen` is given.
-const TCP_FASTOPEN_QUEUE: libc::c_int = 1024;
+const TCP_FASTOPEN_QUEUE: i32 = 1024;
 
-sockopt_impl!(
-    /// `TCP_FASTOPEN`: the backlog of connections a listening socket may accept with data
-    /// already in the handshake.
-    TcpFastOpen,
-    Both,
-    libc::IPPROTO_TCP,
-    libc::TCP_FASTOPEN,
-    libc::c_int
-);
+/// An `int` socket option, which is what most of them take.
+pub(crate) fn set_int(socket: impl AsFd, level: i32, name: i32, value: i32) -> io::Result<()> {
+    ours_sys::setsockopt(socket, level, name, &value.to_ne_bytes())
+}
+
+fn int(socket: impl AsFd, level: i32, name: i32) -> io::Result<i32> {
+    let mut value = [0; 4];
+    ours_sys::getsockopt(socket, level, name, &mut value)?;
+    Ok(i32::from_ne_bytes(value))
+}
 
 /// Which side of a TCP connection a socket will take, as the options differ.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -229,9 +228,10 @@ impl SocketOptions {
         if self.bind_address_no_port && role == Some(TcpRole::Connect) {
             // `IP_BIND_ADDRESS_NO_PORT`, as sing-box sets it: only for TCP, and a kernel without
             // it is not a failure, since the option only saves the port for connect time.
-            match sockopt::IpBindAddressNoPort.set(socket, &true) {
-                Err(nix::errno::Errno::ENOPROTOOPT | nix::errno::Errno::EINVAL) | Ok(()) => {}
-                Err(error) => return Err(error.into()),
+            match set_int(socket, libc::IPPROTO_IP, libc::IP_BIND_ADDRESS_NO_PORT, 1) {
+                Err(error)
+                    if matches!(error.raw_os_error(), Some(libc::ENOPROTOOPT | libc::EINVAL)) => {}
+                result => result?,
             }
         }
         if self.reuse_addr {
@@ -246,8 +246,15 @@ impl SocketOptions {
             // The two sides name the same feature, but only the listener takes a backlog.
             if self.tcp_fast_open {
                 match role {
-                    TcpRole::Listen => TcpFastOpen.set(socket, &TCP_FASTOPEN_QUEUE)?,
-                    TcpRole::Connect => sockopt::TcpFastOpenConnect.set(socket, &true)?,
+                    TcpRole::Listen => set_int(
+                        socket,
+                        libc::IPPROTO_TCP,
+                        libc::TCP_FASTOPEN,
+                        TCP_FASTOPEN_QUEUE,
+                    )?,
+                    TcpRole::Connect => {
+                        set_int(socket, libc::IPPROTO_TCP, libc::TCP_FASTOPEN_CONNECT, 1)?
+                    }
                 }
             }
         }
@@ -492,11 +499,7 @@ pub fn set_thread_affinity(id: Option<i32>, cpus: &[usize]) -> io::Result<()> {
 
 /// The CPU time the thread `id` of this process has used.
 pub fn thread_cpu_time(id: i32) -> io::Result<std::time::Duration> {
-    // The clock of one thread, as glibc's pthread_getcpuclockid makes it: the inverted thread id
-    // above CPUCLOCK_PERTHREAD_MASK | CPUCLOCK_SCHED.
-    let clock = nix::time::ClockId::from_raw((!id << 3) | 6);
-    let time = nix::time::clock_gettime(clock)?;
-    Ok(std::time::Duration::from(time))
+    ours_sys::thread_cpu_time(id)
 }
 
 fn new_socket(
@@ -809,62 +812,55 @@ pub struct BrutalParams {
     pub cwnd_gain: u32,
 }
 
-const TCP_BRUTAL_PARAMS: libc::c_int = 23301;
+const TCP_BRUTAL_PARAMS: i32 = 23301;
 
-nix::sockopt_impl!(
-    TcpBrutalParams,
-    SetOnly,
-    libc::IPPROTO_TCP,
-    TCP_BRUTAL_PARAMS,
-    BrutalParams
-);
+impl BrutalParams {
+    /// The structure as the kernel reads it, padding included.
+    fn bytes(&self) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&self.rate.to_ne_bytes());
+        bytes[8..12].copy_from_slice(&self.cwnd_gain.to_ne_bytes());
+        bytes
+    }
+}
 
 /// Hands the socket's congestion control to TCP Brutal at `rate` bytes per second, as sing-mux
 /// does; the cwnd gain is Hysteria 2's default.
 pub fn set_tcp_brutal(socket: &impl AsFd, rate: u64) -> io::Result<()> {
-    nix::sys::socket::setsockopt(socket, sockopt::TcpCongestion, &std::ffi::OsString::from("brutal")).map_err(|error| {
+    rustix::net::sockopt::set_tcp_congestion(socket, "brutal").map_err(|error| {
         io::Error::new(
             io::Error::from(error).kind(),
             format!("setsockopt IPPROTO_TCP TCP_CONGESTION brutal: {error}: please make sure you have installed the tcp-brutal kernel module"),
         )
     })?;
-    nix::sys::socket::setsockopt(
+    let params = BrutalParams {
+        rate,
+        cwnd_gain: 20,
+    };
+    ours_sys::setsockopt(
         socket,
-        TcpBrutalParams,
-        &BrutalParams {
-            rate,
-            cwnd_gain: 20,
-        },
+        libc::IPPROTO_TCP,
+        TCP_BRUTAL_PARAMS,
+        &params.bytes(),
     )
     .map_err(|error| {
         io::Error::new(
-            io::Error::from(error).kind(),
+            error.kind(),
             format!("setsockopt IPPROTO_TCP TCP_BRUTAL_PARAMS: {error}"),
         )
     })
 }
 
-sockopt_impl!(
-    ReceiveLowWater,
-    Both,
-    libc::SOL_SOCKET,
-    libc::SO_RCVLOWAT,
-    libc::c_int
-);
-
 /// `SO_RCVLOWAT`: a TCP socket is readable once it holds `bytes`, or its peer has closed.
 pub fn set_receive_low_water(socket: &impl AsFd, bytes: usize) -> io::Result<()> {
-    let bytes = libc::c_int::try_from(bytes).unwrap_or(libc::c_int::MAX);
-    Ok(nix::sys::socket::setsockopt(
-        socket,
-        ReceiveLowWater,
-        &bytes,
-    )?)
+    let bytes = i32::try_from(bytes).unwrap_or(i32::MAX);
+    set_int(socket, libc::SOL_SOCKET, libc::SO_RCVLOWAT, bytes)
 }
 
 pub fn receive_low_water(socket: &impl AsFd) -> io::Result<usize> {
-    use nix::sys::socket::GetSockOpt;
-    Ok(ReceiveLowWater.get(socket)?.try_into().unwrap_or(0))
+    Ok(int(socket, libc::SOL_SOCKET, libc::SO_RCVLOWAT)?
+        .try_into()
+        .unwrap_or(0))
 }
 
 /// Copies what the socket holds without taking it and without waiting.
@@ -898,7 +894,6 @@ pub fn original_destination(stream: &TcpStream) -> io::Result<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nix::sys::socket::GetSockOpt;
 
     fn socket(options: &SocketOptions, role: TcpRole) -> Socket {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
@@ -960,11 +955,14 @@ mod tests {
             ..SocketOptions::default()
         };
         let listener = socket(&options, TcpRole::Listen);
-        assert_eq!(TcpFastOpen.get(&listener).unwrap(), TCP_FASTOPEN_QUEUE);
-        assert!(
-            sockopt::TcpFastOpenConnect
-                .get(&socket(&options, TcpRole::Connect))
-                .unwrap()
+        assert_eq!(
+            int(&listener, libc::IPPROTO_TCP, libc::TCP_FASTOPEN).unwrap(),
+            TCP_FASTOPEN_QUEUE
+        );
+        let connect = socket(&options, TcpRole::Connect);
+        assert_eq!(
+            int(&connect, libc::IPPROTO_TCP, libc::TCP_FASTOPEN_CONNECT).unwrap(),
+            1
         );
     }
 

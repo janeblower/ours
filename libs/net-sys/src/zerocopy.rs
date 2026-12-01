@@ -1,15 +1,11 @@
 //! Owned TCP/UDP zerocopy writes. The completion collector, not the sending task, owns buffers
 //! until Linux releases them. Shared UDP sockets share one ID sequence via SO_COOKIE.
-use nix::{
-    libc,
-    sys::socket::{self, ControlMessage, ControlMessageOwned, MsgFlags, SockaddrStorage},
-};
-use nix::{setsockopt_impl, sockopt_impl};
+use crate::cmsg;
 use std::{
     collections::{BTreeMap, HashMap},
-    io::{self, IoSlice, IoSliceMut},
+    io::{self, IoSlice},
     net::SocketAddr,
-    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
     sync::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering},
@@ -21,7 +17,6 @@ use std::{
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::net::{TcpStream, UdpSocket};
-sockopt_impl!(ZeroCopy, SetOnly, libc::SOL_SOCKET, libc::SO_ZEROCOPY, bool);
 // Linux UAPI linux/errqueue.h (not exported by the current libc crate).
 const ORIGIN_ZEROCOPY: u8 = 5;
 const CODE_COPIED: u8 = 1;
@@ -206,51 +201,67 @@ impl Drop for State {
 }
 impl State {
     fn drain(&mut self) {
-        for err in drain(self.socket.as_fd()) {
-            self.completed(&err);
-        }
-    }
-    fn completed(&mut self, err: &libc::sock_extended_err) {
-        if err.ee_errno != 0 || err.ee_origin != ORIGIN_ZEROCOPY {
-            return;
-        }
-        if err.ee_code == CODE_COPIED && !forced() {
-            self.identity.enabled.store(false, Ordering::Relaxed); // Loopback and copying routes should use ordinary writes after this probe.
-            self.stats.copied = true;
-        }
-        let before = self.pending.len();
-        self.pending
-            .retain(|id, _| id.wrapping_sub(err.ee_info) > err.ee_data.wrapping_sub(err.ee_info));
-        self.stats.completed += (before - self.pending.len()) as u64;
+        let State {
+            socket,
+            pending,
+            identity,
+            stats,
+            ..
+        } = self;
+        drain(socket.as_fd(), |done| {
+            if done.errno != 0 || done.origin != ORIGIN_ZEROCOPY {
+                return;
+            }
+            if done.code == CODE_COPIED && !forced() {
+                identity.enabled.store(false, Ordering::Relaxed); // Loopback and copying routes should use ordinary writes after this probe.
+                stats.copied = true;
+            }
+            let before = pending.len();
+            pending.retain(|id, _| id.wrapping_sub(done.info) > done.data.wrapping_sub(done.info));
+            stats.completed += (before - pending.len()) as u64;
+        });
     }
 }
-/// Reads the socket's error queue empty; the extended errors it held.
-fn drain(socket: BorrowedFd<'_>) -> Vec<libc::sock_extended_err> {
-    let mut errors = Vec::new();
-    loop {
-        let mut byte = [0];
-        let mut iov = [IoSliceMut::new(&mut byte)];
-        let mut control = nix::cmsg_space!(libc::sock_extended_err, libc::sockaddr_in6);
-        let message = match socket::recvmsg::<SockaddrStorage>(
-            socket.as_raw_fd(),
-            &mut iov,
-            Some(&mut control),
-            MsgFlags::MSG_ERRQUEUE | MsgFlags::MSG_DONTWAIT,
-        ) {
-            Ok(message) => message,
-            Err(_) => return errors,
-        };
-        if message.flags.contains(MsgFlags::MSG_CTRUNC) {
-            continue;
-        }
-        let Ok(messages) = message.cmsgs() else {
-            continue;
-        };
-        for message in messages {
-            if let ControlMessageOwned::Ipv4RecvErr(err, _)
-            | ControlMessageOwned::Ipv6RecvErr(err, _) = message
+/// What `struct sock_extended_err` of linux/errqueue.h tells: for a zerocopy completion, the
+/// range of send IDs from `info` to `data` and whether the kernel copied after all.
+struct Completion {
+    errno: u32,
+    origin: u8,
+    code: u8,
+    info: u32,
+    data: u32,
+}
+impl Completion {
+    fn parse(bytes: &[u8]) -> Option<Completion> {
+        let word = |at: usize| Some(u32::from_ne_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+        Some(Completion {
+            errno: word(0)?,
+            origin: *bytes.get(4)?,
+            code: *bytes.get(6)?,
+            info: word(8)?,
+            data: word(12)?,
+        })
+    }
+}
+/// Reads the socket's error queue empty, handing each extended error it held to `completed`.
+fn drain(socket: BorrowedFd<'_>, mut completed: impl FnMut(Completion)) {
+    // The extended error and the offender's address, `sockaddr_in6` at most, and a spare message.
+    let mut control = ours_sys::Control::<{ cmsg::space(16 + 28) + cmsg::space(28) }>::default();
+    let mut byte = [0];
+    // A truncated control message still holds the extended error, which comes first.
+    while let Ok(message) = ours_sys::recvmsg(
+        socket,
+        &mut byte,
+        &mut control,
+        libc::MSG_ERRQUEUE | libc::MSG_DONTWAIT,
+    ) {
+        for (level, kind, data) in cmsg::messages(&control.0[..message.control_len]) {
+            if matches!(
+                (level, kind),
+                (libc::SOL_IP, libc::IP_RECVERR) | (libc::SOL_IPV6, libc::IPV6_RECVERR)
+            ) && let Some(done) = Completion::parse(data)
             {
-                errors.push(err);
+                completed(done);
             }
         }
     }
@@ -323,7 +334,7 @@ fn state(socket: &impl AsFd) -> io::Result<Shared> {
     if !identity.enabled.load(Ordering::Relaxed) {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    socket::setsockopt(socket, ZeroCopy, &true)?;
+    crate::set_int(socket, libc::SOL_SOCKET, libc::SO_ZEROCOPY, 1)?;
     let stream = rustix::net::sockopt::socket_type(socket)
         .is_ok_and(|kind| kind == rustix::net::SocketType::STREAM);
     let shared = Arc::new(Mutex::new(State {
@@ -374,7 +385,7 @@ impl Cache {
             }
         })
     }
-    /// Probe through safe nix sockopt wrappers. A known copying route stays disabled.
+    /// Probes the socket once. A known copying route stays disabled.
     pub fn prepare(&mut self, socket: &impl AsFd) -> bool {
         if !enabled() {
             return false;
@@ -476,26 +487,22 @@ impl Cache {
         // Account all the data offered even for a partial write; accounting shared references
         // twice is conservative and keeps cancellation memory bounded process-wide.
         let reservation = Reservation::new(length)?;
-        let address = destination.map(SockaddrStorage::from);
-        let control: Vec<_> = segment_size
-            .as_ref()
-            .map(ControlMessage::UdpGsoSegments)
-            .into_iter()
-            .collect();
-        let flags = MsgFlags::MSG_DONTWAIT | MsgFlags::from_bits_retain(libc::MSG_ZEROCOPY);
-        let sent = match socket::sendmsg(
-            state.socket.as_raw_fd(),
+        let sent = match crate::udp::send_msg(
+            &state.socket,
             iov,
-            &control,
-            flags,
-            address.as_ref(),
+            segment_size,
+            destination,
+            libc::MSG_ZEROCOPY,
         ) {
             Ok(sent) => sent,
             Err(error) => {
-                if !matches!(error, nix::errno::Errno::EAGAIN | nix::errno::Errno::EINTR) {
+                if !matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) {
                     state.identity.enabled.store(false, Ordering::Relaxed);
                 }
-                return Err(error.into());
+                return Err(error);
             }
         };
         if sent == 0 {
@@ -624,7 +631,7 @@ impl Writable {
             });
             match state {
                 Some(shared) => shared.lock().unwrap_or_else(|p| p.into_inner()).drain(),
-                None => drop(drain(socket)),
+                None => drain(socket, drop),
             }
             self.waiter = None;
         }

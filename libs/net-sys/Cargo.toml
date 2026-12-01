@@ -14,9 +14,10 @@ targets = ["x86_64-unknown-linux-gnu"]
 
 [dependencies]
 bytes.workspace = true
-nix = { workspace = true, features = ["time"] }
+libc.workspace = true
 rustix = { workspace = true, features = ["fs", "net", "process"] }
 ours-bufpool.workspace = true
+ours-sys.workspace = true
 socket2.workspace = true
 tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }

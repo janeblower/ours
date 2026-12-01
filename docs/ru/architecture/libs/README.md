@@ -19,12 +19,13 @@
 
 В workspace `unsafe_code = "forbid"` (`[workspace.lints.rust]` корневого `Cargo.toml`); каждая
 библиотека подключает его через `[lints] workspace = true`. Исключения —
-[`ours-ktls-sys`](ktls-sys.md), [`ours-tun-sys`](tun-sys.md) и `ours-alloc` (настройки jemalloc и
-`mallctl`): у них свои `[lints]` без `forbid`,
+[`ours-ktls-sys`](ktls-sys.md), [`ours-tun-sys`](tun-sys.md), [`ours-sys`](sys.md) и `ours-alloc`
+(настройки jemalloc и `mallctl`): у них свои `[lints]` без `forbid`,
 но с `unsafe_op_in_unsafe_fn = "deny"` и Clippy `undocumented_unsafe_blocks = "deny"`.
 
-`ours-net-sys` **не** исключение: системные вызовы идут через безопасные обёртки `nix`, `rustix` и
-`socket2`. Где новый API требует `unsafe`, оставлен старый безопасный: `watch.rs` регистрирует
+`ours-net-sys` **не** исключение: системные вызовы идут через безопасные обёртки `rustix` и
+`socket2`, а немногие недостающие — через `ours-sys`; управляющие сообщения читаются и пишутся
+безопасным кодом над байтами. Где новый API требует `unsafe`, оставлен старый безопасный: `watch.rs` регистрирует
 inotify-fd через устаревший `AsyncFd::new` (`#[allow(deprecated)]`), а не через `unsafe`-замену
 `register`. `ours-h2` и `ours-vlessenc` дополнительно
 пишут `#![forbid(unsafe_code)]` в `lib.rs`.
@@ -50,6 +51,7 @@ inotify-fd через устаревший `AsyncFd::new` (`#[allow(deprecated)]
 | [quinn-ext](quinn-ext.md) | то, чего не хватает quinn для hysteria/hysteria2/tuic |
 | [sniff](sniff.md) | определение протокола и домена по первым байтам |
 | [srs](srs.md) | бинарный формат rule-set `.srs` и его матчеры |
+| [sys](sys.md) | `unsafe`: опции сокета по номеру, `recvmsg`/`recvmmsg` с управляющими сообщениями, CPU-часы потока |
 | [tls13](tls13.md) | свой TLS 1.3: uTLS-отпечатки, REALITY, kTLS, фрагментация |
 | [tun-sys](tun-sys.md) | `unsafe`: ioctl TUN-устройства |
 | [vlessenc](vlessenc.md) | шифрование VLESS (Xray): ML-KEM-768 + X25519 |
