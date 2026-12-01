@@ -25,8 +25,7 @@ async fn a_route_that_copies_falls_back_to_writes() {
         return;
     }
     let (near, mut far) = tcp_pair().await;
-    if !zerocopy::Cache::default().prepare(&near) {
-        eprintln!("skipped: the kernel takes no MSG_ZEROCOPY on TCP");
+    if !ours_testkit::skip_unless("zerocopy", zerocopy::Cache::default().prepare(&near)) {
         return;
     }
     let cookie = zerocopy::cookie(&near).unwrap();

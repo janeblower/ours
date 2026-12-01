@@ -276,6 +276,22 @@ pub fn hostile_inputs(frame: &[u8], mut parse: impl FnMut(&[u8])) {
     }
 }
 
+/// Whether a test needing `capability` should run. A test that cannot run is skipped, unless
+/// `OURS_EXPECT` (comma-separated capability names) says the environment must provide it: then
+/// a silent skip would let a broken runner go green, so this panics.
+pub fn skip_unless(capability: &str, available: bool) -> bool {
+    if available {
+        return true;
+    }
+    let expected = std::env::var("OURS_EXPECT").unwrap_or_default();
+    assert!(
+        !expected.split(',').any(|name| name.trim() == capability),
+        "`{capability}` is unavailable, but OURS_EXPECT lists it"
+    );
+    eprintln!("skipping: `{capability}` is unavailable");
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

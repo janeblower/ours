@@ -23,14 +23,7 @@ fn text(name: &str) -> String {
 /// The `tls` module is loaded, or the kernel here has none and the tests that need it are
 /// skipped rather than failed: `modprobe tls` needs root, which a test run may not have.
 fn kernel() -> bool {
-    static LOADED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *LOADED.get_or_init(|| {
-        let module = Path::new("/sys/module/tls").exists();
-        if !module {
-            eprintln!("skipping: the kernel module `tls` is not loaded");
-        }
-        module
-    })
+    ours_testkit::skip_unless("ktls", Path::new("/sys/module/tls").exists())
 }
 
 /// Whether the kernel re-keys a TLS 1.3 connection, which Linux 6.14 introduced;

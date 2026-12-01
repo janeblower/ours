@@ -327,8 +327,7 @@ fn extent(extent: zerocopy::Extent) -> MutexGuard<'static, ()> {
 fn each_form_sends_into_a_socket_by_zerocopy_as_far_as_set() {
     let _extent = extent(zerocopy::Extent::Basic);
     runtime(2).block_on(async {
-        if !zerocopy_available().await {
-            eprintln!("skipped: the kernel takes no MSG_ZEROCOPY on TCP");
+        if !ours_testkit::skip_unless("zerocopy", zerocopy_available().await) {
             return;
         }
         let data = Rng(7).bytes(1024 * 1024);
@@ -365,8 +364,7 @@ fn each_form_sends_into_a_socket_by_zerocopy_as_far_as_set() {
 fn all_the_way_two_sends_wait_with_the_kernel_at_most() {
     let _extent = extent(zerocopy::Extent::All);
     runtime(2).block_on(async {
-        if !zerocopy_available().await {
-            eprintln!("skipped: the kernel takes no MSG_ZEROCOPY on TCP");
+        if !ours_testkit::skip_unless("zerocopy", zerocopy_available().await) {
             return;
         }
         let data = Rng(13).bytes(8 * 1024 * 1024);
@@ -413,8 +411,7 @@ fn a_buffer_left_with_the_kernel_is_not_reused_before_it_is_done() {
     let _extent = extent(zerocopy::Extent::Basic);
     // One thread: the relay takes its buffers on this one, where the pool counts them.
     runtime(1).block_on(async {
-        if !zerocopy_available().await {
-            eprintln!("skipped: the kernel takes no MSG_ZEROCOPY on TCP");
+        if !ours_testkit::skip_unless("zerocopy", zerocopy_available().await) {
             return;
         }
         let pool = ours_bufpool::stream_pool();

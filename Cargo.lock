@@ -1549,6 +1549,7 @@ dependencies = [
  "ours-ktls-sys",
  "ours-net-sys",
  "ours-quic",
+ "ours-testkit",
  "ours-tls-options",
  "ours-tls13",
  "rand_core",

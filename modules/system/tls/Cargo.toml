@@ -36,6 +36,7 @@ ours-tls13 = { workspace = true, features = ["fixtures"] }
 rand_core.workspace = true
 getrandom.workspace = true
 ours-ktls-sys.workspace = true
+ours-testkit.workspace = true
 webpki.workspace = true
 rustls = { workspace = true, features = ["brotli", "zlib"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
