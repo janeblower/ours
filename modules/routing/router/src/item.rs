@@ -124,7 +124,7 @@ enum Kind {
     #[cfg(feature = "rule-ip")]
     IpVersion6(bool),
     #[cfg(feature = "rule-metadata")]
-    Network(HashSet<String>),
+    Network { tcp: bool, udp: bool },
     #[cfg(feature = "rule-metadata")]
     AuthUser(HashSet<String>),
     #[cfg(feature = "rule-metadata")]
@@ -132,7 +132,7 @@ enum Kind {
     #[cfg(feature = "rule-metadata")]
     Client(HashSet<String>),
     #[cfg(feature = "rule-dns")]
-    QueryType(HashSet<u16>),
+    QueryType(Box<[u16]>),
     #[cfg(feature = "rule-dns")]
     QueryClientSubnet(Vec<Subnet>),
     #[cfg(feature = "rule-dns")]
@@ -264,7 +264,10 @@ impl Item {
         fn network(networks: &[String]) -> Item {
             Item {
                 description: list("network", networks, false),
-                kind: Kind::Network(networks.iter().cloned().collect()),
+                kind: Kind::Network {
+                    tcp: networks.iter().any(|network| network == "tcp"),
+                    udp: networks.iter().any(|network| network == "udp"),
+                },
             }
         }
     );
@@ -655,9 +658,10 @@ impl Item {
                 }
             },
             #[cfg(feature = "rule-metadata")]
-            Kind::Network(networks) => {
-                metadata.is_some_and(|metadata| networks.contains(metadata.network.name()))
-            }
+            Kind::Network { tcp, udp } => metadata.is_some_and(|metadata| match metadata.network {
+                ours_api::Network::Tcp => *tcp,
+                ours_api::Network::Udp => *udp,
+            }),
             #[cfg(feature = "rule-metadata")]
             Kind::AuthUser(users) => {
                 users.contains(metadata.and_then(Metadata::user).unwrap_or(""))
@@ -838,11 +842,9 @@ impl Item {
             #[cfg(feature = "rule-ip")]
             Kind::IpVersion6(v6) => known(probe.address.map(|address| address.is_ipv6() == *v6)),
             #[cfg(feature = "rule-metadata")]
-            Kind::Network(networks) => known(
-                probe
-                    .tcp
-                    .map(|tcp| networks.contains(if tcp { "tcp" } else { "udp" })),
-            ),
+            Kind::Network { tcp, udp } => {
+                known(probe.tcp.map(|is_tcp| if is_tcp { *tcp } else { *udp }))
+            }
             #[cfg(feature = "rule-domain")]
             Kind::Domain(matcher) => domain(&|host| matcher.matches(host)),
             #[cfg(all(
