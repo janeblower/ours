@@ -53,7 +53,7 @@ impl Datagrams {
         packet
             .extend_from_slice(payload)
             .expect("a packet buffer holds the payload it was sized for");
-        self.send.send((packet, to)).ok();
+        let _ = self.send.send((packet, to));
     }
 
     /// The next datagram the inbound sends back and the address it came from; panics if none
@@ -109,11 +109,11 @@ impl Recorder {
 
 impl Dispatch for Recorder {
     fn route_stream(&self, stream: Stream, metadata: Metadata) {
-        self.0.send(Routed::Stream(stream, metadata)).ok();
+        let _ = self.0.send(Routed::Stream(stream, metadata));
     }
 
     fn route_packet(&self, conn: Box<dyn PacketConn>, metadata: Metadata, idle: Duration) {
-        self.0.send(Routed::Packet(conn, metadata, idle)).ok();
+        let _ = self.0.send(Routed::Packet(conn, metadata, idle));
     }
 
     fn connect(&self, _metadata: Metadata) -> BoxFuture<'static, Result<Connected, RejectMethod>> {

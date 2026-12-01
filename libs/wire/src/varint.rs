@@ -82,7 +82,7 @@ pub mod quic {
         let bytes = data.get(..length)?;
         let mut value = u64::from(first & 0x3f);
         for &byte in &bytes[1..] {
-            value = value << 8 | u64::from(byte);
+            value = (value << 8) | u64::from(byte);
         }
         Some((value, length))
     }

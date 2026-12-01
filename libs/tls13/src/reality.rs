@@ -334,8 +334,9 @@ pub async fn browse<S: AsyncRead + AsyncWrite + Unpin>(
         loop {
             let mut header = [0u8; 9];
             stream.read_exact(&mut header).await?;
-            let length =
-                usize::from(header[0]) << 16 | usize::from(header[1]) << 8 | usize::from(header[2]);
+            let length = (usize::from(header[0]) << 16)
+                | (usize::from(header[1]) << 8)
+                | usize::from(header[2]);
             let (kind, flags) = (header[3], header[4]);
             let stream_id =
                 u32::from_be_bytes([header[5], header[6], header[7], header[8]]) & 0x7fff_ffff;
@@ -434,7 +435,7 @@ mod tests {
         let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         let (mut bits, mut count, mut out) = (0u32, 0, Vec::new());
         for byte in text.bytes() {
-            bits = bits << 6 | alphabet.iter().position(|&known| known == byte).unwrap() as u32;
+            bits = (bits << 6) | alphabet.iter().position(|&known| known == byte).unwrap() as u32;
             count += 6;
             if count >= 8 {
                 count -= 8;

@@ -297,7 +297,7 @@ fn varint(data: &[u8], at: &mut usize) -> u64 {
     let length = 1 << (first >> 6);
     let mut value = u64::from(first & 0x3f);
     for byte in &data[*at + 1..*at + length] {
-        value = value << 8 | u64::from(*byte);
+        value = (value << 8) | u64::from(*byte);
     }
     *at += length;
     value

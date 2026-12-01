@@ -161,7 +161,7 @@ fn name(msg: &[u8], mut off: usize) -> Result<usize, &'static str> {
                 if pointers > MAX_POINTERS {
                     return Err("dns: too many compression pointers");
                 }
-                off = usize::from(c & 0x3f) << 8 | usize::from(low);
+                off = (usize::from(c & 0x3f) << 8) | usize::from(low);
             }
             _ => return Err("dns: bad rdata"),
         }

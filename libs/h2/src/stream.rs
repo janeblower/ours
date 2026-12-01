@@ -205,7 +205,8 @@ impl tokio::io::AsyncRead for Stream {
             return Poll::Ready(Ok(()));
         }
         if this.partial.is_empty() {
-            match ready!(this.shared.lock().poll_read(this.id, usize::MAX, cx))? {
+            let chunk = ready!(this.shared.lock().poll_read(this.id, usize::MAX, cx))?;
+            match chunk {
                 Some(chunk) => this.partial = chunk,
                 None => return Poll::Ready(Ok(())),
             }

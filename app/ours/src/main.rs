@@ -605,6 +605,7 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
             if let Some(reason) = forced {
                 // Dropping Runtime joins its threads, which may be the reason close stalled.
                 eprintln!("FATAL {reason}");
+                #[expect(clippy::exit, reason = "returning drops the runtime, which joins the threads that stalled")]
                 std::process::exit(1);
             }
             info!("ours stopped");

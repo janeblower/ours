@@ -423,11 +423,11 @@ async fn watch(
             Err(error) => warn!("{label}: read the host's addresses: {error}"),
         }
         let name = plan.name.clone();
-        if let Err(error) = routes
+        let result = routes
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .reconcile(&name, v4, v6)
-        {
+            .reconcile(&name, v4, v6);
+        if let Err(error) = result {
             warn!("{label}: update the redirect routes: {error}");
         }
     }

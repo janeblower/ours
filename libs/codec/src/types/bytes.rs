@@ -53,7 +53,7 @@ pub fn base64_encode(bytes: &[u8]) -> String {
         for index in 0..4 {
             if index <= chunk.len() {
                 out.push(char::from(
-                    ALPHABET[(group >> (18 - 6 * index) & 63) as usize],
+                    ALPHABET[((group >> (18 - 6 * index)) & 63) as usize],
                 ));
             } else {
                 out.push('=');

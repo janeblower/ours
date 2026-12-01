@@ -150,7 +150,10 @@ impl Frames {
     /// Lays out frames using `credit` bytes of window in `buf`: messages of at most `message`
     /// bytes, each with `front` bytes of room before its data. `credit` is more than `front`
     /// and at most [`capacity`].
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each argument is a distinct piece of per-call state; a bundling struct would only restate them"
+    )]
     pub(crate) fn new(
         shared: Arc<Shared>,
         id: u32,

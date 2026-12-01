@@ -584,8 +584,8 @@ impl<S> TlsStream<S> {
     /// KeyUpdate moves the read keys on and, if asked, answers with one of its own.
     fn post_handshake(&mut self) -> io::Result<()> {
         while self.messages.len() >= 4 {
-            let length = usize::from(self.messages[1]) << 16
-                | usize::from(self.messages[2]) << 8
+            let length = (usize::from(self.messages[1]) << 16)
+                | (usize::from(self.messages[2]) << 8)
                 | usize::from(self.messages[3]);
             let kind = self.messages[0];
             match kind {

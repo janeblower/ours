@@ -310,7 +310,7 @@ fn varint(reader: &mut &[u8]) -> Option<u64> {
     let value = bytes[1..]
         .iter()
         .fold(u64::from(first & 0x3f), |value, &byte| {
-            value << 8 | u64::from(byte)
+            (value << 8) | u64::from(byte)
         });
     *reader = &reader[length..];
     Some(value)

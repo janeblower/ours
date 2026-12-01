@@ -146,7 +146,7 @@ impl Ciphers {
             .iter()
             .enumerate()
             .fold(0, |tag, (index, cipher)| {
-                tag | (*cipher as u32) << (4 * index)
+                tag | ((*cipher as u32) << (4 * index))
             })
     }
 }

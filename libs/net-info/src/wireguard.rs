@@ -208,7 +208,7 @@ fn parse_sockaddr(bytes: &[u8]) -> Option<SocketAddr> {
 }
 
 fn u16_range((first, last): (u16, u16)) -> u32 {
-    u32::from(last) << 16 | u32::from(first)
+    (u32::from(last) << 16) | u32::from(first)
 }
 
 fn write_awg(attributes: &mut Attributes, awg: &Awg) {
@@ -233,7 +233,7 @@ fn write_awg(attributes: &mut Attributes, awg: &Awg) {
         if let Some((first, last)) = range {
             attributes.bytes(
                 kind,
-                &(u64::from(last) << 32 | u64::from(first)).to_ne_bytes(),
+                &((u64::from(last) << 32) | u64::from(first)).to_ne_bytes(),
             );
         }
     }

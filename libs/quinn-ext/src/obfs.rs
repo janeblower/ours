@@ -388,7 +388,7 @@ impl Obfs for Gecko {
             let chunk = &packet[start..end];
             let padding = self.padding(chunk.len());
             frame.clear();
-            frame.extend_from_slice(&[GECKO_FRAGMENT, id, index << 4 | chunks]);
+            frame.extend_from_slice(&[GECKO_FRAGMENT, id, (index << 4) | chunks]);
             frame.extend_from_slice(&(padding as u16).to_be_bytes());
             frame.resize(GECKO_HEADER + padding, 0);
             UnwrapErr(SysRng).fill_bytes(&mut frame[GECKO_HEADER..]);
@@ -807,7 +807,7 @@ mod tests {
                 let frame = opened(&salamander, datagram).unwrap();
                 assert_eq!(
                     (frame[0], frame[2]),
-                    (GECKO_FRAGMENT, (index as u8) << 4 | total as u8),
+                    (GECKO_FRAGMENT, ((index as u8) << 4) | total as u8),
                     "round {round}, chunk {index}"
                 );
                 let padding = usize::from(u16::from_be_bytes([frame[3], frame[4]]));

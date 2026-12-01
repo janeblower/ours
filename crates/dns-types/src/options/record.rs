@@ -3624,7 +3624,9 @@ fn take<'m>(msg: &'m [u8], off: usize, length: usize, what: &str) -> UnpackResul
 }
 
 fn be(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0, |value, &b| value << 8 | u64::from(b))
+    bytes
+        .iter()
+        .fold(0, |value, &b| (value << 8) | u64::from(b))
 }
 
 /// miekg `UnpackDomainName`: the name in presentation format, compression pointers followed.
@@ -3671,7 +3673,7 @@ fn unpack_domain_name(msg: &[u8], mut off: usize) -> UnpackResult<(String, usize
                 if pointers > 126 {
                     return Err("dns: too many compression pointers".into());
                 }
-                off = (c ^ 0xC0) << 8 | c1;
+                off = ((c ^ 0xC0) << 8) | c1;
             }
             _ => return Err("dns: bad rdata".into()),
         }
@@ -4435,7 +4437,7 @@ fn hex_decode(text: &str) -> std::result::Result<Vec<u8>, String> {
             digit(pair[0])?;
             return Err("encoding/hex: odd length hex string".into());
         }
-        out.push((digit(pair[0])? << 4 | digit(pair[1])?) as u8);
+        out.push(((digit(pair[0])? << 4) | digit(pair[1])?) as u8);
     }
     Ok(out)
 }
@@ -4447,15 +4449,17 @@ fn base32_encode(bytes: &[u8]) -> String {
     let mut out = String::new();
     let (mut buffer, mut bits) = (0u32, 0);
     for &b in bytes {
-        buffer = buffer << 8 | u32::from(b);
+        buffer = (buffer << 8) | u32::from(b);
         bits += 8;
         while bits >= 5 {
             bits -= 5;
-            out.push(char::from(BASE32_HEX[(buffer >> bits & 31) as usize]));
+            out.push(char::from(BASE32_HEX[((buffer >> bits) & 31) as usize]));
         }
     }
     if bits > 0 {
-        out.push(char::from(BASE32_HEX[(buffer << (5 - bits) & 31) as usize]));
+        out.push(char::from(
+            BASE32_HEX[((buffer << (5 - bits)) & 31) as usize],
+        ));
     }
     out
 }
@@ -4471,7 +4475,7 @@ fn base32_decode(text: &str) -> std::result::Result<Vec<u8>, String> {
             .iter()
             .position(|&known| known == c.to_ascii_uppercase())
             .ok_or_else(|| format!("illegal base32 data at input byte {index}"))?;
-        buffer = buffer << 5 | value as u32;
+        buffer = (buffer << 5) | value as u32;
         bits += 5;
         if bits >= 8 {
             bits -= 8;

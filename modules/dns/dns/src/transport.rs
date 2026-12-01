@@ -26,7 +26,10 @@ use tracing::{debug, info};
     feature = "quic",
     feature = "h3"
 ))]
-#[allow(dead_code)] // Address resolution helpers are shared by independent transports.
+#[allow(
+    dead_code,
+    reason = "address resolution helpers are shared by independent transports"
+)]
 mod address;
 #[cfg(feature = "https")]
 mod https;

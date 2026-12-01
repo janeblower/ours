@@ -29,7 +29,8 @@ impl<T: crate::Io> Connection<T> {
             return Poll::Ready(None);
         }
         let driven = self.driver.poll_drive(cx);
-        if let Some((id, fields)) = self.driver.shared.lock().accepted.pop_front() {
+        let accepted = self.driver.shared.lock().accepted.pop_front();
+        if let Some((id, fields)) = accepted {
             if driven.is_ready() {
                 cx.waker().wake_by_ref();
             }

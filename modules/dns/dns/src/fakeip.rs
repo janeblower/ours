@@ -470,7 +470,7 @@ fn reverse_address(name: &Name) -> Option<IpAddr> {
         let mut value = 0u128;
         for label in address.iter().rev() {
             let [digit] = label else { return None };
-            value = value << 4 | u128::from(char::from(*digit).to_digit(16)?);
+            value = (value << 4) | u128::from(char::from(*digit).to_digit(16)?);
         }
         return Some(IpAddr::V6(Ipv6Addr::from(value)));
     }

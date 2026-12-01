@@ -221,12 +221,12 @@ impl Conn {
     }
 
     fn abort_task(&self) {
-        if let Some(task) = self
+        let task = self
             .task
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        {
+            .take();
+        if let Some(task) = task {
             task.abort();
         }
     }
@@ -405,12 +405,12 @@ impl Pool {
 
     /// Forgets the connection without cutting it: its streams, if any, read on to their end.
     pub fn retire(&self) {
-        if let Some(conn) = self
+        let conn = self
             .current
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        {
+            .take();
+        if let Some(conn) = conn {
             conn.retire();
         }
     }

@@ -289,7 +289,7 @@ fn base64(data: &[u8]) -> String {
         let triple = u32::from_be_bytes([0, bytes[0], bytes[1], bytes[2]]);
         for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
             if index <= chunk.len() {
-                text.push(ALPHABET[(triple >> shift & 63) as usize] as char);
+                text.push(ALPHABET[((triple >> shift) & 63) as usize] as char);
             } else {
                 text.push('=');
             }

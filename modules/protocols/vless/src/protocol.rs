@@ -14,8 +14,8 @@ pub const COMMAND_UDP: u8 = 2;
 pub const COMMAND_MUX: u8 = 3;
 
 /// The protobuf tags of the flow and the seed among the addons.
-const ADDONS_FLOW: u8 = 1 << 3 | 2;
-const ADDONS_SEED: u8 = 2 << 3 | 2;
+const ADDONS_FLOW: u8 = (1 << 3) | 2;
+const ADDONS_SEED: u8 = (2 << 3) | 2;
 
 /// gofrs `uuid.FromString`, else a version 5 UUID of the text in the nil namespace, as sing-vmess
 /// takes a user's `uuid`.

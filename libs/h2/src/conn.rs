@@ -828,7 +828,10 @@ impl State {
     /// queued later by `push_records`; ready once the stream's window has `stream` bytes free
     /// and the connection's `alone` while no other stream waits for it, `least` otherwise, as
     /// `poll_send` waits for any.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each argument is a distinct piece of per-call state; a bundling struct would only restate them"
+    )]
     pub(crate) fn poll_reserve(
         &mut self,
         id: u32,

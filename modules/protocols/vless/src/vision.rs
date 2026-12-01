@@ -284,7 +284,7 @@ impl Filter {
                 if buffer[5] == 2 {
                     self.is_tls12_or_above = true;
                     self.remaining_server_hello =
-                        (i32::from(buffer[3]) << 8 | i32::from(buffer[4])) + 5;
+                        ((i32::from(buffer[3]) << 8) | i32::from(buffer[4])) + 5;
                     if buffer.len() >= 79 && self.remaining_server_hello >= 79 {
                         let session_id_len = usize::from(buffer[43]);
                         if buffer.len() >= 43 + session_id_len + 3 {

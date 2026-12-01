@@ -136,7 +136,10 @@ pub fn initiate(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct piece of per-call state; a bundling struct would only restate them"
+)]
 pub(crate) fn initiate_from(
     ephemeral: StaticSecret,
     local: &StaticKeys,

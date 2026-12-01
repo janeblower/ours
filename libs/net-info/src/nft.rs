@@ -843,7 +843,7 @@ mod tests {
             TYPE_INET_PROTOCOL,
             TYPE_INET_SERVICE,
         ]);
-        assert_eq!(v4, ((7 << 6 | 7) << 6 | 12) << 6 | 13);
+        assert_eq!(v4, (((((7 << 6) | 7) << 6) | 12) << 6) | 13);
         let set = Set {
             name: "capture4".into(),
             key_type: v4,

@@ -26,7 +26,7 @@ pub fn parse(text: &str) -> Option<[u8; 16]> {
     let mut uuid = [0u8; 16];
     for (byte, pair) in uuid.iter_mut().zip(digits.chunks(2)) {
         let digit = |c: u8| char::from(c).to_digit(16);
-        *byte = (digit(pair[0])? << 4 | digit(pair[1])?) as u8;
+        *byte = ((digit(pair[0])? << 4) | digit(pair[1])?) as u8;
     }
     Some(uuid)
 }

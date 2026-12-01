@@ -83,7 +83,7 @@ impl<'a> Reader<'a> {
 
     pub fn u24(&mut self) -> Result<usize, Truncated> {
         let bytes = self.take(3)?;
-        Ok(usize::from(bytes[0]) << 16 | usize::from(bytes[1]) << 8 | usize::from(bytes[2]))
+        Ok((usize::from(bytes[0]) << 16) | (usize::from(bytes[1]) << 8) | usize::from(bytes[2]))
     }
 
     pub fn u8_prefixed(&mut self) -> Result<&'a [u8], Truncated> {

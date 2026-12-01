@@ -137,7 +137,7 @@ pub(crate) fn sniff(
     let mut packet_number = 0u64;
     for i in 0..pn_len {
         unprotected[header_len + i] ^= mask[1 + i];
-        packet_number = packet_number << 8 | u64::from(unprotected[header_len + i]);
+        packet_number = (packet_number << 8) | u64::from(unprotected[header_len + i]);
     }
     let (header, payload) = unprotected.split_at_mut(header_len + pn_len);
 

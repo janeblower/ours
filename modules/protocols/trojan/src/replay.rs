@@ -97,7 +97,7 @@ pub fn parse_hello(mut data: &[u8]) -> Hello {
                 return Hello::NotTls;
             }
             let hello =
-                usize::from(body[1]) << 16 | usize::from(body[2]) << 8 | usize::from(body[3]);
+                (usize::from(body[1]) << 16) | (usize::from(body[2]) << 8) | usize::from(body[3]);
             if hello < 34 {
                 return Hello::NotTls;
             }

@@ -573,8 +573,9 @@ fn take_message(messages: &mut Vec<u8>) -> Result<Option<Vec<u8>>, Failure> {
     if messages.len() < 4 {
         return Ok(None);
     }
-    let length =
-        usize::from(messages[1]) << 16 | usize::from(messages[2]) << 8 | usize::from(messages[3]);
+    let length = (usize::from(messages[1]) << 16)
+        | (usize::from(messages[2]) << 8)
+        | usize::from(messages[3]);
     if length > 1 << 18 {
         return Err(fail(Alert::DecodeError, "handshake message too large"));
     }

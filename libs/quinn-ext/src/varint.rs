@@ -10,7 +10,7 @@ pub async fn read<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<u64> {
     let first = reader.read_u8().await?;
     let mut value = u64::from(first & 0x3f);
     for _ in 1..quic::len(first) {
-        value = value << 8 | u64::from(reader.read_u8().await?);
+        value = (value << 8) | u64::from(reader.read_u8().await?);
     }
     Ok(value)
 }

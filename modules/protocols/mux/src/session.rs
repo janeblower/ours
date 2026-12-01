@@ -129,7 +129,10 @@ impl AnySession {
             )?)),
             #[cfg(feature = "h2mux")]
             Protocol::H2Mux => Ok(AnySession::H2Mux(crate::h2mux::Session::client(conn))),
-            #[allow(unreachable_patterns)]
+            #[allow(
+                unreachable_patterns,
+                reason = "no arm is left over when every mux feature is on"
+            )]
             other => Err(not_built(other)),
         }
     }
@@ -159,7 +162,10 @@ impl AnySession {
             )?)),
             #[cfg(feature = "h2mux")]
             Protocol::H2Mux => Ok(AnySession::H2Mux(crate::h2mux::Session::server(conn))),
-            #[allow(unreachable_patterns)]
+            #[allow(
+                unreachable_patterns,
+                reason = "no arm is left over when every mux feature is on"
+            )]
             other => Err(not_built(other)),
         }
     }

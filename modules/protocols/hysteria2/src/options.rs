@@ -387,7 +387,7 @@ fn unescape(s: &str, mode: Encoding) -> Result<String, String> {
             if mode == Encoding::Host && high < 8 && escape != b"%25" {
                 return Err(escape_error(escape));
             }
-            let value = high << 4 | low;
+            let value = (high << 4) | low;
             if mode == Encoding::Zone
                 && escape != b"%25"
                 && value != b' '

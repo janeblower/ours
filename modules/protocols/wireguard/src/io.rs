@@ -316,7 +316,10 @@ pub async fn from_tun(
 
 /// Seals the segments of a batch in AmneziaWG's shape and sends them with UDP GSO: all at once
 /// while they are of one length, else in runs of equal lengths. `lens` becomes the datagrams'.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct piece of per-call state; a bundling struct would only restate them"
+)]
 async fn seal_obfuscated(
     wire: &dyn Wire,
     peer: &Peer,
@@ -402,7 +405,10 @@ struct Opener {
 impl Opener {
     /// Handles the datagrams of a batch: answers handshakes, opens transport messages in place
     /// and joins what goes to the device in `coalescer`, ready to be written.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each argument is a distinct piece of per-call state; a bundling struct would only restate them"
+    )]
     fn open(
         &mut self,
         shared: &Shared,

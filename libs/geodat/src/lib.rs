@@ -193,7 +193,7 @@ impl<R: BufRead + Seek> Reader<R> {
             if length > self.end - self.at {
                 return Err(truncated());
             }
-            if key != 1 << 3 | 2 {
+            if key != (1 << 3) | 2 {
                 self.skip(length)?;
                 continue;
             }

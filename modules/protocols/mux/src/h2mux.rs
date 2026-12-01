@@ -143,13 +143,13 @@ impl Session {
     }
     pub fn close(&self) {
         self.shared.closed.store(true, Ordering::Release);
-        if let Some(task) = self
+        let task = self
             .shared
             .task
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        if let Some(task) = task {
             task.abort();
         }
     }

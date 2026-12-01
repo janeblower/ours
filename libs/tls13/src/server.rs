@@ -258,8 +258,8 @@ pub(crate) fn hello_from_records(seen: &[u8]) -> Result<Option<Vec<u8>>, ()> {
                 return Err(());
             }
             let total = 4
-                + (usize::from(messages[1]) << 16
-                    | usize::from(messages[2]) << 8
+                + ((usize::from(messages[1]) << 16)
+                    | (usize::from(messages[2]) << 8)
                     | usize::from(messages[3]));
             if total > 1 << 16 {
                 return Err(());
@@ -662,7 +662,7 @@ async fn client_finished<S: AsyncRead + Unpin>(
     };
     let verify_data = match finished.get(1..4) {
         Some(&[a, b, c])
-            if usize::from(a) << 16 | usize::from(b) << 8 | usize::from(c)
+            if (usize::from(a) << 16) | (usize::from(b) << 8) | usize::from(c)
                 == finished.len() - 4 =>
         {
             &finished[4..]

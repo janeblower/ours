@@ -76,7 +76,10 @@ impl Truth {
         }
     }
 
-    #[allow(clippy::should_implement_trait)]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "inherent `not` is the three-valued negation, not `std::ops::Not`"
+    )]
     pub fn not(self) -> Truth {
         match self {
             Truth::True => Truth::False,

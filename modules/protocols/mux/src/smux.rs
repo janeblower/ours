@@ -289,12 +289,12 @@ impl Session {
     pub fn close(&self) {
         self.inner
             .close_with(io::ErrorKind::BrokenPipe, "smux: session closed");
-        if let Some(handle) = self
+        let handle = self
             .reader
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        if let Some(handle) = handle {
             handle.abort();
         }
     }

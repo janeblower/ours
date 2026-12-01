@@ -111,7 +111,7 @@ pub(crate) fn udp_tracker(packet: &[u8], sniffed: &mut Sniffed) -> Result<(), Er
         return Err(invalid());
     }
     let mut reader = Reader::new(packet);
-    let id = u64::from(reader.u32().unwrap()) << 32 | u64::from(reader.u32().unwrap());
+    let id = (u64::from(reader.u32().unwrap()) << 32) | u64::from(reader.u32().unwrap());
     if id != PROTOCOL_ID || reader.u32() != Some(0) {
         return Err(invalid());
     }

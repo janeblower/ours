@@ -125,7 +125,8 @@ impl Shared {
         }
         let waiting = std::mem::take(&mut lock(&self.queue).waiting);
         waiting.into_iter().for_each(Waker::wake);
-        if let Some(watch) = lock(&self.synack).take() {
+        let watch = lock(&self.synack).take();
+        if let Some(watch) = watch {
             watch.abort();
         }
         let hook = lock(&self.on_close).take();
@@ -258,7 +259,8 @@ impl Session {
                     shared.close();
                 }
             });
-            if let Some(previous) = lock(&shared.synack).replace(watch.abort_handle()) {
+            let previous = lock(&shared.synack).replace(watch.abort_handle());
+            if let Some(previous) = previous {
                 previous.abort();
             }
         }
@@ -428,7 +430,8 @@ async fn read_frames(
                 });
             }
             SYNACK => {
-                if let Some(watch) = lock(&shared.synack).take() {
+                let watch = lock(&shared.synack).take();
+                if let Some(watch) = watch {
                     watch.abort();
                 }
                 let data = payload(conn, length).await?;

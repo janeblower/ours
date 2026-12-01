@@ -9,7 +9,10 @@ pub mod client;
     feature = "quic",
     feature = "h3"
 ))]
-#[allow(dead_code)] // Shared dial helpers have different consumers in each transport combination.
+#[allow(
+    dead_code,
+    reason = "shared dial helpers have different consumers in each transport combination"
+)]
 mod dialer;
 #[cfg(feature = "fakeip")]
 pub mod fakeip;
