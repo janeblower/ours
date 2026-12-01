@@ -155,11 +155,3 @@ jemalloc
   Copyright (C) 2009-present Facebook, Inc.
   BSD-2-Clause
   The global allocator on x86_64 and aarch64 (feature `jemalloc`).
-
-Linked only when built with the optional feature `mimalloc`:
-
-mimalloc
-  https://github.com/microsoft/mimalloc (through the mimalloc and libmimalloc-sys crates, MIT)
-  Copyright (c) 2018-2025 Microsoft Corporation, Daan Leijen
-  MIT
-  The global allocator on x86_64 and aarch64 in place of jemalloc.

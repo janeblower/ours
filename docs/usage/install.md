@@ -12,8 +12,7 @@ CI is enabled), so the binary is built from source.
   build rustup installs it by itself, together with the `x86_64-unknown-linux-musl` target.
 - A C compiler (`gcc` or `clang`) and `make`: part of the cryptography is written in C and
   assembly, and on x86_64 and aarch64 the jemalloc allocator is built into the binary (feature
-  `jemalloc`; without it, and on other architectures, the system malloc is used, and
-  `--features mimalloc` puts mimalloc in its place).
+  `jemalloc`; without it, and on other architectures, the system malloc is used).
 - For a static build, `musl-gcc` (the `musl-tools` package on Debian and Ubuntu).
 
 ## Platforms

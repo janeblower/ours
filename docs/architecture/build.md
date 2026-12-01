@@ -131,7 +131,7 @@ cargo build -p ours --release --no-default-features --features direct,socks,dns-
   of `.text`).
 - Allocator: the `ours-alloc` crate (`libs/alloc`). The `jemalloc` feature (in `default`) installs
   `tikv-jemallocator` as the global allocator on x86_64 and aarch64; on other targets (MIPS) and without the
-  feature the system malloc is used, `--features mimalloc` installs mimalloc instead of jemalloc. The reason is
+  feature the system malloc is used. The reason is
   musl's malloc: one lock per process, and it returns empty groups to the kernel right away, so a change of a structure's size
   on the hot path turns into `mmap`/`munmap` every few dozen packets. On the cloud
   bench jemalloc and mimalloc both give +7…18 % connections per second over musl malloc at the same

@@ -1,11 +1,10 @@
 //! The global allocator of the `ours` binary, picked by features.
 //!
-//! `jemalloc` (the default) on x86_64 and aarch64, `mimalloc` in its place when that feature is
-//! on too; on other targets, or with neither, the system allocator.
+//! `jemalloc` (the default) on x86_64 and aarch64; on other targets, or without it, the system
+//! allocator.
 
 #[cfg(all(
     feature = "jemalloc",
-    not(feature = "mimalloc"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[global_allocator]
@@ -21,18 +20,10 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 /// range jemalloc keeps can serve one.
 #[cfg(all(
     feature = "jemalloc",
-    not(feature = "mimalloc"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[unsafe(export_name = "_rjem_malloc_conf")]
 static MALLOC_CONF: &u8 = &b"lg_extent_max_active_fit:9\0"[0];
-
-#[cfg(all(
-    feature = "mimalloc",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-#[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Hands the pages freed since the last purge back to the kernel now, rather than over
 /// jemalloc's decay time: a rule-set build frees tens of MiB of scratch in one go, much of it in
@@ -40,7 +31,6 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 pub fn purge() {
     #[cfg(all(
         feature = "jemalloc",
-        not(feature = "mimalloc"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     // SAFETY: `arena.<i>.purge` takes and returns nothing; 4096 is `MALLCTL_ARENAS_ALL`.

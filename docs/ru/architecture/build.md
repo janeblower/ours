@@ -131,7 +131,7 @@ cargo build -p ours --release --no-default-features --features direct,socks,dns-
   меньше (0,3 % `.text`).
 - Аллокатор: крейт `ours-alloc` (`libs/alloc`). Feature `jemalloc` (в `default`) ставит
   `tikv-jemallocator` глобальным аллокатором на x86_64 и aarch64; на прочих целях (MIPS) и без
-  feature работает системный malloc, `--features mimalloc` ставит вместо jemalloc mimalloc. Причина —
+  feature работает системный malloc. Причина —
   malloc musl: один лок на процесс, а пустые группы он сразу отдаёт ядру, и смена размера структуры
   на горячем пути превращается в `mmap`/`munmap` каждые несколько десятков пакетов. На облачном
   стенде jemalloc и mimalloc дают одинаково +7…18 % соединений в секунду к malloc musl при той же
