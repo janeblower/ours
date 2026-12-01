@@ -1,20 +1,20 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const pluralRules = new Intl.PluralRules('ru');
+const pluralRules = new Intl.PluralRules(LANG);
 function counted(n, one, few, many) {
   const form = { one, few, many }[pluralRules.select(n)] || many;
-  return `${n.toLocaleString('ru')} ${form}`;
+  return `${n.toLocaleString(LANG)} ${form}`;
 }
 const themeModes = ['system', 'light', 'dark'];
 let themeMode = 'system';
 try { const saved = localStorage.getItem('dashboard-theme'); if (themeModes.includes(saved)) themeMode = saved; } catch {}
 function applyTheme() {
   document.documentElement.dataset.theme = themeMode;
-  const names = { system: 'Система (авто)', light: 'Светлая', dark: 'Тёмная' };
+  const names = { system: T('Система (авто)'), light: T('Светлая'), dark: T('Тёмная') };
   $('theme-toggle').innerHTML = '◐ <span class="theme-name">' + names[themeMode] + '</span>';
-  $('theme-toggle').setAttribute('aria-label', 'Тема: ' + names[themeMode] + '. Переключить тему');
-  $('theme-toggle').title = 'Светлая → тёмная → система (авто)';
+  $('theme-toggle').setAttribute('aria-label', T('Тема: ') + names[themeMode] + T('. Переключить тему'));
+  $('theme-toggle').title = T('Светлая → тёмная → система (авто)');
 }
 $('theme-toggle').onclick = () => { themeMode = themeModes[(themeModes.indexOf(themeMode) + 1) % themeModes.length]; try { localStorage.setItem('dashboard-theme', themeMode); } catch {} applyTheme(); };
 applyTheme();
@@ -26,30 +26,30 @@ if (token) sessionStorage.setItem('admin-token', token);
 addEventListener('hashchange',()=>{const incoming=new URLSearchParams(location.hash.slice(1)).get('token');if(incoming){token=incoming;sessionStorage.setItem('admin-token',token);history.replaceState(null,'',location.pathname);refresh();}});
 let state, draftConfig, draftGraph, draftObjects, previewSource = null, previewRevision = null, paused = false, refreshing = false, busy = false, selectedId = null, object = null, graphSelected = null;
 const priorCounters=new Map();let rateTime=performance.now(),lastSeen=null;
-const titles = {overview:['Обзор','Активная конфигурация и состояние маршрутов'],config:['Конфиг','Зависимости, черновик и применение изменений'],connections:['Соединения','Живые потоки и ограниченная история завершённых'],events:['События','Ошибки, переключения и изменения конфигурации'],clients:['Клиенты','Пиры WireGuard, ссылки и подписки для пользователей входов']};
+const titles = {overview:[T('Обзор'),T('Активная конфигурация и состояние маршрутов')],config:[T('Конфиг'),T('Зависимости, черновик и применение изменений')],connections:[T('Соединения'),T('Живые потоки и ограниченная история завершённых')],events:[T('События'),T('Ошибки, переключения и изменения конфигурации')],clients:[T('Клиенты'),T('Пиры WireGuard, ссылки и подписки для пользователей входов')]};
 function toast(message, bad=false) { $('toast').textContent=message; $('toast').className=bad?'bad':''; $('toast').hidden=false; clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('toast').hidden=true,5000); }
 async function api(path, body, retried=false) {
   let response;const sent=token;
   try { response = await fetch('/api/v1/'+path,{method:body?'POST':'GET',credentials:'same-origin',headers:{...(sent?{Authorization:'Bearer '+sent}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify({revision:state?.revision,...body}):undefined,signal:AbortSignal.timeout(14000)}); }
-  catch { throw Error('Процесс ours не отвечает: он остановлен, перезапускается или перегружен.'); }
-  let value; try { value=await response.json(); } catch { throw Error('Некорректный ответ Admin API'); }
+  catch { throw Error(T('Процесс ours не отвечает: он остановлен, перезапускается или перегружен.')); }
+  let value; try { value=await response.json(); } catch { throw Error(T('Некорректный ответ Admin API')); }
   if(response.status===401&&/^Basic/i.test(response.headers.get('WWW-Authenticate')||'')){
     if(sent&&!retried){token='';sessionStorage.removeItem('admin-token');return api(path,body,true);}
-    throw Error('Имя или пароль не подошли: обновите страницу и войдите заново как пользователь из admin.users.');
+    throw Error(T('Имя или пароль не подошли: обновите страницу и войдите заново как пользователь из admin.users.'));
   }
   if(response.status===401&&!sent&&!retried&&(token||sessionStorage.getItem('admin-token'))){token||=sessionStorage.getItem('admin-token');return api(path,body,true);}
-  if(response.status===401){$('auth').hidden=false;throw Object.assign(Error(sent?'Токен не подошёл: у каждого запуска процесса свой токен. Откройте ссылку из его вывода или введите токен этого запуска.':'Введите токен этого запуска.'),{signin:!sent});}
+  if(response.status===401){$('auth').hidden=false;throw Object.assign(Error(sent?T('Токен не подошёл: у каждого запуска процесса свой токен. Откройте ссылку из его вывода или введите токен этого запуска.'):T('Введите токен этого запуска.')),{signin:!sent});}
   if(!response.ok)throw apiError(value.error||`HTTP ${response.status}`);
   $('auth').hidden=true;document.querySelector('.app').classList.remove('signin');return value;
 }
 // The server's messages and codes, in the words of the page. A configuration error keeps its
 // position, which links to the line in the editor.
-const API_ERRORS=[[/^conflict: running configuration changed.*/,'Активный конфиг изменился: обновите страницу перед применением.'],[/^destination without a port: (.*)/,'В назначении нет порта: $1. Пример: example.org:443.'],[/^unknown group$/,'Такой группы нет.'],[/^connection already closed$/,'Соединение уже закрыто.'],[/^no previous configuration$/,'Предыдущей версии конфига нет.'],[/^too many admin connections.*/,'Слишком много одновременных запросов к Admin API; повторите.'],[/^admin queue busy.*/,'Admin API занят; повторите.'],[/^admin stopped$/,'Admin API остановлен.'],[/^configuration exceeds 2 MiB$/,'Конфиг больше 2 МиБ.'],[/^cross-origin request denied$/,'Запрос с другого сайта отклонён.'],[/^invalid Host$/,'Адрес страницы не принят: откройте дашборд по 127.0.0.1 или localhost.']];
-function apiError(message){const at=/^(\d+):(\d+): ([^]*)$/.exec(message);if(at)return Object.assign(Error(`Ошибка в конфиге, строка ${at[1]}, столбец ${at[2]}: ${at[3]}`),{line:+at[1],column:+at[2],detail:at[3]});
+const API_ERRORS=[[/^conflict: running configuration changed.*/,T('Активный конфиг изменился: обновите страницу перед применением.')],[/^destination without a port: (.*)/,T('В назначении нет порта: $1. Пример: example.org:443.')],[/^unknown group$/,T('Такой группы нет.')],[/^connection already closed$/,T('Соединение уже закрыто.')],[/^no previous configuration$/,T('Предыдущей версии конфига нет.')],[/^too many admin connections.*/,T('Слишком много одновременных запросов к Admin API; повторите.')],[/^admin queue busy.*/,T('Admin API занят; повторите.')],[/^admin stopped$/,T('Admin API остановлен.')],[/^configuration exceeds 2 MiB$/,T('Конфиг больше 2 МиБ.')],[/^cross-origin request denied$/,T('Запрос с другого сайта отклонён.')],[/^invalid Host$/,T('Адрес страницы не принят: откройте дашборд по 127.0.0.1 или localhost.')]];
+function apiError(message){const at=/^(\d+):(\d+): ([^]*)$/.exec(message);if(at)return Object.assign(Error(T`Ошибка в конфиге, строка ${at[1]}, столбец ${at[2]}: ${at[3]}`),{line:+at[1],column:+at[2],detail:at[3]});
  for(const [pattern,text] of API_ERRORS)if(pattern.test(message))return Error(message.replace(pattern,text));
  return Error(/[а-яё]/i.test(message)?message:'Admin API: '+message);}
 // An error with a position, as text with a link to that place in the editor.
-function errorHtml(error){const line=Number(error.line)||0,column=Number(error.column)||0;return line?`Ошибка в конфиге, <button type="button" class="link" data-line="${line}" data-column="${column}">строка ${line}, столбец ${column}</button>: ${esc(error.detail)}`:esc(error.message);}
+function errorHtml(error){const line=Number(error.line)||0,column=Number(error.column)||0;return line?`${T('Ошибка в конфиге,')} <button type="button" class="link" data-line="${line}" data-column="${column}">${T('строка')} ${line}${T(', столбец')} ${column}</button>: ${esc(error.detail)}`:esc(error.message);}
 const inView=e=>{const r=e.getBoundingClientRect();return r.bottom>0&&r.top<innerHeight;};
 function failure(error){if(error.shown)return;$('notice').innerHTML=errorHtml(error);$('notice').hidden=false;if(!inView($('notice')))toast(error.message,true);}
 async function action(fn){if(busy)return;busy=true;document.querySelector('main').setAttribute('aria-busy','true');try{$('notice').hidden=true;$('toast').hidden=true;await fn();}catch(e){failure(e);}finally{busy=false;document.querySelector('main').removeAttribute('aria-busy');refresh();}}
@@ -93,7 +93,7 @@ tabs.addEventListener('keydown', e => {
   if (target !== e.target) target.click();
 });
 $('login').onclick=()=>{token=$('token').value.trim();sessionStorage.setItem('admin-token',token);refresh();};$('token').onkeydown=e=>{if(e.key==='Enter')$('login').click();};
-$('refresh').onclick=()=>refresh();$('update-subscriptions').onclick=()=>action(async()=>{const result=await api('subscriptions/update',{});toast('Обновление запущено: '+result.started.join(', '));});$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'Продолжить':'Пауза';$('pause').setAttribute('aria-pressed',paused);if(!paused)refresh();};
+$('refresh').onclick=()=>refresh();$('update-subscriptions').onclick=()=>action(async()=>{const result=await api('subscriptions/update',{});toast(T('Обновление запущено: ')+result.started.join(', '));});$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?T('Продолжить'):T('Пауза');$('pause').setAttribute('aria-pressed',paused);if(!paused)refresh();};
 function bytes(n){if(n<1024)return n+' B';const units=['KiB','MiB','GiB'];let i=-1;do{n/=1024;i++;}while(n>=1024&&i<2);return n.toFixed(1)+' '+units[i];}
 function invalidate(){previewSource=null;previewRevision=null;$('apply').disabled=true;markDirty();}
 const draftDirty=()=>!!state&&$('source').value!==state.source;
@@ -104,13 +104,13 @@ $('source').addEventListener('scroll',()=>{document.querySelector('#source-view 
 function gotoSource(line,column){tab('config');configView(true);const t=$('source'),lines=t.value.split('\n'),at=lines.slice(0,line-1).reduce((n,l)=>n+l.length+1,0)+Math.min(column-1,(lines[line-1]||'').length);
  t.focus({preventScroll:true});t.setSelectionRange(at,at);const height=parseFloat(getComputedStyle(t).lineHeight)||18;t.scrollTop=Math.max(0,(line-1)*height-t.clientHeight/3);numberLines();t.scrollIntoView({block:'nearest'});}
 document.addEventListener('click',e=>{const link=e.target.closest('[data-line]');if(link)gotoSource(+link.dataset.line,+link.dataset.column);});
-function markDirty(){numberLines();const dirty=draftDirty();$('dirty').textContent=dirty?'Есть изменения в черновике':'Черновик совпадает с активным';$('reset-draft').disabled=!dirty||!!state?.demo;$('undo-draft').disabled=!draftHistory.length||!!state?.demo;}
+function markDirty(){numberLines();const dirty=draftDirty();$('dirty').textContent=dirty?T('Есть изменения в черновике'):T('Черновик совпадает с активным');$('reset-draft').disabled=!dirty||!!state?.demo;$('undo-draft').disabled=!draftHistory.length||!!state?.demo;}
 // Programmatic edits replace the textarea value, which the browser's own undo does not cover.
 const draftHistory=[];
 function setDraft(text){const before=$('source').value;if(text===before)return;draftHistory.push({before,after:text});if(draftHistory.length>20)draftHistory.shift();$('source').value=text;invalidate();}
 async function syncDraft(){if(draftDirty()){await preview();return;}$('preview-result').hidden=true;draftConfig=state.config;draftGraph=state.graph;draftObjects=state.objects;renderGraph();}
-$('undo-draft').onclick=()=>{const last=draftHistory.at(-1);if(!last)return;if($('source').value!==last.after&&!confirm('После последней правки черновик меняли вручную. Отмена вернёт текст до правки, ручные изменения пропадут. Продолжить?'))return;draftHistory.pop();$('source').value=last.before;invalidate();action(syncDraft);};
-$('reset-draft').onclick=()=>{setDraft(state.source);toast('Черновик сброшен к активной версии; «Отменить правку» вернёт его');action(syncDraft);};
+$('undo-draft').onclick=()=>{const last=draftHistory.at(-1);if(!last)return;if($('source').value!==last.after&&!confirm(T('После последней правки черновик меняли вручную. Отмена вернёт текст до правки, ручные изменения пропадут. Продолжить?')))return;draftHistory.pop();$('source').value=last.before;invalidate();action(syncDraft);};
+$('reset-draft').onclick=()=>{setDraft(state.source);toast(T('Черновик сброшен к активной версии; «Отменить правку» вернёт его'));action(syncDraft);};
 addEventListener('beforeunload',e=>{if(draftDirty()&&!state.demo){e.preventDefault();e.returnValue='';}});
 $('source').oninput=invalidate;
 // The live parts every time; the configuration only when its revision moved.
@@ -122,44 +122,44 @@ async function snapshot(){
 async function refresh(){if(refreshing||busy)return;refreshing=true;try{
  const wasOffline=$('live').classList.contains('off');const next=await snapshot();if(wasOffline)$('notice').hidden=true;const dirty=state&&$('source').value!==state.source;
  if(!state||(!dirty&&next.source!==state.source)){$('source').value=next.source;draftConfig=model(next.config);draftGraph=next.graph;draftObjects=next.objects;renderGraph();}
- if(state&&state.revision!==next.revision){previewSource=null;$('apply').disabled=true;if(dirty){$('notice').textContent='Активный конфиг изменился. Черновик сохранён; сравните его с новой версией перед применением.';$('notice').hidden=false;}}
+ if(state&&state.revision!==next.revision){previewSource=null;$('apply').disabled=true;if(dirty){$('notice').textContent=T('Активный конфиг изменился. Черновик сохранён; сравните его с новой версией перед применением.');$('notice').hidden=false;}}
  const now=performance.now(),dt=Math.max(.001,(now-rateTime)/1000);rateTime=now;for(const c of next.connections){const old=priorCounters.get(c.id);c.up_rate=old&&!c.closed?Math.max(0,c.up-old.up)/dt:0;c.down_rate=old&&!c.closed?Math.max(0,c.down-old.down)/dt:0;priorCounters.set(c.id,{up:c.up,down:c.down});}const ids=new Set(next.connections.map(c=>c.id));for(const id of priorCounters.keys())if(!ids.has(id))priorCounters.delete(id);
- next.config=model(next.config);state=next;$('source').readOnly=!!state.demo;$('demo-banner').hidden=!state.demo;for(const id of ['apply','save','rollback','preview'])if(state.demo)$(id).disabled=true;$('revision').textContent='Конфиг · ревизия '+state.revision;lastSeen=new Date();document.querySelector('main').classList.remove('stale');$('preview').disabled=!!state.demo;$('live').className='on';$('live').textContent=paused?'Обновления на паузе':'Подключён · '+new Date().toLocaleTimeString();
- $('footer').textContent=`Admin API · ${location.host} · ${state.total_live} активных · история ${state.connections.filter(c=>c.closed).length} / 256`;
- $('rollback').disabled=!!state.demo||!state.can_rollback;$('save').disabled=!state.can_save||state.saved;$('save-note').textContent=state.can_save?(state.saved?'Активная версия сохранена в исходном файле.':'Активная версия отличается от файла. «Сохранить» запишет её атомарно с проверкой внешних изменений.'):'Конфиг объединён из нескольких файлов или stdin: используйте «Скачать». Применение действует до перезапуска или reload с диска.';
+ next.config=model(next.config);state=next;$('source').readOnly=!!state.demo;$('demo-banner').hidden=!state.demo;for(const id of ['apply','save','rollback','preview'])if(state.demo)$(id).disabled=true;$('revision').textContent=T('Конфиг · ревизия ')+state.revision;lastSeen=new Date();document.querySelector('main').classList.remove('stale');$('preview').disabled=!!state.demo;$('live').className='on';$('live').textContent=paused?T('Обновления на паузе'):T('Подключён · ')+new Date().toLocaleTimeString();
+ $('footer').textContent=T`Admin API · ${location.host} · ${state.total_live} активных · история ${state.connections.filter(c=>c.closed).length} / 256`;
+ $('rollback').disabled=!!state.demo||!state.can_rollback;$('save').disabled=!state.can_save||state.saved;$('save-note').textContent=state.can_save?(state.saved?T('Активная версия сохранена в исходном файле.'):T('Активная версия отличается от файла. «Сохранить» запишет её атомарно с проверкой внешних изменений.')):T('Конфиг объединён из нескольких файлов или stdin: используйте «Скачать». Применение действует до перезапуска или reload с диска.');
  markDirty();renderOverview();renderConnections();renderEvents();updateGraphGroups();
  }catch(e){offline(e);}finally{refreshing=false;}}
 // Whatever is on screen is from the last good answer; say so instead of keeping a green status.
-function offline(e){if(e.signin){$('live').className='off';$('live').textContent='Нужен токен';$('notice').hidden=true;return;}const since=lastSeen?lastSeen.toLocaleTimeString():'';$('live').className='off';$('live').textContent='Нет соединения';$('notice').textContent=e.message+(since?` Данные на странице — на ${since}.`:'');$('notice').hidden=false;
- $('health').className='status-line bad';$('health').textContent=since?`● Нет связи с процессом с ${since}`:'● Нет связи с процессом';document.querySelector('main').classList.toggle('stale',!!state);for(const id of ['apply','save','preview','rollback'])$(id).disabled=true;}
+function offline(e){if(e.signin){$('live').className='off';$('live').textContent=T('Нужен токен');$('notice').hidden=true;return;}const since=lastSeen?lastSeen.toLocaleTimeString():'';$('live').className='off';$('live').textContent=T('Нет соединения');$('notice').textContent=e.message+(since?T` Данные на странице — на ${since}.`:'');$('notice').hidden=false;
+ $('health').className='status-line bad';$('health').textContent=since?T`● Нет связи с процессом с ${since}`:T('● Нет связи с процессом');document.querySelector('main').classList.toggle('stale',!!state);for(const id of ['apply','save','preview','rollback'])$(id).disabled=true;}
 function renderOverview(){
  const cfg=state.config;
  const inbounds=cfg.inbounds||[],outbounds=cfg.outbounds||[],rules=cfg.route?.rules||[];
  const groups=outbounds.filter(o=>GROUP_TYPES.includes(o.type)).length;
- const counts=[['Активные соединения',state.total_live],['Входы',inbounds.length],['Выходы',outbounds.length-groups],['Группы выходов',groups],['Правила маршрутизации',rules.length]];
+ const counts=[[T('Активные соединения'),state.total_live],[T('Входы'),inbounds.length],[T('Выходы'),outbounds.length-groups],[T('Группы выходов'),groups],[T('Правила маршрутизации'),rules.length]];
  $('summary').innerHTML=counts.map(([label,value])=>`<div class="fact"><div class="label">${label}</div><div class="value">${value}</div></div>`).join('');
- const issues=state.graph.reduce((n,c)=>n+c.unresolved.length,0);$('health').className='status-line '+(issues||state.omitted?'warn':'ok');$('health').textContent=issues?`Неразрешённых ссылок: ${issues}`:state.omitted?`Диагностика заполнена: ${state.omitted} соединений пропущено; проксирование продолжается`:'● Процесс доступен · конфигурация активна';
- const inbound=(cfg.inbounds||[]).map((v,i)=>v.tag||i).join(', ')||'Не настроены',outbound=cfg.route?.final||(cfg.outbounds?.[0]?.tag||'direct');
- $('pipeline').innerHTML=`<div class="stage"><span class="note">Входящий трафик</span><b>${esc(inbound)}</b><span class="note">${counted(inbounds.length,'точка входа','точки входа','точек входа')}</span></div><div class="arrow">→</div><div class="stage"><span class="note">Маршрутизация</span><b>${counted(rules.length,'правило','правила','правил')}</b></div><div class="arrow">→</div><div class="stage"><span class="note">Маршрут по умолчанию</span><b>${esc(outbound)}</b><span class="note">Точное решение — в трассировке соединения</span></div>`;
+ const issues=state.graph.reduce((n,c)=>n+c.unresolved.length,0);$('health').className='status-line '+(issues||state.omitted?'warn':'ok');$('health').textContent=issues?T`Неразрешённых ссылок: ${issues}`:state.omitted?T`Диагностика заполнена: ${state.omitted} соединений пропущено; проксирование продолжается`:T('● Процесс доступен · конфигурация активна');
+ const inbound=(cfg.inbounds||[]).map((v,i)=>v.tag||i).join(', ')||T('Не настроены'),outbound=cfg.route?.final||(cfg.outbounds?.[0]?.tag||'direct');
+ $('pipeline').innerHTML=`<div class="stage"><span class="note">${T('Входящий трафик')}</span><b>${esc(inbound)}</b><span class="note">${counted(inbounds.length,T('точка входа'),T('точки входа'),T('точек входа'))}</span></div><div class="arrow">→</div><div class="stage"><span class="note">${T('Маршрутизация')}</span><b>${counted(rules.length,T('правило'),T('правила'),T('правил'))}</b></div><div class="arrow">→</div><div class="stage"><span class="note">${T('Маршрут по умолчанию')}</span><b>${esc(outbound)}</b><span class="note">${T('Точное решение — в трассировке соединения')}</span></div>`;
  const current=$('route-inbound').value;const options=(cfg.inbounds||[]).map((v,i)=>`<option value="${esc(v.tag||String(i))}">${esc(v.tag||String(i))}</option>`).join('');if($('route-inbound').innerHTML!==options){$('route-inbound').innerHTML=options;if([...$('route-inbound').options].some(o=>o.value===current))$('route-inbound').value=current;}
  renderSubscriptions();
  if($('groups').contains(document.activeElement))return;
- $('groups').innerHTML=state.groups.length?state.groups.map((g,i)=>`<div class="group-row"><b>${esc(g.tag)}</b><span class="badge">${esc(g.kind)}</span><span class="note">TCP → ${esc(g.tcp||'недоступен')} · UDP → ${esc(g.udp||'недоступен')}<br>${g.delays.map(d=>esc(d.tag)+': '+(d.ms===null?'ошибка':d.ms+' мс')).join(' · ')}</span>${g.kind==='manual'?`<label>Участник <select data-group="${i}" ${state.demo?'disabled':''}>${g.members.map(m=>`<option ${m===g.tcp?'selected':''}>${esc(m)}</option>`).join('')}</select></label>`:`<button data-probe="${i}" ${state.demo?'disabled':''}>Проверить</button>`}</div>`).join(''):'<div class="empty">Групп нет. Добавьте группу в конфиг.</div>';
- for(const b of $('groups').querySelectorAll('[data-probe]'))b.onclick=()=>action(async()=>{await api('probe',{group:state.groups[+b.dataset.probe].tag});toast('Проверка завершена');});
- for(const select of $('groups').querySelectorAll('[data-group]'))select.onchange=()=>action(async()=>{await api('select',{group:state.groups[+select.dataset.group].tag,member:select.value});toast('Выбор группы изменён');});
+ $('groups').innerHTML=state.groups.length?state.groups.map((g,i)=>`<div class="group-row"><b>${esc(g.tag)}</b><span class="badge">${esc(g.kind)}</span><span class="note">TCP → ${esc(g.tcp||T('недоступен'))} · UDP → ${esc(g.udp||T('недоступен'))}<br>${g.delays.map(d=>esc(d.tag)+': '+(d.ms===null?T('ошибка'):d.ms+T(' мс'))).join(' · ')}</span>${g.kind==='manual'?`<label>${T('Участник')} <select data-group="${i}" ${state.demo?'disabled':''}>${g.members.map(m=>`<option ${m===g.tcp?'selected':''}>${esc(m)}</option>`).join('')}</select></label>`:`<button data-probe="${i}" ${state.demo?'disabled':''}>${T('Проверить')}</button>`}</div>`).join(''):T('<div class="empty">Групп нет. Добавьте группу в конфиг.</div>');
+ for(const b of $('groups').querySelectorAll('[data-probe]'))b.onclick=()=>action(async()=>{await api('probe',{group:state.groups[+b.dataset.probe].tag});toast(T('Проверка завершена'));});
+ for(const select of $('groups').querySelectorAll('[data-group]'))select.onchange=()=>action(async()=>{await api('select',{group:state.groups[+select.dataset.group].tag,member:select.value});toast(T('Выбор группы изменён'));});
 }
 // Servers of a subscription are its outbounds `<name>/<server>`; a failed download keeps them.
 function renderSubscriptions(){const subs=state.subscriptions||[];$('subscriptions-block').hidden=!subs.length;if(!subs.length||$('subscriptions').contains(document.activeElement))return;
- const when=s=>s.updated?new Date(s.updated*1000).toLocaleString():'не загружалась';
- const traffic=u=>{if(!u)return'';const used=(u.upload||0)+(u.download||0);return`<br>Трафик ${bytes(used)}${u.total?' из '+bytes(u.total):''}${u.expire?' · до '+new Date(u.expire*1000).toLocaleDateString():''}`;};
+ const when=s=>s.updated?new Date(s.updated*1000).toLocaleString():T('не загружалась');
+ const traffic=u=>{if(!u)return'';const used=(u.upload||0)+(u.download||0);return`<br>${T('Трафик')} ${bytes(used)}${u.total?T(' из ')+bytes(u.total):''}${u.expire?T(' · до ')+new Date(u.expire*1000).toLocaleDateString():''}`;};
  const left=s=>[...s.skipped.map(x=>`<li>${esc(x.name)}: ${esc(x.reason)}</li>`),...s.dropped.map(x=>`<li>${esc(x.name)}: ${esc(x.reason)}</li>`)];
- $('subscriptions').innerHTML=subs.map((s,i)=>{const skipped=left(s);return`<div class="group-row"><b>${esc(s.name)}</b><span class="badge">${s.source==='file'?'файл':'URL'}</span><span class="note">${esc(s.location)} · ${s.servers.length} серверов${s.format?' · '+esc(s.format):''} · ${esc(when(s))}${s.error?`<br><span class="bad">${esc(s.error)}</span>`:''}${traffic(s.userinfo)}${skipped.length?`<details><summary>Пропущено: ${skipped.length}</summary><ul>${skipped.join('')}</ul></details>`:''}</span><button data-subscription="${i}" ${state.demo?'disabled':''}>Обновить</button></div>`;}).join('');
- for(const b of $('subscriptions').querySelectorAll('[data-subscription]'))b.onclick=()=>action(async()=>{await api('subscriptions/update',{name:subs[+b.dataset.subscription].name});toast('Обновление запущено');});
+ $('subscriptions').innerHTML=subs.map((s,i)=>{const skipped=left(s);return`<div class="group-row"><b>${esc(s.name)}</b><span class="badge">${s.source==='file'?T('файл'):'URL'}</span><span class="note">${esc(s.location)} · ${s.servers.length} ${T('серверов')}${s.format?' · '+esc(s.format):''} · ${esc(when(s))}${s.error?`<br><span class="bad">${esc(s.error)}</span>`:''}${traffic(s.userinfo)}${skipped.length?`<details><summary>${T('Пропущено:')} ${skipped.length}</summary><ul>${skipped.join('')}</ul></details>`:''}</span><button data-subscription="${i}" ${state.demo?'disabled':''}>${T('Обновить')}</button></div>`;}).join('');
+ for(const b of $('subscriptions').querySelectorAll('[data-subscription]'))b.onclick=()=>action(async()=>{await api('subscriptions/update',{name:subs[+b.dataset.subscription].name});toast(T('Обновление запущено'));});
 }
-function traceHtml(trace){return trace.length?`<ol class="trace">${trace.map(t=>`<li><span class="badge ${t.matched?'ok':''}">rule[${t.index}] · ${t.matched?'совпало':'не совпало'}</span> <b>${esc(t.action)}</b><div>${esc(t.rule||'Любое соединение')}</div><span class="note">${esc(t.why)}</span></li>`).join('')}</ol>`:'<p class="note">Правила не проверялись или трассировка недоступна.</p>';}
+function traceHtml(trace){return trace.length?`<ol class="trace">${trace.map(t=>`<li><span class="badge ${t.matched?'ok':''}">rule[${t.index}] · ${t.matched?T('совпало'):T('не совпало')}</span> <b>${esc(t.action)}</b><div>${esc(t.rule||T('Любое соединение'))}</div><span class="note">${esc(t.why)}</span></li>`).join('')}</ol>`:T('<p class="note">Правила не проверялись или трассировка недоступна.</p>');}
 $('route-form').onsubmit=e=>{e.preventDefault();action(async()=>{const r=await api('route',{inbound:$('route-inbound').value,destination:$('destination').value,network:$('network').value,protocol:$('protocol').value});$('route-result').innerHTML=`<h3>${esc(r.destination)}: ${esc(decisionText(r))}</h3>${traceHtml(r.trace)}`;});};
-function decisionText(r){switch(r.decision){case 'outbound':return 'выход '+r.outbound;case 'default':return 'по умолчанию (route.final) → '+r.outbound;case 'reject':return 'отклонить'+(REJECT_METHODS[r.method]?' '+REJECT_METHODS[r.method]:'');case 'hijack-dns':return 'перехват DNS';default:return r.decision;}}
-const REJECT_METHODS={drop:'без ответа',reply:'с ответом'};
+function decisionText(r){switch(r.decision){case 'outbound':return T('выход ')+r.outbound;case 'default':return T('по умолчанию (route.final) → ')+r.outbound;case 'reject':return T('отклонить')+(REJECT_METHODS[r.method]?' '+REJECT_METHODS[r.method]:'');case 'hijack-dns':return T('перехват DNS');default:return r.decision;}}
+const REJECT_METHODS={drop:T('без ответа'),reply:T('с ответом')};
 // The API graph describes reload dependencies. This view lays configured objects out in
 // three columns (inputs, rules, outputs) without changing that graph or the runtime router.
 const graphView = { x: 0, y: 0, scale: 1, width: 0, height: 0, nodes: new Map(), rows: [], edges: [], el: new Map(), fitted: false, expanded: false, signature: '', open: new Set(), foldY: new Map() };
@@ -192,15 +192,15 @@ function ruleFields(rule) {
 function ruleCondition(rule) {
   if (rule.type === 'logical') {
     const children = (rule.rules || []).map(r => '(' + ruleCondition(r) + ')');
-    return (rule.invert ? 'NOT ' : '') + (children.join(rule.mode === 'and' ? ' AND ' : ' OR ') || 'Любое');
+    return (rule.invert ? 'NOT ' : '') + (children.join(rule.mode === 'and' ? ' AND ' : ' OR ') || T('Любое'));
   }
   const summary = ruleFields(rule).map(([k,v]) => `${k}: ${list(v).map(x => typeof x === 'object' ? JSON.stringify(x) : x).join(', ')}`).join(' · ');
-  return (rule.invert ? 'NOT ' : '') + (summary || 'Любое');
+  return (rule.invert ? 'NOT ' : '') + (summary || T('Любое'));
 }
 function conditionHtml(rule) {
-  if (rule.type === 'logical') return `${rule.invert ? 'NOT ' : ''}<span class="k">logical</span> ${esc((rule.mode || 'and').toUpperCase())} · ${(rule.rules || []).length} условий`;
+  if (rule.type === 'logical') return `${rule.invert ? 'NOT ' : ''}<span class="k">logical</span> ${esc((rule.mode || 'and').toUpperCase())} · ${(rule.rules || []).length} ${T('условий')}`;
   const fields = ruleFields(rule);
-  if (!fields.length) return '<span class="k">любое</span>';
+  if (!fields.length) return T('<span class="k">любое</span>');
   return (rule.invert ? 'NOT ' : '') + fields.map(([k,v]) => `<span class="k">${esc(k)}</span> ${esc(list(v).map(x => typeof x === 'object' ? JSON.stringify(x) : x).join(', '))}`).join(' <span class="k">·</span> ');
 }
 function dnsServerType(config) {
@@ -272,7 +272,7 @@ function buildModel() {
       if (to) edges.push({ from: id, to, kind });
     }
     const id = `${section}.final`, selected = defaults[section], to = selected ? target(selected) : null;
-    rows.push(add({ id, kind: 'final', section, auto: !config.final, title: selected || (section === 'route' ? 'direct' : 'авто'), to, dependencies: to ? [to] : [] }));
+    rows.push(add({ id, kind: 'final', section, auto: !config.final, title: selected || (section === 'route' ? 'direct' : T('авто')), to, dependencies: to ? [to] : [] }));
     if (to) edges.push({ from: id, to, kind: 'final' });
   }
   const firstRoute = rows.find(r => r.section === 'route');
@@ -306,41 +306,41 @@ function cardHtml(n) {
   const chip = (text, ref, cls = 'dep', title = '') => `<span class="chip ${cls}"${ref ? ` data-ref="${esc(ref)}"` : ''}${title ? ` title="${esc(title)}"` : ''}>${esc(text)}</span>`;
   const invalid = n.unresolved?.length ? ' invalid' : '';
   if (n.kind === 'inbound') return `<button ${attrs} inbound${invalid}">${line(n.tag, c.type || '')}<span class="t">${esc(c.listen_port ? `${c.listen || '::'}:${c.listen_port}` : '')}${c.network ? ' · ' + esc(list(c.network).join(', ')) : ''}</span></button>`;
-  if (n.kind === 'missing') return `<button ${attrs} missing invalid">${line(n.tag, 'не найден')}</button>`;
-  if (n.kind === 'action') return `<button ${attrs} action${n.tag === 'reject' ? ' reject' : ''}">${line(n.tag, n.detail)}<span class="t">правила ${n.users.join(', ')}</span></button>`;
+  if (n.kind === 'missing') return `<button ${attrs} missing invalid">${line(n.tag, T('не найден'))}</button>`;
+  if (n.kind === 'action') return `<button ${attrs} action${n.tag === 'reject' ? ' reject' : ''}">${line(n.tag, n.detail)}<span class="t">${T('правила')} ${n.users.join(', ')}</span></button>`;
   if (n.kind === 'dns-server') {
     const type = dnsServerType(c), chips = [];
     if (c.detour) chips.push(chip('detour: ' + c.detour, `outbound[${c.detour}]`));
     if (c.domain_resolver) chips.push(chip('resolver: ' + (c.domain_resolver.server || c.domain_resolver), ''));
-    if (type === 'fakeip') for (const i of graphView.nodes.values()) if (i.kind === 'inbound' && ['tproxy', 'tun', 'redirect'].includes(i.config?.type)) chips.push(chip(`домен → route.rules (${i.tag})`, i.id, 'dep', 'FakeIP восстанавливает домен до route.rules'));
+    if (type === 'fakeip') for (const i of graphView.nodes.values()) if (i.kind === 'inbound' && ['tproxy', 'tun', 'redirect'].includes(i.config?.type)) chips.push(chip(T`домен → route.rules (${i.tag})`, i.id, 'dep', T('FakeIP восстанавливает домен до route.rules')));
     const where = type === 'fakeip' ? [c.inet4_range, c.inet6_range].filter(Boolean).join(' · ') : c.server || c.address || '';
     return `<button ${attrs} dnss${invalid}">${line(n.tag, type + (where ? ' · ' + where : ''))}${chips.length ? `<span class="chips">${chips.join('')}</span>` : ''}</button>`;
   }
   if (n.group) {
     const shown = foldMembers(n), folded = n.members.filter(m => m.folded), open = graphView.open.has(n.tag);
-    const chips = shown.map(m => chip(`${m.tag}${m.ms != null ? ' ' + m.ms + 'ms' : ''}${m.net ? ' · ' + m.net : ''}`, m.to, m.kind === 'sel' ? 'on' : '', m.kind === 'sel' ? 'выбран' : 'кандидат'));
-    const pending = n.choice && !n.choice.tcp.length && !n.choice.udp.length ? '<span class="t">выбор не определён</span>' : '';
+    const chips = shown.map(m => chip(`${m.tag}${m.ms != null ? ' ' + m.ms + 'ms' : ''}${m.net ? ' · ' + m.net : ''}`, m.to, m.kind === 'sel' ? 'on' : '', m.kind === 'sel' ? T('выбран') : T('кандидат')));
+    const pending = n.choice && !n.choice.tcp.length && !n.choice.udp.length ? T('<span class="t">выбор не определён</span>') : '';
     // A button may not hold a button: the toggle is laid over the space the card keeps for it.
-    const fold = n.members.length > MEMBERS_SHOWN ? `<button type="button" class="gfold" data-fold="${esc(n.tag)}" aria-expanded="${open}" ${open ? `aria-label="Свернуть участников группы ${esc(n.tag)}">свернуть` : `aria-label="Ещё ${folded.length} участников группы ${esc(n.tag)}" title="${esc(folded.map(m => m.tag).join(', '))}">ещё ${folded.length}`}</button>` : '';
+    const fold = n.members.length > MEMBERS_SHOWN ? `<button type="button" class="gfold" data-fold="${esc(n.tag)}" aria-expanded="${open}" ${open ? `aria-label="${T('Свернуть участников группы')} ${esc(n.tag)}">${T('свернуть')}` : `aria-label="${T('Ещё')} ${folded.length} ${T('участников группы')} ${esc(n.tag)}" title="${esc(folded.map(m => m.tag).join(', '))}">${T('ещё')} ${folded.length}`}</button>` : '';
     return `<button ${attrs} group${fold ? ' folds' : ''}${n.unused ? ' unused' : ''}${invalid}">${line(n.tag, c.type)}${pending}<span class="chips">${chips.join('')}</span></button>${fold}`;
   }
   const where = c.server ? `${c.server}${c.server_port ? ':' + c.server_port : ''}` : '';
   const chips = [];
-  if (n.subscription) chips.push(chip('подписка: ' + n.subscription, '', 'dep', 'Сервер подписки: состав меняется при обновлении'));
+  if (n.subscription) chips.push(chip(T('подписка: ') + n.subscription, '', 'dep', T('Сервер подписки: состав меняется при обновлении')));
   if (c.detour) chips.push(chip('detour: ' + c.detour, `outbound[${c.detour}]`));
   const detour = chips.length ? `<span class="chips">${chips.join('')}</span>` : '';
-  return `<button ${attrs} leaf${n.unused ? ' unused' : ''}${invalid}">${line(n.tag, c.type || n.kind)}${where ? `<span class="t">${esc(where)}</span>` : n.unused ? '<span class="t">не используется</span>' : ''}${detour}</button>`;
+  return `<button ${attrs} leaf${n.unused ? ' unused' : ''}${invalid}">${line(n.tag, c.type || n.kind)}${where ? `<span class="t">${esc(where)}</span>` : n.unused ? T('<span class="t">не используется</span>') : ''}${detour}</button>`;
 }
 function rowHtml(n) {
   const demo = !!state?.demo;
-  if (n.kind === 'final') return `<button class="grow final${n.to ? '' : ' noport'}" data-node="${esc(n.id)}"><span class="gi">∗</span><span class="gc"><span class="k">final — ${n.section === 'dns' ? 'резолвер по умолчанию' : 'всё остальное'}</span></span><span class="pill">${esc(n.title)}${n.auto ? ' · авто' : ''}</span></button>`;
+  if (n.kind === 'final') return `<button class="grow final${n.to ? '' : ' noport'}" data-node="${esc(n.id)}"><span class="gi">∗</span><span class="gc"><span class="k">final — ${n.section === 'dns' ? T('резолвер по умолчанию') : T('всё остальное')}</span></span><span class="pill">${esc(n.title)}${n.auto ? T(' · авто') : ''}</span></button>`;
   const pill = n.continuing && !n.to ? `<span class="pill cont">${esc(n.action)} ↓</span>`
     : n.action === 'hijack-dns' ? '<span class="pill dns">hijack-dns</span>'
     : n.edgeKind === 'reject' ? `<span class="pill rej">reject${n.rule.method ? ' · ' + esc(n.rule.method) : ''}</span>`
     : TERMINAL_ACTIONS.includes(n.action) ? `<span class="pill">${esc(n.action)}</span>`
     : `<span class="pill" title="${esc(graphNode(n.to)?.tag || '')}">${esc(graphNode(n.to)?.tag || '')}${n.continuing ? ' ↓' : ''}</span>`;
   const cls = ['grow', n.to ? '' : 'noport', n.action === 'hijack-dns' ? 'toleft' : '', graphNode(n.to)?.kind === 'missing' ? 'invalid' : ''].filter(Boolean).join(' ');
-  return `<button class="${cls}" data-node="${esc(n.id)}" title="${esc(ruleCondition(n.rule))}"><span class="gi${demo ? '' : ' grip'}"${demo ? '' : ' title="Перетащите, чтобы изменить порядок"'}>${n.index}</span><span class="gc">${conditionHtml(n.rule)}</span>${pill}</button>`;
+  return `<button class="${cls}" data-node="${esc(n.id)}" title="${esc(ruleCondition(n.rule))}"><span class="gi${demo ? '' : ' grip'}"${demo ? '' : ' title="' + T('Перетащите, чтобы изменить порядок') + '"'}>${n.index}</span><span class="gc">${conditionHtml(n.rule)}</span>${pill}</button>`;
 }
 function renderGraph(keepView = false) {
   if (!draftGraph) return;
@@ -350,22 +350,22 @@ function renderGraph(keepView = false) {
   const world = $('graph-world'), nodes = [...graphView.nodes.values()];
   const of = area => nodes.filter(n => n.area === area && !graphView.folded.has(n.id));
   const rows = section => graphView.rows.filter(r => r.section === section);
-  const block = (cls, title, note, body) => `<section class="gblock ${cls}"><header><b>${title}</b><span>${note}</span><span class="draft" hidden>порядок изменён · черновик</span></header>${body}</section>`;
+  const block = (cls, title, note, body) => `<section class="gblock ${cls}"><header><b>${title}</b><span>${note}</span><span class="draft" hidden>${T('порядок изменён · черновик')}</span></header>${body}</section>`;
   const exit = of('exit'), dnsOut = of('dns'), inputs = of('in'), sets = of('sets');
   if (graphView.folded.size) exit.push({ id: 'exit.more', kind: 'more' });
   const parts = [];
-  if (inputs.length || sets.length) parts.push(`<div class="gcol1">${inputs.length ? block('gb-in', 'Входы', 'inbounds · ' + inputs.length, inputs.map(cardHtml).join('')) : ''}${sets.length ? block('gb-sets', 'Rule sets', sets.length + ' · без связей', `<div class="gsets">${sets.map(n => `<button class="gset" data-node="${esc(n.id)}">${esc(n.tag)}${n.config.type === 'remote' ? '<span class="rem" title="remote">↓</span>' : ''}</button>`).join('')}</div>`) : ''}</div>`);
+  if (inputs.length || sets.length) parts.push(`<div class="gcol1">${inputs.length ? block('gb-in', T('Входы'), 'inbounds · ' + inputs.length, inputs.map(cardHtml).join('')) : ''}${sets.length ? block('gb-sets', 'Rule sets', sets.length + T(' · без связей'), `<div class="gsets">${sets.map(n => `<button class="gset" data-node="${esc(n.id)}">${esc(n.tag)}${n.config.type === 'remote' ? '<span class="rem" title="remote">↓</span>' : ''}</button>`).join('')}</div>`) : ''}</div>`);
   for (const section of ['route', 'dns']) {
     const r = rows(section); if (!r.length) continue;
-    const count = counted(r.length - 1, 'правило', 'правила', 'правил');
+    const count = counted(r.length - 1, T('правило'), T('правила'), T('правил'));
     const finalRow = r.at(-1);
-    parts.push(block(`gb-${section}`, `${section}.rules`, `${count} · final → ${esc(finalRow.title)}`, `<div class="grows" data-section="${section}">${r.map(rowHtml).join('')}</div>${section === 'route' ? `<p class="ghint">Сверху вниз, первое совпадение — выход. ↓ — действие не завершает обработку.${state?.demo ? '' : ' Номер — перетащить.'} Клик — код правила.</p>` : ''}`));
+    parts.push(block(`gb-${section}`, `${section}.rules`, `${count} · final → ${esc(finalRow.title)}`, `<div class="grows" data-section="${section}">${r.map(rowHtml).join('')}</div>${section === 'route' ? `<p class="ghint">${T('Сверху вниз, первое совпадение — выход. ↓ — действие не завершает обработку.')}${state?.demo ? '' : T(' Номер — перетащить.')} ${T('Клик — код правила.')}</p>` : ''}`));
   }
-  if (exit.length) parts.push(block('gb-exit', 'Выходы', 'содержащее — левее или выше содержимого', `<div class="xarea">${exit.map(n => n.kind === 'more' ? `<button class="gcard leaf more" data-node="exit.more">ещё ${counted(graphView.folded.size, 'выход', 'выхода', 'выходов')}<span class="t">не выбраны и без правил · показать</span></button>` : cardHtml(n)).join('')}</div>`));
+  if (exit.length) parts.push(block('gb-exit', T('Выходы'), T('содержащее — левее или выше содержимого'), `<div class="xarea">${exit.map(n => n.kind === 'more' ? `<button class="gcard leaf more" data-node="exit.more">${T('ещё')} ${counted(graphView.folded.size, T('выход'), T('выхода'), T('выходов'))}<span class="t">${T('не выбраны и без правил · показать')}</span></button>` : cardHtml(n)).join('')}</div>`));
   const dnsOrder = n => Math.min(...graphView.edges.filter(e => e.to === n.id).map(e => graphNode(e.from)?.index ?? 1e3), 1e3);
-  if (dnsOut.length) parts.push(block('gb-dsrv', 'DNS-серверы', 'dns.upstreams · ' + nodes.filter(n => n.kind === 'dns-server').length, dnsOut.sort((a, b) => (a.kind === 'action' ? -1 : 0) - (b.kind === 'action' ? -1 : 0) || dnsOrder(a) - dnsOrder(b)).map(cardHtml).join('')));
-  world.innerHTML = `<span class="ghead gh-in">Вход</span><span class="ghead gh-rules">Правила</span><span class="ghead gh-exit">Выход</span>${parts.join('')}<div id="gpop" class="gpop" hidden></div>`;
-  if (!nodes.length) world.innerHTML = '<p class="graph-empty">Нет настроенных компонентов. Откройте исходник, чтобы добавить конфигурацию.</p>';
+  if (dnsOut.length) parts.push(block('gb-dsrv', T('DNS-серверы'), 'dns.upstreams · ' + nodes.filter(n => n.kind === 'dns-server').length, dnsOut.sort((a, b) => (a.kind === 'action' ? -1 : 0) - (b.kind === 'action' ? -1 : 0) || dnsOrder(a) - dnsOrder(b)).map(cardHtml).join('')));
+  world.innerHTML = `<span class="ghead gh-in">${T('Вход')}</span><span class="ghead gh-rules">${T('Правила')}</span><span class="ghead gh-exit">${T('Выход')}</span>${parts.join('')}<div id="gpop" class="gpop" hidden></div>`;
+  if (!nodes.length) world.innerHTML = T('<p class="graph-empty">Нет настроенных компонентов. Откройте исходник, чтобы добавить конфигурацию.</p>');
   graphView.el = new Map([...world.querySelectorAll('[data-node]')].map(e => [e.dataset.node, e]));
   // Corridor between rules and outputs widens with the number of distinct targets.
   const targets = new Set(graphView.edges.filter(e => graphNode(e.to)?.area === 'exit').map(e => e.to));
@@ -735,20 +735,20 @@ function closeGraphPopover() { document.querySelectorAll('.gpop').forEach(p => p
 function openPopover(container, anchor, id, title, note, value, scale = 1) {
   closeGraphPopover();
   const pop = container.querySelector(':scope > .gpop'); if (!pop) return;
-  pop.innerHTML = `<header><b></b><span></span><button class="gx" aria-label="Закрыть">×</button></header><pre></pre><div class="gacts"><button data-act="edit">${state?.demo ? 'Открыть в редакторе' : 'Редактировать'}</button><button data-act="source">Открыть в исходнике</button></div>`;
+  pop.innerHTML = `<header><b></b><span></span><button class="gx" aria-label="${T('Закрыть')}">×</button></header><pre></pre><div class="gacts"><button data-act="edit">${state?.demo ? T('Открыть в редакторе') : T('Редактировать')}</button><button data-act="source">${T('Открыть в исходнике')}</button></div>`;
   pop.querySelector('b').textContent = title; pop.querySelector('header span').textContent = note;
-  pop.querySelector('pre').textContent = value === undefined ? 'Объекта с этим тегом нет в конфиге.' : value;
+  pop.querySelector('pre').textContent = value === undefined ? T('Объекта с этим тегом нет в конфиге.') : value;
   pop.querySelector('[data-act=edit]').hidden = value === undefined;
   const rule = anchor.matches('.grow:not(.final)') && anchor.parentElement.matches('.grows');
   if (rule && !state?.demo) {
     for (const [label, direction, neighbor] of [
-      ['Выше', -1, anchor.previousElementSibling],
-      ['Ниже', 1, anchor.nextElementSibling],
+      [T('Выше'), -1, anchor.previousElementSibling],
+      [T('Ниже'), 1, anchor.nextElementSibling],
     ]) {
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = label;
-      button.setAttribute('aria-label', 'Переместить правило ' + label.toLowerCase());
+      button.setAttribute('aria-label', T('Переместить правило ') + label.toLowerCase());
       button.dataset.move = direction;
       button.disabled = !neighbor?.matches('.grow:not(.final)');
       pop.querySelector('.gacts').append(button);
@@ -785,13 +785,13 @@ function popoverAction(e, pop) {
 }
 function rulePath(n) { return n.kind === 'final' ? `${n.section}.final` : `${n.section}.rules[${n.index}]`; }
 function nodeNote(n) {
-  if (n.kind === 'rule') return n.rule.rule_set ? 'rule_set: ' + list(n.rule.rule_set).join(', ') : n.continuing ? 'не завершает обработку' : '';
-  if (n.kind === 'final') return n.auto ? 'final не задан — первый объект' : '';
-  if (n.kind === 'rule-set') { const users = graphView.rows.filter(r => r.dependencies.includes(n.id)).map(rulePath); return users.length ? 'в ' + users.join(', ') : 'не используется'; }
-  if (n.kind === 'action') return 'действие правил ' + n.users.join(', ');
-  if (n.kind === 'missing') return 'тег не найден';
-  if (n.group) { const sel = n.members.filter(m => m.kind === 'sel').map(m => m.tag + (m.net ? ' · ' + m.net : '')); return sel.length ? 'выбран: ' + sel.join(', ') : 'выбор не определён'; }
-  return n.unused ? 'не используется' : '';
+  if (n.kind === 'rule') return n.rule.rule_set ? 'rule_set: ' + list(n.rule.rule_set).join(', ') : n.continuing ? T('не завершает обработку') : '';
+  if (n.kind === 'final') return n.auto ? T('final не задан — первый объект') : '';
+  if (n.kind === 'rule-set') { const users = graphView.rows.filter(r => r.dependencies.includes(n.id)).map(rulePath); return users.length ? T('в ') + users.join(', ') : T('не используется'); }
+  if (n.kind === 'action') return T('действие правил ') + n.users.join(', ');
+  if (n.kind === 'missing') return T('тег не найден');
+  if (n.group) { const sel = n.members.filter(m => m.kind === 'sel').map(m => m.tag + (m.net ? ' · ' + m.net : '')); return sel.length ? T('выбран: ') + sel.join(', ') : T('выбор не определён'); }
+  return n.unused ? T('не используется') : '';
 }
 $('graph').addEventListener('click', e => {
   const moved = graphDrag?.moved || graphView.reordered;
@@ -880,7 +880,7 @@ function moveDraftRule(id, before, focusId = '') {
   action(async () => {
     const result = await api('move', { source: $('source').value, id, before });
     setDraft(result.source);
-    toast('Порядок правил изменён в черновике');
+    toast(T('Порядок правил изменён в черновике'));
     await preview();
     if (focusId && !$('config').hidden && !$('graph-view').hidden) graphView.el.get(focusId)?.focus();
   });
@@ -936,7 +936,7 @@ function maximizeGraph(on) {
   const s = graphView.scale, cx = (field.clientWidth / 2 - graphView.x) / s, cy = (field.clientHeight / 2 - graphView.y) / s;
   closeGraphPopover();
   view.classList.toggle('max', on); document.body.classList.toggle('graph-max', on);
-  button.textContent = on ? 'Свернуть' : 'Развернуть'; button.setAttribute('aria-pressed', on);
+  button.textContent = on ? T('Свернуть') : T('Развернуть'); button.setAttribute('aria-pressed', on);
   if (graphView.manualZoom || graphView.moved) { graphView.x = field.clientWidth / 2 - cx * s; graphView.y = field.clientHeight / 2 - cy * s; transformGraph(); }
   else fitGraph();
 }
@@ -1004,7 +1004,7 @@ new ResizeObserver(() => requestAnimationFrame(() => { if (!graphView.manualZoom
 function selectObject(id){
  const node=graphNode(id)||draftGraph.find(n=>n.id===id);if(!node)return;graphSelected=id;markSelection();
  $('object-editor').hidden=false;$('object-title').textContent=node.id;
- const links=$('object-links');links.textContent=node.kind==='rule'?'Условия → '+node.action:node.kind==='final'?'Маршрут по умолчанию':node.kind==='missing'?'Тег не найден в конфиге':'Зависит от: '+(node.dependencies.join(', ')||'нет');
+ const links=$('object-links');links.textContent=node.kind==='rule'?T('Условия → ')+node.action:node.kind==='final'?T('Маршрут по умолчанию'):node.kind==='missing'?T('Тег не найден в конфиге'):T('Зависит от: ')+(node.dependencies.join(', ')||T('нет'));
  if(node.kind==='rule')for(const dep of node.dependencies.filter(d=>d.startsWith('rule-set['))){const link=document.createElement('button');link.textContent=dep;link.onclick=()=>selectObject(dep);links.append(' ',link);}
  const found=node.kind==='missing'?null:configObject(draftObjects,node.kind==='action'?`${node.section}.rules[${node.users[0]}]`:id);
  object=found;$('object-error').hidden=true;$('object-form').hidden=!object;if(!object)return;
@@ -1012,24 +1012,24 @@ function selectObject(id){
  $('object-fields').innerHTML='';
 }
 // An error of the edit stands by the form it came from; its position is in the whole draft.
-$('object-form').onsubmit=e=>{e.preventDefault();$('object-error').hidden=true;action(async()=>{let result;try{result=await api('edit',{source:$('source').value,id:object.id,text:$('object-source').value});}catch(e){$('object-error').innerHTML=errorHtml(e);$('object-error').hidden=false;e.shown=true;throw e;}setDraft(result.source);toast('Объект обновлён в черновике');await preview();});};
+$('object-form').onsubmit=e=>{e.preventDefault();$('object-error').hidden=true;action(async()=>{let result;try{result=await api('edit',{source:$('source').value,id:object.id,text:$('object-source').value});}catch(e){$('object-error').innerHTML=errorHtml(e);$('object-error').hidden=false;e.shown=true;throw e;}setDraft(result.source);toast(T('Объект обновлён в черновике'));await preview();});};
 function configView(source){if(source)maximizeGraph(false);$('graph-view').hidden=source;$('source-view').hidden=!source;$('show-source').setAttribute('aria-pressed',source);$('show-graph').setAttribute('aria-pressed',!source);}
 $('show-source').onclick=()=>configView(true);$('show-graph').onclick=()=>{configView(false);if($('source').value!==state?.source)action(preview);};
-const CHANGES={added:'добавлен',removed:'удалён',updated:'изменён',dependency:'изменились зависимости'},PLAN_ACTIONS={keep:'сохранить',close:'закрыть','close TCP':'закрыть (TCP)','reroute UDP':'перенаправить (UDP)'};
-async function preview(){const source=$('source').value;const revision=state.revision;$('preview-result').hidden=false;$('preview-result').textContent='Проверка конфигурации…';$('apply').disabled=true;let result;try{result=await api('preview',{source});}catch(e){$('preview-result').innerHTML=`<p class="bad">${errorHtml(e)}</p>`;if(!inView($('preview-result')))$('preview-result').scrollIntoView({block:'nearest'});e.shown=true;throw e;}draftConfig=model(result.config);draftGraph=result.graph;draftObjects=result.objects;renderGraph();previewSource=source;previewRevision=revision;
- $('preview-result').innerHTML=`<h3>${result.changes.length?'Изменения компонентов':'Компоненты не требуют пересборки'}</h3>${result.changes.length?`<ul>${result.changes.map(c=>`<li><b>${esc(c.id)}</b> — ${esc(CHANGES[c.change]||c.change)}${c.causes?.length?': '+esc(c.causes.join(', ')):''}</li>`).join('')}</ul>`:''}<p class="note">Без изменений: ${result.kept}. Пользователи и другие настройки могут обновляться на месте.</p><p>Соединения сейчас: <b>${result.impact.kept} сохранить</b> · <b>${result.impact.closed} закрыть</b> · <b>${result.impact.moved} перенаправить UDP</b>.</p><p class="note">Оценка по текущему снимку. Новые rule-set ещё не загружены, результаты проб и соединения могут измениться до применения.</p><details><summary>Соединения в плане (до 128)</summary><ul>${result.impact.examples.map(c=>`<li>#${esc(c.id)} → ${esc(PLAN_ACTIONS[c.action]||c.action)}</li>`).join('')}</ul></details>`;$('apply').disabled=source!==$('source').value||revision!==state.revision;}
+const CHANGES={added:T('добавлен'),removed:T('удалён'),updated:T('изменён'),dependency:T('изменились зависимости')},PLAN_ACTIONS={keep:T('сохранить'),close:T('закрыть'),'close TCP':T('закрыть (TCP)'),'reroute UDP':T('перенаправить (UDP)')};
+async function preview(){const source=$('source').value;const revision=state.revision;$('preview-result').hidden=false;$('preview-result').textContent=T('Проверка конфигурации…');$('apply').disabled=true;let result;try{result=await api('preview',{source});}catch(e){$('preview-result').innerHTML=`<p class="bad">${errorHtml(e)}</p>`;if(!inView($('preview-result')))$('preview-result').scrollIntoView({block:'nearest'});e.shown=true;throw e;}draftConfig=model(result.config);draftGraph=result.graph;draftObjects=result.objects;renderGraph();previewSource=source;previewRevision=revision;
+ $('preview-result').innerHTML=`<h3>${result.changes.length?T('Изменения компонентов'):T('Компоненты не требуют пересборки')}</h3>${result.changes.length?`<ul>${result.changes.map(c=>`<li><b>${esc(c.id)}</b> — ${esc(CHANGES[c.change]||c.change)}${c.causes?.length?': '+esc(c.causes.join(', ')):''}</li>`).join('')}</ul>`:''}<p class="note">${T('Без изменений:')} ${result.kept}${T('. Пользователи и другие настройки могут обновляться на месте.')}</p><p>${T('Соединения сейчас:')} <b>${result.impact.kept} ${T('сохранить')}</b> · <b>${result.impact.closed} ${T('закрыть')}</b> · <b>${result.impact.moved} ${T('перенаправить UDP')}</b>.</p><p class="note">${T('Оценка по текущему снимку. Новые rule-set ещё не загружены, результаты проб и соединения могут измениться до применения.')}</p><details><summary>${T('Соединения в плане (до 128)')}</summary><ul>${result.impact.examples.map(c=>`<li>#${esc(c.id)} → ${esc(PLAN_ACTIONS[c.action]||c.action)}</li>`).join('')}</ul></details>`;$('apply').disabled=source!==$('source').value||revision!==state.revision;}
 $('preview').onclick=()=>action(preview);
-$('apply').onclick=()=>action(async()=>{if(previewSource!==$('source').value||previewRevision!==state.revision)throw Error('Сначала проверьте текущую версию черновика');const result=await api('apply',{source:previewSource});state.source=$('source').value;invalidate();toast(`Применено · ${result.closed} закрыто · ${result.kept} сохранено`);});
+$('apply').onclick=()=>action(async()=>{if(previewSource!==$('source').value||previewRevision!==state.revision)throw Error(T('Сначала проверьте текущую версию черновика'));const result=await api('apply',{source:previewSource});state.source=$('source').value;invalidate();toast(T`Применено · ${result.closed} закрыто · ${result.kept} сохранено`);});
 $('rollback').onclick = () => {
   if (busy) return;
-  const draftNote = draftDirty() ? ' Неприменённый черновик сохранится.' : '';
-  if (!confirm('Вернуть процесс к предыдущей версии? Некоторые соединения могут закрыться.' + draftNote)) return;
+  const draftNote = draftDirty() ? T(' Неприменённый черновик сохранится.') : '';
+  if (!confirm(T('Вернуть процесс к предыдущей версии? Некоторые соединения могут закрыться.') + draftNote)) return;
   action(async () => {
     await api('rollback', {});
-    toast('Предыдущая версия восстановлена в процессе');
+    toast(T('Предыдущая версия восстановлена в процессе'));
   });
 };
-$('save').onclick=()=>action(async()=>{await api('save',{});toast('Активный конфиг сохранён в исходный файл');});
+$('save').onclick=()=>action(async()=>{await api('save',{});toast(T('Активный конфиг сохранён в исходный файл'));});
 $('download').onclick=()=>{const url=URL.createObjectURL(new Blob([$('source').value],{type:'application/yaml'}));const a=document.createElement('a');a.href=url;a.download='config.yaml';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 // Rows are kept per connection id and updated cell by cell, so polling neither rebuilds
 // thousands of rows nor drops focus or a text selection; only the first `connLimit` are drawn.
@@ -1038,36 +1038,36 @@ const connKey={id:c=>Number(c.id)||0,destination:c=>c.destination,route:c=>c.cha
 function connText(c){const d=traceDecision(c);return[c.id,'#'+c.id,c.destination,c.domain,c.source,c.original,c.fake,c.reverse,...(c.resolved||[]),c.inbound,c.network,c.protocol,stateText(c),...c.chain,d?`rule[${d.index}] ${d.rule} ${d.action}`:''].filter(Boolean).join('\n').toLowerCase();}
 function connMatch(c,filter){let text=connIndex.get(c);if(text===undefined)connIndex.set(c,text=connText(c));return text.includes(filter);}
 // The tracker's states and reasons; an error is the server's own text.
-const STATES={routing:'выбор маршрута',dialing:'соединение с выходом',active:'активно',closed:'завершено',rejected:'отклонено',failed:'не удалось соединиться',error:'ошибка'};
-const REASONS={default:'правилом',drop:'правилом, без ответа',reply:'правилом, с ответом',dashboard:'закрыто из дашборда',reload:'закрыто при смене конфига','no counters':'без счётчиков HTTP-прокси'};
+const STATES={routing:T('выбор маршрута'),dialing:T('соединение с выходом'),active:T('активно'),closed:T('завершено'),rejected:T('отклонено'),failed:T('не удалось соединиться'),error:T('ошибка')};
+const REASONS={default:T('правилом'),drop:T('правилом, без ответа'),reply:T('правилом, с ответом'),dashboard:T('закрыто из дашборда'),reload:T('закрыто при смене конфига'),'no counters':T('без счётчиков HTTP-прокси')};
 function stateText(c){const reason=REASONS[c.reason]||c.reason;if(c.state==='closed'&&REASONS[c.reason])return reason;return (STATES[c.state]||c.state)+(reason?(c.state==='rejected'&&REASONS[c.reason]?' ':': ')+reason:'');}
-function routeText(c){return c.chain.join(' → ')||(c.state==='rejected'?'Отклонено':c.state==='failed'?'Нет соединения с выходом':c.closed?'—':'Выбор маршрута…');}
+function routeText(c){return c.chain.join(' → ')||(c.state==='rejected'?T('Отклонено'):c.state==='failed'?T('Нет соединения с выходом'):c.closed?'—':T('Выбор маршрута…'));}
 function duration(ms){const s=Math.floor(ms/1000),m=Math.floor(s/60),h=Math.floor(m/60),pad=n=>String(n).padStart(2,'0');
- return s<10?(ms/1000).toFixed(1).replace('.',',')+'с':s<60?s+'с':m<60?`${m}м ${pad(s%60)}с`:h<24?`${h}ч ${pad(m%60)}м`:`${Math.floor(h/24)}д ${h%24}ч`;}
-function connCells(c){const events=['rejected','failed','error'].includes(c.state)?` · <button type="button" class="link" data-events="${esc(c.id)}">события</button>`:'';return[`${esc(c.network)} · ${esc(c.protocol||'—')}`,`${esc(c.destination)}<span class="note mono">${esc(c.source)}</span>`,`${esc(routeText(c))}<span class="note">${esc(c.inbound)}</span>`,`↑ ${bytes(c.up)}<br>↓ ${bytes(c.down)}<span class="note">${bytes(c.up_rate||0)}/s ↑ · ${bytes(c.down_rate||0)}/s ↓</span>`,`${duration(c.elapsed_ms)}<span class="note">${esc(stateText(c))}${events}</span>`];}
+ return s<10?(ms/1000).toLocaleString(LANG,{minimumFractionDigits:1,maximumFractionDigits:1})+T('с'):s<60?s+T('с'):m<60?T`${m}м ${pad(s%60)}с`:h<24?T`${h}ч ${pad(m%60)}м`:T`${Math.floor(h/24)}д ${h%24}ч`;}
+function connCells(c){const events=['rejected','failed','error'].includes(c.state)?` · <button type="button" class="link" data-events="${esc(c.id)}">${T('события')}</button>`:'';return[`${esc(c.network)} · ${esc(c.protocol||'—')}`,`${esc(c.destination)}<span class="note mono">${esc(c.source)}</span>`,`${esc(routeText(c))}<span class="note">${esc(c.inbound)}</span>`,`↑ ${bytes(c.up)}<br>↓ ${bytes(c.down)}<span class="note">${bytes(c.up_rate||0)}/s ↑ · ${bytes(c.down_rate||0)}/s ↓</span>`,`${duration(c.elapsed_ms)}<span class="note">${esc(stateText(c))}${events}</span>`];}
 function connRow(c){let row=connRows.get(c.id);if(!row){const tr=document.createElement('tr');tr.innerHTML=`<td><button data-detail="${esc(c.id)}" class="mono">#${esc(c.id)}</button><span class="note"></span></td><td></td><td></td><td class="mono"></td><td></td><td></td>`;row={tr,cells:[tr.cells[0].lastChild,...[...tr.cells].slice(1,5)],html:[]};connRows.set(c.id,row);}
  connCells(c).forEach((html,i)=>{if(row.html[i]!==html){row.html[i]=html;row.cells[i].innerHTML=html;}});
- const close=!c.closed&&!c.synthetic,cell=row.tr.cells[5];if(close!==!!cell.firstChild)cell.innerHTML=close?`<button data-close="${esc(c.id)}">Закрыть</button>`:'';return row.tr;}
+ const close=!c.closed&&!c.synthetic,cell=row.tr.cells[5];if(close!==!!cell.firstChild)cell.innerHTML=close?`<button data-close="${esc(c.id)}">${T('Закрыть')}</button>`:'';return row.tr;}
 function renderConnections(){if($('connections').hidden)return;const filter=$('filter').value.toLowerCase().trim(),mode=$('connection-state').value;
  let rows=state.connections.filter(c=>(mode==='all'||(mode==='closed')===c.closed)&&(!filter||connMatch(c,filter)));
  if(connSort.key){const key=connKey[connSort.key],dir=connSort.dir;rows=rows.map((c,i)=>[key(c),i,c]).sort((a,b)=>(typeof a[0]==='string'?a[0].localeCompare(b[0]):a[0]-b[0])*dir||a[1]-b[1]).map(x=>x[2]);}
  const shown=rows.slice(0,connLimit),body=$('connection-rows');
- $('connection-count').textContent=shown.length<rows.length?`${shown.length} из ${rows.length}`:rows.length+' показано';
- $('connection-more').hidden=shown.length>=rows.length;$('connection-more').textContent=`Показать ещё ${Math.min(CONN_PAGE,rows.length-shown.length)}`;
+ $('connection-count').textContent=shown.length<rows.length?T`${shown.length} из ${rows.length}`:rows.length+T(' показано');
+ $('connection-more').hidden=shown.length>=rows.length;$('connection-more').textContent=T`Показать ещё ${Math.min(CONN_PAGE,rows.length-shown.length)}`;
  const live=new Set(state.connections.map(c=>c.id));for(const id of connRows.keys())if(!live.has(id))connRows.delete(id);
- const trs=shown.length?shown.map(connRow):[renderConnections.empty??=Object.assign(document.createElement('tr'),{innerHTML:'<td colspan="6" class="empty">Соединений по этому фильтру нет.</td>'})];
+ const trs=shown.length?shown.map(connRow):[renderConnections.empty??=Object.assign(document.createElement('tr'),{innerHTML:T('<td colspan="6" class="empty">Соединений по этому фильтру нет.</td>')})];
  trs.forEach((tr,i)=>{if(body.children[i]!==tr)body.insertBefore(tr,body.children[i]||null);});while(body.children.length>trs.length)body.lastChild.remove();
  for(const th of document.querySelectorAll('#connections th')){const key=th.querySelector('[data-sort]')?.dataset.sort;if(key&&key===connSort.key)th.setAttribute('aria-sort',connSort.dir>0?'ascending':'descending');else th.removeAttribute('aria-sort');}
  renderDetail();}
 $('connection-rows').onclick=e=>{const detail=e.target.closest('[data-detail]'),close=e.target.closest('[data-close]'),events=e.target.closest('[data-events]');
  if(events){$('event-level').value='';$('event-filter').value='['+events.dataset.events+']';tab('events');renderEvents();}
  if(detail){selectedId=detail.dataset.detail;renderDetail();$('connection-detail').scrollIntoView({block:'nearest'});}
- if(close)action(async()=>{await api('close',{id:close.dataset.close});toast('Соединение закрывается');});};
+ if(close)action(async()=>{await api('close',{id:close.dataset.close});toast(T('Соединение закрывается'));});};
 for(const b of document.querySelectorAll('#connections [data-sort]'))b.onclick=()=>{const key=b.dataset.sort;connSort.dir=connSort.key===key?-connSort.dir:key==='destination'||key==='route'?1:-1;connSort.key=key;state&&renderConnections();};
 $('connection-more').onclick=()=>{connLimit+=CONN_PAGE;renderConnections();};
-function renderDetail(){if(!selectedId)return;const c=state.connections.find(c=>c.id===selectedId);$('connection-detail').hidden=false;if(!c){renderDetail.html='';$('connection-detail').textContent='Соединение вытеснено из ограниченной истории.';return;}
+function renderDetail(){if(!selectedId)return;const c=state.connections.find(c=>c.id===selectedId);$('connection-detail').hidden=false;if(!c){renderDetail.html='';$('connection-detail').textContent=T('Соединение вытеснено из ограниченной истории.');return;}
  // Polling re-renders every 2 s; an unchanged detail keeps its DOM, open popover included.
- const html=`<h3>${c.synthetic?'Демо-соединение':'Соединение'} #${esc(c.id)}</h3><div class="detail-grid">${[['Источник',c.source],['Исходное назначение',c.original],['Назначение',c.destination],['Inbound',c.inbound],['Цепочка',c.chain.join(' → ')],['DNS / sniff',c.resolved.join(', ')+' '+c.domain],['Состояние',stateText(c)],['Начало',c.started_ms?new Date(c.started_ms).toLocaleString('ru'):''],['Длительность',duration(c.elapsed_ms)]].map(([k,v])=>`<div><span class="note">${k}</span><br>${esc(v||'—')}</div>`).join('')}</div><h3>${c.synthetic?'Трассировка симуляции (explain)':'Фактическая трассировка правил'}</h3>${traceGraphHtml(c)}<details class="trace-list"${traceListOpen?' open':''}><summary>Списком</summary>${traceHtml(c.trace)}</details><p class="note">${c.synthetic?'Синтетические метаданные и счётчики. Правила проверены настоящим explain, remote rule-set взяты из локальных снимков. ':''}${c.trace_truncated?'Трассировка сокращена: достигнут лимит шагов или общий бюджет памяти. ':''}${c.synthetic?'Цепочка outbound в демо соответствует настроенному выбору selector.':'До 128 шагов. Выбор записан при маршрутизации; после reload цепочка показывает исходный выбор.'}</p><button id="find-rule">Открыть правила в конфиге</button>`;
+ const html=`<h3>${c.synthetic?T('Демо-соединение'):T('Соединение')} #${esc(c.id)}</h3><div class="detail-grid">${[[T('Источник'),c.source],[T('Исходное назначение'),c.original],[T('Назначение'),c.destination],['Inbound',c.inbound],[T('Цепочка'),c.chain.join(' → ')],['DNS / sniff',c.resolved.join(', ')+' '+c.domain],[T('Состояние'),stateText(c)],[T('Начало'),c.started_ms?new Date(c.started_ms).toLocaleString(LANG):''],[T('Длительность'),duration(c.elapsed_ms)]].map(([k,v])=>`<div><span class="note">${k}</span><br>${esc(v||'—')}</div>`).join('')}</div><h3>${c.synthetic?T('Трассировка симуляции (explain)'):T('Фактическая трассировка правил')}</h3>${traceGraphHtml(c)}<details class="trace-list"${traceListOpen?' open':''}><summary>${T('Списком')}</summary>${traceHtml(c.trace)}</details><p class="note">${c.synthetic?T('Синтетические метаданные и счётчики. Правила проверены настоящим explain, remote rule-set взяты из локальных снимков. '):''}${c.trace_truncated?T('Трассировка сокращена: достигнут лимит шагов или общий бюджет памяти. '):''}${c.synthetic?T('Цепочка outbound в демо соответствует настроенному выбору selector.'):T('До 128 шагов. Выбор записан при маршрутизации; после reload цепочка показывает исходный выбор.')}</p><button id="find-rule">${T('Открыть правила в конфиге')}</button>`;
  if(html===renderDetail.html)return;renderDetail.html=html;$('connection-detail').innerHTML=html;$('find-rule').onclick=()=>{tab('config');configView(false);const decided=traceDecision(c),id=decided?'route.rules['+decided.index+']':'route.final';if(graphNode(id))selectObject(id);else{const n=draftGraph.find(n=>n.kind==='route');if(n)selectObject(n.id);}};
  $('connection-detail').querySelector('.trace-list').ontoggle=e=>{traceListOpen=e.target.open;};
  for(const b of $('connection-detail').querySelectorAll('[data-expand]'))b.onclick=()=>{traceExpanded.add(b.dataset.expand);renderDetail();};
@@ -1087,10 +1087,10 @@ function fakePool(ip){for(const [i,s] of (state.config?.dns?.servers||[]).entrie
 // domain, a reverse-mapped real address, or a pool address nobody was given (rejected).
 function traceStep(c){
  const name=c.domain||hostOf(c.destination||''),card=(cls,title,sub,why,cfg)=>`<div class="gcard dnss${cls}" data-step data-cfg="${esc(cfg)}" data-note="${esc(why)}" title="${esc(why)}"><span class="gline"><b>${esc(title)}</b></span><span class="t">${esc(sub)}</span></div>`;
- if(c.fake){const ip=hostOf(c.fake),tag=fakePool(ip);return{html:card('','FakeIP · '+(tag||'fakeip'),`${ip} → ${name}`,'Клиент подключился к адресу из пула FakeIP; домен восстановлен до правил',`dns-server[${tag}]`)};}
- if(c.reverse)return{html:card('','reverse mapping',`${c.reverse} → ${name}`,'Домен восстановлен по последнему DNS-ответу для этого адреса (reverse_mapping)','dns.reverse_mapping')};
+ if(c.fake){const ip=hostOf(c.fake),tag=fakePool(ip);return{html:card('','FakeIP · '+(tag||'fakeip'),`${ip} → ${name}`,T('Клиент подключился к адресу из пула FakeIP; домен восстановлен до правил'),`dns-server[${tag}]`)};}
+ if(c.reverse)return{html:card('','reverse mapping',`${c.reverse} → ${name}`,T('Домен восстановлен по последнему DNS-ответу для этого адреса (reverse_mapping)'),'dns.reverse_mapping')};
  const host=hostOf(c.original||''),tag=host&&fakePool(host);
- return tag?{html:card(' invalid','FakeIP · '+tag,`${host} → запись не найдена`,'Адрес из пула FakeIP, которого никому не выдавали: соединение закрыто до правил. Включите секцию cache, чтобы записи переживали перезапуск',`dns-server[${tag}]`),missing:true}:null;
+ return tag?{html:card(' invalid','FakeIP · '+tag,T`${host} → запись не найдена`,T('Адрес из пула FakeIP, которого никому не выдавали: соединение закрыто до правил. Включите секцию cache, чтобы записи переживали перезапуск'),`dns-server[${tag}]`),missing:true}:null;
 }
 function traceDecision(c){const last=(c.trace||[]).at(-1);return last&&last.matched&&!CONTINUING.route.includes(last.action)?last:null;}
 function traceGraphHtml(c){
@@ -1098,26 +1098,26 @@ function traceGraphHtml(c){
  const ruleText=s=>esc(s).replace(/(^|[ (])([a-z_]+)=/g,'$1<span class="k">$2</span> ');
  const target=a=>/^route\((.*)\)$/.exec(a)?.[1]??a;
  const row=t=>{const cont=CONTINUING.route.includes(t.action),decision=t===decided;
-  const pill=!t.matched?'<span class="pill cont">не совпало</span>':cont?`<span class="pill cont">${esc(t.action)} ↓</span>`:t.action==='reject'?'<span class="pill rej">reject</span>':t.action==='hijack-dns'?'<span class="pill dns">hijack-dns</span>':`<span class="pill">${esc(target(t.action))}</span>`;
-  return `<div class="grow ${t.matched?'hit':'miss'}${decision?' decision':' noport'}" data-cfg="route.rules[${t.index}]" data-note="${esc(t.why||(t.matched?'совпало':'не совпало'))}" title="${esc(t.why||t.rule)}"><span class="gi">${t.index}</span><span class="gc">${ruleText(t.rule)}</span>${pill}</div>`;};
+  const pill=!t.matched?T('<span class="pill cont">не совпало</span>'):cont?`<span class="pill cont">${esc(t.action)} ↓</span>`:t.action==='reject'?'<span class="pill rej">reject</span>':t.action==='hijack-dns'?'<span class="pill dns">hijack-dns</span>':`<span class="pill">${esc(target(t.action))}</span>`;
+  return `<div class="grow ${t.matched?'hit':'miss'}${decision?' decision':' noport'}" data-cfg="route.rules[${t.index}]" data-note="${esc(t.why||(t.matched?T('совпало'):T('не совпало')))}" title="${esc(t.why||t.rule)}"><span class="gi">${t.index}</span><span class="gc">${ruleText(t.rule)}</span>${pill}</div>`;};
  const rows=[];
  for(let i=0;i<trace.length;){
   let j=i;while(j<trace.length&&!trace[j].matched)j++;
   // Long runs of misses collapse: the trace is about what matched.
-  if(j-i>=4&&!traceExpanded.has(c.id)){const s=trace.slice(i,j);rows.push(`<button class="grow skip noport" data-expand="${esc(c.id)}"><span class="gi">${s[0].index}–${s.at(-1).index}</span><span class="gc"><span class="k">${counted(s.length,'правило','правила','правил')} не совпало · показать</span></span></button>`);i=j;}
+  if(j-i>=4&&!traceExpanded.has(c.id)){const s=trace.slice(i,j);rows.push(`<button class="grow skip noport" data-expand="${esc(c.id)}"><span class="gi">${s[0].index}–${s.at(-1).index}</span><span class="gc"><span class="k">${counted(s.length,T('правило'),T('правила'),T('правил'))} ${T('не совпало · показать')}</span></span></button>`);i=j;}
   else for(;i<j;i++)rows.push(row(trace[i]));
   if(i<trace.length)rows.push(row(trace[i++]));
  }
- if(!decided&&c.chain.length)rows.push(`<div class="grow final hit decision" data-cfg="route.final" data-note="ни одно правило не завершило маршрут"><span class="gi">∗</span><span class="gc"><span class="k">final — правила не совпали</span></span><span class="pill">${esc(c.chain[0])}</span></div>`);
- if(!rows.length)rows.push(`<div class="grow noport"><span class="gi">—</span><span class="gc"><span class="k">${c.trace_truncated?'трассировка сокращена':'правила не проверялись'}</span></span></div>`);
+ if(!decided&&c.chain.length)rows.push(`<div class="grow final hit decision" data-cfg="route.final" data-note="${T('ни одно правило не завершило маршрут')}"><span class="gi">∗</span><span class="gc"><span class="k">${T('final — правила не совпали')}</span></span><span class="pill">${esc(c.chain[0])}</span></div>`);
+ if(!rows.length)rows.push(`<div class="grow noport"><span class="gi">—</span><span class="gc"><span class="k">${c.trace_truncated?T('трассировка сокращена'):T('правила не проверялись')}</span></span></div>`);
  const outs=new Map([...(cfg.outbounds||[]).map((o,i)=>[o.tag||String(i),['outbound',o]])]);
  const card=(cls,title,sub,ref='',note='')=>`<div class="gcard ${cls}" data-chain${ref?` data-cfg="${esc(ref)}" data-note="${esc(note)}"`:''}><span class="gline"><b>${esc(title)}</b></span>${sub?`<span class="t">${esc(sub)}</span>`:''}</div>`;
  const by=decided?`route.rules[${decided.index}]`:'';
- let chain=c.chain.map((tag,k)=>{const [kind,o]=outs.get(tag)||[];if(!o)return tag==='reject'?card('action reject','reject','',by,'действие правила'):card('leaf',tag,'',`outbound[${tag}]`);const next=c.chain[k+1];return card(GROUP_TYPES.includes(o.type)?'group':'leaf',tag,(GROUP_TYPES.includes(o.type)?rankName(o):o.type)+(o.server?` · ${o.server}${o.server_port?':'+o.server_port:''}`:''),`${kind}[${tag}]`,next?'выбран: '+next:'');});
- if(!chain.length&&decided?.action==='hijack-dns')chain=[card('dnss','DNS','hijack-dns → dns.rules',by,'действие правила')];
- if(!chain.length&&step?.missing)chain=[card('action reject','reject','FakeIP: запись не найдена')];
+ let chain=c.chain.map((tag,k)=>{const [kind,o]=outs.get(tag)||[];if(!o)return tag==='reject'?card('action reject','reject','',by,T('действие правила')):card('leaf',tag,'',`outbound[${tag}]`);const next=c.chain[k+1];return card(GROUP_TYPES.includes(o.type)?'group':'leaf',tag,(GROUP_TYPES.includes(o.type)?rankName(o):o.type)+(o.server?` · ${o.server}${o.server_port?':'+o.server_port:''}`:''),`${kind}[${tag}]`,next?T('выбран: ')+next:'');});
+ if(!chain.length&&decided?.action==='hijack-dns')chain=[card('dnss','DNS','hijack-dns → dns.rules',by,T('действие правила'))];
+ if(!chain.length&&step?.missing)chain=[card('action reject','reject',T('FakeIP: запись не найдена'))];
  const inbound=(cfg.inbounds||[]).find((v,i)=>(v.tag||String(i))===c.inbound);
- return `<div class="tscroll"><div class="tgraph${step?' with-step':''}"><div class="tcol">${card('inbound',c.inbound||'—',inbound?.type||'',`inbound[${c.inbound}]`).replace(' data-chain',' data-in')}</div>${step?`<div class="tstep">${step.html}</div>`:''}<section class="gblock trules"><header><b>route.rules</b><span>${trace.length} проверено${c.trace_truncated?' · сокращено':''}</span></header><div class="grows">${rows.join('')}</div></section><div class="tchain">${chain.join('')||'<span class="note">Выбор маршрута…</span>'}</div><div class="gpop" hidden></div></div></div>`;
+ return `<div class="tscroll"><div class="tgraph${step?' with-step':''}"><div class="tcol">${card('inbound',c.inbound||'—',inbound?.type||'',`inbound[${c.inbound}]`).replace(' data-chain',' data-in')}</div>${step?`<div class="tstep">${step.html}</div>`:''}<section class="gblock trules"><header><b>route.rules</b><span>${trace.length} ${T('проверено')}${c.trace_truncated?T(' · сокращено'):''}</span></header><div class="grows">${rows.join('')}</div></section><div class="tchain">${chain.join('')||T('<span class="note">Выбор маршрута…</span>')}</div><div class="gpop" hidden></div></div></div>`;
 }
 function drawTraceGraph(){
  const g=$('connection-detail').querySelector('.tgraph');if(!g||!g.offsetWidth)return;
@@ -1138,10 +1138,10 @@ function drawTraceGraph(){
  g.prepend(svg);
 }
 $('filter').oninput=$('connection-state').onchange=()=>{connLimit=CONN_PAGE;state&&renderConnections();};
-function renderEvents(){const level=$('event-level').value,filter=$('event-filter').value.toLowerCase();const events=state.events.filter(e=>(!level||e.level===level)&&e.message.toLowerCase().includes(filter));const known=new Set(state.connections.map(c=>c.id)),when=e=>{const t=new Date(e.time_ms);return e.time_ms?`<time datetime="${t.toISOString()}" title="${esc(t.toLocaleString('ru'))}">${t.toLocaleTimeString('ru')}</time>`:'';};
+function renderEvents(){const level=$('event-level').value,filter=$('event-filter').value.toLowerCase();const events=state.events.filter(e=>(!level||e.level===level)&&e.message.toLowerCase().includes(filter));const known=new Set(state.connections.map(c=>c.id)),when=e=>{const t=new Date(e.time_ms);return e.time_ms?`<time datetime="${t.toISOString()}" title="${esc(t.toLocaleString(LANG))}">${t.toLocaleTimeString(LANG)}</time>`:'';};
  // `[id]` opens the connection while the tracker still holds it.
  const message=m=>esc(m).replace(/^\[(\d+)\]/,(all,id)=>known.has(id)?`<button type="button" class="link mono" data-conn="${id}">${all}</button>`:all);
- $('event-rows').innerHTML=events.length?events.map(e=>`<div class="event">${when(e)}<span class="badge ${e.level==='ERROR'?'bad':e.level==='WARN'?'warn':''}">${esc(e.level)}</span><span class="message mono">${message(e.message)}</span></div>`).join(''):'<div class="empty">Событий по этому фильтру нет.</div>';}
+ $('event-rows').innerHTML=events.length?events.map(e=>`<div class="event">${when(e)}<span class="badge ${e.level==='ERROR'?'bad':e.level==='WARN'?'warn':''}">${esc(e.level)}</span><span class="message mono">${message(e.message)}</span></div>`).join(''):T('<div class="empty">Событий по этому фильтру нет.</div>');}
 $('event-rows').onclick=e=>{const link=e.target.closest('[data-conn]');if(!link)return;selectedId=link.dataset.conn;$('filter').value='';$('connection-state').value='all';tab('connections');$('connection-detail').scrollIntoView({block:'nearest'});};
 $('event-level').onchange=()=>state&&renderEvents();$('event-filter').oninput=()=>state&&renderEvents();
 refresh();setInterval(()=>{if(!paused&&!document.hidden)refresh();},2000);
@@ -1149,16 +1149,16 @@ refresh();setInterval(()=>{if(!paused&&!document.hidden)refresh();},2000);
 const CLIENT_FORMATS={wg:'WireGuard (.conf)',awg:'AmneziaWG (.conf)','sing-box':'sing-box (endpoint)',xray:'Xray (outbound)'};
 function warningsHtml(r){return (r.warnings||[]).map(w=>`<p class="bad">${esc(w)}</p>`).join('');}
 function clientHtml(r){const f=r.formats||{},u=r.unavailable||{};
- return `<h3>${esc(r.name||'Клиент')} <span class="note mono">${esc(r.public_key)}</span></h3>${warningsHtml(r)}${f.qr?`<div class="qr">${f.qr}</div>`:''}`+Object.entries(CLIENT_FORMATS).map(([k,t])=>f[k]?`<details ${k===(f.wg?'wg':'awg')?'open':''}><summary>${t} <button type="button" data-copy="${esc(k)}">Копировать</button></summary><pre class="mono">${esc(f[k])}</pre></details>`:(u[k]?`<p class="note">${t}: ${esc(u[k])}</p>`:'')).join('');}
-function linksHtml(r){return warningsHtml(r)+(r.links||[]).map(l=>`<details><summary><b>${esc(l.name)}</b> <button type="button" data-link="${esc(l.link)}">Копировать</button></summary><div class="qr">${l.qr}</div><pre class="mono">${esc(l.link)}</pre></details>`).join('')+`<details><summary>Подписка (base64) <button type="button" data-link="${esc(r.subscription)}">Копировать</button></summary><pre class="mono">${esc(r.subscription)}</pre></details>`;}
+ return `<h3>${esc(r.name||T('Клиент'))} <span class="note mono">${esc(r.public_key)}</span></h3>${warningsHtml(r)}${f.qr?`<div class="qr">${f.qr}</div>`:''}`+Object.entries(CLIENT_FORMATS).map(([k,t])=>f[k]?`<details ${k===(f.wg?'wg':'awg')?'open':''}><summary>${t} <button type="button" data-copy="${esc(k)}">${T('Копировать')}</button></summary><pre class="mono">${esc(f[k])}</pre></details>`:(u[k]?`<p class="note">${t}: ${esc(u[k])}</p>`:'')).join('');}
+function linksHtml(r){return warningsHtml(r)+(r.links||[]).map(l=>`<details><summary><b>${esc(l.name)}</b> <button type="button" data-link="${esc(l.link)}">${T('Копировать')}</button></summary><div class="qr">${l.qr}</div><pre class="mono">${esc(l.link)}</pre></details>`).join('')+`<details><summary>${T('Подписка (base64)')} <button type="button" data-link="${esc(r.subscription)}">${T('Копировать')}</button></summary><pre class="mono">${esc(r.subscription)}</pre></details>`;}
 function showClient(html,result){const box=$('client-result');box.innerHTML=html;box.hidden=false;
- for(const b of box.querySelectorAll('[data-copy]'))b.onclick=e=>{e.preventDefault();navigator.clipboard?.writeText(result.formats[b.dataset.copy]);toast('Скопировано');};
- for(const b of box.querySelectorAll('[data-link]'))b.onclick=e=>{e.preventDefault();navigator.clipboard?.writeText(b.dataset.link);toast('Скопировано');};}
+ for(const b of box.querySelectorAll('[data-copy]'))b.onclick=e=>{e.preventDefault();navigator.clipboard?.writeText(result.formats[b.dataset.copy]);toast(T('Скопировано'));};
+ for(const b of box.querySelectorAll('[data-link]'))b.onclick=e=>{e.preventDefault();navigator.clipboard?.writeText(b.dataset.link);toast(T('Скопировано'));};}
 async function renderClients(){const list=await api('clients');const endpoints=list.filter(e=>e.type==='wireguard');
  const sel=$('client-endpoint');const was=sel.value;sel.innerHTML=endpoints.map(e=>`<option ${e.writable&&e.writable!==true?'disabled':''}>${esc(e.tag)}</option>`).join('');if(was)sel.value=was;$('client-form').hidden=!endpoints.length;
- $('client-list').innerHTML=list.length?list.map(e=>`<div class="group-row"><b>${esc(e.tag)}</b><span class="badge">${esc(e.type)}</span><span class="note">${e.config_file?esc(e.config_file)+' · ':''}${e.clients.length} клиентов${typeof e.writable==='string'?`<br><span class="bad">${esc(e.writable)}</span>`:''}</span>${e.type==='wireguard'?'':`<button data-links="${esc(e.tag)}">Ссылки</button>`}</div>`+e.clients.map(c=>`<div class="group-row"><span>${esc(c.name||'—')}</span><span class="note mono">${esc(c.public_key||'')} ${esc((c.addresses||[]).join(', '))}</span>${e.type==='wireguard'?`<button data-export="${esc(e.tag)}" data-name="${esc(c.name||c.public_key)}" ${c.name?'':'disabled'}>Конфиг</button><button data-remove="${esc(e.tag)}" data-client="${esc(c.name||c.public_key)}">Удалить</button>`:`<button data-links="${esc(e.tag)}" data-name="${esc(c.name)}">Ссылка</button>`}</div>`).join('')).join(''):'<div class="empty">Нет endpoint\'ов WireGuard и inbound\'ов vless, hysteria2, tuic.</div>';
+ $('client-list').innerHTML=list.length?list.map(e=>`<div class="group-row"><b>${esc(e.tag)}</b><span class="badge">${esc(e.type)}</span><span class="note">${e.config_file?esc(e.config_file)+' · ':''}${e.clients.length} ${T('клиентов')}${typeof e.writable==='string'?`<br><span class="bad">${esc(e.writable)}</span>`:''}</span>${e.type==='wireguard'?'':`<button data-links="${esc(e.tag)}">${T('Ссылки')}</button>`}</div>`+e.clients.map(c=>`<div class="group-row"><span>${esc(c.name||'—')}</span><span class="note mono">${esc(c.public_key||'')} ${esc((c.addresses||[]).join(', '))}</span>${e.type==='wireguard'?`<button data-export="${esc(e.tag)}" data-name="${esc(c.name||c.public_key)}" ${c.name?'':'disabled'}>${T('Конфиг')}</button><button data-remove="${esc(e.tag)}" data-client="${esc(c.name||c.public_key)}">${T('Удалить')}</button>`:`<button data-links="${esc(e.tag)}" data-name="${esc(c.name)}">${T('Ссылка')}</button>`}</div>`).join('')).join(''):T('<div class="empty">Нет endpoint\'ов WireGuard и inbound\'ов vless, hysteria2, tuic.</div>');
  const box=$('client-list');
- for(const b of box.querySelectorAll('[data-export]'))b.onclick=()=>action(async()=>{const r=await api('clients/export',{tag:b.dataset.export,name:b.dataset.name});showClient(clientHtml(r)+'<p class="note">Приватный ключ не хранится: подставьте ключ, выданный при добавлении.</p>',r);});
+ for(const b of box.querySelectorAll('[data-export]'))b.onclick=()=>action(async()=>{const r=await api('clients/export',{tag:b.dataset.export,name:b.dataset.name});showClient(clientHtml(r)+T('<p class="note">Приватный ключ не хранится: подставьте ключ, выданный при добавлении.</p>'),r);});
  for(const b of box.querySelectorAll('[data-links]'))b.onclick=()=>action(async()=>{const r=await api('clients/export',{tag:b.dataset.links,name:b.dataset.name});showClient(linksHtml(r),r);});
- for(const b of box.querySelectorAll('[data-remove]'))b.onclick=()=>{if(!confirm(`Удалить клиента ${b.dataset.client}?`))return;action(async()=>{const r=await api('clients/remove',{tag:b.dataset.remove,client:b.dataset.client});toast('Клиент удалён');$('client-result').innerHTML=warningsHtml(r);$('client-result').hidden=!(r.warnings||[]).length;await renderClients();});};}
-$('client-form').onsubmit=e=>{e.preventDefault();action(async()=>{const r=await api('clients/add',{tag:$('client-endpoint').value,name:$('client-name').value.trim()});showClient(clientHtml(r)+'<p class="note">Сохраните конфигурацию сейчас: приватный ключ больше не будет показан.</p>',r);$('client-name').value='';await renderClients();});};
+ for(const b of box.querySelectorAll('[data-remove]'))b.onclick=()=>{if(!confirm(T`Удалить клиента ${b.dataset.client}?`))return;action(async()=>{const r=await api('clients/remove',{tag:b.dataset.remove,client:b.dataset.client});toast(T('Клиент удалён'));$('client-result').innerHTML=warningsHtml(r);$('client-result').hidden=!(r.warnings||[]).length;await renderClients();});};}
+$('client-form').onsubmit=e=>{e.preventDefault();action(async()=>{const r=await api('clients/add',{tag:$('client-endpoint').value,name:$('client-name').value.trim()});showClient(clientHtml(r)+T('<p class="note">Сохраните конфигурацию сейчас: приватный ключ больше не будет показан.</p>'),r);$('client-name').value='';await renderClients();});};

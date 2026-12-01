@@ -5,8 +5,9 @@ use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-const ASSETS: [&str; 5] = [
+const ASSETS: [&str; 6] = [
     "index.html",
+    "i18n.js",
     "app.js",
     "adblock.js",
     "style.css",
