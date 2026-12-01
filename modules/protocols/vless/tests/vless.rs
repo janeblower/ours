@@ -542,7 +542,8 @@ async fn server_ktls_key_update_under_load() {
             flow: String::new(),
         },
         &mut request,
-    );
+    )
+    .unwrap();
     stream.write_all(&request).await.unwrap();
     stream.write_all(b"x").await.unwrap();
     let mut response = [0; 3];

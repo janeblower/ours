@@ -5,11 +5,14 @@
 //! opened and nothing is asked of the running process — the answer describes a reload, it does
 //! not make one.
 
-use ours_api::component::{ComponentId, ComponentKind};
+use ours_api::component::ComponentId;
+#[cfg(feature = "group")]
+use ours_api::component::ComponentKind;
 use ours_api::config::Config;
 use ours_api::{Change, Plan};
 use ours_kernel::Graph;
 use ours_kernel::PlanBetween;
+#[cfg(feature = "group")]
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Prints the plan from `running` to `next`.
@@ -18,9 +21,11 @@ pub fn print(running: &Config, next: &Config) {
         "{}",
         describe(&Plan::between(&Graph::build(running), &Graph::build(next)))
     );
+    #[cfg(feature = "group")]
     print!("{}", group_choices(running, next));
 }
 
+#[cfg(feature = "group")]
 fn group_choices(running: &Config, next: &Config) -> String {
     fn choices(options: &Config) -> BTreeMap<String, String> {
         options
@@ -29,9 +34,6 @@ fn group_choices(running: &Config, next: &Config) -> String {
             .enumerate()
             .filter_map(|(index, (name, blocks))| {
                 let members = |outbounds: &[String]| outbounds.join(", ");
-                #[cfg(not(feature = "group"))]
-                let choice: String = return None;
-                #[cfg(feature = "group")]
                 let choice = {
                     use ours_mod_group::options::{GroupOptions, Rank};
                     let group = blocks.get::<GroupOptions>("group")?;

@@ -178,8 +178,8 @@ mux-xray = ["dep:ours-mod-mux", "ours-mod-mux/cool", "ours-mod-vless?/mux-xray",
 mux-brutal = ["dep:ours-mod-mux", "ours-mod-mux/brutal", "ours-mod-vless?/mux-brutal", "ours-mod-trojan?/mux-brutal", "ours-mod-shadowsocks?/mux-brutal"]
 mux-padding = ["dep:ours-mod-mux", "ours-mod-mux/padding", "ours-mod-vless?/mux-padding", "ours-mod-trojan?/mux-padding", "ours-mod-shadowsocks?/mux-padding"]
 # Shadowsocks `v2ray-plugin`: WebSocket, TLS and mux.cool.
-ss-v2ray-plugin = ["dep:ours-mod-shadowsocks", "mux-xray", "tls", "transport-ws", "ours-mod-shadowsocks/v2ray-plugin"]
-vlessenc = ["dep:ours-mod-vless", "ours-mod-vless/vlessenc"]
+ss-v2ray-plugin = ["mux-xray", "tls", "transport-ws", "ours-mod-shadowsocks?/v2ray-plugin"]
+vlessenc = ["ours-mod-vless?/vlessenc"]
 
 sniff = ["ours-sniff/all", "ours-mod-dispatch/sniff"]
 sniff-dns = ["ours-sniff/dns"]

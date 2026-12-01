@@ -11,7 +11,7 @@ publish.workspace = true
 
 [dependencies]
 ours-config.workspace = true
-ring.workspace = true
+ring = { workspace = true, optional = true }
 ours-http = { workspace = true, optional = true }
 ours-tls-options.workspace = true
 http = { workspace = true, optional = true }
@@ -24,7 +24,7 @@ ours-api.workspace = true
 ours-codec.workspace = true
 ours-journal.workspace = true
 ours-bufpool.workspace = true
-ours-net-info.workspace = true
+ours-net-info = { workspace = true, optional = true }
 ours-net-sys.workspace = true
 socket2.workspace = true
 tokio.workspace = true
@@ -47,13 +47,13 @@ workspace = true
 [features]
 default = ["udp", "tcp", "tls", "https", "quic", "h3", "local", "mdns", "hosts", "fakeip"]
 udp = ["tcp"]
-tcp = []
+tcp = ["dep:ring"]
 tls = ["ours-mod-tls/implementation", "tcp"]
 https = ["ours-mod-tls/implementation", "dep:ours-http", "dep:http", "dep:base64"]
 quic = ["ours-mod-tls/implementation", "ours-mod-tls/quic", "dep:ours-quic"]
 h3 = ["ours-mod-tls/implementation", "ours-mod-tls/quic", "dep:ours-quic", "dep:ours-quinn-ext", "dep:http"]
 local = ["udp", "tcp", "hosts", "mdns"]
-mdns = []
+mdns = ["dep:ours-net-info"]
 hosts = []
 fakeip = []
 
