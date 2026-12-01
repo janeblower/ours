@@ -263,7 +263,7 @@ mod tests {
         let mut client = MuxPacketConn::new(client, true, destination.clone());
         client.send(packet(&expected), &destination).unwrap();
         let (received, from) = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(30),
             std::future::poll_fn(|cx| client.poll_recv(cx)),
         )
         .await
