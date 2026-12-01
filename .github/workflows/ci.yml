@@ -2,8 +2,9 @@
 # Rust, an aarch64 cross build, dependencies against deny.toml, a replay of the fuzz targets the
 # change reaches and the end-to-end scenarios in Docker.
 #
-# The e2e job is the long one (Docker images, a musl build, about fifty scenarios twice); it can
-# be left to a schedule instead (`schedule: [{cron: "0 3 * * *"}]`) or limited with `if:`.
+# The e2e job is the long one (Docker images, a musl build, about fifty scenarios twice): a pull
+# request runs it only when tests/e2e_affected.py says the change can reach the binary or the
+# harness, or when it carries the `e2e` label; a push, a tag and a manual run always do.
 
 name: CI
 
@@ -27,6 +28,8 @@ on:
       - .github/ISSUE_TEMPLATE/**
       - .github/pull_request_template.md
   pull_request:
+    # labeled: the `e2e` label forces the e2e job.
+    types: [opened, synchronize, reopened, labeled]
     paths-ignore: *texts
   workflow_dispatch:
 
@@ -380,8 +383,36 @@ jobs:
           name: fuzz-artifacts
           path: '**/fuzz/artifacts/'
 
+  # A skipped job counts as passed for branch protection, but a skipped matrix is not expanded:
+  # a required check named `e2e (ours)` would stay pending, so require none of them.
+  changes:
+    name: e2e needed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      e2e: ${{ steps.pick.outputs.e2e }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Pick whether the change can reach e2e
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'e2e') }}
+        run: |
+          if [ "$EVENT" = pull_request ] && [ "$LABELED" != true ]; then
+            echo "e2e=$(python3 tests/e2e_affected.py "origin/$BASE_REF")" >> "$GITHUB_OUTPUT"
+          else
+            echo "e2e=true" >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
   e2e:
     name: e2e (${{ matrix.proxy }})
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
