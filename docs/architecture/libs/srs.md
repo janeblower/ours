@@ -18,10 +18,7 @@ invert flag; a logical one — the mode, the rules and the invert flag.
 - `succinct` — sing's succinct trie (`common/domain/set.go`, after openacid/succinct): a LOUDS
   bitmap, a label per edge, a leaf bit per node. Domains are stored reversed, the search goes from
   the last label. `Matcher` (domains), `AdGuardMatcher` (AdGuard rules): `read`, `matches`,
-  `dump`, `build`. `TaggedSet` — the same tree for keys ending in a tag byte below
-  `TAG_LIMIT`: one `walk` pass over a key gives the tags of the key itself and of each of its prefixes before
-  a separator byte (for a reversed domain — the rules of the domain and of all its parents), `write` —
-  in the same format `read` reads. It is used by `adblock`.
+  `dump`, `build`.
 - Selection (`select`) starts from a sample of every 256th one, not from a binary search over all words;
   the tree is built breadth-first with a queue of one or two levels, the keys are any `AsRef<[u8]>`
   (slices of one buffer, without an allocation per key).

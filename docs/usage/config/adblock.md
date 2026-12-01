@@ -94,6 +94,43 @@ lists with one URL are compiled once, turning `enabled` off and on again recompi
 list unchanged on update is not compiled again. With `stats.path` compiled lists are kept on disk
 (`lists/`): after a restart the process does not download them again until their update time comes.
 
+## False matches
+
+Plain rules — `||name^`, `|name^`, hosts lines and bare domains, with `@@` and `$important` —
+are most of every list. They are kept not as text but as 56-bit hashes of the names, about 5
+bytes a rule however long the name is. All other rules (`*`, `/regex/`, `$client`, `$dnstype`,
+`$dnsrewrite`) are kept as written and match exactly.
+
+A hash stands for its name, so a name no list holds can match when its hash equals the hash of
+one that is listed. A query checks each suffix of the name (`www.example.com`: `com`,
+`example.com`, `www.example.com`); each one not in the lists matches by chance with probability
+n / 2^56, where n is the number of plain rules in all lists. For a name of three labels:
+
+| Plain rules in all lists | One query in | At 30 000 queries a day |
+|---|---|---|
+| 100 000 | 240 billion | once in ~22 000 years |
+| 500 000 | 48 billion | once in ~4 400 years |
+| 1 000 000 | 24 billion | once in ~2 200 years |
+| 5 000 000 | 4.8 billion | once in ~440 years |
+
+A false match is not random from one query to the next: the same name gives the same hash, so it
+is blocked on every query, for every client, while the rule it collides with stays in the list.
+Asking again does not help. A collision with a `||` rule on a parent name blocks its subdomains
+too. The answer is the usual one for a block (`block_response`, `blocked_ttl`). An exception
+(`@@`) or an allow list can match by chance the same way: then a name is let through unfiltered.
+
+**How to tell.** The query log and "Check a domain" in the dashboard show the rule and its list,
+for example `||example.com^ · AdGuard DNS filter`. For a plain rule that text is rebuilt from the
+name asked for, so a false match shows a rule that looks real. Look for that line in the list
+itself (open its URL or file): if it is not there, the match is false.
+
+**What to do.** Add an exception for the name: "Unblock" in the query log adds `@@||name^` to
+`adblock.rules` through the config draft. Clients that already got the blocked answer keep it for
+`blocked_ttl`; flushing the DNS cache of the browser or system makes it work at once. The
+exception stays in the config and would also cancel a real rule for that name if a list gets one
+later: remove it once the list has changed. Turning the list off works too, but drops all its
+rules.
+
 ## Rule syntax
 
 | Entry | Meaning |

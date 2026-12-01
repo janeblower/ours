@@ -36,16 +36,21 @@ Syntax: [`adblock`](../../usage/config/adblock.md).
 
 - `src/rules.rs` — parsing lines: hosts, domains, AdGuard (`@@`, modifiers, `/regex/`), `.srs`
   (through `ours_srs::read`, domains and AdGuard rules from the dump). The rules `||d^`, `|d^`, `d`,
-  hosts with a zero address (with or without `$important`) are tree keys: the reversed name and a tag
+  hosts with a zero address (with or without `$important`) are name keys: the reversed name and a tag
   (bits: subdomains, exception, important), all in one buffer. The rest is a `Rule` with a pattern
   (`*`, the anchors `|`/`||`, the end `^`/`|`) or a `regex`, clients, types, a rewrite.
-- `src/list.rs` — `Compiled`: an `ours_srs::TaggedSet` over the keys, the other rules with an index on
+- `src/names.rs` — `Names`: the keys as 56-bit hashes (wyhash mixing, fixed constants), one
+  Elias–Fano set per tag; `walk` hashes each suffix of the reversed name up to a `.` and checks
+  every tag's set. About 5 bytes a key; a name not listed matches with probability n / 2^56 per
+  suffix (the odds for users: `docs/usage/config/adblock.md`, "False matches").
+- `src/list.rs` — `Compiled`: `Names` over the keys, the other rules with an index on
   three bytes of the longest literal part (candidates by the name's trigrams; regular
   expressions are always checked), texts for `$badfilter`, warnings with the line. The on-disk
-  format: `TaggedSet::write` and the text of the other rules (parsing them on read is cheap). The content hash is
+  format (`OAB2`): the hashes with their tags, 8 bytes each, from which `Names` is built again, and the
+  text of the other rules (parsing them on read is cheap). The content hash is
   FNV-1a.
 - `src/engine.rs` — the `Engine` of one configuration: lists (`Arc<Compiled>`), client profiles,
-  `verdict` (one tree pass per list; AdGuard Home's priority), blocking responses and
+  `verdict` (one `walk` per list; AdGuard Home's priority), blocking responses and
   `$dnsrewrite`, response targets (CNAME, A/AAAA).
 - `src/runtime.rs` — `Shared` (lives for the instance's whole lifetime): `ArcSwapOption<Engine>`, sources
   (`Loaded` by the key "kind + URL/path": one source is compiled once), statistics, the log,
