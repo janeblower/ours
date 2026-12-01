@@ -1,9 +1,10 @@
 //! A WireGuard interface without its I/O: peers, handshakes, the sessions they derive, the index
 //! table and the timers of the whitepaper's section 6, as wireguard-go runs them.
 
+use ours_atomic64::AtomicU64;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 

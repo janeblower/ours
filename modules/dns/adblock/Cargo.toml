@@ -12,6 +12,7 @@ publish.workspace = true
 [dependencies]
 arc-swap.workspace = true
 ours-api.workspace = true
+ours-atomic64.workspace = true
 ours-codec.workspace = true
 ours-config.workspace = true
 ours-dns-types.workspace = true

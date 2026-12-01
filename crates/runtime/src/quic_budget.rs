@@ -89,7 +89,8 @@ mod tests {
 
     #[test]
     fn watchers_follow_the_budget() {
-        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        use ours_atomic64::AtomicU64;
+        use std::sync::atomic::Ordering::Relaxed;
         let seen = Arc::new(AtomicU64::new(0));
         let default = default_quic_window_budget();
         assert!((4 << 20..=16 << 20).contains(&default), "{default}");

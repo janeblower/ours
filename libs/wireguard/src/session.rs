@@ -1,8 +1,9 @@
 //! A session's keys in use: sealing and opening transport messages in place, counters and the
 //! replay window.
 
+use ours_atomic64::AtomicU64;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use ring::aead::{Aad, LessSafeKey, Tag, UnboundKey};

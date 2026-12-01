@@ -979,6 +979,9 @@ dependencies = [
 [[package]]
 name = "ours-metrics"
 version = "0.1.0"
+dependencies = [
+ "ours-atomic64",
+]
 
 [[package]]
 name = "ours-mod-adblock"
@@ -986,6 +989,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "ours-api",
+ "ours-atomic64",
  "ours-codec",
  "ours-config",
  "ours-dns-types",
@@ -1758,6 +1762,7 @@ name = "ours-mod-tun"
 version = "0.1.0"
 dependencies = [
  "ours-api",
+ "ours-atomic64",
  "ours-bufpool",
  "ours-codec",
  "ours-config",
@@ -1819,6 +1824,7 @@ name = "ours-mod-wireguard"
 version = "0.1.0"
 dependencies = [
  "ours-api",
+ "ours-atomic64",
  "ours-bufpool",
  "ours-codec",
  "ours-config",
@@ -2017,6 +2023,7 @@ name = "ours-runtime"
 version = "0.1.0"
 dependencies = [
  "ours-api",
+ "ours-atomic64",
  "ours-metrics",
  "ours-net-info",
  "ours-net-sys",
@@ -2191,6 +2198,7 @@ dependencies = [
  "chacha20",
  "getrandom 0.4.3",
  "hkdf",
+ "ours-atomic64",
  "rand_core",
  "ring",
  "x25519-dalek",

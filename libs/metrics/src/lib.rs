@@ -5,9 +5,10 @@
 //! until [`enable`]. Connections are counted when they are dispatched and opened, their bytes when
 //! they close.
 
+use ours_atomic64::AtomicU64;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 /// What is counted: the key it is counted under, the metric it is shown as, the label the

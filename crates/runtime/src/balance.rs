@@ -20,10 +20,11 @@
 //! moves. Whether a stream will be heavy is not known when it opens, so the move waits until the
 //! load is measured.
 
+use ours_atomic64::AtomicU64;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};

@@ -13,6 +13,7 @@ publish.workspace = true
 ours-config.workspace = true
 ours-runtime.workspace = true
 ours-api.workspace = true
+ours-atomic64.workspace = true
 ours-bufpool.workspace = true
 ours-codec.workspace = true
 ours-json.workspace = true

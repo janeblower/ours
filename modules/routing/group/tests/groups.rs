@@ -3,6 +3,7 @@ use ours_api::adapter::Group as _;
 use ours_api::{
     BoxFuture, Destination, DialTable, Metadata, Network, Outbound, PacketConn, Stream,
 };
+use ours_atomic64::AtomicU64;
 use ours_bufpool::{Buf, packet_buf};
 use ours_mod_group::Group;
 use ours_mod_group::options::{Automatic, GroupOptions, Manual, Pick, Probe, Rank, Spread, Stable};
@@ -13,7 +14,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll},
     time::Duration,

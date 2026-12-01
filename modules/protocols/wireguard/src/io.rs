@@ -3,12 +3,13 @@
 //! socket receives with UDP GRO is opened in place and written back to the queue joined into
 //! TCP super-packets.
 
+use ours_atomic64::AtomicU64;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, IoSlice};
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ours_net_sys::udp;

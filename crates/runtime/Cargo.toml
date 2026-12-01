@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 ours-api.workspace = true
+ours-atomic64.workspace = true
 ours-metrics.workspace = true
 ours-net-info.workspace = true
 ours-net-sys.workspace = true

@@ -17,6 +17,7 @@ chacha20 = { workspace = true, features = ["xchacha"] }
 rand_core.workspace = true
 getrandom.workspace = true
 hkdf.workspace = true
+ours-atomic64.workspace = true
 ring.workspace = true
 x25519-dalek.workspace = true
 zeroize = "1"
