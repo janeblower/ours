@@ -71,6 +71,10 @@ struct ArcInner<T> {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_pointer_width = "64"),
+    ignore = "the sizes are of a 64-bit target"
+)]
 fn a_connection_costs_its_entry_and_no_separate_closer() {
     let entry = size_of::<Connection>();
     // The old entry held the closer's pointer, and the closer was its own allocation.
