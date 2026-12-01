@@ -30,7 +30,7 @@ def check_crates():
     )
     for crate in crates:
         result = subprocess.run(
-            ["cargo", "hack", "check", "-p", crate, "--each-feature", "--no-dev-deps"], check=False,
+            ["cargo", "hack", "check", "-p", crate, "--each-feature"], check=False,
         )
         if result.returncode:
             print(f"FAIL {crate}", flush=True)

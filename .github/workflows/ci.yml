@@ -40,6 +40,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
+  # A warning fails every cargo run of every job, not just Clippy's. Not RUSTFLAGS: it would
+  # replace the rustflags of .cargo/config.toml.
+  CARGO_BUILD_WARNINGS: deny
   # tests/run.py prunes old build dirs; a fresh runner has nothing to prune.
   OURS_SWEEP: "0"
   # Full debug info is most of the size and link time of test binaries (and of the cache and the
