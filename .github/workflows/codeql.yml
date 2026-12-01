@@ -3,7 +3,21 @@ name: CodeQL
 on:
   push:
     branches: [master]
+    # Texts that neither go into the binary nor are read by a check, as in ci.yml.
+    paths-ignore: &texts
+      - README.md
+      - README.ru.md
+      - CHANGELOG.md
+      - CONTRIBUTING.md
+      - SECURITY.md
+      - docs/README.md
+      - docs/ru/README.md
+      - docs/architecture/**
+      - docs/ru/architecture/**
+      - .github/ISSUE_TEMPLATE/**
+      - .github/pull_request_template.md
   pull_request:
+    paths-ignore: *texts
   schedule:
     - cron: "0 4 * * 1"
   workflow_dispatch:

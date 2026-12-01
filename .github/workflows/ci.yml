@@ -12,7 +12,22 @@ on:
     branches: [master]
     # A release: every check, and fuzzing of every target.
     tags: ['v*']
+    # Texts that neither go into the binary nor are read by a check. docs/usage is not here:
+    # tests/docs.rs checks its examples and the dashboard tests read admin-api.json.
+    paths-ignore: &texts
+      - README.md
+      - README.ru.md
+      - CHANGELOG.md
+      - CONTRIBUTING.md
+      - SECURITY.md
+      - docs/README.md
+      - docs/ru/README.md
+      - docs/architecture/**
+      - docs/ru/architecture/**
+      - .github/ISSUE_TEMPLATE/**
+      - .github/pull_request_template.md
   pull_request:
+    paths-ignore: *texts
   workflow_dispatch:
 
 permissions:
