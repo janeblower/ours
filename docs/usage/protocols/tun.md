@@ -43,7 +43,7 @@ netlink.
 | `stack` | `system`, `gvisor`, `mixed` | `system` | Accepted; the stack is always the system one |
 
 The lifetime of a UDP flow without packets is `udp.timeout` of the
-[`listener`](../blocks/listen.md) block (`5m` by default); other `listener` fields are an error for
+[`listener`](../blocks/listen.md) block (`5m` by default; the sing-box `udp_timeout`); other `listener` fields are an error for
 `tun`. Marks are written as a number or a string (`"0x2023"`). Deprecated sing-box fields
 (`inet4_address` and the other `inet4_*`/`inet6_*`, `gso`, `endpoint_independent_nat`) are an
 error with a hint; Android fields (`include_package`, `exclude_package`, `include_android_user`)

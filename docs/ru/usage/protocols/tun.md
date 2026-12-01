@@ -41,7 +41,7 @@ TUN-устройство Linux: всё, что система маршрутиз
 | `stack` | `system`, `gvisor`, `mixed` | `system` | Принимается; стек всегда системный |
 
 Время жизни UDP-потока без пакетов — `udp.timeout` блока [`listener`](../blocks/listen.md)
-(по умолчанию `5m`); остальные поля `listener` у `tun` — ошибка. Метки пишутся числом или
+(по умолчанию `5m`; это `udp_timeout` sing-box); остальные поля `listener` у `tun` — ошибка. Метки пишутся числом или
 строкой (`"0x2023"`). Устаревшие поля sing-box (`inet4_address` и
 прочие `inet4_*`/`inet6_*`, `gso`, `endpoint_independent_nat`) — ошибка с подсказкой; поля
 Android (`include_package`, `exclude_package`, `include_android_user`) и `platform` — ошибка.

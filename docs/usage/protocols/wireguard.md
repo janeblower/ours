@@ -215,6 +215,15 @@ endpoints:
   the comments are not touched. If the file cannot be written, adding clients is disabled with an
   error.
 
+## UDP of the peers' connections
+
+`udp_timeout` is the lifetime of such a UDP flow without packets (`5m` by default).
+`udp_mapping`, `udp_filtering` and `udp_nat_max` are the `mapping`, `filtering` and `max_flows` of
+the [`nat`](tproxy.md#nat) block of `tproxy` (the default for `udp_nat_max` is `4096`).
+
+`system`, `on_demand` and `workers` are accepted for compatibility with sing-box and have no
+effect: the interface is chosen by `mode`.
+
 ## `listen`
 
 On which addresses the peers' datagrams are accepted (an ours extension):

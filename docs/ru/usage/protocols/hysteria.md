@@ -20,7 +20,7 @@ QUIC — [quic.md](../blocks/quic.md).
 | `up`, `up_mbps` | строка / число | обязательно | Скорость отправки сервера |
 | `down`, `down_mbps` | строка / число | обязательно | Скорость приёма сервера |
 | `users` | список `{name, auth, auth_str}` | — | Пользователи: `auth_str` — пароль строкой, `auth` — байты в base64 |
-| `obfs` | строка | — | Пароль обфускации XPlus |
+| `obfs` | `{xplus: {password}}` | — | Обфускация XPlus; вид — ключ, `password` обязателен |
 
 Сокетные настройки — блок [`listener`](../blocks/listen.md). Устаревшие `recv_window_conn`,
 `recv_window_client`, `max_conn_client`, `disable_mtu_discovery` действуют, если не заданы
@@ -35,7 +35,7 @@ QUIC — [quic.md](../blocks/quic.md).
 | `up`, `up_mbps` | строка / число | обязательно | Скорость отправки клиента |
 | `down`, `down_mbps` | строка / число | обязательно | Скорость приёма клиента |
 | `auth_str`, `auth` | строка / base64 | — | Пароль пользователя |
-| `obfs` | строка | — | Пароль обфускации XPlus |
+| `obfs` | `{xplus: {password}}` | — | Обфускация XPlus; вид — ключ, `password` обязателен |
 | `network` | `tcp`, `udp` или список | оба | Что пропускать |
 
 Устаревшие `recv_window_conn`, `recv_window`, `disable_mtu_discovery` — как у inbound.

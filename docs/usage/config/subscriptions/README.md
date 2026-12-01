@@ -96,7 +96,7 @@ subscriptions:
     protocols: [trojan, vless]
 ```
 
-- `rename` is a list of replacements "regular expression → string", applied in order to the whole
+- `rename` is a list of `{pattern, to}` replacements "regular expression → string", applied in order to the whole
   name; `$1`, `${1}`, `${name}` are available in `to`.
 - `include` and `exclude` are regular expressions on the name after `rename`, matching anywhere.
 - Regular expressions have no backreferences and no lookaround. An error in an expression is a load

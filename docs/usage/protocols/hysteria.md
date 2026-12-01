@@ -22,7 +22,7 @@ number.
 | `up`, `up_mbps` | string / number | required | The server's send speed |
 | `down`, `down_mbps` | string / number | required | The server's receive speed |
 | `users` | list of `{name, auth, auth_str}` | — | Users: `auth_str` is the password as a string, `auth` bytes in base64 |
-| `obfs` | string | — | The XPlus obfuscation password |
+| `obfs` | `{xplus: {password}}` | — | XPlus obfuscation; the kind is a key, `password` is required |
 
 Socket settings are the [`listener`](../blocks/listen.md) block. The deprecated
 `recv_window_conn`, `recv_window_client`, `max_conn_client`, `disable_mtu_discovery` apply if the
@@ -38,7 +38,7 @@ settings, which is why they are in the protocol and not in the shared block.
 | `up`, `up_mbps` | string / number | required | The client's send speed |
 | `down`, `down_mbps` | string / number | required | The client's receive speed |
 | `auth_str`, `auth` | string / base64 | — | The user's password |
-| `obfs` | string | — | The XPlus obfuscation password |
+| `obfs` | `{xplus: {password}}` | — | XPlus obfuscation; the kind is a key, `password` is required |
 | `network` | `tcp`, `udp` or a list | both | What to pass |
 
 The deprecated `recv_window_conn`, `recv_window`, `disable_mtu_discovery` work as for the inbound.

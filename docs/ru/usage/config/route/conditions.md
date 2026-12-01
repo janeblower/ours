@@ -77,7 +77,7 @@ IP назначения известен, если клиент прислал I
 |---|---|
 | `rule_set` | Совпало хотя бы одно правило одного из названных rule-set'ов |
 | `rule_set_ip_cidr_match_source` | `true`: условия `ip_cidr` внутри rule-set'ов проверяют IP источника, а не назначения |
-| `geoip`, `geosite` | Сокращение: `geoip: ru` — это `rule_set: geoip-ru`, `geosite: google` — `rule_set: geosite-google` |
+| `geoip`, `geosite` | Сокращение: `geoip: ru` — это `rule_set: geoip-ru`, `geosite: google` — `rule_set: geosite-google`; у `source_geoip` такого сокращения нет, это ошибка |
 
 Встроенных баз GeoIP и GeoSite нет: rule-set с соответствующим именем нужно объявить в
 [`rule_sets`](../rule-sets.md) — из `.srs` или из кода базы V2Ray/Xray `geosite.dat`/`geoip.dat`

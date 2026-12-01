@@ -77,7 +77,7 @@ For connections opened by programs on the same machine (Linux):
 |---|---|
 | `rule_set` | At least one rule of one of the named rule-sets matched |
 | `rule_set_ip_cidr_match_source` | `true`: the `ip_cidr` conditions inside the rule-sets check the source IP, not the destination |
-| `geoip`, `geosite` | A shorthand: `geoip: ru` is `rule_set: geoip-ru`, `geosite: google` is `rule_set: geosite-google` |
+| `geoip`, `geosite` | A shorthand: `geoip: ru` is `rule_set: geoip-ru`, `geosite: google` is `rule_set: geosite-google`; `source_geoip` has no such shorthand and is an error |
 
 There are no built-in GeoIP and GeoSite databases: a rule-set with the corresponding name has to be
 declared in [`rule_sets`](../rule-sets.md), from an `.srs` or from a code of a V2Ray/Xray
