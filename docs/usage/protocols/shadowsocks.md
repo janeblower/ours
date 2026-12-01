@@ -9,12 +9,13 @@ sing-box, Xray and shadowsocks-rust `shadowsocks` for the same methods.
 
 | Family | `method` | `password` |
 |---|---|---|
-| AEAD | `aes-128-gcm`, `aes-192-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`, `xchacha20-ietf-poly1305` | any string |
+| AEAD | `aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`, `xchacha20-ietf-poly1305` | any string |
 | 2022 | `2022-blake3-aes-128-gcm` | a 16-byte key in base64 |
 | 2022 | `2022-blake3-aes-256-gcm`, `2022-blake3-chacha20-poly1305` | a 32-byte key in base64 |
 
 A 2022 key can be made with `ours generate rand 16 --base64` (use `32` for a 32-byte key). Stream ciphers (`rc4-md5`,
-`aes-*-ctr`, `aes-*-cfb`, `chacha20-ietf`) and `none` are not supported.
+`aes-*-ctr`, `aes-*-cfb`, `chacha20-ietf`), `none` and `aes-192-gcm` (which sing-box has) are not
+supported.
 
 ## Inbound
 

@@ -15,10 +15,10 @@ use std::thread::LocalKey;
 
 use crate::crypto::{self, Block, Cipher, Method as S2022Method};
 
-/// The legacy AEAD methods sing-box supports, with their key and salt length.
+/// The legacy AEAD methods, with their key and salt length. sing-box also has `aes-192-gcm`,
+/// which `ring` lacks; see `docs/architecture/differences/protocols.md`.
 pub const LEGACY: &[&str] = &[
     "aes-128-gcm",
-    "aes-192-gcm",
     "aes-256-gcm",
     "chacha20-ietf-poly1305",
     "xchacha20-ietf-poly1305",
@@ -105,6 +105,12 @@ impl Method {
             "2022-blake3-aes-256-gcm" => S2022Method::Aes256,
             "2022-blake3-chacha20-poly1305" => S2022Method::ChaCha,
             "" => return Err("`method` is required".to_string()),
+            "aes-192-gcm" => {
+                return Err(
+                    "unsupported method: aes-192-gcm (use aes-128-gcm, aes-256-gcm or a 2022 method)"
+                        .to_string(),
+                );
+            }
             other => return Err(format!("unsupported method: {other}")),
         };
         if password.is_empty() {
@@ -266,7 +272,6 @@ impl Method {
 fn legacy_salt_len(name: &str) -> usize {
     match name {
         "aes-128-gcm" => 16,
-        "aes-192-gcm" => 24,
         "aes-256-gcm" => 32,
         "chacha20-ietf-poly1305" => 32,
         "xchacha20-ietf-poly1305" => 32,
@@ -276,13 +281,8 @@ fn legacy_salt_len(name: &str) -> usize {
 
 /// A legacy AEAD cipher over a session key.
 pub fn legacy_cipher(name: &str, key: &[u8]) -> Cipher {
-    use crate::crypto::Aes192Gcm;
-    use aes_gcm::aead::KeyInit;
     match name {
         "aes-128-gcm" => Cipher::ring(&ring::aead::AES_128_GCM, key),
-        "aes-192-gcm" => Cipher::Aes192(Box::new(
-            Aes192Gcm::new_from_slice(key).expect("a 24-byte key"),
-        )),
         "aes-256-gcm" => Cipher::ring(&ring::aead::AES_256_GCM, key),
         "chacha20-ietf-poly1305" => Cipher::ring(&ring::aead::CHACHA20_POLY1305, key),
         "xchacha20-ietf-poly1305" => {
@@ -377,6 +377,12 @@ mod tests {
         assert_eq!(
             Method::parse("rc4-md5", "x").err().unwrap(),
             "unsupported method: rc4-md5"
+        );
+        assert!(
+            Method::parse("aes-192-gcm", "x")
+                .err()
+                .unwrap()
+                .contains("aes-256-gcm")
         );
     }
 }

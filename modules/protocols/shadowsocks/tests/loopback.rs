@@ -96,7 +96,6 @@ fn cases() -> Vec<(&'static str, String)> {
         ("2022-blake3-aes-256-gcm", base64_32()),
         ("2022-blake3-chacha20-poly1305", base64_32()),
         ("aes-128-gcm", "test-password".to_string()),
-        ("aes-192-gcm", "test-password".to_string()),
         ("aes-256-gcm", "test-password".to_string()),
         ("chacha20-ietf-poly1305", "test-password".to_string()),
         ("xchacha20-ietf-poly1305", "test-password".to_string()),

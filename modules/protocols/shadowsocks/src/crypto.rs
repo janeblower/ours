@@ -6,13 +6,8 @@
 
 use std::io;
 
-use aes::{Aes128, Aes192, Aes256};
-use aes_gcm::AesGcm;
-use aes_gcm::aead::consts::{U12, U16};
-use aes_gcm::aead::{AeadInOut, KeyInit};
-
-/// AES-192-GCM: the crate names only the 128- and 256-bit forms, but the generic does the rest.
-pub type Aes192Gcm = AesGcm<Aes192, U12>;
+use aes::cipher::KeyInit;
+use aes::{Aes128, Aes256};
 use hkdf::Hkdf;
 use md5::{Digest, Md5};
 use sha1::Sha1;
@@ -42,11 +37,10 @@ pub const IDENTITY: &str = "shadowsocks 2022 identity subkey";
 ///
 /// AES-GCM and ChaCha20-Poly1305 are `ring`'s: on a CPU with AES and carry-less multiply its
 /// AES-GCM is several times the throughput of `aes-gcm`'s, which a stream of chunks pays for.
-/// AES-192, which `ring` does not name, keeps a RustCrypto cipher. XChaCha is `ring`'s
+/// XChaCha is `ring`'s
 /// ChaCha20-Poly1305 under an HChaCha20 subkey (see [`xchacha`]); it holds the key it derives from.
 pub enum Cipher {
     Ring(Box<ring::aead::LessSafeKey>),
-    Aes192(Box<Aes192Gcm>),
     XChaCha(Box<[u8; 32]>),
 }
 
@@ -54,7 +48,6 @@ impl Clone for Cipher {
     fn clone(&self) -> Cipher {
         match self {
             Cipher::Ring(key) => Cipher::Ring(key.clone()),
-            Cipher::Aes192(cipher) => Cipher::Aes192(cipher.clone()),
             Cipher::XChaCha(key) => Cipher::XChaCha(key.clone()),
         }
     }
@@ -67,16 +60,6 @@ impl Cipher {
             ring::aead::UnboundKey::new(algorithm, key).expect("a key of the method's length");
         Cipher::Ring(Box::new(ring::aead::LessSafeKey::new(key)))
     }
-}
-
-fn aes_nonce(nonce: &[u8]) -> aes_gcm::Nonce<U12> {
-    let bytes: [u8; NONCE_LEN] = nonce.try_into().expect("a 96-bit nonce");
-    aes_gcm::Nonce::<U12>::from(bytes)
-}
-
-fn aes_tag(tag: &[u8]) -> aes_gcm::Tag<U16> {
-    let bytes: [u8; TAG] = tag.try_into().expect("a 128-bit tag");
-    aes_gcm::Tag::<U16>::from(bytes)
 }
 
 /// XChaCha20-Poly1305 of `key` and a 24-byte `nonce` as ChaCha20-Poly1305: keyed with the
@@ -126,7 +109,6 @@ impl Cipher {
                     .expect("a chunk fits");
                 out.extend_from_slice(tag.as_ref());
             }
-            Cipher::Aes192(cipher) => seal_aes(cipher.as_ref(), nonce, out, start),
             Cipher::XChaCha(key) => {
                 let (key, nonce) = xchacha(key, nonce);
                 let tag = key
@@ -149,17 +131,13 @@ impl Cipher {
 
     /// Opens `data`, tag included, where it lies: the plaintext is all but the last [`TAG`] bytes.
     pub fn open_in_place(&self, nonce: &[u8], data: &mut [u8]) -> bool {
-        let Some(split) = data.len().checked_sub(TAG) else {
+        if data.len() < TAG {
             return false;
-        };
+        }
         match self {
             Cipher::Ring(key) => key
                 .open_in_place(ring_nonce(nonce), ring::aead::Aad::empty(), data)
                 .is_ok(),
-            Cipher::Aes192(cipher) => {
-                let (message, tag) = data.split_at_mut(split);
-                open_aes(cipher.as_ref(), nonce, message, tag)
-            }
             Cipher::XChaCha(key) => {
                 let (key, nonce) = xchacha(key, nonce);
                 key.open_in_place(nonce, ring::aead::Aad::empty(), data)
@@ -172,25 +150,6 @@ impl Cipher {
 fn ring_nonce(nonce: &[u8]) -> ring::aead::Nonce {
     let bytes: [u8; NONCE_LEN] = nonce.try_into().expect("a 96-bit nonce");
     ring::aead::Nonce::assume_unique_for_key(bytes)
-}
-
-fn seal_aes<C>(cipher: &C, nonce: &[u8], out: &mut Vec<u8>, start: usize)
-where
-    C: AeadInOut<NonceSize = U12, TagSize = U16> + KeyInit,
-{
-    let tag = cipher
-        .encrypt_inout_detached(&aes_nonce(nonce), b"", (&mut out[start..]).into())
-        .expect("a chunk fits");
-    out.extend_from_slice(&tag);
-}
-
-fn open_aes<C>(cipher: &C, nonce: &[u8], message: &mut [u8], tag: &[u8]) -> bool
-where
-    C: AeadInOut<NonceSize = U12, TagSize = U16> + KeyInit,
-{
-    cipher
-        .decrypt_inout_detached(&aes_nonce(nonce), b"", message.into(), &aes_tag(tag))
-        .is_ok()
 }
 
 /// The legacy AEAD key: OpenSSL's `EVP_BytesToKey` with MD5 and no salt, as `shadowsocks.Key`.
@@ -279,7 +238,6 @@ impl Method {
 #[derive(Clone)]
 pub enum Block {
     Aes128(Box<Aes128>),
-    Aes192(Box<Aes192>),
     Aes256(Box<Aes256>),
 }
 
@@ -296,7 +254,6 @@ impl Block {
         use aes::cipher::BlockCipherEncrypt;
         match self {
             Block::Aes128(cipher) => cipher.encrypt_block(block.into()),
-            Block::Aes192(cipher) => cipher.encrypt_block(block.into()),
             Block::Aes256(cipher) => cipher.encrypt_block(block.into()),
         }
     }
@@ -305,7 +262,6 @@ impl Block {
         use aes::cipher::BlockCipherDecrypt;
         match self {
             Block::Aes128(cipher) => cipher.decrypt_block(block.into()),
-            Block::Aes192(cipher) => cipher.decrypt_block(block.into()),
             Block::Aes256(cipher) => cipher.decrypt_block(block.into()),
         }
     }

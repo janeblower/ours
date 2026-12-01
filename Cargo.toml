@@ -112,7 +112,6 @@ memchr = "2"
 hmac = "0.13"
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 hkdf = "0.13"
-aes-gcm = "0.11"
 chacha20 = "0.10"
 chacha20poly1305 = "0.11"
 blake3 = "1.8"
@@ -169,7 +168,6 @@ opt-level = "s"
 [profile.release.package]
 aead = { opt-level = 3 }
 aes = { opt-level = 3 }
-aes-gcm = { opt-level = 3 }
 blake3 = { opt-level = 3 }
 bytes = { opt-level = 3 }
 chacha20 = { opt-level = 3 }
@@ -177,7 +175,6 @@ chacha20poly1305 = { opt-level = 3 }
 cipher = { opt-level = 3 }
 ctr = { opt-level = 3 }
 curve25519-dalek = { opt-level = 3 }
-ghash = { opt-level = 3 }
 hkdf = { opt-level = 3 }
 hmac = { opt-level = 3 }
 hybrid-array = { opt-level = 3 }
@@ -210,7 +207,6 @@ ours-transport-api = { opt-level = 3 }
 ours-wire = { opt-level = 3 }
 ours-wireguard = { opt-level = 3 }
 poly1305 = { opt-level = 3 }
-polyval = { opt-level = 3 }
 quinn = { opt-level = 3 }
 quinn-proto = { opt-level = 3 }
 quinn-udp = { opt-level = 3 }

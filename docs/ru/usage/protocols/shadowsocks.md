@@ -9,12 +9,13 @@ Shadowsocks с AEAD-шифрами и шифрами Shadowsocks 2022 (SIP022), 
 
 | Семейство | `method` | `password` |
 |---|---|---|
-| AEAD | `aes-128-gcm`, `aes-192-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`, `xchacha20-ietf-poly1305` | любая строка |
+| AEAD | `aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`, `xchacha20-ietf-poly1305` | любая строка |
 | 2022 | `2022-blake3-aes-128-gcm` | ключ 16 байт в base64 |
 | 2022 | `2022-blake3-aes-256-gcm`, `2022-blake3-chacha20-poly1305` | ключ 32 байта в base64 |
 
 Ключ 2022 можно получить командой `ours generate rand 16 --base64` (для ключа из 32 байт укажите `32`). Потоковые шифры
-(`rc4-md5`, `aes-*-ctr`, `aes-*-cfb`, `chacha20-ietf`) и `none` не поддерживаются.
+(`rc4-md5`, `aes-*-ctr`, `aes-*-cfb`, `chacha20-ietf`), `none` и `aes-192-gcm` (есть в sing-box) не
+поддерживаются.
 
 ## Inbound
 

@@ -32,3 +32,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - Routing and DNS rules, rule sets, groups, subscriptions, the dashboard and the Admin API.
 - The YAML configuration format, version 1.
 - Oldest supported Rust: 1.99.
+
+### Removed
+
+- Shadowsocks `aes-192-gcm`: a configuration with it fails with `unsupported method`; use
+  `aes-128-gcm`, `aes-256-gcm` or a 2022 method.
