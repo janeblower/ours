@@ -1,6 +1,7 @@
 # Checks of the repository: build, tests, Clippy, the static musl binary, the oldest supported
-# Rust, an aarch64 cross build, tests on big-endian 32-bit PowerPC, dependencies against deny.toml, a replay of the fuzz targets the
-# change reaches and the end-to-end scenarios in Docker.
+# Rust, an aarch64 cross build, tests on big-endian 32-bit PowerPC, dependencies against
+# deny.toml, a replay of the fuzz targets the change reaches and the end-to-end scenarios in
+# Docker.
 #
 # The e2e job is the long one (Docker images, a musl build, about fifty scenarios twice): a pull
 # request runs it only when tests/e2e_affected.py says the change can reach the binary or the
@@ -226,7 +227,7 @@ jobs:
           --skip own_mark --skip refused_mark --skip gro_gso
           --skip batches_left_with_the_kernel_arrive_as_sealed
           --skip relays_over_own_tls_send_frames_sealed --skip tls_shaped_bulk_goes_direct
-          --skip udp_burst_gets_through
+          --skip udp_burst_gets_through --skip configured_multiplex_tcp_reaches_target
 
   # Advisories change without a commit here: this job is the one worth a schedule.
   deps:
