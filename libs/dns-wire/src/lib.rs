@@ -336,10 +336,7 @@ impl Record {
 
     /// The record alone in wire format, uncompressed.
     pub fn pack(&self) -> Vec<u8> {
-        let mut writer = Writer {
-            out: Vec::new(),
-            names: HashMap::new(),
-        };
+        let mut writer = Writer::new(Vec::new());
         writer.name(self.name.wire(), false);
         writer.u16(self.rtype);
         writer.u16(self.class);
@@ -600,10 +597,7 @@ impl Message {
 
     /// The message in wire format, names compressed.
     pub fn write(&self) -> Vec<u8> {
-        let mut writer = Writer {
-            out: Vec::with_capacity(512),
-            names: HashMap::new(),
-        };
+        let mut writer = Writer::new(Vec::with_capacity(512));
         writer.u16(self.id);
         writer.u16(self.flags);
         for count in [
@@ -799,11 +793,61 @@ fn expand_data(message: &[u8], start: usize, end: usize, parts: &[Part]) -> Resu
 
 struct Writer {
     out: Vec<u8>,
-    /// Where each name suffix written so far starts, for pointers to it.
-    names: HashMap<Vec<u8>, u16>,
+    /// Where the first name suffixes written start, for pointers to them, and how long they are;
+    /// compared against `out` in place: most messages have no more.
+    first: [(u16, usize); 32],
+    firsts: usize,
+    /// Where each later suffix starts, by the suffix, so that big messages take no quadratic time.
+    more: HashMap<Vec<u8>, u16>,
 }
 
 impl Writer {
+    fn new(out: Vec<u8>) -> Writer {
+        Writer {
+            out,
+            first: [(0, 0); 32],
+            firsts: 0,
+            more: HashMap::new(),
+        }
+    }
+
+    /// Whether the name written at `at` is `suffix`.
+    fn holds(&self, mut at: usize, suffix: &[u8]) -> bool {
+        let mut from = 0;
+        loop {
+            let Some(&length) = self.out.get(at) else {
+                return false;
+            };
+            if length & 0xc0 == 0xc0 {
+                let Some(&low) = self.out.get(at + 1) else {
+                    return false;
+                };
+                // Pointers here only lead back to where a label of an earlier name starts.
+                at = usize::from(u16::from_be_bytes([length & 0x3f, low]));
+                continue;
+            }
+            let end = from + 1 + usize::from(length);
+            if self.out.get(at..at + end - from) != suffix.get(from..end) {
+                return false;
+            }
+            if length == 0 {
+                return true;
+            }
+            at += end - from;
+            from = end;
+        }
+    }
+
+    fn find(&self, suffix: &[u8]) -> Option<u16> {
+        self.first[..self.firsts]
+            .iter()
+            .find(|&&(offset, length)| {
+                length == suffix.len() && self.holds(usize::from(offset), suffix)
+            })
+            .map(|&(offset, _)| offset)
+            .or_else(|| self.more.get(suffix).copied())
+    }
+
     fn u16(&mut self, value: u16) {
         self.out.extend_from_slice(&value.to_be_bytes());
     }
@@ -813,7 +857,7 @@ impl Writer {
         while wire[at] != 0 {
             let suffix = &wire[at..];
             if compress {
-                if let Some(&offset) = self.names.get(suffix) {
+                if let Some(offset) = self.find(suffix) {
                     self.u16(0xc000 | offset);
                     return;
                 }
@@ -821,7 +865,12 @@ impl Writer {
                     .ok()
                     .filter(|&offset| offset < 0x4000)
                 {
-                    self.names.insert(suffix.to_vec(), offset);
+                    if self.firsts < self.first.len() {
+                        self.first[self.firsts] = (offset, suffix.len());
+                        self.firsts += 1;
+                    } else {
+                        self.more.insert(suffix.to_vec(), offset);
+                    }
                 }
             }
             let length = usize::from(wire[at]);
@@ -907,6 +956,96 @@ mod tests {
         assert_eq!(&wire[29..31], &[0xc0, 12]);
         assert_eq!(&wire[43..50], b"\x04mail\xc0\x0c");
         assert_eq!(Message::parse(&wire).unwrap(), message);
+    }
+
+    #[test]
+    fn many_records_compress_as_before() {
+        let name = |text| Name::parse(text).unwrap().wire().to_vec();
+        let record = |owner, rtype, data: Vec<u8>| Record {
+            name: Name::parse(owner).unwrap(),
+            rtype,
+            class: CLASS_INET,
+            ttl: 300,
+            data,
+        };
+        let mut message = Message::query(Question::new(
+            Name::parse("WWW.Example.com").unwrap(),
+            TYPE_A,
+        ));
+        message.set_response(true);
+        message.answers = vec![
+            record("WWW.Example.com", TYPE_CNAME, name("edge.cdn.example.net")),
+            record(
+                "edge.cdn.example.net",
+                TYPE_CNAME,
+                name("a.b.cdn.example.net"),
+            ),
+            record("a.b.cdn.example.net", TYPE_A, vec![1, 2, 3, 4]),
+            record("a.b.cdn.example.net", TYPE_A, vec![5, 6, 7, 8]),
+            record(
+                "www.example.com",
+                TYPE_MX,
+                [&[0, 5][..], &name("mail.example.com")].concat(),
+            ),
+        ];
+        message.authorities = vec![
+            record("example.net", 2, name("ns1.example.net")),
+            record(
+                "example.net",
+                TYPE_SOA,
+                [
+                    name("ns1.example.net"),
+                    name("hostmaster.Example.net"),
+                    vec![0; 20],
+                ]
+                .concat(),
+            ),
+        ];
+        message.additionals = vec![
+            record(
+                "4.3.2.1.in-addr.arpa",
+                TYPE_PTR,
+                name("a.b.cdn.example.net"),
+            ),
+            Record::opt(1232),
+        ];
+        let wire = message.write();
+        let hex: String = wire.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            hex,
+            concat!(
+                "00008100000100050002000203575757074578616d706c6503636f6d0000010001c00c0005000100",
+                "00012c001604656467650363646e076578616d706c65036e657400c02d000500010000012c000601",
+                "610162c032c04f000100010000012c000401020304c04f000100010000012c000405060708037777",
+                "77076578616d706c65c018000f00010000012c00090005046d61696cc079c036000200010000012c",
+                "0006036e7331c036c036000600010000012c002bc0a20a686f73746d6173746572074578616d706c",
+                "65c03e0000000000000000000000000000000000000000013401330132013107696e2d6164647204",
+                "6172706100000c00010000012c0002c04f00002904d0000000000000",
+            )
+        );
+        assert_eq!(Message::parse(&wire).unwrap(), message);
+    }
+
+    #[test]
+    fn names_past_the_first_compress_too() {
+        let mut message =
+            Message::query(Question::new(Name::parse("example.org").unwrap(), TYPE_A));
+        for index in 0..=40 {
+            message.answers.push(Record {
+                name: Name::parse(&format!("h{}.example.org", index.min(39))).unwrap(),
+                rtype: TYPE_A,
+                class: CLASS_INET,
+                ttl: 1,
+                data: vec![1, 2, 3, 4],
+            });
+        }
+        let wire = message.write();
+        assert_eq!(Message::parse(&wire).unwrap(), message);
+        assert_eq!(
+            wire[wire.len() - 16] & 0xc0,
+            0xc0,
+            "the repeated name is a pointer"
+        );
     }
 
     #[test]
