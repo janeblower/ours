@@ -4,8 +4,6 @@
 use blake2::digest::consts::U16;
 use blake2::digest::{KeyInit, Mac};
 use blake2::{Blake2s256, Blake2sMac, Digest};
-use chacha20poly1305::XChaCha20Poly1305;
-use chacha20poly1305::aead::AeadInOut;
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 
 pub const TAG_LEN: usize = 16;
@@ -80,25 +78,30 @@ pub fn open(key: &[u8; 32], counter: u64, aad: &[u8], buffer: &mut [u8]) -> bool
         .is_ok()
 }
 
+/// XChaCha20-Poly1305 as ChaCha20-Poly1305 under the HChaCha20 subkey of the nonce's first
+/// sixteen bytes, with its last eight as the nonce (draft-irtf-cfrg-xchacha, 2.3).
+fn xchacha(key: &[u8; 32], nonce: &[u8; 24]) -> (LessSafeKey, Nonce) {
+    let (prefix, suffix) = nonce.split_at(16);
+    let prefix: [u8; 16] = prefix.try_into().expect("16 bytes");
+    let subkey = chacha20::hchacha::<chacha20::R20>(&(*key).into(), &prefix.into());
+    let mut short = [0u8; 12];
+    short[4..].copy_from_slice(suffix);
+    (chacha(&subkey.into()), Nonce::assume_unique_for_key(short))
+}
+
 pub fn xseal(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], buffer: &mut [u8]) {
     let split = buffer.len() - TAG_LEN;
     let (plain, tag) = buffer.split_at_mut(split);
-    let cipher = XChaCha20Poly1305::new_from_slice(key).expect("a 32-byte key");
-    let sealed = cipher
-        .encrypt_inout_detached(&(*nonce).into(), aad, plain.into())
+    let (key, nonce) = xchacha(key, nonce);
+    let sealed = key
+        .seal_in_place_separate_tag(nonce, Aad::from(aad), plain)
         .expect("a cookie fits");
-    tag.copy_from_slice(&sealed);
+    tag.copy_from_slice(sealed.as_ref());
 }
 
 pub fn xopen(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], buffer: &mut [u8]) -> bool {
-    let split = buffer.len() - TAG_LEN;
-    let (sealed, tag) = buffer.split_at_mut(split);
-    let mut expected = [0u8; TAG_LEN];
-    expected.copy_from_slice(tag);
-    let cipher = XChaCha20Poly1305::new_from_slice(key).expect("a 32-byte key");
-    cipher
-        .decrypt_inout_detached(&(*nonce).into(), aad, sealed.into(), &expected.into())
-        .is_ok()
+    let (key, nonce) = xchacha(key, nonce);
+    key.open_in_place(nonce, Aad::from(aad), buffer).is_ok()
 }
 
 /// TAI64N of now with the low 24 bits of the nanoseconds cleared, as wireguard-go and the kernel
@@ -153,5 +156,34 @@ mod tests {
         xseal(&key, &[1; 24], b"m", &mut cookie);
         assert!(xopen(&key, &[1; 24], b"m", &mut cookie));
         assert_eq!(cookie[..16], [9u8; 16]);
+    }
+
+    /// draft-irtf-cfrg-xchacha-03, A.3.1.
+    #[test]
+    fn xseal_matches_the_draft_vector() {
+        let unhex = |text: &str| -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        let key: [u8; 32] = std::array::from_fn(|i| 0x80 + i as u8);
+        let nonce: [u8; 24] = std::array::from_fn(|i| 0x40 + i as u8);
+        let aad = unhex("50515253c0c1c2c3c4c5c6c7");
+        let plain = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+        let mut buffer = plain.to_vec();
+        buffer.extend_from_slice(&[0; TAG_LEN]);
+        xseal(&key, &nonce, &aad, &mut buffer);
+        assert_eq!(
+            buffer,
+            unhex(concat!(
+                "bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b4522f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff921f9664c97637da9768812f615c68b13b52e",
+                "c0875924c1c7987947deafd8780acf49"
+            ))
+        );
+        assert!(xopen(&key, &nonce, &aad, &mut buffer));
+        assert_eq!(&buffer[..plain.len()], plain);
+        buffer[0] ^= 1;
+        assert!(!xopen(&key, &nonce, &aad, &mut buffer));
     }
 }

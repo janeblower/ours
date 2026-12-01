@@ -481,20 +481,32 @@ mod tests {
         }
     }
 
+    /// draft-irtf-cfrg-xchacha-03, A.3.1.
     #[test]
-    fn xchacha_seals_as_xchacha20_poly1305() {
-        use chacha20poly1305::aead::{Aead, KeyInit};
-        let key: [u8; 32] = std::array::from_fn(|i| i as u8 ^ 0x5a);
-        let nonce: [u8; XNONCE_LEN] = std::array::from_fn(|i| (i * 13) as u8);
-        let reference = chacha20poly1305::XChaCha20Poly1305::new(&key.into());
+    fn xchacha_matches_the_draft_vector() {
+        let unhex = |text: &str| -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        let key: [u8; 32] = std::array::from_fn(|i| 0x80 + i as u8);
+        let nonce: [u8; XNONCE_LEN] = std::array::from_fn(|i| 0x40 + i as u8);
+        let aad = unhex("50515253c0c1c2c3c4c5c6c7");
+        let plain = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+        let (sealer, short) = xchacha(&key, &nonce);
+        let mut data = plain.to_vec();
+        let tag = sealer
+            .seal_in_place_separate_tag(short, ring::aead::Aad::from(&aad), &mut data)
+            .unwrap();
+        assert_eq!(
+            hex(&data),
+            "bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b4522f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff921f9664c97637da9768812f615c68b13b52e"
+        );
+        assert_eq!(hex(tag.as_ref()), "c0875924c1c7987947deafd8780acf49");
         let cipher = Cipher::XChaCha(Box::new(key));
-        for length in [0, 1, 63, 64, 65, 1500] {
-            let data: Vec<u8> = (0..length).map(|i| (i * 7) as u8).collect();
-            let sealed = cipher.seal(&nonce, &data);
-            let expected = reference.encrypt(&nonce.into(), &data[..]).unwrap();
-            assert_eq!(sealed, expected, "length {length}");
-            assert_eq!(cipher.open(&nonce, &sealed), Some(data), "length {length}");
-        }
+        let sealed = cipher.seal(&nonce, plain);
+        assert_eq!(cipher.open(&nonce, &sealed).as_deref(), Some(&plain[..]));
     }
 
     #[test]
