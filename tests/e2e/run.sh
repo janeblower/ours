@@ -89,7 +89,7 @@ for SCENARIO; do
 		failed=1
 	fi
 	if [ $failed = 1 ]; then
-		docker compose -p "$project" logs --tail 30
+		docker compose -p "$project" logs
 		status=1
 	fi
 	docker compose -p "$project" down -v -t 1 >/dev/null 2>&1
