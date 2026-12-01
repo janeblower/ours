@@ -2,92 +2,65 @@
 
 [English version](README.md)
 
-ours — прокси-платформа для Linux на Rust. Говорит на протоколах sing-box и Xray (VLESS с
-REALITY и Vision, Trojan, Shadowsocks 2022, Hysteria 2, TUIC, AnyTLS, ShadowTLS, WireGuard и
-другие) и совместима с ними по сети: любая сторона соединения может быть ours, sing-box или Xray.
+**Прокси-платформа для Linux, которую меняешь на ходу.** Один статический бинарник на Rust:
+VLESS/REALITY, Trojan, Shadowsocks 2022, Hysteria 2, TUIC, AnyTLS, ShadowTLS, WireGuard и
+другие протоколы, совместимость по проводу с sing-box и Xray и перезагрузка любой части
+конфигурации без обрыва соединений, которых изменение не касается.
 
-Что даёт сверх этого: один бинарь, статический с musl; собственный стек TLS 1.3 с отпечатками
-браузеров для uTLS и REALITY; kernel TLS и `splice`, где данные может нести ядро; прозрачное
-проксирование (TPROXY, redirect, TUN) с nftables, которые процесс настраивает сам; правила
-маршрутизации и DNS, подписки и дашборд, встроенный в бинарь.
+## Почему ours
 
-Статус: версия 0.1.0, релизов пока нет. До 1.0 минорный релиз может менять формат
-конфигурации, командную строку и Admin API; каждое такое изменение записывается в
-[CHANGELOG.md](CHANGELOG.md) вместе с тем, что писать вместо прежнего.
+**Live reload по-настоящему.** `SIGHUP`, `--watch`, кнопка в дашборде или обновление подписки
+пересобирают только те компоненты, чьи настройки изменились. Каждое живое соединение
+перепроверяется по новым правилам: те, что теперь пошли бы в другое место, перенаправляются или
+закрываются, остальные продолжают работать. Что переживает релоад, задаётся отдельно для
+инбаунда, аутбаунда или правила, а `ours check --diff` заранее показывает, что будет пересобрано.
 
-Только Linux. Путь данных построен на интерфейсах Linux (`splice`, kernel TLS, netlink, TPROXY,
-nftables), и общие для протоколов типы потоков их несут, поэтому сборки под macOS, Windows, BSD
-и Android нет; сборка под любую другую цель останавливается ошибкой из `ours-net-sys`.
+**Видно, почему любое соединение пошло именно туда.** Чтобы перепроверять соединения при релоаде,
+ours хранит для каждого из них, как оно было смаршрутизировано: инбаунд, домен (из запроса,
+fakeip или сниффинга), цепочку групп и аутбаундов и пошаговую трассу правил, которые это решили.
+Откройте соединение в дашборде и перейдите прямо к сработавшему правилу. `ours explain` даёт ту же
+трассу для соединения или DNS-запроса, которого ещё не было.
 
-Конфигурация — собственный YAML-формат: протоколы совпадают с sing-box и Xray, но JSON-файл
-sing-box не принимается и не конвертируется. Что во что переходит — [Переход с
-sing-box](docs/ru/usage/migration.md).
+**Дашборд внутри бинарника.** Без Node, отдельного веб-сервера и лишнего контейнера:
+`--dashboard 127.0.0.1:9090`, и у вас живые соединения, группы и пробы, подписки, adblock-DNS с
+журналом запросов и YAML-редактор поверх графа конфигурации. Правите, проверяете, смотрите, каких
+соединений коснётся изменение, применяете, а если не понравилось, откатываете.
 
-## Протоколы
-
-| Протокол | Inbound | Outbound |
-|---|---|---|
-| VLESS (Vision, REALITY, XUDP, mux.cool, VLESS Encryption) | да | да |
-| Trojan | да | да |
-| Shadowsocks (AEAD, 2022) | да | да |
-| Hysteria, Hysteria 2 | да | да |
-| TUIC v5 | да | да |
-| AnyTLS | да | да |
-| ShadowTLS v1–v3 | да | да |
-| WireGuard | endpoint | endpoint |
-| SOCKS 4/4a/5, HTTP | да | да |
-| mixed (HTTP и SOCKS на одном порту) | да | — |
-| direct | да | да |
-| TPROXY, redirect, TUN | да | — |
-
-Транспорты: WebSocket, gRPC, HTTP, HTTPUpgrade, XHTTP; мультиплексирование: sing-mux (smux,
-yamux, h2mux). Полный список со всеми параметрами — в [docs/usage/protocols](docs/ru/usage/protocols/README.md).
-
-## Платформы
-
-| Платформа | Чем проверено |
-|---|---|
-| Linux x86_64, glibc | все тесты и Clippy |
-| Linux x86_64, musl (статический) | сквозные сценарии в Docker, в том числе против sing-box |
-| Linux aarch64, glibc | кросс-сборка, `ours version` под qemu; тесты там не запускаются |
-| Другие архитектуры Linux (aarch64 musl, MIPS, ARMv7) | не проверяются: могут собраться, но ничего не обещано |
-
-Какие модули и версии ядра нужны каждой возможности — в
-[установке](docs/ru/usage/install.md#требования-к-ядру).
-
-Rust: 1.99 или новее (`rust-version` в `Cargo.toml`, проверяется этим toolchain); версия, на которой
-ведётся разработка, закреплена в `rust-toolchain.toml`. Минимальная версия поднимается, только
-когда это нужно изменению, и не выше стабильного релиза перед закреплённым; каждое поднятие
-записывается в [журнал изменений](CHANGELOG.md).
-
-## Сборка
-
-Готовых бинарей пока нет: они появятся с релизами, когда будет включён CI. Нужны [rustup](https://rustup.rs), компилятор C (`gcc` или `clang`) и `make`. Версия Rust закреплена в
-`rust-toolchain.toml`, rustup поставит её при первой сборке.
-
-Из корня репозитория:
+**Выкиньте всё, чем не пользуетесь.** ours — это маленькое ядро и модули: каждый протокол,
+транспорт и подсистема — отдельная Cargo-фича. Нужен на роутере только VLESS за SOCKS-портом?
+Соберите ровно это:
 
 ```sh
-cargo build -p ours --release
-./target/release/ours version
+cargo build -p ours --release --no-default-features --features direct,mixed,vless,tls
 ```
 
-Бинарь — `target/release/ours`. Для статического бинаря, который запускается на любом Linux той
-же архитектуры, включая OpenWrt, нужен ещё `musl-gcc` (пакет `musl-tools` в Debian и Ubuntu):
+**Быстро там, где помогает ядро.** Собственный стек TLS 1.3 с браузерными отпечатками для uTLS и
+REALITY, kernel TLS и `splice` на пути данных, прозрачное проксирование (TPROXY, redirect, TUN) с
+nftables, которые процесс настраивает сам. Статическая сборка с musl запускается на любом Linux,
+включая OpenWrt.
 
-```sh
-cargo build -p ours --release --target x86_64-unknown-linux-musl
-```
+**AES-GCM в WireGuard и AmneziaWG.** А ещё я добавил выбор транспортного шифра: кроме
+ChaCha20-Poly1305 туннель может шифровать данные AES-GCM-128 или AES-GCM-256 — на процессорах с
+AES-инструкциями это быстрее и дешевле по CPU. Шифр согласуется в хендшейке, и это полностью
+обратно совместимо: размеры пакетов не меняются, ванильные WireGuard и AmneziaWG просто остаются на
+ChaCha20. Схема пришла из моего исследовательского форка
+[amneziawg-go](https://github.com/janeblower/amneziawg-go/blob/feat/aes-gcm/CIPHERS.md), и ours
+совместим с ним в обе стороны; чем ours отличается от форка — в
+[документации](docs/ru/usage/protocols/wireguard.md#ciphers).
 
-Ненужные протоколы можно не собирать, см. [установку](docs/ru/usage/install.md).
-
-QUIC берётся из форка quinn 0.11, закреплённого в `[patch.crates-io]`, поэтому ours собирается
-только из git: `cargo install ours` из crates.io не сработает. Зачем форк и что в нём изменено —
-[Форк quinn](docs/ru/architecture/build.md#форк-quinn).
+**Встаёт на любую сторону.** Клиентом или сервером может быть ours, sing-box или Xray.
+Конфигурация — собственный YAML ours; соответствие форматов описано в
+[миграции с sing-box](docs/ru/usage/migration.md).
 
 ## Быстрый старт
 
-Локальный SOCKS5- и HTTP-прокси, который соединяется напрямую. Сохраните как `config.yaml`:
+Сборка (нужны [rustup](https://rustup.rs), компилятор C и `make`; готовых бинарников пока нет):
+
+```sh
+cargo build -p ours --release
+```
+
+Локальный SOCKS5/HTTP-прокси, `config.yaml`:
 
 ```yaml
 inbounds:
@@ -104,120 +77,48 @@ route:
     outbound: direct
 ```
 
+Запуск с дашбордом и live reload:
+
 ```sh
-ours check -c config.yaml
-ours run -c config.yaml
+./target/release/ours run -c config.yaml --watch --dashboard 127.0.0.1:9090
 ```
 
-Из другого терминала:
+Откройте ссылку `Dashboard: http://127.0.0.1:9090/#token=…`, которую выведет ours, и пустите
+трафик:
 
 ```sh
 curl -x socks5h://127.0.0.1:1080 https://www.example.com/
 ```
 
-## Сервер и клиент: VLESS через REALITY
+Соединение появится в дашборде вместе с трассой маршрута. Поменяйте `config.yaml`: ours подхватит
+изменение без перезапуска.
 
-REALITY не нужен сертификат: всем, у кого нет ключа, сервер отвечает как настоящий сайт (здесь
-`www.example.com`; выберите чужой сайт с TLS 1.3). Ключи и идентификаторы генерируются на любой
-машине:
+Дальше: [сервер и клиент VLESS + REALITY](docs/ru/usage/examples/server.md),
+[настройка роутера](docs/ru/usage/examples/router.md),
+[все готовые конфигурации](docs/ru/usage/examples/README.md).
 
-```sh
-ours generate reality-keypair   # PrivateKey — серверу, PublicKey — клиенту
-ours generate uuid
-ours generate rand 8 --hex      # short_id
-```
+## Статус
 
-Сервер, `server.yaml` (порт 443 требует root или `CAP_NET_BIND_SERVICE`):
-
-```yaml
-inbounds:
-  vless-in:
-    vless:
-      listen: ":443"
-      users:
-        - name: alice
-          uuid: <uuid>
-          flow: xtls-rprx-vision
-      tls:
-        sni: www.example.com
-        reality:
-          handshake:
-            server: www.example.com:443
-          private_key: <PrivateKey>
-          short_id: ["<short_id>"]
-
-outbounds:
-  direct:
-    direct:
-
-route:
-  final:
-    outbound: direct
-```
-
-Клиент, `client.yaml`, с локальным прокси из быстрого старта на входе:
-
-```yaml
-inbounds:
-  local:
-    mixed:
-      listen: 127.0.0.1:1080
-
-outbounds:
-  proxy:
-    vless:
-      server: <адрес сервера>:443
-      uuid: <uuid>
-      flow: xtls-rprx-vision
-      tls:
-        sni: www.example.com
-        utls:
-          fingerprint: chrome
-        reality:
-          public_key: <PublicKey>
-          short_id: "<short_id>"
-
-route:
-  final:
-    outbound: proxy
-```
-
-Запустите `ours run -c server.yaml` на сервере и `ours run -c client.yaml` на клиенте и проверьте
-тем же `curl`. Любая из сторон может быть sing-box или Xray с соответствующими настройками.
+Версия 0.1.0, релизов пока нет, только Linux. До 1.0 минорный релиз может изменить формат
+конфигурации, командную строку или Admin API; каждое такое изменение есть в
+[CHANGELOG.md](CHANGELOG.md) вместе с тем, что писать вместо старого.
 
 ## Документация
 
-- [Установка и первый запуск](docs/ru/usage/install.md)
-- [Готовые конфигурации](docs/ru/usage/examples/README.md): сервер на VPS, роутер, клиент с подпиской
-- [Неполадки и частые вопросы](docs/ru/usage/troubleshooting.md)
-- [Ограничения](docs/ru/usage/limitations.md): что есть в sing-box и Xray, но нет в ours
-- [Использование](docs/ru/usage/README.md): командная строка, конфигурация, протоколы, транспорты,
-  дашборд
-- [Переход с sing-box](docs/ru/usage/migration.md): соответствие форматов конфигурации
+- [Установка](docs/ru/usage/install.md): варианты сборки, платформы, требования к ядру, запуск как сервиса
+- [Использование](docs/ru/usage/README.md): командная строка, конфигурация, протоколы, транспорты, дашборд
+- [Ограничения](docs/ru/usage/limitations.md): что есть в sing-box и Xray и чего нет в ours
 - [Архитектура](docs/ru/architecture/README.md): для тех, кто меняет код
-- [Запуск тестов с нуля](docs/ru/architecture/testing/first-run.md): что нужно, где нужны root,
-  модули ядра и Docker
 
-## Участие
+[Как участвовать](CONTRIBUTING.md) · [Безопасность](SECURITY.md)
 
-Сообщения об ошибках, исправления и работа над протоколами приветствуются: как сообщить об
-ошибке, что проверить перед pull request и как писать коммиты — в [CONTRIBUTING.md](CONTRIBUTING.md).
+## Лицензия
 
-## Безопасность
+GPL-3.0-or-later, без гарантий ([LICENSE](LICENSE)). Часть кода написана по исходникам sing-box,
+библиотек sing-*, Xray-core, REALITY, miekg/dns и других проектов; авторы и лицензии перечислены в
+[NOTICE](NOTICE) и [LICENSES](LICENSES).
 
-Об уязвимостях сообщайте приватно, не в публичных issue: см. [SECURITY.md](SECURITY.md).
-
-## Лицензия и отказ от гарантий
-
-ours распространяется по GPL-3.0-or-later без гарантий. См. [LICENSE](LICENSE).
-Часть кода написана по исходникам sing-box, библиотек sing-*, Xray-core, REALITY,
-miekg/dns и других проектов. Авторы и лицензии сторонних компонентов перечислены в
-[NOTICE](NOTICE), тексты лицензий собраны в [LICENSES](LICENSES).
-
-ours — независимый проект. Он не связан с sing-box, Xray, WireGuard или AmneziaWG и не одобрен
-ими. Товарные знаки принадлежат соответствующим правообладателям.
-
-ours предназначен для проксирования и маршрутизации сетевого трафика. В программе есть
-криптография и средства маскировки трафика. Пользователи сами выясняют, какие правила
-применяются к использованию, ввозу и вывозу программы.
-У проекта нет опубликованного независимого аудита собственных реализаций TLS 1.3, WireGuard и HTTP/2.
+ours — независимый проект, не связанный с sing-box, Xray, WireGuard и AmneziaWG и не одобренный
+ими. В нём есть криптография и обфускация трафика; пользователи сами отвечают за соблюдение
+правил, которые применимы к их использованию, ввозу и вывозу. Опубликованного независимого аудита
+его реализаций TLS 1.3, WireGuard и HTTP/2 нет.

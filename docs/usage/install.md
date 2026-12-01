@@ -16,6 +16,24 @@ CI is enabled), so the binary is built from source.
   `--features mimalloc` puts mimalloc in its place).
 - For a static build, `musl-gcc` (the `musl-tools` package on Debian and Ubuntu).
 
+## Platforms
+
+| Platform | How it is checked |
+|---|---|
+| Linux x86_64, glibc | the full test suite and Clippy |
+| Linux x86_64, musl (static) | end-to-end scenarios in Docker, against sing-box as well |
+| Linux aarch64, glibc | cross build, `ours version` under qemu; the tests are not run there |
+| Other Linux architectures (aarch64 musl, MIPS, ARMv7) | not checked: they may build, nothing is promised |
+
+Rust: 1.99 or newer (`rust-version` in `Cargo.toml`, checked with that toolchain); the version
+the repository is developed with is pinned in `rust-toolchain.toml`. The minimum is raised only
+when a change needs it, never past the stable release before the pinned one, and each raise is
+noted in the [changelog](../../CHANGELOG.md).
+
+QUIC comes from a fork of quinn 0.11 pinned in `[patch.crates-io]`, so ours builds from git only:
+`cargo install ours` from crates.io does not work. Why the fork exists and what it changes:
+[quinn fork](../architecture/build.md#the-quinn-fork).
+
 ## Kernel requirements
 
 Tested on kernel 6.18; ours has not been tested on older kernels. What individual features need:
@@ -60,7 +78,7 @@ cargo build -p ours --release --target aarch64-unknown-linux-gnu
 ```
 
 Or build directly on an aarch64 machine with the same command as on x86_64. Which platforms are
-checked and how is listed in the [README](../../README.md#platforms).
+checked and how is listed in [Platforms](#platforms).
 
 To check the build:
 
@@ -163,8 +181,8 @@ The process runs as root: `tun`, `tproxy`, `redirect` and `auto_nft` require `CA
 
 ## Server and client
 
-An example pair of a VLESS/REALITY server and a client, with key generation, is in the
-[README](../../README.md#server-and-client-vless-over-reality). Other protocols are in
+An example pair of a VLESS/REALITY server and a client, with key generation, is in
+[Server](examples/server.md). Other protocols are in
 [Protocols](protocols/README.md).
 
 ## Next
