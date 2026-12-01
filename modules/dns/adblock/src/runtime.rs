@@ -5,7 +5,7 @@
 
 use ours_api::lock;
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -402,9 +402,9 @@ impl Shared {
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
                 .and_then(|()| {
-                    let mut bytes = Vec::new();
-                    compiled.write(&mut bytes)?;
-                    std::fs::write(&file, bytes)
+                    let mut out = io::BufWriter::new(std::fs::File::create(&file)?);
+                    compiled.write(&mut out)?;
+                    out.flush()
                 });
             if let Err(error) = written {
                 warn!("adblock: keep compiled list {}: {error}", file.display());
