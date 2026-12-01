@@ -1,0 +1,13 @@
+# The smallest router-like build tests/size.py measures: one outbound, one inbound, no DNS, no
+# routing, no dashboard. Anything not listed is off.
+
+[allocator]
+kind = "system"
+
+[protocols]
+vless = { outbound = true }
+mixed = { inbound = true }
+direct = { outbound = true }
+
+[tls]
+enabled = true

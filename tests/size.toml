@@ -1,0 +1,4 @@
+# Written by `python3 tests/size.py --update` for x86_64-unknown-linux-musl.
+target = "x86_64-unknown-linux-musl"
+full = 15773144
+router = 5604664
