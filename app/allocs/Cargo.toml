@@ -1,0 +1,34 @@
+[package]
+name = "ours-allocs"
+description = "Heap allocations of fixed scenarios, checked against a snapshot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ours-allocs"
+test = false
+
+[dependencies]
+ours-api.workspace = true
+ours-codec.workspace = true
+ours-dns-wire.workspace = true
+ours-json.workspace = true
+ours-mod-adblock.workspace = true
+ours-mod-router = { workspace = true, features = ["rule-conditions"] }
+ours-route-api.workspace = true
+ours-sniff = { workspace = true, features = ["tls", "http", "quic"] }
+ours-yaml.workspace = true
+
+# The workspace forbids unsafe code; counting allocations takes a global allocator. Not a
+# dependency of the binary.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"

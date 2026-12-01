@@ -1,0 +1,85 @@
+# Written by `cargo run -p ours-allocs -- --update`.
+
+[dns_query]
+allocs = 9000
+reallocs = 2000
+deallocs = 9000
+bytes = 1087000
+peak = 1087
+
+[dns_response]
+allocs = 28000
+reallocs = 17000
+deallocs = 28000
+bytes = 2814000
+peak = 2661
+
+[dns_answer_targets]
+allocs = 13000
+reallocs = 6000
+deallocs = 13000
+bytes = 569000
+peak = 351
+
+[adblock_compile]
+allocs = 35912
+reallocs = 6625
+deallocs = 35912
+bytes = 3588101
+peak = 1217284
+
+[adblock_verdict]
+allocs = 2100
+reallocs = 0
+deallocs = 2100
+bytes = 425177
+peak = 446
+
+[router_compile]
+allocs = 6625
+reallocs = 121
+deallocs = 6625
+bytes = 530968
+peak = 358956
+
+[router_walk]
+allocs = 2500
+reallocs = 2900
+deallocs = 2500
+bytes = 52400
+peak = 32
+
+[sniff_tls]
+allocs = 5000
+reallocs = 0
+deallocs = 5000
+bytes = 646000
+peak = 631
+
+[sniff_http]
+allocs = 3000
+reallocs = 0
+deallocs = 3000
+bytes = 126000
+peak = 111
+
+[sniff_quic]
+allocs = 24000
+reallocs = 4000
+deallocs = 24000
+bytes = 2327000
+peak = 2173
+
+[config_yaml]
+allocs = 134
+reallocs = 88
+deallocs = 134
+bytes = 34018
+peak = 33631
+
+[config_json]
+allocs = 122
+reallocs = 2
+deallocs = 122
+bytes = 15221
+peak = 15221

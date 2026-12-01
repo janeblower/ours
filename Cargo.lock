@@ -773,6 +773,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ours-allocs"
+version = "0.1.0"
+dependencies = [
+ "ours-api",
+ "ours-codec",
+ "ours-dns-wire",
+ "ours-json",
+ "ours-mod-adblock",
+ "ours-mod-router",
+ "ours-route-api",
+ "ours-sniff",
+ "ours-yaml",
+]
+
+[[package]]
 name = "ours-api"
 version = "0.1.0"
 dependencies = [
