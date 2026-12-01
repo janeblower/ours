@@ -1,5 +1,5 @@
 # Checks of the repository: build, tests, Clippy, the static musl binary, the oldest supported
-# Rust, an aarch64 cross build, dependencies against deny.toml, a replay of the fuzz targets the
+# Rust, an aarch64 cross build, tests on big-endian 32-bit PowerPC, dependencies against deny.toml, a replay of the fuzz targets the
 # change reaches and the end-to-end scenarios in Docker.
 #
 # The e2e job is the long one (Docker images, a musl build, about fifty scenarios twice): a pull
@@ -190,6 +190,43 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: python3 tests/run.py -- cargo build -p ours --release --target aarch64-unknown-linux-gnu
       - run: qemu-aarch64 -L /usr/aarch64-linux-gnu target/aarch64-unknown-linux-gnu/release/ours version
+
+  # Routers also run big-endian and 32-bit MIPS: PowerPC is both, has no 64-bit atomics either and
+  # has a prebuilt std. The tests run under qemu-user, which lacks the netlink families, socket
+  # options and kTLS the skipped tests need; the bulk relays outlast their timeouts emulated.
+  # The excluded crates reach quinn-proto, whose fork takes AtomicU64, or the router's rule sets;
+  # the group's delay rankings race emulated probes.
+  big-endian:
+    name: big-endian tests (powerpc)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_LINKER: powerpc-linux-gnu-gcc
+      CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_RUNNER: qemu-ppc -L /usr/powerpc-linux-gnu
+      CC_powerpc_unknown_linux_gnu: powerpc-linux-gnu-gcc
+      AR_powerpc_unknown_linux_gnu: powerpc-linux-gnu-ar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y gcc-powerpc-linux-gnu libc6-dev-powerpc-cross qemu-user
+      - run: rustup toolchain install && rustup target add powerpc-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - run: >-
+          python3 tests/run.py -- cargo test --target powerpc-unknown-linux-gnu --lib --tests
+          --workspace --exclude ours --exclude ours-kernel --exclude ours-native-config
+          --exclude ours-quic --exclude ours-quinn-ext --exclude ours-mod-clients
+          --exclude ours-mod-dns --exclude ours-mod-hysteria --exclude ours-mod-hysteria2
+          --exclude ours-mod-router --exclude ours-mod-rule-process --exclude ours-mod-transport-xhttp
+          --exclude ours-mod-trojan --exclude ours-mod-tuic --exclude ours-mod-wireguard
+          --exclude ours-mod-group
+          --
+          --skip inet_diag::tests::live_ --skip a_neighbour_lookup_for_a_remote_address
+          --skip congestion_control_is_set_on_both_sides --skip keep_alive_reaches_an_accepted
+          --skip own_mark --skip refused_mark --skip gro_gso
+          --skip batches_left_with_the_kernel_arrive_as_sealed
+          --skip relays_over_own_tls_send_frames_sealed --skip tls_shaped_bulk_goes_direct
+          --skip udp_burst_gets_through
 
   # Advisories change without a commit here: this job is the one worth a schedule.
   deps:
