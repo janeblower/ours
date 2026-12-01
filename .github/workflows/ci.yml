@@ -81,6 +81,12 @@ jobs:
         with:
           tool: cargo-hack
       - run: python3 tests/run.py -- python3 tests/features.py --crates
+      # app/ui/assets is the build of app/ui/web, kept in the tree so cargo needs no Node.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm ci && npm run build && git diff --exit-code -- ../assets
+        working-directory: app/ui/web
       - run: python3 tests/run.py -- cargo build -p ours
       - run: python3 tests/run.py -- python3 tests/dashboard/test_admin.py
       - run: python3 tests/run.py -- python3 tests/dashboard/test_demo.py
