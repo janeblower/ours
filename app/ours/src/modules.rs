@@ -170,7 +170,10 @@ pub fn get() -> &'static Modules {
 }
 
 /// Whether this binary has the outbound protocol `kind`.
-#[cfg_attr(not(feature = "subscriptions"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "subscriptions"),
+    allow(dead_code, reason = "only subscriptions ask which outbounds exist")
+)]
 pub fn has_outbound(kind: &str) -> bool {
     get().has("outbounds", kind)
 }
