@@ -326,6 +326,15 @@ FATAL config.yaml: 12:7: no outbound `prxy`, did you mean `proxy`?
 FATAL config.yaml: 6:3: outbound `proxy`: a `tls` block is required
 ```
 
+Следом за сообщением идёт строка файла, место подчёркнуто:
+
+```
+FATAL config.yaml: 2:3: log.level: unknown level `loud`, expected one of: …
+  |
+2 |   level: loud
+  |   ^^^^^
+```
+
 ## Возможности сборки
 
 Бинарь собирается из модулей по features. Если в конфигурации встречается то, чего в этой сборке

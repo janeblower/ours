@@ -222,7 +222,7 @@ impl Loaded {
     fn placed(&self, error: String) -> String {
         let source = String::from_utf8_lossy(&self.source);
         match ours_native_config::place(&source, &self.origins, &error) {
-            Some(placed) => format!("{}: {}", self.path, placed.located(source.as_bytes())),
+            Some(placed) => format!("{}: {}", self.path, placed.rendered(source.as_bytes())),
             None => error,
         }
     }
@@ -258,8 +258,8 @@ fn read_config_at(path: String) -> Result<Loaded, String> {
         ));
     }
     let text = std::str::from_utf8(&source).map_err(|error| format!("{path}: {error}"))?;
-    let loaded =
-        subscriptions::load(text).map_err(|error| format!("{path}: {}", error.located(&source)))?;
+    let loaded = subscriptions::load(text)
+        .map_err(|error| format!("{path}: {}", error.rendered(&source)))?;
     Ok(Loaded {
         path,
         source,

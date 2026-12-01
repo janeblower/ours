@@ -73,6 +73,15 @@ fn check_refuses_what_run_would() {
 }
 
 #[test]
+fn check_shows_the_line_of_the_error() {
+    let (ok, error) = check(&["-c", "{}"], &format!("log:\n  level: loud\n{DIRECT}"));
+    assert!(
+        !ok && error.contains("\n  |\n2 |   level: loud\n  |   ^^^^^\n"),
+        "{error}"
+    );
+}
+
+#[test]
 fn check_validates_the_log_format() {
     for format in ["text", "json"] {
         let (ok, error) = check(

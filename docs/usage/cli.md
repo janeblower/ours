@@ -338,6 +338,15 @@ FATAL config.yaml: 12:7: no outbound `prxy`, did you mean `proxy`?
 FATAL config.yaml: 6:3: outbound `proxy`: a `tls` block is required
 ```
 
+The line of the file follows the message, with the place underlined:
+
+```
+FATAL config.yaml: 2:3: log.level: unknown level `loud`, expected one of: …
+  |
+2 |   level: loud
+  |   ^^^^^
+```
+
 ## Build features
 
 The binary is built from modules by features. If the configuration contains something this build

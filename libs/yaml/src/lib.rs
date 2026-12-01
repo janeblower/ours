@@ -57,6 +57,38 @@ impl Error {
     }
 }
 
+impl Error {
+    /// [`located`](Self::located) followed by the source line of the error with the span underlined.
+    pub fn rendered(&self, source: &[u8]) -> String {
+        let mut text = self.located(source);
+        let Some(span) = self.span else {
+            return text;
+        };
+        let (line, column) = span.line_column(source);
+        let source = String::from_utf8_lossy(source);
+        let Some(row) = source.lines().nth(line - 1) else {
+            return text;
+        };
+        let width = source
+            .get(span.start..span.end)
+            .and_then(|covered| covered.lines().next())
+            .map_or(1, |first| first.chars().count().max(1));
+        let number = line.to_string();
+        let pad = " ".repeat(number.len());
+        // Tabs stay tabs so the carets line up under the text in any tab width.
+        let lead: String = row
+            .chars()
+            .take(column - 1)
+            .map(|c| if c == '\t' { '\t' } else { ' ' })
+            .collect();
+        text.push_str(&format!(
+            "\n{pad} |\n{number} | {row}\n{pad} | {lead}{}",
+            "^".repeat(width)
+        ));
+        text
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
@@ -426,6 +458,22 @@ mod tests {
 
     fn error(text: &str) -> String {
         parse(text).unwrap_err().located(text.as_bytes())
+    }
+
+    fn rendered(text: &str) -> String {
+        parse(text).unwrap_err().rendered(text.as_bytes())
+    }
+
+    #[test]
+    fn syntax_error_shows_its_line() {
+        assert_eq!(
+            rendered("a: 1\nb: [1, 2\nc: 3\n"),
+            "3:2: illegal placement of ':' indicator\n  |\n3 | c: 3\n  |  ^"
+        );
+        assert_eq!(
+            rendered("{\"a\": 1,, \"b\": 2}"),
+            "1:9: expected a value: an empty item, or a doubled `,`?\n  |\n1 | {\"a\": 1,, \"b\": 2}\n  |         ^"
+        );
     }
 
     #[test]
