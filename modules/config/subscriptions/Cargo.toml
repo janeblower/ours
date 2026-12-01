@@ -23,7 +23,7 @@ ours-http = { workspace = true, optional = true }
 ours-net-sys = { workspace = true, optional = true }
 ours-tls-options = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true }
+tracing = { workspace = true, default-features = false, features = ["std"], optional = true }
 sha2 = { workspace = true, optional = true }
 rand_core = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }

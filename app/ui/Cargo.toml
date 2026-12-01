@@ -25,7 +25,7 @@ ours-tracker.workspace = true
 ours-json.workspace = true
 ours-native-config = { workspace = true, optional = true }
 tokio.workspace = true
-tracing.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
 argon2 = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
