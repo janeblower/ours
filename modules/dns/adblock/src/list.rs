@@ -149,7 +149,8 @@ impl Compiled {
             .iter()
             .map(|rule| std::mem::size_of::<Rule>() + rule.text.len() * 3)
             .sum();
-        names + complex
+        names
+            + complex
             + self
                 .badfilter
                 .iter()

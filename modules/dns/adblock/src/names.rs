@@ -83,7 +83,10 @@ impl Names {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        self.sets.iter().map(|(_, set)| set.heap_bytes()).sum::<usize>()
+        self.sets
+            .iter()
+            .map(|(_, set)| set.heap_bytes())
+            .sum::<usize>()
             + self.sets.capacity() * std::mem::size_of::<(u8, EliasFano)>()
     }
 
@@ -298,7 +301,11 @@ mod tests {
 
     #[test]
     fn names_read_back_as_written() {
-        let names = Names::build(&keys(&[("a.example", 1), ("b.example", 2), ("a.example", 5)]));
+        let names = Names::build(&keys(&[
+            ("a.example", 1),
+            ("b.example", 2),
+            ("a.example", 5),
+        ]));
         let mut written = Vec::new();
         names.write(&mut written).unwrap();
         let mut bytes = &written[..];
