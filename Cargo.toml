@@ -176,7 +176,6 @@ hkdf = { opt-level = 3 }
 hmac = { opt-level = 3 }
 hybrid-array = { opt-level = 3 }
 keccak = { opt-level = 3 }
-md-5 = { opt-level = 3 }
 ml-dsa = { opt-level = 3 }
 ml-kem = { opt-level = 3 }
 module-lattice = { opt-level = 3 }
