@@ -892,6 +892,8 @@ impl Item {
                 feature = "rule-network",
                 feature = "rule-neighbor"
             ))]
+            // The kinds the other features add; with only rule-domain or rule-ip there are none.
+            #[allow(unreachable_patterns)]
             _ => Truth::Unknown,
         }
     }
