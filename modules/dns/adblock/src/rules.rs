@@ -3,8 +3,8 @@
 //! lines, plain domains, and binary rule-sets (`.srs`).
 //!
 //! Rules that only name a domain, or it and its subdomains, are most of every list: they become
-//! keys of one succinct trie per list ([`ours_srs::TaggedSet`]), the domain reversed and a tag
-//! saying how it matches. The rest are kept as rules and tried one by one.
+//! keys, the domain reversed and a tag saying how it matches, kept as hashes ([`crate::names`]).
+//! The rest are kept as rules and tried one by one.
 
 use std::net::IpAddr;
 
@@ -18,7 +18,7 @@ pub const SUFFIX: u8 = 1;
 pub const ALLOW: u8 = 2;
 pub const IMPORTANT: u8 = 4;
 
-/// The tag stored after a key: never zero, below `ours_srs::TAG_LIMIT`.
+/// The tag stored after a key: never zero, below `crate::names::TAG_LIMIT`.
 pub fn tag(bits: u8) -> u8 {
     bits + 1
 }
@@ -74,7 +74,7 @@ impl Parsed {
     /// The keys one by one, each with its tag: they end at the first byte below the tag limit.
     pub fn split_keys(&self) -> impl Iterator<Item = &[u8]> {
         self.keys
-            .split_inclusive(|byte| *byte < ours_srs::TAG_LIMIT)
+            .split_inclusive(|byte| *byte < crate::names::TAG_LIMIT)
     }
 }
 

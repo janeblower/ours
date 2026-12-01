@@ -1,17 +1,16 @@
-//! A list compiled: its trie, its other rules and what it disables, kept on disk so a restart
+//! A list compiled: its names, its other rules and what it disables, kept on disk so a restart
 //! neither downloads nor compiles it again.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
-use ours_srs::TaggedSet;
-
+use crate::names::Names;
 use crate::rules::{self, ALLOW, Client, IMPORTANT, Pattern, Rewrite, Rule, SUFFIX, Warning};
 
-const MAGIC: &[u8; 4] = b"OAB1";
+const MAGIC: &[u8; 4] = b"OAB2";
 
 pub struct Compiled {
-    trie: Option<TaggedSet>,
+    names: Option<Names>,
     complex: Vec<Rule>,
     grams: Grams,
     pub badfilter: Vec<Box<str>>,
@@ -128,10 +127,10 @@ impl Compiled {
         let hash = hash(&content);
         let parsed = rules::parse(content, allow_list);
         let count = parsed.split_keys().count() + parsed.complex.len();
-        let trie = (!parsed.keys.is_empty()).then(|| TaggedSet::build(&parsed.keys));
+        let names = (!parsed.keys.is_empty()).then(|| Names::build(&parsed.keys));
         drop(parsed.keys);
         Compiled {
-            trie,
+            names,
             grams: Grams::new(&parsed.complex),
             complex: parsed.complex,
             badfilter: parsed.badfilter,
@@ -144,13 +143,13 @@ impl Compiled {
 
     /// An estimate of what the list holds on the heap.
     pub fn heap_bytes(&self) -> usize {
-        let trie = self.trie.as_ref().map_or(0, TaggedSet::heap_bytes);
+        let names = self.names.as_ref().map_or(0, Names::heap_bytes);
         let complex: usize = self
             .complex
             .iter()
             .map(|rule| std::mem::size_of::<Rule>() + rule.text.len() * 3)
             .sum();
-        trie + complex
+        names + complex
             + self
                 .badfilter
                 .iter()
@@ -172,8 +171,8 @@ impl Compiled {
             qtype,
             client,
         } = *name;
-        if let Some(trie) = &self.trie {
-            trie.walk(reversed, b'.', |at, tag| {
+        if let Some(names) = &self.names {
+            names.walk(reversed, b'.', |at, tag| {
                 let bits = rules::bits(tag);
                 if bits & SUFFIX == 0 && at != reversed.len() {
                     return;
@@ -235,10 +234,10 @@ impl Compiled {
         for named in &self.badfilter {
             text(out, named)?;
         }
-        match &self.trie {
-            Some(trie) => {
+        match &self.names {
+            Some(names) => {
                 out.write_all(&[1])?;
-                trie.write(out)
+                names.write(out)
             }
             None => out.write_all(&[0]),
         }
@@ -284,13 +283,13 @@ impl Compiled {
         for _ in 0..u32(&mut bytes)? {
             badfilter.push(text(&mut bytes)?.into());
         }
-        let trie = match take(&mut bytes, 1)?[0] {
+        let names = match take(&mut bytes, 1)?[0] {
             0 => None,
-            _ => Some(TaggedSet::read(&mut bytes)?),
+            _ => Some(Names::read(&mut bytes)?),
         };
         let complex = rules::parse(lines.into_bytes(), allow_list).complex;
         Ok(Compiled {
-            trie,
+            names,
             grams: Grams::new(&complex),
             complex,
             badfilter,

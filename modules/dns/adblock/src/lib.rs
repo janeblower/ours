@@ -8,6 +8,7 @@
 pub mod api;
 pub mod engine;
 pub mod list;
+pub mod names;
 pub mod querylog;
 pub mod rules;
 pub mod runtime;
