@@ -80,9 +80,12 @@ mod tests {
         assert_eq!(
             request.payload,
             [
-                3, 1, 0, 0, 14, 0, 2, 0, b'w', b'i', b'r', b'e', b'g', b'u', b'a', b'r', b'd', 0,
-                0, 0
+                &[3, 1, 0, 0][..],
+                &14u16.to_ne_bytes(),
+                &2u16.to_ne_bytes(),
+                b"wireguard\0\0\0"
             ]
+            .concat()
         );
     }
 

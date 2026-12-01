@@ -296,12 +296,21 @@ mod tests {
         attributes.string(1, "lo").nest(2, |inner| {
             inner.be32(1, 7);
         });
-        assert_eq!(
-            attributes.into_bytes(),
-            [
-                1, 0, 0, 0, 7, 0, 1, 0, b'l', b'o', 0, 0, 12, 0, 2, 0x80, 8, 0, 1, 0, 0, 0, 0, 7
-            ]
-        );
+        let ne = |halves: &[u16]| {
+            halves
+                .iter()
+                .flat_map(|half| half.to_ne_bytes())
+                .collect::<Vec<_>>()
+        };
+        let want = [
+            &[1, 0, 0, 0][..],
+            &ne(&[7, 1]),
+            b"lo\0\0",
+            &ne(&[12, 0x8002, 8, 1]),
+            &[0, 0, 0, 7],
+        ]
+        .concat();
+        assert_eq!(attributes.into_bytes(), want);
     }
 
     #[test]

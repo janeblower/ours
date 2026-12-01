@@ -477,8 +477,23 @@ mod tests {
         version: 1,
     };
 
-    fn le16(value: u16) -> [u8; 2] {
+    fn ne16(value: u16) -> [u8; 2] {
         value.to_ne_bytes()
+    }
+
+    fn ne32(value: u32) -> [u8; 4] {
+        value.to_ne_bytes()
+    }
+
+    fn nla(len: usize, kind: u16) -> [u8; 4] {
+        let mut header = [0; 4];
+        header[..2].copy_from_slice(&ne16(u16::try_from(len).unwrap()));
+        header[2..].copy_from_slice(&ne16(kind));
+        header
+    }
+
+    fn nested(len: usize, kind: u16) -> [u8; 4] {
+        nla(len, crate::request::NLA_F_NESTED | kind)
     }
 
     #[test]
@@ -502,31 +517,41 @@ mod tests {
         assert_eq!(message.kind, 0x1d);
         assert_eq!(message.flags, NLM_F_ACK);
         let mut want = vec![1, 1, 0, 0];
-        want.extend([8, 0, 1, 0, 5, 0, 0, 0]); // ifindex
-        want.extend([8, 0, 5, 0, 1, 0, 0, 0]); // flags: replace peers
-        want.extend([36, 0, 3, 0]); // private key
+        want.extend(nla(8, 1)); // ifindex
+        want.extend(ne32(5));
+        want.extend(nla(8, 5)); // flags: replace peers
+        want.extend(ne32(1));
+        want.extend(nla(36, 3)); // private key
         want.extend([7; 32]);
-        want.extend([6, 0, 6, 0]); // listen port, padded
-        want.extend(le16(51820));
+        want.extend(nla(6, 6)); // listen port, padded
+        want.extend(ne16(51820));
         want.extend([0, 0]);
-        want.extend([8, 0, 7, 0, 0x10, 0, 0, 0]); // fwmark
-        let mut peer = vec![36, 0, 1, 0];
+        want.extend(nla(8, 7)); // fwmark
+        want.extend(ne32(0x10));
+        let mut peer = nla(36, 1).to_vec();
         peer.extend([9; 32]);
-        peer.extend([8, 0, 3, 0, 2, 0, 0, 0]); // flags: replace allowed IPs
-        peer.extend([20, 0, 4, 0]); // sockaddr_in
-        peer.extend(le16(2));
+        peer.extend(nla(8, 3)); // flags: replace allowed IPs
+        peer.extend(ne32(2));
+        peer.extend(nla(20, 4)); // sockaddr_in
+        peer.extend(ne16(2));
         peer.extend([0xca, 0x6c, 192, 0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
-        peer.extend([6, 0, 5, 0, 25, 0, 0, 0]); // keepalive
-        let mut entry = vec![6, 0, 1, 0];
-        entry.extend(le16(2));
-        entry.extend([0, 0, 8, 0, 2, 0, 10, 0, 0, 0, 5, 0, 3, 0, 24, 0, 0, 0]);
-        let mut list = vec![u8::try_from(4 + entry.len()).unwrap(), 0, 0, 0x80];
+        peer.extend(nla(6, 5)); // keepalive
+        peer.extend(ne16(25));
+        peer.extend([0, 0]);
+        let mut entry = nla(6, 1).to_vec();
+        entry.extend(ne16(2));
+        entry.extend([0, 0]);
+        entry.extend(nla(8, 2));
+        entry.extend([10, 0, 0, 0]);
+        entry.extend(nla(5, 3));
+        entry.extend([24, 0, 0, 0]);
+        let mut list = nested(4 + entry.len(), 0).to_vec();
         list.extend(entry);
-        peer.extend([u8::try_from(4 + list.len()).unwrap(), 0, 9, 0x80]);
+        peer.extend(nested(4 + list.len(), 9));
         peer.extend(list);
-        let mut peers = vec![u8::try_from(4 + peer.len()).unwrap(), 0, 0, 0x80];
+        let mut peers = nested(4 + peer.len(), 0).to_vec();
         peers.extend(peer);
-        want.extend([u8::try_from(4 + peers.len()).unwrap(), 0, 8, 0x80]);
+        want.extend(nested(4 + peers.len(), 8));
         want.extend(peers);
         assert_eq!(message.payload, want);
     }
@@ -536,7 +561,7 @@ mod tests {
         let address: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
         let bytes = sockaddr(address);
         assert_eq!(bytes.len(), 28);
-        assert_eq!(&bytes[..4], &[le16(10)[0], le16(10)[1], 0x01, 0xbb]);
+        assert_eq!(&bytes[..4], &[ne16(10)[0], ne16(10)[1], 0x01, 0xbb]);
         assert_eq!(parse_sockaddr(&bytes), Some(address));
     }
 
@@ -562,18 +587,25 @@ mod tests {
         let payload = set_message(FAMILY, Kind::AmneziaWg, 1, &device)
             .unwrap()
             .payload;
-        let mut want = vec![1, 1, 0, 0, 8, 0, 1, 0, 1, 0, 0, 0];
-        want.extend([6, 0, 9, 0, 4, 0, 0, 0]); // Jc
-        want.extend([6, 0, 10, 0, 40, 0, 0, 0]); // Jmin
-        want.extend([6, 0, 11, 0, 70, 0, 0, 0]); // Jmax
-        want.extend([6, 0, 12, 0, 15, 0, 0, 0]); // S1
-        want.extend([6, 0, 19, 0, 18, 0, 0, 0]); // S3
-        want.extend([12, 0, 14, 0, 5, 0, 0, 0, 5, 0, 0, 0]); // H1 5-5
-        want.extend([12, 0, 17, 0, 100, 0, 0, 0, 200, 0, 0, 0]); // H4 100-200
-        want.extend([17, 0, 21, 0]); // I1
+        let mut want = vec![1, 1, 0, 0];
+        want.extend(nla(8, 1));
+        want.extend(ne32(1));
+        // Jc, Jmin, Jmax, S1, S3
+        for (kind, value) in [(9, 4), (10, 40), (11, 70), (12, 15), (19, 18)] {
+            want.extend(nla(6, kind));
+            want.extend(ne16(value));
+            want.extend([0, 0]);
+        }
+        want.extend(nla(12, 14)); // H1 5-5
+        want.extend((5u64 << 32 | 5).to_ne_bytes());
+        want.extend(nla(12, 17)); // H4 100-200
+        want.extend((200u64 << 32 | 100).to_ne_bytes());
+        want.extend(nla(17, 21)); // I1
         want.extend(b"<b 0xc0ffee>\0\0\0\0");
-        want.extend([8, 0, 28, 0, 120, 0, 130, 0]); // rekey after time 120-130
-        want.extend([5, 0, 33, 0, 1, 0, 0, 0]); // random trailers
+        want.extend(nla(8, 28)); // rekey after time 120-130
+        want.extend(ne32(130 << 16 | 120));
+        want.extend(nla(5, 33)); // random trailers
+        want.extend([1, 0, 0, 0]);
         assert_eq!(payload, want);
     }
 
@@ -590,11 +622,15 @@ mod tests {
         let payload = set_message(FAMILY, Kind::WireGuard, 2, &device)
             .unwrap()
             .payload;
-        let mut want = vec![
-            1, 1, 0, 0, 8, 0, 1, 0, 2, 0, 0, 0, 52, 0, 8, 0x80, 48, 0, 0, 0x80, 36, 0, 1, 0,
-        ];
+        let mut want = vec![1, 1, 0, 0];
+        want.extend(nla(8, 1));
+        want.extend(ne32(2));
+        want.extend(nested(52, 8));
+        want.extend(nested(48, 0));
+        want.extend(nla(36, 1));
         want.extend([3; 32]);
-        want.extend([8, 0, 3, 0, 1, 0, 0, 0]);
+        want.extend(nla(8, 3));
+        want.extend(ne32(1));
         assert_eq!(payload, want);
     }
 
@@ -626,7 +662,7 @@ mod tests {
             let mut attributes = genl::header(WG_CMD_GET_DEVICE, 1);
             if first {
                 attributes
-                    .bytes(WGDEVICE_A_LISTEN_PORT, &le16(51820))
+                    .bytes(WGDEVICE_A_LISTEN_PORT, &ne16(51820))
                     .u32(WGDEVICE_A_FWMARK, 3)
                     .bytes(WGDEVICE_A_PUBLIC_KEY, &[4; 32]);
             }
@@ -675,12 +711,21 @@ mod tests {
         let amneziawg = set_message(FAMILY, Kind::AmneziaWg, 1, &device)
             .unwrap()
             .payload;
-        assert!(wireguard.ends_with(&[6, 0, 5, 0, 25, 0, 0, 0]));
-        assert!(amneziawg.ends_with(&[8, 0, 5, 0, 25, 0, 25, 0]));
+        let mut fixed = nla(6, 5).to_vec();
+        fixed.extend(ne16(25));
+        fixed.extend([0, 0]);
+        let mut range = nla(8, 5).to_vec();
+        range.extend(ne16(25));
+        range.extend(ne16(25));
+        assert!(wireguard.ends_with(&fixed));
+        assert!(amneziawg.ends_with(&range));
     }
 
     #[test]
     fn a_get_asks_for_one_interface() {
-        assert_eq!(get_request(FAMILY, 7), [0, 1, 0, 0, 8, 0, 1, 0, 7, 0, 0, 0]);
+        assert_eq!(
+            get_request(FAMILY, 7),
+            [[0, 1, 0, 0], nla(8, 1), ne32(7)].concat()
+        );
     }
 }

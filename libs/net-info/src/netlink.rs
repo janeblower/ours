@@ -670,7 +670,9 @@ mod tests {
 
     #[test]
     fn a_neighbour_carries_its_address_and_mac() {
-        let mut payload = vec![AF_INET, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0];
+        let mut payload = vec![AF_INET, 0, 0, 0, 0, 0, 0, 0];
+        payload.extend_from_slice(&2u16.to_ne_bytes());
+        payload.extend_from_slice(&[0, 0]);
         payload.extend_from_slice(&attribute(NDA_DST, &[192, 168, 1, 1]));
         payload.extend_from_slice(&attribute(NDA_LLADDR, &[0x02, 0, 0, 0, 0, 1]));
         let neighbour = parse_neighbour(&payload).unwrap();

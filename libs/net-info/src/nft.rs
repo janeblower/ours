@@ -872,7 +872,13 @@ mod tests {
         assert_eq!(messages[1].flags, NLM_F_CREATE | NLM_F_ACK);
         assert_eq!(
             messages[1].payload,
-            [NFPROTO_INET, 0, 0, 0, 6, 0, 1, 0, b't', 0, 0, 0]
+            [
+                &[NFPROTO_INET, 0, 0, 0][..],
+                &6u16.to_ne_bytes(),
+                &1u16.to_ne_bytes(),
+                b"t\0\0\0"
+            ]
+            .concat()
         );
         assert_eq!(messages[2].kind, NFNL_MSG_BATCH_END);
     }

@@ -269,8 +269,15 @@ mod tests {
         let message = add_link_message("wg0", "wireguard");
         assert_eq!(message.flags, NLM_F_CREATE | NLM_F_EXCL | NLM_F_ACK);
         let mut want = vec![0u8; 16];
-        want.extend([8, 0, 3, 0, b'w', b'g', b'0', 0]);
-        want.extend([20, 0, 18, 0x80, 14, 0, 1, 0]);
+        let ne = |halves: &[u16]| {
+            halves
+                .iter()
+                .flat_map(|half| half.to_ne_bytes())
+                .collect::<Vec<_>>()
+        };
+        want.extend(ne(&[8, 3]));
+        want.extend(b"wg0\0");
+        want.extend(ne(&[20, 0x8012, 14, 1]));
         want.extend(b"wireguard\0\0\0");
         assert_eq!(message.payload, want);
         assert_eq!(link_kind(&message.payload).as_deref(), Some("wireguard"));
