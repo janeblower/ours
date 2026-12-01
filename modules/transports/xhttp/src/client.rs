@@ -959,6 +959,7 @@ impl DownloadLeg {
             alpn: tls.map_or_else(Vec::new, |tls| tls.alpn.0.clone()),
             connector: None,
             browser: None,
+            clock: s.clock.clone(),
         };
         let options = Options::new(&download.xhttp, &setup)?;
         let server = match download.server.parse::<std::net::IpAddr>() {

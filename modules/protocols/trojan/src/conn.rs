@@ -91,11 +91,13 @@ impl Conn {
 
     /// Ends a connection the inbound refuses, of which `read` was read: what a web server
     /// answers, then close_notify and FIN; a transport's stream closes as the transport closes
-    /// one. `alpn` is what TLS agreed on.
-    pub(crate) async fn refuse(self, read: Vec<u8>, alpn: &str) {
+    /// one. `alpn` is what TLS agreed on; the answer is dated by `clock`.
+    pub(crate) async fn refuse(self, read: Vec<u8>, alpn: &str, clock: &ours_clock::Clock) {
         match self {
             Conn::Transport(stream) => ours_proto::decoy::close(stream).await,
-            conn => ours_proto::decoy::answer(conn.into_stream(Vec::new()), read, alpn).await,
+            conn => {
+                ours_proto::decoy::answer(conn.into_stream(Vec::new()), read, alpn, clock).await
+            }
         }
     }
 

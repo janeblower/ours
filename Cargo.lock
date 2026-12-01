@@ -1018,6 +1018,7 @@ dependencies = [
  "md-5",
  "ours-api",
  "ours-bufpool",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-json",
@@ -1665,6 +1666,7 @@ dependencies = [
  "http",
  "ours-api",
  "ours-bufpool",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-h2",
@@ -1688,6 +1690,7 @@ version = "0.1.0"
 dependencies = [
  "ours-api",
  "ours-bufpool",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-json",
@@ -1777,6 +1780,7 @@ dependencies = [
  "memchr",
  "ours-api",
  "ours-bufpool",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-json",
@@ -2100,6 +2104,7 @@ name = "ours-transport-api"
 version = "0.1.0"
 dependencies = [
  "ours-api",
+ "ours-clock",
  "ours-codec",
  "ours-json",
  "ours-quic",

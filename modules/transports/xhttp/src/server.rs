@@ -585,16 +585,20 @@ async fn exchange(
     timeout: Duration,
 ) {
     let extra = handler.options.shape.response(view);
+    let clock = handler.options.setup.clock();
     let (call, id) = match handler.options.classify(view, host) {
         Ok((Call::Preflight, _)) => {
-            let _ = stream.respond(&status(200, &extra), true).await;
+            let _ = stream.respond(&status(200, &extra, &clock), true).await;
             return;
         }
         Ok(found) => found,
         Err(code) => {
             // Xray checks the host and the path before it writes any header of its own.
             let _ = stream
-                .respond(&status(code, if code == 404 { &[] } else { &extra }), true)
+                .respond(
+                    &status(code, if code == 404 { &[] } else { &extra }, &clock),
+                    true,
+                )
                 .await;
             return;
         }
@@ -611,11 +615,11 @@ async fn exchange(
         return;
     };
     let Some(placed) = handler.options.shape.packet_data(view) else {
-        let _ = stream.respond(&status(400, &extra), true).await;
+        let _ = stream.respond(&status(400, &extra, &clock), true).await;
         return;
     };
     let Ok(session) = handler.session(&id) else {
-        let _ = stream.respond(&status(409, &extra), true).await;
+        let _ = stream.respond(&status(409, &extra, &clock), true).await;
         return;
     };
     // Until the session has a place for it, the body stays unread: flow control then holds the
@@ -625,12 +629,12 @@ async fn exchange(
         _ = stream.closed() => return,
     };
     if !admitted {
-        let _ = stream.respond(&status(409, &extra), true).await;
+        let _ = stream.respond(&status(409, &extra, &clock), true).await;
         return;
     }
     let Some(reservation) = handler.reserve() else {
         session.cancel(seq);
-        let _ = stream.respond(&status(503, &extra), true).await;
+        let _ = stream.respond(&status(503, &extra, &clock), true).await;
         return;
     };
     let body = handler.options.shape.body();
@@ -677,7 +681,7 @@ async fn exchange(
         // Methods without a body are cached unless told not to.
         extra.push(("cache-control".into(), "no-store".into()));
     }
-    let _ = stream.respond(&status(code, &extra), true).await;
+    let _ = stream.respond(&status(code, &extra, &clock), true).await;
 }
 impl ServerTransport for Server {
     fn kind(&self) -> &'static str {
@@ -865,6 +869,7 @@ impl ServerTransport for Server {
 }
 async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io::Result<()> {
     let mut kept = false;
+    let clock = handler.options.setup.clock();
     loop {
         if std::mem::replace(&mut kept, true) {
             let mut first = [0u8; 1];
@@ -892,7 +897,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
         let extra = handler.options.shape.response(&view);
         let (call, id) = match handler.options.classify(&view, head.get("host")) {
             Ok((Call::Preflight, _)) => {
-                io.write_all(go::head(200, &extra, "Content-Length: 0\r\n").as_bytes())
+                io.write_all(go::head(200, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
                     .await?;
                 continue;
             }
@@ -900,7 +905,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
             Err(code) => {
                 // Xray checks the host and the path before it writes any header of its own.
                 let extra = if code == 404 { Vec::new() } else { extra };
-                match go::refuse(io, &head, code, &extra).await? {
+                match go::refuse(io, &head, code, &extra, &clock).await? {
                     Some(kept) => io = kept,
                     None => return Err(bad("invalid XHTTP request")),
                 }
@@ -910,7 +915,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
         let framing = http1::framing(&head, false)?;
         if let Call::Packet(seq) = call {
             let Some(placed) = handler.options.shape.packet_data(&view) else {
-                match go::refuse(io, &head, 400, &extra).await? {
+                match go::refuse(io, &head, 400, &extra, &clock).await? {
                     Some(kept) => io = kept,
                     None => return Err(bad("invalid XHTTP packet")),
                 }
@@ -922,7 +927,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 .admit(seq, handler.options.buffered, handler.held())
                 .await
             {
-                go::refuse(io, &head, 409, &extra).await?;
+                go::refuse(io, &head, 409, &extra, &clock).await?;
                 return Err(error);
             }
             let Some(reservation) = handler.reserve() else {
@@ -952,11 +957,11 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 if !body {
                     extra.push(("cache-control".into(), "no-store".into()));
                 }
-                io.write_all(go::head(200, &extra, "Content-Length: 0\r\n").as_bytes())
+                io.write_all(go::head(200, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
                     .await?;
                 io.flush().await?;
             } else {
-                io.write_all(go::head(409, &extra, "Content-Length: 0\r\n").as_bytes())
+                io.write_all(go::head(409, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
                     .await?;
                 return result;
             }
@@ -969,8 +974,10 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
             if handler.options.shape.sse() {
                 extra.push(("content-type".into(), "text/event-stream".into()));
             }
-            io.write_all(go::head(200, &extra, "Transfer-Encoding: chunked\r\n").as_bytes())
-                .await?;
+            io.write_all(
+                go::head(200, &extra, "Transfer-Encoding: chunked\r\n", &clock).as_bytes(),
+            )
+            .await?;
             io.flush().await?;
             return handler
                 .handle(call, &id, Wire::H1(http1::server(io, framing)))

@@ -58,6 +58,7 @@ pub struct TrojanInbound {
     detour: String,
     fallbacks: Option<Arc<Fallbacks>>,
     exposed: bool,
+    clock: ours_clock::Clock,
     #[cfg(feature = "mux")]
     multiplex: Option<Arc<dyn ours_api::mux::MuxServer>>,
     /// trojan-go's multiplexing, if the build has it.
@@ -144,9 +145,11 @@ pub fn build_with(
     let tls_options = tls_block
         .filter(|tls| tls.enabled)
         .ok_or("a `tls` block is required")?;
+    let clock = ours_config::options::clock(services);
     let setup = ours_transport_api::Setup {
         tls: true,
         server_name: tls_options.server_name.clone(),
+        clock: Some(clock.clone()),
         ..Default::default()
     };
     let transport = ours_transport_api::server(blocks, &setup, ours_transport_api::Caps::STREAM)?;
@@ -179,6 +182,7 @@ pub fn build_with(
         users: Users::new(users),
         tls,
         exposed: ours_proto::decoy::exposed(listen_at, &tls_options, fallbacks.is_some()),
+        clock,
         transport,
         handshake_timeout: crate::handshake_timeout(&tls_options),
         replay: Arc::new(ReplayFilter::new()),
@@ -306,6 +310,7 @@ impl TrojanInbound {
             dispatcher: ours_api::detour::detour(dispatcher, &self.detour),
             options: self.socket.clone(),
             fallbacks: self.fallbacks.clone(),
+            clock: self.clock.clone(),
         }
     }
 }
@@ -329,6 +334,7 @@ struct Shared {
     dispatcher: Arc<dyn Dispatch>,
     options: SocketOptions,
     fallbacks: Option<Arc<Fallbacks>>,
+    clock: ours_clock::Clock,
 }
 
 /// What a fallback needs of a connection: who it is from, where it came to, and what TLS
@@ -468,7 +474,7 @@ async fn serve_protocol(mut conn: Conn, peer: &Peer, shared: &Shared) -> io::Res
             Ok(())
         }
         Err((error, read)) => {
-            conn.refuse(read, &peer.alpn).await;
+            conn.refuse(read, &peer.alpn, &shared.clock).await;
             Err(error)
         }
     }

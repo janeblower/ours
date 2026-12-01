@@ -112,7 +112,8 @@ impl ServerTransport for Server {
     ) -> BoxFuture<'a, io::Result<Connection>> {
         Box::pin(async move {
             tokio::time::timeout(self.setup.handshake_timeout, async move {
-            let (head, mut stream) = http1::serve(stream, |head| {
+            let clock = self.setup.clock();
+            let (head, mut stream) = http1::serve(stream, &clock, |head| {
                 // The head has been screened, so its request line and path parse.
                 let (method, target) = head.request().unwrap_or_default();
                 let status = if !self.options.host.is_empty() && head.get("host") != self.options.host { 400 } else if method != "GET" || http1::path(target).unwrap_or_default() != self.options.path || !upgraded(head) { 404 } else { return Ok(()) };
@@ -121,7 +122,7 @@ impl ServerTransport for Server {
             let key = head.get("sec-websocket-key");
             // sing-box answers through Go's server, which adds `Date`; Xray, which answers a
             // key, writes the response itself.
-            let accept = if key.is_empty() { format!("Date: {}\r\n", http1::date()) } else { format!("Sec-WebSocket-Accept: {}\r\n", accept_key(key)) };
+            let accept = if key.is_empty() { format!("Date: {}\r\n", http1::date(&clock)) } else { format!("Sec-WebSocket-Accept: {}\r\n", accept_key(key)) };
             stream.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n{accept}\r\n").as_bytes()).await?; stream.flush().await?;
             let remote = forwarded_source(head.headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()),peer);
             Ok(Connection::with_remote(stream,remote))

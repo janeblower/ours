@@ -42,6 +42,15 @@ impl Clock {
     }
 }
 
+/// Clocks are equal when they are clones of one.
+impl PartialEq for Clock {
+    fn eq(&self, other: &Clock) -> bool {
+        Arc::ptr_eq(&self.offset, &other.offset)
+    }
+}
+
+impl Eq for Clock {}
+
 impl std::fmt::Debug for Clock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Clock").field(&self.offset()).finish()

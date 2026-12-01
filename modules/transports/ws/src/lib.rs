@@ -275,7 +275,7 @@ impl Server {
         peer: std::net::SocketAddr,
     ) -> io::Result<Connection> {
         let mut early = Vec::new();
-        let (request, mut stream) = http1::serve(stream, |request| {
+        let (request, mut stream) = http1::serve(stream, &self.setup.clock(), |request| {
             let head = handshake::Head::from(request);
             let (path, raw_path) = split_target(&head.target);
             early = self

@@ -143,19 +143,13 @@ pub fn reason(code: u16) -> &'static str {
     }
 }
 
-/// The current time as `http.TimeFormat` writes it: `Mon, 02 Jan 2006 15:04:05 GMT`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the Date of a decoy response; no instance clock reaches it"
-)]
-pub fn date() -> String {
+/// The time of `clock` as `http.TimeFormat` writes it: `Mon, 02 Jan 2006 15:04:05 GMT`.
+pub fn date(clock: &ours_clock::Clock) -> String {
     const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let seconds = clock.unix_seconds();
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
     let (year, month, day) = ours_clock::civil_from_days(days as i64);
     format!(
@@ -185,8 +179,13 @@ pub fn canonical(name: &str) -> String {
 }
 
 /// A response head as Go writes it for a handler's headers: those sorted by name, then
-/// `Date`, then `tail` (lines with their CRLF).
-pub fn head(code: u16, headers: &[(String, String)], tail: &str) -> String {
+/// `Date` by `clock`, then `tail` (lines with their CRLF).
+pub fn head(
+    code: u16,
+    headers: &[(String, String)],
+    tail: &str,
+    clock: &ours_clock::Clock,
+) -> String {
     let mut sorted: Vec<(String, &str)> = headers
         .iter()
         .map(|(name, value)| (canonical(name), value.as_str()))
@@ -196,7 +195,7 @@ pub fn head(code: u16, headers: &[(String, String)], tail: &str) -> String {
     for (name, value) in sorted {
         out.push_str(&format!("{name}: {value}\r\n"));
     }
-    out.push_str(&format!("Date: {}\r\n{tail}\r\n", date()));
+    out.push_str(&format!("Date: {}\r\n{tail}\r\n", date(clock)));
     out
 }
 
@@ -288,6 +287,7 @@ pub fn empty_answer(
     request: &Head,
     code: u16,
     headers: &[(String, String)],
+    clock: &ours_clock::Clock,
 ) -> (String, bool, u64) {
     let old = request.first.ends_with("HTTP/1.0");
     let length = request.get("content-length").parse::<u64>().unwrap_or(0);
@@ -306,6 +306,7 @@ pub fn empty_answer(
         } else {
             "Content-Length: 0\r\n"
         },
+        clock,
     );
     if old {
         answer.replace_range(..8, "HTTP/1.0");
@@ -322,8 +323,9 @@ pub async fn refuse(
     request: &Head,
     code: u16,
     headers: &[(String, String)],
+    clock: &ours_clock::Clock,
 ) -> io::Result<Option<Stream>> {
-    let (answer, close, length) = empty_answer(request, code, headers);
+    let (answer, close, length) = empty_answer(request, code, headers, clock);
     stream.write_all(answer.as_bytes()).await?;
     stream.flush().await?;
     if close {
@@ -335,8 +337,12 @@ pub async fn refuse(
 }
 
 /// Reads requests until `check` takes one, answering the others as Go's server does. Once the
-/// peer gives up, the error is why the last request was refused.
-pub async fn serve<F>(mut stream: Stream, mut check: F) -> io::Result<(Head, Stream)>
+/// peer gives up, the error is why the last request was refused. Answers are dated by `clock`.
+pub async fn serve<F>(
+    mut stream: Stream,
+    clock: &ours_clock::Clock,
+    mut check: F,
+) -> io::Result<(Head, Stream)>
 where
     F: FnMut(&Head) -> Result<(), Refusal>,
 {
@@ -349,7 +355,7 @@ where
         match check(&request) {
             Ok(()) => return Ok((request, rest)),
             Err(Refusal::Status(code, headers, why)) => {
-                match refuse(rest, &request, code, &headers).await? {
+                match refuse(rest, &request, code, &headers, clock).await? {
                     Some(kept) => (stream, refused) = (kept, Some(why)),
                     None => return Err(bad(&why)),
                 }

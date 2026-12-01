@@ -61,6 +61,7 @@ pub struct VlessInbound {
     detour: String,
     fallbacks: Option<Arc<Fallbacks>>,
     exposed: bool,
+    clock: ours_clock::Clock,
     tasks: Tasks,
     /// A transport over QUIC listens on UDP instead of TCP.
     quic: Option<Box<dyn ours_transport_api::QuicListener>>,
@@ -127,12 +128,14 @@ pub fn build(
         .map(|server| server.0.clone())
         .transpose()?;
     let tls_block = ours_tls_options::block::inbound(blocks, &options.tls)?;
+    let clock = ours_config::options::clock(services);
     let setup = ours_transport_api::Setup {
         tls: tls_block.is_some_and(|tls| tls.enabled),
         server_name: tls_block.map_or_else(String::new, |tls| tls.server_name.clone()),
         alpn: tls_block
             .filter(|tls| tls.enabled)
             .map_or_else(Vec::new, |tls| tls.alpn.0.clone()),
+        clock: Some(clock.clone()),
         ..Default::default()
     };
     let transport = ours_transport_api::server(blocks, &setup, ours_transport_api::Caps::STREAM)?;
@@ -199,6 +202,7 @@ pub fn build(
         detour: listen.detour.clone(),
         fallbacks,
         exposed,
+        clock,
         tasks: Tasks::default(),
         quic,
     }))
@@ -342,6 +346,7 @@ impl VlessInbound {
             dispatcher: ours_api::detour::detour(dispatcher, &self.detour),
             options: self.socket.clone(),
             fallbacks: self.fallbacks.clone(),
+            clock: self.clock.clone(),
         }
     }
 }
@@ -362,6 +367,7 @@ struct Shared {
     dispatcher: Arc<dyn Dispatch>,
     options: SocketOptions,
     fallbacks: Option<Arc<Fallbacks>>,
+    clock: ours_clock::Clock,
 }
 
 /// What a fallback needs of a connection: who it is from, where it came to, and what TLS
@@ -464,7 +470,7 @@ async fn serve_protocol(mut conn: Conn, peer: &Peer, shared: &Shared) -> io::Res
             return Ok(());
         }
         Err((error, read)) => {
-            conn.refuse(read, &peer.alpn).await;
+            conn.refuse(read, &peer.alpn, &shared.clock).await;
             return Err(error);
         }
     };

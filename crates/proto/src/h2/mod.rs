@@ -319,11 +319,11 @@ impl Options {
     }
 }
 /// A refusal as Go's HTTP/2 server sends an empty response.
-fn h2_refusal(status: u16) -> ours_h2::Fields {
+fn h2_refusal(status: u16, clock: &ours_clock::Clock) -> ours_h2::Fields {
     ours_h2::Fields::new()
         .with(":status", &status.to_string())
         .with("content-length", "0")
-        .with("date", &http1::date())
+        .with("date", &http1::date(clock))
 }
 /// A response that ends a gRPC call with `code` before it starts.
 fn grpc_status(status: u16, code: u8, message: &str) -> ours_h2::Fields {
@@ -636,6 +636,7 @@ impl ServerTransport for Server {
                 let (guard, mut stopped) = Driver::channel();
                 let driver = Arc::downgrade(&guard);
                 let options = self.options.clone();
+                let clock = self.setup.clock();
                 let timeout = self.setup.handshake_timeout;
                 ours_runtime::balance::spawn_movable(async move {
                     tokio::select! {
@@ -681,7 +682,7 @@ impl ServerTransport for Server {
                         let path = match http1::path(target.split('?').next().unwrap_or("")) {
                             Ok(p) => p,
                             Err(_) => {
-                                let _ = send.send_response(&h2_refusal(400), true);
+                                let _ = send.send_response(&h2_refusal(400, &clock), true);
                                 continue;
                             }
                         };
@@ -693,7 +694,7 @@ impl ServerTransport for Server {
                                 continue;
                             }
                         } else if let Some(status) = options.refusal(method, &path, host) {
-                            let _ = send.send_response(&h2_refusal(status), true);
+                            let _ = send.send_response(&h2_refusal(status, &clock), true);
                             continue;
                         }
                         let remote = forwarded_source(
@@ -708,7 +709,7 @@ impl ServerTransport for Server {
                             for (name, value) in options.answer_headers() {
                                 response.push(name.to_ascii_lowercase().as_bytes(), value.as_bytes());
                             }
-                            response.push(b"date", http1::date().as_bytes());
+                            response.push(b"date", http1::date(&clock).as_bytes());
                         }
                         let encoding = request.get("grpc-encoding");
                         let decoder = match grpc::Decoder::with_encoding(encoding) {
@@ -756,7 +757,8 @@ impl ServerTransport for Server {
 }
 impl Server {
     async fn accept_h1(&self, stream: Stream, peer: SocketAddr) -> io::Result<Connection> {
-        let (head, mut stream) = http1::serve(stream, |head| {
+        let clock = self.setup.clock();
+        let (head, mut stream) = http1::serve(stream, &clock, |head| {
             // The head has been screened, so its request line, path and length parse.
             let (method, target) = head.request().unwrap_or_default();
             let path = http1::path(target).unwrap_or_default();
@@ -783,6 +785,7 @@ impl Server {
             200,
             &self.options.answer_headers(),
             "Transfer-Encoding: chunked\r\n",
+            &clock,
         );
         stream.write_all(response.as_bytes()).await?;
         stream.flush().await?;

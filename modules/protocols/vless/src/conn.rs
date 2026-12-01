@@ -69,13 +69,14 @@ impl Conn {
 
     /// Ends a connection the inbound refuses, of which `read` was read: what a web server
     /// answers, then close_notify and FIN; a transport's stream, or one VLESS encryption
-    /// carries, closes as it closes. `alpn` is what TLS agreed on.
-    pub async fn refuse(self, read: Vec<u8>, alpn: &str) {
+    /// carries, closes as it closes. `alpn` is what TLS agreed on; the answer is dated by
+    /// `clock`.
+    pub async fn refuse(self, read: Vec<u8>, alpn: &str, clock: &ours_clock::Clock) {
         match self {
             Conn::Transport(stream) => ours_proto::decoy::close(stream).await,
             #[cfg(feature = "vlessenc")]
             conn @ Conn::Encrypted(_) => ours_proto::decoy::close(conn.into_stream()).await,
-            conn => ours_proto::decoy::answer(conn.into_stream(), read, alpn).await,
+            conn => ours_proto::decoy::answer(conn.into_stream(), read, alpn, clock).await,
         }
     }
 

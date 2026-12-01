@@ -273,6 +273,9 @@ pub struct Setup {
     /// The `User-Agent` of the browser whose hello the TLS under the transport sends, if it
     /// sends one: a client that speaks HTTP over it then says it is that browser.
     pub browser: Option<&'static str>,
+    /// The clock of the instance, which dates what a server transport answers; the system's
+    /// when `None`.
+    pub clock: Option<ours_clock::Clock>,
 }
 
 impl Default for Setup {
@@ -285,6 +288,7 @@ impl Default for Setup {
             alpn: Vec::new(),
             connector: None,
             browser: None,
+            clock: None,
         }
     }
 }
@@ -294,6 +298,10 @@ impl Setup {
     /// sends, else Go's, as sing-box's clients send.
     pub fn user_agent(&self) -> &'static str {
         self.browser.unwrap_or("Go-http-client/1.1")
+    }
+
+    pub fn clock(&self) -> ours_clock::Clock {
+        self.clock.clone().unwrap_or_default()
     }
 }
 

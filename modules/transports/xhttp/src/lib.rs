@@ -134,12 +134,12 @@ fn stream_response(o: &Options, extra: &[(String, String)]) -> ours_h2::Fields {
     if o.shape.sse() {
         headers.push(("content-type".into(), "text/event-stream".into()));
     }
-    go_fields(200, headers, &[])
+    go_fields(200, headers, &[], &o.setup.clock())
 }
 
 /// An answer with an empty body.
-fn status(code: u16, extra: &[(String, String)]) -> ours_h2::Fields {
-    go_fields(code, extra.to_vec(), &[("content-length", "0")])
+fn status(code: u16, extra: &[(String, String)], clock: &ours_clock::Clock) -> ours_h2::Fields {
+    go_fields(code, extra.to_vec(), &[("content-length", "0")], clock)
 }
 
 /// Fields as Go's HTTP/2 server writes them: the handler's headers by name, then the ones it
@@ -148,6 +148,7 @@ fn go_fields(
     code: u16,
     mut headers: Vec<(String, String)>,
     own: &[(&str, &str)],
+    clock: &ours_clock::Clock,
 ) -> ours_h2::Fields {
     headers.sort_by(|a, b| a.0.cmp(&b.0));
     let mut fields = ours_h2::Fields::new().with(":status", &code.to_string());
@@ -157,7 +158,7 @@ fn go_fields(
     for (name, value) in own {
         fields.push(name.as_bytes(), value.as_bytes());
     }
-    fields.push(b"date", ours_proto::http1::date().as_bytes());
+    fields.push(b"date", ours_proto::http1::date(clock).as_bytes());
     fields
 }
 

@@ -10,6 +10,7 @@ readme.workspace = true
 publish.workspace = true
 
 [dependencies]
+ours-clock.workspace = true
 ours-config.workspace = true
 ours-proto = { workspace = true, features = ["decoy", "fallback", "users"] }
 ours-wire = { workspace = true, features = ["addr"] }

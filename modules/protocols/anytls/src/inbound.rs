@@ -60,6 +60,7 @@ pub struct AnyTlsInbound {
     udp_timeout: Duration,
     detour: String,
     exposed: bool,
+    clock: ours_clock::Clock,
     tasks: Tasks,
 }
 
@@ -104,6 +105,7 @@ pub fn build(
         udp_timeout: duration(&listen.udp_timeout.0).unwrap_or(UDP_TIMEOUT),
         detour: listen.detour.clone(),
         exposed,
+        clock: ours_config::options::clock(services),
         tasks: Tasks::default(),
     }))
 }
@@ -145,6 +147,7 @@ impl Inbound for AnyTlsInbound {
             udp_timeout: self.udp_timeout,
             dispatcher: ours_api::detour::detour(dispatcher, &self.detour),
             options: self.socket.clone(),
+            clock: self.clock.clone(),
         });
         binding.keep();
         self.tasks.spawn(accept(listener, shared));
@@ -175,6 +178,7 @@ struct Shared {
     udp_timeout: Duration,
     dispatcher: Arc<dyn Dispatch>,
     options: SocketOptions,
+    clock: ours_clock::Clock,
 }
 
 async fn accept(listener: TcpListener, shared: Arc<Shared>) {
@@ -200,7 +204,7 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
                         &error,
                     );
                     if let Some((conn, read, alpn)) = conn {
-                        ours_proto::decoy::answer(conn, read, &alpn).await;
+                        ours_proto::decoy::answer(conn, read, &alpn, &shared.clock).await;
                     }
                 }
             }

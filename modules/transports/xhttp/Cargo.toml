@@ -15,6 +15,7 @@ ours-codec.workspace = true
 ours-json.workspace = true
 ours-api.workspace = true
 ours-bufpool.workspace = true
+ours-clock.workspace = true
 ours-transport-api = { workspace = true, features = ["quic"] }
 ours-proto = { workspace = true, features = ["h2", "http1"] }
 ours-quinn-ext.workspace = true

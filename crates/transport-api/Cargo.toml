@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 ours-api.workspace = true
+ours-clock.workspace = true
 ours-codec.workspace = true
 ours-json.workspace = true
 ours-runtime.workspace = true

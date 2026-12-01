@@ -4,16 +4,24 @@
 use std::time::Duration;
 
 use ours_api::Stream;
-use ours_proto::decoy;
+use ours_clock::{Clock, ClockOffset};
+use ours_proto::{decoy, http1};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 const MALFORMED: &str = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request";
 
 /// The decoy serving one end of a pipe, of which `read` was taken already; the other end.
 fn serve(read: &[u8], alpn: &'static str) -> DuplexStream {
+    serve_by(read, alpn, Clock::default())
+}
+
+/// The same, the decoy dating its answers by `clock`.
+fn serve_by(read: &[u8], alpn: &'static str, clock: Clock) -> DuplexStream {
     let (client, server) = tokio::io::duplex(1 << 16);
     let read = read.to_vec();
-    tokio::spawn(async move { decoy::answer(Stream::Boxed(Box::new(server)), read, alpn).await });
+    tokio::spawn(async move {
+        decoy::answer(Stream::Boxed(Box::new(server)), read, alpn, &clock).await;
+    });
     client
 }
 
@@ -66,6 +74,27 @@ async fn a_request_gets_caddys_empty_answer_and_the_connection_stays() {
         Some(closing),
         "request asking to close"
     );
+}
+
+#[tokio::test]
+async fn the_date_is_the_instance_clocks() {
+    let clock = Clock::default();
+    clock.set_offset(ClockOffset::from_nanos(400 * 86_400 * 1_000_000_000));
+    let before = http1::date(&clock);
+    let mut client = serve_by(b"GET / HTTP/1.0\r\n\r\n", "", clock.clone());
+    let mut back = Vec::new();
+    client.read_to_end(&mut back).await.unwrap();
+    let after = http1::date(&clock);
+    let back = String::from_utf8(back).unwrap();
+    let date = back
+        .lines()
+        .find_map(|line| line.strip_prefix("Date: "))
+        .unwrap();
+    assert!(
+        date == before || date == after,
+        "{date}, the instance's {before}"
+    );
+    assert_ne!(date, http1::date(&Clock::default()), "the system's time");
 }
 
 #[tokio::test]

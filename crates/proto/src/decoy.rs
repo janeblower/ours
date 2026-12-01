@@ -32,15 +32,16 @@ const TOO_LARGE: &[u8] = b"HTTP/1.1 431 Request Header Fields Too Large\r\nConte
 
 /// Answers `stream`, of which `read` was read already, as Caddy would and closes it. `alpn` is
 /// what TLS agreed on; `h2` gets HTTP/2. The peer has what is left of the listener's time for a
-/// first request, and no more than [`listen::HANDSHAKE_TIMEOUT`] in any case.
-pub async fn answer(stream: Stream, read: Vec<u8>, alpn: &str) {
+/// first request, and no more than [`listen::HANDSHAKE_TIMEOUT`] in any case. Answers are dated
+/// by `clock`.
+pub async fn answer(stream: Stream, read: Vec<u8>, alpn: &str, clock: &ours_clock::Clock) {
     let deadline = Instant::now() + listen::HANDSHAKE_TIMEOUT;
     let stream = Prefixed::wrap(stream, read);
     if alpn == "h2" {
-        h2(stream, deadline).await;
+        h2(stream, deadline, clock).await;
     } else {
         let mut stream = stream;
-        let _ = http(&mut stream, deadline).await;
+        let _ = http(&mut stream, deadline, clock).await;
         close(stream).await;
     }
 }
@@ -73,7 +74,7 @@ async fn within<T>(deadline: Instant, step: impl Future<Output = io::Result<T>>)
     listen::handshake(step).await
 }
 
-async fn http(stream: &mut Stream, deadline: Instant) -> io::Result<()> {
+async fn http(stream: &mut Stream, deadline: Instant, clock: &ours_clock::Clock) -> io::Result<()> {
     let mut data = Vec::new();
     loop {
         let end = match read_head(stream, &mut data, deadline).await? {
@@ -95,6 +96,7 @@ async fn http(stream: &mut Stream, deadline: Instant) -> io::Result<()> {
             &request,
             200,
             &[("Server".to_string(), "Caddy".to_string())],
+            clock,
         );
         stream.write_all(answer.as_bytes()).await?;
         stream.flush().await?;
@@ -175,7 +177,7 @@ fn h2_config() -> ours_h2::Config {
     }
 }
 
-async fn h2(stream: Stream, deadline: Instant) {
+async fn h2(stream: Stream, deadline: Instant, clock: &ours_clock::Clock) {
     let slot = Arc::new(Mutex::new(Some(stream)));
     let mut connection = ours_h2::server::handshake(Shared(Arc::clone(&slot)), h2_config());
     let serving = async {
@@ -184,7 +186,7 @@ async fn h2(stream: Stream, deadline: Instant) {
                 .with(":status", "200")
                 .with("server", "Caddy")
                 .with("content-length", "0")
-                .with("date", &http1::date());
+                .with("date", &http1::date(clock));
             let _ = send.send_response(&fields, true);
         }
         Ok(())
