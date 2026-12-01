@@ -194,7 +194,7 @@ Cargo указывают на этот каталог для закреплён�
 
 Повторяющиеся версии показывает `cargo tree --locked -d`, зависимости приложения —
 `cargo tree --locked -p ours -e normal`. При сборке по умолчанию приложение использует
-`brotli-decompressor` и `ruzstd`. Полный кодек Brotli и `zstd` нужны тестам.
+`brotli-decompressor` и `ruzstd`. Полный кодек Brotli нужен тестам.
 Поддержка Unicode в `regex` нужна для пользовательских регулярных выражений.
 RustCrypto — одного поколения (`x25519-dalek` 3, `ml-kem` 0.3, `rand_core` 0.10 с
 `getrandom` 0.4); остаются две пары: `getrandom` 0.2 у `ring` 0.17 и `syn` 2/3.

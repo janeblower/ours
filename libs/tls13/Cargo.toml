@@ -31,7 +31,7 @@ x25519-dalek = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread"] }
-zstd.workspace = true
+ruzstd.workspace = true
 
 [lints]
 workspace = true

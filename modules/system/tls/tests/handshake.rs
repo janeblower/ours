@@ -639,7 +639,10 @@ impl rustls::compress::CertCompressor for Zstd {
         _: rustls::compress::CompressionLevel,
     ) -> Result<Vec<u8>, rustls::compress::CompressionFailed> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        zstd::bulk::compress(&input, 3).map_err(|_| rustls::compress::CompressionFailed)
+        Ok(ruzstd::encoding::compress_to_vec(
+            &input[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        ))
     }
 
     fn algorithm(&self) -> rustls::CertificateCompressionAlgorithm {

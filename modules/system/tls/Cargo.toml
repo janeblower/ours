@@ -40,7 +40,7 @@ ours-ktls-sys.workspace = true
 webpki.workspace = true
 rustls = { workspace = true, features = ["brotli", "zlib"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
-zstd.workspace = true
+ruzstd.workspace = true
 
 [lints]
 workspace = true

@@ -903,6 +903,11 @@ mod tests {
         body
     }
 
+    fn zstd(plain: &[u8]) -> Vec<u8> {
+        ruzstd::encoding::compress_to_vec(plain, ruzstd::encoding::CompressionLevel::Fastest)
+    }
+
+    /// The reference encoder's frames of it are in `testdata`: `zstd --no-check -<level>`.
     fn certificate() -> Vec<u8> {
         let chunk: Vec<u8> = (0..300u32).map(|i| (i * i * 31 % 251) as u8).collect();
         (0..12u8)
@@ -951,11 +956,7 @@ mod tests {
         let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         std::io::Write::write_all(&mut zlib, &certificate).unwrap();
         let zlib = compressed(1, certificate.len(), &zlib.finish().unwrap());
-        let zstd = compressed(
-            3,
-            certificate.len(),
-            &zstd::bulk::compress(&certificate, 3).unwrap(),
-        );
+        let zstd = compressed(3, certificate.len(), &zstd(&certificate));
         for body in [&zlib, &zstd] {
             assert_eq!(decompress(body, &hello).ok().as_ref(), Some(&certificate));
         }
@@ -980,11 +981,15 @@ mod tests {
     fn zstd_inflates_what_the_reference_encoder_compressed() {
         let hello = Hello::new(&presets::FIREFOX, None, &[]);
         let plain = certificate();
-        for level in [1, 3, 19] {
-            let data = zstd::bulk::compress(&plain, level).unwrap();
+        let levels: [(_, &[u8]); 3] = [
+            (1, include_bytes!("testdata/certificate-1.zst")),
+            (3, include_bytes!("testdata/certificate-3.zst")),
+            (19, include_bytes!("testdata/certificate-19.zst")),
+        ];
+        for (level, data) in levels {
             assert!(data.len() < plain.len() / 2);
             assert_eq!(
-                decompress(&compressed(3, plain.len(), &data), &hello).ok(),
+                decompress(&compressed(3, plain.len(), data), &hello).ok(),
                 Some(plain.clone()),
                 "level {level}"
             );
@@ -995,7 +1000,7 @@ mod tests {
     fn broken_zstd_is_a_bad_certificate() {
         let hello = Hello::new(&presets::FIREFOX, None, &[]);
         let plain = certificate();
-        let data = zstd::bulk::compress(&plain, 3).unwrap();
+        let data = zstd(&plain);
         let mut magic = data.clone();
         magic[0] ^= 0xff;
         for broken in [&data[..data.len() / 2], &magic[..], &[][..]] {
@@ -1017,7 +1022,7 @@ mod tests {
     fn zstd_is_refused_where_the_hello_did_not_offer_it() {
         let hello = Hello::new(&presets::CHROME, None, &[]);
         let plain = certificate();
-        let data = zstd::bulk::compress(&plain, 3).unwrap();
+        let data = zstd(&plain);
         assert!(matches!(
             alert(decompress(&compressed(3, plain.len(), &data), &hello)),
             Some(Alert::IllegalParameter)

@@ -195,7 +195,7 @@ to be installed.
 Use `cargo tree --locked -d` to inspect duplicate versions and
 `cargo tree --locked -p ours -e normal` to inspect production dependencies.
 The default production graph uses `brotli-decompressor` and `ruzstd`. The full Brotli
-codec and `zstd` are used by tests. Keep Unicode support in `regex` for user-supplied
+codec is used by tests. Keep Unicode support in `regex` for user-supplied
 patterns. RustCrypto is one generation (`x25519-dalek` 3, `ml-kem` 0.3, `rand_core` 0.10 with
 `getrandom` 0.4); two pairs remain: `getrandom` 0.2 for `ring` 0.17 and `syn` 2/3.
 
