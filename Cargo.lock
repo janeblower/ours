@@ -2268,7 +2268,7 @@ checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 [[package]]
 name = "quinn"
 version = "0.11.12"
-source = "git+https://github.com/janeblower/quinn?rev=079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38#079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38"
+source = "git+https://github.com/janeblower/quinn?rev=82d4d916de1322921510dc9f6eee074f87e4414f#82d4d916de1322921510dc9f6eee074f87e4414f"
 dependencies = [
  "bytes",
  "cfg_aliases",
@@ -2287,7 +2287,7 @@ dependencies = [
 [[package]]
 name = "quinn-proto"
 version = "0.11.19"
-source = "git+https://github.com/janeblower/quinn?rev=079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38#079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38"
+source = "git+https://github.com/janeblower/quinn?rev=82d4d916de1322921510dc9f6eee074f87e4414f#82d4d916de1322921510dc9f6eee074f87e4414f"
 dependencies = [
  "bytes",
  "getrandom 0.4.3",
@@ -2308,7 +2308,7 @@ dependencies = [
 [[package]]
 name = "quinn-udp"
 version = "0.5.16"
-source = "git+https://github.com/janeblower/quinn?rev=079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38#079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38"
+source = "git+https://github.com/janeblower/quinn?rev=82d4d916de1322921510dc9f6eee074f87e4414f#82d4d916de1322921510dc9f6eee074f87e4414f"
 dependencies = [
  "cfg_aliases",
  "libc",
