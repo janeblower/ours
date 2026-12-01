@@ -3,6 +3,7 @@
 // with --remote-debugging-port=18773. Never prints the URL/token.
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
 import { installGraphChecks } from './graph-checks.mjs';
 const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
 await fs.mkdir(root,{recursive:true});
@@ -18,7 +19,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(expression){for(let i=0;i<80;i++){if(await evaluate(expression))return;await delay(50);}throw Error('Timeout: '+expression);}
 async function check(name,expression){assert.ok(await evaluate(expression),name);checks.push(name);}
 async function capture(name){await delay(100);const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(root+'/'+name+'.png',Buffer.from(r.data,'base64'));}
-await send('Page.enable');await send('Runtime.enable');
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');
 await send('Emulation.setDeviceMetricsOverride',{width:1800,height:1100,deviceScaleFactor:1,mobile:false});
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
@@ -47,7 +48,7 @@ await check('cards are laid out: pressing one moves neither the card nor the fie
 const routePoint=await evaluate('(()=>{const r=graphView.el.get("outbound[direct]").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
 await send('Input.dispatchMouseEvent',{type:'mousePressed',x:routePoint.x,y:routePoint.y,button:'left',clickCount:1});await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:routePoint.x,y:routePoint.y,button:'left',clickCount:1});await delay(50);
 await check('normal physical click opens the code popover','!$("gpop").hidden&&$("gpop").querySelector("b").textContent==="outbounds.direct"&&$("gpop").querySelector("pre").textContent.startsWith("direct:")');
-await evaluate('$("gpop").querySelector("[data-act=edit]").click()');await check('popover edit opens the node editor','!$("object-editor").hidden&&$("object-title").textContent==="outbound[direct]"&&$("gpop").hidden');
+await evaluate('$("gpop").querySelector("[data-act=edit]").click()');await check('popover edit opens the node editor','!!$("object-editor")&&$("object-title").textContent==="outbound[direct]"&&$("gpop").hidden');
 await evaluate('selectObject("route");$("object-source").focus()');
 await send('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
 await check('config editor text can still be selected','$("object-source").selectionEnd-$("object-source").selectionStart===$("object-source").value.length && getComputedStyle($("object-source")).userSelect!=="none"');

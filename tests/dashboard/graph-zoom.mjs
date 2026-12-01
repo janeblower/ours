@@ -6,6 +6,7 @@
 // --remote-debugging-port=18773. Never prints the URL/token.
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
 const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
 await fs.mkdir(root,{recursive:true});
 const url=(await fs.readFile(process.env.DASHBOARD_URL_FILE||'/tmp/dashboard-live-url','utf8')).trim();
@@ -26,13 +27,13 @@ const long='provider-subscription-de-frankfurt-premium-node-0042-wireguard';
 const tags=Array.from({length:60},(_,i)=>i===5?long:`node-${String(i).padStart(2,'0')}`);
 const big=(inbounds)=>`${inbounds}\noutbounds:\n${tags.map(t=>`  ${t}:\n    direct:\n`).join('')}\ngroups:\n${Array.from({length:6},(_,g)=>`  g${g}:\n    members: [${tags.slice(g*10,g*10+10).join(', ')}]\n    rank:\n      manual:\n        default: ${tags[g*10]}\n`).join('')}\nroute:\n  rules:\n${Array.from({length:81},(_,i)=>`    - match:\n        domain_suffix: d${i}.example\n      to:\n        ${i%7===3?`group: g${i%6}`:`outbound: ${tags[i%60]}`}\n`).join('')}  final:\n    group: g0\n`;
 const zoom='parseInt($("graph-zoom-label").textContent)';
-await send('Page.enable');await send('Runtime.enable');
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
 await evaluate('paused=true');
 const inbounds=await evaluate('state.source.slice(state.source.indexOf("inbounds:"),state.source.indexOf("outbounds:"))');
-await evaluate(`tab("config");configView(false);$("source").value=${JSON.stringify('log:\n  level: info\n\n'+big(inbounds))};invalidate();await preview();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));fitGraph()`);
+await evaluate(`tab("config");configView(false);setSource(${JSON.stringify('log:\n  level: info\n\n'+big(inbounds))});invalidate();await preview();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));fitGraph()`);
 await check('large graph is fitted at a readable scale',`${zoom}>=60||$("graph-zoom-label").textContent`);
 await check('fitted graph starts at the inputs','(()=>{const v=$("graph").getBoundingClientRect(),c=document.querySelector("#graph .gcard.inbound").getBoundingClientRect();return c.left>=v.left&&c.top>=v.top&&c.right<=v.right&&c.bottom<=v.bottom||{v:[v.left,v.top,v.right,v.bottom],c:[c.left,c.top,c.right,c.bottom]};})()');
 await capture('graph-zoom-fit');
@@ -58,7 +59,7 @@ result('a pinch zooms in',await evaluate(zoom)>=mid.before*2,{before:mid.before,
 await evaluate('fitGraph()');
 await check('a long target tag leaves the condition visible','(()=>{const row=[...document.querySelectorAll("#graph .grow")].find(r=>r.textContent.includes("d5.example"));if(!row)return "no rule 5";const c=row.querySelector(".gc").getBoundingClientRect(),p=row.querySelector(".pill").getBoundingClientRect(),r=row.getBoundingClientRect();return c.width>=60&&p.right<=r.right+1||{cond:c.width,pill:[p.left,p.right],row:[r.left,r.right]};})()');
 await capture('graph-zoom-long-tag');
-await evaluate('$("source").value=state.source;invalidate();await syncDraft()');
+await evaluate('setSource(state.source);invalidate();await syncDraft()');
 await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true});
 await delay(300);await evaluate('fitGraph()');
 await check('small graph on a phone is fitted at a readable scale',`${zoom}>=60||$("graph-zoom-label").textContent`);

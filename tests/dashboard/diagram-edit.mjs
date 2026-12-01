@@ -3,6 +3,7 @@
 // with --remote-debugging-port=18773. Never prints the URL/token.
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
 const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
 await fs.mkdir(root,{recursive:true});
 const url=(await fs.readFile(process.env.DASHBOARD_URL_FILE||'/tmp/dashboard-live-url','utf8')).trim();
@@ -17,19 +18,19 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(expression){for(let i=0;i<80;i++){if(await evaluate(expression))return;await delay(50);}throw Error('Timeout: '+expression);}
 async function check(name,expression){const value=await evaluate(expression);assert.equal(value,true,name+': '+JSON.stringify(value));checks.push(name);}
 async function capture(name){await delay(100);const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(root+'/'+name+'.png',Buffer.from(r.data,'base64'));}
-await send('Page.enable');await send('Runtime.enable');
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');
 await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
 await send('Page.navigate',{url:'about:blank'});await delay(50);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
 await evaluate('$("tab-overview").focus()');
 await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowDown'});
 await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowDown'});
 await check('arrow key selects and focuses the next section','document.activeElement===$("tab-config")&&$("tab-config").getAttribute("aria-selected")==="true"&&!$("config").hidden&&$("config").getAttribute("aria-labelledby")==="tab-config"');
-await check('overview separates groups from exits and uses singular forms', 'Array.from($("summary").querySelectorAll(".value"),n=>n.textContent).slice(1).join()==="1,2,1,1"&&$("pipeline").textContent.includes("1 точка входа")&&$("pipeline").textContent.includes("1 правило")');
-await evaluate('const previousWorld=$("graph-world");const loading=preview();const loadingStable=previousWorld===$("graph-world")&&$("preview-result").textContent.includes("Проверка конфигурации")&&$("apply").disabled;await loading');
+await check('overview separates groups from exits and uses singular forms', '(()=>{const v=[...$("summary").querySelectorAll(".v")].map(n=>n.textContent);return v[2]==="1"&&v[3].startsWith("2")&&v[3].includes("1 группа")&&v[4]==="1"||v})()');
+await evaluate('const previousWorld=$("graph-world");const loading=preview();const loadingStable=previousWorld===$("graph-world")&&$("preview-result").textContent.includes("Проверка конфигурации")&&off("apply");await loading');
 await check('preview loading preserves diagram and disables apply','loadingStable');
 await evaluate('paused=true;tab("config");const activeSource=state.source;const activeConfig=structuredClone(state.config);selectObject("route.rules[0]");$("object-source").value=$("object-source").value.replace("outbound: B","outbound: A");$("object-form").requestSubmit()');await until('!busy&&!refreshing');
 await check('rule editing preserves siblings and remains a draft','draftConfig.route.rules[0].outbound==="A"&&draftConfig.route.final===activeConfig.route.final&&JSON.stringify(draftConfig.outbounds)===JSON.stringify(activeConfig.outbounds)&&state.source===activeSource&&!$("apply").disabled');
-await evaluate('$("source").value+="\\ndns:\\n  upstreams:\\n    real-dns:\\n      udp: 127.0.0.1:9\\n  fakeip:\\n    inet4: 198.18.0.0/15\\n  rules:\\n    - match:\\n        query_type: HTTPS\\n      to: block\\n    - match:\\n        query_type: [A, AAAA]\\n      do: fakeip\\n  final:\\n    upstream: real-dns\\n";invalidate();await preview();selectObject("dns-server[fakeip]");$("object-source").value=$("object-source").value.replace("198.18.0.0/15","198.19.0.0/16");$("object-form").requestSubmit()');await until('!busy&&!refreshing');
+await evaluate('setSource($("source").value+"\\ndns:\\n  upstreams:\\n    real-dns:\\n      udp: 127.0.0.1:9\\n  fakeip:\\n    inet4: 198.18.0.0/15\\n  rules:\\n    - match:\\n        query_type: HTTPS\\n      to: block\\n    - match:\\n        query_type: [A, AAAA]\\n      do: fakeip\\n  final:\\n    upstream: real-dns\\n");invalidate();await preview();selectObject("dns-server[fakeip]");$("object-source").value=$("object-source").value.replace("198.18.0.0/15","198.19.0.0/16");$("object-form").requestSubmit()');await until('!busy&&!refreshing');
 await check('DNS server editing changes one array member','draftConfig.dns.servers[1].inet4_range==="198.19.0.0/16"&&draftConfig.dns.servers[0].server==="127.0.0.1"&&draftConfig.dns.final==="real-dns"&&draftConfig.dns.rules.length===2&&!$("apply").disabled');
 await evaluate('selectObject("dns.rules[0]");$("object-source").value=$("object-source").value.replace("to: block","to:\\n  block: drop");$("object-form").requestSubmit()');await until('!busy&&!refreshing');
 await check('DNS rule editing preserves other rules and servers','draftConfig.dns.rules[0].method==="drop"&&draftConfig.dns.rules[1].server==="fakeip"&&draftConfig.dns.servers[1].inet4_range==="198.19.0.0/16"');
@@ -37,7 +38,7 @@ await evaluate('$("apply").click()');await until('!busy&&!refreshing');await che
 await evaluate('const originalConfirm=window.confirm;let rollbackWarning;window.confirm=message=>{rollbackWarning=message;return false;};$("rollback").click()');
 await check('declining rollback with a clean draft preserves the active configuration','rollbackWarning.includes("соединения могут закрыться")&&state.config.route.rules[0].outbound==="A"&&!busy');
 await evaluate('window.confirm=()=>true;$("rollback").click();window.confirm=originalConfirm');await until('!busy&&!refreshing');await check('rollback restores original routing and removes added DNS view','state.source===activeSource&&!draftConfig.dns&&!graphView.rows.some(r=>r.section==="dns")');
-await evaluate('$("source").value=state.source.replace(/  rules:\\n[^]*?(?=  final:)/,"  rules:\\n    - match:\\n        domain_suffix: one.example\\n      to:\\n        outbound: A\\n    - match:\\n        domain_suffix: two.example\\n      to:\\n        outbound: B\\n");invalidate();await preview()');await until('!busy&&!refreshing');await delay(150);
+await evaluate('setSource(state.source.replace(/  rules:\\n[^]*?(?=  final:)/,"  rules:\\n    - match:\\n        domain_suffix: one.example\\n      to:\\n        outbound: A\\n    - match:\\n        domain_suffix: two.example\\n      to:\\n        outbound: B\\n"));invalidate();await preview()');await until('!busy&&!refreshing');await delay(150);
 const grip=await evaluate('(()=>{const r=graphView.el.get("route.rules[1]").querySelector(".gi").getBoundingClientRect(),t=graphView.el.get("route.rules[0]").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,ty:t.top+3}})()');
 await send('Input.dispatchMouseEvent',{type:'mousePressed',x:grip.x,y:grip.y,button:'left',clickCount:1});
 await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:grip.x,y:grip.ty,button:'left',buttons:1});
@@ -59,6 +60,6 @@ await until('!busy&&!refreshing');
 await check('keyboard reorder only edits the draft and focuses the moved rule','draftConfig.route.rules.map(r=>[].concat(r.domain_suffix)[0]).join()==="one.example,two.example"&&state.source===activeSource&&document.activeElement===graphView.el.get("route.rules[1]")');
 await press('Enter','Enter',13);
 await check('last rule can move up but cannot cross the default route',`!$("gpop").querySelector('[data-move="-1"]').disabled&&$("gpop").querySelector('[data-move="1"]').disabled`);
-await evaluate('$("source").value=state.source;invalidate();draftConfig=state.config;draftGraph=state.graph;renderGraph()');
+await evaluate('setSource(state.source);invalidate();draftConfig=state.config;draftGraph=state.graph;renderGraph()');
 assert.deepEqual(errors,[],'uncaught browser errors');
 await fs.writeFile(root+'/diagram-edit-results.json',JSON.stringify({checks,errors,notes:['Real API preview/apply/rollback; only local echo traffic and a nonqueried loopback DNS server.']},null,2));console.log(`PASS ${checks.length} rule/DNS editor checks; artifacts: ${root}`);ws.close();

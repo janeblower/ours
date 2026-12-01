@@ -9,6 +9,7 @@
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
 const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
 await fs.mkdir(root,{recursive:true});
 const url=(await fs.readFile(process.env.DASHBOARD_URL_FILE||'/tmp/dashboard-live-url','utf8')).trim();
@@ -37,14 +38,14 @@ const source=inbounds=>`log:\n  level: info\n\n${inbounds}outbounds:\n${members.
 const chips=tag=>`[...graphView.el.get("outbound[${tag}]").querySelectorAll(".chip")]`;
 const fold=tag=>`document.querySelector('.gfold[data-fold="${tag}"]')`;
 
-await send('Page.enable');await send('Runtime.enable');
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 await send('Page.navigate',{url:'about:blank'});await delay(100);
 await send('Storage.clearDataForOrigin',{origin:new URL(url).origin,storageTypes:'local_storage'});
 await open();
 const inbounds=await evaluate('state.source.slice(state.source.indexOf("inbounds:"),state.source.indexOf("outbounds:"))');
-await evaluate(`$("source").value=${JSON.stringify(source(inbounds))};invalidate();await preview();$("apply").click()`);
+await evaluate(`setSource(${JSON.stringify(source(inbounds))});invalidate();await preview();$("apply").click()`);
 await until('!busy&&!refreshing&&state.source===$("source").value&&state.groups.length===3');
 await evaluate('for(const group of ["picked","many"])await api("probe",{group});await refresh()');
 await until('state.groups.find(g=>g.tag==="picked").chosen.tcp.length===3&&state.groups.find(g=>g.tag==="many").chosen.tcp.length===7');
@@ -92,11 +93,11 @@ await check('another configuration takes only the scale',`Math.abs(graphView.sca
 // The whole window, and back by the button and by Esc.
 const before=await evaluate('graphView.scale');
 await click('#graph-max');
-await check('«Развернуть» gives the graph the window',`(()=>{const g=$("graph").getBoundingClientRect(),b=$("graph-max");return g.left<=16&&g.right>=innerWidth-16&&g.top<=90&&g.bottom>=innerHeight-32&&b.textContent==="Свернуть"&&b.getAttribute("aria-pressed")==="true"&&document.activeElement===b&&scrollY===0||{g:[g.left,g.top,g.right,g.bottom],text:b.textContent,focus:document.activeElement.id};})()`);
+await check('«Развернуть» gives the graph the window',`(()=>{const g=$("graph").getBoundingClientRect(),b=$("graph-max");return g.left<=16&&g.right>=innerWidth-16&&g.top<=90&&g.bottom>=innerHeight-32&&b.getAttribute("aria-label")==="Свернуть"&&b.getAttribute("aria-pressed")==="true"&&document.activeElement===b&&scrollY===0||{g:[g.left,g.top,g.right,g.bottom],text:b.getAttribute("aria-label"),focus:document.activeElement.id};})()`);
 await check('a scale set by hand is kept',`graphView.scale===${before}`);
 await capture('graph-groups-max');
 await click('#graph-max');
-await check('«Свернуть» returns the graph to the page','(()=>{const g=$("graph").getBoundingClientRect();return !$("graph-view").classList.contains("max")&&g.left>100&&$("graph-max").textContent==="Развернуть"&&document.activeElement===$("graph-max")||[g.left,$("graph-max").textContent];})()');
+await check('«Свернуть» returns the graph to the page','(()=>{const g=$("graph").getBoundingClientRect();return !$("graph-view").classList.contains("max")&&g.left>100&&$("graph-max").getAttribute("aria-label")==="Развернуть"&&document.activeElement===$("graph-max")||[g.left,$("graph-max").getAttribute("aria-label")];})()');
 await click('#graph-max');await key('Escape',27);
 await check('Esc returns it too, the focus stays on the button','!$("graph-view").classList.contains("max")&&$("graph-max").getAttribute("aria-pressed")==="false"&&document.activeElement===$("graph-max")');
 

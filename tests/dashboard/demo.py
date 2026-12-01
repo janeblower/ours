@@ -251,7 +251,7 @@ def main():
         def do_GET(self):
             if self.path.startswith('/api/v1/') and self.path[8:] in RESOURCES:
                 self.reply(200,resource(demo.state(),self.path[8:])) if self.authorized() else self.reply(401,{'error':'Use the printed demo URL'})
-            elif self.path in ('/', '/app.js', '/adblock.js', '/style.css', '/favicon.svg'):
+            elif self.path in ('/', '/app.js', '/style.css', '/favicon.svg'):
                 name='index.html' if self.path=='/' else self.path[1:]
                 kind = {
                     '.html': 'text/html; charset=utf-8',

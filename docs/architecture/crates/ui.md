@@ -58,7 +58,10 @@ served.
   `http://<Host>`; `GET /` with a foreign `Host` — an HTML hint;
   repeated headers, `Transfer-Encoding` — refused; head ≤ 16 KiB, body ≤ 2 MiB; methods
   `GET`/`POST`; no more than 32 connections (an extra one gets `503` and is closed), a 15 s timeout.
-- Static files (`/`, `/app.js`, `/style.css`) are embedded with `include_str!` from `app/ui/assets/`.
+- Static files (`/`, `/app.js`, `/style.css`, `/favicon.svg`) are embedded gzipped by `build.rs` from
+  `app/ui/assets/`. They are the build of `app/ui/web/` (SolidJS 2, Vite): `npm ci && npm run build`
+  there rewrites them, and CI checks the committed files match. `npm run dev` serves the page with
+  `/api` sent to `OURS_ADMIN` (by default `http://127.0.0.1:9090`).
 - Accepted requests go to a queue of 16 (`Requests`); overflow — `503`.
 
 ## API (`app/ui/src/api.rs`)

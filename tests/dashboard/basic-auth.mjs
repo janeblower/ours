@@ -5,6 +5,7 @@
 // --remote-debugging-port=18773. Never prints the credentials.
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
 const url=(await fs.readFile(process.env.DASHBOARD_URL_FILE||'/tmp/dashboard-live-url','utf8')).trim().split(' ')[0];
 const [username,password]=[process.env.ADMIN_USER||'admin',process.env.ADMIN_PASSWORD||'secret'];
 // A context of its own: credentials the browser keeps from an earlier sign-in would skip the challenge.
@@ -29,17 +30,17 @@ async function evaluate(expression){const r=await send('Runtime.evaluate',{expre
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(expression){for(let i=0;i<120;i++){if(await evaluate(expression))return;await delay(50);}throw Error('Timeout: '+expression);}
 async function check(name,expression){assert.ok(await evaluate(expression),name);checks.push(name);}
-await send('Page.enable');await send('Runtime.enable');await send('Network.enable');
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');await send('Network.enable');
 await send('Fetch.enable',{handleAuthRequests:true,patterns:[{urlPattern:'*'}]});
 await send('Page.navigate',{url});await delay(400);
 await until('document.readyState==="complete" && typeof state !== "undefined" && state && !refreshing');
 assert.ok(challenges>=1,'the page itself asks for credentials');checks.push('page challenged for Basic credentials');
-await check('signed in without a token, token entry hidden','state.revision && $("auth").hidden && token==="" && $("notice").hidden');
-await check('a refresh works on the credentials the browser keeps','(await refresh(), state && $("notice").hidden)');
+await check('signed in without a token, token entry hidden','state.revision && !$("auth") && token==="" && !$("notice")');
+await check('a refresh works on the credentials the browser keeps','(await refresh(), state && !$("notice"))');
 assert.ok(authorizations.length>0 && authorizations.every(scheme=>scheme==='Basic'),'every request carried Basic credentials: '+authorizations.join(','));checks.push('requests carry Basic, never Bearer');
 await evaluate('sessionStorage.setItem("admin-token","stale")');await send('Page.reload');await delay(400);
 await until('document.readyState==="complete" && typeof state !== "undefined" && state && !refreshing');
-await check('a token left from another run is not sent','token==="" && $("auth").hidden && $("notice").hidden');
+await check('a token left from another run is not sent','token==="" && !$("auth") && !$("notice")');
 assert.deepEqual(errors,[],'uncaught browser exceptions');checks.push('no uncaught JS errors');
 await send('Fetch.disable');
 ws.close();await asBrowser(3,'Target.disposeBrowserContext',{browserContextId});browser.close();

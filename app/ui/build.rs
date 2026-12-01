@@ -5,14 +5,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-const ASSETS: [&str; 6] = [
-    "index.html",
-    "i18n.js",
-    "app.js",
-    "adblock.js",
-    "style.css",
-    "favicon.svg",
-];
+const ASSETS: [&str; 4] = ["index.html", "app.js", "style.css", "favicon.svg"];
 
 fn main() {
     if env::var_os("CARGO_FEATURE_DASHBOARD").is_none() {
