@@ -2,7 +2,7 @@ English | [Русский](../../ru/architecture/libs/ktls-sys.md)
 
 # ours-ktls-sys
 
-`libs/ktls-sys` — the only workspace crate with `unsafe`: kernel TLS system calls that
+`libs/ktls-sys` — a workspace crate with `unsafe`: kernel TLS system calls that
 are not in `rustix`.
 
 ## What it does

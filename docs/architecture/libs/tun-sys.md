@@ -2,7 +2,7 @@ English | [Русский](../../ru/architecture/libs/tun-sys.md)
 
 # ours-tun-sys
 
-`libs/tun-sys` — the second workspace crate with `unsafe`: TUN device ioctls that are neither in
+`libs/tun-sys` — a workspace crate with `unsafe`: TUN device ioctls that are neither in
 `nix` nor in `rustix`. It is set up like [`ours-ktls-sys`](ktls-sys.md): its own `[lints]` without `forbid`,
 `unsafe_op_in_unsafe_fn = "deny"`, Clippy's `undocumented_unsafe_blocks = "deny"`.
 

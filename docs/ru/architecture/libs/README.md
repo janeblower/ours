@@ -19,7 +19,8 @@
 
 В workspace `unsafe_code = "forbid"` (`[workspace.lints.rust]` корневого `Cargo.toml`); каждая
 библиотека подключает его через `[lints] workspace = true`. Исключения —
-[`ours-ktls-sys`](ktls-sys.md) и [`ours-tun-sys`](tun-sys.md): у них свои `[lints]` без `forbid`,
+[`ours-ktls-sys`](ktls-sys.md), [`ours-tun-sys`](tun-sys.md) и `ours-alloc` (настройки jemalloc и
+`mallctl`): у них свои `[lints]` без `forbid`,
 но с `unsafe_op_in_unsafe_fn = "deny"` и Clippy `undocumented_unsafe_blocks = "deny"`.
 
 `ours-net-sys` **не** исключение: системные вызовы идут через безопасные обёртки `nix`, `rustix` и

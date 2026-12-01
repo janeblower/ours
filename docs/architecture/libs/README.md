@@ -19,7 +19,8 @@ calls. Each is an `ours-<name>` crate in `libs/<name>`.
 
 The workspace has `unsafe_code = "forbid"` (`[workspace.lints.rust]` of the root `Cargo.toml`); every
 library enables it through `[lints] workspace = true`. The exceptions are
-[`ours-ktls-sys`](ktls-sys.md) and [`ours-tun-sys`](tun-sys.md): they have their own `[lints]` without `forbid`,
+[`ours-ktls-sys`](ktls-sys.md), [`ours-tun-sys`](tun-sys.md) and `ours-alloc` (jemalloc's options and
+`mallctl`): they have their own `[lints]` without `forbid`,
 but with `unsafe_op_in_unsafe_fn = "deny"` and Clippy's `undocumented_unsafe_blocks = "deny"`.
 
 `ours-net-sys` is **not** an exception: system calls go through the safe wrappers of `nix`, `rustix` and

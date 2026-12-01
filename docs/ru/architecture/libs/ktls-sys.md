@@ -2,7 +2,7 @@
 
 # ours-ktls-sys
 
-`libs/ktls-sys` — единственный крейт workspace с `unsafe`: системные вызовы kernel TLS, которых
+`libs/ktls-sys` — крейт workspace с `unsafe`: системные вызовы kernel TLS, которых
 нет в `rustix`.
 
 ## Что делает

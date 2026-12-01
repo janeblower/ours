@@ -2,7 +2,7 @@
 
 # ours-tun-sys
 
-`libs/tun-sys` — второй крейт workspace с `unsafe`: ioctl TUN-устройства, которых нет ни в
+`libs/tun-sys` — крейт workspace с `unsafe`: ioctl TUN-устройства, которых нет ни в
 `nix`, ни в `rustix`. Устроен как [`ours-ktls-sys`](ktls-sys.md): свои `[lints]` без `forbid`,
 `unsafe_op_in_unsafe_fn = "deny"`, Clippy `undocumented_unsafe_blocks = "deny"`.
 
