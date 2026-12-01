@@ -38,7 +38,7 @@ pub fn uvarint(reader: &mut impl BufRead) -> Result<u64, String> {
             if index == 9 && byte > 1 {
                 break;
             }
-            return Ok(value | u64::from(byte) << (7 * index));
+            return Ok(value | (u64::from(byte) << (7 * index)));
         }
         value |= u64::from(byte & 0x7f) << (7 * index);
     }

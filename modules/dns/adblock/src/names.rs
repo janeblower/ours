@@ -44,7 +44,7 @@ impl Names {
         let mut values = Vec::with_capacity(count);
         for key in keys.split_inclusive(|byte| *byte < TAG_LIMIT) {
             let (tag, name) = key.split_last().expect("a key ends in its tag");
-            values.push(u64::from(*tag) << BITS | hash(name) >> (64 - BITS));
+            values.push((u64::from(*tag) << BITS) | (hash(name) >> (64 - BITS)));
         }
         Names::from_values(values)
     }
@@ -95,7 +95,7 @@ impl Names {
         out.write_all(&(self.len() as u32).to_le_bytes())?;
         for (tag, set) in &self.sets {
             for value in set.values() {
-                out.write_all(&(u64::from(*tag) << BITS | value).to_le_bytes())?;
+                out.write_all(&((u64::from(*tag) << BITS) | value).to_le_bytes())?;
             }
         }
         Ok(())
@@ -162,7 +162,7 @@ impl EliasFano {
         let mut samples = Vec::with_capacity((1usize << high_bits).div_ceil(SAMPLE));
         let mut zeros = 0;
         for at in 0..positions {
-            if high[at / 64] >> (at % 64) & 1 == 0 {
+            if (high[at / 64] >> (at % 64)) & 1 == 0 {
                 if zeros % SAMPLE == 0 {
                     samples.push(at as u32);
                 }
@@ -189,7 +189,7 @@ impl EliasFano {
     }
 
     fn one(&self, at: usize) -> bool {
-        self.high[at / 64] >> (at % 64) & 1 != 0
+        (self.high[at / 64] >> (at % 64)) & 1 != 0
     }
 
     /// The position of zero number `rank`.
@@ -237,7 +237,7 @@ impl EliasFano {
                 return None;
             }
             index += 1;
-            Some(zeros << self.low_bits | self.low(index - 1))
+            Some((zeros << self.low_bits) | self.low(index - 1))
         })
     }
 

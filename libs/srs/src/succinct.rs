@@ -32,7 +32,7 @@ const SAMPLE: u32 = 256;
 fn bit(words: &[u64], index: usize) -> bool {
     words
         .get(index >> 6)
-        .is_some_and(|word| word >> (index & 63) & 1 != 0)
+        .is_some_and(|word| (word >> (index & 63)) & 1 != 0)
 }
 
 fn set_bit(words: &mut Vec<u64>, index: usize, value: bool) {
@@ -124,7 +124,7 @@ impl Set {
             .enumerate()
             .rev()
             .find(|(_, word)| **word != 0)
-            .map(|(index, word)| (index as u64) << 6 | u64::from(63 - word.leading_zeros()));
+            .map(|(index, word)| ((index as u64) << 6) | u64::from(63 - word.leading_zeros()));
         let zeros = last_one.map_or(0, |last| last + 1 - ones);
         if ones != zeros + 1 || labels.len() as u64 != zeros {
             return Err("domain: malformed succinct set".to_string());
@@ -174,7 +174,7 @@ impl Set {
                 for _ in 0..left {
                     byte &= byte - 1;
                 }
-                return Some(word << 6 | (shift + byte.trailing_zeros()) as usize);
+                return Some((word << 6) | (shift + byte.trailing_zeros()) as usize);
             }
             left -= ones;
             shift += 8;

@@ -108,7 +108,8 @@ impl Loaded {
     }
 
     fn stop(&self) {
-        if let Some(task) = lock(&self.task).take() {
+        let task = lock(&self.task).take();
+        if let Some(task) = task {
             task.abort();
         }
     }
