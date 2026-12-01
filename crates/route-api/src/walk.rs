@@ -9,19 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ours_api::dns::Resolver;
-use ours_api::route::{Action, Evaluation, Override, RejectMethod, RouteOptions, Rules, Sniff};
+use ours_api::route::{
+    Action, Evaluation, Override, RejectMethod, RouteOptions, Rules, Sniff, Traced,
+};
 use ours_api::session::{Destination, Metadata};
 use tracing::debug;
-
-/// One rule as an explanation saw it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Traced {
-    pub index: usize,
-    pub rule: String,
-    pub matched: bool,
-    pub why: String,
-    pub action: String,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {

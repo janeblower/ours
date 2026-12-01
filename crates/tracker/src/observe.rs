@@ -1,7 +1,7 @@
 //! Opt-in, bounded diagnostics. No payloads or protocol secrets are collected.
 use ours_api::Metadata;
+use ours_api::route::Traced;
 use ours_atomic64::AtomicU64;
-use ours_route_api::walk::Traced;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, atomic::Ordering},

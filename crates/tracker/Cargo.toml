@@ -11,7 +11,6 @@ publish.workspace = true
 
 [dependencies]
 ours-api.workspace = true
-ours-route-api.workspace = true
 ours-atomic64.workspace = true
 tokio.workspace = true
 

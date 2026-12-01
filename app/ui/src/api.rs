@@ -702,7 +702,7 @@ impl State {
         )
     }
 }
-fn trace_json(trace: &[ours_route_api::walk::Traced]) -> Value {
+fn trace_json(trace: &[ours_api::route::Traced]) -> Value {
     array(
         trace
             .iter()

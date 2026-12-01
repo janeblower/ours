@@ -50,7 +50,7 @@ The decoded configuration (`ours_api::config`: `Config`, `Blocks`, `Decoded`, `D
 | `module.rs` | `Module`, `Provide`, factories, `Unit`/`Stage`/`Build`, `Extensions`, `Known` |
 | `adapter.rs` | `Inbound`, `Outbound`, `Group`, `RuleSet`, `Outbounds`, `Context`, `unavailable` |
 | `dispatch.rs` | `Dispatch`, `DispatchControl`, `Routing`, `Policies`, `Connected`, `Guard` |
-| `route.rs` | `Action`, `Rules`, `Evaluation`, `Needs` |
+| `route.rs` | `Action`, `Rules`, `Evaluation`, `Needs`, `Traced` |
 | `rules.rs` | `Condition`, `Entry`, `Place`, `Group` — conditions added by modules |
 | `dns.rs` | `Dns`, `DnsCell`, `DnsContext`, `Resolver`, `FakeIp`, `no_dns` |
 | `config.rs` | the decoded configuration (the parsing helpers, the schema helpers and defaults live in `ours-config`) |

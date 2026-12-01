@@ -299,6 +299,16 @@ pub struct Needs {
     pub network_type: bool,
 }
 
+/// One rule as an explanation saw it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Traced {
+    pub index: usize,
+    pub rule: String,
+    pub matched: bool,
+    pub why: String,
+    pub action: String,
+}
+
 /// Where a walk through the rules stands.
 #[derive(Clone, Debug, Default)]
 pub struct Evaluation {

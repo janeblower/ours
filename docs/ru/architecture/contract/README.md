@@ -50,7 +50,7 @@ pub const MODULE: ours_api::Module = ours_api::Module {
 | `module.rs` | `Module`, `Provide`, фабрики, `Unit`/`Stage`/`Build`, `Extensions`, `Known` |
 | `adapter.rs` | `Inbound`, `Outbound`, `Group`, `RuleSet`, `Outbounds`, `Context`, `unavailable` |
 | `dispatch.rs` | `Dispatch`, `DispatchControl`, `Routing`, `Policies`, `Connected`, `Guard` |
-| `route.rs` | `Action`, `Rules`, `Evaluation`, `Needs` |
+| `route.rs` | `Action`, `Rules`, `Evaluation`, `Needs`, `Traced` |
 | `rules.rs` | `Condition`, `Entry`, `Place`, `Group` — условия, добавляемые модулями |
 | `dns.rs` | `Dns`, `DnsCell`, `DnsContext`, `Resolver`, `FakeIp`, `no_dns` |
 | `config.rs` | декодированная конфигурация (помощники разбора, хелперы JSON Schema и значения по умолчанию — в `ours-config`) |
