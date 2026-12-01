@@ -1387,6 +1387,7 @@ dependencies = [
  "flate2",
  "ours-api",
  "ours-bufpool",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-dns-types",

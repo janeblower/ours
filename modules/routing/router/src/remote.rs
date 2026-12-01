@@ -31,6 +31,8 @@ pub(crate) struct Remote {
     digest: Mutex<Option<u64>>,
     cache: Mutex<Option<Arc<dyn Cache>>>,
     foreign: crate::rule_set::Foreign,
+    /// What dates the downloads, which decide when the next is due.
+    pub clock: ours_clock::Clock,
 }
 
 impl Remote {
@@ -95,6 +97,7 @@ impl Remote {
             digest: Mutex::new(None),
             cache: Mutex::new(None),
             foreign: crate::rule_set::Foreign::of(cx),
+            clock: ours_config::options::clock(cx.services),
         })
     }
 
@@ -128,10 +131,6 @@ impl Remote {
 
     /// The rules to start with: those the cache file saved, else those of `initial_path`, else
     /// downloaded ones. Says when they were last downloaded, if they were.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "rule set download times are compared with file times, the host's wall time"
-    )]
     pub async fn initial(
         &self,
         tag: &str,
@@ -168,17 +167,13 @@ impl Remote {
             }
         }
         match self.fetch(tag, client).await {
-            Ok(Some(content)) => Ok((content, Some(SystemTime::now()))),
+            Ok(Some(content)) => Ok((content, Some(self.clock.now()))),
             Ok(None) => Err("not modified, but nothing was loaded before".to_string()),
             Err(error) => Err(format!("initial rule-set: {tag}: {error}")),
         }
     }
 
     /// Downloads the rules; `None` when they have not changed.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "rule set download times are compared with file times, the host's wall time"
-    )]
     pub async fn fetch(&self, tag: &str, client: &Client) -> Result<Option<Content>, String> {
         debug!("updating rule-set {tag} from URL: {}", self.url);
         let etag = self
@@ -207,7 +202,7 @@ impl Remote {
                     && let Some(saved) = cache.load_rule_set(tag)
                 {
                     let saved = SavedRuleSet {
-                        updated: SystemTime::now(),
+                        updated: self.clock.now(),
                         url: self.url.clone(),
                         ..saved
                     };
@@ -236,7 +231,7 @@ impl Remote {
         }
         let saved = SavedRuleSet {
             content: response.body,
-            updated: SystemTime::now(),
+            updated: self.clock.now(),
             etag: etag.clone(),
             url: self.url.clone(),
         };

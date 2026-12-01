@@ -274,10 +274,6 @@ fn retry(failures: usize, interval: Duration) -> Duration {
 /// network cannot reach yet starts empty, unlike in sing-box: a router up before its WAN must not
 /// fail to start over it.
 #[cfg(feature = "rule-set-remote")]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "rule set download times are compared with file times, the host's wall time"
-)]
 async fn start_remote(rule_set: Arc<RuleSet>, updated: Updated) -> Result<(), String> {
     let Source::Remote(remote) = &rule_set.source else {
         unreachable!("started as remote")
@@ -290,7 +286,7 @@ async fn start_remote(rule_set: Arc<RuleSet>, updated: Updated) -> Result<(), St
             let first = downloaded
                 .and_then(|downloaded| {
                     (downloaded + remote.interval)
-                        .duration_since(std::time::SystemTime::now())
+                        .duration_since(remote.clock.now())
                         .ok()
                 })
                 .unwrap_or(Duration::ZERO);

@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 ours-config.workspace = true
+ours-clock = { workspace = true, optional = true }
 ours-http-config.workspace = true
 ours-json.workspace = true
 ours-api.workspace = true
@@ -52,7 +53,7 @@ default = ["rule-conditions", "sniff", "rule-set-inline", "rule-set-local", "rul
 sniff = ["ours-sniff/all"]
 rule-set-inline = []
 rule-set-local = []
-rule-set-remote = ["dep:ours-http", "dep:ours-tls-options"]
+rule-set-remote = ["dep:ours-clock", "dep:ours-http", "dep:ours-tls-options"]
 rule-set-binary = ["dep:ours-srs", "ours-srs/binary"]
 # V2Ray/Xray geosite.dat and geoip.dat as rule-set files (`format: dat`).
 rule-set-dat = ["dep:ours-geodat", "rule-set-binary"]
