@@ -2,6 +2,7 @@
 //! neither downloads nor compiles it again.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::io::Write;
 
 use crate::names::Names;
@@ -23,9 +24,31 @@ pub struct Compiled {
 
 /// FNV-1a: stable across builds, which a hash kept on disk needs.
 pub fn hash(content: &[u8]) -> u64 {
-    content.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
+    let mut hash = Fnv::default();
+    hash.write(content);
+    hash.finish()
+}
+
+/// FNV-1a for the grams: looked up for every three bytes of every name, and they come from the
+/// lists, not from the names asked.
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Fnv {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.0 = bytes.iter().fold(self.0, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    }
 }
 
 /// The rules beside the trie by three bytes of text each needs in a name, so a name is tried
@@ -33,7 +56,7 @@ pub fn hash(content: &[u8]) -> u64 {
 #[derive(Default)]
 struct Grams {
     always: Vec<u32>,
-    by: HashMap<u32, Vec<u32>>,
+    by: HashMap<u32, Vec<u32>, BuildHasherDefault<Fnv>>,
 }
 
 fn gram(bytes: &[u8]) -> u32 {
