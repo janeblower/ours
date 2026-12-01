@@ -28,6 +28,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "model"
+path = "fuzz_targets/model.rs"
+test = false
+doc = false
+bench = false
+
 [patch.crates-io]
 quinn = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }
 quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "079cb8395cfeb3b90d61dd3bd59c2a6ee7411e38" }
