@@ -42,5 +42,42 @@ mod fallback {
             *current = previous.wrapping_add(value);
             previous
         }
+
+        pub fn swap(&self, value: u64, _: Ordering) -> u64 {
+            std::mem::replace(&mut *self.lock(), value)
+        }
+
+        pub fn compare_exchange(
+            &self,
+            current: u64,
+            new: u64,
+            _: Ordering,
+            _: Ordering,
+        ) -> Result<u64, u64> {
+            let mut value = self.lock();
+            if *value == current {
+                *value = new;
+                Ok(current)
+            } else {
+                Err(*value)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AtomicU64;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    #[test]
+    fn matches_std_semantics() {
+        let counter = AtomicU64::new(u64::MAX);
+        assert_eq!(counter.fetch_add(2, Relaxed), u64::MAX);
+        assert_eq!(counter.swap(7, Relaxed), 1);
+        assert_eq!(counter.compare_exchange(0, 9, Relaxed, Relaxed), Err(7));
+        assert_eq!(counter.compare_exchange(7, 9, Relaxed, Relaxed), Ok(7));
+        counter.store(1 << 40, Relaxed);
+        assert_eq!(counter.load(Relaxed), 1 << 40);
     }
 }
