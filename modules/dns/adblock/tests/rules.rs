@@ -256,7 +256,7 @@ fn a_blocked_query_gets_the_configured_answer() {
 #[test]
 fn an_answer_leads_to_its_cname_targets_and_addresses() {
     let mut response = Message::query(Question::new(Name::parse("news.example").unwrap(), TYPE_A));
-    let target = Name::parse("track.adnet.example").unwrap();
+    let target = Name::parse("Track.AdNet.example").unwrap();
     response.answers.push(Record {
         name: Name::parse("news.example").unwrap(),
         rtype: TYPE_CNAME,

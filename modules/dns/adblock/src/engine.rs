@@ -124,10 +124,24 @@ impl Engine {
             address,
             name: profile.map(|profile| &*profile.name),
         };
-        let reversed: Vec<u8> = domain.bytes().rev().collect();
+        let mut stack = [0; 256];
+        let heap: Vec<u8>;
+        let reversed = match stack.get_mut(..domain.len()) {
+            Some(reversed) => {
+                reversed
+                    .iter_mut()
+                    .zip(domain.bytes().rev())
+                    .for_each(|(slot, byte)| *slot = byte);
+                &*reversed
+            }
+            None => {
+                heap = domain.bytes().rev().collect();
+                &heap
+            }
+        };
         let name = Lookup {
             domain,
-            reversed: &reversed,
+            reversed,
             qtype,
             client: &client,
         };
@@ -244,24 +258,27 @@ pub fn rewritten(query: &Message, rewrites: &[Rewrite], ttl: u32) -> Message {
 
 /// The name in a record's data, as CNAME records hold it.
 pub fn data_name(data: &[u8]) -> Option<String> {
-    let mut labels = Vec::new();
+    let mut name = String::with_capacity(data.len());
     let mut at = 0;
     loop {
         let length = usize::from(*data.get(at)?);
         if length == 0 {
             break;
         }
-        labels
-            .push(String::from_utf8_lossy(data.get(at + 1..at + 1 + length)?).to_ascii_lowercase());
+        if at > 0 {
+            name.push('.');
+        }
+        name.push_str(&String::from_utf8_lossy(data.get(at + 1..at + 1 + length)?));
         at += 1 + length;
     }
-    Some(labels.join("."))
+    name.make_ascii_lowercase();
+    Some(name)
 }
 
 /// The names and addresses an answer leads to, beyond the question's name, with the record type
 /// that names each: CNAME targets, then addresses.
 pub fn answer_targets(response: &Message) -> Vec<(String, u16)> {
-    let mut targets = Vec::new();
+    let mut targets = Vec::with_capacity(response.answers.len());
     for record in &response.answers {
         match record.rtype {
             TYPE_CNAME => targets.extend(data_name(&record.data).map(|name| (name, TYPE_CNAME))),

@@ -91,19 +91,21 @@ impl Grams {
         grams
     }
 
-    /// The rules that may match `domain`, in order.
-    fn candidates(&self, domain: &[u8], out: &mut Vec<u32>) {
-        out.clear();
+    /// The rules that may match `domain`, in order; `out` holds them unless `always` alone does.
+    fn candidates<'a>(&'a self, domain: &[u8], out: &'a mut Vec<u32>) -> &'a [u32] {
+        let mut found = domain
+            .windows(3)
+            .take_while(|_| !self.by.is_empty())
+            .filter_map(|window| self.by.get(&gram(window)));
+        let Some(first) = found.next() else {
+            return &self.always;
+        };
         out.extend_from_slice(&self.always);
-        if !self.by.is_empty() {
-            for window in domain.windows(3) {
-                if let Some(rules) = self.by.get(&gram(window)) {
-                    out.extend_from_slice(rules);
-                }
-            }
-        }
+        out.extend_from_slice(first);
+        found.for_each(|rules| out.extend_from_slice(rules));
         out.sort_unstable();
         out.dedup();
+        out
     }
 }
 
@@ -219,10 +221,11 @@ impl Compiled {
             return;
         }
         let mut candidates = Vec::new();
-        self.grams.candidates(domain.as_bytes(), &mut candidates);
-        for rule in candidates
-            .into_iter()
-            .map(|index| &self.complex[index as usize])
+        for rule in self
+            .grams
+            .candidates(domain.as_bytes(), &mut candidates)
+            .iter()
+            .map(|&index| &self.complex[index as usize])
         {
             if !rule.matches(domain, qtype, client) || disabled.contains(&rule.text) {
                 continue;

@@ -15,11 +15,11 @@ bytes = 1689000
 peak = 1689
 
 [dns_answer_targets]
-allocs = 13000
-reallocs = 6000
-deallocs = 13000
-bytes = 569000
-peak = 351
+allocs = 6000
+reallocs = 4000
+deallocs = 6000
+bytes = 257000
+peak = 257
 
 [adblock_compile]
 allocs = 35912
@@ -29,11 +29,11 @@ bytes = 3588101
 peak = 1217284
 
 [adblock_verdict]
-allocs = 2100
+allocs = 100
 reallocs = 0
-deallocs = 2100
-bytes = 425177
-peak = 446
+deallocs = 100
+bytes = 3088
+peak = 31
 
 [router_compile]
 allocs = 6625
