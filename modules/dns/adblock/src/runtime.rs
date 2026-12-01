@@ -498,6 +498,7 @@ async fn follow(
                 return;
             };
             shared.refreshed();
+            ours_api::memory::purge();
         }
     }
     let mut watcher = match &loaded.source {
@@ -567,6 +568,7 @@ async fn follow(
                     return;
                 };
                 shared.take(&loaded, compiled, &key, path.as_deref());
+                ours_api::memory::purge();
             }
             Err(error) => {
                 warn!("adblock: {}: {error}", loaded.source.key());
