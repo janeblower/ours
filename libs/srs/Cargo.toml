@@ -32,3 +32,6 @@ required-features = ["binary"]
 [[test]]
 name = "write"
 required-features = ["binary"]
+[[test]]
+name = "model"
+required-features = ["binary"]
