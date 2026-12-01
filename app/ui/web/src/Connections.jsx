@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, onSettled } from 'solid-js';
 import { T, LANG, counted } from './i18n.js';
 import { snap, view, selectedConn, action, api, toast } from './store.js';
 import { bytes, duration } from './util.js';
@@ -35,6 +35,8 @@ export const [connMode, setConnMode] = createSignal('all');
 
 // Kept between connections: once opened, every trace is shown as a graph too.
 const [graph, setGraph] = createSignal(false);
+// The panel folds to a strip at the right edge, giving its width to the table.
+const [folded, setFolded] = createSignal(false);
 
 function Detail(props) {
   const c = () => props.c;
@@ -60,7 +62,7 @@ function Detail(props) {
   const close = () => action(async () => { await api('close', { id: c().id }); toast(T('Соединение закрывается')); });
   return (
     <div class="card drawer" id="connection-detail">
-      <header><h3 class="ell">{c().destination}</h3><span class="sp" /><button type="button" class="x" aria-label={T('Закрыть панель')} onClick={() => selectedConn.set(null)}>✕</button></header>
+      <header><h3 class="ell">{c().destination}</h3><span class="sp" /><button type="button" class="x" id="fold-detail" title={T('Свернуть панель')} aria-label={T('Свернуть панель')} onClick={() => setFolded(true)}>»</button><button type="button" class="x" aria-label={T('Закрыть панель')} onClick={() => selectedConn.set(null)}>✕</button></header>
       <div class="pad">
         <dl>
           <dt>{T('Маршрут')}</dt><dd><b>{routeText(c())}</b></dd>
@@ -88,22 +90,59 @@ function Detail(props) {
           <Show when={failed(c())}><button type="button" class="link" data-events={c().id} onClick={() => eventFilter(c().id)}>{T('события')}</button></Show>
         </div>
       </div>
-      <Show when={graph()}><TraceGraph c={c()} /></Show>
     </div>
   );
 }
 
 // Polling replaces the connection every 2 s; an unchanged trace keeps its DOM, popover included.
+// A trace wider than the table is dragged sideways, as the config graph is.
 function TraceGraph(props) {
-  let root;
+  let root, x = 0, drag = null, moved = false;
   const [opened, setOpened] = createSignal(0);
   const html = createMemo(() => { opened(); return traceGraphHtml(props.c); });
-  createEffect(() => html(), () => drawTraceGraph(root));
-  return <div class="tracebox" ref={el => root = el} innerHTML={html()} onClick={e => {
+  const place = () => {
+    const box = root?.querySelector('.tscroll'), g = box?.querySelector('.tgraph');
+    if (!g) return;
+    x = Math.min(0, Math.max(x, box.clientWidth - g.scrollWidth));
+    g.style.transform = `translateX(${x}px)`;
+    box.classList.toggle('pannable', g.scrollWidth > box.clientWidth + 1);
+  };
+  createEffect(() => html(), () => { drawTraceGraph(root); place(); });
+  onSettled(() => { const watch = new ResizeObserver(place); watch.observe(root); return () => watch.disconnect(); });
+  const down = e => {
+    if (e.button !== 0 || e.target.closest('[data-cfg],[data-expand],.gpop')) return;
+    drag = { id: e.pointerId, start: e.clientX, x };
+    moved = false;
+  };
+  const move = e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.start;
+    if (!moved && Math.abs(dx) < 5) return;
+    if (!moved) { moved = true; root.setPointerCapture(e.pointerId); }
+    x = drag.x + dx;
+    place();
+  };
+  const keys = e => {
+    if (e.target !== root || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    e.preventDefault();
+    x += e.key === 'ArrowLeft' ? 48 : -48;
+    place();
+  };
+  const click = e => {
+    if (moved) { moved = false; return; }
     const more = e.target.closest('[data-expand]');
     if (more) { expandTrace(more.dataset.expand); setOpened(opened() + 1); return; }
     traceClick(e);
-  }} />;
+  };
+  return (
+    <tr class="trace-row" id="connection-trace">
+      <td colspan="4">
+        <div class="tracebox" ref={el => root = el} tabindex="0" role="region" aria-label={T('Граф трассы. Стрелки влево и вправо сдвигают граф.')}
+          innerHTML={html()} onPointerDown={down} onPointerMove={move} onPointerUp={() => { drag = null; }} onPointerCancel={() => { drag = null; }} onKeyDown={keys} onClick={click} />
+        <button type="button" class="x trace-close" aria-label={T('Скрыть граф трассы')} onClick={() => setGraph(false)}>✕</button>
+      </td>
+    </tr>
+  );
 }
 
 export function Connections() {
@@ -134,12 +173,12 @@ export function Connections() {
         </div>
         <span id="connection-count" class="muted">{shown().length < rows().length ? T`${shown().length} из ${rows().length}` : rows().length}</span>
       </div>
-      <div class={['split', { open: !!selected() }]}>
+      <div class={['split', { open: !!selected() && !folded(), folded: !!selected() && folded() }]}>
         <div class="card conn-scroll">
           <table class="conn-table">
             <thead><tr><Th k="destination">{T('Назначение')}</Th><Th k="route">{T('Маршрут')}</Th><Th k="traffic" class="r">{T('Трафик')}</Th><Th k="time" class="r">{T('Время')}</Th></tr></thead>
             <tbody id="connection-rows">
-              <For each={shown()} keyed={c => c.id} fallback={<tr><td colspan="4" class="empty">{T('Соединений по этому фильтру нет.')}</td></tr>}>{c => (
+              <For each={shown()} keyed={c => c.id} fallback={<tr><td colspan="4" class="empty">{T('Соединений по этому фильтру нет.')}</td></tr>}>{c => (<>
                 <tr data-detail={c().id} class={{ sel: selectedConn.get() === c().id, closed: c().closed }} tabindex="0"
                   onClick={() => selectedConn.set(c().id)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectedConn.set(c().id); } }}>
                   <td>{c().destination}<span class="sub mono">{c().network}·{c().protocol || '—'} · {c().source}</span></td>
@@ -147,13 +186,20 @@ export function Connections() {
                   <td class="r mono">{c().closed ? '—' : '↓ ' + bytes(c().down_rate || 0) + '/s'}<span class="sub">↑ {bytes(c().up)} · ↓ {bytes(c().down)}</span></td>
                   <td class="r" title={stateText(c())}>{duration(c().elapsed_ms)}<span class={['sub', { bad: failed(c()) }]}>{stateText(c())}</span></td>
                 </tr>
-              )}</For>
+                <Show when={graph() && selectedConn.get() === c().id}><TraceGraph c={c()} /></Show>
+              </>)}</For>
             </tbody>
           </table>
           <Show when={shown().length < rows().length}><button type="button" id="connection-more" class="more" onClick={() => setLimit(limit() + PAGE)}>{T`Показать ещё ${Math.min(PAGE, rows().length - shown().length)}`}</button></Show>
         </div>
         <Show when={selectedConn.get()}>
-          <Show when={selected()} fallback={<div class="card drawer pad" id="connection-detail">{T('Соединение вытеснено из ограниченной истории.')}</div>}>{c => <Detail c={c()} />}</Show>
+          <Show when={selected()} fallback={<div class="card drawer pad" id="connection-detail">{T('Соединение вытеснено из ограниченной истории.')}</div>}>{c => (
+            <Show when={!folded()} fallback={
+              <button type="button" class="card drawer-tab" id="unfold-detail" title={T('Развернуть панель')} aria-label={T('Развернуть панель')} onClick={() => setFolded(false)}>
+                <span aria-hidden="true">«</span><span class="vert">{c().destination}</span>
+              </button>
+            }><Detail c={c()} /></Show>
+          )}</Show>
         </Show>
       </div>
     </Page>

@@ -285,7 +285,6 @@ export const EN = {
 'Ответ на блокировку': 'Block response',
 ' с': ' s',
 'Проверка ответов (CNAME и IP)': 'Answer check (CNAME and IP)',
-'да': 'yes',
 'Блокировать соединения по sniff-домену': 'Block connections by sniffed domain',
 'Хранение статистики': 'Statistics retention',
 'Каталог данных': 'Data directory',
@@ -437,6 +436,10 @@ export const EN = {
 'сервера': 'servers',
 'включено': 'on',
 'выключено': 'off',
+'Граф трассы. Стрелки влево и вправо сдвигают граф.': 'Trace graph. The left and right arrows move it.',
+'Скрыть граф трассы': 'Hide the trace graph',
+'Свернуть панель': 'Fold the panel',
+'Развернуть панель': 'Unfold the panel',
 };
 
 function saved() {
