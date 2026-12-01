@@ -3,6 +3,7 @@
 //! and the Admin API.
 
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -76,10 +77,12 @@ struct Test {
 
 impl Test {
     async fn start(adblock: &str, skip_final: bool) -> Test {
+        // Tests run side by side, and a list file another one rewrites is read half written.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let list = std::env::temp_dir().join(format!(
-            "ours-adblock-{}-{skip_final}-{}.txt",
+            "ours-adblock-{}-{}.txt",
             std::process::id(),
-            adblock.len()
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::write(&list, "||listed.example^\n").unwrap();
         Test::with_list(adblock, skip_final, list).await
