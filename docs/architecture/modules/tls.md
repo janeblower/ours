@@ -46,7 +46,7 @@ Syntax: [the `tls` block](../../usage/blocks/tls.md), [`certificate`](../../usag
 
 `ours-tls13` (our own TLS 1.3, REALITY, uTLS, kTLS — through `ours-ktls-sys`), `ours-net-sys` (watching
 files), `ours-api`, `ours-codec`, `ours-json`, `rustls`, `tokio-rustls`, `ring`,
-`rustls-native-certs`, `x25519-dalek`, `arc-swap`, `base64` (REALITY keys, base64url).
+`x25519-dalek`, `arc-swap`, `base64` (REALITY keys, base64url).
 
 ## Design
 

@@ -301,12 +301,84 @@ fn same_directory_link(entry: &std::fs::DirEntry) -> bool {
             .is_ok_and(|target| !target.as_os_str().as_encoded_bytes().contains(&b'/'))
 }
 
+/// The bundles distributions keep their roots in, as openssl-probe lists them: the first that
+/// exists is read.
+const SYSTEM_FILES: &[&str] = &[
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/pki/tls/cacert.pem",
+    "/etc/ssl/cert.pem",
+    "/opt/etc/ssl/certs/ca-certificates.crt",
+    "/etc/ssl/certs/cacert.pem",
+];
+const SYSTEM_DIRECTORIES: &[&str] = &[
+    "/etc/ssl/certs",
+    "/etc/pki/tls/certs",
+    "/etc/security/certificates",
+];
+
 fn load_system() -> Vec<CertificateDer<'static>> {
-    let found = rustls_native_certs::load_native_certs();
-    for error in &found.errors {
-        warn!("load system certificates: {error}");
+    system_roots(
+        std::env::var_os("SSL_CERT_FILE"),
+        std::env::var_os("SSL_CERT_DIR"),
+        SYSTEM_FILES,
+        SYSTEM_DIRECTORIES,
+    )
+}
+
+/// The system roots as rustls-native-certs finds them on Linux: `SSL_CERT_FILE` and the
+/// `:`-separated `SSL_CERT_DIR` if either is set, else the first of `files` that exists and every
+/// one of `directories`, not recursed into. Each root once: Debian's directory links to the
+/// certificates its bundle holds. What cannot be read is only warned about.
+fn system_roots(
+    file: Option<std::ffi::OsString>,
+    dirs: Option<std::ffi::OsString>,
+    files: &[&str],
+    directories: &[&str],
+) -> Vec<CertificateDer<'static>> {
+    use std::path::{Path, PathBuf};
+    let dirs: Vec<PathBuf> = dirs
+        .iter()
+        .flat_map(std::env::split_paths)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .collect();
+    let (file, dirs) = if file.is_some() || !dirs.is_empty() {
+        (file.map(PathBuf::from), dirs)
+    } else {
+        let file = files.iter().map(PathBuf::from).find(|file| file.exists());
+        let dirs = directories
+            .iter()
+            .map(PathBuf::from)
+            .filter(|dir| dir.exists());
+        (file, dirs.collect())
+    };
+    let mut found = Vec::new();
+    let mut read = |path: &Path| match std::fs::read(path) {
+        Ok(pem) => found.extend(crate::certificates(&pem)),
+        Err(error) => warn!("load system certificates: {}: {error}", path.display()),
+    };
+    if let Some(file) = &file {
+        read(file);
     }
-    found.certs
+    for dir in &dirs {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                warn!("load system certificates: {}: {error}", dir.display());
+                continue;
+            }
+        };
+        for entry in entries.flatten() {
+            if !same_directory_link(&entry) && entry.path().is_file() {
+                read(&entry.path());
+            }
+        }
+    }
+    found.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
+    found.dedup();
+    found
 }
 
 #[cfg(test)]
@@ -371,6 +443,35 @@ mod tests {
             .expect("another store");
         certificates.set(changed);
         assert!(certificates.verifier().is_none());
+    }
+
+    #[test]
+    fn system_roots_follow_the_environment_else_the_known_places() {
+        let dir = std::env::temp_dir().join(format!("ours-tls-roots-{}", std::process::id()));
+        let certs = dir.join("certs");
+        std::fs::create_dir_all(&certs).unwrap();
+        let pem = |bytes: &str| {
+            format!("-----BEGIN CERTIFICATE-----\n{bytes}\n-----END CERTIFICATE-----\n")
+        };
+        let bundle = dir.join("bundle.pem");
+        std::fs::write(&bundle, pem("AQID") + &pem("BAUG")).unwrap();
+        std::fs::write(certs.join("a.pem"), pem("AQID") + &pem("BwgJ")).unwrap();
+        std::fs::write(certs.join("junk"), "not a certificate").unwrap();
+        std::os::unix::fs::symlink("a.pem", certs.join("1a2b3c4d.0")).unwrap();
+        let path = |path: &std::path::Path| path.to_str().unwrap().to_string();
+        let (bundle, certs) = (path(&bundle), path(&certs));
+
+        let missing = path(&dir.join("missing"));
+        let files = [missing.as_str(), bundle.as_str()];
+        let directories = [certs.as_str(), missing.as_str()];
+        assert_eq!(system_roots(None, None, &files, &directories).len(), 3);
+        let only_file = system_roots(Some(bundle.clone().into()), None, &[], &directories);
+        assert_eq!(only_file.len(), 2);
+        let dirs = format!("{missing}:{certs}:");
+        let only_dirs = system_roots(None, Some(dirs.into()), &files, &directories);
+        assert_eq!(only_dirs.len(), 2);
+        assert!(system_roots(None, None, &[missing.as_str()], &[]).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

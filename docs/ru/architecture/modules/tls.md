@@ -46,7 +46,7 @@ TLS так, как sing-box 1.14.4 собирает его из опций (`com
 
 `ours-tls13` (свой TLS 1.3, REALITY, uTLS, kTLS — через `ours-ktls-sys`), `ours-net-sys` (слежение за
 файлами), `ours-api`, `ours-codec`, `ours-json`, `rustls`, `tokio-rustls`, `ring`,
-`rustls-native-certs`, `x25519-dalek`, `arc-swap`, `base64` (ключи REALITY, base64url).
+`x25519-dalek`, `arc-swap`, `base64` (ключи REALITY, base64url).
 
 ## Устройство
 

@@ -23,7 +23,6 @@ arc-swap = { workspace = true, optional = true }
 ours-tls13.workspace = true
 ring = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
-rustls-native-certs = { workspace = true, optional = true }
 tokio.workspace = true
 tokio-rustls = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true, default-features = false, features = ["std"] }
@@ -47,7 +46,7 @@ workspace = true
 
 [features]
 default = ["implementation"]
-implementation = ["dep:arc-swap", "dep:ring", "dep:rustls", "dep:rustls-native-certs", "ours-tls13/implementation", "dep:tokio-rustls", "dep:tracing", "dep:x25519-dalek", "dep:base64"]
+implementation = ["dep:arc-swap", "dep:ring", "dep:rustls", "ours-tls13/implementation", "dep:tokio-rustls", "dep:tracing", "dep:x25519-dalek", "dep:base64"]
 unstable-ktls = ["implementation", "ours-tls13/unstable-ktls"]
 quic = ["implementation", "dep:ours-quic"]
 
