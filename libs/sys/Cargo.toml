@@ -1,0 +1,21 @@
+[package]
+name = "ours-sys"
+description = "The system calls of ours that need unsafe code and that neither rustix nor socket2 offer: raw socket options, receiving with control messages, recvmmsg and another thread's CPU clock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
+
+# The workspace forbids unsafe code; this crate holds the calls that cannot do without it.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"

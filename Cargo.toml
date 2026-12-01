@@ -101,6 +101,7 @@ ours-net-info = { path = "libs/net-info" }
 ours-auto-nft = { path = "crates/auto-nft" }
 ours-wireguard = { default-features = false, path = "libs/wireguard" }
 ours-tun-sys = { path = "libs/tun-sys" }
+ours-sys = { path = "libs/sys" }
 arc-swap = "1.9"
 saphyr-parser = "0.4"
 base64 = "0.23"
