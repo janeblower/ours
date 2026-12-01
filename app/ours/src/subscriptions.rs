@@ -147,6 +147,10 @@ pub fn check_fetch(
             .map(|tls| ours_tls_options::Tls::clone(&tls))
             .ok_or("the certificate store is not built in")?,
         cache: None,
+        clock: instance
+            .service::<ours_clock::Clock>()
+            .map(|clock| ours_clock::Clock::clone(&clock))
+            .unwrap_or_default(),
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

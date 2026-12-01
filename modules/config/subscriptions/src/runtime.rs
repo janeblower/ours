@@ -71,7 +71,7 @@ fn warnings(store: &Store, subscriptions: &[Subscription]) -> Vec<String> {
 /// saved of its URL.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the update time is persisted and compared with file times, the host's wall time"
+    reason = "read before the instance and its clock are built; the file is read again by it"
 )]
 fn initial(subscription: &Subscription, cache: Option<&CacheFileOptions>) -> Held {
     let mut held = Held {
@@ -152,14 +152,11 @@ pub fn read(content: &[u8], supported: &dyn Fn(&str) -> bool) -> Result<Parsed, 
 
 /// Takes in content read or downloaded now, and with it what `update` sets. Says whether the
 /// servers changed; content that fails to read leaves the servers as they were.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the update time is persisted and compared with file times, the host's wall time"
-)]
 fn take_in(
     store: &Store,
     subscription: &Subscription,
     content: &[u8],
+    now: SystemTime,
     update: impl FnOnce(&mut Status),
 ) -> Result<bool, String> {
     let parsed = parse(content);
@@ -170,7 +167,7 @@ fn take_in(
     match parsed {
         Ok((servers, groups, format, skipped)) => {
             update(&mut held.status);
-            held.status.updated = Some(SystemTime::now());
+            held.status.updated = Some(now);
             held.status.error = None;
             held.status.format = format;
             held.status.skipped = skipped;
@@ -357,6 +354,8 @@ pub struct Reach {
     pub dns: Option<Arc<DnsCell>>,
     pub tls: Tls,
     pub cache: Option<CacheFileOptions>,
+    /// What dates the updates.
+    pub clock: ours_clock::Clock,
 }
 
 /// A connection made directly, as a rule-set without `via` makes it.
@@ -545,6 +544,7 @@ impl ours_api::Unit for Follow {
             dns: Some(Arc::clone(build.dns)),
             tls: Tls::of(build.services)?,
             cache: ours_config::options::file_options(build.sections),
+            clock: ours_config::options::clock(build.services),
         };
         build.services.insert(Arc::clone(&self.manager));
         Ok(Box::new(Next {
@@ -598,8 +598,9 @@ async fn follow(
                 }
                 match std::fs::read(path)
                     .map_err(|error| format!("read {path}: {error}"))
-                    .and_then(|content| take_in(&store, &subscription, &content, |_| {}))
-                {
+                    .and_then(|content| {
+                        take_in(&store, &subscription, &content, reach.clock.now(), |_| {})
+                    }) {
                     Ok(true) => {
                         info!("subscription `{name}`: servers changed");
                         let _ = changed.try_send(());
@@ -715,10 +716,6 @@ pub async fn get(
 
 /// Downloads a subscription and takes it in, saving it in the cache file. Says whether the
 /// servers changed.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the update time is persisted and compared with file times, the host's wall time"
-)]
 async fn download(
     store: &Store,
     subscription: &Subscription,
@@ -741,7 +738,7 @@ async fn download(
         }
     };
     let downloaded = get(subscription, reach, &etag, &last_modified).await?;
-    let now = SystemTime::now();
+    let now = reach.clock.now();
     let Source::Remote(url) = &subscription.source else {
         return Ok(false);
     };
@@ -760,7 +757,7 @@ async fn download(
         }
         return Ok(false);
     };
-    let changed = take_in(store, subscription, &content, |status| {
+    let changed = take_in(store, subscription, &content, now, |status| {
         status.etag = downloaded.etag.clone();
         status.last_modified = downloaded.last_modified.clone();
         status.userinfo = downloaded.userinfo.clone();

@@ -1520,6 +1520,7 @@ dependencies = [
  "crc32fast",
  "getrandom 0.4.3",
  "ours-api",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-http",
