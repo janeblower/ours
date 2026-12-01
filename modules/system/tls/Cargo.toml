@@ -49,7 +49,7 @@ workspace = true
 default = ["implementation"]
 implementation = ["dep:arc-swap", "dep:ring", "dep:rustls", "dep:rustls-native-certs", "ours-tls13/implementation", "dep:tokio-rustls", "dep:tracing", "dep:x25519-dalek", "dep:base64"]
 unstable-ktls = ["implementation", "ours-tls13/unstable-ktls"]
-quic = ["dep:ours-quic"]
+quic = ["implementation", "dep:ours-quic"]
 
 [[test]]
 name = "ktls"

@@ -10,7 +10,7 @@ TLS так, как sing-box 1.14.4 собирает его из опций (`com
 |---|---|
 | Крейт | `ours-mod-tls`, `modules/system/tls` |
 | Feature бинарника | модуль всегда в списке; `tls` → `ours-mod-tls/implementation`, `unstable-ktls` → `ours-mod-tls/unstable-ktls`; `hysteria`, `hysteria2`, `tuic`, `dns-quic`, `dns-h3`, `transport-xhttp` → `ours-mod-tls/quic` |
-| Features крейта | `implementation` (rustls, ring, `ours-tls13/implementation`, …), `unstable-ktls` (+ `ours-tls13/unstable-ktls`), `quic` (`ours-quic`: TLS для QUIC, вместе с `implementation`) |
+| Features крейта | `implementation` (rustls, ring, `ours-tls13/implementation`, …), `unstable-ktls` (+ `ours-tls13/unstable-ktls`), `quic` (`ours-quic`: TLS для QUIC; включает `implementation`) |
 
 ## `requires`
 

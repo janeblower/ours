@@ -10,7 +10,7 @@ downloads, servers for inbounds, the root store. rustls with ring; our own TLS 1
 |---|---|
 | Crate | `ours-mod-tls`, `modules/system/tls` |
 | Binary feature | the module is always in the list; `tls` → `ours-mod-tls/implementation`, `unstable-ktls` → `ours-mod-tls/unstable-ktls`; `hysteria`, `hysteria2`, `tuic`, `dns-quic`, `dns-h3`, `transport-xhttp` → `ours-mod-tls/quic` |
-| Crate features | `implementation` (rustls, ring, `ours-tls13/implementation`, …), `unstable-ktls` (+ `ours-tls13/unstable-ktls`), `quic` (`ours-quic`: QUIC TLS, with `implementation`) |
+| Crate features | `implementation` (rustls, ring, `ours-tls13/implementation`, …), `unstable-ktls` (+ `ours-tls13/unstable-ktls`), `quic` (`ours-quic`: QUIC TLS; turns on `implementation`) |
 
 ## `requires`
 
