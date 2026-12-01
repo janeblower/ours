@@ -35,12 +35,18 @@ pub(crate) struct Test {
     idle: Duration,
     ranking: Ranking,
     /// What a member outside the choice must be sooner by, in milliseconds.
-    #[cfg_attr(not(feature = "probe"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "probe"),
+        allow(dead_code, reason = "only the prober reads it")
+    )]
     tolerance: u16,
     /// Probes in a row a member that failed must answer.
     recovery: u16,
     /// How many of the best members are chosen.
-    #[cfg_attr(not(feature = "probe"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "probe"),
+        allow(dead_code, reason = "only the prober reads it")
+    )]
     pick: usize,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -54,7 +60,10 @@ pub(crate) struct Health {
     failed: bool,
     successes: u16,
     /// The last probes, the newest last; as many as the ranking reads.
-    #[cfg_attr(not(feature = "probe"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "probe"),
+        allow(dead_code, reason = "only the prober reads it")
+    )]
     history: VecDeque<Option<u16>>,
 }
 /// The members connections go to now, the best first.
@@ -78,7 +87,10 @@ pub(crate) struct Inner {
     persistent_tag: AtomicBool,
     manual_choice: AtomicBool,
     epoch: Arc<Epoch>,
-    #[cfg_attr(not(feature = "probe"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "probe"),
+        allow(dead_code, reason = "only the prober reads it")
+    )]
     tls: Tls,
     delays: Mutex<Delays>,
     health: Mutex<BTreeMap<String, Health>>,
@@ -87,9 +99,15 @@ pub(crate) struct Inner {
     stop: watch::Sender<bool>,
     last_active: Mutex<Instant>,
     next: Mutex<Instant>,
-    #[cfg_attr(not(feature = "probe"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "probe"),
+        allow(dead_code, reason = "only the prober reads it")
+    )]
     probing: AtomicBool,
-    #[cfg_attr(not(feature = "probe"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "probe"),
+        allow(dead_code, reason = "only the prober reads it")
+    )]
     waiters: Mutex<Vec<oneshot::Sender<Result<Delays, String>>>>,
     prober: Option<Arc<probe::Prober>>,
 }

@@ -61,7 +61,13 @@ impl Spreader {
     }
 
     /// `pick` members at most are shared among; one needs no sharing whatever `spread` says.
-    #[cfg_attr(not(feature = "probe"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "probe"),
+        allow(
+            dead_code,
+            reason = "only groups that probe share among several members"
+        )
+    )]
     pub fn new(spread: Spread, pick: usize) -> Spreader {
         if pick <= 1 {
             return Spreader::first();
