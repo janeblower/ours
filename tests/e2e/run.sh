@@ -58,6 +58,11 @@ expect() {
 	shift 2
 	if got=$(on "$@" 2>&1) && [ "$got" = "$want" ]; then
 		echo "  ok   $name"
+	# sing's udpnat2 can drop the first packet of a new flow: NewPacket queues it after
+	# SetHandler has drained the queue. The references get one more try at a UDP check.
+	elif [ "$PROXY" != ours ] && case "$*" in *UDP4:*) true ;; *) false ;; esac &&
+		got=$(on "$@" 2>&1) && [ "$got" = "$want" ]; then
+		echo "  ok   $name (second try: $PROXY lost the first packet)"
 	else
 		echo "  FAIL $name: want '$want', got '$got'"
 		failed=1
