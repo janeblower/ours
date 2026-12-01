@@ -412,3 +412,22 @@ fn services_for(certificates: &std::sync::Arc<ours_mod_tls::Certificates>) -> ou
     ours_config::dial::publish(&mut services, std::sync::Arc::new(ours_mod_dial::Factory));
     services
 }
+
+/// Once the bytes past the head are out, the tunnel reads and writes as the TLS under it does, so
+/// the relay opens and seals records in place instead of copying them through.
+#[test]
+fn a_drained_tunnel_keeps_the_forms_under_it() {
+    use ours_api::Stream;
+    use ours_api::stream::{ReadForm, WriteForm};
+    use ours_testkit::forms::{Reads, Writes, stream};
+
+    let (inner, _peer, _calls) = stream(Reads::Ranges, Writes::Records { fill: true }, 1024);
+    let mut tunnel = Stream::Spliced(Box::new(ours_proto::http::Buffered::new(
+        b"x".to_vec(),
+        inner,
+    )));
+    assert!(matches!(tunnel.read_form(), ReadForm::Copy));
+    assert_eq!(tunnel.take_read_pending(), b"x");
+    assert!(matches!(tunnel.read_form(), ReadForm::Ranges(_)));
+    assert!(matches!(tunnel.write_form(), WriteForm::Records(_)));
+}

@@ -1,6 +1,6 @@
-//! A stream that first gives back the bytes already read from it, and then lets the relay splice
-//! through it: the bytes read past a `CONNECT` head belong in front of the tunnel, and once they
-//! are out the connection is the socket the kernel can move data over.
+//! A stream that first gives back the bytes already read from it, and then is the stream under it
+//! to the relay: the bytes read past a `CONNECT` head belong in front of the tunnel, and once they
+//! are out the relay splices the socket or opens and seals TLS records in place.
 
 use std::io;
 use std::pin::Pin;
@@ -68,11 +68,15 @@ impl AsyncWrite for Buffered {
 }
 
 impl Splice for Buffered {
+    fn copy_buffer_size(&self) -> Option<usize> {
+        self.inner.copy_buffer_size()
+    }
+
     fn read_form(&mut self) -> ReadForm<'_> {
         if self.read < self.prefix.len() {
             return ReadForm::Copy;
         }
-        self.inner.read_form().raw_only()
+        self.inner.read_form()
     }
 
     fn take_read_pending(&mut self) -> Vec<u8> {
@@ -85,7 +89,7 @@ impl Splice for Buffered {
     }
 
     fn write_form(&mut self) -> WriteForm<'_> {
-        self.inner.write_form().raw_only()
+        self.inner.write_form()
     }
 
     fn take_write_head(&mut self) -> Vec<u8> {
