@@ -60,19 +60,14 @@ pub fn decode_outbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::c
     Ok(decoded)
 }
 
-pub const MODULE: ours_api::Module = ours_api::Module {
-    name: "vless",
+pub const INBOUND: ours_api::Module = ours_api::Module {
+    name: "vless-inbound",
     requires: REQUIRES,
     provides: &[
         ours_api::Provide::Blocks {
             section: "inbounds",
             key: "vless",
             blocks: BLOCKS,
-        },
-        ours_api::Provide::Blocks {
-            section: "outbounds",
-            key: "vless",
-            blocks: OUTBOUND_BLOCKS,
         },
         ours_api::Provide::Schema {
             name: "inbounds.vless",
@@ -89,6 +84,18 @@ pub const MODULE: ours_api::Module = ours_api::Module {
             key: "vless",
             decode: inbound::decode,
             build: |tag, blocks, cx| build_inbound(tag, blocks.protocol()?, blocks, cx.services),
+        },
+    ],
+};
+
+pub const OUTBOUND: ours_api::Module = ours_api::Module {
+    name: "vless-outbound",
+    requires: REQUIRES,
+    provides: &[
+        ours_api::Provide::Blocks {
+            section: "outbounds",
+            key: "vless",
+            blocks: OUTBOUND_BLOCKS,
         },
         ours_api::Provide::Schema {
             name: "outbounds.vless",

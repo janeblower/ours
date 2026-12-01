@@ -8,7 +8,7 @@ Shadowsocks: legacy AEAD и методы 2022 из sing-box 1.14.4, inbound и o
 | | |
 |---|---|
 | Крейт | `ours-mod-shadowsocks`, `modules/protocols/shadowsocks` |
-| Feature бинарника | `shadowsocks` |
+| Features бинарника | `shadowsocks-inbound`, `shadowsocks-outbound` (`shadowsocks` включает обе) |
 | Features крейта | `mux` (блок `mux`), `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` — включают `mux` и гейтят только код крейта (`ours-mod-mux` включают `mux-*` бинарника), `v2ray-plugin` (плагин `v2ray-plugin`; его сессия mux.cool — своя, `ours-wire/cool`); все по умолчанию |
 
 ## `requires`

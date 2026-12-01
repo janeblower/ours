@@ -18,7 +18,8 @@ static LIST: &[Module] = &[
     ours_mod_dial::MODULE,
     ours_mod_tls::MODULE,
     ours_mod_cache::MODULE,
-    ours_mod_direct::MODULE,
+    ours_mod_direct::INBOUND,
+    ours_mod_direct::OUTBOUND,
 ];
 
 static MODULES: LazyLock<Modules> = LazyLock::new(|| Modules::new(LIST).unwrap());

@@ -136,15 +136,10 @@ pub fn decode_inbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::co
     ours_config::decode_members::<ours_config::options::DirectInboundOptions>(members, node.span)
 }
 
-pub const MODULE: ours_api::Module = ours_api::Module {
-    name: "direct",
+pub const INBOUND: ours_api::Module = ours_api::Module {
+    name: "direct-inbound",
     requires: &["dial"],
     provides: &[
-        ours_api::Provide::Blocks {
-            section: "outbounds",
-            key: "direct",
-            blocks: &["dial"],
-        },
         ours_api::Provide::Schema {
             name: "inbounds.direct",
             schema: |_| {
@@ -160,6 +155,18 @@ pub const MODULE: ours_api::Module = ours_api::Module {
             key: "direct",
             decode: decode_inbound,
             build: |tag, blocks, cx| build_inbound(tag, blocks.protocol()?, cx.services),
+        },
+    ],
+};
+
+pub const OUTBOUND: ours_api::Module = ours_api::Module {
+    name: "direct-outbound",
+    requires: &["dial"],
+    provides: &[
+        ours_api::Provide::Blocks {
+            section: "outbounds",
+            key: "direct",
+            blocks: &["dial"],
         },
         ours_api::Provide::Schema {
             name: "outbounds.direct",

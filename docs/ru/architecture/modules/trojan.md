@@ -9,7 +9,7 @@ Trojan (sing-box `protocol/trojan` и сервис `transport/trojan`): TLS вс
 | | |
 |---|---|
 | Крейт | `ours-mod-trojan`, `modules/protocols/trojan` |
-| Feature бинарника | `trojan` (включает `tls`) |
+| Features бинарника | `trojan-inbound`, `trojan-outbound` (`trojan` включает обе) (включает `tls`) |
 | Features крейта | `tls` (один `cfg` в `src/`), `unstable-ktls` — TLS тестов (`ours-mod-tls`, dev-зависимость); `mux` — блок `mux`; `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` — включают `mux` и гейтят только код крейта (мультиплексоры `ours-mod-mux` включают `mux-*` бинарника); мультиплексированию trojan-go нужна `mux-smux`; бинарник подключает крейт без default features |
 
 ## `requires`

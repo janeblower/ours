@@ -9,7 +9,7 @@ as application data records (v2) or as records with a running HMAC (v3).
 | | |
 |---|---|
 | Crate | `ours-mod-shadowtls`, `modules/protocols/shadowtls` |
-| Binary feature | `shadowtls` (enables `tls`) |
+| Binary features | `shadowtls-inbound`, `shadowtls-outbound` (`shadowtls` enables both) (enables `tls`) |
 | Crate features | none |
 
 ## `requires`

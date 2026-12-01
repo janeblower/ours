@@ -9,7 +9,7 @@ TCP-соединение или UDP-сессию и QUIC-датаграммы д
 | | |
 |---|---|
 | Крейт | `ours-mod-hysteria`, `modules/protocols/hysteria` |
-| Feature бинарника | `hysteria` (включает `tls` и `ours-mod-tls/quic`) |
+| Features бинарника | `hysteria-inbound`, `hysteria-outbound` (`hysteria` включает обе) (включает `tls` и `ours-mod-tls/quic`) |
 | Features крейта | нет |
 
 ## `requires`

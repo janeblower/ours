@@ -9,7 +9,7 @@ inside a stream.
 | | |
 |---|---|
 | Crate | `ours-mod-anytls`, `modules/protocols/anytls` |
-| Binary feature | `anytls` (enables `tls`) |
+| Binary features | `anytls-inbound`, `anytls-outbound` (`anytls` enables both) (enables `tls`) |
 | Crate features | none |
 
 ## `requires`

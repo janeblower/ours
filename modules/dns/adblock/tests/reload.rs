@@ -21,7 +21,8 @@ static LIST: &[Module] = &[
     ours_mod_cache::MODULE,
     ours_mod_router::MODULE,
     ours_mod_dns::MODULE,
-    ours_mod_direct::MODULE,
+    ours_mod_direct::INBOUND,
+    ours_mod_direct::OUTBOUND,
     ours_mod_adblock::MODULE,
 ];
 static MODULES: LazyLock<Modules> = LazyLock::new(|| Modules::new(LIST).unwrap());

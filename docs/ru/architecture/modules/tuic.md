@@ -9,7 +9,7 @@ TUIC v5 (sing-box `protocol/tuic` над `sing-quic/tuic`): QUIC-соедине�
 | | |
 |---|---|
 | Крейт | `ours-mod-tuic`, `modules/protocols/tuic` |
-| Feature бинарника | `tuic` (включает `tls` и `ours-mod-tls/quic`) |
+| Features бинарника | `tuic-inbound`, `tuic-outbound` (`tuic` включает обе) (включает `tls` и `ours-mod-tls/quic`) |
 | Features крейта | нет |
 
 ## `requires`

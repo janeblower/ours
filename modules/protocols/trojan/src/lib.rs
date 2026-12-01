@@ -74,19 +74,14 @@ const OUTBOUND_BLOCKS: &[&str] = &["tls", "transport", "mux", "dial"];
 #[cfg(not(feature = "mux"))]
 const OUTBOUND_BLOCKS: &[&str] = &["tls", "transport", "dial"];
 
-pub const MODULE: ours_api::Module = ours_api::Module {
-    name: "trojan",
+pub const INBOUND: ours_api::Module = ours_api::Module {
+    name: "trojan-inbound",
     requires: REQUIRES,
     provides: &[
         ours_api::Provide::Blocks {
             section: "inbounds",
             key: "trojan",
             blocks: BLOCKS,
-        },
-        ours_api::Provide::Blocks {
-            section: "outbounds",
-            key: "trojan",
-            blocks: OUTBOUND_BLOCKS,
         },
         ours_api::Provide::Schema {
             name: "inbounds.trojan",
@@ -104,6 +99,18 @@ pub const MODULE: ours_api::Module = ours_api::Module {
             key: "trojan",
             decode: decode_inbound,
             build: |tag, blocks, cx| build_inbound(tag, blocks.protocol()?, blocks, cx.services),
+        },
+    ],
+};
+
+pub const OUTBOUND: ours_api::Module = ours_api::Module {
+    name: "trojan-outbound",
+    requires: REQUIRES,
+    provides: &[
+        ours_api::Provide::Blocks {
+            section: "outbounds",
+            key: "trojan",
+            blocks: OUTBOUND_BLOCKS,
         },
         ours_api::Provide::Schema {
             name: "outbounds.trojan",

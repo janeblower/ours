@@ -9,7 +9,7 @@ TCP и UDP, как `protocol/socks` sing-box 1.14.4 над `sing/protocol/socks`
 | | |
 |---|---|
 | Крейт | `ours-mod-socks`, `modules/protocols/socks` |
-| Feature бинарника | `socks` |
+| Features бинарника | `socks-inbound`, `socks-outbound` (`socks` включает обе) |
 | Features крейта | нет |
 
 ## `requires`

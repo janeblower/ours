@@ -10,7 +10,7 @@ ordinary HTTP/3 server (masquerade).
 | | |
 |---|---|
 | Crate | `ours-mod-hysteria2`, `modules/protocols/hysteria2` |
-| Binary feature | `hysteria2` (enables `tls` and `ours-mod-tls/quic`) |
+| Binary features | `hysteria2-inbound`, `hysteria2-outbound` (`hysteria2` enables both) (enables `tls` and `ours-mod-tls/quic`) |
 | Crate features | none |
 
 ## `requires`

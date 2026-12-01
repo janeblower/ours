@@ -9,7 +9,7 @@ ShadowTLS (sing-box `protocol/shadowtls` над `sing-shadowtls`): TLS-руко�
 | | |
 |---|---|
 | Крейт | `ours-mod-shadowtls`, `modules/protocols/shadowtls` |
-| Feature бинарника | `shadowtls` (включает `tls`) |
+| Features бинарника | `shadowtls-inbound`, `shadowtls-outbound` (`shadowtls` включает обе) (включает `tls`) |
 | Features крейта | нет |
 
 ## `requires`

@@ -8,7 +8,7 @@ Shadowsocks: the legacy AEAD and 2022 methods from sing-box 1.14.4, inbound and 
 | | |
 |---|---|
 | Crate | `ours-mod-shadowsocks`, `modules/protocols/shadowsocks` |
-| Binary feature | `shadowsocks` |
+| Binary features | `shadowsocks-inbound`, `shadowsocks-outbound` (`shadowsocks` enables both) |
 | Crate features | `mux` (the `mux` block), `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` — enable `mux` and gate only the crate's own code (the binary's `mux-*` switch on `ours-mod-mux`), `v2ray-plugin` (the `v2ray-plugin` plugin; its mux.cool session is its own, `ours-wire/cool`); all on by default |
 
 ## `requires`

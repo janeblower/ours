@@ -10,7 +10,7 @@ outbound HTTP/1.1 `CONNECT`-клиент через вышестоящий пр�
 | | |
 |---|---|
 | Крейт | `ours-mod-http`, `modules/protocols/http` |
-| Feature бинарника | `http` |
+| Features бинарника | `http-inbound`, `http-outbound` (`http` включает обе) |
 | Features крейта | `tls`, `unstable-ktls` — только TLS тестов (`ours-mod-tls`, dev-зависимость); бинарник подключает крейт без них |
 
 ## `requires`

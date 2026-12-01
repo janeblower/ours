@@ -9,7 +9,7 @@ and UDP — as QUIC datagrams (`native`) or as a unidirectional stream per packe
 | | |
 |---|---|
 | Crate | `ours-mod-tuic`, `modules/protocols/tuic` |
-| Binary feature | `tuic` (enables `tls` and `ours-mod-tls/quic`) |
+| Binary features | `tuic-inbound`, `tuic-outbound` (`tuic` enables both) (enables `tls` and `ours-mod-tls/quic`) |
 | Crate features | none |
 
 ## `requires`

@@ -39,19 +39,14 @@ pub fn decode_outbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::c
     ours_config::decode_members::<options::AnyTLSOutboundOptions>(members, node.span)
 }
 
-pub const MODULE: ours_api::Module = ours_api::Module {
-    name: "anytls",
+pub const INBOUND: ours_api::Module = ours_api::Module {
+    name: "anytls-inbound",
     requires: &["dial", "tls"],
     provides: &[
         ours_api::Provide::Blocks {
             section: "inbounds",
             key: "anytls",
             blocks: &["tls"],
-        },
-        ours_api::Provide::Blocks {
-            section: "outbounds",
-            key: "anytls",
-            blocks: &["tls", "dial"],
         },
         ours_api::Provide::Schema {
             name: "inbounds.anytls",
@@ -61,6 +56,18 @@ pub const MODULE: ours_api::Module = ours_api::Module {
             key: "anytls",
             decode: decode_inbound,
             build: |tag, blocks, cx| build_inbound(tag, blocks.protocol()?, blocks, cx.services),
+        },
+    ],
+};
+
+pub const OUTBOUND: ours_api::Module = ours_api::Module {
+    name: "anytls-outbound",
+    requires: &["dial", "tls"],
+    provides: &[
+        ours_api::Provide::Blocks {
+            section: "outbounds",
+            key: "anytls",
+            blocks: &["tls", "dial"],
         },
         ours_api::Provide::Schema {
             name: "outbounds.anytls",

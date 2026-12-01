@@ -88,19 +88,14 @@ const OUTBOUND_BLOCKS: &[&str] = &["dial", "mux"];
 #[cfg(not(feature = "mux"))]
 const OUTBOUND_BLOCKS: &[&str] = &["dial"];
 
-pub const MODULE: ours_api::Module = ours_api::Module {
-    name: "shadowsocks",
+pub const INBOUND: ours_api::Module = ours_api::Module {
+    name: "shadowsocks-inbound",
     requires: REQUIRES,
     provides: &[
         ours_api::Provide::Blocks {
             section: "inbounds",
             key: "shadowsocks",
             blocks: BLOCKS,
-        },
-        ours_api::Provide::Blocks {
-            section: "outbounds",
-            key: "shadowsocks",
-            blocks: OUTBOUND_BLOCKS,
         },
         ours_api::Provide::Schema {
             name: "inbounds.shadowsocks",
@@ -115,6 +110,18 @@ pub const MODULE: ours_api::Module = ours_api::Module {
             key: "shadowsocks",
             decode: ours_config::listener_with_users::<crate::options::ShadowsocksInboundOptions>,
             build: |tag, blocks, cx| build_inbound(tag, blocks.protocol()?, blocks, cx.services),
+        },
+    ],
+};
+
+pub const OUTBOUND: ours_api::Module = ours_api::Module {
+    name: "shadowsocks-outbound",
+    requires: REQUIRES,
+    provides: &[
+        ours_api::Provide::Blocks {
+            section: "outbounds",
+            key: "shadowsocks",
+            blocks: OUTBOUND_BLOCKS,
         },
         ours_api::Provide::Schema {
             name: "outbounds.shadowsocks",

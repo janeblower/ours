@@ -10,7 +10,7 @@ Hysteria2 (sing-box `protocol/hysteria2` над `sing-quic/hysteria2`): QUIC-с�
 | | |
 |---|---|
 | Крейт | `ours-mod-hysteria2`, `modules/protocols/hysteria2` |
-| Feature бинарника | `hysteria2` (включает `tls` и `ours-mod-tls/quic`) |
+| Features бинарника | `hysteria2-inbound`, `hysteria2-outbound` (`hysteria2` включает обе) (включает `tls` и `ours-mod-tls/quic`) |
 | Features крейта | нет |
 
 ## `requires`

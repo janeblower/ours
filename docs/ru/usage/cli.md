@@ -330,6 +330,6 @@ FATAL config.yaml: 6:3: outbound `proxy`: a `tls` block is required
 
 Бинарь собирается из модулей по features. Если в конфигурации встречается то, чего в этой сборке
 нет, загрузка завершается ошибкой с именем feature, например
-``inbound type `tuic` is not built in (feature `tuic`)``. Без feature `api` флаг `--dashboard`
+``inbound type `tuic` is not built in (feature `tuic-inbound`)``. Без feature `api` флаг `--dashboard`
 завершает запуск ошибкой, без `auto-nft` — `auto_nft` у входа `tproxy`, без `clients` — `ours client`,
 без `tools` — `ours tools`, без `rule-set-binary` и `rule-set-local` — `ours rule-set`.

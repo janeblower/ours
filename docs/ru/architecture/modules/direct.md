@@ -9,7 +9,7 @@ Outbound `direct` соединяется с назначением сам: до�
 | | |
 |---|---|
 | Крейт | `ours-mod-direct`, `modules/protocols/direct` |
-| Feature бинарника | `direct` |
+| Features бинарника | `direct-inbound`, `direct-outbound` (`direct` включает обе) |
 | Features крейта | нет |
 
 ## `requires`

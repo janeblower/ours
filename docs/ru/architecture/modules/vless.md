@@ -9,7 +9,7 @@ encryption Xray и мультиплексирование sing-mux.
 | | |
 |---|---|
 | Крейт | `ours-mod-vless`, `modules/protocols/vless` |
-| Feature бинарника | `vless`; `mux-cool` → `ours-mod-vless/mux-cool`; `vlessenc` → `ours-mod-vless/vlessenc`; `mux-*` → одноимённая feature `ours-mod-vless` + модуль `mux` (`mux-xray` — клиент mux.cool) |
+| Features бинарника | `vless-inbound`, `vless-outbound` (`vless` включает обе); `mux-cool` → `ours-mod-vless/mux-cool`; `vlessenc` → `ours-mod-vless/vlessenc`; `mux-*` → одноимённая feature `ours-mod-vless` + модуль `mux` (`mux-xray` — клиент mux.cool) |
 | Features крейта | `mux` (блок `mux`), `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` — включают `mux` и гейтят только код крейта (`mux-xray` — `ours-wire/cool`; `ours-mod-mux` включают `mux-*` бинарника), `vlessenc` (`ours-vlessenc`), `mux-cool`, `tls` (реализация `ours-mod-tls` тестов), `unstable-ktls` (`ours-mod-tls` тестов) |
 
 ## `requires`

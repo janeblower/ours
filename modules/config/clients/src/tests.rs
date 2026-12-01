@@ -14,9 +14,12 @@ fn config(text: &str) -> Config {
         ours_mod_transport_ws::MODULE,
         // `vless` requires it whenever the workspace's features turn its `mux` on.
         ours_mod_mux::MODULE,
-        ours_mod_vless::MODULE,
-        ours_mod_hysteria2::MODULE,
-        ours_mod_tuic::MODULE,
+        ours_mod_vless::INBOUND,
+        ours_mod_vless::OUTBOUND,
+        ours_mod_hysteria2::INBOUND,
+        ours_mod_hysteria2::OUTBOUND,
+        ours_mod_tuic::INBOUND,
+        ours_mod_tuic::OUTBOUND,
         ours_mod_wireguard::MODULE,
         MODULE,
     ];

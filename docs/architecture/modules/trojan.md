@@ -9,7 +9,7 @@ then the SHA-224 of the password in hex, CRLF, the command, the destination, CRL
 | | |
 |---|---|
 | Crate | `ours-mod-trojan`, `modules/protocols/trojan` |
-| Binary feature | `trojan` (enables `tls`) |
+| Binary features | `trojan-inbound`, `trojan-outbound` (`trojan` enables both) (enables `tls`) |
 | Crate features | `tls` (one `cfg` in `src/`), `unstable-ktls` — the TLS of the tests (`ours-mod-tls`, a dev-dependency); `mux` — the `mux` block; `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` — enable `mux` and gate only the crate's own code (the binary's `mux-*` switch on the multiplexers of `ours-mod-mux`); trojan-go multiplexing needs `mux-smux`; the binary links the crate without default features |
 
 ## `requires`

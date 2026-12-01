@@ -48,26 +48,42 @@ const LIST: &[Module] = &[
     ours_mod_adblock::MODULE,
     #[cfg(feature = "group")]
     ours_mod_group::MODULE,
-    #[cfg(feature = "anytls")]
-    ours_mod_anytls::MODULE,
+    #[cfg(feature = "anytls-inbound")]
+    ours_mod_anytls::INBOUND,
+    #[cfg(feature = "anytls-outbound")]
+    ours_mod_anytls::OUTBOUND,
     #[cfg(feature = "block")]
     ours_mod_block::MODULE,
-    #[cfg(feature = "direct")]
-    ours_mod_direct::MODULE,
-    #[cfg(feature = "http")]
-    ours_mod_http::MODULE,
-    #[cfg(feature = "hysteria")]
-    ours_mod_hysteria::MODULE,
-    #[cfg(feature = "hysteria2")]
-    ours_mod_hysteria2::MODULE,
+    #[cfg(feature = "direct-inbound")]
+    ours_mod_direct::INBOUND,
+    #[cfg(feature = "direct-outbound")]
+    ours_mod_direct::OUTBOUND,
+    #[cfg(feature = "http-inbound")]
+    ours_mod_http::INBOUND,
+    #[cfg(feature = "http-outbound")]
+    ours_mod_http::OUTBOUND,
+    #[cfg(feature = "hysteria-inbound")]
+    ours_mod_hysteria::INBOUND,
+    #[cfg(feature = "hysteria-outbound")]
+    ours_mod_hysteria::OUTBOUND,
+    #[cfg(feature = "hysteria2-inbound")]
+    ours_mod_hysteria2::INBOUND,
+    #[cfg(feature = "hysteria2-outbound")]
+    ours_mod_hysteria2::OUTBOUND,
     #[cfg(feature = "mtproto")]
     ours_mod_mtproto::MODULE,
-    #[cfg(feature = "shadowsocks")]
-    ours_mod_shadowsocks::MODULE,
-    #[cfg(feature = "shadowtls")]
-    ours_mod_shadowtls::MODULE,
-    #[cfg(feature = "socks")]
-    ours_mod_socks::MODULE,
+    #[cfg(feature = "shadowsocks-inbound")]
+    ours_mod_shadowsocks::INBOUND,
+    #[cfg(feature = "shadowsocks-outbound")]
+    ours_mod_shadowsocks::OUTBOUND,
+    #[cfg(feature = "shadowtls-inbound")]
+    ours_mod_shadowtls::INBOUND,
+    #[cfg(feature = "shadowtls-outbound")]
+    ours_mod_shadowtls::OUTBOUND,
+    #[cfg(feature = "socks-inbound")]
+    ours_mod_socks::INBOUND,
+    #[cfg(feature = "socks-outbound")]
+    ours_mod_socks::OUTBOUND,
     // After `socks`, as while it required it: the schema keeps its order.
     #[cfg(feature = "mixed")]
     ours_mod_mixed::MODULE,
@@ -77,16 +93,22 @@ const LIST: &[Module] = &[
     ours_mod_redirect::MODULE,
     #[cfg(feature = "tun")]
     ours_mod_tun::MODULE,
-    #[cfg(feature = "trojan")]
-    ours_mod_trojan::MODULE,
-    #[cfg(feature = "tuic")]
-    ours_mod_tuic::MODULE,
+    #[cfg(feature = "trojan-inbound")]
+    ours_mod_trojan::INBOUND,
+    #[cfg(feature = "trojan-outbound")]
+    ours_mod_trojan::OUTBOUND,
+    #[cfg(feature = "tuic-inbound")]
+    ours_mod_tuic::INBOUND,
+    #[cfg(feature = "tuic-outbound")]
+    ours_mod_tuic::OUTBOUND,
     #[cfg(feature = "wireguard")]
     ours_mod_wireguard::MODULE,
     #[cfg(feature = "clients")]
     ours_mod_clients::MODULE,
-    #[cfg(feature = "vless")]
-    ours_mod_vless::MODULE,
+    #[cfg(feature = "vless-inbound")]
+    ours_mod_vless::INBOUND,
+    #[cfg(feature = "vless-outbound")]
+    ours_mod_vless::OUTBOUND,
 ];
 
 // A feature that builds a module in without what it requires would otherwise build and fail at

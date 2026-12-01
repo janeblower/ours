@@ -25,19 +25,30 @@ pub mod view;
 
 /// The modules of the protocols, for what each says of itself in the schema; the tests decode
 /// the protocols' blocks with the option types alone.
-const PROTOCOLS: [ours_api::Module; 12] = [
-    ours_mod_direct::MODULE,
-    ours_mod_socks::MODULE,
-    ours_mod_http::MODULE,
+const PROTOCOLS: [ours_api::Module; 23] = [
+    ours_mod_direct::INBOUND,
+    ours_mod_direct::OUTBOUND,
+    ours_mod_socks::INBOUND,
+    ours_mod_socks::OUTBOUND,
+    ours_mod_http::INBOUND,
+    ours_mod_http::OUTBOUND,
     ours_mod_mixed::MODULE,
-    ours_mod_vless::MODULE,
-    ours_mod_shadowsocks::MODULE,
-    ours_mod_trojan::MODULE,
-    ours_mod_anytls::MODULE,
-    ours_mod_hysteria::MODULE,
-    ours_mod_hysteria2::MODULE,
-    ours_mod_tuic::MODULE,
-    ours_mod_shadowtls::MODULE,
+    ours_mod_vless::INBOUND,
+    ours_mod_vless::OUTBOUND,
+    ours_mod_shadowsocks::INBOUND,
+    ours_mod_shadowsocks::OUTBOUND,
+    ours_mod_trojan::INBOUND,
+    ours_mod_trojan::OUTBOUND,
+    ours_mod_anytls::INBOUND,
+    ours_mod_anytls::OUTBOUND,
+    ours_mod_hysteria::INBOUND,
+    ours_mod_hysteria::OUTBOUND,
+    ours_mod_hysteria2::INBOUND,
+    ours_mod_hysteria2::OUTBOUND,
+    ours_mod_tuic::INBOUND,
+    ours_mod_tuic::OUTBOUND,
+    ours_mod_shadowtls::INBOUND,
+    ours_mod_shadowtls::OUTBOUND,
 ];
 
 pub fn decoders() -> ours_native_config::Decoders {
@@ -76,7 +87,8 @@ pub fn decoders_of(process: bool) -> ours_native_config::Decoders {
         ours_mod_transport_xhttp::MODULE,
         ours_mod_tproxy::MODULE,
         ours_mod_group::MODULE,
-        ours_mod_shadowtls::MODULE,
+        ours_mod_shadowtls::INBOUND,
+        ours_mod_shadowtls::OUTBOUND,
         ours_mod_router::MODULE,
         ours_mod_dns::MODULE,
         ours_mod_ntp::MODULE,

@@ -10,7 +10,7 @@ wire formats are `ours_proto::socks` (the `socks-server` feature of `ours-proto`
 | | |
 |---|---|
 | Crate | `ours-mod-socks`, `modules/protocols/socks` |
-| Binary feature | `socks` |
+| Binary features | `socks-inbound`, `socks-outbound` (`socks` enables both) |
 | Crate features | none |
 
 ## `requires`

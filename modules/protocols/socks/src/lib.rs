@@ -9,15 +9,10 @@ use ours_proto::socks::options::SocksInboundOptions;
 
 pub use outbound::build as build_outbound;
 
-pub const MODULE: ours_api::Module = ours_api::Module {
-    name: "socks",
+pub const INBOUND: ours_api::Module = ours_api::Module {
+    name: "socks-inbound",
     requires: &["dial"],
     provides: &[
-        ours_api::Provide::Blocks {
-            section: "outbounds",
-            key: "socks",
-            blocks: &["dial"],
-        },
         ours_api::Provide::Schema {
             name: "inbounds.socks",
             schema: |_| {
@@ -31,6 +26,18 @@ pub const MODULE: ours_api::Module = ours_api::Module {
             key: "socks",
             decode: ours_config::listener_with_users::<SocksInboundOptions>,
             build: |tag, blocks, cx| ours_proto::socks::build(tag, blocks.protocol()?, cx.services),
+        },
+    ],
+};
+
+pub const OUTBOUND: ours_api::Module = ours_api::Module {
+    name: "socks-outbound",
+    requires: &["dial"],
+    provides: &[
+        ours_api::Provide::Blocks {
+            section: "outbounds",
+            key: "socks",
+            blocks: &["dial"],
         },
         ours_api::Provide::Schema {
             name: "outbounds.socks",

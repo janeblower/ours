@@ -9,7 +9,7 @@ AnyTLS (sing-box `protocol/anytls` над `sing-anytls` 0.0.11): TLS, SHA-256 п
 | | |
 |---|---|
 | Крейт | `ours-mod-anytls`, `modules/protocols/anytls` |
-| Feature бинарника | `anytls` (включает `tls`) |
+| Features бинарника | `anytls-inbound`, `anytls-outbound` (`anytls` включает обе) (включает `tls`) |
 | Features крейта | нет |
 
 ## `requires`

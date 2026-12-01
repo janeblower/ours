@@ -9,7 +9,7 @@ TCP connection or UDP session, and QUIC datagrams for UDP.
 | | |
 |---|---|
 | Crate | `ours-mod-hysteria`, `modules/protocols/hysteria` |
-| Binary feature | `hysteria` (enables `tls` and `ours-mod-tls/quic`) |
+| Binary features | `hysteria-inbound`, `hysteria-outbound` (`hysteria` enables both) (enables `tls` and `ours-mod-tls/quic`) |
 | Crate features | none |
 
 ## `requires`

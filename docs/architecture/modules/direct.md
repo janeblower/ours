@@ -9,7 +9,7 @@ its address and sends them to `override_address`/`override_port` or, without the
 | | |
 |---|---|
 | Crate | `ours-mod-direct`, `modules/protocols/direct` |
-| Binary feature | `direct` |
+| Binary features | `direct-inbound`, `direct-outbound` (`direct` enables both) |
 | Crate features | none |
 
 ## `requires`

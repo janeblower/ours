@@ -342,7 +342,7 @@ FATAL config.yaml: 6:3: outbound `proxy`: a `tls` block is required
 
 The binary is built from modules by features. If the configuration contains something this build
 does not have, loading ends with an error naming the feature, for example
-``inbound type `tuic` is not built in (feature `tuic`)``. Without the `api` feature the
+``inbound type `tuic` is not built in (feature `tuic-inbound`)``. Without the `api` feature the
 `--dashboard` flag makes the start fail, without `auto-nft` so does `auto_nft` on the `tproxy`
 inbound, without `clients` `ours client`, without `tools` `ours tools`, and without
 `rule-set-binary` and `rule-set-local` `ours rule-set`.
