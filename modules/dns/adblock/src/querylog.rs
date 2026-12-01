@@ -32,6 +32,9 @@ pub struct Entry {
     pub cached: bool,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Entry>() == 136);
+
 pub struct QueryLog {
     entries: VecDeque<Entry>,
     size: usize,

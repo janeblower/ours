@@ -39,12 +39,18 @@ pub struct Subject<'a> {
     pub query: Option<Asked<'a>>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Subject<'static>>() == 32);
+
 #[derive(Clone, Copy)]
 pub struct Asked<'a> {
     /// The question's name without the final dot.
     pub name: &'a str,
     pub query_type: u16,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Asked<'static>>() == 24);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Truth {

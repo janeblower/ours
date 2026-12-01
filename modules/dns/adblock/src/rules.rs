@@ -120,6 +120,9 @@ pub enum Rewrite {
     Cname(Box<str>),
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Rewrite>() == 24);
+
 #[derive(Debug)]
 pub struct Rule {
     pub text: Box<str>,

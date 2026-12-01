@@ -19,6 +19,9 @@ pub struct Buf {
     pool: Option<Home>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Buf>() == 56);
+
 /// The buffer has no room for the bytes asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoRoom;

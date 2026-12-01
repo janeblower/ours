@@ -236,12 +236,18 @@ pub struct Query<'a> {
     pub outbound: Option<&'a str>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Query<'static>>() == 72);
+
 /// The answers of the evaluations so far: `None` for one that failed.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Responses<'a> {
     pub anonymous: Option<&'a Message>,
     pub named: Option<&'a HashMap<String, Option<Message>>>,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Responses<'static>>() == 16);
 
 /// How the rules are walked, once the rule-sets they refer to are loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]

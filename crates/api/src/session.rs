@@ -244,6 +244,9 @@ pub struct Metadata {
     learned: Option<Box<Learned>>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Metadata>() == 152);
+
 /// What routing learned about a connection beyond what its inbound saw. The rules match on it,
 /// and a reload matches on it again.
 #[derive(Clone, Debug, Default)]

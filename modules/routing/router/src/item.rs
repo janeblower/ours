@@ -54,6 +54,9 @@ pub(crate) enum Subject<'a> {
     Query(Asked<'a>),
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Subject<'static>>() == 40);
+
 #[derive(Clone, Copy)]
 pub(crate) struct Asked<'a> {
     pub query: &'a Query<'a>,

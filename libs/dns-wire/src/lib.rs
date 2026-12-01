@@ -50,6 +50,9 @@ fn error<T>(message: &str) -> Result<T, Error> {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Name(Vec<u8>);
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Name>() == 24);
+
 impl Default for Name {
     fn default() -> Self {
         Name::root()
@@ -190,6 +193,9 @@ pub struct Question {
     pub qclass: u16,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Question>() == 32);
+
 impl Question {
     pub fn new(name: Name, qtype: u16) -> Question {
         Question {
@@ -209,6 +215,9 @@ pub struct Record {
     pub ttl: u32,
     pub data: Vec<u8>,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Record>() == 56);
 
 /// Where names are in a type's record data.
 #[derive(Clone, Copy)]
@@ -401,6 +410,9 @@ pub struct Message {
     pub authorities: Vec<Record>,
     pub additionals: Vec<Record>,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Message>() == 104);
 
 const QR: u16 = 1 << 15;
 const AA: u16 = 1 << 10;

@@ -812,6 +812,9 @@ pub struct BrutalParams {
     pub cwnd_gain: u32,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<BrutalParams>() == 16);
+
 const TCP_BRUTAL_PARAMS: i32 = 23301;
 
 impl BrutalParams {
@@ -1115,7 +1118,6 @@ mod tests {
 
     #[test]
     fn brutal_params_match_the_kernel_struct() {
-        assert_eq!(std::mem::size_of::<BrutalParams>(), 16);
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         if congestion_listed(
             "brutal",

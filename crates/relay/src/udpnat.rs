@@ -121,6 +121,9 @@ struct Flow {
     peers: HashSet<Peer>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Flow>() == 80);
+
 impl UdpNat {
     pub fn new(config: UdpNatConfig) -> Arc<Self> {
         let max_flows = match config.max_flows {
@@ -281,6 +284,9 @@ struct FlowKey {
     destination: Option<DestinationKey>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<FlowKey>() == 56);
+
 impl FlowKey {
     fn new(mapping: UDPNATBehavior, source: SocketAddr, destination: &Destination) -> Self {
         let with_port = mapping == UDPNATBehavior::AddressAndPortDependent;
@@ -316,6 +322,9 @@ enum Peer {
     Address(IpAddr),
     AddressAndPort(SocketAddr),
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Peer>() == 32);
 
 impl Peer {
     /// The filter entry for a destination the client sends to. `None` means the destination adds

@@ -100,6 +100,9 @@ pub struct Hit {
     pub text: String,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Hit>() == 32);
+
 /// The rules of every list that matched a name, by how they decide.
 #[derive(Default, Debug)]
 pub struct Found {
@@ -110,6 +113,9 @@ pub struct Found {
     pub rewrites: Vec<(Hit, Rewrite)>,
     pub rewrites_lifted: Option<Hit>,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Found>() == 184);
 
 impl Found {
     fn slot(&mut self, bits: u8) -> &mut Option<Hit> {
