@@ -140,11 +140,7 @@ fn client_options(port: u16, password: &str, extra: &str) -> ours_api::config::C
 }
 
 async fn pair(password: &str, extra: &str) -> Pair {
-    let port = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = ours_testkit::free_port();
     let server = format!(
         r#"{{"inbounds": {{"in": {{"tuic": {{"listen": "127.0.0.1:{port}", "users": [{{"name": "alice", "uuid": "{UUID}", "password": "password"}}], "congestion_control": "bbr", "tls": {{"certificate": {cert:?}, "key": {key:?}}}}}}}}}, "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#,
         cert = text("server.pem"),

@@ -140,11 +140,7 @@ async fn pair(password: &str, scheme: &str) -> Pair {
 
 /// [`pair`], with the client's `tls` and anything else of its own in `client_extra`.
 async fn pair_with(password: &str, scheme: &str, client_extra: &str) -> Pair {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = ours_testkit::free_port();
     let server = format!(
         r#"{{"inbounds": {{"in": {{"hysteria2": {{"listen": "127.0.0.1:{port}", {scheme}
             "users": [{{"name": "alice", "password": "password"}}], "up_mbps": 200, "down_mbps": 200,
@@ -383,11 +379,7 @@ async fn udp_gets_through() {
 
 /// A server alone, with `extra` in its inbound, and its port.
 async fn server(extra: &str) -> (Runtime, Instance, u16) {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = ours_testkit::free_port();
     let server = format!(
         r#"{{"inbounds": {{"in": {{"hysteria2": {{"listen": "127.0.0.1:{port}", {extra}
             "users": [{{"name": "alice", "password": "password"}}],
