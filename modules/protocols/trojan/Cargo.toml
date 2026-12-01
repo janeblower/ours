@@ -38,7 +38,6 @@ ours-kernel.workspace = true
 ours-mod-dns = { workspace = true, features = ["hosts", "local"] }
 ours-mod-direct.workspace = true
 ours-mod-router.workspace = true
-ours-native-config.workspace = true
 ours-mod-transport-grpc.workspace = true
 ours-mod-transport-http.workspace = true
 ours-mod-transport-httpupgrade.workspace = true

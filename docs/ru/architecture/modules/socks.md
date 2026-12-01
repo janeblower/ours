@@ -26,7 +26,7 @@ TCP и UDP, как `protocol/socks` sing-box 1.14.4 над `sing/protocol/socks`
 
 ## Зависимости
 
-`ours-proto` (`socks-server`), `ours-uot`, `ours-api`, `ours-codec`, `socket2`.
+`ours-proto` (`socks-server`), `ours-uot`, `ours-api`, `ours-codec`.
 
 ## Устройство
 

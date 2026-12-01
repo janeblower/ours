@@ -27,7 +27,7 @@ Syntax: [`socks`](../../usage/protocols/socks.md).
 
 ## Dependencies
 
-`ours-proto` (`socks-server`), `ours-uot`, `ours-api`, `ours-codec`, `socket2`.
+`ours-proto` (`socks-server`), `ours-uot`, `ours-api`, `ours-codec`.
 
 ## Design
 

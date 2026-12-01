@@ -29,7 +29,7 @@ Syntax: [`hysteria2`](../../usage/protocols/hysteria2.md).
 
 `ours-quic` (endpoints, obfuscation, `connect_early`/0-RTT, port hopping), `ours-quinn-ext`
 (Salamander and Gecko, Brutal and the BBR profiles, HTTP/3), `ours-http` (the masquerade proxy's client),
-`ours-tls-options`, `ours-net-sys`, `ours-bufpool`, `ours-api`, `ours-codec`, `ours-json`,
+`ours-tls-options`, `ours-bufpool`, `ours-api`, `ours-codec`, `ours-json`,
 `rand_core` + `getrandom`, `bytes`, `arc-swap`, `http`.
 
 ## Design

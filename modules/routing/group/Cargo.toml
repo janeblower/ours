@@ -27,7 +27,6 @@ ours-mod-dispatch.workspace = true
 ours-mod-dial.workspace = true
 ours-kernel.workspace = true
 ours-mod-direct.workspace = true
-ours-mod-router.workspace = true
 ours-mod-tls.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 [lints]

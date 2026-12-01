@@ -24,7 +24,6 @@ ours-http-client.workspace = true
 [dev-dependencies]
 h2.workspace = true
 ours-mod-dial.workspace = true
-ours-mod-dns.workspace = true
 ours-mod-direct.workspace = true
 ours-mod-tls = { workspace = true, features = ["implementation"] }
 rustls.workspace = true

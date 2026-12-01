@@ -38,7 +38,6 @@ ours-mod-dial.workspace = true
 ours-mod-direct.workspace = true
 ours-testkit.workspace = true
 ours-mod-mux = { workspace = true, features = ["default"] }
-ours-native-config.workspace = true
 ours-mod-dispatch.workspace = true
 ours-mod-cache = { workspace = true, features = ["persistence"] }
 ours-tracker.workspace = true

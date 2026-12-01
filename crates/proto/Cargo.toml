@@ -29,7 +29,7 @@ h2 = [
     "dep:getrandom", "dep:rand_core", "dep:tracing",
 ]
 socks-server = [
-    "users", "dep:nix", "dep:ours-api", "dep:ours-bufpool", "dep:ours-codec",
+    "users", "dep:ours-api", "dep:ours-bufpool", "dep:ours-codec",
     "dep:ours-config", "dep:ours-net-sys", "dep:ours-runtime", "dep:ours-uot",
     "dep:ours-wire", "ours-wire/addr", "dep:subtle", "dep:tokio", "dep:tracing",
 ]
@@ -44,7 +44,6 @@ base64 = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
-nix = { workspace = true, optional = true }
 ours-bufpool = { workspace = true, optional = true }
 ours-h2 = { workspace = true, optional = true }
 ours-net-sys = { workspace = true, optional = true }

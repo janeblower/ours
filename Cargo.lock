@@ -932,7 +932,6 @@ version = "0.1.0"
 name = "ours-auto-nft"
 version = "0.1.0"
 dependencies = [
- "nix",
  "ours-net-info",
 ]
 
@@ -1015,7 +1014,6 @@ dependencies = [
  "ours-http-config",
  "ours-mod-dial",
  "ours-mod-direct",
- "ours-mod-dns",
  "ours-mod-tls",
  "ours-tls-options",
  "rustls",
@@ -1146,7 +1144,6 @@ dependencies = [
  "ours-mod-dns",
  "ours-mod-router",
  "ours-mod-tls",
- "ours-native-config",
  "ours-net-sys",
  "ours-proto",
  "ours-runtime",
@@ -1215,7 +1212,6 @@ dependencies = [
 name = "ours-mod-dial"
 version = "0.1.0"
 dependencies = [
- "arc-swap",
  "ours-api",
  "ours-bufpool",
  "ours-codec",
@@ -1225,7 +1221,6 @@ dependencies = [
  "ours-net-sys",
  "ours-runtime",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -1313,7 +1308,6 @@ dependencies = [
  "ours-mod-dial",
  "ours-mod-direct",
  "ours-mod-dispatch",
- "ours-mod-router",
  "ours-mod-tls",
  "ours-testkit",
  "ours-tls-options",
@@ -1360,11 +1354,9 @@ dependencies = [
  "ours-mod-dns",
  "ours-mod-router",
  "ours-mod-tls",
- "ours-native-config",
  "ours-proto",
  "ours-quic",
  "ours-quinn-ext",
- "ours-runtime",
  "ours-testkit",
  "ours-tls-options",
  "ours-wire",
@@ -1394,12 +1386,9 @@ dependencies = [
  "ours-mod-dns",
  "ours-mod-router",
  "ours-mod-tls",
- "ours-native-config",
- "ours-net-sys",
  "ours-proto",
  "ours-quic",
  "ours-quinn-ext",
- "ours-runtime",
  "ours-testkit",
  "ours-tls-options",
  "ours-wire",
@@ -1588,7 +1577,6 @@ dependencies = [
  "ring",
  "sha1",
  "sha2",
- "socket2",
  "tokio",
  "tracing",
 ]
@@ -1603,10 +1591,6 @@ dependencies = [
  "ours-codec",
  "ours-config",
  "ours-json",
- "ours-mod-direct",
- "ours-mod-dns",
- "ours-mod-router",
- "ours-mod-shadowsocks",
  "ours-net-sys",
  "ours-runtime",
  "ours-testkit",
@@ -1638,7 +1622,6 @@ dependencies = [
  "ours-testkit",
  "ours-uot",
  "ours-wire",
- "socket2",
  "tokio",
 ]
 
@@ -1690,7 +1673,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
- "tracing-subscriber",
  "x25519-dalek",
  "zstd",
 ]
@@ -1781,7 +1763,6 @@ dependencies = [
  "ours-bufpool",
  "ours-codec",
  "ours-config",
- "ours-json",
  "ours-proto",
  "ours-transport-api",
  "rand_core",
@@ -1839,7 +1820,6 @@ dependencies = [
  "ours-mod-transport-httpupgrade",
  "ours-mod-transport-ws",
  "ours-mod-transport-xhttp",
- "ours-native-config",
  "ours-net-sys",
  "ours-proto",
  "ours-runtime",
@@ -1871,11 +1851,9 @@ dependencies = [
  "ours-mod-dns",
  "ours-mod-router",
  "ours-mod-tls",
- "ours-native-config",
  "ours-proto",
  "ours-quic",
  "ours-quinn-ext",
- "ours-runtime",
  "ours-testkit",
  "ours-tls-options",
  "ours-uot",
@@ -1926,7 +1904,6 @@ dependencies = [
  "ours-mod-router",
  "ours-mod-tls",
  "ours-mod-transport",
- "ours-native-config",
  "ours-net-sys",
  "ours-proto",
  "ours-runtime",
@@ -2052,7 +2029,6 @@ dependencies = [
  "getrandom 0.4.3",
  "h2",
  "http",
- "nix",
  "ours-api",
  "ours-bufpool",
  "ours-codec",

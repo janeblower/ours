@@ -34,8 +34,7 @@ User syntax: [the `dial` block](../../usage/blocks/dial.md),
 
 ## Dependencies
 
-`ours-api`, `ours-config`, `ours-net-sys` (sockets, netns), `ours-bufpool`, `ours-codec`, `ours-json`,
-`arc-swap`.
+`ours-api`, `ours-config`, `ours-net-sys` (sockets, netns), `ours-bufpool`, `ours-codec`, `ours-json`.
 
 ## Design
 

@@ -10,7 +10,6 @@ readme.workspace = true
 publish.workspace = true
 
 [dependencies]
-nix = { workspace = true, features = ["socket", "net", "time"] }
 ours-net-info.workspace = true
 
 [lints]

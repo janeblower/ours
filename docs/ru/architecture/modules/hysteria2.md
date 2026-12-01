@@ -29,7 +29,7 @@ Hysteria2 (sing-box `protocol/hysteria2` над `sing-quic/hysteria2`): QUIC-с�
 
 `ours-quic` (эндпоинты, обфускация, `connect_early`/0-RTT, port hopping), `ours-quinn-ext`
 (Salamander и Gecko, Brutal и профили BBR, HTTP/3), `ours-http` (клиент masquerade-прокси),
-`ours-tls-options`, `ours-net-sys`, `ours-bufpool`, `ours-api`, `ours-codec`, `ours-json`,
+`ours-tls-options`, `ours-bufpool`, `ours-api`, `ours-codec`, `ours-json`,
 `rand_core` + `getrandom`, `bytes`, `arc-swap`, `http`.
 
 ## Устройство

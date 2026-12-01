@@ -10,7 +10,6 @@ readme.workspace = true
 publish.workspace = true
 
 [dependencies]
-arc-swap.workspace = true
 ours-api.workspace = true
 ours-bufpool.workspace = true
 ours-codec.workspace = true
@@ -18,7 +17,6 @@ ours-config.workspace = true
 ours-json.workspace = true
 ours-net-sys.workspace = true
 tokio.workspace = true
-tracing = { workspace = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
 ours-runtime.workspace = true

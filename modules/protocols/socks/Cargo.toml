@@ -17,7 +17,6 @@ ours-json.workspace = true
 ours-api.workspace = true
 ours-uot.workspace = true
 ours-wire = { workspace = true, features = ["addr"] }
-socket2.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

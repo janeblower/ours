@@ -27,10 +27,6 @@ tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
-ours-mod-dns = { workspace = true, features = ["hosts"] }
-ours-mod-direct.workspace = true
-ours-mod-shadowsocks.workspace = true
-ours-mod-router.workspace = true
 ours-testkit.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 

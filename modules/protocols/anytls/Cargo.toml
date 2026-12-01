@@ -32,7 +32,6 @@ tracing = { workspace = true, default-features = false, features = ["std"] }
 [dev-dependencies]
 ours-mod-dial.workspace = true
 ours-testkit.workspace = true
-ours-native-config.workspace = true
 ours-mod-dispatch.workspace = true
 ours-mod-cache = { workspace = true, features = ["persistence"] }
 ours-bufpool.workspace = true

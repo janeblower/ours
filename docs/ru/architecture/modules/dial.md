@@ -34,8 +34,7 @@
 
 ## Зависимости
 
-`ours-api`, `ours-config`, `ours-net-sys` (сокеты, netns), `ours-bufpool`, `ours-codec`, `ours-json`,
-`arc-swap`.
+`ours-api`, `ours-config`, `ours-net-sys` (сокеты, netns), `ours-bufpool`, `ours-codec`, `ours-json`.
 
 ## Устройство
 
