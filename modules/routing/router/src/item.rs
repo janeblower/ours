@@ -1114,7 +1114,7 @@ fn parse_port_range(range: &str) -> Result<(u16, u16), String> {
     Ok((start, end))
 }
 
-#[cfg(all(test, feature = "rule-port"))]
+#[cfg(all(test, any(feature = "rule-port", feature = "rule-domain")))]
 mod tests {
     use super::*;
 
@@ -1125,6 +1125,18 @@ mod tests {
         assert_eq!(parse_port_range(":3000"), Ok((0, 3000)));
         assert_eq!(parse_port_range("4000:"), Ok((4000, 65535)));
         assert_eq!(parse_port_range("80").unwrap_err(), "bad port range: 80");
+    }
+
+    /// Go's RE2 has these classes, so the `regex` features the workspace keeps must too.
+    #[test]
+    #[cfg(feature = "rule-domain")]
+    fn domain_regex_takes_the_classes_of_re2() {
+        for expression in [r"^\pL+$", r"\p{Greek}", r"(?i)пример", r"^\w+\.\d$"] {
+            assert!(
+                Item::domain_regex(&[expression.to_string()]).is_ok(),
+                "{expression}"
+            );
+        }
     }
 }
 
