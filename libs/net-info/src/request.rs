@@ -6,13 +6,15 @@
 //! through [`Attributes::nest`].
 
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
+use std::time::Duration;
 
-use nix::sys::socket::{
-    AddressFamily, GetSockOpt, MsgFlags, NetlinkAddr, SetSockOpt, SockFlag, SockProtocol, SockType,
-    bind, recv, send, sockopt,
+use rustix::io::Errno;
+use rustix::net::netlink::{self as protocol, SocketAddrNetlink};
+use rustix::net::sockopt::{self, Timeout};
+use rustix::net::{
+    AddressFamily, Protocol, RecvFlags, SendFlags, SocketFlags, SocketType, bind, recv, send,
 };
-use nix::sys::time::TimeVal;
 
 use crate::netlink::NLM_F_DUMP;
 use crate::netlink::{self, NLM_F_REQUEST, NLMSG_DONE, NLMSG_ERROR, OwnedMessage};
@@ -28,7 +30,11 @@ pub const NLA_F_NESTED: u16 = 0x8000;
 pub(crate) const ENOENT: i32 = 2;
 pub(crate) const ESRCH: i32 = 3;
 pub(crate) const EEXIST: i32 = 17;
-const TIMEOUT: TimeVal = TimeVal::new(5, 0);
+const TIMEOUT: Duration = Duration::from_secs(5);
+/// `NETLINK_ROUTE` is protocol 0, which rustix spells as no protocol.
+pub const ROUTE: Option<Protocol> = None;
+pub const NETFILTER: Option<Protocol> = Some(protocol::NETFILTER);
+pub const GENERIC: Option<Protocol> = Some(protocol::GENERIC);
 /// An error acknowledgement carries the request it answers, up to an attribute's 64 KiB.
 const READ_SIZE: usize = 256 * 1024;
 
@@ -114,16 +120,16 @@ pub struct Socket {
 }
 
 impl Socket {
-    pub fn open(protocol: SockProtocol) -> io::Result<Socket> {
-        let fd = nix::sys::socket::socket(
-            AddressFamily::Netlink,
-            SockType::Raw,
-            SockFlag::SOCK_CLOEXEC,
+    pub fn open(protocol: Option<Protocol>) -> io::Result<Socket> {
+        let fd = rustix::net::socket_with(
+            AddressFamily::NETLINK,
+            SocketType::RAW,
+            SocketFlags::CLOEXEC,
             protocol,
         )?;
-        sockopt::ReceiveTimeout.set(&fd, &TIMEOUT)?;
-        sockopt::SendTimeout.set(&fd, &TIMEOUT)?;
-        bind(fd.as_raw_fd(), &NetlinkAddr::new(0, 0))?;
+        sockopt::set_socket_timeout(&fd, Timeout::Recv, Some(TIMEOUT))?;
+        sockopt::set_socket_timeout(&fd, Timeout::Send, Some(TIMEOUT))?;
+        bind(&fd, &SocketAddrNetlink::new(0, 0))?;
         Ok(Socket { fd })
     }
 
@@ -147,7 +153,7 @@ impl Socket {
             }
         }
         self.fit(datagram.len())?;
-        send(self.fd.as_raw_fd(), &datagram, MsgFlags::empty())?;
+        send(&self.fd, &datagram, SendFlags::empty())?;
         let mut buffer = vec![0u8; READ_SIZE];
         while !waiting.is_empty() {
             for (seq, errno) in self.receive(&mut buffer)?.acks {
@@ -171,7 +177,7 @@ impl Socket {
             &message.payload,
         )?;
         self.fit(datagram.len())?;
-        send(self.fd.as_raw_fd(), &datagram, MsgFlags::empty())?;
+        send(&self.fd, &datagram, SendFlags::empty())?;
         let mut buffer = vec![0u8; READ_SIZE];
         let mut collected = Vec::new();
         loop {
@@ -190,9 +196,9 @@ impl Socket {
     /// The messages a dump request answers with.
     pub fn dump(&self, kind: u16, payload: &[u8]) -> io::Result<Vec<OwnedMessage>> {
         send(
-            self.fd.as_raw_fd(),
+            &self.fd,
             &netlink::pack_message(kind, NLM_F_REQUEST | NLM_F_DUMP, 1, payload)?,
-            MsgFlags::empty(),
+            SendFlags::empty(),
         )?;
         let mut buffer = vec![0u8; READ_SIZE];
         let mut collected = Vec::new();
@@ -211,24 +217,21 @@ impl Socket {
     /// Grows the send buffer to take a datagram: the kernel refuses one larger than it.
     fn fit(&self, length: usize) -> io::Result<()> {
         let wanted = length.saturating_add(4096);
-        if sockopt::SndBuf
-            .get(&self.fd)
-            .is_ok_and(|size| size >= wanted)
-        {
+        if sockopt::socket_send_buffer_size(&self.fd).is_ok_and(|size| size >= wanted) {
             return Ok(());
         }
-        if sockopt::SndBufForce.set(&self.fd, &wanted).is_err() {
-            sockopt::SndBuf.set(&self.fd, &wanted)?;
+        if sockopt::set_socket_send_buffer_size_force(&self.fd, wanted).is_err() {
+            sockopt::set_socket_send_buffer_size(&self.fd, wanted)?;
         }
         Ok(())
     }
 
     fn receive(&self, buffer: &mut [u8]) -> io::Result<Received> {
         let length = loop {
-            match recv(self.fd.as_raw_fd(), buffer, MsgFlags::empty()) {
-                Ok(length) => break length,
-                Err(nix::errno::Errno::EINTR) => continue,
-                Err(nix::errno::Errno::EAGAIN) => {
+            match recv(&self.fd, &mut *buffer, RecvFlags::empty()) {
+                Ok((length, _)) => break length,
+                Err(Errno::INTR) => continue,
+                Err(Errno::AGAIN) => {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         "no answer from the kernel",

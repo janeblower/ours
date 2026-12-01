@@ -10,8 +10,6 @@ use crate::request::{EEXIST, ENOENT, ESRCH};
 use std::io;
 use std::net::IpAddr;
 
-use nix::sys::socket::SockProtocol;
-
 use crate::request::{
     Attributes, Message, NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, NLM_F_REPLACE, Socket,
 };
@@ -29,7 +27,7 @@ const ENODEV: i32 = 19;
 const EADDRNOTAVAIL: i32 = 99;
 
 fn transact(message: Message) -> io::Result<()> {
-    Socket::open(SockProtocol::NetlinkRoute)?.transact(&[message])
+    Socket::open(crate::request::ROUTE)?.transact(&[message])
 }
 
 fn exists(error: &io::Error) -> bool {

@@ -6,8 +6,6 @@ use crate::netlink::{RTA_DST, RTA_OIF, RTA_TABLE, RTM_DELROUTE, RTM_NEWROUTE, RT
 use crate::request::{EEXIST, ENOENT, ESRCH};
 use std::io;
 
-use nix::sys::socket::SockProtocol;
-
 use crate::request::{Attributes, Message, NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, Socket};
 
 const RTM_NEWRULE: u16 = 32;
@@ -88,12 +86,12 @@ fn route_message(kind: u16, flags: u16, route: &LocalRoute) -> Message {
 }
 
 fn transact(message: Message) -> io::Result<()> {
-    Socket::open(SockProtocol::NetlinkRoute)?.transact(&[message])
+    Socket::open(crate::request::ROUTE)?.transact(&[message])
 }
 
 /// Deletes what `message` names until there is none left; how many there were.
 fn delete_all(message: impl Fn() -> Message) -> io::Result<usize> {
-    let socket = Socket::open(SockProtocol::NetlinkRoute)?;
+    let socket = Socket::open(crate::request::ROUTE)?;
     let mut deleted = 0;
     loop {
         match socket.transact(&[message()]) {

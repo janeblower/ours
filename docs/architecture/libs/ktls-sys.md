@@ -3,18 +3,20 @@ English | [Русский](../../ru/architecture/libs/ktls-sys.md)
 # ours-ktls-sys
 
 `libs/ktls-sys` — the only workspace crate with `unsafe`: kernel TLS system calls that
-are neither in `nix` nor in `rustix`.
+are not in `rustix`.
 
 ## What it does
 
 - `set_keys` — hand the kernel the TLS 1.3 keys (`kernel_tx`/`kernel_rx`) for the cipher `Cipher`.
 - `send_record` — send a record of a type other than application data (alert, handshake —
   for example, `KeyUpdate`) through `sendmsg` with the control message `TLS_SET_RECORD_TYPE`.
+- `attach` — attach the `tls` ULP to a TCP socket, before the keys.
+- `recv_record` — receive one decrypted record and its type from the control message
+  `TLS_GET_RECORD_TYPE`; a record that fails to decrypt (`EBADMSG`) is `InvalidData`.
 - `supports_key_update` — whether the kernel can accept new keys: decided by its own
   notion of the TLS version (key updates in kTLS exist since Linux 6.14).
 
-Everything else (the `tls` ULP, receiving, splice) is done by [`ours-tls13`](tls13.md) through the safe
-`nix`/`rustix`.
+Everything else (splice, reading records before the handover) is done by [`ours-tls13`](tls13.md).
 
 ## Why a separate crate
 

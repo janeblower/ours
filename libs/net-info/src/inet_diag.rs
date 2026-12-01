@@ -8,13 +8,15 @@
 use crate::netlink::{AF_INET, AF_INET6, NLM_F_DUMP, NLM_F_REQUEST};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
+use std::time::Duration;
 
-use nix::sys::socket::{
-    AddressFamily, MsgFlags, NetlinkAddr, SetSockOpt, SockFlag, SockProtocol, SockType, connect,
-    recv, send, sockopt,
+use rustix::io::Errno;
+use rustix::net::netlink::{self, SocketAddrNetlink};
+use rustix::net::sockopt::{Timeout, set_socket_timeout};
+use rustix::net::{
+    AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, connect, recv, send,
 };
-use nix::sys::time::TimeVal;
 
 /// `SOCK_DIAG_BY_FAMILY`, the message type both the request and the reply use.
 pub const SOCK_DIAG_BY_FAMILY: u16 = 20;
@@ -25,7 +27,7 @@ const IPPROTO_TCP: u8 = 6;
 const IPPROTO_UDP: u8 = 17;
 
 /// How long a query or dump waits: a local kernel answers at once or not at all.
-const SOCKET_TIMEOUT: TimeVal = TimeVal::new(0, 100_000);
+const SOCKET_TIMEOUT: Duration = Duration::from_millis(100);
 /// `inet_diag_req_v2`: eight-byte header followed by the 48-byte socket id.
 const REQUEST_DATA: usize = 56;
 const READ_CHUNK: usize = 64 * 1024;
@@ -288,15 +290,15 @@ fn pack(kind: u16, flags: u16, seq: u32, payload: &[u8]) -> io::Result<Vec<u8>> 
 /// `NLMSG_ERROR` for a refused query from being queued to nobody: an unconnected socket gets
 /// `ECONNREFUSED` from the next read instead of the error itself.
 pub fn open() -> io::Result<OwnedFd> {
-    let socket = nix::sys::socket::socket(
-        AddressFamily::Netlink,
-        SockType::Datagram,
-        SockFlag::SOCK_CLOEXEC,
-        SockProtocol::NetlinkSockDiag,
+    let socket = rustix::net::socket_with(
+        AddressFamily::NETLINK,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC,
+        Some(netlink::SOCK_DIAG),
     )?;
-    sockopt::ReceiveTimeout.set(&socket, &SOCKET_TIMEOUT)?;
-    sockopt::SendTimeout.set(&socket, &SOCKET_TIMEOUT)?;
-    connect(socket.as_fd().as_raw_fd(), &NetlinkAddr::new(0, 0))?;
+    set_socket_timeout(&socket, Timeout::Recv, Some(SOCKET_TIMEOUT))?;
+    set_socket_timeout(&socket, Timeout::Send, Some(SOCKET_TIMEOUT))?;
+    connect(&socket, &SocketAddrNetlink::new(0, 0))?;
     Ok(socket)
 }
 
@@ -312,17 +314,13 @@ impl Connection {
 
     /// Sends a request and reads its whole reply.
     fn exchange(&self, request: &[u8]) -> io::Result<Reply> {
-        send(self.socket.as_raw_fd(), request, MsgFlags::empty())?;
+        send(&self.socket, request, SendFlags::empty())?;
         let mut buffer = Vec::new();
         let mut chunk = vec![0u8; READ_CHUNK];
         loop {
-            let length = match recv(
-                self.socket.as_fd().as_raw_fd(),
-                &mut chunk,
-                MsgFlags::empty(),
-            ) {
-                Ok(length) => length,
-                Err(nix::errno::Errno::EINTR) => continue,
+            let length = match recv(&self.socket, &mut chunk, RecvFlags::empty()) {
+                Ok((length, _)) => length,
+                Err(Errno::INTR) => continue,
                 Err(error) => return Err(error.into()),
             };
             buffer.extend_from_slice(&chunk[..length]);
@@ -350,7 +348,10 @@ impl Connection {
                 if let Some(socket) = reply.sockets.first() {
                     return Ok(Some(*socket));
                 }
-                if let Some(error) = reply.error.filter(|error| *error != -nix::libc::ENOENT) {
+                if let Some(error) = reply
+                    .error
+                    .filter(|error| *error != -Errno::NOENT.raw_os_error())
+                {
                     return Err(io::Error::from_raw_os_error(-error));
                 }
             }
@@ -442,6 +443,7 @@ pub fn query_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::AsRawFd;
 
     fn entry(
         family: u8,

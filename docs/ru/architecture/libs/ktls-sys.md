@@ -3,18 +3,20 @@
 # ours-ktls-sys
 
 `libs/ktls-sys` — единственный крейт workspace с `unsafe`: системные вызовы kernel TLS, которых
-нет ни в `nix`, ни в `rustix`.
+нет в `rustix`.
 
 ## Что делает
 
 - `set_keys` — передать ядру ключи TLS 1.3 (`kernel_tx`/`kernel_rx`) для шифра `Cipher`.
 - `send_record` — отправить запись типа, отличного от application data (alert, handshake —
   например, `KeyUpdate`), через `sendmsg` с управляющим сообщением `TLS_SET_RECORD_TYPE`.
+- `attach` — подключить к TCP-сокету ULP `tls`, до ключей.
+- `recv_record` — принять одну расшифрованную запись и её тип из управляющего сообщения
+  `TLS_GET_RECORD_TYPE`; запись, которая не расшифровалась (`EBADMSG`), — `InvalidData`.
 - `supports_key_update` — может ли ядро принять новые ключи: решает его собственное
   представление о версии TLS (смена ключей в kTLS есть с Linux 6.14).
 
-Всё остальное (ULP `tls`, приём, splice) делает [`ours-tls13`](tls13.md) через безопасные
-`nix`/`rustix`.
+Всё остальное (splice, чтение записей до передачи ядру) делает [`ours-tls13`](tls13.md).
 
 ## Почему отдельный крейт
 

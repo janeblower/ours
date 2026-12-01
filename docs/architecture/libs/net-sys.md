@@ -22,7 +22,8 @@ is then handed to tokio.
   address is the local address of the accepted connection), UDP with `IP_ORIGDSTADDR`, `reply_socket`
   — a reply from the original destination's address; the `*_handed`/`inherited_*` variants for reload.
 - `udp` — UDP batches (`recvmmsg`/`sendmmsg`, GSO/GRO): `MAX_BATCH`, `receive`, `send`,
-  `poll_send_with_zerocopy`, `offloads_enabled`.
+  `poll_send_with_zerocopy`, `offloads_enabled`; single `sendmsg`/`recvmsg` with GSO/GRO for WireGuard:
+  `send_segments`, `receive_segments`, `segments_control`, `enable_gro`.
 - `zerocopy` — `MSG_ZEROCOPY` for TCP/UDP: the buffers are held by a completion collector, not by the sending
   task, until the kernel releases them; shared UDP sockets share one ID sequence through
   `SO_COOKIE`. The threshold is `MIN_WRITE`. A completion notification raises EPOLLERR, and tokio stores it

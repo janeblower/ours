@@ -7,13 +7,13 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
+use std::time::Duration;
 
-use nix::sys::socket::{
-    AddressFamily, MsgFlags, NetlinkAddr, SetSockOpt, SockFlag, SockProtocol, SockType, bind, recv,
-    send, sockopt,
-};
-use nix::sys::time::TimeVal;
+use rustix::io::Errno;
+use rustix::net::netlink::SocketAddrNetlink;
+use rustix::net::sockopt::{Timeout, set_socket_timeout};
+use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, bind, recv, send};
 
 pub(crate) const NLMSG_ERROR: u16 = 2;
 pub(crate) const NLMSG_DONE: u16 = 3;
@@ -49,7 +49,7 @@ const NUD_INCOMPLETE: u16 = 0x20;
 const NUD_FAILED: u16 = 0x40;
 
 /// How long a dump may wait for its reply before the socket reports an error.
-const SOCKET_TIMEOUT: TimeVal = TimeVal::new(1, 0);
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(1);
 const READ_CHUNK: usize = 32 * 1024;
 
 /// A received netlink message, its payload borrowed from the read buffer.
@@ -267,15 +267,15 @@ fn parse_neighbour_address(family: u8, value: &[u8]) -> Option<IpAddr> {
 }
 
 fn route_socket() -> io::Result<OwnedFd> {
-    let socket = nix::sys::socket::socket(
-        AddressFamily::Netlink,
-        SockType::Datagram,
-        SockFlag::SOCK_CLOEXEC,
-        SockProtocol::NetlinkRoute,
+    let socket = rustix::net::socket_with(
+        AddressFamily::NETLINK,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC,
+        crate::request::ROUTE,
     )?;
-    sockopt::ReceiveTimeout.set(&socket, &SOCKET_TIMEOUT)?;
-    sockopt::SendTimeout.set(&socket, &SOCKET_TIMEOUT)?;
-    bind(socket.as_raw_fd(), &NetlinkAddr::new(0, 0))?;
+    set_socket_timeout(&socket, Timeout::Recv, Some(SOCKET_TIMEOUT))?;
+    set_socket_timeout(&socket, Timeout::Send, Some(SOCKET_TIMEOUT))?;
+    bind(&socket, &SocketAddrNetlink::new(0, 0))?;
     Ok(socket)
 }
 
@@ -304,7 +304,7 @@ pub(crate) fn errno_of(payload: &[u8]) -> Option<i32> {
 pub fn dump(kind: u16, payload: &[u8]) -> io::Result<Vec<OwnedMessage>> {
     let socket = route_socket()?;
     let request = pack_message(kind, NLM_F_REQUEST | NLM_F_DUMP, 1, payload)?;
-    send(socket.as_raw_fd(), &request, MsgFlags::empty())?;
+    send(&socket, &request, SendFlags::empty())?;
     let mut reply = Vec::new();
     let mut read = 0;
     let mut collected = Vec::new();
@@ -341,9 +341,9 @@ pub fn dump(kind: u16, payload: &[u8]) -> io::Result<Vec<OwnedMessage>> {
         }
         reply.drain(..read);
         read = 0;
-        let length = match recv(socket.as_fd().as_raw_fd(), &mut chunk, MsgFlags::empty()) {
-            Ok(length) => length,
-            Err(nix::errno::Errno::EINTR) => continue,
+        let length = match recv(&socket, &mut chunk, RecvFlags::empty()) {
+            Ok((length, _)) => length,
+            Err(Errno::INTR) => continue,
             Err(error) => return Err(error.into()),
         };
         reply.extend_from_slice(&chunk[..length]);

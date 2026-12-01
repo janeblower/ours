@@ -614,8 +614,7 @@ impl WireGuard {
             }
         };
         running.port = socket.local_addr()?.port();
-        let _ =
-            nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::UdpGroSegment, &true);
+        let _ = ours_net_sys::udp::enable_gro(&socket);
         ours_net_sys::widen_receive_buffer(&socket, 8 << 20);
         let _ = rustix::net::sockopt::set_socket_send_buffer_size(&socket, 8 << 20);
         Ok((socket, v6))

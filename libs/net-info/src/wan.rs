@@ -8,9 +8,9 @@ use std::io;
 use std::net::IpAddr;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 
-use nix::sys::socket::{
-    AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProtocol, SockType, bind, recv,
-};
+use rustix::io::Errno;
+use rustix::net::netlink::SocketAddrNetlink;
+use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType, bind, recv};
 
 use crate::netlink::{self, Link, Route};
 
@@ -115,18 +115,18 @@ pub struct Monitor {
 
 impl Monitor {
     pub fn open() -> io::Result<Monitor> {
-        let socket = nix::sys::socket::socket(
-            AddressFamily::Netlink,
-            SockType::Datagram,
-            SockFlag::SOCK_CLOEXEC | SockFlag::SOCK_NONBLOCK,
-            SockProtocol::NetlinkRoute,
+        let socket = rustix::net::socket_with(
+            AddressFamily::NETLINK,
+            SocketType::DGRAM,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            crate::request::ROUTE,
         )?;
         let groups = RTMGRP_LINK
             | RTMGRP_IPV4_IFADDR
             | RTMGRP_IPV4_ROUTE
             | RTMGRP_IPV6_IFADDR
             | RTMGRP_IPV6_ROUTE;
-        bind(socket.as_raw_fd(), &NetlinkAddr::new(0, groups))?;
+        bind(&socket, &SocketAddrNetlink::new(0, groups))?;
         Ok(Monitor { socket })
     }
 
@@ -136,11 +136,11 @@ impl Monitor {
         let mut buffer = [0u8; 8192];
         let mut changed = false;
         loop {
-            match recv(self.socket.as_raw_fd(), &mut buffer, MsgFlags::empty()) {
-                Ok(0) => return Ok(changed),
-                Ok(_) | Err(nix::errno::Errno::ENOBUFS) => changed = true,
-                Err(nix::errno::Errno::EAGAIN) => return Ok(changed),
-                Err(nix::errno::Errno::EINTR) => {}
+            match recv(&self.socket, &mut buffer, RecvFlags::empty()) {
+                Ok((0, _)) => return Ok(changed),
+                Ok(_) | Err(Errno::NOBUFS) => changed = true,
+                Err(Errno::AGAIN) => return Ok(changed),
+                Err(Errno::INTR) => {}
                 Err(error) => return Err(error.into()),
             }
         }

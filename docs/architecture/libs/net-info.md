@@ -76,7 +76,7 @@ None of `nft`, `ip` or `conntrack` is run as a program.
 
 ## Specifics
 
-Dependencies — `nix`, `tokio`, `tracing`. No `unsafe`: everything goes through `nix` sockets.
+Dependencies — `rustix` only. No `unsafe`: everything goes through `rustix` sockets.
 
 ## Tests
 

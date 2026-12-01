@@ -1058,7 +1058,6 @@ version = "0.1.0"
 name = "ours-kernel"
 version = "0.1.0"
 dependencies = [
- "nix",
  "ours-api",
  "ours-bufpool",
  "ours-codec",
@@ -1079,6 +1078,7 @@ dependencies = [
  "ours-testkit",
  "ours-tls-options",
  "ours-tracker",
+ "socket2",
  "tokio",
  "tracing",
 ]
@@ -1867,7 +1867,6 @@ dependencies = [
 name = "ours-mod-tun"
 version = "0.1.0"
 dependencies = [
- "nix",
  "ours-api",
  "ours-bufpool",
  "ours-codec",
@@ -1878,6 +1877,7 @@ dependencies = [
  "ours-relay",
  "ours-runtime",
  "ours-tun-sys",
+ "rustix",
  "tokio",
  "tracing",
 ]
@@ -1927,7 +1927,6 @@ dependencies = [
 name = "ours-mod-wireguard"
 version = "0.1.0"
 dependencies = [
- "nix",
  "ours-api",
  "ours-bufpool",
  "ours-codec",
@@ -1994,7 +1993,7 @@ dependencies = [
 name = "ours-net-info"
 version = "0.1.0"
 dependencies = [
- "nix",
+ "rustix",
  "tokio",
 ]
 
@@ -2178,7 +2177,6 @@ dependencies = [
  "getrandom 0.4.3",
  "ml-dsa",
  "ml-kem",
- "nix",
  "ours-bufpool",
  "ours-ktls-sys",
  "ours-net-sys",

@@ -9,7 +9,7 @@ use nix::{
 use std::{
     io::{self, IoSlice, IoSliceMut},
     net::SocketAddr,
-    os::fd::AsRawFd,
+    os::fd::{AsFd, AsRawFd},
     sync::OnceLock,
 };
 use tokio::{io::Interest, net::UdpSocket};
@@ -52,6 +52,68 @@ pub fn configure(socket: &UdpSocket) {
         let _ = setsockopt(socket, sockopt::UdpGroSegment, &true);
     }
 }
+/// Turns UDP GRO on: what the socket receives may be several datagrams of one size joined.
+pub fn enable_gro(socket: &impl AsFd) -> io::Result<()> {
+    Ok(setsockopt(socket, sockopt::UdpGroSegment, &true)?)
+}
+
+/// The control buffer [`receive_segments`] reads into, to be kept from one call to the next.
+pub fn segments_control() -> Vec<u8> {
+    nix::cmsg_space!(libc::c_int)
+}
+
+/// Receives without waiting: the length, the source and, for datagrams UDP GRO joined, their
+/// size (zero for one datagram).
+pub fn receive_segments(
+    socket: &impl AsRawFd,
+    buffer: &mut [u8],
+    control: &mut [u8],
+) -> io::Result<(usize, SocketAddr, usize)> {
+    let mut slices = [IoSliceMut::new(buffer)];
+    let message = socket::recvmsg::<SockaddrStorage>(
+        socket.as_raw_fd(),
+        &mut slices,
+        Some(control),
+        MsgFlags::MSG_DONTWAIT,
+    )?;
+    let source =
+        message.address.as_ref().and_then(address).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "a datagram without a source")
+        })?;
+    let mut segment = 0;
+    for cmsg in message.cmsgs()? {
+        if let ControlMessageOwned::UdpGroSegments(size) = cmsg {
+            segment = usize::try_from(size).unwrap_or(0);
+        }
+    }
+    Ok((message.bytes, source, segment))
+}
+
+/// Sends `slices` without waiting, as one datagram or, given `segment`, as datagrams of that
+/// many bytes but the last with UDP GSO.
+pub fn send_segments(
+    socket: &impl AsRawFd,
+    slices: &[IoSlice<'_>],
+    segment: Option<u16>,
+    to: SocketAddr,
+) -> io::Result<usize> {
+    let gso;
+    let messages: &[ControlMessage<'_>] = match segment {
+        Some(size) => {
+            gso = size;
+            &[ControlMessage::UdpGsoSegments(&gso)]
+        }
+        None => &[],
+    };
+    Ok(socket::sendmsg(
+        socket.as_raw_fd(),
+        slices,
+        messages,
+        MsgFlags::MSG_DONTWAIT,
+        Some(&SockaddrStorage::from(to)),
+    )?)
+}
+
 fn address(addr: &SockaddrStorage) -> Option<SocketAddr> {
     addr.as_sockaddr_in()
         .map(|a| SocketAddr::V4((*a).into()))

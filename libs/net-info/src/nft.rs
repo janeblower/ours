@@ -9,7 +9,6 @@
 use std::io;
 
 use crate::request::{Attributes, Message, NLM_F_ACK, NLM_F_CREATE, Socket};
-use nix::sys::socket::SockProtocol;
 
 const NFNL_SUBSYS_NFTABLES: u16 = 10;
 const NFNL_MSG_BATCH_BEGIN: u16 = 0x10;
@@ -811,7 +810,7 @@ impl Batch {
         if self.messages.is_empty() {
             return Ok(());
         }
-        Socket::open(SockProtocol::NetlinkNetFilter)?.transact(&self.messages())
+        Socket::open(crate::request::NETFILTER)?.transact(&self.messages())
     }
 }
 

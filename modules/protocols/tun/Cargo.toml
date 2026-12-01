@@ -20,7 +20,7 @@ ours-net-info.workspace = true
 ours-net-sys.workspace = true
 ours-relay.workspace = true
 ours-tun-sys.workspace = true
-nix.workspace = true
+rustix.workspace = true
 tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }
 

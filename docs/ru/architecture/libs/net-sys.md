@@ -22,7 +22,8 @@
   назначения — локальный адрес принятого соединения), UDP с `IP_ORIGDSTADDR`, `reply_socket`
   — ответ с адреса исходного назначения; варианты `*_handed`/`inherited_*` для reload.
 - `udp` — пачки UDP (`recvmmsg`/`sendmmsg`, GSO/GRO): `MAX_BATCH`, `receive`, `send`,
-  `poll_send_with_zerocopy`, `offloads_enabled`.
+  `poll_send_with_zerocopy`, `offloads_enabled`; одиночные `sendmsg`/`recvmsg` с GSO/GRO для WireGuard:
+  `send_segments`, `receive_segments`, `segments_control`, `enable_gro`.
 - `zerocopy` — `MSG_ZEROCOPY` для TCP/UDP: буферы держит сборщик завершений, а не отправляющая
   задача, пока ядро их не отпустит; общие UDP-сокеты делят одну последовательность ID через
   `SO_COOKIE`. Порог — `MIN_WRITE`. Уведомление о завершении поднимает EPOLLERR, а tokio хранит его

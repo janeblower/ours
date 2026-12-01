@@ -59,8 +59,8 @@ impl Queue {
 
     /// Writes one packet; a full queue drops it, as a link would.
     pub fn write(&self, packet: &[u8]) {
-        match nix::unistd::write(self.fd.get_ref().as_fd(), packet) {
-            Ok(_) | Err(nix::errno::Errno::EAGAIN) => {}
+        match rustix::io::write(self.fd.get_ref().as_fd(), packet) {
+            Ok(_) | Err(rustix::io::Errno::AGAIN) => {}
             Err(error) => debug!("{TYPE}: write a packet: {error}"),
         }
     }
@@ -266,7 +266,7 @@ pub async fn run(stack: Arc<Stack>, queue: Arc<Queue>, mtu: usize, dispatcher: A
             }
         };
         loop {
-            match nix::unistd::read(queue.fd.get_ref().as_fd(), &mut buffer) {
+            match rustix::io::read(queue.fd.get_ref().as_fd(), &mut buffer) {
                 Ok(0) => return,
                 Ok(len) => {
                     if stack.process(&mut buffer[..len], &queue, &dispatcher) {
@@ -275,11 +275,11 @@ pub async fn run(stack: Arc<Stack>, queue: Arc<Queue>, mtu: usize, dispatcher: A
                         queue.write(&buffer[..written]);
                     }
                 }
-                Err(nix::errno::Errno::EAGAIN) => {
+                Err(rustix::io::Errno::AGAIN) => {
                     guard.clear_ready();
                     break;
                 }
-                Err(nix::errno::Errno::EINTR) => continue,
+                Err(rustix::io::Errno::INTR) => continue,
                 Err(error) => {
                     error!("{TYPE}[{}]: read: {error}", stack.tag);
                     return;

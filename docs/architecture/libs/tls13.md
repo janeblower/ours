@@ -58,7 +58,7 @@ a client without a fingerprint) is rustls in `ours-mod-tls`.
 - `implementation` (default) — everything above; the dependencies `rustls`, `tokio-rustls`, `ring`,
   `webpki`, `x25519-dalek`, `ml-kem`, `ml-dsa`, `brotli-decompressor`, `flate2`, `ruzstd`
   (certificate compression), `ours-ntp-wire` (time) and others.
-- `unstable-ktls` — `ours-ktls-sys` and `nix`; turns on `implementation`.
+- `unstable-ktls` — `ours-ktls-sys`; turns on `implementation`.
 - Without `implementation`, `stub` remains: uninhabited `NoTlsStream`/`KernelStream`, so that
   the splice interface compiles without an implementation.
 

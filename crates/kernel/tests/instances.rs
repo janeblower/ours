@@ -45,9 +45,7 @@ async fn mark(instance: &Instance, to: std::net::SocketAddr) -> Result<u32, Stri
         Destination::from(to),
     );
     match instance.outbounds()["out"].connect_stream(&metadata).await {
-        Ok(Stream::Tcp(tcp)) => {
-            Ok(nix::sys::socket::getsockopt(&tcp, nix::sys::socket::sockopt::Mark).unwrap())
-        }
+        Ok(Stream::Tcp(tcp)) => Ok(socket2::SockRef::from(&tcp).mark().unwrap()),
         Ok(_) => Err("not a TCP stream".to_string()),
         Err(error) => Err(error.to_string()),
     }

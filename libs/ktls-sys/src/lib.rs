@@ -1,5 +1,5 @@
-//! kernel TLS (kTLS), unstable and built only with `unstable-ktls`: what neither nix nor rustix
-//! offers. A record of a type other than application data goes out with `sendmsg` and a
+//! kernel TLS (kTLS), unstable and built only with `unstable-ktls`: what rustix does not
+//! offer. A record of a type other than application data goes out with `sendmsg` and a
 //! `TLS_SET_RECORD_TYPE` control message, and the kernel's own view of the TLS version decides
 //! whether it can be handed new keys.
 
@@ -61,6 +61,76 @@ pub fn send_record(fd: BorrowedFd<'_>, record_type: u8, data: &[u8]) -> io::Resu
     } else {
         Ok(sent as usize)
     }
+}
+
+/// Attaches the kernel's TLS upper layer protocol to a TCP socket: the first step before keys.
+pub fn attach(fd: BorrowedFd<'_>) -> io::Result<()> {
+    let name = b"tls";
+    // SAFETY: `name` outlives the call and the kernel reads no more than the length given.
+    let set = unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_TCP,
+            libc::TCP_ULP,
+            name.as_ptr().cast(),
+            name.len() as libc::socklen_t,
+        )
+    };
+    if set == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Receives one record the kernel decrypted into `buf`: its type from the `TLS_GET_RECORD_TYPE`
+/// control message (application data when there is none) and its length. A record that fails
+/// to decrypt is `InvalidData`.
+pub fn recv_record(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(u8, usize)> {
+    let mut control = [0u64; 4];
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    // SAFETY: an all-zero msghdr is valid, and musl's padding fields stay zero.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = std::mem::size_of_val(&control) as _;
+    // SAFETY: `iov` and `control` outlive the call and `message` tells the kernel their sizes.
+    let received = unsafe { libc::recvmsg(fd.as_raw_fd(), &mut message, 0) };
+    if received < 0 {
+        let error = io::Error::last_os_error();
+        return Err(match error.raw_os_error() {
+            Some(libc::EBADMSG) => {
+                io::Error::new(io::ErrorKind::InvalidData, "tls: bad record MAC")
+            }
+            _ => error,
+        });
+    }
+    if message.msg_flags & libc::MSG_CTRUNC != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "truncated control message",
+        ));
+    }
+    let mut kind = 23;
+    // SAFETY: the kernel filled `msg_controllen` bytes of `control` with whole control
+    // messages; CMSG_FIRSTHDR and CMSG_NXTHDR stay inside them and return null past the end.
+    unsafe {
+        let mut header = libc::CMSG_FIRSTHDR(&message);
+        while !header.is_null() {
+            if (*header).cmsg_level == libc::SOL_TLS
+                && (*header).cmsg_type == libc::TLS_GET_RECORD_TYPE
+                && (*header).cmsg_len as usize >= libc::CMSG_LEN(1) as usize
+            {
+                kind = *libc::CMSG_DATA(header);
+            }
+            header = libc::CMSG_NXTHDR(&message, header);
+        }
+    }
+    Ok((kind, received as usize))
 }
 
 /// A TLS 1.3 cipher suite, as the kernel names it.

@@ -5,8 +5,6 @@
 use crate::request::ENOENT;
 use std::io;
 
-use nix::sys::socket::SockProtocol;
-
 use crate::request::{Attributes, Message, Socket};
 
 const GENL_ID_CTRL: u16 = 0x10;
@@ -30,7 +28,7 @@ pub fn header(command: u8, version: u8) -> Attributes {
 }
 
 pub fn open() -> io::Result<Socket> {
-    Socket::open(SockProtocol::NetlinkGeneric)
+    Socket::open(crate::request::GENERIC)
 }
 
 fn family_request(name: &str) -> Message {

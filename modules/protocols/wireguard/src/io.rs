@@ -6,12 +6,12 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, IoSlice};
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use nix::sys::socket::{self, ControlMessage, ControlMessageOwned, MsgFlags, SockaddrStorage};
+use ours_net_sys::udp;
 #[cfg(feature = "ciphers")]
 use ours_wireguard::ciphers::Cipher;
 use ours_wireguard::crypto::TAG_LEN;
@@ -88,24 +88,11 @@ fn send_now(socket: &UdpSocket, v6: bool, datagram: &[u8], to: SocketAddr) {
 /// Sends `data`, datagrams of `stride` bytes but the last, with as few `sendmsg` as UDP GSO allows.
 async fn send_segments(socket: &UdpSocket, data: &[u8], stride: usize, to: SocketAddr) {
     let per_send = (MAX_UDP_PAYLOAD / stride).clamp(1, MAX_SEGMENTS) * stride;
-    let address = SockaddrStorage::from(to);
     for chunk in data.chunks(per_send) {
-        let segment = stride as u16;
+        let segment = (chunk.len() > stride).then_some(stride as u16);
         let result = socket
             .async_io(Interest::WRITABLE, || {
-                let messages: &[ControlMessage<'_>] = if chunk.len() > stride {
-                    &[ControlMessage::UdpGsoSegments(&segment)]
-                } else {
-                    &[]
-                };
-                socket::sendmsg(
-                    socket.as_raw_fd(),
-                    &[IoSlice::new(chunk)],
-                    messages,
-                    MsgFlags::MSG_DONTWAIT,
-                    Some(&address),
-                )
-                .map_err(io::Error::from)
+                udp::send_segments(socket, &[IoSlice::new(chunk)], segment, to)
             })
             .await;
         if let Err(error) = result {
@@ -118,7 +105,6 @@ async fn send_segments(socket: &UdpSocket, data: &[u8], stride: usize, to: Socke
 /// Sends datagrams that lie `stride` bytes apart in `out` and are `sizes` long: each run of equal
 /// sizes, and a shorter one ending it, goes with one UDP GSO `sendmsg` gathered where they lie.
 async fn send_runs(socket: &UdpSocket, out: &[u8], stride: usize, sizes: &[usize], to: SocketAddr) {
-    let address = SockaddrStorage::from(to);
     let mut start = 0;
     while start < sizes.len() {
         let segment = sizes[start];
@@ -128,22 +114,10 @@ async fn send_runs(socket: &UdpSocket, out: &[u8], stride: usize, sizes: &[usize
             *slice = IoSlice::new(&out[index * stride..index * stride + sizes[index]]);
         }
         let slices = &slices[..end - start];
-        let gso = segment as u16;
+        let gso = (slices.len() > 1).then_some(segment as u16);
         let result = socket
             .async_io(Interest::WRITABLE, || {
-                let messages: &[ControlMessage<'_>] = if slices.len() > 1 {
-                    &[ControlMessage::UdpGsoSegments(&gso)]
-                } else {
-                    &[]
-                };
-                socket::sendmsg(
-                    socket.as_raw_fd(),
-                    slices,
-                    messages,
-                    MsgFlags::MSG_DONTWAIT,
-                    Some(&address),
-                )
-                .map_err(io::Error::from)
+                udp::send_segments(socket, slices, gso, to)
             })
             .await;
         if let Err(error) = result {
@@ -409,33 +383,8 @@ fn receive(
     buffer: &mut [u8],
     control: &mut [u8],
 ) -> io::Result<(usize, SocketAddr, usize)> {
-    let mut slices = [io::IoSliceMut::new(buffer)];
-    let message = socket::recvmsg::<SockaddrStorage>(
-        socket.as_raw_fd(),
-        &mut slices,
-        Some(control),
-        MsgFlags::MSG_DONTWAIT,
-    )?;
-    let source = message
-        .address
-        .and_then(|address| {
-            address
-                .as_sockaddr_in()
-                .map(|v4| SocketAddr::V4((*v4).into()))
-                .or_else(|| {
-                    address
-                        .as_sockaddr_in6()
-                        .map(|v6| SocketAddr::V6((*v6).into()))
-                })
-        })
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a datagram without a source"))?;
-    let mut segment = 0;
-    for cmsg in message.cmsgs()? {
-        if let ControlMessageOwned::UdpGroSegments(size) = cmsg {
-            segment = usize::try_from(size).unwrap_or(0);
-        }
-    }
-    Ok((message.bytes, unmapped(source), segment))
+    let (len, source, segment) = udp::receive_segments(socket, buffer, control)?;
+    Ok((len, unmapped(source), segment))
 }
 
 /// Reads the UDP socket: handshakes are answered, transport messages opened and written to the
@@ -607,7 +556,7 @@ pub async fn from_udp(
     v6: bool,
 ) {
     let mut buffer = vec![0u8; MAX_PACKET + 1];
-    let mut control = nix::cmsg_space!(nix::libc::c_int);
+    let mut control = udp::segments_control();
     let mut coalescer = Coalescer::default();
     let mut opener = Opener::default();
     loop {
@@ -749,7 +698,7 @@ impl Pipeline {
 
 /// Reads the UDP socket of a shard for the pipeline.
 pub async fn receive_into(shared: Arc<Shared>, pipeline: Arc<Pipeline>, socket: Arc<UdpSocket>) {
-    let mut control = nix::cmsg_space!(nix::libc::c_int);
+    let mut control = udp::segments_control();
     loop {
         let mut buffer = pipeline.buffer().await;
         let (len, source, segment) =

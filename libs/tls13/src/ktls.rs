@@ -17,15 +17,11 @@
 
 use std::io;
 #[cfg(feature = "unstable-ktls")]
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsFd;
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll, ready};
 
-#[cfg(feature = "unstable-ktls")]
-use nix::sys::socket::{
-    ControlMessageOwned, MsgFlags, TlsGetRecordType, recvmsg, setsockopt, sockopt,
-};
 use rustls::ConnectionTrafficSecrets;
 #[cfg(feature = "unstable-ktls")]
 use tokio::io::Interest;
@@ -37,8 +33,6 @@ use tracing::debug;
 use crate::{Kernel, KernelOps};
 use crate::{Keys, Suite, TlsStream};
 
-#[cfg(feature = "unstable-ktls")]
-const APPLICATION_DATA: u8 = 23;
 const HEADER: usize = 5;
 
 #[cfg(feature = "unstable-ktls")]
@@ -109,7 +103,7 @@ impl TlsStream<TcpStream> {
         }
         let (tcp, _, read, write, _) = self.parts_for_kernel();
         if !has_tx && !has_rx {
-            setsockopt(tcp, sockopt::TcpUlp::default(), &&b"tls"[..]).map_err(kernel_error)?;
+            ours_ktls_sys::attach(tcp.as_fd()).map_err(kernel_error)?;
         }
         if tx {
             install(tcp, true, write).map_err(kernel_error)?;
@@ -164,47 +158,13 @@ fn install(tcp: &TcpStream, tx: bool, keys: &Keys) -> io::Result<()> {
 fn recv(tcp: &TcpStream, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<(u8, usize)>> {
     loop {
         ready!(tcp.poll_read_ready(cx))?;
-        match tcp.try_io(Interest::READABLE, || recv_record(tcp, buf)) {
+        match tcp.try_io(Interest::READABLE, || {
+            ours_ktls_sys::recv_record(tcp.as_fd(), buf)
+        }) {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
             result => return Poll::Ready(result),
         }
     }
-}
-
-/// One record as the kernel decrypted it, and its type from the control message.
-#[cfg(feature = "unstable-ktls")]
-fn recv_record(tcp: &TcpStream, buf: &mut [u8]) -> io::Result<(u8, usize)> {
-    let mut iov = [io::IoSliceMut::new(buf)];
-    let mut space = nix::cmsg_space!(u8);
-    let message = match recvmsg::<()>(
-        tcp.as_raw_fd(),
-        &mut iov,
-        Some(&mut space),
-        MsgFlags::empty(),
-    ) {
-        Ok(message) => message,
-        Err(nix::errno::Errno::EBADMSG) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "tls: bad record MAC",
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let mut kind = APPLICATION_DATA;
-    for control in message.cmsgs().map_err(io::Error::from)? {
-        if let ControlMessageOwned::TlsGetRecordType(record) = control {
-            kind = match record {
-                TlsGetRecordType::ChangeCipherSpec => 20,
-                TlsGetRecordType::Alert => 21,
-                TlsGetRecordType::Handshake => 22,
-                TlsGetRecordType::ApplicationData => 23,
-                TlsGetRecordType::Unknown(kind) => kind,
-                _ => 0,
-            };
-        }
-    }
-    Ok((kind, message.bytes))
 }
 
 #[cfg(feature = "unstable-ktls")]

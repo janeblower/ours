@@ -14,7 +14,6 @@ brotli-decompressor = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 ml-dsa = { workspace = true, optional = true }
 ml-kem = { workspace = true, optional = true }
-nix = { workspace = true, optional = true, features = ["socket", "uio"] }
 rand_core = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 ring = { workspace = true, optional = true }
@@ -40,7 +39,7 @@ workspace = true
 [features]
 default = ["implementation"]
 implementation = ["dep:brotli-decompressor", "dep:ours-ntp-wire", "dep:flate2", "dep:ml-dsa", "dep:ml-kem", "dep:getrandom", "dep:rand_core", "dep:ring", "dep:rustls", "dep:ruzstd", "dep:tokio-rustls", "dep:tracing", "dep:webpki", "dep:x25519-dalek"]
-unstable-ktls = ["implementation", "dep:ours-ktls-sys", "dep:nix", "ours-net-sys/unstable-ktls"]
+unstable-ktls = ["implementation", "dep:ours-ktls-sys", "ours-net-sys/unstable-ktls"]
 # uTLS's hellos and their comparison, for the tests of crates that send hellos.
 fixtures = ["implementation"]
 # The parsers of what a peer sends, for the fuzz targets.

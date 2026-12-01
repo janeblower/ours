@@ -34,7 +34,7 @@ ours-mod-tls = { workspace = true, features = ["implementation"] }
 ours-mod-direct.workspace = true
 ours-testkit.workspace = true
 ours-tls-options.workspace = true
-nix.workspace = true
+socket2.workspace = true
 ours-tracker.workspace = true
 ours-net-sys.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

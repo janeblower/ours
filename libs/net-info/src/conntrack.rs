@@ -10,7 +10,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::netlink::attributes;
 use crate::request::{Attributes, Message, NLA_F_NESTED, NLM_F_ACK, Socket};
-use nix::sys::socket::SockProtocol;
 
 const NFNL_SUBSYS_CTNETLINK: u16 = 1;
 const IPCTNL_MSG_CT_NEW: u16 = 0;
@@ -123,7 +122,7 @@ fn parse(payload: &[u8]) -> Option<Flow> {
 
 /// Every entry, of both families.
 pub fn flows() -> io::Result<Vec<Flow>> {
-    let socket = Socket::open(SockProtocol::NetlinkNetFilter)?;
+    let socket = Socket::open(crate::request::NETFILTER)?;
     let messages = socket.dump(kind(IPCTNL_MSG_CT_GET), &[0, 0, 0, 0])?;
     Ok(messages
         .iter()
@@ -147,7 +146,7 @@ fn deletion(flow: &Flow) -> Message {
 
 /// Deletes the entries; one already gone is not an error. How many were deleted.
 pub fn delete(flows: &[Flow]) -> io::Result<usize> {
-    let socket = Socket::open(SockProtocol::NetlinkNetFilter)?;
+    let socket = Socket::open(crate::request::NETFILTER)?;
     let mut deleted = 0;
     for flow in flows {
         match socket.transact(&[deletion(flow)]) {
