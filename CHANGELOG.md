@@ -31,6 +31,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - Own TLS 1.3 stack with browser fingerprints for uTLS and REALITY.
 - Routing and DNS rules, rule sets, groups, subscriptions, the dashboard and the Admin API.
 - The YAML configuration format, version 1.
+- Build profiles: `build.toml` and `dist/build.py`; the inbound and outbound of a protocol build
+  separately (`<protocol>-inbound`, `<protocol>-outbound`).
 - Oldest supported Rust: 1.99.
 
 ### Removed

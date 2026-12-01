@@ -1,0 +1,99 @@
+# What `python3 dist/build.py` builds into ours: everything, as the `default` features do.
+# A key set to false leaves its code out of the binary. A key that is on pulls in what it needs
+# (trojan pulls tls, dns.quic pulls tls and QUIC), whatever that key says.
+
+[allocator]
+kind = "jemalloc" # jemalloc | mimalloc | system
+
+# Inbound and outbound of a protocol build separately; a protocol with one side lists only it.
+[protocols]
+anytls = { inbound = true, outbound = true }
+hysteria = { inbound = true, outbound = true }
+hysteria2 = { inbound = true, outbound = true }
+shadowsocks = { inbound = true, outbound = true, v2ray-plugin = true }
+shadowtls = { inbound = true, outbound = true }
+trojan = { inbound = true, outbound = true }
+tuic = { inbound = true, outbound = true }
+vless = { inbound = true, outbound = true, vlessenc = true, mux-cool = true }
+http = { inbound = true, outbound = true }
+socks = { inbound = true, outbound = true }
+direct = { inbound = true, outbound = true }
+mixed = { inbound = true }
+mtproto = { inbound = true }
+tproxy = { inbound = true, auto-nft = true }
+redirect = { inbound = true }
+tun = { inbound = true }
+block = { outbound = true }
+wireguard = { endpoint = true, awg = true, ciphers = true }
+
+[tls]
+enabled = true
+ktls = false
+
+[mux]
+smux = true
+yamux = true
+h2 = true
+xray = true
+brutal = true
+padding = true
+
+[transports]
+grpc = true
+http = true
+httpupgrade = true
+ws = true
+xhttp = true
+
+[sniff]
+enabled = true
+
+[routing]
+router = true
+group = { enabled = true, probe = true }
+
+[routing.rules]
+metadata = true
+ip = true
+domain = true
+dns = true
+port = true
+process = true
+network = true
+neighbor = true
+
+[routing.rule-sets]
+inline = true
+local = true
+remote = true
+binary = true
+dat = true
+
+[dns]
+enabled = true
+adblock = true
+udp = true
+tcp = true
+tls = true
+https = true
+quic = true
+h3 = true
+local = true
+mdns = true
+hosts = true
+fakeip = true
+
+[subscriptions]
+links = true
+xray = true
+clash = true
+
+[system]
+ntp = true
+cache = true
+
+[app]
+api = true
+dashboard = true
+clients = true
+tools = true

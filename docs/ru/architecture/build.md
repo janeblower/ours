@@ -6,12 +6,34 @@
 (`app/ours/Cargo.toml`). Ядро о features не знает: оно получает готовый список модулей и
 проверяет его ([Порядок модулей](kernel/modules.md)).
 
+## Профиль сборки: `build.toml`
+
+`build.toml` в корне репозитория перечисляет, что собирать, таблицами ключей `true`/`false`; в
+поставке включено всё, как в `default`. `dist/build.py` превращает его в features и запускает
+`cargo build -p ours --release --no-default-features --features ...`:
+
+```sh
+python3 dist/build.py                            # build.toml
+python3 dist/build.py --config router.toml --target x86_64-unknown-linux-musl
+python3 dist/build.py --config router.toml --print   # только список features
+```
+
+Незнакомые скрипту аргументы уходят в cargo. Ключ соответствует одноимённой feature, с префиксом
+таблицы там, где он у features есть (`dns.udp` → `dns-udp`, `transports.ws` → `transport-ws`,
+`routing.rules.ip` → `rule-ip`, `protocols.trojan.inbound` → `trojan-inbound`); `enabled` и
+`endpoint` — feature самой таблицы. Ключ, которому не соответствует ни одна feature, — ошибка.
+Включённый ключ тянет то, что нужно его feature, даже если профиль это выключает (`trojan` тянет
+`tls`). `tests/test_build_config.py` проверяет, что профиль из поставки собирает то же, что
+`default`.
+
 ## Список модулей `LIST`
 
 `app/ours/src/modules.rs` — константа `LIST: &[Module]`, по строке на модуль, каждая под
 своим `#[cfg(feature = ...)]`. Всегда в списке: `dispatch`, `dial`, `tls`, `cache`, `transport`.
 Остальные — под feature с именем модуля (`router`, `dns`, `ntp`, `mux`, `rule-process`,
-`subscriptions`, `group`, `transport-ws`, протоколы…).
+`subscriptions`, `group`, `transport-ws`, протоколы…). У протокола с двумя сторонами два модуля,
+`<протокол>-inbound` и `<протокол>-outbound` (`INBOUND` и `OUTBOUND` крейта); на сторону, которой
+нет в `LIST`, ничто не ссылается, и LTO выбрасывает её код.
 
 `modules::get()` один раз (`LazyLock`) строит `Modules::new(LIST).with_known(KNOWN)`; паника
 здесь — ошибка сборки, а не конфигурации, и её ловит тест `the_list_is_sound`.
@@ -22,10 +44,10 @@
 
 | Группа | Features | Что включают |
 | --- | --- | --- |
-| Протоколы | `block`, `direct`, `http`, `mixed`, `socks`, `shadowsocks`, `tproxy`, `redirect`, `tun`, `vless`, `trojan`, `anytls`, `shadowtls`, `mtproto`, `hysteria`, `hysteria2`, `tuic` | крейт модуля (`dep:ours-mod-*`); протоколы поверх TLS включают и `tls` |
+| Протоколы | `<протокол>-inbound`, `<протокол>-outbound` для `direct`, `http`, `socks`, `shadowsocks`, `vless`, `trojan`, `anytls`, `shadowtls`, `hysteria`, `hysteria2`, `tuic`; `<протокол>` включает обе. Только одна сторона: `block`, `mixed`, `tproxy`, `redirect`, `tun`, `mtproto` | крейт модуля (`dep:ours-mod-*`) и модуль этой стороны; протоколы поверх TLS включают и `tls` |
 | Мультиплексирование | `mux`, `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` | модуль `mux` и его поддержка в `vless`, `trojan`, `shadowsocks` (у тех из них, что включены); `mux` включает все шесть: sing-mux поверх smux, yamux, h2mux, клиент mux.cool (ключ `xray`, `v2ray-plugin`), TCP Brutal и padding |
-| VLESS | `mux-cool`, `vlessenc` | возможности `ours-mod-vless`; включают `vless`; `mux-cool` — сервер mux.cool у inbound'а, модуль `mux` ему не нужен |
-| Shadowsocks | `ss-v2ray-plugin` | плагин `v2ray-plugin` (`ours-mod-shadowsocks/v2ray-plugin`); включает `shadowsocks`, `mux-xray`, `tls`, `transport-ws`; `obfs-local` есть всегда |
+| VLESS | `mux-cool`, `vlessenc` | возможности `ours-mod-vless`; `mux-cool` включает `vless-inbound`; `mux-cool` — сервер mux.cool у inbound'а, модуль `mux` ему не нужен |
+| Shadowsocks | `ss-v2ray-plugin` | плагин `v2ray-plugin` (`ours-mod-shadowsocks/v2ray-plugin`); включает крейт, `mux-xray`, `tls`, `transport-ws`; `obfs-local` есть всегда |
 | WireGuard | `wireguard`, `wireguard-awg`, `wireguard-ciphers` | модуль `wireguard`; расширения AmneziaWG и согласования шифров ([wireguard](modules/wireguard.md#точки-расширения-awg-ciphers)) |
 | Транспорты | `transport-ws`, `transport-http`, `transport-httpupgrade`, `transport-grpc`, `transport-xhttp` | модуль транспорта; `grpc`, `xhttp` и `http` делят HTTP/2-слой `ours-proto` (`h2`); `transport-xhttp` включает и транспорт поверх QUIC (`ours-mod-transport/quic`) |
 | TLS | `tls`, `unstable-ktls` | реализация в `ours-mod-tls` (`implementation`, `unstable-ktls`); сам модуль `tls` есть всегда |
@@ -99,7 +121,7 @@ unstable-ktls`.
 требует `direct` (ядро добавляет неявный `direct`). Пример:
 
 ```sh
-cargo build -p ours --release --no-default-features --features direct,socks,dns-local
+cargo build -p ours --release --no-default-features --features direct-outbound,socks-inbound,dns-local
 ```
 
 `check` строит экземпляр без открытия сокетов и сообщает о не собранном до `run`.
@@ -168,7 +190,7 @@ musl; их лицензии (MIT, BSD, ISC, Apache-2.0 и др.) требуют 
 
 ```sh
 python3 dist/third-party-licenses.py --target x86_64-unknown-linux-musl -o THIRD-PARTY-LICENSES.txt \
-    -- --no-default-features --features <те же, что у сборки>
+    -- --no-default-features --features $(python3 dist/build.py --print)
 ```
 
 Без аргументов после `--` берутся features по умолчанию. Скрипт обходит обычные и build-зависимости

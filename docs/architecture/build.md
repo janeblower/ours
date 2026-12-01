@@ -6,12 +6,34 @@ What goes into the `ours` binary is decided by the Cargo features of its manifes
 (`app/ours/Cargo.toml`). The kernel knows nothing about features: it gets a ready module list and
 checks it ([Module order](kernel/modules.md)).
 
+## Build profile: `build.toml`
+
+`build.toml` in the repository root lists what to build as tables of `true`/`false` keys; as
+shipped, everything is on, the same as `default`. `dist/build.py` turns it into features and runs
+`cargo build -p ours --release --no-default-features --features ...`:
+
+```sh
+python3 dist/build.py                            # build.toml
+python3 dist/build.py --config router.toml --target x86_64-unknown-linux-musl
+python3 dist/build.py --config router.toml --print   # the feature list only
+```
+
+Arguments the script does not know go to cargo. A key maps to the feature of the same name, with
+the table's prefix where features have one (`dns.udp` → `dns-udp`, `transports.ws` →
+`transport-ws`, `routing.rules.ip` → `rule-ip`, `protocols.trojan.inbound` → `trojan-inbound`);
+`enabled` and `endpoint` are the table's own feature. A key that names no feature is an error.
+A key that is on pulls in what its feature needs even where the profile turns that off
+(`trojan` pulls `tls`). `tests/test_build_config.py` checks that the shipped profile builds the
+same as `default`.
+
 ## The module list `LIST`
 
 `app/ours/src/modules.rs` — the constant `LIST: &[Module]`, one line per module, each under
 its own `#[cfg(feature = ...)]`. Always in the list: `dispatch`, `dial`, `tls`, `cache`, `transport`.
 The rest are under a feature named after the module (`router`, `dns`, `ntp`, `mux`, `rule-process`,
-`subscriptions`, `group`, `transport-ws`, protocols…).
+`subscriptions`, `group`, `transport-ws`, protocols…). A protocol with both sides has two modules,
+`<protocol>-inbound` and `<protocol>-outbound` (the crate's `INBOUND` and `OUTBOUND`); the
+side left out of `LIST` is not referenced, and LTO drops its code.
 
 `modules::get()` builds `Modules::new(LIST).with_known(KNOWN)` once (`LazyLock`); a panic
 here is a build error, not a configuration error, and it is caught by the `the_list_is_sound` test.
@@ -22,10 +44,10 @@ The order of lines in `LIST` does not matter: the kernel orders modules by `requ
 
 | Group | Features | What they enable |
 | --- | --- | --- |
-| Protocols | `block`, `direct`, `http`, `mixed`, `socks`, `shadowsocks`, `tproxy`, `redirect`, `tun`, `vless`, `trojan`, `anytls`, `shadowtls`, `mtproto`, `hysteria`, `hysteria2`, `tuic` | the module's crate (`dep:ours-mod-*`); protocols over TLS also enable `tls` |
+| Protocols | `<protocol>-inbound`, `<protocol>-outbound` for `direct`, `http`, `socks`, `shadowsocks`, `vless`, `trojan`, `anytls`, `shadowtls`, `hysteria`, `hysteria2`, `tuic`; `<protocol>` enables both. One side only: `block`, `mixed`, `tproxy`, `redirect`, `tun`, `mtproto` | the module's crate (`dep:ours-mod-*`) and the module of that side; protocols over TLS also enable `tls` |
 | Multiplexing | `mux`, `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` | the `mux` module and its support in `vless`, `trojan`, `shadowsocks` (in those of them that are enabled); `mux` enables all six: sing-mux over smux, yamux, h2mux, the mux.cool client (`xray` key, `v2ray-plugin`), TCP Brutal and padding |
-| VLESS | `mux-cool`, `vlessenc` | capabilities of `ours-mod-vless`; enable `vless`; `mux-cool` is the mux.cool server of the inbound and needs no `mux` module |
-| Shadowsocks | `ss-v2ray-plugin` | the `v2ray-plugin` plugin (`ours-mod-shadowsocks/v2ray-plugin`); enables `shadowsocks`, `mux-xray`, `tls`, `transport-ws`; `obfs-local` is always present |
+| VLESS | `mux-cool`, `vlessenc` | capabilities of `ours-mod-vless`; `mux-cool` enables `vless-inbound`; `mux-cool` is the mux.cool server of the inbound and needs no `mux` module |
+| Shadowsocks | `ss-v2ray-plugin` | the `v2ray-plugin` plugin (`ours-mod-shadowsocks/v2ray-plugin`); enables the crate, `mux-xray`, `tls`, `transport-ws`; `obfs-local` is always present |
 | WireGuard | `wireguard`, `wireguard-awg`, `wireguard-ciphers` | the `wireguard` module; the AmneziaWG and cipher negotiation extensions ([wireguard](modules/wireguard.md#extension-points-awg-ciphers)) |
 | Transports | `transport-ws`, `transport-http`, `transport-httpupgrade`, `transport-grpc`, `transport-xhttp` | the transport module; `grpc`, `xhttp` and `http` share the HTTP/2 layer of `ours-proto` (`h2`); `transport-xhttp` also enables the transport over QUIC (`ours-mod-transport/quic`) |
 | TLS | `tls`, `unstable-ktls` | the implementation in `ours-mod-tls` (`implementation`, `unstable-ktls`); the `tls` module itself is always present |
@@ -99,7 +121,7 @@ without an implementation and `cache` without a file. There are no protocols in 
 requires `direct` (the kernel adds an implicit `direct`). Example:
 
 ```sh
-cargo build -p ours --release --no-default-features --features direct,socks,dns-local
+cargo build -p ours --release --no-default-features --features direct-outbound,socks-inbound,dns-local
 ```
 
 `check` builds the instance without opening sockets and reports what is not built in before `run`.
@@ -168,7 +190,7 @@ the binary, the release archive contains `LICENSE` and `THIRD-PARTY-LICENSES.txt
 
 ```sh
 python3 dist/third-party-licenses.py --target x86_64-unknown-linux-musl -o THIRD-PARTY-LICENSES.txt \
-    -- --no-default-features --features <the same as the build's>
+    -- --no-default-features --features $(python3 dist/build.py --print)
 ```
 
 Without arguments after `--` the default features are used. The script walks the normal and build dependencies

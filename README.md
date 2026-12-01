@@ -27,12 +27,15 @@ an adblock DNS with query log, and a YAML editor over a graph of your configurat
 see which connections a change would touch, apply — and roll back if you don't like it.
 
 **Take out anything you don't use.** ours is a small kernel plus modules: every protocol,
-transport and subsystem is its own Cargo feature. Need only VLESS behind a SOCKS port on a
-router? Build exactly that:
+transport and subsystem is its own Cargo feature, and inbound and outbound build separately.
+Need only a VLESS client behind a SOCKS port on a router? Turn the rest off in a copy of
+`build.toml` and build exactly that:
 
 ```sh
-cargo build -p ours --release --no-default-features --features direct,mixed,vless,tls
+python3 dist/build.py --config router.toml
 ```
+
+See [Building without unneeded protocols](docs/usage/install.md#building-without-unneeded-protocols).
 
 **Fast where the kernel can help.** Its own TLS 1.3 stack with browser fingerprints for uTLS
 and REALITY, kernel TLS and `splice` on the data path, transparent proxying (TPROXY, redirect,

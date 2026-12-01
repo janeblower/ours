@@ -90,10 +90,21 @@ To check the build:
 ## Building without unneeded protocols
 
 Every protocol, transport and subsystem is a separate Cargo feature; all of them are built by
-default. For a smaller binary, list the ones you need:
+default, and the inbound and outbound of a protocol build separately. What to build is listed in
+`build.toml` in the repository root, with everything on. For a smaller binary, copy it, set what
+you don't need to `false` and build with it:
 
 ```sh
-cargo build -p ours --release --no-default-features --features direct,mixed,vless,tls
+cp build.toml router.toml   # e.g. only vless.outbound, mixed.inbound, direct.outbound
+python3 dist/build.py --config router.toml
+```
+
+`dist/build.py` runs `cargo build -p ours --release --no-default-features --features ...` and
+passes other arguments (`--target`, `--profile dist`) to cargo; `--print` prints the features
+instead. Without Python, list the features yourself:
+
+```sh
+cargo build -p ours --release --no-default-features --features direct-outbound,mixed,vless-outbound,tls
 ```
 
 Feature names are the same as `ours version` prints. A configuration that uses a protocol that is

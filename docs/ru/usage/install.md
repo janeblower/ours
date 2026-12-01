@@ -89,11 +89,22 @@ cargo build -p ours --release --target aarch64-unknown-linux-gnu
 
 ## Сборка без лишних протоколов
 
-Каждый протокол, транспорт и подсистема — отдельная Cargo feature; по умолчанию собираются все.
-Чтобы бинарь был меньше, достаточно перечислить нужные:
+Каждый протокол, транспорт и подсистема — отдельная Cargo feature; по умолчанию собираются все, а
+inbound и outbound протокола собираются по отдельности. Что собирать, перечислено в `build.toml` в
+корне репозитория, там включено всё. Чтобы бинарь был меньше, скопируйте его, выключите (`false`)
+ненужное и соберите с ним:
 
 ```sh
-cargo build -p ours --release --no-default-features --features direct,mixed,vless,tls
+cp build.toml router.toml   # например, только vless.outbound, mixed.inbound, direct.outbound
+python3 dist/build.py --config router.toml
+```
+
+`dist/build.py` запускает `cargo build -p ours --release --no-default-features --features ...` и
+передаёт остальные аргументы (`--target`, `--profile dist`) в cargo; `--print` вместо сборки
+печатает список features. Без Python features перечисляются вручную:
+
+```sh
+cargo build -p ours --release --no-default-features --features direct-outbound,mixed,vless-outbound,tls
 ```
 
 Имена features — те же, что печатает `ours version`. Конфигурация, в которой есть не собранный
