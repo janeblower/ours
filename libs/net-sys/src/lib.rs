@@ -271,9 +271,9 @@ impl SocketOptions {
         let Some(name) = &self.tcp_congestion else {
             return Ok(());
         };
-        sockopt::TcpCongestion.set(socket, &std::ffi::OsString::from(name)).map_err(|error| match error {
-            nix::errno::Errno::ENOENT => io::Error::new(io::ErrorKind::Unsupported, congestion_unavailable(name, &available_congestion())),
-            nix::errno::Errno::EPERM => io::Error::new(
+        rustix::net::sockopt::set_tcp_congestion(socket, name).map_err(|error| match error {
+            rustix::io::Errno::NOENT => io::Error::new(io::ErrorKind::Unsupported, congestion_unavailable(name, &available_congestion())),
+            rustix::io::Errno::PERM => io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!("tcp_congestion: `{name}` is not in net.ipv4.tcp_allowed_congestion_control and the process lacks CAP_NET_ADMIN"),
             ),
@@ -882,20 +882,16 @@ pub fn shutdown_write(stream: &TcpStream) -> io::Result<()> {
 /// (`SO_ORIGINAL_DST`). The family is the connection's own: an IPv4 client of a dual-stack
 /// socket is asked through IPv4.
 pub fn original_destination(stream: &TcpStream) -> io::Result<SocketAddr> {
-    use nix::sys::socket::GetSockOpt;
     let local = stream.local_addr()?;
     let v4 = match local {
         SocketAddr::V4(_) => true,
         SocketAddr::V6(v6) => v6.ip().to_ipv4_mapped().is_some(),
     };
     if v4 {
-        let address = sockopt::OriginalDst.get(stream)?;
-        let ip = Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr));
-        Ok(SocketAddr::from((ip, u16::from_be(address.sin_port))))
+        Ok(rustix::net::sockopt::ip_original_dst(stream)?.into())
     } else {
-        let address = sockopt::Ip6tOriginalDst.get(stream)?;
-        let ip = Ipv6Addr::from(address.sin6_addr.s6_addr);
-        Ok(SocketAddr::from((ip, u16::from_be(address.sin6_port))))
+        let address = rustix::net::sockopt::ipv6_original_dst(stream)?;
+        Ok(SocketAddr::from((*address.ip(), address.port())))
     }
 }
 
@@ -1061,7 +1057,10 @@ mod tests {
             let (accepted, _) = listener.accept().await.unwrap();
             let _client = client.await.unwrap();
             apply_accepted(&accepted, &options).unwrap();
-            assert_eq!(sockopt::TcpCongestion.get(&accepted).unwrap(), "reno");
+            assert_eq!(
+                rustix::net::sockopt::tcp_congestion(&accepted).unwrap(),
+                "reno"
+            );
             let accepted = socket2::SockRef::from(&accepted);
             assert!(accepted.keepalive().unwrap());
             assert_eq!(
@@ -1079,7 +1078,7 @@ mod tests {
         };
         for role in [TcpRole::Connect, TcpRole::Listen] {
             assert_eq!(
-                sockopt::TcpCongestion.get(&socket(&options, role)).unwrap(),
+                rustix::net::sockopt::tcp_congestion(socket(&options, role)).unwrap(),
                 "reno"
             );
         }

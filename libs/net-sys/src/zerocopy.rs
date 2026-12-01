@@ -1,10 +1,10 @@
 //! Owned TCP/UDP zerocopy writes. The completion collector, not the sending task, owns buffers
 //! until Linux releases them. Shared UDP sockets share one ID sequence via SO_COOKIE.
-use nix::{getsockopt_impl, setsockopt_impl, sockopt_impl};
 use nix::{
     libc,
     sys::socket::{self, ControlMessage, ControlMessageOwned, MsgFlags, SockaddrStorage},
 };
+use nix::{setsockopt_impl, sockopt_impl};
 use std::{
     collections::{BTreeMap, HashMap},
     io::{self, IoSlice, IoSliceMut},
@@ -22,13 +22,6 @@ use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::net::{TcpStream, UdpSocket};
 sockopt_impl!(ZeroCopy, SetOnly, libc::SOL_SOCKET, libc::SO_ZEROCOPY, bool);
-sockopt_impl!(
-    SocketCookie,
-    GetOnly,
-    libc::SOL_SOCKET,
-    libc::SO_COOKIE,
-    u64
-);
 // Linux UAPI linux/errqueue.h (not exported by the current libc crate).
 const ORIGIN_ZEROCOPY: u8 = 5;
 const CODE_COPIED: u8 = 1;
@@ -308,7 +301,7 @@ fn registry() -> std::sync::MutexGuard<'static, HashMap<u64, Entry>> {
         .unwrap_or_else(|p| p.into_inner())
 }
 fn state(socket: &impl AsFd) -> io::Result<Shared> {
-    let cookie = socket::getsockopt(socket, SocketCookie)?;
+    let cookie = rustix::net::sockopt::socket_cookie(socket)?;
     let mut registry = registry();
     if let Some(shared) = registry
         .get(&cookie)
@@ -331,8 +324,8 @@ fn state(socket: &impl AsFd) -> io::Result<Shared> {
         return Err(io::ErrorKind::Unsupported.into());
     }
     socket::setsockopt(socket, ZeroCopy, &true)?;
-    let stream = socket::getsockopt(socket, nix::sys::socket::sockopt::SockType)
-        .is_ok_and(|kind| kind == socket::SockType::Stream);
+    let stream = rustix::net::sockopt::socket_type(socket)
+        .is_ok_and(|kind| kind == rustix::net::SocketType::STREAM);
     let shared = Arc::new(Mutex::new(State {
         socket: socket.as_fd().try_clone_to_owned()?,
         cookie,
@@ -353,7 +346,7 @@ fn state(socket: &impl AsFd) -> io::Result<Shared> {
 }
 /// The socket's cookie, by which [`stats`] finds it once the socket has been handed on.
 pub fn cookie(socket: &impl AsFd) -> io::Result<u64> {
-    Ok(socket::getsockopt(socket, SocketCookie)?)
+    Ok(rustix::net::sockopt::socket_cookie(socket)?)
 }
 /// What zerocopy did on the socket with `cookie` so far, while a sender keeps it prepared.
 pub fn stats(cookie: u64) -> Option<Stats> {
@@ -622,12 +615,11 @@ impl Writable {
             }
             drop(guard);
             // Write-closed without writable: an error of the socket itself, or a notice.
-            let error: i32 = socket::getsockopt(&socket, nix::sys::socket::sockopt::SocketError)?;
-            if error != 0 {
-                return Poll::Ready(Err(io::Error::from_raw_os_error(error)));
+            if let Err(error) = rustix::net::sockopt::socket_error(socket)? {
+                return Poll::Ready(Err(error.into()));
             }
             let state = self.state.get_or_insert_with(|| {
-                let cookie = socket::getsockopt(&socket, SocketCookie).ok()?;
+                let cookie = rustix::net::sockopt::socket_cookie(socket).ok()?;
                 registry().get(&cookie)?.state.upgrade()
             });
             match state {

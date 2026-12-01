@@ -14,8 +14,8 @@ targets = ["x86_64-unknown-linux-gnu"]
 
 [dependencies]
 bytes.workspace = true
-nix = { workspace = true, features = ["inotify", "sched", "time"] }
-rustix = { workspace = true, features = ["net", "process"] }
+nix = { workspace = true, features = ["time"] }
+rustix = { workspace = true, features = ["fs", "net", "process"] }
 ours-bufpool.workspace = true
 socket2.workspace = true
 tokio.workspace = true

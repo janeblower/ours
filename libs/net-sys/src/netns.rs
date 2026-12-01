@@ -8,9 +8,11 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
-use nix::sched::{CloneFlags, setns};
+use rustix::io::Errno;
+use rustix::thread::{LinkNameSpaceType, move_into_link_name_space};
 
 /// Where the kernel keeps named namespaces.
 const NAMED: &str = "/var/run/netns";
@@ -67,12 +69,12 @@ fn enter(path: &Path) -> io::Result<File> {
             format!("open network namespace {}: {error}", path.display()),
         )
     })?;
-    setns(&file, CloneFlags::CLONE_NEWNET).map_err(|error| {
+    move_into_link_name_space(file.as_fd(), Some(LinkNameSpaceType::Network)).map_err(|error| {
         // `EINVAL` is the path naming something else than a network namespace, which is a
         // configuration mistake rather than a missing privilege.
         let kind = match error {
-            nix::errno::Errno::EINVAL => io::ErrorKind::InvalidInput,
-            nix::errno::Errno::EPERM | nix::errno::Errno::EACCES => io::ErrorKind::PermissionDenied,
+            Errno::INVAL => io::ErrorKind::InvalidInput,
+            Errno::PERM | Errno::ACCESS => io::ErrorKind::PermissionDenied,
             _ => io::ErrorKind::Other,
         };
         io::Error::new(
