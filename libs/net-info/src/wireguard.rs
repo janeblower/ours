@@ -597,13 +597,13 @@ mod tests {
             want.extend([0, 0]);
         }
         want.extend(nla(12, 14)); // H1 5-5
-        want.extend((5u64 << 32 | 5).to_ne_bytes());
+        want.extend(((5u64 << 32) | 5).to_ne_bytes());
         want.extend(nla(12, 17)); // H4 100-200
-        want.extend((200u64 << 32 | 100).to_ne_bytes());
+        want.extend(((200u64 << 32) | 100).to_ne_bytes());
         want.extend(nla(17, 21)); // I1
         want.extend(b"<b 0xc0ffee>\0\0\0\0");
         want.extend(nla(8, 28)); // rekey after time 120-130
-        want.extend(ne32(130 << 16 | 120));
+        want.extend(ne32((130 << 16) | 120));
         want.extend(nla(5, 33)); // random trailers
         want.extend([1, 0, 0, 0]);
         assert_eq!(payload, want);
