@@ -16,7 +16,7 @@ use ours_wire::addr::{self, Variant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::crypto::{self, Cipher, Nonce, REQUEST_FIXED, TAG};
-use crate::method::Method;
+use crate::method::{MAX_PAYLOAD_2022, Method};
 
 /// The most padding a 2022 client adds to its request: `MaxPaddingLength`.
 pub const MAX_PADDING: usize = 900;
@@ -663,6 +663,7 @@ impl AsyncRead for Stream {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        let start = buf.filled().len();
         loop {
             if !matches!(this.handshake, Handshake::Done) {
                 match this.poll_handshake(cx) {
@@ -692,13 +693,22 @@ impl AsyncRead for Stream {
                 if this.input_at == this.payload_end {
                     this.input_at = this.payload_next;
                 }
-                return Poll::Ready(Ok(()));
+                if buf.remaining() == 0 {
+                    return Poll::Ready(Ok(()));
+                }
+                continue;
             }
             let Some(cipher) = this.read_cipher.take() else {
                 return Poll::Ready(Err(io::Error::other("shadowsocks: no read cipher")));
             };
             let chunk = this.poll_chunk(cx, &cipher);
             this.read_cipher = Some(cipher);
+            // A read hands out every chunk already received, not one: a legacy chunk is a
+            // quarter of a 2022 one, and the copy would otherwise write each on its own. What
+            // was handed out goes before an error, which the next read meets again.
+            if buf.filled().len() > start && !matches!(chunk, Poll::Ready(Ok(()))) {
+                return Poll::Ready(Ok(()));
+            }
             if chunk.is_pending() {
                 this.release_idle_input();
             }
@@ -855,7 +865,9 @@ impl Stream {
 
 impl Splice for Stream {
     fn copy_buffer_size(&self) -> Option<usize> {
-        Some(self.method.max_payload())
+        // A write seals as many chunks as it is given into one socket write, so the copy need
+        // not stop at a legacy chunk.
+        Some(MAX_PAYLOAD_2022)
     }
 
     fn read_form(&mut self) -> ReadForm<'_> {
@@ -1139,6 +1151,35 @@ mod tests {
                 assert!(seen == plain, "{name} at split {split}: plaintext differs");
             }
         }
+    }
+
+    /// One read takes every legacy chunk that has arrived, and the end that follows them comes
+    /// with the next read rather than in place of their plaintext.
+    #[tokio::test]
+    async fn a_read_takes_every_chunk_received() {
+        let method = method("aes-128-gcm", "password");
+        let salt = vec![9u8; method.salt_len()];
+        let psk = method.client_psk().to_vec();
+        let max = method.max_payload();
+        let (sealed, plain) = sealed_chunks(&method, &psk, &salt, &[max, max, 7]);
+        let inner = Trickle {
+            split: sealed.len(),
+            data: sealed,
+            at: 0,
+        };
+        let read = ServerRead {
+            salt: salt.clone(),
+            cipher: method.stream_cipher(&psk, &salt),
+            nonce: Nonce::new(12),
+            rest: Vec::new(),
+        };
+        let mut stream =
+            Stream::server(ours_api::Stream::Boxed(Box::new(inner)), method, psk, read);
+        let mut seen = vec![0u8; 64 * 1024];
+        let count = stream.read(&mut seen).await.unwrap();
+        assert_eq!(&seen[..count], &plain[..]);
+        let end = stream.read(&mut seen).await.unwrap_err();
+        assert_eq!(end.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     /// A server holding the key can seal any response header or chunk length: each prefix of a
