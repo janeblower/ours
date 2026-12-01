@@ -58,6 +58,6 @@ The decoded configuration (`ours_api::config`: `Config`, `Blocks`, `Decoded`, `D
 | `services.rs`, `dial_table.rs`, `host.rs`, `network.rs` | the service registry, the detour table, the host, the network strategy |
 | `session.rs`, `stream.rs` | metadata, streams |
 | `dial.rs`, `tls.rs`, `udp.rs` | the dialer, TLS clients and servers and a dialer's UDP side, which the `dial` and `tls` modules implement for other modules, `ours-http`, `ours-proto` and `ours-quic` |
-| `cache.rs` | `Cache`, `Store`, `SavedRuleSet` and the journal of `ours-journal`: the cache file the `cache` module publishes for `dns`, `group`, `router` |
+| `cache.rs` | `Cache`, `Store`, `SavedRuleSet`, `Journal` and `Snapshot` (a store written behind its owner): the cache file the `cache` module publishes for `dns`, `group`, `router` |
 | `mux.rs` | `MuxClient`, `MuxServer`, `Session`, `Route` and the `mux` block's handles `Client`, `Server`: the multiplexers the `mux` module implements for `trojan`, `vless`, `shadowsocks` |
 | `options/` | shared option types |

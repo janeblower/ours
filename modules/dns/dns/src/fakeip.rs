@@ -9,9 +9,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex, Weak};
 
 use ours_api::BoxFuture;
-use ours_api::cache::{Cache, Decoder, Encoder, Journal, Snapshot, Store};
+use ours_api::cache::{Cache, Journal, Snapshot, Store};
 use ours_codec::types::Prefix;
 use ours_dns_types::options::FakeIPDNSServerOptions;
+use ours_journal::{Decoder, Encoder};
 use tracing::info;
 
 use crate::message::{
@@ -139,7 +140,7 @@ impl Table {
 struct Binding {
     /// The cache file attached last; `None` for none.
     cache: Option<Weak<dyn Cache>>,
-    journal: Option<Arc<Journal>>,
+    journal: Option<Arc<dyn Journal>>,
 }
 
 /// The table of fake addresses.

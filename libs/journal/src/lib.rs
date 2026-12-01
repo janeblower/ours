@@ -5,4 +5,4 @@ pub mod codec;
 pub mod journal;
 
 pub use codec::{Decoder, Encoder};
-pub use journal::{Journal, Kind, Snapshot};
+pub use journal::{Journal, Kind};

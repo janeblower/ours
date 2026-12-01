@@ -7,7 +7,8 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ours_api::cache::{Cache, Decoder, Encoder, Journal, Snapshot, Store};
+use ours_api::cache::{Cache, Journal, Snapshot, Store};
+use ours_journal::{Decoder, Encoder};
 
 use crate::client::Subnet;
 use crate::message::{Message, Question};
@@ -148,7 +149,7 @@ type RdrcKey = (String, String, u16);
 pub(crate) struct Rdrc {
     timeout: Duration,
     entries: Mutex<HashMap<RdrcKey, SystemTime>>,
-    journal: Mutex<Option<Arc<Journal>>>,
+    journal: Mutex<Option<Arc<dyn Journal>>>,
 }
 
 fn key(tag: &str, question: &Question) -> RdrcKey {

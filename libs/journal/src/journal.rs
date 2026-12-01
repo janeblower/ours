@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, Weak};
+use std::sync::Mutex;
 
 use tracing::warn;
 
@@ -19,11 +19,9 @@ const MIN_GROWTH: u64 = 64 * 1024;
 /// What a journal holds, so one is never read as another: its owner's tag for it.
 pub type Kind = u8;
 
-/// Whoever keeps the state a journal writes down.
-pub trait Snapshot: Send + Sync {
-    /// Records that rebuild the whole state when read back in order.
-    fn snapshot(&self) -> Vec<Vec<u8>>;
-}
+/// Records that rebuild the owner's whole state when read back in order; `None` once the owner
+/// is gone, so a journal is never rewritten empty behind it.
+type Snapshot = Box<dyn Fn() -> Option<Vec<Vec<u8>>> + Send + Sync>;
 
 pub struct Journal {
     path: PathBuf,
@@ -31,7 +29,7 @@ pub struct Journal {
     /// Every record goes to the file as it comes, not on the next flush.
     immediate: bool,
     state: Mutex<State>,
-    owner: Mutex<Option<Weak<dyn Snapshot>>>,
+    snapshot: Mutex<Option<Snapshot>>,
     maintenance: Mutex<()>,
 }
 
@@ -182,17 +180,20 @@ impl Journal {
                 base: size,
                 damaged_tail: false,
             }),
-            owner: Mutex::new(None),
+            snapshot: Mutex::new(None),
             maintenance: Mutex::new(()),
         })
     }
 
-    /// Who to ask for a snapshot when the file has grown enough to be written anew.
-    pub fn set_owner(&self, owner: Weak<dyn Snapshot>) {
+    /// What to write when the file has grown enough to be written anew.
+    pub fn set_snapshot(
+        &self,
+        snapshot: impl Fn() -> Option<Vec<Vec<u8>>> + Send + Sync + 'static,
+    ) {
         *self
-            .owner
+            .snapshot
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(owner);
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(snapshot));
     }
 
     pub fn append(&self, record: &[u8]) {
@@ -231,14 +232,14 @@ impl Journal {
         if !self.grown() {
             return;
         }
-        let owner = self
-            .owner
+        let records = self
+            .snapshot
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
-            .and_then(Weak::upgrade);
-        if let Some(owner) = owner {
-            self.rewrite(&owner.snapshot());
+            .and_then(|snapshot| snapshot());
+        if let Some(records) = records {
+            self.rewrite(&records);
         }
     }
 
@@ -270,8 +271,6 @@ impl Drop for Journal {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     fn directory(name: &str) -> PathBuf {
@@ -350,21 +349,12 @@ mod tests {
         assert_eq!(read(&path, 3), records(&["y"]));
     }
 
-    struct Owner(Vec<Vec<u8>>);
-
-    impl Snapshot for Owner {
-        fn snapshot(&self) -> Vec<Vec<u8>> {
-            self.0.clone()
-        }
-    }
-
     #[test]
     fn growth_writes_the_snapshot_and_what_came_after() {
         let directory = directory("journal-growth");
         let path = directory.join("log");
         let journal = Journal::create(path.clone(), 1, &[], false).unwrap();
-        let owner: Arc<dyn Snapshot> = Arc::new(Owner(records(&["state"])));
-        journal.set_owner(Arc::downgrade(&owner));
+        journal.set_snapshot(|| Some(records(&["state"])));
         let big = vec![b'z'; 1024];
         for _ in 0..63 {
             journal.append(&big);
@@ -377,5 +367,19 @@ mod tests {
         journal.append(b"after");
         journal.flush();
         assert_eq!(read(&path, 1), records(&["state", "after"]));
+    }
+
+    #[test]
+    fn growth_keeps_the_file_once_the_owner_is_gone() {
+        let directory = directory("journal-gone");
+        let path = directory.join("log");
+        let journal = Journal::create(path.clone(), 1, &[], false).unwrap();
+        journal.set_snapshot(|| None);
+        let big = vec![b'z'; 1024];
+        for _ in 0..64 {
+            journal.append(&big);
+        }
+        journal.tick();
+        assert_eq!(read(&path, 1).len(), 64);
     }
 }

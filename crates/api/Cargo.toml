@@ -13,7 +13,6 @@ publish.workspace = true
 arc-swap.workspace = true
 ours-bufpool.workspace = true
 ours-codec.workspace = true
-ours-journal.workspace = true
 ours-json.workspace = true
 ours-net-sys.workspace = true
 ours-wire = { workspace = true, features = ["addr"] }

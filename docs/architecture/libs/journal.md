@@ -20,7 +20,8 @@ cannot be read as another. Then the records: length (u32 LE), CRC32 (`crc32fast`
   and so does `Drop`.
 - `tick` — periodic maintenance: `flush`, and if the file has grown more than twice compared with
   the last rewrite (and by no less than 64 KiB), the journal is rewritten from the owner's snapshot.
-  The owner implements `Snapshot`, the link is `set_owner` (a weak reference). `rewrite` can also be called
+  The snapshot comes from the closure given to `set_snapshot`; it returns `None` once the owner
+  is gone, and the file is then left as is rather than rewritten empty. `rewrite` can also be called
   directly; records added during a rewrite go after the snapshot — each
   sets what it names, so a repeat is harmless.
 - `replace` writes the file next to it (`<path>%tmp`) and renames it into place: after a crash the disk has
@@ -32,8 +33,9 @@ cannot be read as another. Then the records: length (u32 LE), CRC32 (`crc32fast`
 
 `ours-mod-cache` (`modules/system/cache`, the `persistence` feature) — the cache directory: the journals of the
 fakeip table (`fakeip/<server>`), of DNS responses and of rejected responses (`<scope>/dns`, `<scope>/rdrc`).
-The directory format is described in `modules/system/cache/src/enabled.rs`. `ours-api` re-exports the
-journal in `ours_api::cache`, through which `dns` writes its journals; `ours-mod-subscriptions` (the `cache`
+The directory format is described in `modules/system/cache/src/enabled.rs`. `ours_api::cache` has its own
+`Journal` and `Snapshot` traits, which the cache module implements over this journal, so `ours-api`
+does not depend on it; `dns` encodes its records with its codec; `ours-mod-subscriptions` (the `cache`
 feature) encodes saved subscriptions with its codec.
 
 ## Specifics

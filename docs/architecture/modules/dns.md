@@ -56,7 +56,7 @@ Syntax: [`dns`](../../usage/config/dns/README.md).
 
 `ours-dns-types` (messages, options, the rule interface), `ours-tls-options`,
 `ours-http` (DoH), `ours-net-info`, `ours-net-sys`, `ours-bufpool`, `ours-api`,
-`ours-codec`, `ours-json`; `ours-quic`, `ours-quinn-ext` (DoH3 on its HTTP/3), `ring`, `socket2`.
+`ours-codec`, `ours-journal` (the record codec), `ours-json`; `ours-quic`, `ours-quinn-ext` (DoH3 on its HTTP/3), `ring`, `socket2`.
 
 ## Design
 

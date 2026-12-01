@@ -37,7 +37,7 @@ impl Cache for CacheFile {
         _store: Store<'_>,
         _records: &[Vec<u8>],
         _owner: Weak<dyn Snapshot>,
-    ) -> Option<Arc<Journal>> {
+    ) -> Option<Arc<dyn Journal>> {
         match *self {}
     }
     fn load_rule_set(&self, _tag: &str) -> Option<SavedRuleSet> {

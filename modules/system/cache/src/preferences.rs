@@ -1,5 +1,7 @@
 //! Process state stored asynchronously in the cache journal, scoped by cache_id.
-use ours_api::cache::{Decoder, Encoder, Journal, Snapshot};
+use super::Written;
+use ours_api::cache::{Journal, Snapshot};
+use ours_journal::{Decoder, Encoder};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, OnceLock},
@@ -10,7 +12,7 @@ struct State {
 }
 pub(crate) struct Preferences {
     state: Mutex<State>,
-    pub journal: OnceLock<Arc<Journal>>,
+    pub journal: OnceLock<Arc<Written>>,
 }
 impl Preferences {
     pub fn load(records: Vec<Vec<u8>>) -> Arc<Self> {

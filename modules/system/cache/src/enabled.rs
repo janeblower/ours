@@ -24,9 +24,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, UNIX_EPOCH};
 
-use ours_api::cache::{Cache, Decoder, Encoder, Journal, SavedRuleSet, Snapshot, Store};
+use ours_api::cache::{Cache, Journal, SavedRuleSet, Snapshot, Store};
 use ours_config::options::CacheFileOptions;
-use ours_journal::journal;
+use ours_journal::{Decoder, Encoder, journal};
 use tracing::warn;
 
 /// What a journal holds, so one is never read as another.
@@ -103,7 +103,7 @@ pub struct CacheFile {
     lock: Arc<Lock>,
     rdrc_timeout: Option<Duration>,
     immediate: bool,
-    journals: Arc<Mutex<Vec<Weak<Journal>>>>,
+    journals: Arc<Mutex<Vec<Weak<Written>>>>,
     preferences: Arc<preferences::Preferences>,
     /// Dropping it stops the thread that writes the journals out.
     _flusher: mpsc::Sender<()>,
@@ -201,7 +201,7 @@ impl CacheFile {
                     Kind::Preferences as u8,
                 ))
             });
-        let journals: Arc<Mutex<Vec<Weak<Journal>>>> = Arc::default();
+        let journals: Arc<Mutex<Vec<Weak<Written>>>> = Arc::default();
         let (flusher, stop) = mpsc::channel();
         let flushed = Arc::clone(&journals);
         // With every record written as it comes, the thread only writes journals anew.
@@ -217,7 +217,7 @@ impl CacheFile {
                     let stopped =
                         matches!(stop.recv_timeout(tick), Err(RecvTimeoutError::Disconnected));
                     for journal in live(&flushed) {
-                        journal.tick();
+                        journal.0.tick();
                     }
                     if stopped {
                         return;
@@ -274,15 +274,17 @@ impl CacheFile {
         kind: Kind,
         records: &[Vec<u8>],
         owner: Weak<dyn Snapshot>,
-    ) -> Option<Arc<Journal>> {
+    ) -> Option<Arc<Written>> {
         let created = path
             .parent()
             .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| Journal::create(path.clone(), kind as u8, records, self.immediate));
+            .and_then(|()| {
+                journal::Journal::create(path.clone(), kind as u8, records, self.immediate)
+            });
         match created {
             Ok(journal) => {
-                journal.set_owner(owner);
-                let journal = Arc::new(journal);
+                journal.set_snapshot(move || owner.upgrade().map(|owner| owner.snapshot()));
+                let journal = Arc::new(Written(journal));
                 let mut journals = self
                     .journals
                     .lock()
@@ -305,8 +307,17 @@ impl CacheFile {
     /// Writes out every journal's pending records.
     pub fn flush(&self) {
         for journal in live(&self.journals) {
-            journal.flush();
+            journal.0.flush();
         }
+    }
+}
+
+/// A journal of the cache file as the contract hands it out.
+pub(crate) struct Written(journal::Journal);
+
+impl Journal for Written {
+    fn append(&self, record: &[u8]) {
+        self.0.append(record);
     }
 }
 
@@ -333,9 +344,10 @@ impl Cache for CacheFile {
         store: Store<'_>,
         records: &[Vec<u8>],
         owner: Weak<dyn Snapshot>,
-    ) -> Option<Arc<Journal>> {
+    ) -> Option<Arc<dyn Journal>> {
         let (path, kind) = self.path(store);
         self.open_journal(path, kind, records, owner)
+            .map(|journal| journal as Arc<dyn Journal>)
     }
 
     fn load_rule_set(&self, tag: &str) -> Option<SavedRuleSet> {
@@ -372,7 +384,7 @@ impl Cache for CacheFile {
     }
 }
 
-fn live(journals: &Mutex<Vec<Weak<Journal>>>) -> Vec<Arc<Journal>> {
+fn live(journals: &Mutex<Vec<Weak<Written>>>) -> Vec<Arc<Written>> {
     journals
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

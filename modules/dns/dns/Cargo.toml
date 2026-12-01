@@ -22,6 +22,7 @@ ours-json.workspace = true
 ours-dns-types = { workspace = true, features = ["records"] }
 ours-api.workspace = true
 ours-codec.workspace = true
+ours-journal.workspace = true
 ours-bufpool.workspace = true
 ours-net-info.workspace = true
 ours-net-sys.workspace = true

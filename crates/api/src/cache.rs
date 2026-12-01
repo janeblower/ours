@@ -4,9 +4,19 @@
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
-pub use ours_journal::{Decoder, Encoder, Journal, Snapshot};
-
 use crate::services::Services;
+
+/// Whoever keeps the state a journal writes down.
+pub trait Snapshot: Send + Sync {
+    /// Records that rebuild the whole state when read back in order.
+    fn snapshot(&self) -> Vec<Vec<u8>>;
+}
+
+/// A store of the cache file, written behind its owner.
+pub trait Journal: Send + Sync {
+    /// Records `record` after the ones before it.
+    fn append(&self, record: &[u8]);
+}
 
 /// A journal of the cache file.
 #[derive(Clone, Copy, Debug)]
@@ -43,7 +53,7 @@ pub trait Cache: Send + Sync {
         store: Store<'_>,
         records: &[Vec<u8>],
         owner: Weak<dyn Snapshot>,
-    ) -> Option<Arc<Journal>>;
+    ) -> Option<Arc<dyn Journal>>;
     fn load_rule_set(&self, tag: &str) -> Option<SavedRuleSet>;
     fn save_rule_set(&self, tag: &str, saved: &SavedRuleSet) -> Result<(), String>;
     /// The last explicitly selected member of this group.

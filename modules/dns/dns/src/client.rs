@@ -197,7 +197,7 @@ pub struct Client {
 struct Persist {
     /// The cache file attached last, `Some(None)` for none; `None` until first attached.
     attached: Option<Option<Weak<dyn Cache>>>,
-    answers: Option<Arc<Journal>>,
+    answers: Option<Arc<dyn Journal>>,
     rdrc: Option<Arc<Rdrc>>,
 }
 
@@ -256,7 +256,7 @@ impl Client {
         }
     }
 
-    fn answers(&self) -> Option<Arc<Journal>> {
+    fn answers(&self) -> Option<Arc<dyn Journal>> {
         self.persist
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
