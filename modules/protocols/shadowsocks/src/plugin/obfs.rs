@@ -26,10 +26,15 @@ pub(super) struct Obfs {
     tls: bool,
     host: String,
     port: u16,
+    clock: ours_clock::Clock,
 }
 
 impl Obfs {
-    pub(super) fn new(options: &Args, server: &Destination) -> Result<Obfs, String> {
+    pub(super) fn new(
+        options: &Args,
+        server: &Destination,
+        clock: ours_clock::Clock,
+    ) -> Result<Obfs, String> {
         let tls = match options.get("obfs").unwrap_or("http") {
             "http" => false,
             "tls" => true,
@@ -43,6 +48,7 @@ impl Obfs {
             tls,
             host: options.get("obfs-host").unwrap_or_default().to_string(),
             port,
+            clock,
         })
     }
 }
@@ -55,17 +61,20 @@ impl super::Plugin for Obfs {
     ) -> BoxFuture<'a, io::Result<Stream>> {
         Box::pin(async move {
             let conn = dialer.stream(metadata).await?;
-            let head = if self.tls {
-                Head::Tls(self.host.clone())
-            } else {
-                Head::Http(self.http_host())
-            };
-            Ok(Stream::Boxed(Box::new(ObfsStream::new(conn, head))))
+            Ok(Stream::Boxed(Box::new(ObfsStream::new(conn, self.head()))))
         })
     }
 }
 
 impl Obfs {
+    fn head(&self) -> Head {
+        if self.tls {
+            Head::Tls(self.host.clone(), self.clock.unix_seconds() as u32)
+        } else {
+            Head::Http(self.http_host())
+        }
+    }
+
     /// The `Host` of the request: the obfs host, and the port unless it is 80.
     fn http_host(&self) -> String {
         if self.port == 80 {
@@ -79,7 +88,8 @@ impl Obfs {
 /// What goes before the first data.
 enum Head {
     Http(String),
-    Tls(String),
+    /// The server name and the hello's time.
+    Tls(String, u32),
 }
 
 enum Reading {
@@ -109,7 +119,7 @@ impl<S> ObfsStream<S> {
     fn new(inner: S, head: Head) -> ObfsStream<S> {
         let (tls, reading) = match head {
             Head::Http(_) => (false, Reading::Header(Vec::new())),
-            Head::Tls(_) => (true, Reading::Skip(FIRST_SKIP)),
+            Head::Tls(..) => (true, Reading::Skip(FIRST_SKIP)),
         };
         ObfsStream {
             inner,
@@ -145,12 +155,8 @@ fn http_request(host: &str, body: &[u8]) -> Vec<u8> {
     request
 }
 
-/// simple-obfs's ClientHello, its session ticket carrying `data` (`makeClientHelloMsg`).
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the hello time of the obfs plugin is not checked by a server"
-)]
-fn client_hello(data: &[u8], server: &str) -> Vec<u8> {
+/// simple-obfs's ClientHello at `now`, its session ticket carrying `data` (`makeClientHelloMsg`).
+fn client_hello(data: &[u8], server: &str, now: u32) -> Vec<u8> {
     let (data_len, server_len) = (data.len() as u16, server.len() as u16);
     let mut hello = Vec::with_capacity(217 + data.len() + server.len());
     hello.extend_from_slice(&[22, 3, 1]);
@@ -158,9 +164,6 @@ fn client_hello(data: &[u8], server: &str) -> Vec<u8> {
     hello.extend_from_slice(&[1, 0]);
     hello.extend_from_slice(&(208 + data_len + server_len).to_be_bytes());
     hello.extend_from_slice(&[3, 3]);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.as_secs() as u32);
     hello.extend_from_slice(&now.to_be_bytes());
     hello.extend_from_slice(&random::<28>());
     hello.push(32);
@@ -320,7 +323,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ObfsStream<S> {
             };
             this.out = match this.head.take() {
                 Some(Head::Http(host)) => http_request(&host, data),
-                Some(Head::Tls(server)) => client_hello(data, &server),
+                Some(Head::Tls(server, now)) => client_hello(data, &server, now),
                 None => {
                     let mut record = Vec::with_capacity(5 + data.len());
                     record.extend_from_slice(&[0x17, 0x03, 0x03]);
@@ -355,8 +358,9 @@ mod tests {
 
     #[test]
     fn the_client_hello_adds_up() {
-        let hello = client_hello(b"ticket", "example.com");
+        let hello = client_hello(b"ticket", "example.com", 0x0102_0304);
         assert_eq!(hello.len() - 5, 212 + 6 + 11);
+        assert_eq!(hello[11..15], [1, 2, 3, 4]);
         assert_eq!(
             usize::from(u16::from_be_bytes([hello[3], hello[4]])),
             hello.len() - 5
@@ -370,6 +374,34 @@ mod tests {
             .position(|window| window == [0x00, 0x23, 0x00, 0x06])
             .unwrap();
         assert_eq!(&hello[ticket + 4..ticket + 10], b"ticket");
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test compares with the host's time"
+    )]
+    fn the_hello_is_dated_by_the_instance_clock() {
+        let clock = ours_clock::Clock::default();
+        clock.set_offset(ours_clock::ClockOffset::from_nanos(3_600_000_000_000));
+        let obfs = Obfs {
+            tls: true,
+            host: "h".into(),
+            port: 443,
+            clock,
+        };
+        let Head::Tls(_, now) = obfs.head() else {
+            panic!("tls mode opens with a hello");
+        };
+        let system = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(
+            u64::from(now).abs_diff(system + 3600) < 5,
+            "dated {now}, the instance time {}",
+            system + 3600
+        );
     }
 
     #[test]
@@ -407,7 +439,7 @@ mod tests {
     #[tokio::test]
     async fn tls_mode_round_trip() {
         let (client, mut server) = tokio::io::duplex(1 << 18);
-        let mut client = ObfsStream::new(client, Head::Tls("h".into()));
+        let mut client = ObfsStream::new(client, Head::Tls("h".into(), 0));
         let data = vec![7u8; CHUNK + 10];
         client.write_all(&data).await.unwrap();
         let mut hello = vec![0u8; 5];

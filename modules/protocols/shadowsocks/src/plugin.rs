@@ -34,13 +34,14 @@ pub(crate) fn build(
 ) -> Result<Arc<dyn Plugin>, String> {
     let options = Args::parse(options).map_err(|error| format!("parse plugin_opts: {error}"))?;
     match name {
-        "obfs-local" => Ok(Arc::new(obfs::Obfs::new(&options, server)?)),
+        "obfs-local" => Ok(Arc::new(obfs::Obfs::new(
+            &options,
+            server,
+            ours_config::options::clock(cx.services),
+        )?)),
         #[cfg(feature = "v2ray-plugin")]
         "v2ray-plugin" => Ok(Arc::new(v2ray::V2Ray::new(&options, server, cx)?)),
-        _ => {
-            let _ = cx;
-            Err(format!("plugin not found: {name}"))
-        }
+        _ => Err(format!("plugin not found: {name}")),
     }
 }
 
