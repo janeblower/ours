@@ -10,7 +10,7 @@ readme.workspace = true
 publish.workspace = true
 
 [dependencies]
-libc = "0.2"
+libc.workspace = true
 
 # The workspace forbids unsafe code; this crate holds the ioctls neither nix nor rustix offers.
 [lints.rust]

@@ -10,7 +10,7 @@ readme.workspace = true
 publish.workspace = true
 
 [dependencies]
-libc = "0.2"
+libc.workspace = true
 rustix.workspace = true
 
 # The workspace forbids unsafe code; this crate holds the one call that cannot do without it.

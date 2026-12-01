@@ -12,8 +12,8 @@ publish.workspace = true
 # musl's malloc keeps one lock per process and hands memory back to the kernel group by group;
 # jemalloc is the default allocator where it is well tested. Elsewhere (MIPS) the system one stays.
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
-tikv-jemallocator = { version = "0.7", optional = true }
-tikv-jemalloc-sys = { version = "0.7", default-features = false, optional = true }
+tikv-jemallocator = { workspace = true, optional = true }
+tikv-jemalloc-sys = { workspace = true, optional = true }
 
 [features]
 # The jemalloc allocator on x86_64 and aarch64; without it, or on other targets, the system one.
