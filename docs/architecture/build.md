@@ -116,7 +116,10 @@ cargo build -p ours --release --no-default-features --features direct,socks,dns-
 - aarch64 is checked by a cross build for `aarch64-unknown-linux-gnu` and by running `ours version` under
   qemu (the `aarch64` CI job); tests are not run on aarch64.
 - `.cargo/config.toml`: for `target_env = "musl"` it links with `-z pack-relative-relocs`, so that
-  static-pie does not read ~0.5 MiB of RELA at startup.
+  static-pie does not read ~0.5 MiB of RELA at startup. On x86_64 it turns on the VAES backend of
+  `aes` and the serial backend of `curve25519-dalek`: the AVX2 one does not speed up X25519
+  (within 1 % on DH and on deriving a public key) and pulls in `curve25519-dalek-derive` with
+  `syn 2`. A `RUSTFLAGS` variable replaces these flags, so it must repeat them.
 - `[profile.release]`: `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (a panic in a connection's
   task closes only that connection), `opt-level = "s"` except the crates every packet or handshake
   goes through (cryptography, relay, QUIC, tokio and the like), which stay at 3. Against 3 for

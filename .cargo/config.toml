@@ -5,5 +5,8 @@ rustflags = ["-C", "link-arg=-Wl,-z,pack-relative-relocs"]
 
 # aes uses VAES only when built with this, and then only where the CPU has it. On Zen 4 the
 # AES-CTR keystream, most of what MTProxy spends in user space, costs 40 % less.
+# curve25519-dalek's AVX2 backend speeds up only Edwards variable-base and multiscalar
+# multiplication, which X25519 never does, and costs a proc-macro crate and syn 2 to build.
+# RUSTFLAGS in the environment replaces both.
 [target.'cfg(target_arch = "x86_64")']
-rustflags = ["--cfg", 'aes_backend="avx256"']
+rustflags = ["--cfg", 'aes_backend="avx256"', "--cfg", 'curve25519_dalek_backend="serial"']

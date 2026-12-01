@@ -116,7 +116,10 @@ cargo build -p ours --release --no-default-features --features direct,socks,dns-
 - aarch64 проверяется кросс-сборкой `aarch64-unknown-linux-gnu` и запуском `ours version` под
   qemu (задание `aarch64` в CI); тесты на aarch64 не запускаются.
 - `.cargo/config.toml`: для `target_env = "musl"` линкуется с `-z pack-relative-relocs`, чтобы
-  static-pie не читал ~0,5 МиБ RELA при старте.
+  static-pie не читал ~0,5 МиБ RELA при старте. На x86_64 включает VAES-бэкенд `aes` и serial-бэкенд
+  `curve25519-dalek`: AVX2-бэкенд X25519 не ускоряет (в пределах 1 % на DH и выводе открытого
+  ключа), а тянет `curve25519-dalek-derive` с `syn 2`. Переменная `RUSTFLAGS` заменяет эти флаги,
+  поэтому должна их повторять.
 - `[profile.release]`: `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (паника в задаче
   соединения закрывает только его), `opt-level = "s"`, кроме крейтов, через которые идёт каждый
   пакет или рукопожатие (криптография, relay, QUIC, tokio и т.п.): они остаются на 3. Против 3 для
