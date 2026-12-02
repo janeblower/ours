@@ -15,14 +15,20 @@
 
 ## Benchmarks
 
-> **Placeholder numbers. Real measurements will replace them.**
+| | ours | sing-box | Xray |
+|---|---|---|---|
+| VLESS + REALITY + Vision, upload, Gbit/s | **19.3** | 12.0 | 9.7 |
+| VLESS + REALITY + Vision, download, Gbit/s | **9.8** | 6.0 | 4.6 |
+| Trojan + TLS, upload, Gbit/s | **19.3** | 12.3 | 12.1 |
+| Shadowsocks 2022 (AES-128-GCM), upload, Gbit/s | **18.8** | 11.7 | 9.6 |
+| CPU per GB, VLESS + REALITY + Vision, s | **0.30** | 0.53 | 0.71 |
+| Memory per connection, KiB | **16** | 110 | 149 |
+| Memory at idle, MiB | **12.9** | 58.6 | 34.1 |
 
-| | ours | sing-box | Xray | tachyon |
-|---|---|---|---|---|
-| Throughput, TCP (Gbit/s) | **XX** | XX | XX | XX |
-| UDP CPU per GB (%) | **XX** | XX | XX | XX |
-| Startup time (ms) | **XX** | XX | XX | XX |
-| RSS idle (MB) | **XX** | XX | XX | XX |
+One CPU core per proxy on each side, two cloud machines with a link of about 19 Gbit/s, iperf3 with
+4 streams, median of three runs; memory is the client-side proxy's. 19.3 is the link, not ours; the
+ceiling of download over TLS is about 9.8, as the client decrypts. ours master `f4a8d82f`, sing-box
+1.14.7, Xray 26.11.9, December 2026.
 
 Method: [docs/architecture/testing/benchmarks.md](docs/architecture/testing/benchmarks.md).
 

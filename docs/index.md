@@ -62,21 +62,24 @@ Debian, Ubuntu and OpenWrt; x86_64 and aarch64. The script asks before it change
 
 ## Compared
 
-!!! warning "Placeholder"
-    These numbers are not measured yet. They will be replaced with the results of the benchmark.
-
 <div class="ours-num" markdown>
 
-| 4 vCPU × 25%, VLESS + REALITY | ours | sing-box | Xray |
+| | ours | sing-box | Xray |
 |---|---|---|---|
-| Throughput, Gbit/s | TBD | TBD | TBD |
-| CPU per Gbit/s | TBD | TBD | TBD |
-| Memory at idle, MB | TBD | TBD | TBD |
-| Binary, MB (router build) | TBD | — | — |
+| VLESS + REALITY + Vision, upload, Gbit/s | **19.3** | 12.0 | 9.7 |
+| VLESS + REALITY + Vision, download, Gbit/s | **9.8** | 6.0 | 4.6 |
+| Trojan + TLS, upload, Gbit/s | **19.3** | 12.3 | 12.1 |
+| Shadowsocks 2022 (AES-128-GCM), upload, Gbit/s | **18.8** | 11.7 | 9.6 |
+| CPU per GB, VLESS + REALITY + Vision, s | **0.30** | 0.53 | 0.71 |
+| Memory per connection, KiB | **16** | 110 | 149 |
+| Memory at idle, MiB | **12.9** | 58.6 | 34.1 |
 
 </div>
 
-[How we measure](architecture/testing/benchmarks.md)
+One CPU core per proxy on each side, two cloud machines with a link of about 19 Gbit/s, iperf3 with
+4 streams, median of three runs; memory is the client-side proxy's. 19.3 is the link, not ours; the
+ceiling of download over TLS is about 9.8, as the client decrypts. ours master `f4a8d82f`, sing-box
+1.14.7, Xray 26.11.9, December 2026. [How we measure](architecture/testing/benchmarks.md)
 { .ours-small }
 
 </div>
