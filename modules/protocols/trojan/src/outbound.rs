@@ -147,8 +147,10 @@ impl TrojanOutbound {
                     let tls = Arc::clone(&tls);
                     let metadata = metadata.clone();
                     Box::pin(async move {
-                        let stream = dialer.stream(&metadata).await?;
-                        tls.connect(stream).await
+                        match dialer.stream(&metadata).await? {
+                            Stream::Tcp(tcp) => tls.connect_tcp(tcp, true).await,
+                            stream => tls.connect(stream).await,
+                        }
                     })
                 })
             },
