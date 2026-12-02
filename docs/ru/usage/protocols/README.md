@@ -28,26 +28,34 @@ route:
 
 ## Список
 
-| Протокол | inbound | outbound | Описание |
-|---|---|---|---|
-| [`anytls`](anytls.md) | да | да | AnyTLS: TLS с паддингом против анализа длин |
-| [`block`](block.md) | — | — | Отказ в соединении: действие маршрута `to: block`, а не outbound |
-| [`direct`](direct.md) | да | да | Прямое соединение / вход с фиксированным адресом назначения |
-| [`http`](http.md) | да | да | HTTP-прокси (`CONNECT` и обычные запросы) |
-| [`mixed`](mixed.md) | да | — | HTTP и SOCKS на одном порту |
-| [`hysteria`](hysteria.md) | да | да | Hysteria v1 поверх QUIC |
-| [`hysteria2`](hysteria2.md) | да | да | Hysteria 2 поверх QUIC |
-| [`mtproto`](mtproto.md) | да | — | Прокси Telegram (MTProxy) с поддельным TLS |
-| [`shadowsocks`](shadowsocks.md) | да | да | Shadowsocks AEAD и 2022 |
-| [`shadowtls`](shadowtls.md) | да | да | ShadowTLS v1–v3: рукопожатие с настоящим сайтом |
-| [`socks`](socks.md) | да | да | SOCKS4/4a/5 |
-| [`redirect`](redirect.md) | да | — | Прозрачный прокси Linux для TCP через `redirect`/`SO_ORIGINAL_DST` |
-| [`tproxy`](tproxy.md) | да | — | Прозрачный прокси Linux TPROXY, `auto_nft` |
-| [`tun`](tun.md) | да | — | TUN-устройство с `auto_route` и `auto_redirect` |
-| [`trojan`](trojan.md) | да | да | Trojan поверх TLS |
-| [`tuic`](tuic.md) | да | да | TUIC v5 поверх QUIC |
-| [`vless`](vless.md) | да | да | VLESS: Vision, REALITY, XUDP, mux, VLESS Encryption |
-| [`wireguard`](wireguard.md) | endpoint | endpoint | WireGuard: секция `endpoints`, и вход, и выход |
+<div class="ours-filter" data-column="1" data-all="Все"></div>
+
+| Протокол | Вид | inbound | outbound | Транспорт | Mux | UDP | Совместим с | Описание |
+|---|---|---|---|---|---|---|---|---|
+| [`anytls`](anytls.md) | TLS | да | да | — | — | UoT | sing-box | AnyTLS: TLS с паддингом против анализа длин |
+| [`block`](block.md) | маршрут | — | — | — | — | — | — | Отказ в соединении: действие маршрута `to: block`, а не outbound |
+| [`direct`](direct.md) | прокси | да | да | — | — | да | — | Прямое соединение / вход с фиксированным адресом назначения |
+| [`http`](http.md) | прокси | да | да | — | — | — | sing-box | HTTP-прокси (`CONNECT` и обычные запросы) |
+| [`mixed`](mixed.md) | локальный | да | — | — | — | да | — | HTTP и SOCKS на одном порту |
+| [`hysteria`](hysteria.md) | QUIC | да | да | QUIC | — | да | sing-box | Hysteria v1 поверх QUIC |
+| [`hysteria2`](hysteria2.md) | QUIC | да | да | QUIC | — | да | sing-box, Hysteria 2 | Hysteria 2 поверх QUIC |
+| [`mtproto`](mtproto.md) | прокси | да | — | — | — | — | Telegram | Прокси Telegram (MTProxy) с поддельным TLS |
+| [`shadowsocks`](shadowsocks.md) | прокси | да | да | v2ray-plugin | sing-mux | да | sing-box, Xray | Shadowsocks AEAD и 2022 |
+| [`shadowtls`](shadowtls.md) | TLS | да | да | — | — | — | sing-box | ShadowTLS v1–v3: рукопожатие с настоящим сайтом |
+| [`socks`](socks.md) | прокси | да | да | — | — | да | sing-box | SOCKS4/4a/5 |
+| [`redirect`](redirect.md) | локальный | да | — | — | — | — | — | Прозрачный прокси Linux для TCP через `redirect`/`SO_ORIGINAL_DST` |
+| [`tproxy`](tproxy.md) | локальный | да | — | — | — | да | — | Прозрачный прокси Linux TPROXY, `auto_nft` |
+| [`tun`](tun.md) | локальный | да | — | — | — | да | — | TUN-устройство с `auto_route` и `auto_redirect` |
+| [`trojan`](trojan.md) | TLS | да | да | все | sing-mux | да | sing-box, Xray | Trojan поверх TLS |
+| [`tuic`](tuic.md) | QUIC | да | да | QUIC | — | да | sing-box, TUIC v5 | TUIC v5 поверх QUIC |
+| [`vless`](vless.md) | TLS | да | да | все | sing-mux, mux.cool | XUDP | sing-box, Xray | VLESS: Vision, REALITY, XUDP, mux, VLESS Encryption |
+| [`wireguard`](wireguard.md) | UDP | endpoint | endpoint | — | — | да | sing-box, WireGuard | WireGuard: секция `endpoints`, и вход, и выход |
+
+Транспорт: [транспорты](../transports/README.md), поверх которых он работает (все пять: `ws`,
+`grpc`, `http`, `httpupgrade`, `xhttp`), свой QUIC или `v2ray-plugin` у Shadowsocks. Mux: блок
+[`mux`](../blocks/mux.md) (sing-mux) и mux.cool у VLESS. UDP: `UoT` — UDP внутри TCP-потока;
+`shadowtls` оборачивает другой протокол, и UDP везёт он, если умеет. Совместим с: с чем сторона
+ours этого протокола работает на другом конце.
 
 Протоколов `vmess`, `naive`, `ssh`, `tor`, `selector`/`urltest`
 (для выбора есть [группы](../config/README.md)) нет.
