@@ -141,22 +141,42 @@ fn protocol(message: &str) -> io::Error {
     )
 }
 
+/// The longest header: a 64-bit length and a mask.
+pub const MAX_HEADER: usize = 14;
+
 /// Encodes a frame header and appends it to `out`; the payload follows separately.
 pub fn encode_header(fin: bool, opcode: u8, mask: Option<[u8; 4]>, length: u64, out: &mut Vec<u8>) {
-    out.push((if fin { 0x80 } else { 0 }) | (opcode & 0x0f));
+    let (bytes, len) = header_bytes(fin, opcode, mask, length);
+    out.extend_from_slice(&bytes[..len]);
+}
+
+/// Encodes a frame header: the bytes and how many of them it takes.
+pub fn header_bytes(
+    fin: bool,
+    opcode: u8,
+    mask: Option<[u8; 4]>,
+    length: u64,
+) -> ([u8; MAX_HEADER], usize) {
+    let mut out = [0u8; MAX_HEADER];
+    out[0] = (if fin { 0x80 } else { 0 }) | (opcode & 0x0f);
     let mask_bit = if mask.is_some() { 0x80 } else { 0 };
+    let mut len = 2;
     if length < 126 {
-        out.push(mask_bit | length as u8);
+        out[1] = mask_bit | length as u8;
     } else if length <= u64::from(u16::MAX) {
-        out.push(mask_bit | 126);
-        out.extend_from_slice(&(length as u16).to_be_bytes());
+        out[1] = mask_bit | 126;
+        out[2..4].copy_from_slice(&(length as u16).to_be_bytes());
+        len = 4;
     } else {
-        out.push(mask_bit | 127);
-        out.extend_from_slice(&length.to_be_bytes());
+        out[1] = mask_bit | 127;
+        out[2..10].copy_from_slice(&length.to_be_bytes());
+        len = 10;
     }
     if let Some(key) = mask {
-        out.extend_from_slice(&key);
+        out[len..len + 4].copy_from_slice(&key);
+        len += 4;
     }
+    (out, len)
 }
 
 /// Xors `data` with the mask, starting at `offset` bytes into the frame payload.

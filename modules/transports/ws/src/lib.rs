@@ -42,6 +42,7 @@ use std::io;
 use base64::Engine;
 use base64::alphabet;
 use base64::engine::general_purpose::{GeneralPurpose, NO_PAD};
+use ours_api::stream::Splice;
 use ours_api::{BoxFuture, Stream};
 use ours_proto::http1;
 use ours_transport_api::{ClientTransport, Connection, Request, ServerTransport, Setup};
@@ -186,7 +187,7 @@ impl Client {
             conn.write_all(early_frames).await?;
         }
         conn.flush().await?;
-        Ok(Connection::new(Stream::Boxed(Box::new(conn))))
+        Ok(Connection::new(Stream::Spliced(Box::new(conn))))
     }
 }
 
@@ -294,16 +295,12 @@ impl Server {
         stream.write_all(&handshake::server_response(key)).await?;
         stream.flush().await?;
 
-        let conn = Conn::new(stream, Vec::new(), Side::Server);
-        let stream = if early.is_empty() {
-            Stream::Boxed(Box::new(conn))
-        } else {
-            Stream::Boxed(Box::new(ours_api::stream::Prefixed::new(
-                early,
-                Box::new(conn),
-            )))
-        };
-        Ok(Connection::with_remote(stream, peer))
+        let mut conn = Conn::new(stream, Vec::new(), Side::Server);
+        conn.put_back(early);
+        Ok(Connection::with_remote(
+            Stream::Spliced(Box::new(conn)),
+            peer,
+        ))
     }
 }
 

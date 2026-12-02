@@ -13,11 +13,13 @@ use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 use ours_api::Stream;
+use ours_api::stream::{ReadForm, Splice, WriteForm, WriteOwned};
+use ours_bufpool::Buf;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::frame::{
-    self, CloseBody, Header, OP_BINARY, OP_CLOSE, OP_CONTINUATION, OP_PING, OP_PONG, OP_TEXT, Side,
-    apply_mask, encode_header, header_extra,
+    self, CloseBody, Header, MAX_HEADER, OP_BINARY, OP_CLOSE, OP_CONTINUATION, OP_PING, OP_PONG,
+    OP_TEXT, Side, apply_mask, encode_header, header_bytes, header_extra,
 };
 
 /// A frame larger than this is refused rather than reassembled: a peer-declared length is how one
@@ -27,6 +29,9 @@ pub const MAX_FRAME: u64 = 32 * 1024 * 1024;
 
 /// One read from the socket fills at most this much.
 const CHUNK: usize = 16 * 1024;
+
+/// The relay's copy size over a stream that names none, such as plain TCP.
+const COPY: usize = 64 * 1024;
 
 /// Bytes read from the socket and not yet consumed. Payload is mostly read straight into the
 /// caller's buffer, so this holds headers and what one read brought past them. The allocation is
@@ -81,6 +86,8 @@ impl Buffered {
 pub struct Conn {
     stream: Stream,
     side: Side,
+    /// Payload to read before any frame: early data, or what was put back.
+    unread: Vec<u8>,
     buffered: Buffered,
     /// The payload of the frame being read, when one is in progress.
     current: Option<Current>,
@@ -117,10 +124,28 @@ struct Current {
 
 struct WriteFrame {
     /// The frame as it goes on the wire: header, mask and masked payload.
-    bytes: Vec<u8>,
+    bytes: Frame,
     /// How many payload bytes the caller's buffer held, once the frame is out.
     payload_len: usize,
     sent: usize,
+}
+
+enum Frame {
+    /// Built by `poll_write`, from a copy of the caller's bytes.
+    Copied(Vec<u8>),
+    /// A relay buffer framed where it lies.
+    Owned(Buf),
+}
+
+impl std::ops::Deref for Frame {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Frame::Copied(bytes) => bytes,
+            Frame::Owned(buf) => buf,
+        }
+    }
 }
 
 impl Conn {
@@ -130,6 +155,7 @@ impl Conn {
         Conn {
             stream,
             side,
+            unread: Vec::new(),
             buffered: Buffered {
                 bytes: leftover,
                 start: 0,
@@ -296,6 +322,12 @@ impl AsyncRead for Conn {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        if !this.unread.is_empty() {
+            let n = buf.remaining().min(this.unread.len());
+            buf.put_slice(&this.unread[..n]);
+            this.unread.drain(..n);
+            return Poll::Ready(Ok(()));
+        }
         if let Some(error) = this.read_error.take() {
             return Poll::Ready(Err(error));
         }
@@ -536,6 +568,7 @@ impl AsyncWrite for Conn {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
+        std::task::ready!(this.poll_owned(cx))?;
         if this.write_frame.is_none() && !this.outbox.is_empty() {
             match this.poll_outbox(cx) {
                 Poll::Ready(Ok(())) => {}
@@ -561,7 +594,7 @@ impl AsyncWrite for Conn {
             }
             this.write_frame = Some(WriteFrame {
                 payload_len: buf.len(),
-                bytes,
+                bytes: Frame::Copied(bytes),
                 sent: 0,
             });
         }
@@ -570,12 +603,15 @@ impl AsyncWrite for Conn {
         let Some(frame) = this.write_frame.take() else {
             return Poll::Ready(Ok(0));
         };
-        this.spare = frame.bytes;
+        if let Frame::Copied(bytes) = frame.bytes {
+            this.spare = bytes;
+        }
         Poll::Ready(Ok(frame.payload_len))
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        std::task::ready!(this.poll_owned(cx))?;
         std::task::ready!(this.poll_outbox(cx))?;
         // A flush is where a relay goes idle, so the frame buffer is not kept across waits.
         let _ = ours_bufpool::recycle_vec(std::mem::take(&mut this.spare));
@@ -598,6 +634,93 @@ impl AsyncWrite for Conn {
             Poll::Pending => return Poll::Pending,
         }
         Pin::new(&mut this.stream).poll_shutdown(cx)
+    }
+}
+
+impl Conn {
+    /// Finishes sending a frame `poll_write_owned` took, and lets its buffer go.
+    fn poll_owned(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(WriteFrame {
+            bytes: Frame::Owned(_),
+            ..
+        }) = self.write_frame
+        {
+            std::task::ready!(self.poll_frame(cx))?;
+            self.write_frame = None;
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    /// The header of a frame as large as the relay's copy fills.
+    fn full_header(&self) -> usize {
+        if self.side.masks_outgoing() { 14 } else { 10 }
+    }
+}
+
+impl Splice for Conn {
+    /// A frame and its header fill what the stream below takes in one write, so over TLS the
+    /// records come out full rather than a full one and a header's worth.
+    fn copy_buffer_size(&self) -> Option<usize> {
+        Some(self.stream.copy_buffer_size().unwrap_or(COPY) - self.full_header())
+    }
+
+    fn read_form(&mut self) -> ReadForm<'_> {
+        ReadForm::Copy
+    }
+
+    fn write_form(&mut self) -> WriteForm<'_> {
+        WriteForm::Owned(self)
+    }
+
+    fn take_read_pending(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.unread)
+    }
+
+    fn take_write_head(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn put_back(&mut self, mut data: Vec<u8>) {
+        data.extend_from_slice(&self.unread);
+        self.unread = data;
+    }
+}
+
+impl WriteOwned for Conn {
+    fn headroom(&self) -> usize {
+        MAX_HEADER
+    }
+
+    /// The payload is masked and framed in place. The frame is taken once the one before it is
+    /// out; what the socket does not take at once goes with the next write or flush.
+    fn poll_write_owned(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut Option<Buf>,
+    ) -> Poll<io::Result<()>> {
+        std::task::ready!(self.poll_owned(cx))?;
+        if !self.outbox.is_empty() {
+            std::task::ready!(self.poll_outbox(cx))?;
+        }
+        let mut data = buf.take().expect("a buffer to write");
+        let key = self.side.masks_outgoing().then(random_mask);
+        if let Some(key) = key {
+            apply_mask(&mut data, key, 0);
+        }
+        let (header, len) = header_bytes(true, OP_BINARY, key, data.len() as u64);
+        if data.prepend(&header[..len]).is_err() {
+            return Poll::Ready(Err(io::Error::other("no room for a websocket header")));
+        }
+        let payload_len = data.len() - len;
+        self.write_frame = Some(WriteFrame {
+            bytes: Frame::Owned(data),
+            payload_len,
+            sent: 0,
+        });
+        if let Poll::Ready(Err(error)) = self.poll_owned(cx) {
+            return Poll::Ready(Err(error));
+        }
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -844,5 +967,46 @@ mod tests {
         let key = [bytes[2], bytes[3], bytes[4], bytes[5]];
         apply_mask(&mut payload, key, 0);
         assert_eq!(payload, b"hi");
+    }
+
+    #[tokio::test]
+    async fn owned_writes_frame_the_buffer_in_place() {
+        let (mut client, mut peer) = pair().await;
+        client.side = Side::Client;
+        let payload: Vec<u8> = (0..70_000u32).map(|i| i as u8).collect();
+        let mut buf = Buf::new(MAX_HEADER + payload.len(), client.headroom());
+        buf.extend_from_slice(&payload).unwrap();
+        let mut buf = Some(buf);
+        std::future::poll_fn(|cx| client.poll_write_owned(cx, &mut buf))
+            .await
+            .unwrap();
+        assert!(buf.is_none());
+        let reader = tokio::spawn(async move {
+            let mut bytes = vec![0u8; 14 + 70_000];
+            peer.read_exact(&mut bytes).await.unwrap();
+            bytes
+        });
+        client.flush().await.unwrap();
+        let bytes = reader.await.unwrap();
+        let header = frame::decode_header(&bytes[..14]).unwrap();
+        assert_eq!(
+            (header.fin, header.opcode, header.length),
+            (true, OP_BINARY, 70_000)
+        );
+        let mut body = bytes[14..].to_vec();
+        apply_mask(&mut body, header.mask, 0);
+        assert_eq!(body, payload);
+    }
+
+    #[tokio::test]
+    async fn put_back_data_is_read_before_frames() {
+        let (mut server, mut peer) = pair().await;
+        server.put_back(b"early".to_vec());
+        peer.write_all(&frame_bytes(OP_BINARY, true, b" data", Some([9, 8, 7, 6])))
+            .await
+            .unwrap();
+        let mut read = [0u8; 10];
+        server.read_exact(&mut read).await.unwrap();
+        assert_eq!(&read, b"early data");
     }
 }
