@@ -6,15 +6,15 @@ English | [Русский](../../../ru/usage/config/dns/upstreams.md)
 
 | Key | What it is | The key's value |
 |---|---|---|
-| `udp` | DNS over UDP | the server address, port 53 by default |
-| `tcp` | DNS over TCP | an address, port 53 |
-| `dot` | DNS over TLS | an address, port 853 |
-| `https` | DNS over HTTPS | an address, port 443 |
-| `quic` | DNS over QUIC | an address, port 853 |
-| `h3` | DNS over HTTP/3 | an address, port 443 |
-| `local` | The system resolver: `/etc/hosts`, then the servers of `/etc/resolv.conf` | a settings block or empty |
-| `hosts` | Answers from hosts files and a list in the configuration | a settings block |
-| `mdns` | Multicast DNS on the local network | a settings block or empty |
+| [`udp`](upstreams/udp.md) | DNS over UDP | the server address, port 53 by default |
+| [`tcp`](upstreams/tcp.md) | DNS over TCP | an address, port 53 |
+| [`dot`](upstreams/dot.md) | DNS over TLS | an address, port 853 |
+| [`https`](upstreams/https.md) | DNS over HTTPS | an address, port 443 |
+| [`quic`](upstreams/quic.md) | DNS over QUIC | an address, port 853 |
+| [`h3`](upstreams/h3.md) | DNS over HTTP/3 | an address, port 443 |
+| [`local`](upstreams/local.md) | The system resolver: `/etc/hosts`, then the servers of `/etc/resolv.conf` | a settings block or empty |
+| [`hosts`](upstreams/hosts.md) | Answers from hosts files and a list in the configuration | a settings block |
+| [`mdns`](upstreams/mdns.md) | Multicast DNS on the local network | a settings block or empty |
 
 An address is `host` or `host:port`: `1.1.1.1`, `[2606:4700:4700::1111]:53`, `dns.google`.
 DNS over TLS is called `dot` because `tls` is the TLS settings block next to it.
@@ -50,35 +50,12 @@ dns:
 | `bootstrap` | those given by name | What resolves the name of the server itself, see below |
 | `tls` | `dot`, `https`, `quic`, `h3` | TLS settings, the outbound [tls](../../blocks/tls.md) block |
 | `dial` | network ones | Socket parameters, the [dial](../../blocks/dial.md) block (`interface`, `fwmark`, `connect_timeout`, …) |
-| `path` | `https`, `h3` | The request path; `/dns-query` by default |
-| `method` | `https`, `h3` | `POST` (default) or `GET` |
-| `headers` | `https`, `h3` | Additional headers |
 | `skip_adblock` | all | `true` means [`adblock`](../adblock.md#where-adblock-does-not-apply) does not filter queries to it; the field exists only if the module is in the build |
+
+`path`, `method` and `headers` are fields of [`https`](upstreams/https.md) and [`h3`](upstreams/h3.md) only.
 
 `via` is how the query itself is delivered, not a setting of an outbound: an upstream with
 `via: proxy` asks the server through `proxy`.
-
-### `local`
-
-| Field | Meaning |
-|---|---|
-| `prefer_go` | Accepted for compatibility; does not change behavior, `check` warns |
-| `neighbor_domain` | Suffixes like `.lan`: names of clients from DHCP leases (`route.dhcp_lease_files`) in these zones are answered with their addresses. A value without a leading dot is an error |
-
-`local` passes queries for link-local zones (`.local`) to mDNS.
-
-### `hosts`
-
-| Field | Meaning |
-|---|---|
-| `path` | Hosts files; reread when they change. `/etc/hosts` by default |
-| `predefined` | A mapping "domain → an address or a list of addresses" |
-
-### `mdns`
-
-| Field | Meaning |
-|---|---|
-| `interface` | Interfaces for queries; all suitable ones by default |
 
 ## `bootstrap`
 
