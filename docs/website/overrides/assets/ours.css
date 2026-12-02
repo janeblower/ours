@@ -306,6 +306,7 @@ html {
 
 .md-typeset table:not([class]) th {
   min-width: 0;
+  white-space: nowrap;
   background: none;
   font-weight: 600;
   border-bottom: 1px solid var(--ours-line);
@@ -313,6 +314,7 @@ html {
 }
 
 .md-typeset table:not([class]) td {
+  line-height: 1.5;
   border-top: 0;
   border-bottom: 1px solid var(--ours-line-soft);
   padding: 0.45rem 0.6rem 0.45rem 0;
@@ -612,3 +614,43 @@ html {
 .ours-builder .highlight .kc {
   color: var(--md-code-hl-number-color);
 }
+
+/* Differences tables: tags for status and verdict, the file column set back. */
+.md-typeset table[data-diff] td:first-child {
+  font-weight: 500;
+}
+
+.md-typeset .ours-where {
+  color: var(--ours-muted);
+  font-size: 0.92em;
+}
+
+.md-typeset .ours-where {
+  min-width: 9rem;
+}
+
+.md-typeset .ours-where code {
+  overflow-wrap: anywhere;
+  background: none;
+  padding: 0;
+}
+
+.md-typeset .ours-tag {
+  display: inline-block;
+  padding: 0 0.4em;
+  border-radius: 3px;
+  font-size: 0.9em;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  color: var(--ours-muted);
+  background: var(--ours-bg-sub);
+}
+
+.md-typeset .ours-tag[data-kind="bad"] { color: #a33a2b; background: #f3dfd8; }
+.md-typeset .ours-tag[data-kind="warn"] { color: var(--ours-warn); background: var(--ours-warn-bg); }
+.md-typeset .ours-tag[data-kind="info"] { color: var(--ours-link); background: var(--ours-link-bg); }
+.md-typeset .ours-tag[data-kind="good"] { color: #2f6b3a; background: #dcebd8; }
+
+[data-md-color-scheme="slate"] .md-typeset .ours-tag[data-kind="bad"] { color: #f0a493; background: #45261f; }
+[data-md-color-scheme="slate"] .md-typeset .ours-tag[data-kind="good"] { color: #9fd3a6; background: #213a26; }

@@ -209,3 +209,28 @@ document.querySelectorAll(".ours-picker").forEach((picker) => {
   });
   render();
 });
+
+// The tables of docs/architecture/differences: the first word of a status or a verdict is one of a
+// few (README.md of that directory) and becomes a tag, so a column reads at a glance.
+const TAGS = {
+  no: "bad", нет: "bad", partial: "warn", частично: "warn", silent: "warn", молча: "warn",
+  different: "info", иначе: "info", beyond: "good", сверх: "good", present: "good", есть: "good",
+  do: "warn", сделать: "warn", low: "muted", низкий: "muted", junk: "muted", мусор: "muted",
+  platform: "muted", платформа: "muted",
+};
+document.querySelectorAll(".md-typeset table").forEach((table) => {
+  const head = [...table.tHead?.rows[0]?.cells || []].map((cell) => cell.textContent.trim());
+  const columns = ["Status", "Статус", "Verdict", "Оценка"].map((name) => head.indexOf(name)).filter((i) => i >= 0);
+  const where = head.findIndex((name) => name === "Where" || name === "Где");
+  if (!columns.length) return;
+  table.dataset.diff = "";
+  [...table.tBodies[0].rows].forEach((row) => {
+    if (where >= 0 && row.cells[where]) row.cells[where].classList.add("ours-where");
+    columns.forEach((i) => {
+      const cell = row.cells[i];
+      if (!cell) return;
+      cell.innerHTML = cell.innerHTML.replace(/^\s*(?:<strong>)?([\p{L}]+)(?:<\/strong>)?(?=[\s:;,—(]|$)[:;,]?\s*/u, (all, word) =>
+        TAGS[word.toLowerCase()] ? `<span class="ours-tag" data-kind="${TAGS[word.toLowerCase()]}">${word}</span> ` : all);
+    });
+  });
+});
