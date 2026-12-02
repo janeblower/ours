@@ -31,6 +31,9 @@ jobs:
     timeout-minutes: 60
     env:
       TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      # GCC's outline atomics on aarch64 call glibc's __getauxval, which musl lacks: without
+      # this, jemalloc's configure finds no atomics and the build fails.
+      CFLAGS_aarch64_unknown_linux_musl: -mno-outline-atomics
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y musl-tools upx-ucl
