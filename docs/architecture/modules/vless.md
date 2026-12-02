@@ -10,7 +10,7 @@ encryption and sing-mux multiplexing.
 |---|---|
 | Crate | `ours-mod-vless`, `modules/protocols/vless` |
 | Binary features | `vless-inbound`, `vless-outbound` (`vless` enables both); `mux-cool` → `ours-mod-vless/mux-cool`; `vlessenc` → `ours-mod-vless/vlessenc`; `mux-*` → the feature of the same name of `ours-mod-vless` + the `mux` module (`mux-xray`: the mux.cool client) |
-| Crate features | `mux` (the `mux` block), `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` — enable `mux` and gate only the crate's own code (`mux-xray`: `ours-wire/cool`; the binary's `mux-*` switch on `ours-mod-mux`), `vlessenc` (`ours-vlessenc`), `mux-cool`, `tls` (the tests' `ours-mod-tls` implementation), `unstable-ktls` (the tests' `ours-mod-tls`) |
+| Crate features | `mux` (the `mux` block), `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` — enable `mux` and gate only the crate's own code (the binary's `mux-*` switch on `ours-mod-mux`), `vlessenc` (`ours-vlessenc`), `mux-cool`, `tls` (the tests' `ours-mod-tls` implementation), `unstable-ktls` (the tests' `ours-mod-tls`) |
 
 ## `requires`
 
@@ -51,6 +51,9 @@ X25519), `ours-net-sys`, `ours-bufpool`, `ours-api`, `ours-codec`, `ours-json`, 
   frames with an address per packet); packets that arrived while the stream could not write go out as a batch.
 - `src/mux.rs` — the mux.cool server (the Mux command): TCP substreams and UDP sessions, any number per
   connection; the `mux-cool` feature.
+- `src/connector.rs` — the outbound's `Connector` for transports that reach servers by themselves
+  (XHTTP's download from another server, HTTP/3 through the `quic` variant): it dials with the
+  outbound's dialer and builds TLS as the outbound does.
 - `src/inbound.rs`, `src/outbound.rs`, `src/options.rs`. An outbound's multiplexing is the
   `MuxClient::wrap` of the block's `ours_api::mux::Client` (the `mux` feature): sing-mux or Xray's mux.cool client
   (`MuxClient::cool`, the block `mux: {xray: …}`, the `mux-xray` feature); the outbound opens a connection to `v1.mux.cool` with the

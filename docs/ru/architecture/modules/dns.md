@@ -16,7 +16,8 @@ FakeIP и слушатели `dns.listen`. Порт `dns/` sing-box 1.14.4.
 - `router` — правила DNS компилирует роутер: `build_with_services` берёт из сервисов
   `ours_dns_types::rules::Compiler`, который публикует юнит `DnsRules` модуля `router`. Крейт от
   `ours-mod-router` не зависит — связь через сервис и общие типы `ours-dns-types`.
-- `dial` — запросы к серверам идут через `Dialer` (`detour`, `netns`, bind); зависимость крейта.
+- `dial` — запросы к серверам идут через `Dialer` (`detour`, `netns`, bind) из фабрики, которую
+  публикует `dial` (`ours_config::dial`); от `ours-mod-dial` крейт не зависит.
 - `tls` — DoT и DoH через `ours_tls_options::Tls`, DoQ и DoH3 через `ours_quic::tls::Factory`;
   оба проверяют серверы по хранилищу секции `certificate`.
 - `cache` — `store_dns`, `store_rdrc`, `store_fakeip` пишутся в файл кеша, который модуль берёт через
@@ -32,10 +33,8 @@ FakeIP и слушатели `dns.listen`. Порт `dns/` sing-box 1.14.4.
   (`supplied == Some("dns")`) — поэтому DNS-сервер для клиентов не требует отдельного inbound-типа.
 - `Provide::Unit(Ranges)` — публикует `ours_api::dns::FakeRanges`: диапазоны FakeIP каждой
   конфигурации, чтобы другие части отличали фейковые адреса от настоящих.
-- `Provide::Point("dns_filter")` — точка фильтров клиентских запросов. Расширение — булев
-  параметр upstream'ов и правил `to: {upstream: …}` с именем ключа (`skip_adblock` у
-  `adblock`), значение — `ours_dns_types::filter::Skip`. Сам фильтр приходит сервисом
-  `ours_dns_types::filter::Hook`.
+- `Provide::Point("dns_filter")` — точка фильтров клиентских запросов; см.
+  [точку `dns_filter`](../config/dns.md#параметры-фильтров-точка-dns_filter).
 
 ### Хук фильтра
 

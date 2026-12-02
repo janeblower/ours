@@ -14,9 +14,8 @@ ShadowTLS (sing-box `protocol/shadowtls` над `sing-shadowtls`): TLS-руко�
 
 ## `requires`
 
-`dial`, `tls` — диалер даёт фабрика, которую публикует `dial` (`ours_config::dial`), клиент TLS —
-фабрика, которую публикует `tls` (`ours_tls_options::Tls`; v3 — `client_sealed`, подписывающий
-session ID); рукопожатие идёт через `ours_api::tls::connect_inner`, который возвращает поток под TLS.
+`dial`, `tls` — соединения с сервером; клиент TLS (v3 — `client_sealed`, подписывающий
+session ID). Рукопожатие идёт через `ours_api::tls::connect_inner`, который возвращает поток под TLS.
 
 ## `provides`
 
@@ -49,5 +48,4 @@ session ID); рукопожатие идёт через `ours_api::tls::connect_
 
 ## Тесты
 
-Отдельного каталога `tests/` нет; юнит-тесты в `src/frame.rs`. Dev-зависимости (`shadowsocks`,
-`direct`, `router`, `dns`) рассчитаны на цепочку ShadowTLS + Shadowsocks.
+Интеграционных тестов нет; юнит-тесты в `src/frame.rs` и `src/inbound.rs`; фаззинг в `fuzz/`.

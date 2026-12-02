@@ -14,9 +14,8 @@ as application data records (v2) or as records with a running HMAC (v3).
 
 ## `requires`
 
-`dial`, `tls` — the dialer comes from the factory `dial` publishes (`ours_config::dial`), the TLS
-client from the one `tls` publishes (`ours_tls_options::Tls`; v3 — `client_sealed`, which signs the
-session ID); the handshake runs through `ours_api::tls::connect_inner`, which hands back the stream
+`dial`, `tls` — connections to the server; the TLS client (v3 — `client_sealed`, which signs the
+session ID). The handshake runs through `ours_api::tls::connect_inner`, which hands back the stream
 under TLS.
 
 ## `provides`
@@ -50,5 +49,4 @@ The inbound's `netns` is rejected.
 
 ## Tests
 
-There is no separate `tests/` directory; unit tests in `src/frame.rs`. The dev dependencies (`shadowsocks`,
-`direct`, `router`, `dns`) are meant for a ShadowTLS + Shadowsocks chain.
+No integration tests; unit tests in `src/frame.rs` and `src/inbound.rs`; fuzzing in `fuzz/`.

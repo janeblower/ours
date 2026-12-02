@@ -16,7 +16,8 @@ FakeIP and the `dns.listen` listeners. A port of sing-box 1.14.4's `dns/`.
 - `router` — DNS rules are compiled by the router: `build_with_services` takes from the services the
   `ours_dns_types::rules::Compiler` that the `router` module's `DnsRules` unit publishes. The crate does not
   depend on `ours-mod-router` — the link goes through the service and the shared types of `ours-dns-types`.
-- `dial` — queries to servers go through a `Dialer` (`detour`, `netns`, bind); a crate dependency.
+- `dial` — queries to servers go through a `Dialer` (`detour`, `netns`, bind) from the factory `dial`
+  publishes (`ours_config::dial`); the crate does not depend on `ours-mod-dial`.
 - `tls` — DoT and DoH through `ours_tls_options::Tls`, DoQ and DoH3 through
   `ours_quic::tls::Factory`; both verify servers against the store of the `certificate` section.
 - `cache` — `store_dns`, `store_rdrc`, `store_fakeip` are written to the cache file it takes through the
@@ -32,10 +33,8 @@ FakeIP and the `dns.listen` listeners. A port of sing-box 1.14.4's `dns/`.
   (`supplied == Some("dns")`) — so a DNS server for clients does not need a separate inbound type.
 - `Provide::Unit(Ranges)` — publishes `ours_api::dns::FakeRanges`: the FakeIP ranges of each
   configuration, so that other parts can tell fake addresses from real ones.
-- `Provide::Point("dns_filter")` — the point for client query filters. An extension is a boolean
-  parameter of upstreams and of `to: {upstream: …}` rules named by its key (`skip_adblock` for
-  `adblock`), the value is `ours_dns_types::filter::Skip`. The filter itself arrives as the service
-  `ours_dns_types::filter::Hook`.
+- `Provide::Point("dns_filter")` — the point for client query filters; see
+  [the `dns_filter` point](../config/dns.md#filter-parameters-the-dns_filter-point).
 
 ### The filter hook
 

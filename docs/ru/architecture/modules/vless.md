@@ -10,7 +10,7 @@ encryption Xray и мультиплексирование sing-mux.
 |---|---|
 | Крейт | `ours-mod-vless`, `modules/protocols/vless` |
 | Features бинарника | `vless-inbound`, `vless-outbound` (`vless` включает обе); `mux-cool` → `ours-mod-vless/mux-cool`; `vlessenc` → `ours-mod-vless/vlessenc`; `mux-*` → одноимённая feature `ours-mod-vless` + модуль `mux` (`mux-xray` — клиент mux.cool) |
-| Features крейта | `mux` (блок `mux`), `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` — включают `mux` и гейтят только код крейта (`mux-xray` — `ours-wire/cool`; `ours-mod-mux` включают `mux-*` бинарника), `vlessenc` (`ours-vlessenc`), `mux-cool`, `tls` (реализация `ours-mod-tls` тестов), `unstable-ktls` (`ours-mod-tls` тестов) |
+| Features крейта | `mux` (блок `mux`), `mux-smux`, `mux-yamux`, `mux-h2`, `mux-xray`, `mux-brutal`, `mux-padding` — включают `mux` и гейтят только код крейта (`ours-mod-mux` включают `mux-*` бинарника), `vlessenc` (`ours-vlessenc`), `mux-cool`, `tls` (реализация `ours-mod-tls` тестов), `unstable-ktls` (`ours-mod-tls` тестов) |
 
 ## `requires`
 
@@ -51,6 +51,9 @@ X25519), `ours-net-sys`, `ours-bufpool`, `ours-api`, `ours-codec`, `ours-json`, 
   mux.cool с адресом на пакет); пакеты, пришедшие, пока поток не может писать, уходят пачкой.
 - `src/mux.rs` — сервер mux.cool (команда Mux): TCP-подпотоки и UDP-сессии, сколько угодно на
   соединении; feature `mux-cool`.
+- `src/connector.rs` — `Connector` outbound'а для транспортов, которые сами ходят к серверам
+  (загрузка XHTTP с другого сервера, HTTP/3 через вариант `quic`): набирает диалером outbound'а
+  и строит TLS так же, как outbound.
 - `src/inbound.rs`, `src/outbound.rs`, `src/options.rs`. Мультиплексирование outbound'а — обёртки
   `MuxClient::wrap` ручки блока `ours_api::mux::Client` (feature `mux`): sing-mux или клиент mux.cool Xray
   (`MuxClient::cool`, блок `mux: {xray: …}`, feature `mux-xray`); соединение к `v1.mux.cool` outbound открывает командой

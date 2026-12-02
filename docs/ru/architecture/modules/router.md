@@ -8,8 +8,8 @@
 | | |
 |---|---|
 | Крейт | `ours-mod-router`, `modules/routing/router` |
-| Feature бинарника | `router`; источники `rule-set-inline`, `rule-set-local`, `rule-set-remote`, `rule-set-binary`; условия `rule-conditions` (= все `rule-*` ниже + `rule-process`), `rule-metadata`, `rule-ip`, `rule-domain`, `rule-dns`, `rule-port`, `rule-network`, `rule-neighbor` |
-| Features крейта | те же имена; `rule-set-remote` → `ours-http` + `ours-tls-options`; `rule-set-binary`, `rule-ip`, `rule-domain` → `ours-srs` (+ `regex`); `sniff` → `ours-sniff/all` |
+| Feature бинарника | `router`; источники `rule-set-inline`, `rule-set-local`, `rule-set-remote`, `rule-set-binary`, `rule-set-dat`; условия `rule-conditions` (= все `rule-*` ниже + `rule-process`), `rule-metadata`, `rule-ip`, `rule-domain`, `rule-dns`, `rule-port`, `rule-network`, `rule-neighbor` |
+| Features крейта | те же имена; `rule-set-remote` → `ours-http` + `ours-tls-options`; `rule-set-binary`, `rule-ip`, `rule-domain` → `ours-srs` (+ `regex`); `rule-set-dat` → `ours-geodat` + `rule-set-binary`; `sniff` → `ours-sniff/all` |
 
 Условие или источник, выключенные feature, отклоняются при загрузке с понятной ошибкой
 (тест `omitted_conditions_fail_after_full_schema_decoding` в `src/lib.rs`).
@@ -61,6 +61,11 @@
   адресного пространства; `capture` — что захватывать, `analyze` — что можно обойти, `Answers`
   (`RealAnswers`) — какие DNS-ответы отдавать настоящими при `fakeip_for_direct: false`.
   Используется крейтом `ours-auto-nft` и бинарником.
+- `src/dat.rs` — rule-set'ы из `geosite.dat` и `geoip.dat` V2Ray/Xray (`format: dat`): выбранные
+  категории становятся правилами бинарного rule-set'а.
+- `src/adguard.rs` — DNS-фильтры AdGuard как headless-правила, как их пишет `rule-set convert --type adguard`.
+- `src/files.rs` — файлы rule-set'ов для команды `rule-set`: исходник в бинарный и обратно, AdGuard и dat
+  в бинарный, какие правила файла совпадают с доменом или адресом.
 - `src/syntax.rs`, `src/schema.rs`, `src/options/` — запись в нативной конфигурации, схема,
   типы опций.
 
@@ -68,5 +73,5 @@
 
 `modules/routing/router/tests/`: `rules.rs`, `rule_sets.rs`, `dns_rules.rs`, `dns_router.rs`
 (кейсы sing-box), `live.rs`, `rule_set_updates.rs`, `remote_rule_sets.rs`, `dns_live.rs`,
-`dns_fakeip_label.rs`, `references.rs`, `bench_cost.rs` (`--ignored`); пример
+`dns_fakeip_label.rs`, `dns_reload.rs`, `rule_set_files.rs`, `references.rs`, `bench_cost.rs` (`--ignored`); пример
 `examples/rules_walk.rs`.

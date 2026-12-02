@@ -8,8 +8,8 @@ matched against, DNS rules (their conditions are the same) and rule analysis for
 | | |
 |---|---|
 | Crate | `ours-mod-router`, `modules/routing/router` |
-| Binary feature | `router`; the sources `rule-set-inline`, `rule-set-local`, `rule-set-remote`, `rule-set-binary`; the conditions `rule-conditions` (= all `rule-*` below + `rule-process`), `rule-metadata`, `rule-ip`, `rule-domain`, `rule-dns`, `rule-port`, `rule-network`, `rule-neighbor` |
-| Crate features | the same names; `rule-set-remote` → `ours-http` + `ours-tls-options`; `rule-set-binary`, `rule-ip`, `rule-domain` → `ours-srs` (+ `regex`); `sniff` → `ours-sniff/all` |
+| Binary feature | `router`; the sources `rule-set-inline`, `rule-set-local`, `rule-set-remote`, `rule-set-binary`, `rule-set-dat`; the conditions `rule-conditions` (= all `rule-*` below + `rule-process`), `rule-metadata`, `rule-ip`, `rule-domain`, `rule-dns`, `rule-port`, `rule-network`, `rule-neighbor` |
+| Crate features | the same names; `rule-set-remote` → `ours-http` + `ours-tls-options`; `rule-set-binary`, `rule-ip`, `rule-domain` → `ours-srs` (+ `regex`); `rule-set-dat` → `ours-geodat` + `rule-set-binary`; `sniff` → `ours-sniff/all` |
 
 A condition or source turned off by a feature is rejected at load time with a clear error
 (the test `omitted_conditions_fail_after_full_schema_decoding` in `src/lib.rs`).
@@ -61,6 +61,11 @@ Syntax: [`route`](../../usage/config/route/README.md), [`rule_sets`](../../usage
   address space; `capture` — what to capture, `analyze` — what can be bypassed, `Answers`
   (`RealAnswers`) — which DNS answers to give as real ones with `fakeip_for_direct: false`.
   Used by the `ours-auto-nft` crate and the binary.
+- `src/dat.rs` — rule-sets from V2Ray/Xray `geosite.dat` and `geoip.dat` (`format: dat`): the selected
+  categories become the rules of a binary rule-set.
+- `src/adguard.rs` — AdGuard DNS filters as headless rules, as `rule-set convert --type adguard` writes them.
+- `src/files.rs` — rule-set files for the `rule-set` command: source to binary and back, AdGuard and dat
+  to binary, which rules of a file match a domain or an address.
 - `src/syntax.rs`, `src/schema.rs`, `src/options/` — the notation in the native configuration, the schema,
   the option types.
 
@@ -68,5 +73,5 @@ Syntax: [`route`](../../usage/config/route/README.md), [`rule_sets`](../../usage
 
 `modules/routing/router/tests/`: `rules.rs`, `rule_sets.rs`, `dns_rules.rs`, `dns_router.rs`
 (sing-box cases), `live.rs`, `rule_set_updates.rs`, `remote_rule_sets.rs`, `dns_live.rs`,
-`dns_fakeip_label.rs`, `references.rs`, `bench_cost.rs` (`--ignored`); the example
+`dns_fakeip_label.rs`, `dns_reload.rs`, `rule_set_files.rs`, `references.rs`, `bench_cost.rs` (`--ignored`); the example
 `examples/rules_walk.rs`.

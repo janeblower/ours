@@ -61,12 +61,11 @@ User syntax: [the `dial` block](../../usage/blocks/dial.md),
 
 ## Specifics
 
-- `detour` resolves through the `DialTable`. The dialer gets a weak reference during
+- `detour` resolves through `ours_api::DialTable` (the instance's outbounds by tag). The dialer gets a weak reference during
   construction. A successful reload replaces the table snapshot. DNS transports can pin one
   detour with `with_detour`.
-- `HostCell` holds route settings for `auto_detect_interface` and the network strategy. The
+- `ours_api::host::HostCell` holds route settings for `auto_detect_interface` and the network strategy. The
   kernel updates it for retained outbounds after a successful reload.
-
 - Addresses: those found by the `resolve` action or resolved right now through the instance's DNS; the family
   race — only for those resolved right now.
 
