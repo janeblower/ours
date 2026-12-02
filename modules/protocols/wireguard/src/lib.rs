@@ -906,7 +906,10 @@ impl Inbound for WireGuard {
             Arc::clone(&socket),
             v6,
         )));
-        if shard.count > 1 {
+        // Under a CPU quota of one CPU the shards cannot open in parallel, and handing batches
+        // between them would only add wakeups.
+        let parallel = std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() > 1);
+        if shard.count > 1 && parallel {
             let pipeline = Arc::clone(
                 running
                     .pipeline
