@@ -157,6 +157,15 @@ document.querySelectorAll(".ours-picker").forEach((picker) => {
   out.append(warning, code.closest(".highlight") || code.closest("pre"));
   layout.append(picker, out);
 
+  // Rewriting the block drops Pygments' spans; this puts the same classes back for build.toml's
+  // small subset of TOML.
+  const escape = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const toml = (source) => source.replace(
+    /(#.*)|(^\[[^\]\n]*\])|("(?:[^"\\\n]|\\.)*")|\b(true|false)\b|([\w-]+)(?= = )|(=)|([{},])|([^#"\[\]{},=\w]+|[\w-]+|.)/gm,
+    (m, comment, table, string, bool, key, eq, punct) => {
+      const cls = comment ? "c1" : table ? "k" : string ? "s2" : bool ? "kc" : key ? "n" : eq ? "o" : punct ? "p" : "";
+      return cls ? `<span class="${cls}">${escape(m)}</span>` : escape(m);
+    });
   const sides = (names) => boxes.some((box) => box.checked && names.includes(box.dataset.sub));
   const render = () => {
     const text = [...lines];
@@ -166,7 +175,7 @@ document.querySelectorAll(".ours-picker").forEach((picker) => {
         ? text[i].replace(new RegExp(`\\b${box.dataset.sub} = (true|false)`), `${box.dataset.sub} = ${box.checked}`)
         : text[i].replace(/= (true|false)/, `= ${box.checked}`);
     });
-    code.textContent = text.join("\n") + "\n";
+    code.innerHTML = toml(text.join("\n") + "\n");
     const missing = [];
     if (!sides(["inbound", "endpoint"])) missing.push(ru ? "ни одного inbound: принимать соединения нечем" : "no inbound: nothing accepts connections");
     if (!sides(["outbound", "endpoint"])) missing.push(ru ? "ни одного outbound: отправлять соединения некуда" : "no outbound: connections have nowhere to go");
