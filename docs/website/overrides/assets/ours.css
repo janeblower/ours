@@ -494,6 +494,29 @@ html {
   cursor: pointer;
 }
 
+.ours-picker label.ours-auto {
+  animation: ours-auto 1s ease-out;
+}
+
+@keyframes ours-auto {
+  from {
+    background: var(--ours-link-bg);
+    box-shadow: 0 0 0 0.15rem var(--ours-link-bg);
+  }
+}
+
+.md-typeset .ours-warn {
+  margin: 0 0 0.6rem;
+  padding: 0.4rem 0.6rem;
+  border-left: 3px solid var(--ours-warn);
+  background: var(--ours-warn-bg);
+  font-size: 0.72rem;
+}
+
+.md-typeset .ours-warn[hidden] {
+  display: none;
+}
+
 .ours-picker input[type="checkbox"] {
   accent-color: var(--ours-link);
   width: 0.8rem;
@@ -554,10 +577,13 @@ html {
     align-items: start;
   }
 
-  .ours-builder > .highlight,
-  .ours-builder > pre {
+  .ours-out {
     position: sticky;
     top: 4.5rem;
+  }
+
+  .ours-out > .highlight,
+  .ours-out > pre {
     margin: 0;
   }
 

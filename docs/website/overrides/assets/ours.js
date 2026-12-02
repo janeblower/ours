@@ -48,10 +48,13 @@ document.querySelectorAll(".ours-filter").forEach((box) => {
 });
 
 // The build.toml block after <div class="ours-picker"> becomes a form: one checkbox per
-// true/false key, and the block shows the file with the choices made.
+// true/false key, and the block shows the file with the choices made. data-needs is the table of
+// what needs what from the page (docs/website/hooks.py): ticking a key ticks what it needs,
+// unticking one unticks what needs it.
 document.querySelectorAll(".ours-picker").forEach((picker) => {
   const code = following(picker, "pre code");
   if (!code) return;
+  const ru = document.documentElement.lang.startsWith("ru");
   const lines = code.textContent.replace(/\n$/, "").split("\n");
   const boxes = [];
   let fieldset = null;
@@ -68,12 +71,14 @@ document.querySelectorAll(".ours-picker").forEach((picker) => {
     const pair = line.match(/^([\w-]+) = (.*)$/);
     if (!pair || !fieldset) return;
     const [, key, value] = pair;
+    const prefix = `${fieldset.firstChild.textContent}.${key}`;
     const add = (parent, label, sub, on) => {
       const element = document.createElement("label");
       const input = document.createElement("input");
       input.type = "checkbox";
       input.checked = on;
       input.dataset.line = index;
+      input.dataset.key = sub ? `${prefix}.${sub}` : prefix;
       if (sub) input.dataset.sub = sub;
       element.append(input, label);
       parent.append(element);
@@ -98,19 +103,60 @@ document.querySelectorAll(".ours-picker").forEach((picker) => {
     if (row.childElementCount > 1) fieldset.append(row);
   });
   picker.querySelectorAll("fieldset").forEach((set) => { if (set.childElementCount === 1) set.remove(); });
+
+  const needs = JSON.parse(picker.dataset.needs || "{}");
+  const neededBy = {};
+  Object.entries(needs).forEach(([key, list]) => list.forEach((need) => (neededBy[need] ||= []).push(key)));
+  const byKey = Object.fromEntries(boxes.map((box) => [box.dataset.key, box]));
+  boxes.forEach((box) => {
+    const list = needs[box.dataset.key];
+    if (list) box.parentElement.title = (ru ? "Нужно: " : "Needs: ") + list.join(", ");
+  });
+  const reach = (key, edges, seen = new Set([key])) => {
+    (edges[key] || []).forEach((next) => { if (!seen.has(next)) reach(next, edges, seen.add(next)); });
+    return seen;
+  };
+  const follow = (box) => reach(box.dataset.key, box.checked ? needs : neededBy).forEach((key) => {
+    const other = byKey[key];
+    if (!other || other.checked === box.checked) return;
+    other.checked = box.checked;
+    const label = other.parentElement;
+    label.classList.remove("ours-auto");
+    void label.offsetWidth;
+    label.classList.add("ours-auto");
+  });
+
   const layout = document.createElement("div");
   layout.className = "ours-builder";
+  const out = document.createElement("div");
+  out.className = "ours-out";
+  const warning = document.createElement("p");
+  warning.className = "ours-warn";
+  warning.setAttribute("role", "status");
   picker.before(layout);
-  layout.append(picker, code.closest(".highlight") || code.closest("pre"));
+  out.append(warning, code.closest(".highlight") || code.closest("pre"));
+  layout.append(picker, out);
+
+  const sides = (names) => boxes.some((box) => box.checked && names.includes(box.dataset.sub));
   const render = () => {
-    const out = [...lines];
+    const text = [...lines];
     boxes.forEach((box) => {
       const i = Number(box.dataset.line);
-      out[i] = box.dataset.sub
-        ? out[i].replace(new RegExp(`\\b${box.dataset.sub} = (true|false)`), `${box.dataset.sub} = ${box.checked}`)
-        : out[i].replace(/= (true|false)/, `= ${box.checked}`);
+      text[i] = box.dataset.sub
+        ? text[i].replace(new RegExp(`\\b${box.dataset.sub} = (true|false)`), `${box.dataset.sub} = ${box.checked}`)
+        : text[i].replace(/= (true|false)/, `= ${box.checked}`);
     });
-    code.textContent = out.join("\n") + "\n";
+    code.textContent = text.join("\n") + "\n";
+    const missing = [];
+    if (!sides(["inbound", "endpoint"])) missing.push(ru ? "ни одного inbound: принимать соединения нечем" : "no inbound: nothing accepts connections");
+    if (!sides(["outbound", "endpoint"])) missing.push(ru ? "ни одного outbound: отправлять соединения некуда" : "no outbound: connections have nowhere to go");
+    warning.textContent = missing.length ? (ru ? "В сборке " : "The build has ") + missing.join("; ") + "." : "";
+    warning.hidden = !missing.length;
   };
-  picker.addEventListener("change", render);
+
+  picker.addEventListener("change", (event) => {
+    follow(event.target);
+    render();
+  });
+  render();
 });
