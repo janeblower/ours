@@ -654,3 +654,13 @@ html {
 
 [data-md-color-scheme="slate"] .md-typeset .ours-tag[data-kind="bad"] { color: #f0a493; background: #45261f; }
 [data-md-color-scheme="slate"] .md-typeset .ours-tag[data-kind="good"] { color: #9fd3a6; background: #213a26; }
+
+/* A benchmark value held back by the test link rather than by the core. */
+.md-typeset .ours-cap {
+  padding: 0 0.3em;
+  border-radius: 3px;
+  color: var(--ours-link);
+  background: var(--ours-link-bg);
+  font-weight: 600;
+  cursor: help;
+}

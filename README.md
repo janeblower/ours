@@ -17,18 +17,16 @@
 
 | | ours | sing-box | Xray |
 |---|---|---|---|
-| VLESS + REALITY + Vision, upload, Gbit/s | **19.3** | 12.0 | 9.7 |
-| VLESS + REALITY + Vision, download, Gbit/s | **9.8** | 6.0 | 4.6 |
-| Trojan + TLS, upload, Gbit/s | **19.3** | 12.3 | 12.1 |
-| Shadowsocks 2022 (AES-128-GCM), upload, Gbit/s | **18.8** | 11.7 | 9.6 |
-| CPU per GB, VLESS + REALITY + Vision, s | **0.30** | 0.53 | 0.71 |
-| Memory per connection, KiB | **16** | 110 | 149 |
-| Memory at idle, MiB | **12.9** | 58.6 | 34.1 |
+| VLESS + REALITY + Vision | ↑ 19.3‡ ↓ 9.8 Gbit/s<br>CPU 0.30 s/GB<br>16 KiB per connection | ↑ 12.0 ↓ 6.0 Gbit/s<br>CPU 0.53 s/GB<br>110 KiB per connection | ↑ 9.7 ↓ 4.6 Gbit/s<br>CPU 0.71 s/GB<br>149 KiB per connection |
+| VLESS + TLS + Vision | ↑ 19.3‡ ↓ 9.8 Gbit/s<br>CPU 0.33 s/GB<br>16 KiB per connection | ↑ 12.3 ↓ 6.1 Gbit/s<br>CPU 0.63 s/GB<br>89 KiB per connection | ↑ 9.9 ↓ 4.6 Gbit/s<br>CPU 0.69 s/GB<br>171 KiB per connection |
+| Shadowsocks 2022 (AES-128-GCM) | ↑ 18.8 ↓ 9.6 Gbit/s<br>CPU 0.36 s/GB<br>7 KiB per connection | ↑ 11.7 ↓ 7.6 Gbit/s<br>CPU 0.50 s/GB<br>57 KiB per connection | ↑ 9.6 ↓ 4.1 Gbit/s<br>CPU 0.63 s/GB<br>198 KiB per connection |
+| Memory at idle | 12.9 MiB | 58.6 MiB | 34.1 MiB |
 
 One CPU core per proxy on each side, two cloud machines with a link of about 19 Gbit/s, iperf3 with
-4 streams, median of three runs; memory is the client-side proxy's. 19.3 is the link, not ours; the
-ceiling of download over TLS is about 9.8, as the client decrypts. ours master `f4a8d82f`, sing-box
-1.14.7, Xray 26.11.9, December 2026.
+4 streams, median of three runs. CPU is the client-side proxy's time per gigabyte of upload; memory
+is the client-side proxy's. Values marked ‡ are the link's limit, not the core's; the ceiling of
+download over TLS is about 9.8, as the client decrypts. ours master `f4a8d82f`, sing-box 1.14.7,
+Xray 26.11.9, December 2026.
 
 Method: [docs/architecture/testing/benchmarks.md](docs/architecture/testing/benchmarks.md).
 
