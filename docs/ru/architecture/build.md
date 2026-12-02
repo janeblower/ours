@@ -23,8 +23,9 @@ python3 dist/build.py --config router.toml --print   # только список
 `routing.rules.ip` → `rule-ip`, `protocols.trojan.inbound` → `trojan-inbound`); `enabled` и
 `endpoint` — feature самой таблицы. Ключ, которому не соответствует ни одна feature, — ошибка.
 Включённый ключ тянет то, что нужно его feature, даже если профиль это выключает (`trojan` тянет
-`tls`). `tests/test_build_config.py` проверяет, что профиль из поставки собирает то же, что
-`default`.
+`tls`); что нужно каждому ключу — в [Что от чего зависит](../usage/build.md#что-от-чего-зависит).
+`tests/test_build_config.py` проверяет, что профиль из поставки собирает то же, что `default`, и
+сверяет эту таблицу с features.
 
 ## Список модулей `LIST`
 

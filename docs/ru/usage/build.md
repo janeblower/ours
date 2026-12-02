@@ -11,9 +11,9 @@
 
 ## Выбор функций
 
-Снимите отметки с ненужного; файл ниже меняется следом и готов к копированию. Включённый ключ
-тянет то, что ему нужно (`trojan` тянет `tls`, `dns.quic` — `tls` и QUIC), что бы ни стояло у
-того ключа.
+Снимите отметки с ненужного; файл ниже меняется следом и готов к копированию. Отметка ключа
+отмечает то, что ему нужно, снятие снимает то, чему нужен он
+([Что от чего зависит](#что-от-чего-зависит)); `build.py` тянет то же, что бы ни стояло в файле.
 
 <div class="ours-picker" markdown></div>
 
@@ -23,6 +23,24 @@
 
 Конфигурация, которая использует не вошедшее в сборку, не проходит `ours check` с
 ``... is not built in`` и списком того, что собрано. `ours version` печатает функции бинарника.
+
+## Что от чего зависит
+
+Включённому ключу нужны ключи его строки, а им — свои: `dns.udp` нужен `dns.enabled`, а тому —
+`routing.router`. Ключу, которого нет в таблице, ничего не нужно. Выбор выше следует этой
+таблице; `tests/test_build_config.py` сверяет её с функциями `app/ours/Cargo.toml`.
+
+| Ключ | Что нужно |
+|---|---|
+| `protocols.anytls.inbound`, `protocols.anytls.outbound`, `protocols.hysteria.inbound`, `protocols.hysteria.outbound`, `protocols.hysteria2.inbound`, `protocols.hysteria2.outbound`, `protocols.shadowtls.inbound`, `protocols.shadowtls.outbound`, `protocols.trojan.inbound`, `protocols.trojan.outbound`, `protocols.tuic.inbound`, `protocols.tuic.outbound`, `tls.ktls` | `tls.enabled` |
+| `protocols.shadowsocks.v2ray-plugin` | `tls.enabled`, `transports.ws`, `mux.xray` |
+| `protocols.vless.mux-cool` | `protocols.vless.inbound` |
+| `protocols.tproxy.auto-nft` | `protocols.tproxy.inbound`, `routing.router` |
+| `protocols.wireguard.awg`, `protocols.wireguard.ciphers`, `app.clients` | `protocols.wireguard.endpoint` |
+| `routing.group.probe` | `routing.group.enabled` |
+| `routing.rules.metadata`, `routing.rules.ip`, `routing.rules.domain`, `routing.rules.dns`, `routing.rules.port`, `routing.rules.process`, `routing.rules.network`, `routing.rules.neighbor`, `routing.rule-sets.inline`, `routing.rule-sets.local`, `routing.rule-sets.remote`, `routing.rule-sets.binary`, `routing.rule-sets.dat`, `dns.enabled` | `routing.router` |
+| `dns.udp`, `dns.tcp`, `dns.tls`, `dns.https`, `dns.quic`, `dns.h3`, `dns.local`, `dns.mdns`, `dns.hosts`, `dns.fakeip`, `app.adblock` | `dns.enabled` |
+| `app.dashboard` | `app.api` |
 
 ## Сборка в форке
 

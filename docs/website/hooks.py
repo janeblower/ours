@@ -1,4 +1,6 @@
 """MkDocs hooks: the pages are written to be read on GitHub, the site adapts them."""
+import html
+import json
 import os
 import re
 
@@ -10,6 +12,19 @@ LANGUAGE_LINE = re.compile(r"\A(English \| \[Русский\]\([^)]*\)|\[English
 # tests/docs.rs skips blocks marked ```yaml fragment; the fence parser takes no such word.
 FRAGMENT = re.compile(r"^(\s*```\w+) fragment[ \t]*$", re.M)
 LINK = re.compile(r"\]\(([^)\s#]+)(#[^)\s]*)?\)")
+# A row of the table of what needs what: both cells are lists of build.toml keys.
+NEEDS_ROW = re.compile(r"^\|((?: *`[\w.-]+`,?)+) *\|((?: *`[\w.-]+`,?)+) *\|$", re.M)
+KEY = re.compile(r"`([\w.-]+)`")
+PICKER = '<div class="ours-picker" markdown>'
+
+
+def needs(markdown):
+    """The build.toml keys each key needs, from the table of what needs what."""
+    out = {}
+    for row in NEEDS_ROW.finditer(markdown):
+        for key in KEY.findall(row.group(1)):
+            out.setdefault(key, []).extend(KEY.findall(row.group(2)))
+    return out
 
 
 def on_config(config):
@@ -40,6 +55,9 @@ def listing(docs, directory):
 def on_page_markdown(markdown, page, config, files):
     markdown = LANGUAGE_LINE.sub("", markdown, count=1)
     markdown = FRAGMENT.sub(r"\1", markdown)
+    if PICKER in markdown:
+        data = html.escape(json.dumps(needs(markdown)))
+        markdown = markdown.replace(PICKER, f'<div class="ours-picker" markdown data-needs="{data}">')
     here = os.path.dirname(page.file.abs_src_path)
 
     def link(match):

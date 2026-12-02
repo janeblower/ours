@@ -6,29 +6,53 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "dist"))
+sys.path.insert(0, str(ROOT / "docs/website"))
 
 from build import resolve  # noqa: E402
+from hooks import needs  # noqa: E402
 
 FEATURES = tomllib.loads((ROOT / "app/ours/Cargo.toml").read_text())["features"]
 
 
-def leaves(names):
-    """What features turn on in the end: dependencies and features of other crates."""
-    seen, out, stack = set(), set(), list(names)
+def closure(names, edges):
+    seen, stack = set(), list(names)
     while stack:
         name = stack.pop()
-        if name in seen:
-            continue
-        seen.add(name)
-        if name in FEATURES:
-            stack.extend(FEATURES[name])
-        else:
-            out.add(name)
-    return out
+        if name not in seen:
+            seen.add(name)
+            stack.extend(edges.get(name, []))
+    return seen
+
+
+def leaves(names):
+    """What features turn on in the end: dependencies and features of other crates."""
+    return closure(names, FEATURES) - set(FEATURES)
 
 
 def profile():
     return tomllib.loads((ROOT / "build.toml").read_text())
+
+
+def keys(table, path=()):
+    for key, value in table.items():
+        if isinstance(value, dict):
+            yield from keys(value, path + (key,))
+        elif isinstance(value, bool):
+            yield ".".join(path + (key,))
+
+
+def alone(key):
+    """A profile with only this key on."""
+    *path, last = key.split(".")
+    config = table = {}
+    for name in path:
+        table = table.setdefault(name, {})
+    table[last] = True
+    return config
+
+
+def needs_of(page):
+    return needs((ROOT / "docs" / page).read_text())
 
 
 class BuildProfile(unittest.TestCase):
@@ -47,6 +71,26 @@ class BuildProfile(unittest.TestCase):
         config["dns"]["typo"] = True
         with self.assertRaisesRegex(ValueError, "dns.typo"):
             resolve(config, set(FEATURES))
+
+
+class WhatNeedsWhat(unittest.TestCase):
+    """The table in docs/usage/build.md, which the picker of the site follows, is what Cargo does."""
+
+    def test_the_table_is_what_the_features_pull_in(self):
+        table = needs_of("usage/build.md")
+        feature = {key: resolve(alone(key), set(FEATURES)) for key in keys(profile())}
+        self.assertTrue(all(len(names) == 1 for names in feature.values()))
+        key_of = {names[0]: key for key, names in feature.items()}
+        self.assertEqual(len(key_of), len(feature), "two keys name one feature")
+        named = set(table) | {key for row in table.values() for key in row}
+        self.assertLessEqual(named, set(feature), "the table names keys build.toml has not")
+        for key, names in feature.items():
+            with self.subTest(key):
+                pulled = {key_of[name] for name in closure(names, FEATURES) if name in key_of}
+                self.assertEqual(closure([key], table), pulled)
+
+    def test_both_languages_have_the_same_table(self):
+        self.assertEqual(needs_of("ru/usage/build.md"), needs_of("usage/build.md"))
 
 
 if __name__ == "__main__":

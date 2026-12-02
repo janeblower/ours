@@ -12,8 +12,9 @@ Actions.
 
 ## Pick the features
 
-Untick what you don't need; the file below follows, ready to copy. A key that is on pulls in what
-it needs (`trojan` pulls `tls`, `dns.quic` pulls `tls` and QUIC), whatever that key says.
+Untick what you don't need; the file below follows, ready to copy. Ticking a key ticks what it
+needs, unticking one unticks what needs it ([What needs what](#what-needs-what)); `build.py`
+pulls in the same whatever the file says.
 
 <div class="ours-picker" markdown></div>
 
@@ -24,6 +25,25 @@ it needs (`trojan` pulls `tls`, `dns.quic` pulls `tls` and QUIC), whatever that 
 A configuration that uses something the build leaves out fails `ours check` with
 ``... is not built in`` and the list of what is built. `ours version` prints the features of a
 binary.
+
+## What needs what
+
+A key that is on needs the keys of its row, and they need theirs in turn: `dns.udp` needs
+`dns.enabled`, which needs `routing.router`. A key not in the table needs nothing. The picker
+above follows this table; `tests/test_build_config.py` checks it against the features of
+`app/ours/Cargo.toml`.
+
+| Key | Needs |
+|---|---|
+| `protocols.anytls.inbound`, `protocols.anytls.outbound`, `protocols.hysteria.inbound`, `protocols.hysteria.outbound`, `protocols.hysteria2.inbound`, `protocols.hysteria2.outbound`, `protocols.shadowtls.inbound`, `protocols.shadowtls.outbound`, `protocols.trojan.inbound`, `protocols.trojan.outbound`, `protocols.tuic.inbound`, `protocols.tuic.outbound`, `tls.ktls` | `tls.enabled` |
+| `protocols.shadowsocks.v2ray-plugin` | `tls.enabled`, `transports.ws`, `mux.xray` |
+| `protocols.vless.mux-cool` | `protocols.vless.inbound` |
+| `protocols.tproxy.auto-nft` | `protocols.tproxy.inbound`, `routing.router` |
+| `protocols.wireguard.awg`, `protocols.wireguard.ciphers`, `app.clients` | `protocols.wireguard.endpoint` |
+| `routing.group.probe` | `routing.group.enabled` |
+| `routing.rules.metadata`, `routing.rules.ip`, `routing.rules.domain`, `routing.rules.dns`, `routing.rules.port`, `routing.rules.process`, `routing.rules.network`, `routing.rules.neighbor`, `routing.rule-sets.inline`, `routing.rule-sets.local`, `routing.rule-sets.remote`, `routing.rule-sets.binary`, `routing.rule-sets.dat`, `dns.enabled` | `routing.router` |
+| `dns.udp`, `dns.tcp`, `dns.tls`, `dns.https`, `dns.quic`, `dns.h3`, `dns.local`, `dns.mdns`, `dns.hosts`, `dns.fakeip`, `app.adblock` | `dns.enabled` |
+| `app.dashboard` | `app.api` |
 
 ## Build in your fork
 

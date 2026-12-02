@@ -23,8 +23,9 @@ the table's prefix where features have one (`dns.udp` → `dns-udp`, `transports
 `transport-ws`, `routing.rules.ip` → `rule-ip`, `protocols.trojan.inbound` → `trojan-inbound`);
 `enabled` and `endpoint` are the table's own feature. A key that names no feature is an error.
 A key that is on pulls in what its feature needs even where the profile turns that off
-(`trojan` pulls `tls`). `tests/test_build_config.py` checks that the shipped profile builds the
-same as `default`.
+(`trojan` pulls `tls`); what each key needs is in [What needs what](../usage/build.md#what-needs-what).
+`tests/test_build_config.py` checks that the shipped profile builds the same as `default`, and
+that table against the features.
 
 ## The module list `LIST`
 
