@@ -53,6 +53,9 @@ def echo(tls=False, udp=False, tls12=False):
         if tls12:
             ctx.maximum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(DATA / 'server.pem', DATA / 'server.key')
+        # The REALITY site: sing-box's server sends its own EncryptedExtensions, which acknowledge
+        # the SNI, in the site's record lengths; OpenSSL acknowledges it only with a callback.
+        ctx.sni_callback = lambda *_: None
 
     def connection(conn):
         try:
