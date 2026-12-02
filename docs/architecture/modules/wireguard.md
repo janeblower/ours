@@ -10,11 +10,11 @@ in routing as if from an inbound with the same name.
 |---|---|
 | Crate | `ours-mod-wireguard`, `modules/protocols/wireguard` |
 | Binary feature | `wireguard` (in `default`) |
-| Crate features | none |
+| Crate features | `awg` (→ `ours-wireguard/awg`), `ciphers` (→ `ours-wireguard/ciphers`); both in `default` |
 
 ## `requires`
 
-`dial`: the endpoint's `dial` block — the socket to the peers (`interface`, `fwmark`). In kernel mode the
+`dial`: the endpoint's `dial` block — the socket to the peers (`interface`, `fwmark`, `detour`). In kernel mode the
 peers' connections are captured by nftables `tproxy` and accepted by `ours_relay::tproxy::{accept, receive}`,
 which the `tproxy` inbound uses too; the `tproxy` module itself is not needed.
 
@@ -55,14 +55,15 @@ the errors are configuration errors.
 `kernel` configuration errors (for `auto` — the reasons to choose userspace):
 
 - `ciphers` is set and is not exactly `[chacha20-poly1305]` — the modules know only ChaCha20-Poly1305
-  (the fork's kernel module with AES-GCM is not used);
+  (the AES-GCM kernel module of the amneziawg fork is not supported);
 - an `awg` block with non-zero parameters (or a peer's keepalive range) without the `amneziawg` module;
 - what the `amneziawg` 3.1.20261113 module lacks and amneziawg-go has: the tags `<d>`, `<ds>`,
   `<dz>` and `<b>` without `0x` in `i1`–`i5`, an argument for `<t>`/`<c>`, timers, `content_padding_addition`
   and a keepalive larger than 65535 (the module has 16 bits);
 - a peer's `reserved` is not zeros — the modules do not write the reserved bytes;
 - `dial.interface` — the module's socket cannot be bound to an interface (`dial.fwmark` is passed to the
-  module as `fwmark`).
+  module as `fwmark`);
+- `dial.detour` — the kernel modules send from a socket of their own.
 
 Without `ciphers` the module fits: it does not negotiate, and peers, as with vanilla WireGuard, end up
 with ChaCha20-Poly1305.
@@ -119,6 +120,8 @@ Like wireguard-go: a TUN device and the kernel's TCP/IP stack, not our own stack
   (`Pipeline`, `open_from`): a batch gets a number when received, and opened batches are written to TUN strictly
   in order of their numbers — the flow is not reordered. No more than `2 × shards + 2` batches are in flight
   (the 64 KiB buffers are reused). With one shard a batch is opened where it was received.
+- `src/detour.rs` — `dial.detour`: each peer gets a loopback socket that relays its datagrams through
+  the detour's packet connection.
 - Timers (`timers`) — a task of the first shard, 10 times a second: handshake retries, keepalive,
   persistent keepalive, rekey by time and message count, zeroing keys, computing "under
   load" (more than 64 handshakes a second — a cookie reply).
@@ -199,10 +202,7 @@ comes before its first is dropped.
 
 ### What changes on the host in kernel mode
 
-The interface `<name>` (by default `wg-<tag>`) with addresses and routes to `allowed_ips` in `main`
-(metric `0x7fff0000`), `rp_filter=0` on it; the nftables table `inet ours-wg-<name>`; an `ip rule`
-(`-4` and `-6`) of priority 103 `iif <name> fwmark 0x4000000/0x4000000 lookup 0x7767`; the routes
-`local default dev lo table 0x7767` (`-4` and `-6`). The mark bit `0x04000000` and the table `0x7767`
+The interface, its routes, the nftables table and the rules shown above. The mark bit `0x04000000` and the table `0x7767`
 (30567) are constants (`kernel::MARK`, `ROUTE_TABLE`, `RULE_PRIORITY`): the bit is above the default `auto_nft` mask
 (`0x3000000`). All of this is removed on stop; after `kill -9` what remains is the
 interface (recreated on the next start), the table and the rules. The kernel encrypts (kworkers on
@@ -218,36 +218,12 @@ an `awg` block with non-zero fields and a `persistent_keepalive_interval` range 
 error (`ciphers: this build negotiates no transport cipher ...`). Silently falling back to plain
 WireGuard is not allowed: a peer with AWG would not see a single packet it understands.
 
-In [`ours-wireguard`](../libs/wireguard.md), `ext.rs`; `Device::new` takes both implementations:
-
-- `Wire` — how messages look on the wire: `header` (the type value, H1–H4), `prefix_len` (S1–S4),
-  `finish` (the handshake: prefix, header protection, trailer), `transport_padding`/`varies`
-  (transport alignment), `finish_transport`, `classify` (recognize what was received, remove header
-  protection in place, find the start of the message), `before_initiation` (I1–I5 and the Jc junk), `cookies`,
-  `plain` (the fast data path). MAC1/MAC2 are computed over the message with the header written, before
-  protection. Implementations: `Plain` and `awg::Awg` (AmneziaWG 3.1).
-- `Negotiation` — choosing the transport AEAD in the handshake: `stamp` (the initiator writes the list into the
-  low bits of TAI64N before sealing), `choose` (the responder chooses by the timestamp and `tau`;
-  `Choice` — the `ring` algorithm, the bytes for `mixHash` before `Empty`, the sender index bits),
-  `recognize` (the initiator reads the choice from the index and `tau`, checking first by the choice, then
-  vanilla), `accepts_plain` (whether the initiator accepts a vanilla response). `choose` may refuse
-  (`Refused`): there is no response. The session key is a `ring::aead::LessSafeKey` of the chosen algorithm
-  (AES-GCM-128 takes the first 16 bytes), so the data path does not change: the AEAD is a property of the
-  `Keypair`, `ring`'s choice inside `seal`/`open` is the same as for ChaCha20 (AES-NI/VAES on x86,
-  ARMv8 Crypto on aarch64), no per-packet branching is added. Implementations: `Vanilla` and
-  `ciphers::Ciphers`.
+See [`ours-wireguard`](../libs/wireguard.md#extension-points) for the `Wire` and `Negotiation` extension points.
 
 ## Cipher negotiation (`ciphers`)
 
-`ours-wireguard`'s `ciphers.rs` — the scheme of janeblower/amneziawg-go `feat/aes-gcm` (`CIPHERS.md`,
-`device/cipher.go`), byte for byte: cipher numbers 1/2/3 as nibbles, the list in the low 12 bits of the
-nanoseconds (`chacha20-poly1305` alone is tag 0, as in vanilla), decoding discards a tag with
-bits 12–23 set, an unknown or a repeated cipher; the responder takes the first from the initiator's
-list that it has (an empty list — ChaCha20 if it is in its list, otherwise a refusal), the slot 1…3
-in the low nibble of the index `^ tau[0] & 0xf`, `mixHash([slot])` before `Empty`; for a vanilla
-initiator the index is not restricted and the hash is untouched. The initiator tries `Empty` with the slot from the index
-(if it is within its list), then vanilla — the latter only if its list has
-ChaCha20. The module (`src/lib.rs` `parse_ciphers`) parses the list (names case- and
+The scheme is the AES-GCM extension of the amneziawg-go fork (janeblower/amneziawg-go), byte for byte;
+see [`ours-wireguard`](../libs/wireguard.md#cipher-negotiation). The module (`src/lib.rs` `parse_ciphers`) parses the list (names case- and
 space-insensitive, as in the fork), without it takes `Ciphers::default_for(aes_accelerated())`
 (`[chacha20-poly1305, aes-gcm-256]` with AES instructions, otherwise `[chacha20-poly1305]`) and
 warns in the log if an explicit list has AES but there are no instructions. `Handled::derived` carries the
@@ -257,25 +233,10 @@ chosen AEAD, and `io.rs` logs it (`debug`).
 
 `src/awg.rs` parses the `awg` block into `awg::Params` (the wire), `device::Timings` (timers) and
 the module's parameters; the checks are as in amneziawg-go (the H ranges do not overlap, `jmin ≤ jmax`, S ≥ 12 with
-header protection). Without `awg` the device gets `Plain`: the data path is the same as before, and
-nothing extra is done per packet.
+header protection). Without `awg` the device gets `Plain`, and the data path does no extra per-packet work.
 
-With `awg` the data path stays batched and allocation-free: `offload::split` lays out segments with room
-for the S4 prefix and the header, `seal_padded` seals in place, `finish_transports` writes
-random prefixes (a per-thread ChaCha20 stream, the key from the OS) and protects the headers of the whole
-batch. Protection needs one ChaCha20 block per datagram (the nonce is its prefix); the crate's vector ChaCha20
-computes four blocks to take 16 bytes of the first, so the batch's blocks are computed 16 side by side
-(`awg::LANES`, every state word is an array over the datagrams, which the compiler vectorizes on
-SSE2/NEON); a remainder of less than half — one at a time. Receiving likewise removes protection from a whole GRO batch
-(`classify_batch`). As long as all datagrams of a batch have the same length, sending is UDP GSO; with
-`content_padding_addition` or `random_trailers` the lengths differ, and the batch leaves in runs: each
-run of equal lengths (and a shorter last one) is one `sendmsg` with UDP GSO, and the datagrams are gathered
-with iovecs where they lie. Full TCP segments take the whole window and get no padding, so
-on a flow this is almost always one call per batch.
-The peer's window (`Peer::window`, 500 by default, reset when the address changes) grows with sent and
-received transport datagrams, like amneziawg-go's `udpWindow`. Receiving: `classify` checks the
-lengths and the H ranges in amneziawg-go's order (initiation, response, cookie, transport) — a comparison with a
-range, O(1); a keepalive with zero padding is recognized by a zero first byte.
+With `awg` the data path stays batched and allocation-free; batches with unequal lengths leave as runs
+of UDP GSO. Details: [`ours-wireguard`](../libs/wireguard.md#amneziawg-data-path).
 
 ## `reserved`
 
@@ -285,7 +246,7 @@ checking MAC1.
 
 ## Limitations
 
-- `dial.detour` is an error; `workers`, `on_demand`, `system` are read and have no effect.
+- `workers`, `on_demand`, `system` are read and have no effect.
 - Userspace: a reload that changes the endpoint rebuilds it: sessions are lost, a new handshake
   (kernel mode changes peers in place, see above).
 - Replies of a UDP flow opened by a peer always come to the peer from the original destination address.
@@ -322,7 +283,4 @@ checking MAC1.
   started the handshake, or `none`); the ours log, the fork's `cipher=` over UAPI and the ours peer's log are checked.
 - `OURS_WG_V6=1` in `wireguard.sh`: the tunnel has IPv6 addresses next to IPv4, TCP and UDP over IPv6 inside
   the tunnel in both directions (the peers talk to each other over IPv4).
-- Measurements: the cases `wireguard.udp.none`, `wireguard-awg.udp.none` (and its breakdown
-  `wireguard-awg-nohp`, `wireguard-awg-pad`, `wireguard-mtu1396`), `wireguard-aes128.udp.none` and
-  `wireguard-aes256.udp.none` in benchlab (the cores
-  `ours-kernel`, `kernel-wg`, `wireguard-go`, `amneziawg-go`).
+- Benchmarks: see [benchmarks](../testing/benchmarks.md).
