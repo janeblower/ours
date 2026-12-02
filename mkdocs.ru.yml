@@ -49,9 +49,7 @@ nav:
       - Переход с sing-box / Xray: usage/migration.md
   - Руководства:
       - Маршрутизация: usage/config/route/
-      - DNS:
-          - usage/config/dns/
-          - usage/config/adblock.md
+      - Фильтрация DNS (adblock): usage/config/adblock.md
       - Подписки: usage/config/subscriptions/
       - Панель: usage/dashboard.md
       - Своя сборка: usage/build.md
@@ -72,6 +70,20 @@ nav:
           - Перезагрузка: usage/config/reload.md
           - Runtime: usage/config/runtime.md
           - Сетевые пространства имён: usage/config/network-namespaces.md
+      - DNS:
+          - Обзор: usage/config/dns/README.md
+          - Upstream'ы: usage/config/dns/upstreams.md
+          - UDP: usage/config/dns/upstreams/udp.md
+          - TCP: usage/config/dns/upstreams/tcp.md
+          - DNS over TLS (dot): usage/config/dns/upstreams/dot.md
+          - DNS over HTTPS: usage/config/dns/upstreams/https.md
+          - DNS over QUIC: usage/config/dns/upstreams/quic.md
+          - DNS over HTTP/3: usage/config/dns/upstreams/h3.md
+          - local: usage/config/dns/upstreams/local.md
+          - hosts: usage/config/dns/upstreams/hosts.md
+          - mDNS: usage/config/dns/upstreams/mdns.md
+          - Правила: usage/config/dns/rules.md
+          - FakeIP: usage/config/dns/fakeip.md
       - Протоколы: usage/protocols/
       - Транспорты: usage/transports/
       - Общие блоки: usage/blocks/
