@@ -17,8 +17,9 @@ is then handed to tokio.
   `redirect` and `tun` inbounds); handing over listening sockets on reload (`inherited_tcp_listener`,
   `inherited_udp_socket`: the duplicate shares the socket, the accept queue and the flags, both owners
   wake up until the old one lets go); `reserve_descriptors` (growing the fd table while the process
-  is single-threaded: in a multi-threaded one this waits for RCU); `allowed_cpus`, `pin_current_thread` —
-  binding shards to CPUs.
+  is single-threaded: in a multi-threaded one this waits for RCU); `allowed_cpus`,
+  `set_thread_affinity`, `current_thread_id` — binding shards to CPUs; `thread_cpu_time` (through
+  `ours-sys`) — a thread's CPU time.
 - `tproxy` — transparent proxy sockets (`IP_TRANSPARENT`): a TCP listener (the original destination
   address is the local address of the accepted connection), UDP with `IP_ORIGDSTADDR`, `reply_socket`
   — a reply from the original destination's address; the `*_handed`/`inherited_*` variants for reload.
@@ -27,22 +28,22 @@ is then handed to tokio.
 - `udp` — UDP batches (`recvmmsg`/`sendmmsg`, GSO/GRO): `MAX_BATCH`, `receive`, `send`,
   `poll_send_with_zerocopy`, `offloads_enabled`; single `sendmsg`/`recvmsg` with GSO/GRO for WireGuard:
   `send_segments`, `receive_segments`, `segments_control`, `enable_gro`.
-- `zerocopy` — `MSG_ZEROCOPY` for TCP/UDP: the buffers are held by a completion collector, not by the sending
-  task, until the kernel releases them; shared UDP sockets share one ID sequence through
-  `SO_COOKIE`. The threshold is `MIN_WRITE`. A completion notification raises EPOLLERR, and tokio stores it
-  as a final "closed for writing": after that the socket's own readiness considers a full
-  socket ready, and the writer spins until the task's budget is exhausted. `Writable` waits for writability through
-  its own registration of a duplicate descriptor and recreates it when a notification reaches it;
-  the relay (copy and splice) and the batched UDP sender write through it. How far zerocopy goes is
-  `Extent`, set from `runtime.zerocopy` by `set_extent`: `Off`; `Basic` (default) — a whole buffer
-  the relay read itself into a plain TCP socket, and UDP batches; `All` — also the relay's ranges
-  and pieces and the record batches of our TLS, with at most `ALL_IN_FLIGHT` (2) sends in flight on
-  a TCP socket (8 otherwise). Each send in flight holds a buffer the next read cannot take: on the
-  cloud bench `All` with 8 was no faster than `Basic` in Gbit/s or CPU per GB and grew a TLS relay
-  by 10–16 MiB, with 2 by 3–4 MiB. `OURS_ZEROCOPY=0` and `OURS_ZEROCOPY=all` override the
-  configuration; `OURS_ZEROCOPY=force` keeps zerocopy on for routes where the kernel copies (veth,
-  loopback): between namespaces the copy is paid for by the receiver's CPU, and the bench sees what
-  the sender saves.
+- `zerocopy` — `MSG_ZEROCOPY` for TCP/UDP:
+    - How it works: a completion collector, not the sending task, holds the buffers until the
+      kernel releases them. Shared UDP sockets share one ID sequence through `SO_COOKIE`. Writes
+      shorter than `MIN_WRITE` are copied.
+    - `Writable`: a completion notification raises EPOLLERR, and tokio keeps it as a final
+      "closed for writing". After that the socket's own readiness calls a full socket ready, and
+      the writer spins until the task's budget runs out. `Writable` waits for writability through
+      its own registration of a duplicate descriptor and recreates it when a notification reaches
+      it. The relay (copy and splice) and the batched UDP sender write through it.
+    - `Extent`, set from `runtime.zerocopy` by `set_extent`: `Off`; `Basic` (default) — a whole
+      buffer the relay read itself into a plain TCP socket, and UDP batches; `All` — also the
+      relay's ranges and pieces and the record batches of our TLS. Each send in flight pins a
+      buffer, so `All` allows at most `ALL_IN_FLIGHT` (2) on a TCP socket (8 otherwise): more did
+      not raise throughput and cost memory. `OURS_ZEROCOPY=0` and `OURS_ZEROCOPY=all` override
+      the configuration. `OURS_ZEROCOPY=force` keeps zerocopy on where the kernel copies anyway
+      (veth, loopback), for measurements between namespaces.
 - `splice` — TCP↔TCP through a pipe: data goes from socket to socket in the kernel. Either side may be
   kTLS (the `KernelTls` trait): the process parses its non-data records itself. A pipe is created only
   when data has appeared in the direction (an idle connection holds no pipe), starts at
@@ -52,21 +53,29 @@ is then handed to tokio.
   would carry the namespace into someone else's work, including tokio's `lookup_host`).
 - `watch` — watching a file, like sing-box's `fswatch`: it watches the directory (a file replacement
   by rename is visible), a burst of writes counts as one change after a pause.
+- `stream` — the buffer forms in which a stream end can give or take data now; the relay picks its
+  path for the pair from them.
+- `batch` — UDP batching shared by `direct`, the TPROXY NAT and framed UDP transports.
+- `retry` — the retry delay shared by the TCP accept and UDP receive loops.
 
 ## Who uses it
 
-`ours-api`, `ours-kernel`, `ours-relay` (splice), `ours-quic`, `ours-tls13` (kTLS splice), the binary
-(`reserve_descriptors`, CPU binding), the modules `dial`, `dispatch`, `tls`, `dns`, `router` and
-the protocols (`direct`, `socks`, `http`, `shadowsocks`, `trojan`, `vless`, `anytls`, `shadowtls`,
-`hysteria2`, `tproxy`), `subscriptions` (watch).
+`ours-api`, `ours-config`, `ours-runtime`, `ours-kernel`, `ours-relay` (splice), `ours-proto`,
+`ours-quic`, `ours-tls13` (kTLS splice), the binary (`reserve_descriptors`, CPU binding), the
+modules `dial`, `dispatch`, `tls`, `dns`, `adblock`, `router`, `subscriptions` (watch) and most
+protocol modules (`direct`, `tproxy`, `redirect`, `tun`, `wireguard`, `shadowsocks`, `trojan`,
+`vless`, `anytls`, `shadowtls`, `mux`, `mtproto` and others).
 
 ## Specifics
 
-- `[lints]` has `workspace = true`, that is, `unsafe` is forbidden. In `watch.rs` the inotify fd
-  is registered with the deprecated safe `AsyncFd::new` under `#[allow(deprecated)]`: the replacement
-  `register` is `unsafe`.
+- `[lints]` has `workspace = true`, that is, `unsafe` is forbidden. System calls go through the
+  safe wrappers of `rustix` and `socket2`, and the few they lack through `ours-sys`; control
+  messages are read and written in safe code over bytes.
+- Where a new API requires `unsafe`, the old safe one is kept: `watch.rs` and `zerocopy.rs`
+  register a descriptor with the deprecated `AsyncFd::new`/`with_interest` under
+  `#[allow(deprecated)]`, because the replacement is `unsafe`.
 
 ## Tests
 
-Unit tests in `src/`; `libs/net-sys/tests/` — `socket_options.rs`, `udp.rs`, `zerocopy.rs`
+Unit tests in `src/`; `libs/net-sys/tests/` — `batch.rs`, `socket_options.rs`, `udp.rs`, `zerocopy.rs`
 on real loopback sockets.

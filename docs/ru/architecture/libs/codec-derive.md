@@ -35,7 +35,7 @@ pub struct SOCKSOutboundOptions {
     pub dialer: DialerOptions,
     #[config(flatten)]
     pub server: ServerOptions,
-    pub version: String,
+    pub version: SocksVersion,
     // ...
 }
 ```
@@ -44,7 +44,7 @@ pub struct SOCKSOutboundOptions {
 
 - Зависимости — `proc-macro2`, `quote`, `syn`.
 - Таблица полей нужна не только кодеку: JSON Schema нативного формата берёт члены блоков из неё
-  (`ours_config::schema::fields_of`, `crates/native-config/src/schema.rs`).
+  (`ours_config::schema::fields_of`, `crates/config/src/schema.rs`).
 
 ## Тесты
 

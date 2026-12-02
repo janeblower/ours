@@ -83,7 +83,7 @@ modules; here are the bytes, with the protocol's constants:
 | `cool` (with `addr`) | `cool` | metadata length, session, status, option, then network and address (`VMESS`), then the data length | `Frame::parse` — the frame at the start of a slice, `Ok(None)` until it is all there; the address is read at once, what follows it in the metadata (Xray's global ID) is passed over; `put_header` appends the header |
 | `sing-mux` (with `addr`, `varint`) | `sing_mux` | session `Request` (version, protocol, padding); `StreamRequest` (flags, address in `SING_MUX`); response status and LEB128 error length | `Request::decode` refuses a short slice; `StreamRequest::decode`; `ResponseReader` takes the response a byte at a time so nothing past it is read |
 
-A length past 16 bits keeps its low bits in smux and AnyTLS headers, as before; the sessions never
+A length past 16 bits keeps its low bits in smux and AnyTLS headers, as the Go implementations do; the sessions never
 write one. `ResponseReader` takes any status but error as success, as sing-mux's
 `ReadStreamResponse` does.
 

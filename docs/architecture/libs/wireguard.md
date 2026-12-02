@@ -18,8 +18,8 @@ English | [Русский](../../ru/architecture/libs/wireguard.md)
 | `device.rs` | `Device`: peers, the index table, handshakes, previous/current/next rotation, roaming, the section 6 timers (`tick` → `Action`; `Timings` — their values, ranges in AmneziaWG 3), the peer's window for AmneziaWG padding |
 | `offload.rs` | the virtio header, `split` of a TSO/USO super-packet into segments with checksums, `Coalescer` — merging TCP segments into a super-packet for writing to TUN |
 | `ext.rs` | the extension points `Wire` (the on-the-wire look) and `Negotiation` (AEAD negotiation) with the defaults of plain WireGuard |
-| `ciphers.rs` | negotiating the transport AEAD (ChaCha20-Poly1305, AES-GCM-128, AES-GCM-256) as a `Negotiation`, following the AES-GCM extension of the amneziawg-go fork (janeblower/amneziawg-go); `aes_accelerated` and the default derived from it |
-| `awg.rs` | AmneziaWG 3.1 as a `Wire`: `Params` (Jc/Jmin/Jmax, S1–S4, the H1–H4 ranges, I1–I5, the header protection key, `content_padding_addition`, `random_trailers`, `disable_cookies`) with amneziawg-go's checks, `Signature` (the I1–I5 tags and which of them the kernel module will not take) |
+| `ciphers.rs` | negotiating the transport AEAD (ChaCha20-Poly1305, AES-GCM-128, AES-GCM-256) as a `Negotiation`, following the cipher negotiation of janeblower/amneziawg-go (its `CIPHERS.md`); `aes_accelerated` and the default derived from it |
+| `awg.rs` | AmneziaWG 3.1 as a `Wire`: `Params` (Jc/Jmin/Jmax, S1–S4, the H1–H4 ranges, I1–I5, the header protection key, `content_padding`, `random_trailers`, `disable_cookies`) with amneziawg-go's checks, `Signature` (the I1–I5 tags and which of them the kernel module will not take) |
 | `range.rs` | `Range` — a number or an `N-M` range (timers, AmneziaWG message types), a per-thread ChaCha20 random stream for picking from ranges and random bytes per packet |
 | `keys.rs` | keys in base64 |
 
@@ -89,9 +89,9 @@ range, O(1); a keepalive with zero padding is recognized by a zero first byte.
 
 ## Dependencies
 
-`ring`, `x25519-dalek`, `blake2`, `chacha20poly1305` (only XChaCha for the cookie), `chacha20`
-(header protection and the AmneziaWG random stream), `rand_core` + `getrandom`,
-`zeroize`, `arc-swap`, `base64`.
+`ring`, `x25519-dalek`, `blake2`, `hkdf`, `chacha20` (XChaCha20-Poly1305 for the cookie together
+with ring, header protection and the AmneziaWG random stream), `rand_core` + `getrandom`,
+`zeroize`, `arc-swap`, `base64`, `ours-atomic64`.
 
 ## Tests
 
@@ -99,3 +99,7 @@ range, O(1); a keepalive with zero padding is recognized by a zero first byte.
 load, session rotation without losses, the replay window, the prefix tree, `split`/`Coalescer` with
 checksum verification; AmneziaWG — amneziawg-go datagrams with header protection, tags,
 checks, the padding window.
+
+Fuzz targets in `fuzz/`: `awg_classify` (single and batched AmneziaWG datagrams), `handshake`,
+`device` (two devices over a link that drops, duplicates, reorders and damages datagrams),
+`replay`, `offload`.

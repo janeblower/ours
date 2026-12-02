@@ -72,7 +72,8 @@
 `ours-runtime` (`SystemHost`: интерфейсы, поиск процесса и соседей), `ours-mod-router`
 (условия по сети и соседям), `ours-mod-rule-process` (`proc::executable_name`), `ours-mod-dns`,
 `ours-auto-nft` (вся запись), `ours-mod-wireguard` (`link`, `genl`, `wireguard`, `nft`,
-`policy`, `wan`), `ours-mod-tun` (`link`, `policy`, `nft`, `netlink`).
+`policy`, `wan`), `ours-mod-tun` (`link`, `policy`, `nft`, `netlink`), `ours-mod-clients`
+(`wan`); `ours-mod-dial` использует её только в тестах.
 
 ## Особенности
 

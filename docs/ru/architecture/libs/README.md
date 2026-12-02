@@ -20,31 +20,41 @@
 В workspace `unsafe_code = "forbid"` (`[workspace.lints.rust]` корневого `Cargo.toml`); каждая
 библиотека подключает его через `[lints] workspace = true`. Исключения —
 [`ours-ktls-sys`](ktls-sys.md), [`ours-tun-sys`](tun-sys.md), [`ours-sys`](sys.md) и `ours-alloc`
-(настройки jemalloc и `mallctl`): у них свои `[lints]` без `forbid`,
-но с `unsafe_op_in_unsafe_fn = "deny"` и Clippy `undocumented_unsafe_blocks = "deny"`.
+(настройки jemalloc и `mallctl`): у них свои `[lints]` без `forbid`:
 
-`ours-net-sys` **не** исключение: системные вызовы идут через безопасные обёртки `rustix` и
-`socket2`, а немногие недостающие — через `ours-sys`; управляющие сообщения читаются и пишутся
-безопасным кодом над байтами. Где новый API требует `unsafe`, оставлен старый безопасный: `watch.rs` регистрирует
-inotify-fd через устаревший `AsyncFd::new` (`#[allow(deprecated)]`), а не через `unsafe`-замену
-`register`. `ours-h2` и `ours-vlessenc` дополнительно
-пишут `#![forbid(unsafe_code)]` в `lib.rs`.
+```toml
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+```
+
+У каждого `unsafe`-блока в них есть комментарий `// SAFETY:`. Вызов с `unsafe` вынесен в самый
+маленький крейт, которому он нужен.
+
+`ours-net-sys` **не** исключение (см. [net-sys](net-sys.md)). `ours-h2`, `ours-vlessenc` и
+`ours-wireguard` дополнительно пишут `#![forbid(unsafe_code)]` в `lib.rs`.
 
 ## Список
 
 | Библиотека | Назначение |
 |---|---|
+| `alloc` | глобальный аллокатор бинарника: jemalloc на x86_64 и aarch64 (см. [Сборка](../build.md)) |
 | [atomic64](atomic64.md) | 64-битный счётчик на любой цели, включая MIPS32 |
 | [clock](clock.md) | время процесса: системные часы со смещением от `ntp` |
 | [bufpool](bufpool.md) | буферы с запасом спереди и их пулы |
 | [codec](codec.md) | декодирование/кодирование опций по правилам Go `encoding/json` |
 | [codec-derive](codec-derive.md) | `#[derive(Options)]` для `ours-codec` |
 | [dns-wire](dns-wire.md) | DNS-сообщения RFC 1035 |
+| `geodat` | `geosite.dat` и `geoip.dat` V2Ray/Xray |
 | [h2](h2.md) | HTTP/2 для транспортов, без копий на пути данных |
 | [http-client](http-client.md) | HTTP/1.1 и пул HTTP/2-соединений поверх своего потока |
 | [journal](journal.md) | append-only журнал записей с CRC |
 | [json](json.md) | JSON как его читает и пишет sing-box, с позициями |
-| [ktls-sys](ktls-sys.md) | единственный `unsafe`: системные вызовы kTLS |
+| [ktls-sys](ktls-sys.md) | `unsafe`: системные вызовы kTLS |
+| `metrics` | счётчики по потокам и их текст Prometheus для `metrics` в Admin API |
 | [net-info](net-info.md) | сеть хоста: netlink, `INET_DIAG`, `/proc`, nftables, conntrack |
 | [net-sys](net-sys.md) | сокеты Linux: tproxy, mark, splice, zerocopy, netns |
 | [ntp-wire](ntp-wire.md) | SNTP-пакет, расчёт смещения часов |
@@ -65,16 +75,8 @@ inotify-fd через устаревший `AsyncFd::new` (`#[allow(deprecated)]
 `cargo test -p ours-<имя>` (через `tests/run.py`, см. [Проверки](../testing.md)).
 
 Фаззинг — отдельные cargo-fuzz проекты со своим `[workspace]`, в основной workspace не
-входят (члены workspace — только `libs/*`, а не `libs/*/fuzz`):
-
-- `libs/h2/fuzz` — цели `hpack`, `frame`, `conn`;
-- `libs/srs/fuzz` — цель `read`;
-- `libs/tls13/fuzz` — `client_hello` (ClientHello, как его читает сервер REALITY) и
-  `server_message` (сообщения сервера и распаковка сертификата на клиенте), через feature
-  `fuzzing`;
-- `libs/wire/fuzz` — `addr` (раскладки адреса во всех вариантах), `text` (`host:port`),
-  `uuid`, `varint`;
-- `libs/wireguard/fuzz` — `awg_classify` (разбор датаграмм AmneziaWG).
+входят (члены workspace — только `libs/*`, а не `libs/*/fuzz`). Каждый `libs/<имя>/fuzz/` —
+такой проект; его цели лежат в `fuzz/fuzz_targets/`.
 
 Запуск — из каталога библиотеки: `cargo +nightly fuzz run <цель>`. Те же свойства без фаззера
 частично проверяют обычные тесты (например, `libs/srs/tests/mutations.rs`).

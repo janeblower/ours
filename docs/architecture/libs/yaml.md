@@ -24,9 +24,14 @@ native schema allows.
 Scalars are resolved by the YAML 1.2 core schema (the numbers `0x`, `0o`, `1.5e3`, `~`, `true` and so on);
 `no` is a string, not `false`.
 
+`clash::parse` reads YAML as Clash configurations write it: anchors, aliases and merge keys are
+allowed (with a size cap), tags are ignored, the first document is read. It returns a plain
+`Value`; subscriptions use it for Clash configs.
+
 ## Who uses it
 
-Only `ours-native-config`.
+`ours-native-config`, `ours-mod-subscriptions` (`clash`), the binary (`ours format`) and the
+`allocs` tool.
 
 ## Specifics
 
@@ -34,4 +39,5 @@ Dependencies — `saphyr-parser`, `ours-json`.
 
 ## Tests
 
-Unit tests in `src/lib.rs` (scalars, prohibitions, messages with positions).
+Unit tests in `src/lib.rs` (scalars, prohibitions, messages with positions); the fuzz target
+`parse` in `fuzz/`.

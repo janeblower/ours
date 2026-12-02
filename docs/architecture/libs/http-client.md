@@ -15,10 +15,9 @@ connection). Dialing through an outbound, TLS from `ours-mod-tls` and the `http_
 ## The API in outline
 
 - `http1` — one request and the response head, then the body by `Content-Length`, chunked or until
-  close: `read_head`, `read_body`, `Head`, `Body`, `MAX_HEAD`, `Prefixed` (a stream with an already
-  read beginning).
+  close: `read_head`, `read_body`, `Head`, `Body`, `MAX_HEAD`.
 - `h2` — HTTP/2 streams on top of [`ours-h2`](h2.md) (sing-box 1.14.4's `common/httpclient`): a tunnel
-  or a request body as a byte stream (`Stream`, `BodyStream`), `send_body`, URI parsing.
+  or a request body as a byte stream (`BodyStream`), `send_body`, `headers`, `parse_uri`, `split`.
 - `pool` — `Pool`, `Conn`, `Slot`, `Settings`: one connection to a server at a time with its own
   driver task, reused until `GOAWAY`, a break or idling longer than `idle_timeout`.
   Keep-alive — like x/net's `http2.Transport` with sing-box's settings: a PING after
@@ -35,4 +34,5 @@ Only `ours-http`.
 
 ## Tests
 
-Unit tests in `src/` (`http1`, `pool`, `url`).
+Unit tests in `src/` (`http1`, `pool`, `url`); fuzz targets in `fuzz/` (`response`,
+`chunked_roundtrip`).

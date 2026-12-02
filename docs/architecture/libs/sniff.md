@@ -38,9 +38,10 @@ them with the `sniff` feature (all) or `sniff-<name>` one at a time.
 
 ## Who uses it
 
-`ours-api`, `ours-mod-dispatch` (the `sniff` action), `ours-mod-router`, the binary.
+`ours-mod-dispatch` (the `sniff` action), `ours-mod-router`, the binary and the `allocs` tool.
 
 ## Tests
 
 Unit tests in `src/`; `libs/sniff/tests/sing_box.rs` — sing-box's own sniffer tests:
-the packets and expectations are copied from `common/sniff/*_test.go` of 1.14.4.
+the packets and expectations are copied from `common/sniff/*_test.go` of 1.14.4. Fuzz targets
+`stream` and `packet` are in `fuzz/`.

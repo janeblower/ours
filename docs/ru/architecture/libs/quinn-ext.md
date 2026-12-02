@@ -22,12 +22,14 @@
 
 ## Кто использует
 
-`ours-quic` (`crates/quic`) и модули `hysteria`, `hysteria2`, `tuic`.
+`ours-quic` (`crates/quic`) и модули `hysteria`, `hysteria2`, `tuic`, `dns` (DoH3) и
+`transport-xhttp` (HTTP/3).
 
 ## Особенности
 
-Зависимости — `quinn`, `quinn-proto`, `socket2`, `tokio`, `blake2` (Salamander), `sha2`,
-`rand_core` + `getrandom`, `ours-atomic64` (скорость Brutal на MIPS), `ours-h2`.
+Зависимости — `quinn`, `quinn-proto`, `socket2`, `tokio`, `bytes`, `tracing`, `blake2`
+(Salamander), `sha2`, `rand_core` + `getrandom`, `ours-atomic64` (скорость Brutal на MIPS), `ours-h2`,
+`ours-wire` (varint).
 
 ## Тесты
 

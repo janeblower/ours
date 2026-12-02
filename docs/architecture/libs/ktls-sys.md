@@ -13,26 +13,15 @@ are not in `rustix`.
 - `attach` — attach the `tls` ULP to a TCP socket, before the keys.
 - `recv_record` — receive one decrypted record and its type from the control message
   `TLS_GET_RECORD_TYPE`; a record that fails to decrypt (`EBADMSG`) is `InvalidData`.
-- `supports_key_update` — whether the kernel can accept new keys: decided by its own
-  notion of the TLS version (key updates in kTLS exist since Linux 6.14).
+- `supports_key_update` — whether the kernel accepts new keys on a live connection: Linux 6.14
+  or later, read from `uname`.
 
 Everything else (splice, reading records before the handover) is done by [`ours-tls13`](tls13.md).
 
 ## Why a separate crate
 
-The workspace has `unsafe_code = "forbid"`. The call that cannot be done without it is moved into the smallest
-crate, and the crate has its own `[lints]` instead of `workspace = true`:
-
-```toml
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
-undocumented_unsafe_blocks = "deny"
-```
-
-Every `unsafe` block must have a `// SAFETY:` comment.
+The workspace forbids `unsafe`. The kTLS calls need it, so they live in this small crate with its
+own `[lints]`; see [`unsafe`](README.md#unsafe).
 
 ## Who uses it
 
@@ -41,8 +30,7 @@ Every `unsafe` block must have a `// SAFETY:` comment.
 
 ## Specifics
 
-- The only dependency is `libc`.
-- It takes the kernel version for `supports_key_update` from `uname`.
+- Dependencies: `libc` and `rustix` (for `uname`).
 - Works only on Linux; when kTLS is unavailable, the decision to stay in userspace TLS
   is made by `ours-tls13`, not by this crate.
 

@@ -11,14 +11,15 @@ connection counters must be 64-bit. The crate provides one type `AtomicU64`:
 
 - where `target_has_atomic = "64"` — it is `std::sync::atomic::AtomicU64` (a re-export);
 - otherwise — a fallback implementation on a lock with the same API subset: `new` (`const fn`),
-  `load`, `store`, `fetch_add`.
+  `load`, `store`, `fetch_add`, `swap`, `compare_exchange`.
 
 Code that writes `ours_atomic64::AtomicU64` builds both on x86_64 and on MIPS without `cfg`.
 
 ## Who uses it
 
-`ours-tracker` (connection counters), `ours-clock` (the offset), `ours-mod-group` (probe results), `ours-quinn-ext`
-(Brutal's rate).
+Every byte or connection counter: `ours-tracker` (connection counters), `ours-metrics`,
+`ours-clock` (the offset), `ours-runtime`, `ours-quinn-ext` (Brutal's rate), `ours-wireguard` and
+the modules `group` (probe results), `router`, `adblock`, `tun`, `wireguard`.
 
 ## Specifics
 
@@ -28,4 +29,5 @@ Code that writes `ours_atomic64::AtomicU64` builds both on x86_64 and on MIPS wi
 
 ## Tests
 
-None of its own; the behaviour is that of the std atomic.
+One unit test in `src/lib.rs`, `matches_std_semantics`. It checks the fallback only on targets
+without 64-bit atomics; elsewhere it checks the std type.

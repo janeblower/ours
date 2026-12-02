@@ -3,8 +3,7 @@
 # ours-sys
 
 `libs/sys` — крейт workspace с `unsafe`: системные вызовы, которых нет ни в `rustix`, ни в `socket2`.
-Устроен как [`ours-ktls-sys`](ktls-sys.md): свои `[lints]` без `forbid`,
-`unsafe_op_in_unsafe_fn = "deny"`, Clippy `undocumented_unsafe_blocks = "deny"`. `unsafe` — только
+У него свои `[lints]` без `forbid` (см. [`unsafe`](README.md#unsafe)). `unsafe` — только
 сами вызовы; то, что записало ядро (адреса, управляющие сообщения, значения опций), читает
 безопасный код над байтами.
 

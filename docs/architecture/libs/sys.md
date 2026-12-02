@@ -3,8 +3,7 @@ English | [Русский](../../ru/architecture/libs/sys.md)
 # ours-sys
 
 `libs/sys` — a workspace crate with `unsafe`: the system calls that neither `rustix` nor `socket2`
-offers. It is set up like [`ours-ktls-sys`](ktls-sys.md): its own `[lints]` without `forbid`,
-`unsafe_op_in_unsafe_fn = "deny"`, Clippy's `undocumented_unsafe_blocks = "deny"`. Only the calls
+offers. It has its own `[lints]` without `forbid` (see [`unsafe`](README.md#unsafe)). Only the calls
 themselves are `unsafe`; what the kernel wrote — addresses, control messages, option values — is
 read by safe code over bytes.
 

@@ -18,8 +18,8 @@
 | `device.rs` | `Device`: пиры, таблица индексов, рукопожатия, ротация previous/current/next, роуминг, таймеры раздела 6 (`tick` → `Action`; `Timings` — их значения, у AmneziaWG 3 диапазоны), окно пира для дополнения AmneziaWG |
 | `offload.rs` | заголовок virtio, `split` супер-пакета TSO/USO в сегменты с контрольными суммами, `Coalescer` — склейка TCP-сегментов в супер-пакет для записи в TUN |
 | `ext.rs` | точки расширения `Wire` (вид на проводе) и `Negotiation` (согласование AEAD) с умолчаниями простого WireGuard |
-| `ciphers.rs` | согласование транспортного AEAD (ChaCha20-Poly1305, AES-GCM-128, AES-GCM-256) как `Negotiation`, по расширению AES-GCM форка amneziawg-go (janeblower/amneziawg-go); `aes_accelerated` и умолчание по нему |
-| `awg.rs` | AmneziaWG 3.1 как `Wire`: `Params` (Jc/Jmin/Jmax, S1–S4, диапазоны H1–H4, I1–I5, ключ защиты заголовков, `content_padding_addition`, `random_trailers`, `disable_cookies`) с проверками amneziawg-go, `Signature` (теги I1–I5 и что из них не возьмёт модуль ядра) |
+| `ciphers.rs` | согласование транспортного AEAD (ChaCha20-Poly1305, AES-GCM-128, AES-GCM-256) как `Negotiation`, по схеме согласования шифров janeblower/amneziawg-go (её `CIPHERS.md`); `aes_accelerated` и умолчание по нему |
+| `awg.rs` | AmneziaWG 3.1 как `Wire`: `Params` (Jc/Jmin/Jmax, S1–S4, диапазоны H1–H4, I1–I5, ключ защиты заголовков, `content_padding`, `random_trailers`, `disable_cookies`) с проверками amneziawg-go, `Signature` (теги I1–I5 и что из них не возьмёт модуль ядра) |
 | `range.rs` | `Range` — число или диапазон `N-M` (таймеры, типы сообщений AmneziaWG), случайный поток ChaCha20 на поток исполнения для выбора из диапазонов и случайных байт на пакет |
 | `keys.rs` | ключи в base64 |
 
@@ -89,9 +89,9 @@ iovec'ами там, где лежат. Полные сегменты TCP зан
 
 ## Зависимости
 
-`ring`, `x25519-dalek`, `blake2`, `chacha20poly1305` (только XChaCha для cookie), `chacha20`
-(защита заголовков и случайный поток AmneziaWG), `rand_core` + `getrandom`,
-`zeroize`, `arc-swap`, `base64`.
+`ring`, `x25519-dalek`, `blake2`, `hkdf`, `chacha20` (XChaCha20-Poly1305 для cookie вместе с
+ring, защита заголовков и случайный поток AmneziaWG), `rand_core` + `getrandom`,
+`zeroize`, `arc-swap`, `base64`, `ours-atomic64`.
 
 ## Тесты
 
@@ -99,3 +99,7 @@ iovec'ами там, где лежат. Полные сегменты TCP зан
 нагрузкой, ротация сессий без потерь, окно повторов, дерево префиксов, `split`/`Coalescer` с
 проверкой контрольных сумм; AmneziaWG — датаграммы amneziawg-go с защитой заголовков, теги,
 проверки, окно дополнения.
+
+Цели фаззинга в `fuzz/`: `awg_classify` (одиночные и пакетные датаграммы AmneziaWG), `handshake`,
+`device` (два устройства через канал, который теряет, дублирует, переставляет и портит
+датаграммы), `replay`, `offload`.

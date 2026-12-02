@@ -16,8 +16,8 @@ English | [Русский](../../ru/architecture/libs/dns-wire.md)
 
 ## Who uses it
 
-Only `ours-dns-types` (`crates/dns-types`), which re-exports it as
-`ours_dns_types::message`. Through it — `ours-mod-dns` and `ours-mod-router`.
+`ours-dns-types` (`crates/dns-types`), which re-exports it as `ours_dns_types::message`, and the
+`allocs` tool. Through `ours-dns-types` — `ours-mod-dns`, `ours-mod-adblock` and `ours-mod-router`.
 
 ## Specifics
 
@@ -27,4 +27,5 @@ Only `ours-dns-types` (`crates/dns-types`), which re-exports it as
 
 ## Tests
 
-Unit tests in `src/lib.rs`.
+Unit tests in `src/lib.rs`, `tests/compress.rs`; fuzz targets in `fuzz/` (`name`, `compress`,
+`message`, `record`).

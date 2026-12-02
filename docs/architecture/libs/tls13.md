@@ -16,7 +16,7 @@ a client without a fingerprint) is rustls in `ours-mod-tls`.
   QQ 11.1; `randomized` — Chrome 133 or 131, once per process (`preset`/`by_name`).
   360 7.5 and Android 11 OkHttp — TLS 1.2 only, which this client does not speak.
 - `handshake` — the client side of a full TLS 1.3 handshake (RFC 8446) with HRR; without PSK and
-  early data; a server with an older version is an error. `connect`, `connect_with_limit`,
+  early data; a server with an older version is an error. `connect`,
   `Config`, `RealityClient`.
 - `reality`, `server` — Xray's REALITY, as in sing-box 1.14.4: the client hides the version, the time and the
   short ID in the session ID (AES-256-GCM under an X25519 key, the whole ClientHello is the AAD); the server
@@ -33,8 +33,8 @@ a client without a fingerprint) is rustls in `ours-mod-tls`.
 - `conn::TlsStream` — an established connection: data, post-handshake messages (tickets,
   KeyUpdate), close_notify. A write of a whole record (16 KiB) or more is sealed into a batch
   (up to 16 records): each record in its own slot, the plaintext placed at the same offset modulo
-  64 as in the source (musl's `memcpy` between addresses with different remainders modulo 8
-  is 1.7–3 times slower), and the batch leaves in one `writev`. `poll_write_from` lets the source (the relay's `readv`)
+  64 as in the source (musl's `memcpy` is much slower between differently
+  aligned addresses), and the batch leaves in one `writev`. `poll_write_from` lets the source (the relay's `readv`)
   read the plaintext straight into the batch's slots, and the records are sealed in place — without a copy
   from the relay buffer. `poll_write_records` takes someone else's buffer (`ours_bufpool::Buf`), where the writer
   has laid out the records' plaintext itself with room for the header and the tag (`record_room`) — this is how
@@ -64,7 +64,8 @@ a client without a fingerprint) is rustls in `ours-mod-tls`.
 
 ## Who uses it
 
-`ours-mod-tls` (through its own features `implementation`/`unstable-ktls`) and `ours-api` (the stream types).
+`ours-mod-tls` (through its own features `implementation`/`unstable-ktls`), `ours-quic`, the modules
+`trojan` and `vless`, the binary.
 
 ## Tests
 
@@ -73,17 +74,10 @@ REALITY certificate with an ML-DSA-65 signature against what Go and Xray do
 (`src/testdata/reality-mldsa65.txt`).
 Handshakes, REALITY and kTLS end-to-end — in `modules/system/tls/tests/`.
 
-The fuzz targets `client_hello` and `server_message` in `libs/tls13/fuzz/` exercise the
-ClientHello parser and the client-side handshake parsers, including certificate decompression.
-`libs/wireguard/fuzz/` covers single and batched AmneziaWG packet classification.
+Fuzz targets in `libs/tls13/fuzz/` (through the `fuzzing` feature): `client_hello` and
+`reality_auth` — the ClientHello parser and the REALITY server's checks; `server_message` — the
+client-side handshake parsers, including certificate decompression; `x509` — the certificate
+verifier; `records` — records read in chunks of any size; `handshake_pair` — a client and a
+REALITY server over a relay that damages, drops and reorders records.
 
-## Maintenance
-
-`libs/tls13/src/presets.rs` records the preset baseline. A change to that baseline should
-update the version references there and on this page, along with the affected compatibility fixtures.
-
-When reviewing a TLS security fix, check which paths reach the affected code. Check `ours-tls13`
-and the rustls paths in `ours-mod-tls` and `ours-quic`. For HTTP security fixes, check the HTTP/2
-implementation in `libs/h2`, the HTTP/3 implementation in `libs/quinn-ext`, and the DoH3
-integration in `modules/dns/dns`. Use the [QUIC fork inventory](../build.md#the-quinn-fork) and
-the [transport contract](../how-to/transport.md) to trace the relevant consumers.
+The preset versions are recorded in `libs/tls13/src/presets.rs`.

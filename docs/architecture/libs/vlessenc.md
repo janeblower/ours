@@ -13,6 +13,11 @@ ML-KEM-768 + X25519.
   replace the keys of a running server (through `arc-swap`); `accept(io)`.
 - `Encrypted` — the encrypted stream: `take_pending`, `can_splice`, `poll_raw_*` — access to the
   underlying stream when the protocol (Vision) switches to direct mode.
+
+## Internals
+
+Private modules:
+
 - `config` — modes, padding, parsing/generating keys (`Config`, `Mode`, `Padding`).
 - `crypto` — AES-CTR/AEAD wrappers; `kdf` — BLAKE3 derive-key with arbitrary context bytes
   (Xray uses a non-UTF-8 context, while the API of the upstream `blake3` crate accepts only UTF-8;

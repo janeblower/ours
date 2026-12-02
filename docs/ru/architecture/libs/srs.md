@@ -15,6 +15,8 @@
 
 - `read` (модуль `binary`, feature `binary`) — файл → `RuleSet { rules: Vec<Rule> }`;
   `Rule` — `DefaultRule` или `LogicalRule`.
+- `write` (feature `binary`) — правила → файл `.srs` заданной версии, как `srs.Write` sing-box;
+  им пишет rule-set'ы `router`.
 - `succinct` — succinct-trie sing (`common/domain/set.go`, по openacid/succinct): LOUDS-битовая
   карта, метка на ребро, бит листа на узел. Домены хранятся перевёрнутыми, поиск идёт с
   последней метки. `Matcher` (домены), `AdGuardMatcher` (правила AdGuard): `read`, `matches`,
@@ -40,7 +42,7 @@
 
 ## Кто использует
 
-`ours-mod-router` (необязательная зависимость).
+`ours-mod-router` (необязательная зависимость) и `ours-mod-adblock` (читает списки `.srs`).
 
 ## Тесты и фаззинг
 
@@ -48,4 +50,7 @@
   `libs/srs/tests/data/`), и что он из них читает и как матчит.
 - `libs/srs/tests/mutations.rs` — те же файлы со случайными, но воспроизводимыми мутациями:
   ошибка или правила, которые матчат без паники.
-- `libs/srs/fuzz` — cargo-fuzz цель `read`.
+- `libs/srs/tests/write.rs` — правила, прочитанные из файлов sing-box, записываются обратно так
+  же, как их записал sing-box; версия отказывается от элементов новее себя.
+- `libs/srs/tests/model.rs` — матчеры доменов против своих правил, проверенных по одному.
+- `libs/srs/fuzz` — cargo-fuzz цели `read` и `matcher`.

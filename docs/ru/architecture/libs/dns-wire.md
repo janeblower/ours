@@ -16,8 +16,8 @@
 
 ## Кто использует
 
-Только `ours-dns-types` (`crates/dns-types`), который реэкспортирует её как
-`ours_dns_types::message`. Через него — `ours-mod-dns` и `ours-mod-router`.
+`ours-dns-types` (`crates/dns-types`), который реэкспортирует её как `ours_dns_types::message`, и
+инструмент `allocs`. Через `ours-dns-types` — `ours-mod-dns`, `ours-mod-adblock` и `ours-mod-router`.
 
 ## Особенности
 
@@ -27,4 +27,5 @@
 
 ## Тесты
 
-Юнит-тесты в `src/lib.rs`.
+Юнит-тесты в `src/lib.rs`, `tests/compress.rs`; цели фаззинга в `fuzz/` (`name`, `compress`,
+`message`, `record`).

@@ -20,31 +20,41 @@ calls. Each is an `ours-<name>` crate in `libs/<name>`.
 The workspace has `unsafe_code = "forbid"` (`[workspace.lints.rust]` of the root `Cargo.toml`); every
 library enables it through `[lints] workspace = true`. The exceptions are
 [`ours-ktls-sys`](ktls-sys.md), [`ours-tun-sys`](tun-sys.md), [`ours-sys`](sys.md) and `ours-alloc`
-(jemalloc's options and `mallctl`): they have their own `[lints]` without `forbid`,
-but with `unsafe_op_in_unsafe_fn = "deny"` and Clippy's `undocumented_unsafe_blocks = "deny"`.
+(jemalloc's options and `mallctl`): they have their own `[lints]` without `forbid`:
 
-`ours-net-sys` is **not** an exception: system calls go through the safe wrappers of `rustix` and
-`socket2`, and the few they lack through `ours-sys`; control messages are read and written in safe
-code over bytes. Where a new API requires `unsafe`, the old safe one is kept: `watch.rs` registers the
-inotify fd through the deprecated `AsyncFd::new` (`#[allow(deprecated)]`), not through the `unsafe` replacement
-`register`. `ours-h2` and `ours-vlessenc` additionally
-write `#![forbid(unsafe_code)]` in `lib.rs`.
+```toml
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+```
+
+Every `unsafe` block in them has a `// SAFETY:` comment. The `unsafe` call is kept in the smallest
+crate that needs it.
+
+`ours-net-sys` is **not** an exception (see [net-sys](net-sys.md)). `ours-h2`, `ours-vlessenc` and
+`ours-wireguard` also write `#![forbid(unsafe_code)]` in `lib.rs`.
 
 ## List
 
 | Library | Purpose |
 |---|---|
+| `alloc` | the global allocator of the binary: jemalloc on x86_64 and aarch64 (see [Build](../build.md)) |
 | [atomic64](atomic64.md) | a 64-bit counter on any target, including MIPS32 |
 | [clock](clock.md) | the process time: the system clock moved by the `ntp` offset |
 | [bufpool](bufpool.md) | buffers with headroom and their pools |
 | [codec](codec.md) | decoding/encoding options by Go's `encoding/json` rules |
 | [codec-derive](codec-derive.md) | `#[derive(Options)]` for `ours-codec` |
 | [dns-wire](dns-wire.md) | RFC 1035 DNS messages |
+| `geodat` | V2Ray/Xray `geosite.dat` and `geoip.dat` |
 | [h2](h2.md) | HTTP/2 for transports, without copies on the data path |
 | [http-client](http-client.md) | HTTP/1.1 and an HTTP/2 connection pool over its own stream |
 | [journal](journal.md) | an append-only journal of records with CRC |
 | [json](json.md) | JSON as sing-box reads and writes it, with positions |
-| [ktls-sys](ktls-sys.md) | the only `unsafe`: kTLS system calls |
+| [ktls-sys](ktls-sys.md) | `unsafe`: kTLS system calls |
+| `metrics` | per-thread counters and their Prometheus text for the Admin API's `metrics` |
 | [net-info](net-info.md) | the host's network: netlink, `INET_DIAG`, `/proc`, nftables, conntrack |
 | [net-sys](net-sys.md) | Linux sockets: tproxy, mark, splice, zerocopy, netns |
 | [ntp-wire](ntp-wire.md) | the SNTP packet, computing the clock offset |
@@ -65,16 +75,8 @@ Unit tests are in `src/`, integration tests — in each library's `tests/`; they
 `cargo test -p ours-<name>` (through `tests/run.py`, see [Checks](../testing.md)).
 
 Fuzzing — separate cargo-fuzz projects with their own `[workspace]`, not part of the main
-workspace (the workspace members are only `libs/*`, not `libs/*/fuzz`):
-
-- `libs/h2/fuzz` — the targets `hpack`, `frame`, `conn`;
-- `libs/srs/fuzz` — the target `read`;
-- `libs/tls13/fuzz` — `client_hello` (a ClientHello as the REALITY server reads it) and
-  `server_message` (server messages and certificate decompression on the client), through the
-  `fuzzing` feature;
-- `libs/wire/fuzz` — `addr` (the address layouts under every variant), `text` (`host:port`),
-  `uuid`, `varint`;
-- `libs/wireguard/fuzz` — `awg_classify` (parsing AmneziaWG datagrams).
+workspace (the workspace members are only `libs/*`, not `libs/*/fuzz`). Every `libs/<name>/fuzz/`
+is such a project; its targets are in `fuzz/fuzz_targets/`.
 
 Run from the library's directory: `cargo +nightly fuzz run <target>`. Ordinary tests partially check the same
 properties without a fuzzer (for example, `libs/srs/tests/mutations.rs`).

@@ -22,12 +22,14 @@ English | [Русский](../../ru/architecture/libs/quinn-ext.md)
 
 ## Who uses it
 
-`ours-quic` (`crates/quic`) and the modules `hysteria`, `hysteria2`, `tuic`.
+`ours-quic` (`crates/quic`) and the modules `hysteria`, `hysteria2`, `tuic`, `dns` (DoH3) and
+`transport-xhttp` (HTTP/3).
 
 ## Specifics
 
-Dependencies — `quinn`, `quinn-proto`, `socket2`, `tokio`, `blake2` (Salamander), `sha2`,
-`rand_core` + `getrandom`, `ours-atomic64` (Brutal's rate on MIPS), `ours-h2`.
+Dependencies — `quinn`, `quinn-proto`, `socket2`, `tokio`, `bytes`, `tracing`, `blake2`
+(Salamander), `sha2`, `rand_core` + `getrandom`, `ours-atomic64` (Brutal's rate on MIPS), `ours-h2`,
+`ours-wire` (varint).
 
 ## Tests
 

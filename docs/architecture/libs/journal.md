@@ -12,9 +12,9 @@ cannot be read as another. Then the records: length (u32 LE), CRC32 (`crc32fast`
 
 ## Design
 
-- `read(path, kind)` — the journal's records. No file, a foreign version or a foreign `Kind` — empty (with
-  a warning in the log). Reading stops at the first record that does not check out:
-  a torn record loses only itself.
+- `read(path, kind)` — the journal's records. No file, a foreign version or a foreign `Kind` — empty (a
+  foreign header or a read error is logged). Reading stops at the first record that fails its
+  length or CRC, so a torn last record loses only itself.
 - `Journal::create(path, kind, records, immediate)` — a new file from the initial records.
   `append` accumulates a record in memory; with `immediate` it writes right away. `flush` writes what was accumulated,
   and so does `Drop`.

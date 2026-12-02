@@ -35,7 +35,7 @@ pub struct SOCKSOutboundOptions {
     pub dialer: DialerOptions,
     #[config(flatten)]
     pub server: ServerOptions,
-    pub version: String,
+    pub version: SocksVersion,
     // ...
 }
 ```
@@ -44,7 +44,7 @@ pub struct SOCKSOutboundOptions {
 
 - Dependencies — `proc-macro2`, `quote`, `syn`.
 - The field table is needed not only by the codec: the native format's JSON Schema takes block members from it
-  (`ours_config::schema::fields_of`, `crates/native-config/src/schema.rs`).
+  (`ours_config::schema::fields_of`, `crates/config/src/schema.rs`).
 
 ## Tests
 

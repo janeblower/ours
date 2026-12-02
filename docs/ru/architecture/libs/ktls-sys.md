@@ -13,26 +13,15 @@
 - `attach` — подключить к TCP-сокету ULP `tls`, до ключей.
 - `recv_record` — принять одну расшифрованную запись и её тип из управляющего сообщения
   `TLS_GET_RECORD_TYPE`; запись, которая не расшифровалась (`EBADMSG`), — `InvalidData`.
-- `supports_key_update` — может ли ядро принять новые ключи: решает его собственное
-  представление о версии TLS (смена ключей в kTLS есть с Linux 6.14).
+- `supports_key_update` — принимает ли ядро новые ключи на живом соединении: Linux 6.14
+  или новее, версия берётся из `uname`.
 
 Всё остальное (splice, чтение записей до передачи ядру) делает [`ours-tls13`](tls13.md).
 
 ## Почему отдельный крейт
 
-В workspace `unsafe_code = "forbid"`. Вызов, без которого нельзя, вынесен в самый маленький
-крейт, а у крейта — свои `[lints]` вместо `workspace = true`:
-
-```toml
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
-undocumented_unsafe_blocks = "deny"
-```
-
-Каждый `unsafe`-блок обязан иметь комментарий `// SAFETY:`.
+В workspace `unsafe` запрещён. Вызовам kTLS он нужен, поэтому они живут в этом маленьком крейте
+со своими `[lints]`; см. [`unsafe`](README.md#unsafe).
 
 ## Кто использует
 
@@ -41,8 +30,7 @@ undocumented_unsafe_blocks = "deny"
 
 ## Особенности
 
-- Единственная зависимость — `libc`.
-- Версию ядра для `supports_key_update` берёт из `uname`.
+- Зависимости: `libc` и `rustix` (для `uname`).
 - Работает только на Linux; когда kTLS недоступен, решение остаться в пользовательском TLS
   принимает `ours-tls13`, а не этот крейт.
 

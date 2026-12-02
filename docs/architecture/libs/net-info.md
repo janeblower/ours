@@ -72,7 +72,8 @@ None of `nft`, `ip` or `conntrack` is run as a program.
 `ours-runtime` (`SystemHost`: interfaces, process and neighbour lookup), `ours-mod-router`
 (network and neighbour conditions), `ours-mod-rule-process` (`proc::executable_name`), `ours-mod-dns`,
 `ours-auto-nft` (all the writing), `ours-mod-wireguard` (`link`, `genl`, `wireguard`, `nft`,
-`policy`, `wan`), `ours-mod-tun` (`link`, `policy`, `nft`, `netlink`).
+`policy`, `wan`), `ours-mod-tun` (`link`, `policy`, `nft`, `netlink`), `ours-mod-clients`
+(`wan`); `ours-mod-dial` uses it only in its tests.
 
 ## Specifics
 

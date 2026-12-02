@@ -38,9 +38,10 @@ NTP — по фиксированному заголовку).
 
 ## Кто использует
 
-`ours-api`, `ours-mod-dispatch` (действие `sniff`), `ours-mod-router`, бинарник.
+`ours-mod-dispatch` (действие `sniff`), `ours-mod-router`, бинарник и инструмент `allocs`.
 
 ## Тесты
 
 Юнит-тесты в `src/`; `libs/sniff/tests/sing_box.rs` — собственные тесты снифферов sing-box:
-пакеты и ожидания скопированы из `common/sniff/*_test.go` 1.14.4.
+пакеты и ожидания скопированы из `common/sniff/*_test.go` 1.14.4. Цели фаззинга `stream` и
+`packet` — в `fuzz/`.

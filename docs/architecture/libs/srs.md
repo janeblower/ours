@@ -15,6 +15,8 @@ invert flag; a logical one — the mode, the rules and the invert flag.
 
 - `read` (the `binary` module, the `binary` feature) — a file → `RuleSet { rules: Vec<Rule> }`;
   `Rule` is a `DefaultRule` or a `LogicalRule`.
+- `write` (the `binary` feature) — rules → a `.srs` file of the given version, as sing-box's
+  `srs.Write`; `router` writes rule-sets with it.
 - `succinct` — sing's succinct trie (`common/domain/set.go`, after openacid/succinct): a LOUDS
   bitmap, a label per edge, a leaf bit per node. Domains are stored reversed, the search goes from
   the last label. `Matcher` (domains), `AdGuardMatcher` (AdGuard rules): `read`, `matches`,
@@ -40,7 +42,7 @@ The binary: `rule-set-binary` → `ours-mod-router/rule-set-binary`.
 
 ## Who uses it
 
-`ours-mod-router` (an optional dependency).
+`ours-mod-router` (an optional dependency) and `ours-mod-adblock` (reads `.srs` lists).
 
 ## Tests and fuzzing
 
@@ -48,4 +50,7 @@ The binary: `rule-set-binary` → `ours-mod-router/rule-set-binary`.
   `libs/srs/tests/data/`), and what it reads from them and how it matches.
 - `libs/srs/tests/mutations.rs` — the same files with random but reproducible mutations:
   an error or rules that match without a panic.
-- `libs/srs/fuzz` — the cargo-fuzz target `read`.
+- `libs/srs/tests/write.rs` — rules read from the sing-box files are written back as sing-box
+  wrote them; a version refuses items newer than itself.
+- `libs/srs/tests/model.rs` — the domain matchers against their rules tried one by one.
+- `libs/srs/fuzz` — the cargo-fuzz targets `read` and `matcher`.

@@ -15,10 +15,9 @@ HTTP/1.1 поверх потока и пул HTTP/2-соединений по с
 ## API в общих чертах
 
 - `http1` — один запрос и голова ответа, затем тело по `Content-Length`, chunked или до
-  закрытия: `read_head`, `read_body`, `Head`, `Body`, `MAX_HEAD`, `Prefixed` (поток с уже
-  прочитанным началом).
+  закрытия: `read_head`, `read_body`, `Head`, `Body`, `MAX_HEAD`.
 - `h2` — потоки HTTP/2 поверх [`ours-h2`](h2.md) (`common/httpclient` sing-box 1.14.4): туннель
-  или тело запроса как байтовый поток (`Stream`, `BodyStream`), `send_body`, разбор URI.
+  или тело запроса как байтовый поток (`BodyStream`), `send_body`, `headers`, `parse_uri`, `split`.
 - `pool` — `Pool`, `Conn`, `Slot`, `Settings`: одно соединение к серверу за раз со своей
   задачей-драйвером, переиспользуется до `GOAWAY`, обрыва или простоя дольше `idle_timeout`.
   Keep-alive — как x/net `http2.Transport` в настройках sing-box: PING после
@@ -35,4 +34,5 @@ HTTP/1.1 поверх потока и пул HTTP/2-соединений по с
 
 ## Тесты
 
-Юнит-тесты в `src/` (`http1`, `pool`, `url`).
+Юнит-тесты в `src/` (`http1`, `pool`, `url`); цели фаззинга в `fuzz/` (`response`,
+`chunked_roundtrip`).

@@ -13,6 +13,11 @@ ML-KEM-768 + X25519.
   заменить ключи работающего сервера (через `arc-swap`); `accept(io)`.
 - `Encrypted` — зашифрованный поток: `take_pending`, `can_splice`, `poll_raw_*` — доступ к
   нижнему потоку, когда протокол (Vision) переходит в прямой режим.
+
+## Устройство
+
+Закрытые модули:
+
 - `config` — режимы, padding, разбор/генерация ключей (`Config`, `Mode`, `Padding`).
 - `crypto` — AES-CTR/AEAD-обёртки; `kdf` — derive-key BLAKE3 с произвольными байтами контекста
   (Xray использует не-UTF-8 контекст, а API upstream-крейта `blake3` принимает только UTF-8;

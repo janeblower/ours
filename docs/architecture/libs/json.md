@@ -13,13 +13,10 @@ English | [Русский](../../ru/architecture/libs/json.md)
   with a position rely on — for YAML too: [`ours-yaml`](yaml.md) builds the same
   `Node`s.
 - `Value` — `Null`, `Bool`, `Number` (stores the literal as is: `from_literal`, `as_str`),
-  `String`, `Array(Vec<Node>)`, `Object(Vec<Member>)` — an object is ordered and allows
-  repeated keys, like a Go stream.
+  `String`, `Array(Vec<Node>)`, `Object(Vec<Member>)` — an object is ordered and keeps
+  repeated keys in order, as the token stream of Go's `json.Decoder` does.
 - Writing (`write_pretty`, `to_string_pretty`) gives the same text as Go's `encoding/json` with a
   two-space indent.
-- `comment` — comments as sing's JSON fork keeps them: bound to a value's path (before,
-  after, inside, at the end of the document) and put back in place when writing
-  (`parse_with_comments`, `to_vec_pretty_with_comments`).
 
 ## Who uses it
 
@@ -33,4 +30,5 @@ No dependencies.
 
 ## Tests
 
-Unit tests in `src/` (comments, trailing commas, positions, output matching Go).
+Unit tests in `src/` (comments, trailing commas, positions, output matching Go); the fuzz target
+`parse` in `fuzz/`.
