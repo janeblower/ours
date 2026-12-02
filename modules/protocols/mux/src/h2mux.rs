@@ -7,10 +7,16 @@ use std::sync::{
 };
 use std::task::{Context, Poll, ready};
 
+use bytes::Bytes;
+use ours_api::stream::{ReadForm, ReadPieces, Splice, WriteForm, WriteOwned};
+use ours_bufpool::Buf;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Mutex, mpsc};
 
 use crate::AsyncStream;
+
+/// The most one write of the relay queues.
+const MAX_WRITE: usize = 64 * 1024;
 
 struct Shared {
     closed: AtomicBool,
@@ -215,6 +221,27 @@ impl Stream {
             shared,
         }
     }
+
+    fn poll_response(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(response) = &mut self.response {
+            let fields = ready!(Pin::new(response).poll(cx))?;
+            self.response = None;
+            if fields.status() != Some(200) {
+                return Poll::Ready(Err(io::Error::other(format!(
+                    "h2mux: status {}",
+                    fields.get_str(":status").unwrap_or("")
+                ))));
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    /// The next DATA as it arrived; empty at the end.
+    fn poll_piece(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Bytes>> {
+        ready!(self.poll_response(cx))?;
+        let chunk = ready!(self.stream.poll_chunk(cx, usize::MAX))?;
+        Poll::Ready(Ok(chunk.unwrap_or_default()))
+    }
 }
 
 impl AsyncRead for Stream {
@@ -224,16 +251,7 @@ impl AsyncRead for Stream {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        if let Some(response) = &mut this.response {
-            let fields = ready!(Pin::new(response).poll(cx))?;
-            this.response = None;
-            if fields.status() != Some(200) {
-                return Poll::Ready(Err(io::Error::other(format!(
-                    "h2mux: status {}",
-                    fields.get_str(":status").unwrap_or("")
-                ))));
-            }
-        }
+        ready!(this.poll_response(cx))?;
         Pin::new(&mut this.stream).poll_read(cx, buf)
     }
 }
@@ -257,5 +275,57 @@ impl AsyncWrite for Stream {
 impl Drop for Stream {
     fn drop(&mut self) {
         self.shared.active.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// The relay reads the DATA frames as they arrived and hands over its buffers whole, as for the
+/// HTTP/2 transports, so neither direction copies between the relay and the frames.
+impl Splice for Stream {
+    fn copy_buffer_size(&self) -> Option<usize> {
+        Some(MAX_WRITE)
+    }
+
+    fn read_form(&mut self) -> ReadForm<'_> {
+        ReadForm::Pieces(self)
+    }
+
+    fn write_form(&mut self) -> WriteForm<'_> {
+        WriteForm::Owned(self)
+    }
+
+    fn take_read_pending(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn take_write_head(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn put_back(&mut self, _data: Vec<u8>) {}
+}
+
+impl ReadPieces for Stream {
+    fn poll_read_piece(&mut self, cx: &mut Context<'_>) -> Option<Poll<io::Result<Bytes>>> {
+        Some(self.poll_piece(cx))
+    }
+}
+
+impl WriteOwned for Stream {
+    fn headroom(&self) -> usize {
+        0
+    }
+
+    fn poll_write_owned(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut Option<Buf>,
+    ) -> Poll<io::Result<()>> {
+        ready!(self.stream.poll_ready_send(cx))?;
+        let buf = buf.take().expect("a buffer to write");
+        self.stream.start_send(Bytes::from_owner(buf));
+        if let Poll::Ready(Err(error)) = self.stream.poll_flush_send(cx) {
+            return Poll::Ready(Err(error.into()));
+        }
+        Poll::Ready(Ok(()))
     }
 }

@@ -85,7 +85,7 @@ impl Outbound for Multiplex {
                     self.client.connect(metadata.destination.clone()),
                 )
                 .await?;
-            Ok(Stream::Boxed(stream))
+            Ok(Stream::Spliced(stream))
         })
     }
 

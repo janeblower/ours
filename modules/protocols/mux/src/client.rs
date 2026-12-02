@@ -21,6 +21,8 @@ use tokio::time::Instant;
 #[cfg(feature = "padding")]
 use rand_core::Rng;
 
+use ours_api::stream::{ReadForm, Splice, WriteForm};
+
 use crate::session::{AnySession, Options, SessionConfig};
 use crate::{AsyncStream, Protocol};
 
@@ -98,7 +100,7 @@ impl Client {
     pub async fn connect(
         self: &Arc<Self>,
         destination: ours_api::Destination,
-    ) -> io::Result<Box<dyn AsyncStream>> {
+    ) -> io::Result<Box<dyn Splice>> {
         self.connect_keeping(destination, false).await
     }
 
@@ -107,7 +109,7 @@ impl Client {
         self: &Arc<Self>,
         destination: ours_api::Destination,
         keep: bool,
-    ) -> io::Result<Box<dyn AsyncStream>> {
+    ) -> io::Result<Box<dyn Splice>> {
         let stream = self.open_stream(keep).await?;
         Ok(Box::new(crate::session::ClientStream::new(
             stream,
@@ -127,18 +129,13 @@ impl Client {
         )))
     }
 
-    async fn open_stream(self: &Arc<Self>, keep: bool) -> io::Result<Box<dyn AsyncStream>> {
+    async fn open_stream(self: &Arc<Self>, keep: bool) -> io::Result<ReleasedStream> {
         let mut last_error = None;
         for _ in 0..2 {
             let session = self.offer().await?;
             match session.open().await {
                 Ok(stream) => {
-                    return Ok(Box::new(ReleasedStream::new(
-                        Arc::clone(self),
-                        session,
-                        stream,
-                        keep,
-                    )));
+                    return Ok(ReleasedStream::new(Arc::clone(self), session, stream, keep));
                 }
                 Err(error) => {
                     self.release(&session, false);
@@ -368,7 +365,7 @@ impl Client {
 pub struct ReleasedStream {
     client: Arc<Client>,
     session: Arc<AnySession>,
-    stream: Box<dyn AsyncStream>,
+    stream: Box<dyn Splice>,
     keep: bool,
 }
 
@@ -376,7 +373,7 @@ impl ReleasedStream {
     fn new(
         client: Arc<Client>,
         session: Arc<AnySession>,
-        stream: Box<dyn AsyncStream>,
+        stream: Box<dyn Splice>,
         keep: bool,
     ) -> ReleasedStream {
         ReleasedStream {
@@ -419,6 +416,32 @@ impl AsyncWrite for ReleasedStream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.get_mut().stream).poll_shutdown(cx)
+    }
+}
+
+impl Splice for ReleasedStream {
+    fn copy_buffer_size(&self) -> Option<usize> {
+        self.stream.copy_buffer_size()
+    }
+
+    fn read_form(&mut self) -> ReadForm<'_> {
+        self.stream.read_form()
+    }
+
+    fn write_form(&mut self) -> WriteForm<'_> {
+        self.stream.write_form()
+    }
+
+    fn take_read_pending(&mut self) -> Vec<u8> {
+        self.stream.take_read_pending()
+    }
+
+    fn take_write_head(&mut self) -> Vec<u8> {
+        self.stream.take_write_head()
+    }
+
+    fn put_back(&mut self, data: Vec<u8>) {
+        self.stream.put_back(data);
     }
 }
 

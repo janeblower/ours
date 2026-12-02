@@ -608,6 +608,27 @@ impl Drop for Stream {
     }
 }
 
+/// The relay reaches the stream only through `AsyncRead` and `AsyncWrite`.
+impl ours_api::stream::Splice for Stream {
+    fn read_form(&mut self) -> ours_api::stream::ReadForm<'_> {
+        ours_api::stream::ReadForm::Copy
+    }
+
+    fn write_form(&mut self) -> ours_api::stream::WriteForm<'_> {
+        ours_api::stream::WriteForm::Copy
+    }
+
+    fn take_read_pending(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn take_write_head(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn put_back(&mut self, _data: Vec<u8>) {}
+}
+
 impl AsyncRead for Stream {
     fn poll_read(
         self: Pin<&mut Self>,

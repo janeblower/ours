@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
 use ours_api::Destination;
+use ours_api::stream::{ReadForm, Splice, WriteForm};
 use ours_wire::sing_mux::{self, ResponseReader};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -184,12 +185,12 @@ impl AnySession {
     }
 
     /// Opens a stream; the caller writes its request.
-    pub async fn open(&self) -> io::Result<Box<dyn crate::AsyncStream>> {
+    pub async fn open(&self) -> io::Result<Box<dyn Splice>> {
         each_session!(self, session => Ok(Box::new(session.open().await?)))
     }
 
     /// Waits for the next stream the peer opens; the caller reads its request.
-    pub async fn accept(&self) -> io::Result<Box<dyn crate::AsyncStream>> {
+    pub async fn accept(&self) -> io::Result<Box<dyn Splice>> {
         each_session!(self, session => Ok(Box::new(session.accept().await?)))
     }
 
@@ -457,6 +458,40 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ClientStream<S> {
     }
 }
 
+/// Once the request is out and the answer read, the stream under it is the stream.
+impl<S: Splice> Splice for ClientStream<S> {
+    fn copy_buffer_size(&self) -> Option<usize> {
+        self.inner.copy_buffer_size()
+    }
+
+    fn read_form(&mut self) -> ReadForm<'_> {
+        match self.response {
+            Response::Read => self.inner.read_form(),
+            _ => ReadForm::Copy,
+        }
+    }
+
+    fn write_form(&mut self) -> WriteForm<'_> {
+        if self.request_written && self.pending.is_empty() {
+            self.inner.write_form()
+        } else {
+            WriteForm::Copy
+        }
+    }
+
+    fn take_read_pending(&mut self) -> Vec<u8> {
+        self.inner.take_read_pending()
+    }
+
+    fn take_write_head(&mut self) -> Vec<u8> {
+        self.inner.take_write_head()
+    }
+
+    fn put_back(&mut self, data: Vec<u8>) {
+        self.inner.put_back(data);
+    }
+}
+
 /// Writes the frame `pending` still holds past `written`; `Pending` when the connection takes
 /// no more for now.
 fn flush_pending<W: AsyncWrite + Unpin>(
@@ -485,6 +520,8 @@ pub struct ServerStream<S> {
     pending: Vec<u8>,
     pending_written: usize,
     response_written: bool,
+    /// Put back after sniffing, read before the stream.
+    back: Vec<u8>,
 }
 
 impl<S: AsyncRead + Unpin> ServerStream<S> {
@@ -499,6 +536,7 @@ impl<S: AsyncRead + Unpin> ServerStream<S> {
                 pending: Vec::new(),
                 pending_written: 0,
                 response_written: false,
+                back: Vec::new(),
             },
             request,
         ))
@@ -511,7 +549,52 @@ impl<S: AsyncRead + Unpin> AsyncRead for ServerStream<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+        let this = self.get_mut();
+        if !this.back.is_empty() {
+            let n = this.back.len().min(buf.remaining());
+            buf.put_slice(&this.back[..n]);
+            this.back.drain(..n);
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+/// Once the answer is out, the stream under it is the stream.
+impl Splice for ServerStream<Box<dyn Splice>> {
+    fn copy_buffer_size(&self) -> Option<usize> {
+        self.inner.copy_buffer_size()
+    }
+
+    fn read_form(&mut self) -> ReadForm<'_> {
+        if self.back.is_empty() {
+            self.inner.read_form()
+        } else {
+            ReadForm::Copy
+        }
+    }
+
+    fn write_form(&mut self) -> WriteForm<'_> {
+        if self.response_written && self.pending.is_empty() {
+            self.inner.write_form()
+        } else {
+            WriteForm::Copy
+        }
+    }
+
+    fn take_read_pending(&mut self) -> Vec<u8> {
+        let mut pending = std::mem::take(&mut self.back);
+        pending.extend(self.inner.take_read_pending());
+        pending
+    }
+
+    fn take_write_head(&mut self) -> Vec<u8> {
+        self.inner.take_write_head()
+    }
+
+    fn put_back(&mut self, mut data: Vec<u8>) {
+        data.extend_from_slice(&self.back);
+        self.back = data;
     }
 }
 
@@ -743,12 +826,36 @@ mod tests {
             pending: Vec::new(),
             pending_written: 0,
             response_written: false,
+            back: Vec::new(),
         };
         stream.write_all(b"answer").await.unwrap();
         stream.shutdown().await.unwrap();
         let mut wire = Vec::new();
         peer.read_to_end(&mut wire).await.unwrap();
         assert_eq!(&wire[..], b"\x00answer");
+    }
+
+    #[cfg(feature = "smux")]
+    #[tokio::test]
+    async fn data_put_back_is_read_before_the_stream() {
+        let (client_conn, server_conn) = tokio::io::duplex(1 << 16);
+        let client = smux::Session::client(client_conn, smux::Config::default()).unwrap();
+        let server = smux::Session::server(server_conn, smux::Config::default()).unwrap();
+        let mut opened = client.open().await.unwrap();
+        opened.write_all(b"tail").await.unwrap();
+        let mut stream = ServerStream {
+            inner: Box::new(server.accept().await.unwrap()) as Box<dyn Splice>,
+            request: None,
+            pending: Vec::new(),
+            pending_written: 0,
+            response_written: false,
+            back: Vec::new(),
+        };
+        stream.put_back(b"head-".to_vec());
+        assert!(matches!(stream.read_form(), ReadForm::Copy));
+        let mut read = [0u8; 9];
+        stream.read_exact(&mut read).await.unwrap();
+        assert_eq!(&read, b"head-tail");
     }
 
     #[tokio::test]
@@ -760,6 +867,7 @@ mod tests {
             pending: Vec::new(),
             pending_written: 0,
             response_written: false,
+            back: Vec::new(),
         };
         stream.fail("no route").await.unwrap();
         let mut wire = Vec::new();

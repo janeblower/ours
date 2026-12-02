@@ -9,6 +9,7 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
 use ours_api::mux::{MuxServer, Route, Sessions};
+use ours_api::stream::Splice;
 use ours_api::{BoxFuture, Destination, Metadata, Network, Stream};
 
 use crate::brutal::Rates;
@@ -27,7 +28,7 @@ pub trait StreamHandler: Send + Sync {
         &self,
         network: Network,
         destination: Destination,
-        stream: ServerStream<Box<dyn crate::AsyncStream>>,
+        stream: ServerStream<Box<dyn Splice>>,
     );
 }
 
@@ -67,7 +68,7 @@ async fn serve_with(
 }
 
 async fn serve_stream(
-    stream: Box<dyn crate::AsyncStream>,
+    stream: Box<dyn Splice>,
     handler: Arc<dyn StreamHandler>,
     brutal: Option<Rates>,
     socket: Option<Arc<OwnedFd>>,
@@ -106,7 +107,7 @@ impl StreamHandler for Route {
         &self,
         network: Network,
         destination: Destination,
-        stream: ServerStream<Box<dyn crate::AsyncStream>>,
+        stream: ServerStream<Box<dyn Splice>>,
     ) {
         let mut metadata = Metadata::new(
             Arc::clone(&self.tag),
@@ -126,7 +127,7 @@ impl StreamHandler for Route {
                 metadata.destination
             );
             self.dispatcher
-                .route_stream(Stream::Boxed(Box::new(stream)), metadata);
+                .route_stream(Stream::Spliced(Box::new(stream)), metadata);
             return;
         }
         let addressed = stream.request().is_some_and(|request| request.packet_addr);

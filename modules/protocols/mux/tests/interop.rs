@@ -388,7 +388,7 @@ async fn server_accepts_streams_with_their_requests() {
             &self,
             network: ours_api::Network,
             destination: Destination,
-            mut stream: ServerStream<Box<dyn AsyncStream>>,
+            mut stream: ServerStream<Box<dyn ours_api::stream::Splice>>,
         ) {
             self.seen.lock().unwrap().push((network, destination));
             tokio::spawn(async move {
@@ -789,7 +789,7 @@ async fn a_server_refusal_reaches_the_client_as_an_error() {
             &self,
             _network: ours_api::Network,
             _destination: Destination,
-            stream: ServerStream<Box<dyn AsyncStream>>,
+            stream: ServerStream<Box<dyn ours_api::stream::Splice>>,
         ) {
             tokio::spawn(async move {
                 let _ = stream.fail("no route to the destination").await;
