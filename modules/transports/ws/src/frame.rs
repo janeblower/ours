@@ -191,8 +191,15 @@ pub fn apply_mask(data: &mut [u8], key: [u8; 4], offset: usize) {
     let word = u64::from_ne_bytes([
         key[0], key[1], key[2], key[3], key[0], key[1], key[2], key[3],
     ]);
-    let (chunks, remainder) = data.as_chunks_mut::<8>();
-    for bytes in chunks {
+    // 32-byte blocks of independent u64 xors: the shape the loop vectorizer turns into SIMD.
+    let (blocks, rest) = data.as_chunks_mut::<32>();
+    for block in blocks {
+        for bytes in block.as_chunks_mut::<8>().0 {
+            *bytes = (u64::from_ne_bytes(*bytes) ^ word).to_ne_bytes();
+        }
+    }
+    let (words, remainder) = rest.as_chunks_mut::<8>();
+    for bytes in words {
         *bytes = (u64::from_ne_bytes(*bytes) ^ word).to_ne_bytes();
     }
     for (index, byte) in remainder.iter_mut().enumerate() {
@@ -427,8 +434,8 @@ mod tests {
     #[test]
     fn masking_matches_bytewise_for_all_offsets_and_tails() {
         let key = [0xa1, 0xb2, 0xc3, 0xd4];
-        for offset in 0..17 {
-            for length in 0..130 {
+        for offset in 0..=200 {
+            for length in 0..=200 {
                 let mut bytes: Vec<u8> = (0..length + 2).map(|i| i as u8).collect();
                 let mut expected = bytes.clone();
                 for (i, byte) in expected[1..length + 1].iter_mut().enumerate() {
