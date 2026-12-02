@@ -33,7 +33,7 @@ The configuration is one YAML file (`.yaml` or `.yml`). How the file is laid out
 | Flag | Meaning |
 |---|---|
 | `-c`, `--config <path>` | The configuration file. `config.yaml` by default. The value `-` (or `stdin`) reads from standard input. For `run`, `check`, `explain`, `format` and `clean` the path can also be written without the flag: `ours check config.yaml` |
-| `-C`, `--config-directory <directory>` | A directory: the `*.yaml` and `*.yml` files in it (without subdirectories) are taken in alphabetical order |
+| `-C`, `--config-directory <directory>` | A directory holding exactly one `*.yaml` or `*.yml` file (subdirectories are ignored) |
 | `-D`, `--directory <directory>` | The working directory: the process changes to it before reading the configuration, and relative paths (including `-c`) are taken from it. A directory that does not exist is created |
 
 `run`, `check` and `explain` take one configuration: `-c` or `-C` is given once (otherwise the
@@ -55,7 +55,7 @@ ours run -c /etc/ours/config.yaml
 |---|---|
 | `--watch` | Reload the configuration when the `-c` files or a `.yaml` or `.yml` file in a `-C` directory changes |
 | `--dashboard <ip:port>` | Open the Admin API and the dashboard on a loopback address — [Dashboard](dashboard.md); takes precedence over [`admin.listen`](config/admin.md) |
-| `--cpus auto\|0,1,…`, `--cpu-affinity pin\|none`, `--shards <N>` | Replace the fields of the same name in the [`runtime`](config/runtime.md) section (`run` and `check`); also apply on reload |
+| `--cpus auto\|0,1,…`, `--cpu-affinity pin\|none`, `--shards <N>` | Replace the fields of the same name in the [`runtime`](config/runtime.md) section; also apply on reload |
 
 The log starts with a line about the build, `ours 0.1.0 (<commit>, <build date>, <target>)
 starting`; then the process writes `ours started (…)` and runs until a signal. Loading warnings
@@ -70,7 +70,8 @@ starting`; then the process writes `ours started (…)` and runs until a signal.
 | `SIGINT`, `SIGTERM` | Stop: remove the `auto_nft` interception, close inbounds and connections |
 
 Shutdown closes live connections without draining. Once interception is removed, component
-shutdown has 10 seconds. A second SIGINT or SIGTERM during this wait forces exit with code 1.
+shutdown has 10 seconds. If components do not close in time, or a second SIGINT or SIGTERM comes
+during this wait, the process exits with code 1.
 
 A reload (by `SIGHUP`, `--watch` or from the dashboard) is applied as a whole or not at all: on
 any error the previous configuration keeps running, and the error is written to the log as
@@ -88,13 +89,12 @@ ours check -c config.yaml
 
 Without extra flags `check` parses the file, checks names and references and builds all
 components the same way as `run`, but does not open listeners and does not go to the network.
-Subscriptions are taken from the file or from `cache_file`. Warnings are printed as `WARN …`
+Subscriptions are taken from their `file` source or from the [`cache`](config/cache.md). Warnings are printed as `WARN …`
 lines. For a TProxy listener or a privileged inbound port in the current network namespace,
 `check` reads Linux's effective capabilities for the checking process and warns when the process
 lacks the capability needed by that listener.
 
-`check` does not touch the directory of the `cache` section: it neither creates nor locks it. The
-`log.level` is checked as under `run`.
+`check` does not touch the directory of the `cache` section: it neither creates nor locks it.
 
 | Flag | What it prints |
 |---|---|
@@ -178,8 +178,7 @@ ours format -c config.yaml -w     # write back to the file
 First the configuration is loaded the same way as in `check` before the components are built: an
 error in it is an error of the command. Then the text is tidied line by line: LF line endings, no
 trailing spaces, no blank lines at the start, no more than one blank line in a row, one newline
-at the end. Comments, key order, indentation and quotes stay as written: the YAML reader has no
-tree with comments and there is no writer, so the file is not rebuilt from scratch. If such an
+at the end. Comments, key order, indentation and quotes stay as written. If such an
 edit would change the content (spaces inside a `|` block scalar), the file is output as is with a
 `WARN` warning.
 
@@ -197,8 +196,8 @@ changed file is printed to stderr. A configuration from `stdin` cannot be writte
 | `generate wg-keypair` | WireGuard `PrivateKey:` and `PublicKey:` in base64 |
 | `generate password-hash` | An argon2id password hash in PHC format (`m=19456,t=2,p=1`, per OWASP), for `password_hash` in [`admin.users`](config/admin.md). From a terminal it asks for the password twice without echo; if stdin is not a terminal it takes the first line of stdin |
 
-The output matches `sing-box generate`; `mldsa65-keypair` matches `xray mldsa65`, and
-`password-hash` exists only in ours (sing-box has neither).
+The output matches `sing-box generate`; `mldsa65-keypair` matches `xray mldsa65`.
+`password-hash` has no counterpart in sing-box or Xray.
 
 ## `rule-set`
 
@@ -278,12 +277,12 @@ the routing table, the mark and the priorities; if it cannot be read, the defaul
 another ours process runs in the same network namespace, the command refuses. It needs
 `CAP_NET_ADMIN`. The former name `ours auto-nft clean` works the same way.
 
-`ours run` does the same at startup if it is the only one in the namespace, but only when its
-`inet ours` or `inet ours-tun` tables are left over: routing table 100 and the rule priorities may
-belong to the host or to sing-box. Rules at the `auto_route` priorities (9000…9010, 32768, which
-sing-box uses too) are removed at startup only by the `tun` inbound itself. Without a supervisor,
-a process killed by the kernel leaves the host and the LAN without network until the next start;
-the systemd unit is in [Installation](install.md#running-as-a-service).
+At startup `ours run`, if it is the only ours process in the namespace, does the same cleanup, but
+only when its `inet ours` or `inet ours-tun` tables are left over: otherwise routing table 100 and
+the rule priorities (9000…9010, 32768) may belong to the host or to sing-box. The `tun` inbound
+removes rules at its own priorities when it starts. Without a supervisor, a killed process leaves
+the host and the LAN without network until the next start; the
+[systemd unit](install.md#running-as-a-service) runs `ours clean` after every exit.
 
 ## `ours client`
 
@@ -317,8 +316,7 @@ immediately.
 - Links are for users of the `vless` (TCP, WebSocket, HTTPUpgrade, gRPC, HTTP, XHTTP; TLS and
   REALITY), `hysteria2` and `tuic` inbounds, in the format read by v2rayN, NekoBox, Hiddify and
   the link import of Xray/sing-box clients; `subscription` is the same links line by line in
-  base64. The host is `--host`, otherwise the certificate name (`tls.server_name`, except for
-  REALITY), otherwise the WAN address.
+  base64. The host is `--host`, otherwise the certificate name (`tls.sni`, except for REALITY), otherwise the WAN address.
 - With a `config_file` that cannot be written, `add` and `remove` end with the error
   `not writable … adding and removing clients is disabled`.
 
@@ -326,7 +324,7 @@ immediately.
 
 | Code | When |
 |---|---|
-| 0 | The command succeeded; for `run`, the process was stopped by a signal |
+| 0 | The command succeeded; for `run`, the process stopped cleanly on a signal |
 | 1 | Any error: wrong flags, an error loading or building the configuration, a failed start, a failed subscription download in `check --fetch` |
 | 2 | `ours` without a command: help on stderr |
 
@@ -349,9 +347,8 @@ FATAL config.yaml: 2:3: log.level: unknown level `loud`, expected one of: …
 
 ## Build features
 
-The binary is built from modules by features. If the configuration contains something this build
-does not have, loading ends with an error naming the feature, for example
-``inbound type `tuic` is not built in (feature `tuic-inbound`)``. Without the `api` feature the
-`--dashboard` flag makes the start fail, without `auto-nft` so does `auto_nft` on the `tproxy`
-inbound, without `clients` `ours client`, without `tools` `ours tools`, and without
-`rule-set-binary` and `rule-set-local` `ours rule-set`.
+A configuration that uses something this build leaves out fails with an error naming the feature,
+for example ``inbound type `tuic` is not built in (feature `tuic-inbound`)``. Commands and flags
+need these features: `--dashboard` needs `api`, `ours client` needs `clients`, `ours tools` needs
+`tools`, `ours rule-set` needs `rule-set-binary` and `rule-set-local`. How to choose features is in
+[Build your own](build.md).

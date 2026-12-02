@@ -59,9 +59,7 @@ OpenWrt), каталог конфигурации (`/etc/ours`) и нужно л
 | Другие архитектуры Linux (aarch64 musl, MIPS, ARMv7) | не проверяются: могут собраться, но ничего не обещано |
 
 Rust: 1.99 или новее (`rust-version` в `Cargo.toml`, проверяется этим toolchain); версия, на которой
-ведётся разработка, закреплена в `rust-toolchain.toml`. Минимальная версия поднимается, только
-когда это нужно изменению, и не выше стабильного релиза перед закреплённым; каждое поднятие
-записывается в [журнал изменений](../../../CHANGELOG.md).
+ведётся разработка, закреплена в `rust-toolchain.toml`.
 
 QUIC берётся из форка quinn 0.11, закреплённого в `[patch.crates-io]`, поэтому ours собирается
 только из git: `cargo install ours` из crates.io не сработает. Зачем форк и что в нём изменено —
@@ -69,8 +67,7 @@ QUIC берётся из форка quinn 0.11, закреплённого в `[
 
 ## Требования к ядру
 
-Проверяется на ядре 6.18; на более старых ядрах ours не проверялся. Что нужно отдельным
-возможностям:
+Разрабатывается на ядре 6.18. Что нужно отдельным возможностям:
 
 | Возможность | Что нужно от ядра и прав |
 |---|---|
@@ -123,27 +120,7 @@ cargo build -p ours --release --target aarch64-unknown-linux-gnu
 
 ## Сборка без лишних протоколов
 
-Каждый протокол, транспорт и подсистема — отдельная Cargo feature; по умолчанию собираются все, а
-inbound и outbound протокола собираются по отдельности. Что собирать, перечислено в `build.toml` в
-корне репозитория, там включено всё. Чтобы бинарь был меньше, скопируйте его, выключите (`false`)
-ненужное и соберите с ним:
-
-```sh
-cp build.toml router.toml   # например, только vless.outbound, mixed.inbound, direct.outbound
-python3 dist/build.py --config router.toml
-```
-
-`dist/build.py` запускает `cargo build -p ours --release --no-default-features --features ...` и
-передаёт остальные аргументы (`--target`, `--profile dist`) в cargo; `--print` вместо сборки
-печатает список features. Без Python features перечисляются вручную:
-
-```sh
-cargo build -p ours --release --no-default-features --features direct-outbound,mixed,vless-outbound,tls
-```
-
-Имена features — те же, что печатает `ours version`. Конфигурация, в которой есть не собранный
-протокол, не пройдёт `check` с ошибкой `... is not built in` и списком собранного. Подробности —
-[Сборка](../architecture/build.md).
+Как собрать без ненужных протоколов — в [Своей сборке](build.md).
 
 ## Установка
 
@@ -153,8 +130,8 @@ cargo build -p ours --release --no-default-features --features direct-outbound,m
 sudo install -m 755 target/release/ours /usr/local/bin/ours
 ```
 
-Права: порт ниже 1024 требует `CAP_NET_BIND_SERVICE`; `tproxy`, `redirect`, `tun` и `auto_nft`
-требуют `CAP_NET_ADMIN`; `dial.fwmark` — `CAP_NET_ADMIN` или `CAP_NET_RAW`, `dial.interface` на
+Права: порт ниже 1024 требует `CAP_NET_BIND_SERVICE`; `tun` и `auto_nft` требуют
+`CAP_NET_ADMIN`; `tproxy` и `dial.fwmark` — `CAP_NET_ADMIN` или `CAP_NET_RAW`; `dial.interface` на
 Linux до 5.7 — `CAP_NET_RAW`. Без них хватит прав обычного пользователя. `ours check`
 предупреждает, если конфигурации нужно то, чего у процесса нет; при запуске отказ называет нужную
 capability.
@@ -221,7 +198,7 @@ sudo systemctl reload ours   # перечитать конфигурацию (SI
 - `LimitNOFILE=1048576` — лимит открытых файлов. `ours run` и сам поднимает мягкий лимит до
   жёсткого при старте (как Go-рантайм), но жёсткий лимит задаёт только тот, кто запускает.
 
-Процесс работает от root: `tun`, `tproxy`, `redirect` и `auto_nft` требуют `CAP_NET_ADMIN`.
+Процесс работает от root: `tun`, `tproxy` и `auto_nft` нужен `CAP_NET_ADMIN`.
 
 ## Сервер и клиент
 

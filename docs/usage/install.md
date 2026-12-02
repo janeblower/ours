@@ -60,9 +60,7 @@ To read the script before running it, download `install.sh` and run `sh install.
 | Other Linux architectures (aarch64 musl, MIPS, ARMv7) | not checked: they may build, nothing is promised |
 
 Rust: 1.99 or newer (`rust-version` in `Cargo.toml`, checked with that toolchain); the version
-the repository is developed with is pinned in `rust-toolchain.toml`. The minimum is raised only
-when a change needs it, never past the stable release before the pinned one, and each raise is
-noted in the [changelog](../../CHANGELOG.md).
+the repository is developed with is pinned in `rust-toolchain.toml`.
 
 QUIC comes from a fork of quinn 0.11 pinned in `[patch.crates-io]`, so ours builds from git only:
 `cargo install ours` from crates.io does not work. Why the fork exists and what it changes:
@@ -70,7 +68,7 @@ QUIC comes from a fork of quinn 0.11 pinned in `[patch.crates-io]`, so ours buil
 
 ## Kernel requirements
 
-Tested on kernel 6.18; ours has not been tested on older kernels. What individual features need:
+Developed on kernel 6.18. What individual features need:
 
 | Feature | What it needs from the kernel and permissions |
 |---|---|
@@ -124,27 +122,7 @@ To check the build:
 
 ## Building without unneeded protocols
 
-Every protocol, transport and subsystem is a separate Cargo feature; all of them are built by
-default, and the inbound and outbound of a protocol build separately. What to build is listed in
-`build.toml` in the repository root, with everything on. For a smaller binary, copy it, set what
-you don't need to `false` and build with it:
-
-```sh
-cp build.toml router.toml   # e.g. only vless.outbound, mixed.inbound, direct.outbound
-python3 dist/build.py --config router.toml
-```
-
-`dist/build.py` runs `cargo build -p ours --release --no-default-features --features ...` and
-passes other arguments (`--target`, `--profile dist`) to cargo; `--print` prints the features
-instead. Without Python, list the features yourself:
-
-```sh
-cargo build -p ours --release --no-default-features --features direct-outbound,mixed,vless-outbound,tls
-```
-
-Feature names are the same as `ours version` prints. A configuration that uses a protocol that is
-not built in fails `check` with `... is not built in` and the list of what is built. Details are
-in [Build](../architecture/build.md).
+To leave out protocols you don't need, see [Build your own](build.md).
 
 ## Installing
 
@@ -154,8 +132,8 @@ The binary needs no other files; copy it into `PATH`:
 sudo install -m 755 target/release/ours /usr/local/bin/ours
 ```
 
-Permissions: a port below 1024 requires `CAP_NET_BIND_SERVICE`; `tproxy`, `redirect`, `tun` and
-`auto_nft` require `CAP_NET_ADMIN`; `dial.fwmark` requires `CAP_NET_ADMIN` or `CAP_NET_RAW`, and
+Permissions: a port below 1024 requires `CAP_NET_BIND_SERVICE`; `tun` and `auto_nft` require
+`CAP_NET_ADMIN`; `tproxy` and `dial.fwmark` require `CAP_NET_ADMIN` or `CAP_NET_RAW`;
 `dial.interface` on Linux before 5.7 requires `CAP_NET_RAW`. Without these an ordinary user is
 enough. `ours check` warns of what the configuration needs and the process lacks; at startup a
 refused operation names the capability it needs.
@@ -222,7 +200,7 @@ What matters in it:
 - `LimitNOFILE=1048576` — the open file limit. `ours run` itself raises the soft limit to the hard
   one at startup (as the Go runtime does), but only whoever starts the process sets the hard limit.
 
-The process runs as root: `tun`, `tproxy`, `redirect` and `auto_nft` require `CAP_NET_ADMIN`.
+The process runs as root: `tun`, `tproxy` and `auto_nft` need `CAP_NET_ADMIN`.
 
 ## Server and client
 
