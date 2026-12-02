@@ -181,6 +181,10 @@ html {
 }
 
 @media screen and (min-width: 76.25em) {
+  .md-nav--primary .md-nav__item--section .md-nav__item--section > .md-nav .md-nav__link {
+    margin-top: 0.3em;
+  }
+
   .md-nav--primary .md-nav__item--section .md-nav__item--section > .md-nav {
     margin-left: 0.1rem;
     padding-left: 0.6rem;
