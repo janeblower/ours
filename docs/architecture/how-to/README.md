@@ -22,8 +22,8 @@ the other instructions refer to it for the build and check steps.
 - A module talks to the kernel only through the `ours-api` contract (`Module`, `Provide`, services);
   a module may not depend on `ours-kernel` — see [Contract](../contract/README.md),
   [Layers](../layers.md).
-- Compatibility with sing-box 1.14.4 (and, for VLESS extensions, with Xray) — in on-the-wire behaviour;
-  the YAML format is our own. Differences are described in [differences](../differences/README.md).
+- Wire behaviour must match sing-box 1.14.4 (and Xray for VLESS extensions); the YAML format is
+  our own. Differences are described in [differences](../differences/README.md).
 - After a change — the minimal set of checks from [Checks](../testing.md): the crate's tests,
   `tests/layers.py`, `tests/features.py`, and for new network behaviour an E2E scenario that
   also passes on the reference (`PROXY=sing-box`).

@@ -2,8 +2,9 @@
 
 # Добавить модуль в бинарник
 
-Модуль — крейт `ours-mod-<имя>` в `modules/<группа>/<имя>`, описывающий себя константой
-`MODULE: ours_api::Module`. Ядро узнаёт о модулях только из списка `LIST` бинарника.
+Модуль описывает константа `ours_api::Module` в крейте `ours-mod-<имя>` в
+`modules/<группа>/<имя>`. У большинства крейтов она одна, `MODULE`; у крейта протокола их две,
+`INBOUND` и `OUTBOUND`. Ядро узнаёт о модулях только из списка `LIST` бинарника.
 
 ## 1. Крейт
 
@@ -29,11 +30,12 @@ pub const MODULE: ours_api::Module = ours_api::Module {
 ```
 
 - `name` уникален в бинарнике и совпадает с feature, которая включает модуль: по нему ошибка
-  конфигурации называет, какую feature включить (`not built in (feature `…`)`).
+  конфигурации называет, какую feature включить (`not built in (feature `…`)`). У протокола имена —
+  `<протокол>-inbound` и `<протокол>-outbound` (см. [Добавить протокол](protocol.md)).
 - `app/ours/build.rs` находит модули **текстом**: строка `const …: ours_api::Module =`
   (или `: Module =`) в `src/` крейта под `modules/`, и литералы `name:`, `key:`, `point:`,
-  `block:` внутри. Значит: `name` и ключи `Provide` — строковые литералы прямо в описании. Сейчас
-  каждый крейт описывает один модуль — `MODULE`.
+  `block:` внутри. Значит: `name` и ключи `Provide` — строковые литералы прямо в описании. Так крейт
+  может описать несколько модулей.
 - Варианты `Provide` и что они значат — [Контракт](../contract/README.md).
 
 ## 3. Feature и `LIST` бинарника
@@ -41,8 +43,9 @@ pub const MODULE: ours_api::Module = ours_api::Module {
 1. `app/ours/Cargo.toml`:
    - `[dependencies]`: `ours-mod-<имя> = { workspace = true, optional = true }`;
    - `[features]`: `<имя> = ["dep:ours-mod-<имя>", …]` — плюс features модулей, которые он
-     требует, если они сами отключаемы (`trojan = ["dep:ours-mod-trojan", "tls"]`,
-     `dns = ["dep:ours-mod-dns", "router"]`);
+     требует, если они сами отключаемы (`trojan-inbound = ["dep:ours-mod-trojan", "tls"]`,
+     `dns = ["dep:ours-mod-dns", "router"]`); у протокола есть и общая feature,
+     `trojan = ["trojan-inbound", "trojan-outbound"]`;
    - добавить `<имя>` в `default`, если модуль должен быть в обычной сборке.
 2. `app/ours/src/modules.rs`, массив `LIST`:
 
@@ -56,18 +59,12 @@ pub const MODULE: ours_api::Module = ours_api::Module {
 
 ## 4. Что проверяется само
 
-- **Компиляция** — `const _: () = assert!(requires_are_listed(LIST), …)` в `modules.rs`:
-  feature, включающая модуль без требуемого, не собирается. Так `tests/features.py` ловит
-  неверные `[features]`.
-- **`Modules::new`** (тест `the_list_is_sound` и старт бинарника): имена и ключи уникальны,
-  требуемые модули есть, точка, которую расширяют (`Provide::Extension`/`Provide::Block`),
-  открыта модулем, который в `requires`; нет циклов; ровно один `Dispatcher`.
+Проверки `requires` (const-проверка, `Modules::new`, `a_module_requires_…`, `tests/features.py`)
+перечислены в [`requires`](../contract/requires.md#как-проверяется). Кроме них:
+
+- **`Modules::new`**: имена и ключи уникальны; ровно один `Dispatcher`.
 - **`every_module_of_the_workspace_is_listed_or_left_out_by_its_feature`**: модуль либо в
-  `LIST` с тем же набором слотов, что нашёл `build.rs`, либо выключен feature с его именем.
-  Модуль без feature и не в `LIST` — ошибка теста.
-- **`a_module_requires_the_modules_its_crate_depends_on`**: если `[dependencies]` крейта
-  модуля содержат крейт другого модуля, тот должен быть в `requires` (необязательная
-  зависимость — только когда её модуль в сборке).
+  `LIST` со слотами, которые нашёл `build.rs`, либо выключен feature с его именем.
 - **`omitted_inbound_…`/`omitted_outbound_…`**: тип, выключенный feature, отклоняется
   загрузчиком с `not built in` и списком доступных.
 

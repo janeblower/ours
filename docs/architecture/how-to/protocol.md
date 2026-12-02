@@ -3,7 +3,7 @@ English | [Русский](../../ru/architecture/how-to/protocol.md)
 # Add a protocol (inbound and/or outbound)
 
 Models: `modules/protocols/block` (an outbound in 50 lines), `modules/protocols/socks` (inbound and
-outbound with a `dial` block), `modules/protocols/trojan` (plus the `tls` and `transport` blocks).
+outbound; the outbound takes a `dial` block), `modules/protocols/trojan` (plus the `tls` and `transport` blocks).
 First — the crate and build steps from [module.md](module.md).
 
 ## 1. Options
@@ -14,15 +14,15 @@ First — the crate and build steps from [module.md](module.md).
 
 ```rust
 #[derive(Options, Clone, Debug, Default, PartialEq)]
-pub struct SocksInboundOptions {
+pub struct TrojanInboundOptions {
     #[config(flatten)]
     pub listen: ListenOptions,
-    pub users: Vec<User>,
+    pub users: Vec<TrojanUser>,
     // ...
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
-pub struct SOCKSOutboundOptions {
+pub struct TrojanOutboundOptions {
     #[config(flatten)]
     pub dialer: DialerOptions,
     #[config(flatten)]
@@ -39,7 +39,8 @@ An entity's protocol block is decoded by the ready functions of `ours_config`
 (`crates/config/src/blocks.rs`):
 
 - `listener::<T>` — for an inbound: the address `listen: host:port` is split into `listen` +
-  `listen_port`, the shared listening members are checked;
+  `listen_port`, the shared listening members take their native names, and sing-box fields that
+  rule actions replace are an error;
 - `listener_with_users::<T>` — the same for an inbound with `users` that it can change on the fly
   (`hot_changed`): `users` are not part of the cold form, and changing them does not rebuild the inbound;
 - `dialer::<T>` — for an outbound: `server: host:port` → `server` + `server_port`,
@@ -64,18 +65,35 @@ An entity's protocol block is decoded by the ready functions of `ours_config`
 - Factories have the type `fn(tag, &Blocks, &Context) -> Result<Arc<dyn …>, String>`; the options —
   `blocks.protocol::<T>()?`.
 
-## 4. `MODULE`
+## 4. `INBOUND` and `OUTBOUND`
+
+A protocol crate describes each side as its own module, so a build can take only one of them.
+The side left out of `LIST` is not referenced, and LTO drops its code. A protocol with only one
+side (`block`, `tun`, `tproxy`) keeps a single `MODULE`.
 
 ```rust
-pub const MODULE: ours_api::Module = ours_api::Module {
-    name: "trojan",
-    requires: &["dial", "tls", "transport"],
+#[cfg(feature = "mux")]
+const REQUIRES: &[&str] = &["dial", "tls", "transport", "mux"];
+#[cfg(not(feature = "mux"))]
+const REQUIRES: &[&str] = &["dial", "tls", "transport"];
+// BLOCKS and OUTBOUND_BLOCKS add "mux" the same way.
+
+pub const INBOUND: ours_api::Module = ours_api::Module {
+    name: "trojan-inbound",
+    requires: REQUIRES,
     provides: &[
-        ours_api::Provide::Blocks { section: "inbounds", key: "trojan", blocks: &["tls", "transport"] },
-        ours_api::Provide::Blocks { section: "outbounds", key: "trojan", blocks: &["tls", "transport", "dial"] },
+        ours_api::Provide::Blocks { section: "inbounds", key: "trojan", blocks: BLOCKS },
         ours_api::Provide::Schema { name: "inbounds.trojan", schema: |_| ours_config::schema::inbound::<options::TrojanInboundOptions>() },
-        ours_api::Provide::Inbound { key: "trojan", decode: ours_config::listener_with_users::<options::TrojanInboundOptions>,
-            build: |tag, blocks, _cx| build_inbound(tag, blocks.protocol()?, blocks) },
+        ours_api::Provide::Inbound { key: "trojan", decode: decode_inbound,
+            build: |tag, blocks, cx| build_inbound(tag, blocks.protocol()?, blocks, cx.services) },
+    ],
+};
+
+pub const OUTBOUND: ours_api::Module = ours_api::Module {
+    name: "trojan-outbound",
+    requires: REQUIRES,
+    provides: &[
+        ours_api::Provide::Blocks { section: "outbounds", key: "trojan", blocks: OUTBOUND_BLOCKS },
         ours_api::Provide::Schema { name: "outbounds.trojan", schema: |_| ours_config::schema::outbound::<options::TrojanOutboundOptions>() },
         ours_api::Provide::Outbound { key: "trojan", decode: ours_config::dialer::<options::TrojanOutboundOptions>,
             build: |tag, blocks, cx| build_outbound(tag, blocks.protocol()?, blocks, cx) },
@@ -83,6 +101,9 @@ pub const MODULE: ours_api::Module = ours_api::Module {
 };
 ```
 
+- `name` — `<protocol>-inbound`/`<protocol>-outbound`, the names of the binary's features.
+- `requires` and the blocks depend on the crate's own `mux` feature: the binary turns it on with
+  any `mux-*` feature (`ours-mod-trojan?/mux-smux`), and only then do the sides need the `mux` module.
 - `key` — the key of the protocol block in YAML (`outbounds: { name: { trojan: {...} } }`) and the type in
   sing-box.
 - `Provide::Blocks` — which other blocks the entity accepts (`tls`, `transport`, `dial`, `mux`).
@@ -95,7 +116,16 @@ pub const MODULE: ours_api::Module = ours_api::Module {
 
 ## 5. Outside the module
 
-- The binary: the `<protocol>` feature (with `"tls"` if TLS is needed) and a line in `LIST` — [module.md](module.md).
+- The binary ([module.md](module.md)): the features `<protocol>-inbound` and `<protocol>-outbound`
+  (each with `"tls"` if TLS is needed), an umbrella `<protocol> = ["<protocol>-inbound",
+  "<protocol>-outbound"]`, and two lines in `LIST`:
+
+  ```rust
+  #[cfg(feature = "trojan-inbound")]
+  ours_mod_trojan::INBOUND,
+  #[cfg(feature = "trojan-outbound")]
+  ours_mod_trojan::OUTBOUND,
+  ```
 - Subscriptions: for a server of this protocol to be imported, the protocol must be in `PROTOCOLS`
   (`modules/config/subscriptions/src/lib.rs`), and the formats must be able to read it
   ([subscription-format.md](subscription-format.md)).
@@ -107,6 +137,7 @@ pub const MODULE: ours_api::Module = ours_api::Module {
   `ours_kernel::Instance`; the port — `ours_testkit::free_port()`. The model is
   `modules/protocols/socks/tests/socks.rs`.
 - Compatibility with sing-box in both directions — `tests/interop/protocols_singbox.py` (the pair
-  description in `tests/interop/pair.py`) and benchlab `--mode compat`.
+  description in `tests/interop/pair.py`) and the compatibility matrix of the external `benchlab` harness
+  ([Benchmarks](../testing/benchmarks.md)).
 - An E2E scenario `tests/e2e/scenarios/<name>/` — `check.sh`, `ours.yaml`, `sing-box.json`;
   it must pass with `PROXY=sing-box` and `PROXY=ours` — see [E2E](../testing/e2e.md).

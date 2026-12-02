@@ -50,12 +50,17 @@ ours_codec::Result<Decoded>` (`ours_api::config::SectionDecoder`). Нативн�
 - Переиспользование при reload: `build.plan.change(&ComponentId::singleton(ComponentKind::Ntp))`
   — `None`, если план секцию не изменил (`Ntp::reusable`).
 
-## 4. Вне модуля — что сейчас задано руками
+## 4. Вне модуля
 
 1. **Загрузчик.** Список секций верхнего уровня не выводится из модулей:
    - `TOP_LEVEL` в `crates/native-config/src/entity.rs` задаёт допустимые ключи и их порядок в схеме.
-   - Загрузчик вызывает `section` в несколько этапов. Декодер должен вызываться на этапе, к которому
-     уже доступны сущности и секции, которые он читает.
+   - Загрузчик декодирует секции в несколько этапов. Ключ добавляют в этап, входы которого
+     читает декодер:
+     - до сущностей: список ключей в `crates/native-config/src/entity.rs`, который начинается с
+       `log` (`log`, `certificate`, `ntp`, `network_namespaces`, `http_clients`, `adblock`);
+     - после сущностей и их проверок: список с `cache`, `reload`, `runtime`, `admin` в том же
+       файле;
+     - `route` и `route.rules` декодируются в `rules.rs`, `dns` — в `dns.rs`.
 2. **Бинарник.** Feature и `LIST` — [module.md](module.md). Если секция задана, а модуль не
    собран, загрузчик ответит `` `<key>` is not built in (feature `<module>`) `` — имя берётся
    из таблицы `build.rs`.

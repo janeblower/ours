@@ -10,7 +10,7 @@ point belongs to the `transport` module (`modules/transports/transport`).
 ## How the point works
 
 - The `transport` module opens the point: `Provide::Point("transport")`
-  (`crates/transport-api/src/variant.rs`). It also defines the interface:
+  (`modules/transports/transport/src/lib.rs`). The interface is in `crates/transport-api`:
   `ClientTransport::connect`, `ServerTransport::accept`, `Setup` (what is known at build time),
   `Request` (what is known about the connection), `Caps` (what the transport carries; currently `Caps::STREAM`).
 - A transport module adds a **variant of the `transport` block** — `Provide::Block { block:
@@ -65,8 +65,7 @@ tasks. The protocol or mux handles protocol datagrams.
    };
    ```
 
-   `variant::decode` decodes the options and stores in the block a `Configured` — the closures that build the
-   client and the server.
+   How `variant::decode` and `Configured` work — [Points and extensions](../contract/points.md).
 5. The binary: the feature `transport-<name> = ["dep:ours-mod-transport-<name>"]`, a line in `LIST` under `#[cfg(feature =
    "transport-<name>")]`.
 6. The kind's JSON Schema — the module's part `Provide::Schema { name: "transport.<name>" }` (example

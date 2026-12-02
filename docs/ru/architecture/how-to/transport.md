@@ -10,7 +10,7 @@
 ## Как устроена точка
 
 - Модуль `transport` открывает точку: `Provide::Point("transport")`
-  (`crates/transport-api/src/variant.rs`). Он же определяет интерфейс:
+  (`modules/transports/transport/src/lib.rs`). Интерфейс — в `crates/transport-api`:
   `ClientTransport::connect`, `ServerTransport::accept`, `Setup` (что известно при сборке),
   `Request` (что известно о соединении), `Caps` (что транспорт несёт; сейчас `Caps::STREAM`).
 - Модуль транспорта добавляет **вариант блока** `transport` — `Provide::Block { block:
@@ -64,8 +64,7 @@
    };
    ```
 
-   `variant::decode` декодирует опции и сохраняет в блоке `Configured` — замыкания сборки
-   клиента и сервера.
+   Как работают `variant::decode` и `Configured` — [Точки и расширения](../contract/points.md).
 5. Бинарник: feature `transport-<имя> = ["dep:ours-mod-transport-<имя>"]`, строка в `LIST` под `#[cfg(feature =
    "transport-<имя>")]`.
 6. JSON Schema вида — часть `Provide::Schema { name: "transport.<имя>" }` модуля (пример

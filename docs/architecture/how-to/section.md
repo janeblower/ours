@@ -50,12 +50,17 @@ A section does nothing by itself: it is taken by the module's unit — `Provide:
 - Reuse on reload: `build.plan.change(&ComponentId::singleton(ComponentKind::Ntp))`
   — `None` if the plan did not change the section (`Ntp::reusable`).
 
-## 4. Outside the module — what is currently set by hand
+## 4. Outside the module
 
 1. **The loader.** The list of top-level sections is not derived from the modules:
    - `TOP_LEVEL` in `crates/native-config/src/entity.rs` sets the accepted keys and their schema order.
-   - The loader calls `section` in phases. Place a decoder in the phase where the entities and
-     other sections it reads are available.
+   - The loader decodes sections in phases. Add the key to the phase whose inputs the decoder
+     reads:
+     - before the entities: the key list in `crates/native-config/src/entity.rs` that starts with
+       `log` (`log`, `certificate`, `ntp`, `network_namespaces`, `http_clients`, `adblock`);
+     - after the entities and their checks: the list with `cache`, `reload`, `runtime`, `admin` in
+       the same file;
+     - `route` and `route.rules` are decoded in `rules.rs`, `dns` in `dns.rs`.
 2. **The binary.** Feature and `LIST` — [module.md](module.md). If the section is set but the module is not
    built in, the loader answers `` `<key>` is not built in (feature `<module>`) `` — the name is taken
    from the `build.rs` table.

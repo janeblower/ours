@@ -3,7 +3,7 @@
 # Добавить протокол (inbound и/или outbound)
 
 Образцы: `modules/protocols/block` (outbound в 50 строк), `modules/protocols/socks` (inbound и
-outbound с блоком `dial`), `modules/protocols/trojan` (плюс блоки `tls` и `transport`).
+outbound; outbound принимает блок `dial`), `modules/protocols/trojan` (плюс блоки `tls` и `transport`).
 Сначала — шаги крейта и сборки из [module.md](module.md).
 
 ## 1. Опции
@@ -14,15 +14,15 @@ outbound с блоком `dial`), `modules/protocols/trojan` (плюс блок�
 
 ```rust
 #[derive(Options, Clone, Debug, Default, PartialEq)]
-pub struct SocksInboundOptions {
+pub struct TrojanInboundOptions {
     #[config(flatten)]
     pub listen: ListenOptions,
-    pub users: Vec<User>,
+    pub users: Vec<TrojanUser>,
     // ...
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
-pub struct SOCKSOutboundOptions {
+pub struct TrojanOutboundOptions {
     #[config(flatten)]
     pub dialer: DialerOptions,
     #[config(flatten)]
@@ -39,7 +39,8 @@ pub struct SOCKSOutboundOptions {
 (`crates/config/src/blocks.rs`):
 
 - `listener::<T>` — для inbound: адрес `listen: host:port` разбирается в `listen` +
-  `listen_port`, общие члены прослушивания проверяются;
+  `listen_port`, общие члены прослушивания получают родные имена, а поля sing-box, которые
+  заменили действия правил, — ошибка;
 - `listener_with_users::<T>` — то же для inbound'а с `users`, которые он умеет менять на лету
   (`hot_changed`): `users` не входят в холодную форму, их смена не пересобирает inbound;
 - `dialer::<T>` — для outbound: `server: host:port` → `server` + `server_port`,
@@ -64,18 +65,35 @@ pub struct SOCKSOutboundOptions {
 - Фабрики имеют тип `fn(tag, &Blocks, &Context) -> Result<Arc<dyn …>, String>`; опции —
   `blocks.protocol::<T>()?`.
 
-## 4. `MODULE`
+## 4. `INBOUND` и `OUTBOUND`
+
+Крейт протокола описывает каждую сторону отдельным модулем, чтобы сборка могла взять только одну.
+На сторону, которой нет в `LIST`, ничто не ссылается, и LTO выбрасывает её код. Протокол с одной
+стороной (`block`, `tun`, `tproxy`) обходится одной константой `MODULE`.
 
 ```rust
-pub const MODULE: ours_api::Module = ours_api::Module {
-    name: "trojan",
-    requires: &["dial", "tls", "transport"],
+#[cfg(feature = "mux")]
+const REQUIRES: &[&str] = &["dial", "tls", "transport", "mux"];
+#[cfg(not(feature = "mux"))]
+const REQUIRES: &[&str] = &["dial", "tls", "transport"];
+// BLOCKS и OUTBOUND_BLOCKS добавляют "mux" так же.
+
+pub const INBOUND: ours_api::Module = ours_api::Module {
+    name: "trojan-inbound",
+    requires: REQUIRES,
     provides: &[
-        ours_api::Provide::Blocks { section: "inbounds", key: "trojan", blocks: &["tls", "transport"] },
-        ours_api::Provide::Blocks { section: "outbounds", key: "trojan", blocks: &["tls", "transport", "dial"] },
+        ours_api::Provide::Blocks { section: "inbounds", key: "trojan", blocks: BLOCKS },
         ours_api::Provide::Schema { name: "inbounds.trojan", schema: |_| ours_config::schema::inbound::<options::TrojanInboundOptions>() },
-        ours_api::Provide::Inbound { key: "trojan", decode: ours_config::listener_with_users::<options::TrojanInboundOptions>,
-            build: |tag, blocks, _cx| build_inbound(tag, blocks.protocol()?, blocks) },
+        ours_api::Provide::Inbound { key: "trojan", decode: decode_inbound,
+            build: |tag, blocks, cx| build_inbound(tag, blocks.protocol()?, blocks, cx.services) },
+    ],
+};
+
+pub const OUTBOUND: ours_api::Module = ours_api::Module {
+    name: "trojan-outbound",
+    requires: REQUIRES,
+    provides: &[
+        ours_api::Provide::Blocks { section: "outbounds", key: "trojan", blocks: OUTBOUND_BLOCKS },
         ours_api::Provide::Schema { name: "outbounds.trojan", schema: |_| ours_config::schema::outbound::<options::TrojanOutboundOptions>() },
         ours_api::Provide::Outbound { key: "trojan", decode: ours_config::dialer::<options::TrojanOutboundOptions>,
             build: |tag, blocks, cx| build_outbound(tag, blocks.protocol()?, blocks, cx) },
@@ -83,6 +101,9 @@ pub const MODULE: ours_api::Module = ours_api::Module {
 };
 ```
 
+- `name` — `<протокол>-inbound`/`<протокол>-outbound`, имена features бинарника.
+- `requires` и блоки зависят от собственной feature крейта `mux`: бинарник включает её любой из
+  `mux-*` (`ours-mod-trojan?/mux-smux`), и только тогда сторонам нужен модуль `mux`.
 - `key` — ключ протокольного блока в YAML (`outbounds: { name: { trojan: {...} } }`) и тип в
   sing-box.
 - `Provide::Blocks` — какие ещё блоки сущность принимает (`tls`, `transport`, `dial`, `mux`).
@@ -95,7 +116,16 @@ pub const MODULE: ours_api::Module = ours_api::Module {
 
 ## 5. Вне модуля
 
-- Бинарник: feature `<протокол>` (с `"tls"`, если нужен TLS) и строка в `LIST` — [module.md](module.md).
+- Бинарник ([module.md](module.md)): features `<протокол>-inbound` и `<протокол>-outbound`
+  (каждая с `"tls"`, если нужен TLS), общая `<протокол> = ["<протокол>-inbound",
+  "<протокол>-outbound"]` и две строки в `LIST`:
+
+  ```rust
+  #[cfg(feature = "trojan-inbound")]
+  ours_mod_trojan::INBOUND,
+  #[cfg(feature = "trojan-outbound")]
+  ours_mod_trojan::OUTBOUND,
+  ```
 - Подписки: чтобы сервер этого протокола импортировался, протокол должен быть в `PROTOCOLS`
   (`modules/config/subscriptions/src/lib.rs`), а форматы — уметь его читать
   ([subscription-format.md](subscription-format.md)).
@@ -107,6 +137,7 @@ pub const MODULE: ours_api::Module = ours_api::Module {
   `ours_kernel::Instance`; порт — `ours_testkit::free_port()`. Образец —
   `modules/protocols/socks/tests/socks.rs`.
 - Совместимость с sing-box в обе стороны — `tests/interop/protocols_singbox.py` (описание
-  пары в `tests/interop/pair.py`) и benchlab `--mode compat`.
+  пары в `tests/interop/pair.py`) и матрица совместимости внешнего стенда `benchlab`
+  ([Бенчмарки](../testing/benchmarks.md)).
 - E2E-сценарий `tests/e2e/scenarios/<имя>/` — `check.sh`, `ours.yaml`, `sing-box.json`,
   должен проходить с `PROXY=sing-box` и `PROXY=ours` — см. [E2E](../testing/e2e.md).

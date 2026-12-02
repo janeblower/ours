@@ -13,7 +13,8 @@ at load time.
   1. the whole content may be in base64 (`decode_base64`) — any format, not only a list of
      links;
   2. empty (`""`, `[]`, `{}`) — `Error::Empty`;
-  3. the readers from `READERS` in order; the first that returns `Some(Collected)` decides;
+  3. the readers from `READERS` in order; the first that returns `Some(Collected)` decides; if none
+     does, `Error::Unrecognized`;
   4. `finish` drops servers of protocols not in `PROTOCOLS` or not built into the binary
      (`supported`), then chains with a dropped link (`dials through a server that could
      not be imported`); nothing left — `Error::NoneImported` with the first reason.
