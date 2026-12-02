@@ -9,10 +9,10 @@
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
-| `endpoints` | **частично**: только `wireguard` | `TOP_LEVEL`, `Provide::Endpoint` | низкий приоритет: Tailscale, OpenConnect, OpenVPN |
-| `services`: `ssm-api`, `resolved`, `derp`, `hysteria2-realm`, `ccm`, `ocm`, `oom-killer`, `usbip` | **нет** | `TOP_LEVEL` | `ssm-api`, `resolved`, `derp`, realm — низкий приоритет; `ccm`/`ocm` (прокси для Claude Code/Codex), `usbip`, `oom-killer` — мусор для прокси-ядра роутера |
+| `endpoints` | **частично**: только `wireguard` | `TOP_LEVEL`, `Provide::Endpoint` | редко нужно: Tailscale, OpenConnect, OpenVPN |
+| `services`: `ssm-api`, `resolved`, `derp`, `hysteria2-realm`, `ccm`, `ocm`, `oom-killer`, `usbip` | **нет** | `TOP_LEVEL` | `ssm-api`, `resolved`, `derp`, realm — редко нужно; `ccm`/`ocm` (прокси для Claude Code/Codex), `usbip`, `oom-killer` — мусор для прокси-ядра роутера |
 | `certificate_providers` (ACME, Tailscale, Cloudflare Origin CA) | **нет** | `TOP_LEVEL` | см. [tls.md](tls.md) |
-| `experimental.clash_api`, `experimental.v2ray_api` | **нет**: ``experimental: `clash_api` is not supported`` | `crates/native-config/src/version.rs` (`experimental`) | `clash_api` — сделать, если нужны сторонние панели (yacd/metacubexd); `v2ray_api` (статистика по gRPC) — низкий приоритет. Своё управление — Admin API (`app/ui`) |
+| `experimental.clash_api`, `experimental.v2ray_api` | **нет**: ``experimental: `clash_api` is not supported`` | `crates/native-config/src/version.rs` (`experimental`) | `clash_api` — сделать, если нужны сторонние панели (yacd/metacubexd); `v2ray_api` (статистика по gRPC) — редко нужно. Своё управление — Admin API (`app/ui`) |
 | `log` | **есть** | `app/ours/src/log.rs` | — |
 | `subscriptions`, `groups`, `rule_sets`, `reload` | **сверх эталона** | — | — |
 
@@ -27,7 +27,7 @@
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
-| `network_namespaces` с `type: unshare` | **нет** | `modules/system/dial/src/lib.rs` (`network_namespaces`) | низкий приоритет |
+| `network_namespaces` с `type: unshare` | **нет** | `modules/system/dial/src/lib.rs` (`network_namespaces`) | редко нужно |
 | `dial.protect_path` | **нет** | `modules/system/dial/src/block.rs` (`decode`) | платформа (Android VpnService) |
 | `dial.domain_strategy`, `dial.domain_resolver` | **иначе**: отказ с указанием на `dns.rules` с условием `outbound` | `modules/system/dial/src/block.rs` (`decode`) | — (дизайн, см. [design.md](design.md)) |
 | Перебор адресов домена при `dial` | **иначе**: RFC 8305 (чередование семейств, попытка каждые `fallback_delay`, по умолчанию 250 мс) вместо `DialParallel` эталона (семейство целиком, второе через 300 мс) | `modules/system/dial/src/lib.rs` (`connect_staggered`) | — |
@@ -52,7 +52,7 @@
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
-| `generate ech-keypair`, `tls-keypair`, `vapid-keypair`; `tools synctime`, `networkquality`, `stun`; `rule-set format`, `rule-set merge`, `rule-set upgrade`; `merge` | **нет** | `app/ours/src/cli.rs` | `merge` — противоречит одному файлу; остальное — низкий приоритет |
+| `generate ech-keypair`, `tls-keypair`, `vapid-keypair`; `tools synctime`, `networkquality`, `stun`; `rule-set format`, `rule-set merge`, `rule-set upgrade`; `merge` | **нет** | `app/ours/src/cli.rs` | `merge` — противоречит одному файлу; остальное — редко нужно |
 | `tools fetch` | **иначе**: только HTTP/1.1, без `http3://` | `app/ours/src/tools.rs` | — |
 | `rule-set convert` | **сверх эталона**: `-t dat --category` — категории `geosite.dat`/`geoip.dat` в `.srs` | `app/ours/src/rule_set.rs` | — |
 | `format` | **иначе**: только пробелы и пустые строки YAML, см. [config-format.md](config-format.md) | `app/ours/src/format.rs` | — |

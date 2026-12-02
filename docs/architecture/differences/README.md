@@ -16,7 +16,7 @@ documentation is in [`docs/usage`](../../usage/README.md).
 | What | A field, type or function of the reference |
 | Status | **no** — refused at load or build time; **partial** — does not work fully; **silent** — accepted and ignored, at most with a warning; **different** — done differently, deliberately or by necessity; **present** — works as in the reference; **beyond the reference** — the reference does not have it |
 | Where | The file and, if it matters, the function with the refusal or the omission (paths from the repository root) |
-| Verdict | **do** — unfinished; **low priority** — unfinished, rarely needed; **junk** — outdated or meaningless for us, with the reason; **platform** — not Linux; **—** — nothing to do, the reason in parentheses (**— (design)** — see [design](design.md)) |
+| Verdict | **missing** — not done yet; **rarely needed** — not done, and seldom asked for; **junk** — outdated or meaningless for us, with the reason; **platform** — not Linux; **—** — nothing to do, the reason in parentheses (**— (design)** — see [design](design.md)) |
 
 Refusals are worded uniformly in the code, which makes them easy to search for:
 `not implemented yet` (a gap), `is not supported` (not planned or impossible),

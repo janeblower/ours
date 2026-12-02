@@ -9,9 +9,9 @@
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
-| `quic` (V2Ray QUIC transport) | **нет** | вида `transport.quic` нет; расширение `quic` в `modules/transports/transport` — диалер XHTTP поверх HTTP/3, а не V2Ray QUIC transport; в подписках — `unsupported QUIC transport` (`modules/config/subscriptions/src/links.rs`) | низкий приоритет: в Xray удалён, в подписках редок |
+| `quic` (V2Ray QUIC transport) | **нет** | вида `transport.quic` нет; расширение `quic` в `modules/transports/transport` — диалер XHTTP поверх HTTP/3, а не V2Ray QUIC transport; в подписках — `unsupported QUIC transport` (`modules/config/subscriptions/src/links.rs`) | редко нужно: в Xray удалён, в подписках редок |
 | `grpc` | есть: поверх своего h2, с `grpc-status` в трейлерах и ответами grpc-go на чужие запросы; свой предел длины сообщения (16 МиБ); клиент шлёт `User-Agent: grpc-go/1.48.0` | `modules/transports/grpc`, `crates/proto/src/h2/grpc.rs` | — |
-| `grpc` клиент: сжатие своих сообщений, `multiMode` | **нет**: принимаем сжатые gzip и `TunMulti`, сами шлём несжатые в `Tun` | `crates/proto/src/h2/grpc.rs` | низкий приоритет |
+| `grpc` клиент: сжатие своих сообщений, `multiMode` | **нет**: принимаем сжатые gzip и `TunMulti`, сами шлём несжатые в `Tun` | `crates/proto/src/h2/grpc.rs` | редко нужно |
 | `http` | есть (h2 с TLS, h1 без) | `modules/transports/http` | — |
 | `ws` (с early data), `httpupgrade` | есть | `modules/transports/ws`, `httpupgrade` | — |
 | `User-Agent` клиентов `ws` и `httpupgrade` | **иначе**: под `utls` — браузера того же отпечатка и версии (`random`/`randomized` — выбранного), без `utls` — `Go-http-client/1.1`, как у sing-box; sing-box шлёт Go-шный и с отпечатком Chrome. Прочих браузерных заголовков (`Origin`, `Accept-Language`, `Sec-WebSocket-Extensions`) нет, порядок — Go | `libs/tls13/src/presets.rs` (`user_agent`), `Setup::browser` | — |
@@ -22,9 +22,9 @@
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
 | Ответы сервера на чужие запросы (другой путь, хост, метод, не HTTP) | **есть**: как у Go `net/http` эталона: стандартная фраза, `Date`, `Content-Length: 0`, соединение остаётся для следующего запроса; на пути `ws` — тексты gobwas/ws | `crates/proto/src/http1.rs` (`serve`, `refuse`) | — |
-| То же: тело отказанного запроса | **иначе**: `chunked` и тело больше 256 КиБ закрывают соединение (`Connection: close`); Go пропускает до 256 КиБ и `chunked` | там же | низкий приоритет |
-| То же: голова длиннее 64 КиБ, строки с одним `\n` | **иначе**: соединение закрывается молча; Go отвечает `431` и принимает `\n` | там же | низкий приоритет |
-| То же в HTTP/2 | **иначе**: поля как у Go (`content-length`, `date`); кодирование HPACK (индексация, Huffman) — своё | `modules/transports/http`, `xhttp` | низкий приоритет |
+| То же: тело отказанного запроса | **иначе**: `chunked` и тело больше 256 КиБ закрывают соединение (`Connection: close`); Go пропускает до 256 КиБ и `chunked` | там же | редко нужно |
+| То же: голова длиннее 64 КиБ, строки с одним `\n` | **иначе**: соединение закрывается молча; Go отвечает `431` и принимает `\n` | там же | редко нужно |
+| То же в HTTP/2 | **иначе**: поля как у Go (`content-length`, `date`); кодирование HPACK (индексация, Huffman) — своё | `modules/transports/http`, `xhttp` | редко нужно |
 
 ## Транспорты Xray
 
@@ -34,18 +34,18 @@
 | XHTTP packet-up: пауза `scMinPostsIntervalMs` по умолчанию | **иначе**: пропускается, когда в очереди уже полный запрос; заданная явно соблюдается всегда | `modules/transports/xhttp/src/client.rs` (`Posts::run`) | — (у Xray выгрузка упирается в 1 МБ на 30 мс, ~270 Мбит/с на соединение) |
 | XHTTP `scStreamUpServerSecs`, `serverMaxHeaderBytes`, `trustedXForwardedFor`, `congestionController`, `cwnd`, `h2Params` | **молча** в подписках (серверные или QUIC-параметры) | `modules/config/subscriptions/src/xhttp.rs` (`IGNORED`) | — |
 | XHTTP диапазоны (`xPaddingBytes`, `uplinkChunkSize`, `sessionIDLength` и др. как `from-to`) | **иначе**: одно значение; из подписки берётся нижняя граница (у `sessionIDLength` — верхняя) | там же | — |
-| XHTTP сервер: паддинг в ответе `stream-up` раз в `scStreamUpServerSecs` | **нет**: ответ без тела до конца отправки | `modules/transports/xhttp/src/server.rs` | низкий приоритет: клиенты Xray его не ждут |
-| XHTTP HTTP/3 и `download` у `trojan` | **нет**: только у `vless` | `modules/protocols/vless/src/connector.rs` | низкий приоритет: по запросу |
-| RAW/TCP с `header.type: http` | **частично**: без TLS читается, поверх TLS — `unsupported TCP header over TLS: http` | `modules/config/subscriptions/src/links.rs`, `xray.rs` | низкий приоритет |
-| mKCP | **нет** | — | низкий приоритет: в подписках редок |
+| XHTTP сервер: паддинг в ответе `stream-up` раз в `scStreamUpServerSecs` | **нет**: ответ без тела до конца отправки | `modules/transports/xhttp/src/server.rs` | редко нужно: клиенты Xray его не ждут |
+| XHTTP HTTP/3 и `download` у `trojan` | **нет**: только у `vless` | `modules/protocols/vless/src/connector.rs` | редко нужно: по запросу |
+| RAW/TCP с `header.type: http` | **частично**: без TLS читается, поверх TLS — `unsupported TCP header over TLS: http` | `modules/config/subscriptions/src/links.rs`, `xray.rs` | редко нужно |
+| mKCP | **нет** | — | редко нужно: в подписках редок |
 | `domainsocket`, `quic` | **нет** | — | мусор: удалены в Xray |
-| XDRIVE (туннель через Google Drive или шаблонный HTTP-бэкенд) | **нет** | — | низкий приоритет: появился в v26.9.30 |
-| `masque` (CONNECT-IP как транспорт) | **нет** | — | низкий приоритет, вместе с endpoint'ами MASQUE (см. [protocols.md](protocols.md)) |
-| `finalmask` (`sudoku`, `header-*`, `mkcp-*`, `salamander` вне Hysteria 2, `xdns`, `xicmp`, `xmc`, `udpHop`, `realm`) | **нет**; `fragment`, `noise` — **молча** | `modules/config/subscriptions/src/common.rs` (`masks`) | `fragment` — сделать через TLS-фрагментацию; остальное — низкий приоритет |
+| XDRIVE (туннель через Google Drive или шаблонный HTTP-бэкенд) | **нет** | — | редко нужно: появился в v26.9.30 |
+| `masque` (CONNECT-IP как транспорт) | **нет** | — | редко нужно, вместе с endpoint'ами MASQUE (см. [protocols.md](protocols.md)) |
+| `finalmask` (`sudoku`, `header-*`, `mkcp-*`, `salamander` вне Hysteria 2, `xdns`, `xicmp`, `xmc`, `udpHop`, `realm`) | **нет**; `fragment`, `noise` — **молча** | `modules/config/subscriptions/src/common.rs` (`masks`) | `fragment` — сделать через TLS-фрагментацию; остальное — редко нужно |
 
 ## Мультиплексирование (`mux`)
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
 | `smux`, `yamux`, `h2mux` | есть | `modules/protocols/mux` | — |
-| `mux` у vmess | **нет** | см. [protocols.md](protocols.md) | сделать вместе с vmess |
+| `mux` у vmess | **нет** | см. [protocols.md](protocols.md) | не доделано: вместе с vmess |

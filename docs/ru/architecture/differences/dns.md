@@ -11,13 +11,13 @@ DNS-правил компилирует `modules/routing/router/src/dns.rs`. Э�
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
-| `dhcp` | **нет**: в YAML нет вида; в рантайме — ``DNS server type `dhcp` is not supported (deferred)`` | `modules/dns/dns/src/transport.rs` | сделать |
-| `resolved` (systemd-resolved) и сервис `resolved` | **нет** | — | низкий приоритет: на десктопе Linux |
-| `tailscale`, `openconnect`, `openvpn` | **нет** | — | низкий приоритет: вместе с endpoint'ами |
+| `dhcp` | **нет**: в YAML нет вида; в рантайме — ``DNS server type `dhcp` is not supported (deferred)`` | `modules/dns/dns/src/transport.rs` | не доделано |
+| `resolved` (systemd-resolved) и сервис `resolved` | **нет** | — | редко нужно: на десктопе Linux |
+| `tailscale`, `openconnect`, `openvpn` | **нет** | — | редко нужно: вместе с endpoint'ами |
 | `local.prefer_go` | **молча**: предупреждение | `modules/dns/dns/src/syntax.rs` | мусор: в эталоне выбор Go-резолвера против cgo |
-| `local` с systemd-resolved | **иначе**: всегда `/etc/resolv.conf` и `/etc/hosts`, как эталон без resolved | `modules/dns/dns/src/local.rs` | низкий приоритет |
-| `h3`: поля запроса | **иначе**: `:method`, `:scheme`, `:authority`, `:path`, заголовки, `content-type`, `accept`, но каждое поле — литерал с литеральным именем, а quic-go ссылается на статическую таблицу QPACK; quic-go ещё шлёт `content-length`, `accept-encoding: gzip` и `user-agent` | там же | низкий приоритет: секция полей под шифрованием QUIC |
-| `h3`: GOAWAY | **иначе**: GOAWAY сервера читается и пропускается; следующий запрос берёт новое соединение, когда сервер закроет это. quic-go после GOAWAY новых потоков не открывает | там же | низкий приоритет: сервер после GOAWAY закрывает соединение |
+| `local` с systemd-resolved | **иначе**: всегда `/etc/resolv.conf` и `/etc/hosts`, как эталон без resolved | `modules/dns/dns/src/local.rs` | редко нужно |
+| `h3`: поля запроса | **иначе**: `:method`, `:scheme`, `:authority`, `:path`, заголовки, `content-type`, `accept`, но каждое поле — литерал с литеральным именем, а quic-go ссылается на статическую таблицу QPACK; quic-go ещё шлёт `content-length`, `accept-encoding: gzip` и `user-agent` | там же | редко нужно: секция полей под шифрованием QUIC |
+| `h3`: GOAWAY | **иначе**: GOAWAY сервера читается и пропускается; следующий запрос берёт новое соединение, когда сервер закроет это. quic-go после GOAWAY новых потоков не открывает | там же | редко нужно: сервер после GOAWAY закрывает соединение |
 
 ## Действия
 
@@ -26,10 +26,10 @@ DNS-правил компилирует `modules/routing/router/src/dns.rs`. Э�
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
-| `predefined` (ответ из конфигурации: `rcode`, `answer`, `ns`, `extra`) | **нет**: нет в YAML | `modules/dns/dns/src/syntax.rs` (`dns_rule`) | сделать: `to: {answer: …}`; частично заменяется upstream'ом `hosts` |
-| `evaluate` + `respond`, условия по ответу (`match_response`, `ip_accept_any`, `response_rcode`, `response_answer/ns/extra`) | **нет**: нет в YAML; `match_response`, `response_*` в `match` — ошибка загрузки; `ip_accept_any` принимается, но без `evaluate` не совпадает | там же (`refuse_response_conditions`); схема их скрывает — `modules/dns/dns/src/schema.rs` (`DNS_RESPONSE_CONDITIONS`) | сделать: синтаксис для проверки ответа; `ip_accept_any` — отказывать до этого |
+| `predefined` (ответ из конфигурации: `rcode`, `answer`, `ns`, `extra`) | **нет**: нет в YAML | `modules/dns/dns/src/syntax.rs` (`dns_rule`) | не доделано: `to: {answer: …}`; частично заменяется upstream'ом `hosts` |
+| `evaluate` + `respond`, условия по ответу (`match_response`, `ip_accept_any`, `response_rcode`, `response_answer/ns/extra`) | **нет**: нет в YAML; `match_response`, `response_*` в `match` — ошибка загрузки; `ip_accept_any` принимается, но без `evaluate` не совпадает | там же (`refuse_response_conditions`); схема их скрывает — `modules/dns/dns/src/schema.rs` (`DNS_RESPONSE_CONDITIONS`) | не доделано: синтаксис для проверки ответа; `ip_accept_any` — отказывать до этого |
 | `reject` `reply` | **нет**, как эталон | `modules/routing/router/src/dns.rs` | — |
-| `reject.no_drop` | **нет**: нет в YAML | `syntax.rs` (`reject`) | низкий приоритет |
+| `reject.no_drop` | **нет**: нет в YAML | `syntax.rs` (`reject`) | редко нужно |
 | `route` на сервер `fakeip` | **иначе**: метка `do: fakeip` | дизайн | — |
 | `route.speculative` без `race` | **молча**: предупреждение при загрузке | `modules/routing/router/src/dns.rs` | — |
 

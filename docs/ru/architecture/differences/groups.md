@@ -22,11 +22,11 @@
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
-| Ручной выбор в группе с пробами (Clash `url-test` с фиксацией) | **нет**: ``the group chooses by … itself`` | `modules/routing/group/src/lib.rs` (`select`) | низкий приоритет |
+| Ручной выбор в группе с пробами (Clash `url-test` с фиксацией) | **нет**: ``the group chooses by … itself`` | `modules/routing/group/src/lib.rs` (`select`) | редко нужно |
 | Выбор отдельно для TCP и UDP | **есть**: как у эталона (`selectedOutboundTCP/UDP`): пробы по TCP, UDP-выбор пропускает участников без UDP | `modules/routing/group/src/probe.rs` | — |
-| Проба | **иначе**: HTTP(S) `HEAD` по URL с таймаутом 15 с, не больше 10 одновременных на группу; `unified delay` Clash нет | `modules/routing/group/src/probe.rs` | низкий приоритет |
-| Xray `fallbackTag` балансировщика | **нет** | `modules/config/subscriptions/src/xray.rs` (`balancer_rank`) | сделать: аналог — группа `order` поверх |
-| Clash `exclude-filter`, `filter`, `use` (providers) у групп | **нет** при импорте | `modules/config/subscriptions/src/clash.rs` | низкий приоритет: у нас фильтры на уровне подписки |
+| Проба | **иначе**: HTTP(S) `HEAD` по URL с таймаутом 15 с, не больше 10 одновременных на группу; `unified delay` Clash нет | `modules/routing/group/src/probe.rs` | редко нужно |
+| Xray `fallbackTag` балансировщика | **нет** | `modules/config/subscriptions/src/xray.rs` (`balancer_rank`) | не доделано: аналог — группа `order` поверх |
+| Clash `exclude-filter`, `filter`, `use` (providers) у групп | **нет** при импорте | `modules/config/subscriptions/src/clash.rs` | редко нужно: у нас фильтры на уровне подписки |
 | Сохранение выбора | **иначе**: выбор `manual` хранится в `cache_file` по имени группы; `store_selected` Clash API включён всегда, если включён кэш | `modules/routing/group/src/lib.rs` (`attach_services`) | — |
 | Пустая группа | **иначе**: разрешена только для групп из подписок (`allow_empty` ставит загрузчик) | `crates/native-config/src/entity.rs` (`group`) | — (дизайн) |
 

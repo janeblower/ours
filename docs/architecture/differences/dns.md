@@ -11,13 +11,13 @@ DNS rules are compiled by `modules/routing/router/src/dns.rs`. The reference: `d
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
-| `dhcp` | **no**: YAML has no such kind; at run time — ``DNS server type `dhcp` is not supported (deferred)`` | `modules/dns/dns/src/transport.rs` | do |
-| `resolved` (systemd-resolved) and the `resolved` service | **no** | — | low priority: on desktop Linux |
-| `tailscale`, `openconnect`, `openvpn` | **no** | — | low priority: together with the endpoints |
+| `dhcp` | **no**: YAML has no such kind; at run time — ``DNS server type `dhcp` is not supported (deferred)`` | `modules/dns/dns/src/transport.rs` | missing |
+| `resolved` (systemd-resolved) and the `resolved` service | **no** | — | rarely needed: on desktop Linux |
+| `tailscale`, `openconnect`, `openvpn` | **no** | — | rarely needed: together with the endpoints |
 | `local.prefer_go` | **silent**: a warning | `modules/dns/dns/src/syntax.rs` | junk: in the reference it chooses the Go resolver over cgo |
-| `local` with systemd-resolved | **different**: always `/etc/resolv.conf` and `/etc/hosts`, like the reference without resolved | `modules/dns/dns/src/local.rs` | low priority |
-| `h3`: the request's fields | **different**: `:method`, `:scheme`, `:authority`, `:path`, the headers, `content-type`, `accept`, but every field is a literal with a literal name, where quic-go refers to QPACK's static table; quic-go also sends `content-length`, `accept-encoding: gzip` and `user-agent` | the same place | low priority: the field section is under QUIC's encryption |
-| `h3`: GOAWAY | **different**: the server's GOAWAY is read and ignored; the next query takes a new connection once the server closes this one. quic-go opens no stream past GOAWAY | the same place | low priority: a server closes the connection after GOAWAY |
+| `local` with systemd-resolved | **different**: always `/etc/resolv.conf` and `/etc/hosts`, like the reference without resolved | `modules/dns/dns/src/local.rs` | rarely needed |
+| `h3`: the request's fields | **different**: `:method`, `:scheme`, `:authority`, `:path`, the headers, `content-type`, `accept`, but every field is a literal with a literal name, where quic-go refers to QPACK's static table; quic-go also sends `content-length`, `accept-encoding: gzip` and `user-agent` | the same place | rarely needed: the field section is under QUIC's encryption |
+| `h3`: GOAWAY | **different**: the server's GOAWAY is read and ignored; the next query takes a new connection once the server closes this one. quic-go opens no stream past GOAWAY | the same place | rarely needed: a server closes the connection after GOAWAY |
 
 ## Actions
 
@@ -26,10 +26,10 @@ The router can do all of the reference's actions (`route`, `route-options`, `rej
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
-| `predefined` (an answer from the configuration: `rcode`, `answer`, `ns`, `extra`) | **no**: not in YAML | `modules/dns/dns/src/syntax.rs` (`dns_rule`) | do: `to: {answer: …}`; partly replaced by a `hosts` upstream |
-| `evaluate` + `respond`, response conditions (`match_response`, `ip_accept_any`, `response_rcode`, `response_answer/ns/extra`) | **no**: not in YAML; `match_response`, `response_*` in `match` are a load error; `ip_accept_any` is accepted, but without `evaluate` it does not match | the same place (`refuse_response_conditions`); the schema hides them — `modules/dns/dns/src/schema.rs` (`DNS_RESPONSE_CONDITIONS`) | do: a syntax for checking the answer; refuse `ip_accept_any` until then |
+| `predefined` (an answer from the configuration: `rcode`, `answer`, `ns`, `extra`) | **no**: not in YAML | `modules/dns/dns/src/syntax.rs` (`dns_rule`) | missing: `to: {answer: …}`; partly replaced by a `hosts` upstream |
+| `evaluate` + `respond`, response conditions (`match_response`, `ip_accept_any`, `response_rcode`, `response_answer/ns/extra`) | **no**: not in YAML; `match_response`, `response_*` in `match` are a load error; `ip_accept_any` is accepted, but without `evaluate` it does not match | the same place (`refuse_response_conditions`); the schema hides them — `modules/dns/dns/src/schema.rs` (`DNS_RESPONSE_CONDITIONS`) | missing: a syntax for checking the answer; refuse `ip_accept_any` until then |
 | `reject` `reply` | **no**, as in the reference | `modules/routing/router/src/dns.rs` | — |
-| `reject.no_drop` | **no**: not in YAML | `syntax.rs` (`reject`) | low priority |
+| `reject.no_drop` | **no**: not in YAML | `syntax.rs` (`reject`) | rarely needed |
 | `route` to a `fakeip` server | **different**: the `do: fakeip` label | design | — |
 | `route.speculative` without `race` | **silent**: a warning at load time | `modules/routing/router/src/dns.rs` | — |
 

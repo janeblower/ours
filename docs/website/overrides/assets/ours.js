@@ -215,9 +215,11 @@ document.querySelectorAll(".ours-picker").forEach((picker) => {
 const TAGS = {
   no: "bad", нет: "bad", partial: "warn", частично: "warn", silent: "warn", молча: "warn",
   different: "info", иначе: "info", beyond: "good", сверх: "good", present: "good", есть: "good",
-  do: "warn", сделать: "warn", low: "muted", низкий: "muted", junk: "muted", мусор: "muted",
+  missing: "warn", "не доделано": "warn", "rarely needed": "muted", "редко нужно": "muted",
+  junk: "muted", мусор: "muted",
   platform: "muted", платформа: "muted",
 };
+const TAG = new RegExp(`^\\s*(?:<strong>)?(${Object.keys(TAGS).sort((x, y) => y.length - x.length).join("|")})(?:</strong>)?(?=[\\s:;,—(]|$)[:;,]?\\s*`, "iu");
 document.querySelectorAll(".md-typeset table").forEach((table) => {
   const head = [...table.tHead?.rows[0]?.cells || []].map((cell) => cell.textContent.trim());
   const columns = ["Status", "Статус", "Verdict", "Оценка"].map((name) => head.indexOf(name)).filter((i) => i >= 0);
@@ -229,8 +231,8 @@ document.querySelectorAll(".md-typeset table").forEach((table) => {
     columns.forEach((i) => {
       const cell = row.cells[i];
       if (!cell) return;
-      cell.innerHTML = cell.innerHTML.replace(/^\s*(?:<strong>)?([\p{L}]+)(?:<\/strong>)?(?=[\s:;,—(]|$)[:;,]?\s*/u, (all, word) =>
-        TAGS[word.toLowerCase()] ? `<span class="ours-tag" data-kind="${TAGS[word.toLowerCase()]}">${word}</span> ` : all);
+      cell.innerHTML = cell.innerHTML.replace(TAG, (all, word) =>
+        `<span class="ours-tag" data-kind="${TAGS[word.toLowerCase()]}">${word}</span> `);
     });
   });
 });

@@ -15,8 +15,8 @@ Divergences in how the notation is read, not in functions. Deliberate format dec
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
-| The `default` of a `manual` group that is not in `members` | **different**: an error at build time (``group `x`: default `y` is not a member``) with the group's position (`ours_native_config::place`), not at load time | `modules/routing/group/src/lib.rs` (`Group::new`); `crates/native-config/src/entity.rs` (`chosen_by_default`) checks only that the name exists | do: check in the loader with a position |
-| An empty group | **different**: ``group `x`: `members` is empty`` at build time, with the group's position | `modules/routing/group/src/lib.rs` (`tags`) | low priority: a load error |
+| The `default` of a `manual` group that is not in `members` | **different**: an error at build time (``group `x`: default `y` is not a member``) with the group's position (`ours_native_config::place`), not at load time | `modules/routing/group/src/lib.rs` (`Group::new`); `crates/native-config/src/entity.rs` (`chosen_by_default`) checks only that the name exists | missing: check in the loader with a position |
+| An empty group | **different**: ``group `x`: `members` is empty`` at build time, with the group's position | `modules/routing/group/src/lib.rs` (`tags`) | rarely needed: a load error |
 | `block: reply` in `route` | **present**: passes loading; for every connection — an error in the log and closing without RST. The reference does the same (`route/route.go`): `reply` makes sense only for ICMP through TUN | `modules/system/dispatch/src/lib.rs` (`reject_stream`) | junk: ICMP through our `tun` is answered by the stack, the rules do not see it; could refuse at load time |
 
 ## Error messages
@@ -41,4 +41,4 @@ Some messages do not speak in YAML terms:
 
 `ours schema` describes keys but not values: leaf fields have empty schemas
 (`crates/native-config/src/schema.rs`). Types, enumerations and references are checked only by the loader.
-Verdict: do — types from the derive macro's field tables.
+Verdict: missing — types from the derive macro's field tables.

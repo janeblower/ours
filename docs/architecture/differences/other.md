@@ -9,10 +9,10 @@ The list of sections is `crates/native-config/src/entity.rs` (`TOP_LEVEL`); any 
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
-| `endpoints` | **partial**: only `wireguard` | `TOP_LEVEL`, `Provide::Endpoint` | low priority: Tailscale, OpenConnect, OpenVPN |
-| `services`: `ssm-api`, `resolved`, `derp`, `hysteria2-realm`, `ccm`, `ocm`, `oom-killer`, `usbip` | **no** | `TOP_LEVEL` | `ssm-api`, `resolved`, `derp`, realm — low priority; `ccm`/`ocm` (proxies for Claude Code/Codex), `usbip`, `oom-killer` — junk for a router's proxy kernel |
+| `endpoints` | **partial**: only `wireguard` | `TOP_LEVEL`, `Provide::Endpoint` | rarely needed: Tailscale, OpenConnect, OpenVPN |
+| `services`: `ssm-api`, `resolved`, `derp`, `hysteria2-realm`, `ccm`, `ocm`, `oom-killer`, `usbip` | **no** | `TOP_LEVEL` | `ssm-api`, `resolved`, `derp`, realm — rarely needed; `ccm`/`ocm` (proxies for Claude Code/Codex), `usbip`, `oom-killer` — junk for a router's proxy kernel |
 | `certificate_providers` (ACME, Tailscale, Cloudflare Origin CA) | **no** | `TOP_LEVEL` | see [tls.md](tls.md) |
-| `experimental.clash_api`, `experimental.v2ray_api` | **no**: ``experimental: `clash_api` is not supported`` | `crates/native-config/src/version.rs` (`experimental`) | `clash_api` — do, if third-party panels (yacd/metacubexd) are needed; `v2ray_api` (statistics over gRPC) — low priority. Our own management is the Admin API (`app/ui`) |
+| `experimental.clash_api`, `experimental.v2ray_api` | **no**: ``experimental: `clash_api` is not supported`` | `crates/native-config/src/version.rs` (`experimental`) | `clash_api` — do, if third-party panels (yacd/metacubexd) are needed; `v2ray_api` (statistics over gRPC) — rarely needed. Our own management is the Admin API (`app/ui`) |
 | `log` | **present** | `app/ours/src/log.rs` | — |
 | `subscriptions`, `groups`, `rule_sets`, `reload` | **beyond the reference** | — | — |
 
@@ -27,7 +27,7 @@ The list of sections is `crates/native-config/src/entity.rs` (`TOP_LEVEL`); any 
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
-| `network_namespaces` with `type: unshare` | **no** | `modules/system/dial/src/lib.rs` (`network_namespaces`) | low priority |
+| `network_namespaces` with `type: unshare` | **no** | `modules/system/dial/src/lib.rs` (`network_namespaces`) | rarely needed |
 | `dial.protect_path` | **no** | `modules/system/dial/src/block.rs` (`decode`) | platform (Android VpnService) |
 | `dial.domain_strategy`, `dial.domain_resolver` | **different**: refused with a pointer to `dns.rules` with an `outbound` condition | `modules/system/dial/src/block.rs` (`decode`) | — (design, see [design.md](design.md)) |
 | Trying a domain's addresses on `dial` | **different**: RFC 8305 (alternating families, an attempt every `fallback_delay`, 250 ms by default) instead of the reference's `DialParallel` (a whole family, the second after 300 ms) | `modules/system/dial/src/lib.rs` (`connect_staggered`) | — |
@@ -52,7 +52,7 @@ Subscription, remote rule-set, and Adblock list downloads, along with `tools fet
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
-| `generate ech-keypair`, `tls-keypair`, `vapid-keypair`; `tools synctime`, `networkquality`, `stun`; `rule-set format`, `rule-set merge`, `rule-set upgrade`; `merge` | **no** | `app/ours/src/cli.rs` | `merge` — contradicts one file; the rest — low priority |
+| `generate ech-keypair`, `tls-keypair`, `vapid-keypair`; `tools synctime`, `networkquality`, `stun`; `rule-set format`, `rule-set merge`, `rule-set upgrade`; `merge` | **no** | `app/ours/src/cli.rs` | `merge` — contradicts one file; the rest — rarely needed |
 | `tools fetch` | **different**: HTTP/1.1 only, without `http3://` | `app/ours/src/tools.rs` | — |
 | `rule-set convert` | **beyond the reference**: `-t dat --category` — the categories of `geosite.dat`/`geoip.dat` into `.srs` | `app/ours/src/rule_set.rs` | — |
 | `format` | **different**: only spaces and empty lines of the YAML, see [config-format.md](config-format.md) | `app/ours/src/format.rs` | — |

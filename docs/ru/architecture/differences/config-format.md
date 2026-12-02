@@ -15,8 +15,8 @@
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
-| `default` группы `manual`, не входящий в `members` | **иначе**: ошибка при сборке (``group `x`: default `y` is not a member``) с позицией группы (`ours_native_config::place`), не при загрузке | `modules/routing/group/src/lib.rs` (`Group::new`); `crates/native-config/src/entity.rs` (`chosen_by_default`) проверяет только существование имени | сделать: проверять в загрузчике с позицией |
-| Пустая группа | **иначе**: ``group `x`: `members` is empty`` при сборке, с позицией группы | `modules/routing/group/src/lib.rs` (`tags`) | низкий приоритет: ошибка загрузки |
+| `default` группы `manual`, не входящий в `members` | **иначе**: ошибка при сборке (``group `x`: default `y` is not a member``) с позицией группы (`ours_native_config::place`), не при загрузке | `modules/routing/group/src/lib.rs` (`Group::new`); `crates/native-config/src/entity.rs` (`chosen_by_default`) проверяет только существование имени | не доделано: проверять в загрузчике с позицией |
+| Пустая группа | **иначе**: ``group `x`: `members` is empty`` при сборке, с позицией группы | `modules/routing/group/src/lib.rs` (`tags`) | редко нужно: ошибка загрузки |
 | `block: reply` в `route` | **есть**: проходит загрузку; для каждого соединения — ошибка в журнале и закрытие без RST. Так же у эталона (`route/route.go`): `reply` осмыслен только для ICMP через TUN | `modules/system/dispatch/src/lib.rs` (`reject_stream`) | мусор: ICMP через наш `tun` отвечает стек, правила его не видят; можно отказывать при загрузке |
 
 ## Сообщения об ошибках
@@ -41,4 +41,4 @@
 
 `ours schema` описывает ключи, но не значения: у листовых полей пустые схемы
 (`crates/native-config/src/schema.rs`). Типы, перечисления и ссылки проверяет только загрузчик.
-Оценка: сделать — типы из таблиц полей derive-макроса.
+Оценка: не доделано — типы из таблиц полей derive-макроса.
