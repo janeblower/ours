@@ -139,7 +139,7 @@ field, the file is read as version `1`; see
 - A rename within a version works the same way: the old name is read with a warning; the new and
   the old name together are an error.
 
-| Was | Now | Version from which the old name is an error |
+| Was | Now | Status |
 |---|---|---|
 | `experimental.cache_file: {…}` | [`cache: {…}`](config/cache.md) at the top level | still read |
 | `experimental.clash_api`, `experimental.v2ray_api` | None; [Admin API and dashboard](dashboard.md) | always an error |
