@@ -16,6 +16,8 @@ pub mod cool;
 #[cfg(feature = "h2mux")]
 mod h2mux;
 pub mod outbound;
+#[cfg(any(feature = "smux", feature = "yamux"))]
+mod outbox;
 pub mod packet;
 #[cfg(feature = "padding")]
 pub mod padding;

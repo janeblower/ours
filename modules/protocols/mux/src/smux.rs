@@ -13,14 +13,21 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::sync::{Notify, mpsc, oneshot};
+use bytes::{Buf as _, Bytes};
+use ours_api::stream::{ReadForm, ReadPieces, Splice, WriteForm, WriteOwned};
+use ours_bufpool::Buf;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use ours_wire::smux::{self, FIN, HEADER, NOP, PSH, SYN};
 
 use crate::AsyncStream;
+use crate::outbox::{Frame, Outbox};
+
+/// The most one write of a stream queues.
+const MAX_WRITE: usize = 64 * 1024;
 
 /// How a session frames its streams.
 #[derive(Clone, Debug)]
@@ -60,7 +67,7 @@ struct Shared {
     bucket: AtomicI32,
     bucket_notify: Notify,
     streams: Mutex<HashMap<u32, Arc<StreamState>>>,
-    writer: mpsc::UnboundedSender<Command>,
+    outbox: Outbox,
     closed: AtomicBool,
     /// Why the connection ended, for the streams that were waiting on it.
     failure: Mutex<Option<(io::ErrorKind, String)>>,
@@ -68,15 +75,6 @@ struct Shared {
     last_received: Mutex<Instant>,
     /// Set once the stream ids of this side are spent; smux asks for a new connection then.
     go_away: AtomicBool,
-}
-
-enum Command {
-    Frame {
-        header: [u8; HEADER],
-        payload: Vec<u8>,
-        reply: Option<oneshot::Sender<io::Result<()>>>,
-    },
-    Close,
 }
 
 struct StreamState {
@@ -87,7 +85,7 @@ struct StreamState {
 }
 
 struct StreamData {
-    queue: VecDeque<Vec<u8>>,
+    queue: VecDeque<Bytes>,
     waker: Option<Waker>,
 }
 
@@ -116,7 +114,7 @@ impl StreamState {
         }
     }
 
-    fn push(&self, payload: Vec<u8>) {
+    fn push(&self, payload: Bytes) {
         let waker = {
             let mut data = self
                 .data
@@ -166,14 +164,13 @@ impl Session {
         }
         let bucket = config.max_receive_buffer as i32;
         let (read_half, write_half) = tokio::io::split(conn);
-        let (writer, commands) = mpsc::unbounded_channel();
         let (accepted_tx, accepted) = mpsc::channel(1024);
         let inner = Arc::new(Shared {
             config,
             bucket: AtomicI32::new(bucket),
             bucket_notify: Notify::new(),
             streams: Mutex::new(HashMap::new()),
-            writer,
+            outbox: Outbox::default(),
             closed: AtomicBool::new(false),
             failure: Mutex::new(None),
             num_streams: AtomicUsize::new(0),
@@ -184,7 +181,6 @@ impl Session {
             ours_api::task::spawn(read_loop(Arc::clone(&inner), read_half, accepted_tx));
         ours_api::task::spawn(write_loop(
             write_half,
-            commands,
             Arc::clone(&inner),
             reader_task.abort_handle(),
         ));
@@ -239,13 +235,8 @@ impl Session {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, Arc::clone(&state));
         self.inner.num_streams.fetch_add(1, Ordering::SeqCst);
-        let sent = match self.inner.send_frame(SYN, id, Vec::new()) {
-            // A dropped reply means the writer task is gone; that is a failed send like any
-            // other, and the slot must come back before the error leaves.
-            Some(reply) => match reply.await {
-                Ok(result) => result.is_ok(),
-                Err(_) => false,
-            },
+        let sent = match self.inner.outbox.push(control(SYN, id)) {
+            Some(number) => self.inner.outbox.written(number).await,
             None => false,
         };
         if !sent {
@@ -343,34 +334,13 @@ impl Shared {
         for stream in streams {
             stream.fin();
         }
-        let _ = self.writer.send(Command::Close);
+        self.outbox.close();
         self.bucket_notify.notify_waiters();
-    }
-
-    fn send_frame(
-        &self,
-        cmd: u8,
-        sid: u32,
-        payload: Vec<u8>,
-    ) -> Option<oneshot::Receiver<io::Result<()>>> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.writer
-            .send(Command::Frame {
-                header: smux::encode(cmd, sid, payload.len()),
-                payload,
-                reply: Some(reply),
-            })
-            .ok()
-            .map(|()| reply_rx)
     }
 
     /// Sends a frame whose result nobody waits for.
     fn send_control(&self, cmd: u8, sid: u32) {
-        let _ = self.writer.send(Command::Frame {
-            header: smux::encode(cmd, sid, 0),
-            payload: Vec::new(),
-            reply: None,
-        });
+        let _ = self.outbox.push(control(cmd, sid));
     }
 
     fn return_tokens(&self, count: usize) {
@@ -401,41 +371,27 @@ async fn keepalive(shared: Arc<Shared>, interval: Duration) {
     }
 }
 
+fn control(cmd: u8, sid: u32) -> Frame {
+    Frame::new(&smux::encode(cmd, sid, 0), Bytes::new())
+}
+
+/// `data` as data frames of at most `max` bytes.
+fn frames(sid: u32, data: Bytes, max: usize) -> impl Iterator<Item = Frame> {
+    (0..data.len()).step_by(max).map(move |at| {
+        let part = data.slice(at..data.len().min(at + max));
+        Frame::new(&smux::encode(PSH, sid, part.len()), part)
+    })
+}
+
 async fn write_loop<W: AsyncWrite + Unpin>(
     mut writer: W,
-    mut commands: mpsc::UnboundedReceiver<Command>,
     shared: Arc<Shared>,
     reader: tokio::task::AbortHandle,
 ) {
-    while let Some(command) = commands.recv().await {
-        match command {
-            Command::Frame {
-                header,
-                payload,
-                reply,
-            } => {
-                let result = async {
-                    // One write where the connection takes vectored writes: one TLS record for
-                    // the header and its data rather than one for each.
-                    let mut frame = bytes::Buf::chain(&header[..], &payload[..]);
-                    writer.write_all_buf(&mut frame).await?;
-                    writer.flush().await
-                }
-                .await;
-                if let Err(error) = &result {
-                    shared.close_with(error.kind(), &format!("smux: write: {error}"));
-                    reader.abort();
-                }
-                let failed = result.is_err();
-                if let Some(reply) = reply {
-                    let _ = reply.send(result);
-                }
-                if failed {
-                    return;
-                }
-            }
-            Command::Close => return,
-        }
+    if let Err(error) = shared.outbox.run(&mut writer).await {
+        shared.close_with(error.kind(), &format!("smux: write: {error}"));
+        reader.abort();
+        shared.outbox.fail();
     }
 }
 
@@ -530,7 +486,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     .get(&sid)
                 {
                     shared.bucket.fetch_sub(length as i32, Ordering::SeqCst);
-                    stream.push(payload);
+                    stream.push(Bytes::from(payload));
                 }
             }
             command => {
@@ -549,7 +505,8 @@ async fn read_loop<R: AsyncRead + Unpin>(
 pub struct Stream {
     shared: Arc<Shared>,
     state: Arc<StreamState>,
-    pending: Option<oneshot::Receiver<io::Result<()>>>,
+    /// The number of the last frame this stream queued, 0 before any.
+    queued: u64,
     closed: bool,
 }
 
@@ -558,7 +515,7 @@ impl Stream {
         Stream {
             shared,
             state,
-            pending: None,
+            queued: 0,
             closed: false,
         }
     }
@@ -568,13 +525,49 @@ impl Stream {
         self.state.id
     }
 
+    /// Ready once every frame this stream queued reached the connection.
     fn poll_pending(&mut self, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
-        let Some(pending) = &mut self.pending else {
+        if self.queued == 0 {
             return Poll::Ready(Ok(()));
-        };
-        let result = std::task::ready!(Pin::new(pending).poll(cx));
-        self.pending = None;
-        Poll::Ready(result.unwrap_or_else(|_| Err(self.shared.closed_error())))
+        }
+        if std::task::ready!(self.shared.outbox.poll_written(cx, self.queued)) {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Ready(Err(self.shared.closed_error()))
+        }
+    }
+
+    fn check_writable(&self) -> io::Result<()> {
+        if self.closed
+            || self.state.remote_fin.load(Ordering::SeqCst)
+            || self.shared.closed.load(Ordering::SeqCst)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "smux: stream closed",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Queues what `data` gives as this stream's next data frames, once the session takes more.
+    fn poll_queue(
+        &mut self,
+        cx: &mut TaskContext<'_>,
+        data: impl FnOnce() -> Bytes,
+    ) -> Poll<io::Result<()>> {
+        let (sid, max) = (self.state.id, self.shared.config.max_frame_size);
+        match std::task::ready!(
+            self.shared
+                .outbox
+                .poll_push(cx, || frames(sid, data(), max))
+        ) {
+            Some(number) => {
+                self.queued = number;
+                Poll::Ready(Ok(()))
+            }
+            None => Poll::Ready(Err(self.shared.closed_error())),
+        }
     }
 
     fn close_stream(&mut self) {
@@ -593,7 +586,7 @@ impl Stream {
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let queued = data.queue.iter().map(Vec::len).sum();
+            let queued = data.queue.iter().map(Bytes::len).sum();
             data.queue.clear();
             queued
         };
@@ -608,14 +601,18 @@ impl Drop for Stream {
     }
 }
 
-/// The relay reaches the stream only through `AsyncRead` and `AsyncWrite`.
-impl ours_api::stream::Splice for Stream {
-    fn read_form(&mut self) -> ours_api::stream::ReadForm<'_> {
-        ours_api::stream::ReadForm::Copy
+/// The relay takes the payloads as they arrived and hands over its buffers whole, as for h2mux.
+impl Splice for Stream {
+    fn copy_buffer_size(&self) -> Option<usize> {
+        Some(MAX_WRITE)
     }
 
-    fn write_form(&mut self) -> ours_api::stream::WriteForm<'_> {
-        ours_api::stream::WriteForm::Copy
+    fn read_form(&mut self) -> ReadForm<'_> {
+        ReadForm::Pieces(self)
+    }
+
+    fn write_form(&mut self) -> WriteForm<'_> {
+        WriteForm::Owned(self)
     }
 
     fn take_read_pending(&mut self) -> Vec<u8> {
@@ -627,6 +624,47 @@ impl ours_api::stream::Splice for Stream {
     }
 
     fn put_back(&mut self, _data: Vec<u8>) {}
+}
+
+impl ReadPieces for Stream {
+    fn poll_read_piece(&mut self, cx: &mut TaskContext<'_>) -> Option<Poll<io::Result<Bytes>>> {
+        if self.closed {
+            return Some(Poll::Ready(Ok(Bytes::new())));
+        }
+        let mut data = self
+            .state
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(piece) = data.queue.pop_front() {
+            drop(data);
+            self.shared.return_tokens(piece.len());
+            return Some(Poll::Ready(Ok(piece)));
+        }
+        if self.state.remote_fin.load(Ordering::SeqCst) || self.shared.closed.load(Ordering::SeqCst)
+        {
+            return Some(Poll::Ready(Ok(Bytes::new())));
+        }
+        data.waker = Some(cx.waker().clone());
+        Some(Poll::Pending)
+    }
+}
+
+impl WriteOwned for Stream {
+    fn headroom(&self) -> usize {
+        0
+    }
+
+    fn poll_write_owned(
+        &mut self,
+        cx: &mut TaskContext<'_>,
+        buf: &mut Option<Buf>,
+    ) -> Poll<io::Result<()>> {
+        self.check_writable()?;
+        self.poll_queue(cx, || {
+            Bytes::from_owner(buf.take().expect("a buffer to write"))
+        })
+    }
 }
 
 impl AsyncRead for Stream {
@@ -652,7 +690,7 @@ impl AsyncRead for Stream {
             };
             let size = buf.remaining().min(front.len());
             buf.put_slice(&front[..size]);
-            front.drain(..size);
+            front.advance(size);
             if front.is_empty() {
                 data.queue.pop_front();
             }
@@ -678,35 +716,12 @@ impl AsyncWrite for Stream {
         cx: &mut TaskContext<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        match self.poll_pending(cx) {
-            Poll::Ready(Ok(())) => {}
-            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-            Poll::Pending => return Poll::Pending,
-        }
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        if self.closed
-            || self.state.remote_fin.load(Ordering::SeqCst)
-            || self.shared.closed.load(Ordering::SeqCst)
-        {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "smux: stream closed",
-            )));
-        }
-        let size = buf.len().min(self.shared.config.max_frame_size);
-        let payload = buf[..size].to_vec();
-        let (reply, reply_rx) = oneshot::channel();
-        let command = Command::Frame {
-            header: smux::encode(PSH, self.state.id, payload.len()),
-            payload,
-            reply: Some(reply),
-        };
-        if self.shared.writer.send(command).is_err() {
-            return Poll::Ready(Err(self.shared.closed_error()));
-        }
-        self.pending = Some(reply_rx);
+        self.check_writable()?;
+        let size = buf.len().min(MAX_WRITE);
+        std::task::ready!(self.poll_queue(cx, || Bytes::copy_from_slice(&buf[..size])))?;
         Poll::Ready(Ok(size))
     }
 
@@ -733,6 +748,7 @@ fn encode_frame(cmd: u8, sid: u32, payload: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
 
     #[test]
     fn frame_bytes_match_xtaci_smux() {

@@ -14,7 +14,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use bytes::{Buf as _, Bytes};
+use ours_api::stream::{ReadForm, ReadPieces, Splice, WriteForm, WriteOwned};
+use ours_bufpool::Buf;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -25,12 +28,18 @@ use ours_wire::yamux::{
 };
 
 use crate::AsyncStream;
+use crate::outbox::{Frame, Outbox};
 
 /// The window each direction of a stream starts with, and the most a reader lets it grow to.
 pub const INITIAL_WINDOW: u32 = 256 * 1024;
 
-/// Frames larger than this are split, so a large write does not become one large allocation.
+/// The largest data frame taken from the peer, so a header alone does not become one large
+/// allocation.
 const MAX_DATA_FRAME: usize = 256 * 1024;
+
+/// The most one write of a stream queues; at most half a window, so a write waiting for the
+/// whole of its size in the window gets it once the peer returns what it read.
+const MAX_WRITE: usize = 64 * 1024;
 
 /// How a session behaves.
 #[derive(Clone, Debug)]
@@ -67,7 +76,7 @@ struct Shared {
     config: Config,
     client: bool,
     streams: Mutex<HashMap<u32, Arc<StreamState>>>,
-    writer: mpsc::UnboundedSender<Command>,
+    outbox: Outbox,
     closed: AtomicBool,
     failure: Mutex<Option<(io::ErrorKind, String)>>,
     num_streams: AtomicUsize,
@@ -77,15 +86,6 @@ struct Shared {
     next_ping: AtomicU32,
     /// Pings waiting for their reply; the reply carries the ping id in the length field.
     pings: Mutex<HashMap<u32, oneshot::Sender<()>>>,
-}
-
-enum Command {
-    Frame {
-        header: [u8; HEADER],
-        payload: Vec<u8>,
-        reply: Option<oneshot::Sender<io::Result<()>>>,
-    },
-    Close,
 }
 
 struct StreamState {
@@ -103,7 +103,9 @@ struct StreamState {
 }
 
 struct ReadState {
-    queue: VecDeque<u8>,
+    queue: VecDeque<Bytes>,
+    /// The bytes in `queue`.
+    queued: usize,
     /// The window the peer believes this side has left.
     recv_window: u32,
     waker: Option<Waker>,
@@ -115,6 +117,7 @@ impl StreamState {
             id,
             read: Mutex::new(ReadState {
                 queue: VecDeque::new(),
+                queued: 0,
                 recv_window: INITIAL_WINDOW,
                 waker: None,
             }),
@@ -180,7 +183,7 @@ impl StreamState {
     }
 
     /// Appends data the peer sent; the read window shrinks by it.
-    fn push(&self, payload: Vec<u8>) -> io::Result<()> {
+    fn push(&self, payload: Bytes) -> io::Result<()> {
         let mut read = self
             .read
             .lock()
@@ -192,7 +195,8 @@ impl StreamState {
             ));
         }
         read.recv_window -= payload.len() as u32;
-        read.queue.extend(payload);
+        read.queued += payload.len();
+        read.queue.push_back(payload);
         let waker = read.waker.take();
         drop(read);
         if let Some(waker) = waker {
@@ -219,13 +223,12 @@ impl Session {
         client: bool,
     ) -> io::Result<Arc<Session>> {
         let (read_half, write_half) = tokio::io::split(conn);
-        let (writer, commands) = mpsc::unbounded_channel();
         let (accepted_tx, accepted) = mpsc::channel(256);
         let inner = Arc::new(Shared {
             config,
             client,
             streams: Mutex::new(HashMap::new()),
-            writer,
+            outbox: Outbox::default(),
             closed: AtomicBool::new(false),
             failure: Mutex::new(None),
             num_streams: AtomicUsize::new(0),
@@ -239,7 +242,6 @@ impl Session {
             ours_api::task::spawn(read_loop(Arc::clone(&inner), read_half, accepted_tx));
         ours_api::task::spawn(write_loop(
             write_half,
-            commands,
             Arc::clone(&inner),
             reader_task.abort_handle(),
         ));
@@ -291,13 +293,9 @@ impl Session {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, Arc::clone(&state));
         self.inner.num_streams.fetch_add(1, Ordering::SeqCst);
-        let sent = match self.inner.send_frame(TYPE_WINDOW_UPDATE, FLAG_SYN, id, 0) {
-            // A dropped reply means the writer task is gone; the slot goes back on that path too,
-            // or an open that never reached the peer keeps its place in the session.
-            Some(reply) => match reply.await {
-                Ok(result) => result.is_ok(),
-                Err(_) => false,
-            },
+        let syn = control(TYPE_WINDOW_UPDATE, FLAG_SYN, id, 0);
+        let sent = match self.inner.outbox.push(syn) {
+            Some(number) => self.inner.outbox.written(number).await,
             None => false,
         };
         if !sent {
@@ -354,7 +352,12 @@ impl Session {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, reply);
         let start = Instant::now();
-        if self.inner.send_frame(TYPE_PING, FLAG_SYN, 0, id).is_none() {
+        if self
+            .inner
+            .outbox
+            .push(control(TYPE_PING, FLAG_SYN, 0, id))
+            .is_none()
+        {
             return Err(self.inner.closed_error());
         }
         match reply_rx.await {
@@ -425,45 +428,17 @@ impl Shared {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
-        let _ = self.writer.send(Command::Close);
-    }
-
-    fn send_frame(
-        &self,
-        msg_type: u8,
-        flags: u16,
-        sid: u32,
-        length: u32,
-    ) -> Option<oneshot::Receiver<io::Result<()>>> {
-        self.send_frame_with(msg_type, flags, sid, length, Vec::new())
-    }
-
-    fn send_frame_with(
-        &self,
-        msg_type: u8,
-        flags: u16,
-        sid: u32,
-        length: u32,
-        payload: Vec<u8>,
-    ) -> Option<oneshot::Receiver<io::Result<()>>> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.writer
-            .send(Command::Frame {
-                header: yamux::encode(msg_type, flags, sid, length),
-                payload,
-                reply: Some(reply),
-            })
-            .ok()
-            .map(|()| reply_rx)
+        self.outbox.close();
     }
 
     fn send_control(&self, msg_type: u8, flags: u16, sid: u32, length: u32) {
-        let _ = self.writer.send(Command::Frame {
-            header: yamux::encode(msg_type, flags, sid, length),
-            payload: Vec::new(),
-            reply: None,
-        });
+        let _ = self.outbox.push(control(msg_type, flags, sid, length));
     }
+}
+
+/// A frame without payload; `length` is a window, a ping id or a go-away code.
+fn control(msg_type: u8, flags: u16, sid: u32, length: u32) -> Frame {
+    Frame::new(&yamux::encode(msg_type, flags, sid, length), Bytes::new())
 }
 
 async fn keepalive(shared: Arc<Shared>, interval: Duration) {
@@ -492,39 +467,13 @@ async fn keepalive(shared: Arc<Shared>, interval: Duration) {
 
 async fn write_loop<W: AsyncWrite + Unpin>(
     mut writer: W,
-    mut commands: mpsc::UnboundedReceiver<Command>,
     shared: Arc<Shared>,
     reader: tokio::task::AbortHandle,
 ) {
-    while let Some(command) = commands.recv().await {
-        match command {
-            Command::Frame {
-                header,
-                payload,
-                reply,
-            } => {
-                let result = async {
-                    // One write where the connection takes vectored writes: one TLS record for
-                    // the header and its data rather than one for each.
-                    let mut frame = bytes::Buf::chain(&header[..], &payload[..]);
-                    writer.write_all_buf(&mut frame).await?;
-                    writer.flush().await
-                }
-                .await;
-                if let Err(error) = &result {
-                    shared.close_with(error.kind(), &format!("yamux: write: {error}"));
-                    reader.abort();
-                }
-                let failed = result.is_err();
-                if let Some(reply) = reply {
-                    let _ = reply.send(result);
-                }
-                if failed {
-                    return;
-                }
-            }
-            Command::Close => return,
-        }
+    if let Err(error) = shared.outbox.run(&mut writer).await {
+        shared.close_with(error.kind(), &format!("yamux: write: {error}"));
+        reader.abort();
+        shared.outbox.fail();
     }
 }
 
@@ -701,7 +650,7 @@ async fn handle_stream_frame<R: AsyncRead + Unpin>(
                 return false;
             }
         };
-        if let Err(error) = stream.push(payload) {
+        if let Err(error) = stream.push(Bytes::from(payload)) {
             shared.close_with(error.kind(), &error.to_string());
             return false;
         }
@@ -756,7 +705,8 @@ async fn drain_frame<R: AsyncRead + Unpin>(
 pub struct Stream {
     shared: Arc<Shared>,
     state: Arc<StreamState>,
-    pending: Option<oneshot::Receiver<io::Result<()>>>,
+    /// The number of the last frame this stream queued, 0 before any.
+    queued: u64,
     closed: bool,
 }
 
@@ -765,7 +715,7 @@ impl Stream {
         Stream {
             shared,
             state,
-            pending: None,
+            queued: 0,
             closed: false,
         }
     }
@@ -775,13 +725,73 @@ impl Stream {
         self.state.id
     }
 
+    /// Ready once every frame this stream queued reached the connection.
     fn poll_pending(&mut self, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
-        let Some(pending) = &mut self.pending else {
+        if self.queued == 0 {
             return Poll::Ready(Ok(()));
-        };
-        let result = std::task::ready!(Pin::new(pending).poll(cx));
-        self.pending = None;
-        Poll::Ready(result.unwrap_or_else(|_| Err(self.shared.closed_error())))
+        }
+        if std::task::ready!(self.shared.outbox.poll_written(cx, self.queued)) {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Ready(Err(self.shared.closed_error()))
+        }
+    }
+
+    fn closed_error(&self) -> io::Error {
+        io::Error::new(io::ErrorKind::BrokenPipe, "yamux: stream closed")
+    }
+
+    /// Ready with the send window once it has at least `want`, or anything when `want` is 0.
+    fn poll_window(&mut self, cx: &mut TaskContext<'_>, want: u32) -> Poll<io::Result<u32>> {
+        if self.closed_for_write() {
+            return Poll::Ready(Err(self.closed_error()));
+        }
+        let window = self.state.send_window.load(Ordering::SeqCst);
+        if window > 0 && window >= want {
+            return Poll::Ready(Ok(window));
+        }
+        let mut waker = self
+            .state
+            .write_waker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *waker = Some(cx.waker().clone());
+        // A window update or a close between the load and the parking found no waker to
+        // wake, and the peer sends no other update until it gets data.
+        let window = self.state.send_window.load(Ordering::SeqCst);
+        drop(waker);
+        if window > 0 && window >= want {
+            return Poll::Ready(Ok(window));
+        }
+        if self.closed_for_write() {
+            return Poll::Ready(Err(self.closed_error()));
+        }
+        Poll::Pending
+    }
+
+    /// Queues what `data` gives as this stream's next data frame, once the session takes more;
+    /// the window must hold it.
+    fn poll_queue(
+        &mut self,
+        cx: &mut TaskContext<'_>,
+        data: impl FnOnce() -> Bytes,
+    ) -> Poll<io::Result<()>> {
+        let state = &self.state;
+        let pushed = self.shared.outbox.poll_push(cx, || {
+            let data = data();
+            state
+                .send_window
+                .fetch_sub(data.len() as u32, Ordering::SeqCst);
+            let head = yamux::encode(TYPE_DATA, 0, state.id, data.len() as u32);
+            [Frame::new(&head, data)]
+        });
+        match std::task::ready!(pushed) {
+            Some(number) => {
+                self.queued = number;
+                Poll::Ready(Ok(()))
+            }
+            None => Poll::Ready(Err(self.shared.closed_error())),
+        }
     }
 
     fn closed_for_write(&self) -> bool {
@@ -839,14 +849,18 @@ impl Drop for Stream {
     }
 }
 
-/// The relay reaches the stream only through `AsyncRead` and `AsyncWrite`.
-impl ours_api::stream::Splice for Stream {
-    fn read_form(&mut self) -> ours_api::stream::ReadForm<'_> {
-        ours_api::stream::ReadForm::Copy
+/// The relay takes the payloads as they arrived and hands over its buffers whole, as for h2mux.
+impl Splice for Stream {
+    fn copy_buffer_size(&self) -> Option<usize> {
+        Some(MAX_WRITE)
     }
 
-    fn write_form(&mut self) -> ours_api::stream::WriteForm<'_> {
-        ours_api::stream::WriteForm::Copy
+    fn read_form(&mut self) -> ReadForm<'_> {
+        ReadForm::Pieces(self)
+    }
+
+    fn write_form(&mut self) -> WriteForm<'_> {
+        WriteForm::Owned(self)
     }
 
     fn take_read_pending(&mut self) -> Vec<u8> {
@@ -860,47 +874,103 @@ impl ours_api::stream::Splice for Stream {
     fn put_back(&mut self, _data: Vec<u8>) {}
 }
 
+impl Stream {
+    /// Hands what `take` takes from the received data to the reader; ready with nothing at the
+    /// end of the stream.
+    fn poll_take<T>(
+        &mut self,
+        cx: &mut TaskContext<'_>,
+        take: impl FnOnce(&mut ReadState) -> T,
+        end: impl FnOnce() -> T,
+    ) -> Poll<io::Result<T>> {
+        if self.state.reset.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "yamux: stream reset",
+            )));
+        }
+        let mut read = self
+            .state
+            .read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if read.queued > 0 {
+            let taken = take(&mut read);
+            let update = read.window_update();
+            drop(read);
+            if let Some(delta) = update {
+                self.shared
+                    .send_control(TYPE_WINDOW_UPDATE, 0, self.state.id, delta);
+            }
+            return Poll::Ready(Ok(taken));
+        }
+        if self.state.remote_fin.load(Ordering::SeqCst) || self.state.reset.load(Ordering::SeqCst) {
+            return Poll::Ready(Ok(end()));
+        }
+        if self.shared.closed.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(self.shared.closed_error()));
+        }
+        read.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl ReadPieces for Stream {
+    fn poll_read_piece(&mut self, cx: &mut TaskContext<'_>) -> Option<Poll<io::Result<Bytes>>> {
+        Some(self.poll_take(
+            cx,
+            |read| {
+                let piece = read.queue.pop_front().unwrap_or_default();
+                read.queued -= piece.len();
+                piece
+            },
+            Bytes::new,
+        ))
+    }
+}
+
+impl WriteOwned for Stream {
+    fn headroom(&self) -> usize {
+        0
+    }
+
+    fn poll_write_owned(
+        &mut self,
+        cx: &mut TaskContext<'_>,
+        buf: &mut Option<Buf>,
+    ) -> Poll<io::Result<()>> {
+        let want = buf.as_ref().map_or(0, |buf| buf.len()) as u32;
+        std::task::ready!(self.poll_window(cx, want))?;
+        self.poll_queue(cx, || {
+            Bytes::from_owner(buf.take().expect("a buffer to write"))
+        })
+    }
+}
+
 impl AsyncRead for Stream {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut TaskContext<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        if this.state.reset.load(Ordering::SeqCst) {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::ConnectionReset,
-                "yamux: stream reset",
-            )));
-        }
-        let mut read = this
-            .state
-            .read
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !read.queue.is_empty() {
-            let size = buf.remaining().min(read.queue.len());
-            let (first, second) = read.queue.as_slices();
-            let first_len = size.min(first.len());
-            buf.put_slice(&first[..first_len]);
-            buf.put_slice(&second[..size - first_len]);
-            read.queue.drain(..size);
-            let update = read.window_update();
-            drop(read);
-            if let Some(delta) = update {
-                this.shared
-                    .send_control(TYPE_WINDOW_UPDATE, 0, this.state.id, delta);
-            }
-            return Poll::Ready(Ok(()));
-        }
-        if this.state.remote_fin.load(Ordering::SeqCst) || this.state.reset.load(Ordering::SeqCst) {
-            return Poll::Ready(Ok(()));
-        }
-        if this.shared.closed.load(Ordering::SeqCst) {
-            return Poll::Ready(Err(this.shared.closed_error()));
-        }
-        read.waker = Some(cx.waker().clone());
-        Poll::Pending
+        self.get_mut().poll_take(
+            cx,
+            |read| {
+                while buf.remaining() > 0 {
+                    let Some(front) = read.queue.front_mut() else {
+                        break;
+                    };
+                    let size = buf.remaining().min(front.len());
+                    buf.put_slice(&front[..size]);
+                    front.advance(size);
+                    read.queued -= size;
+                    if front.is_empty() {
+                        read.queue.pop_front();
+                    }
+                }
+            },
+            || (),
+        )
     }
 }
 
@@ -908,7 +978,7 @@ impl ReadState {
     /// The window to hand back for what the reader consumed, once it is worth a frame: yamux
     /// returns half a window at a time.
     fn window_update(&mut self) -> Option<u32> {
-        let delta = (INITIAL_WINDOW - self.queue.len() as u32) - self.recv_window;
+        let delta = (INITIAL_WINDOW - self.queued as u32) - self.recv_window;
         if delta < INITIAL_WINDOW / 2 {
             return None;
         }
@@ -923,54 +993,12 @@ impl AsyncWrite for Stream {
         cx: &mut TaskContext<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        match self.poll_pending(cx) {
-            Poll::Ready(Ok(())) => {}
-            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-            Poll::Pending => return Poll::Pending,
-        }
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        if self.closed_for_write() {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "yamux: stream closed",
-            )));
-        }
-        let mut window = self.state.send_window.load(Ordering::SeqCst);
-        if window == 0 {
-            let mut waker = self
-                .state
-                .write_waker
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *waker = Some(cx.waker().clone());
-            // A window update or a close between the load and the parking found no waker to
-            // wake, and the peer sends no other update until it gets data.
-            window = self.state.send_window.load(Ordering::SeqCst);
-            drop(waker);
-            if window == 0 {
-                if self.closed_for_write() {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "yamux: stream closed",
-                    )));
-                }
-                return Poll::Pending;
-            }
-        }
-        let size = buf.len().min(window as usize).min(MAX_DATA_FRAME);
-        self.state
-            .send_window
-            .fetch_sub(size as u32, Ordering::SeqCst);
-        let payload = buf[..size].to_vec();
-        let reply = self
-            .shared
-            .send_frame_with(TYPE_DATA, 0, self.state.id, size as u32, payload);
-        let Some(reply) = reply else {
-            return Poll::Ready(Err(self.shared.closed_error()));
-        };
-        self.pending = Some(reply);
+        let window = std::task::ready!(self.poll_window(cx, 0))?;
+        let size = buf.len().min(window as usize).min(MAX_WRITE);
+        std::task::ready!(self.poll_queue(cx, || Bytes::copy_from_slice(&buf[..size])))?;
         Poll::Ready(Ok(size))
     }
 
@@ -997,6 +1025,7 @@ fn encode_frame(msg_type: u8, flags: u16, sid: u32, length: u32, payload: &[u8])
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn parallel_echo_flows_do_not_stall() {
@@ -1331,6 +1360,38 @@ mod tests {
             server.num_streams() == 0
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn owned_writes_past_the_window_arrive_as_pieces() {
+        let (client_conn, server_conn) = tokio::io::duplex(1 << 16);
+        let client = Session::client(client_conn, Config::default()).unwrap();
+        let server = Session::server(server_conn, Config::default()).unwrap();
+        let mut opened = client.open().await.unwrap();
+        let mut accepted = server.accept().await.unwrap();
+        let sent: Vec<u8> = (0..5 * MAX_WRITE).map(|i| i as u8).collect();
+        let writer = tokio::spawn(async move {
+            for chunk in sent.chunks(MAX_WRITE) {
+                let mut buf = Some(Buf::new(MAX_WRITE, 0));
+                buf.as_mut().unwrap().extend_from_slice(chunk).unwrap();
+                std::future::poll_fn(|cx| opened.poll_write_owned(cx, &mut buf))
+                    .await
+                    .unwrap();
+            }
+            opened.shutdown().await.unwrap();
+            sent
+        });
+        let mut got = Vec::new();
+        loop {
+            let piece = std::future::poll_fn(|cx| accepted.poll_read_piece(cx).unwrap())
+                .await
+                .unwrap();
+            if piece.is_empty() {
+                break;
+            }
+            got.extend_from_slice(&piece);
+        }
+        assert_eq!(got, writer.await.unwrap());
     }
 
     #[tokio::test]
