@@ -34,16 +34,14 @@ password. See [Login](#login).
 
 - The address is loopback only (`127.0.0.1`, `[::1]`): an external address is a startup error.
   The Admin API has no TLS, and both the token and the password travel in clear text. To reach it
-  from another machine, forward the port over SSH: `ssh -L 9090:127.0.0.1:9090 router` (the local
-  port can differ from the remote one. Open the URL with the forwarded local port; `localhost`
-  works in place of `127.0.0.1`). Open the dashboard at the root path of that loopback origin.
-  The dashboard does not support a reverse proxy with a public hostname or a URL path prefix.
+  from another machine, forward the port over SSH: `ssh -L 9090:127.0.0.1:9090 router`, then open
+  `http://127.0.0.1:<local port>/` (`localhost` works too). A reverse proxy with a public hostname
+  or a path prefix is not supported.
 - The Admin API works only together with `run`. Without `--dashboard` and `admin.listen` nothing
   is opened and no extra memory is spent on watching connections.
 
 The dashboard is in Russian and English: the button next to the theme switch in the bottom left
-changes the language, and on the first visit the browser's language picks it. The names of buttons
-and sections below are given as they appear in Russian, with a translation.
+changes the language, and on the first visit the browser's language picks it.
 
 ## Login
 
@@ -115,8 +113,8 @@ flag is a startup error.
 
 ## Dashboard sections
 
-The dashboard polls for the process snapshot every two seconds while the tab is visible. «Обновить» (Refresh) fetches a
-snapshot immediately. «Пауза» (Pause) stops polling until you choose «Продолжить» (Resume). The
+The dashboard polls for the process snapshot every two seconds while the tab is visible. Refresh fetches a
+snapshot immediately. Pause stops polling until you choose Resume. The
 theme button cycles through the system, light and dark themes.
 
 If the process becomes unreachable, the dashboard marks the last snapshot as stale and disables
@@ -129,8 +127,8 @@ URL or enter the new token in the existing tab.
 - Groups: the current choice separately for TCP and UDP, the latest probe delays. In `rank:
   manual` groups a member can be chosen by hand; groups with probes can run a probe now.
 - Subscriptions: the source, the time and error of the last download, the number of servers, what
-  was skipped and why, traffic information from the provider; the «Обновить подписки» (Update
-  subscriptions) button.
+  was skipped and why, traffic information from the provider; the Update all
+  button.
 - Route check: the inbound, the destination, the network and the protocol found by sniffing, and
   a trace of the rules, as in `ours explain`. Sniffing, DNS and process lookup are not performed.
 
@@ -140,28 +138,28 @@ URL or enter the new token in the existing tab.
   `detour` chains. A large graph opens at no less than 60 %, from the inbounds, and is moved from
   there; zoom with buttons, the mouse wheel and two fingers, by hand from 5 to 180 %. A group with
   more than five members shows five: the currently chosen ones first (with `pick` above 1, all
-  taken), and a "ещё K" (K more) line expands the others and collapses them back; the links of
+  taken), and a "K more" line expands the others and collapses them back; the links of
   collapsed members go from that line. The browser remembers the zoom, position and expanded
   groups when you leave the page and restores them the next time it is opened; for another
-  configuration, only the zoom. «Развернуть» (Expand) gives the graph the whole window,
-  «Свернуть» (Collapse) or `Esc` returns it to the page.
-- «Граф» (Graph) and «Исходник» (Source) switch between the component graph and the YAML editor. An object of the graph opens as its own YAML
+  configuration, only the zoom. Expand gives the graph the whole window,
+  Collapse or `Esc` returns it to the page.
+- Graph and YAML switch between the component graph and the YAML editor. An object of the graph opens as its own YAML
   fragment; editing the object changes only its text, the rest of the file and the comments stay.
-  To reorder a rule in the draft, drag its number or open the rule and choose «Выше» (Up) or
-  «Ниже» (Down). The editor has line numbers. The position in a check
+  To reorder a rule in the draft, drag its number or open the rule and choose Up or
+  Down. The editor has line numbers. The position in a check
   error ("line 29, column 7") is a link that puts the cursor at that place.
-- «Проверить и показать изменения» (Check and show changes) — a full build of the draft without
+- Show changes — a full build of the draft without
   applying it: which components would be rebuilt and how many connections would be closed, kept
   and moved (an estimate).
-- «Применить к процессу» (Apply to the process) — reloads the running process with this text.
+- Apply — reloads the running process with this text.
   Connection policies are as for any reload ([`reload`](config/reload.md)).
-- «Вернуть предыдущую» (Restore previous) — restores the previous active configuration after
+- Restore previous — restores the previous active configuration after
   confirmation. The reload policy may close connections. An unapplied draft stays in the editor.
-- «Сохранить активный в файл» (Save active to file) — writes the applied text to the configuration
+- Save to file — writes the applied text to the configuration
   file. Available only if the process was started with a single `-c` (not `stdin`, not `-C`). The
   file is replaced atomically with mode `0600`; if the file changed on disk since it was read, or
   it is a symbolic link, the write is refused. With `--watch` saving causes an ordinary reload.
-- «Скачать» (Download) — gets the text of the configuration.
+- Download — gets the text of the configuration.
 
 Applying and saving are separate steps: a configuration applied from the dashboard does not reach
 the disk until it is saved.
@@ -202,12 +200,12 @@ DNS errors, group switches, reloads.
 ### Clients
 
 WireGuard endpoints with their peers, and `vless`, `hysteria2`, `tuic` inbounds with their users.
-«Добавить клиента» (Add client) creates a peer (like [`ours client add`](cli.md#ours-client)),
+Add creates a peer (like [`ours client add`](cli.md#ours-client)),
 applies the change immediately and shows the `wg`/`awg` configuration with a QR code, sing-box and
 Xray; the client's private key is visible only this once. The peer is appended to the endpoint's
 `config_file`; without one, to the YAML, which is saved to the file if the active configuration
 had been saved (otherwise there is a warning: unsaved edits have to be saved by hand first).
-"Links" are the users' links with QR codes and a subscription.
+Links are the users' links with QR codes and a subscription.
 
 ## Admin API
 
