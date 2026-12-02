@@ -98,23 +98,20 @@ impl Cipher {
     pub fn seal_into(&self, nonce: &[u8], out: &mut Vec<u8>, data: &[u8]) {
         let start = out.len();
         out.extend_from_slice(data);
+        let tag = self.seal_in_place(nonce, &mut out[start..]);
+        out.extend_from_slice(tag.as_ref());
+    }
+
+    /// Seals `data` where it lies and returns its tag.
+    pub fn seal_in_place(&self, nonce: &[u8], data: &mut [u8]) -> ring::aead::Tag {
         match self {
-            Cipher::Ring(key) => {
-                let tag = key
-                    .seal_in_place_separate_tag(
-                        ring_nonce(nonce),
-                        ring::aead::Aad::empty(),
-                        &mut out[start..],
-                    )
-                    .expect("a chunk fits");
-                out.extend_from_slice(tag.as_ref());
-            }
+            Cipher::Ring(key) => key
+                .seal_in_place_separate_tag(ring_nonce(nonce), ring::aead::Aad::empty(), data)
+                .expect("a chunk fits"),
             Cipher::XChaCha(key) => {
                 let (key, nonce) = xchacha(key, nonce);
-                let tag = key
-                    .seal_in_place_separate_tag(nonce, ring::aead::Aad::empty(), &mut out[start..])
-                    .expect("a chunk fits");
-                out.extend_from_slice(tag.as_ref());
+                key.seal_in_place_separate_tag(nonce, ring::aead::Aad::empty(), data)
+                    .expect("a chunk fits")
             }
         }
     }
@@ -302,6 +299,26 @@ pub fn seal_chunk_into(cipher: &Cipher, nonce: &mut Nonce, out: &mut Vec<u8>, da
     cipher.seal_into(nonce.as_slice(), out, &(data.len() as u16).to_be_bytes());
     nonce.increase();
     cipher.seal_into(nonce.as_slice(), out, data);
+    nonce.increase();
+}
+
+/// The room a chunk of `len` payload bytes takes sealed.
+pub const fn sealed_len(len: usize) -> usize {
+    LENGTH + TAG + len + TAG
+}
+
+/// Seals a chunk where it lies: `chunk` is [`sealed_len`] of its payload long, with the payload
+/// after room for the length chunk and room for its tag at the end.
+pub fn seal_chunk_in_place(cipher: &Cipher, nonce: &mut Nonce, chunk: &mut [u8]) {
+    let len = chunk.len() - sealed_len(0);
+    debug_assert!(len <= MAX_PAYLOAD);
+    let (length, rest) = chunk.split_at_mut(LENGTH + TAG);
+    let (length, length_tag) = length.split_at_mut(LENGTH);
+    length.copy_from_slice(&(len as u16).to_be_bytes());
+    length_tag.copy_from_slice(cipher.seal_in_place(nonce.as_slice(), length).as_ref());
+    nonce.increase();
+    let (payload, tag) = rest.split_at_mut(len);
+    tag.copy_from_slice(cipher.seal_in_place(nonce.as_slice(), payload).as_ref());
     nonce.increase();
 }
 

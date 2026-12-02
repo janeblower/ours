@@ -7,16 +7,26 @@
 //! echoing the client's salt. Both then carry the stream in chunks.
 
 use std::io;
+use std::ops::Range;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
-use ours_api::stream::{ReadForm, Splice, WriteForm};
+use ours_api::stream::{ReadForm, ReadRanges, Splice, WriteForm, WriteFrom, WriteRecords};
+use ours_bufpool::{Buf, RecordRoom};
+use ours_net_sys::ReadInto;
 use ours_wire::addr::{self, Variant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::crypto::{self, Cipher, Nonce, REQUEST_FIXED, TAG};
-use crate::method::{MAX_PAYLOAD_2022, Method};
+use crate::crypto::{self, Cipher, MAX_PAYLOAD, Nonce, REQUEST_FIXED, TAG, sealed_len};
+use crate::method::Method;
+
+/// What the relay copies at a time. A read opens chunks where they lie in its buffer when two of
+/// the largest fit, whatever the method: a legacy peer may send chunks longer than it should.
+const COPY_SIZE: usize = 256 * 1024;
+
+/// The most chunks one write seals in a buffer of the relay's.
+const CHUNKS_PER_WRITE: usize = 16;
 
 /// The most padding a 2022 client adds to its request: `MaxPaddingLength`.
 pub const MAX_PADDING: usize = 900;
@@ -55,7 +65,7 @@ fn take_buffer(pool: &'static std::thread::LocalKey<CachedBuffers>, needed: usiz
 }
 
 fn recycle_buffer(pool: &'static std::thread::LocalKey<CachedBuffers>, buffer: Vec<u8>) {
-    if buffer.capacity() == 0 || buffer.capacity() > 128 * 1024 {
+    if buffer.capacity() == 0 || buffer.capacity() > 2 * COPY_SIZE {
         return;
     }
     pool.with(|buffers| {
@@ -156,6 +166,8 @@ pub struct Stream {
     /// What a write has taken and not yet passed on.
     out: Vec<u8>,
     out_at: usize,
+    /// Chunks sealed where a socket read them, still to be sent after `out`.
+    lent: Option<Buf>,
     /// The server side of the connection: its response begins with a salt and, in 2022, a header.
     response: Response,
     request_salt: Vec<u8>,
@@ -231,6 +243,7 @@ impl Stream {
             chunk_len: None,
             out: Vec::new(),
             out_at: 0,
+            lent: None,
             response: Response::None,
             request_salt: Vec::new(),
             closed: false,
@@ -277,6 +290,7 @@ impl Stream {
             chunk_len: None,
             out: Vec::new(),
             out_at: 0,
+            lent: None,
             response,
             request_salt: salt,
             closed: false,
@@ -771,7 +785,39 @@ impl Stream {
         }
         self.out.clear();
         self.out_at = 0;
+        if let Some(lent) = &mut self.lent {
+            while !lent.is_empty() {
+                match Pin::new(&mut self.inner).poll_write(cx, lent) {
+                    Poll::Ready(Ok(0)) => {
+                        return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+                    }
+                    Poll::Ready(Ok(count)) => lent.advance(count),
+                    Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                    Poll::Pending => return Poll::Pending,
+                }
+            }
+            self.lent = None;
+        }
         Poll::Ready(Ok(()))
+    }
+
+    /// Whether writes are only chunks now: the request or response has gone out.
+    fn writes_chunks(&self) -> bool {
+        matches!(self.stage, Stage::Open)
+            && self.response == Response::None
+            && self.write_cipher.is_some()
+            && !self.closed
+    }
+
+    /// Whether a read can open chunks in `buf` itself: nothing opened is waiting in `input`, and
+    /// what is left of a chunk there fits in front of a whole one.
+    fn reads_in_place(&self, buf: &[u8]) -> bool {
+        matches!(self.handshake, Handshake::Done)
+            && self.early_at == self.early.len()
+            && self.payload_end <= self.input_at
+            && self.read_cipher.is_some()
+            && self.buffered() <= sealed_len(MAX_PAYLOAD)
+            && buf.len() >= 2 * sealed_len(MAX_PAYLOAD)
     }
 
     /// Appends to `out` the bytes that carry `data`: the rest of the handshake first, then a
@@ -867,12 +913,12 @@ impl Splice for Stream {
     fn copy_buffer_size(&self) -> Option<usize> {
         // A write seals as many chunks as it is given into one socket write, so the copy need
         // not stop at a legacy chunk.
-        Some(MAX_PAYLOAD_2022)
+        Some(COPY_SIZE)
     }
 
     fn read_form(&mut self) -> ReadForm<'_> {
         // Every byte is a chunk under a counter, so neither direction can go to the kernel.
-        ReadForm::Copy
+        ReadForm::Ranges(self)
     }
 
     fn take_read_pending(&mut self) -> Vec<u8> {
@@ -884,11 +930,19 @@ impl Splice for Stream {
     }
 
     fn write_form(&mut self) -> WriteForm<'_> {
-        WriteForm::Copy
+        if self.writes_chunks() {
+            WriteForm::Records(self)
+        } else {
+            WriteForm::Copy
+        }
     }
 
     fn take_write_head(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.out)
+        let mut head = std::mem::take(&mut self.out);
+        if let Some(lent) = self.lent.take() {
+            head.extend_from_slice(&lent);
+        }
+        head
     }
 
     fn put_back(&mut self, data: Vec<u8>) {
@@ -898,6 +952,230 @@ impl Splice for Stream {
         combined.extend_from_slice(&self.early[self.early_at..]);
         self.early = combined;
         self.early_at = 0;
+    }
+}
+
+impl ReadRanges for Stream {
+    /// Reads sealed chunks into `buf` and opens them there. Only a chunk cut off by the end of
+    /// `buf` is copied, to be finished at the front of the next one.
+    fn poll_read_ranges(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+        data: &mut Vec<Range<usize>>,
+    ) -> Poll<io::Result<usize>> {
+        if !self.reads_in_place(buf) {
+            let mut read = ReadBuf::new(buf);
+            ready!(Pin::new(&mut *self).poll_read(cx, &mut read))?;
+            let count = read.filled().len();
+            if count > 0 {
+                data.push(0..count);
+            }
+            return Poll::Ready(Ok(count));
+        }
+        let cipher = self.read_cipher.take().expect("checked by reads_in_place");
+        let polled = self.read_in_place(cx, &cipher, buf, data);
+        self.read_cipher = Some(cipher);
+        polled
+    }
+}
+
+impl Stream {
+    fn read_in_place(
+        &mut self,
+        cx: &mut Context<'_>,
+        cipher: &Cipher,
+        buf: &mut [u8],
+        data: &mut Vec<Range<usize>>,
+    ) -> Poll<io::Result<usize>> {
+        let first = data.len();
+        let mut filled = self.buffered();
+        buf[..filled].copy_from_slice(&self.input[self.input_at..self.input_len]);
+        self.input_at = self.input_len;
+        let mut at = 0;
+        let mut end = None;
+        loop {
+            loop {
+                let length = match self.chunk_len {
+                    Some(length) => length,
+                    None if filled - at >= 2 + TAG => {
+                        let mut nonce = self.read_nonce;
+                        let length = crypto::open_length_in_place(
+                            cipher,
+                            &mut nonce,
+                            &mut buf[at..at + 2 + TAG],
+                        )?;
+                        self.read_nonce = nonce;
+                        at += 2 + TAG;
+                        self.chunk_len = Some(length);
+                        length
+                    }
+                    None => break,
+                };
+                if filled - at < length + TAG {
+                    break;
+                }
+                let mut nonce = self.read_nonce;
+                let len = crypto::open_payload_in_place(
+                    cipher,
+                    &mut nonce,
+                    &mut buf[at..at + length + TAG],
+                )?;
+                self.read_nonce = nonce;
+                self.chunk_len = None;
+                // sing-shadowsocks reads an empty chunk as no data, and sing-box's sing-mux sends
+                // them.
+                if len > 0 {
+                    data.push(at..at + len);
+                }
+                at += length + TAG;
+            }
+            if end.is_some() {
+                break;
+            }
+            if buf.len() - filled < sealed_len(MAX_PAYLOAD) {
+                if data.len() > first {
+                    break;
+                }
+                buf.copy_within(at..filled, 0);
+                filled -= at;
+                at = 0;
+            }
+            let mut spare = ReadBuf::new(&mut buf[filled..]);
+            match Pin::new(&mut self.inner).poll_read(cx, &mut spare) {
+                Poll::Ready(Ok(())) if spare.filled().is_empty() => {
+                    end = Some(Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into())));
+                }
+                Poll::Ready(Ok(())) => filled += spare.filled().len(),
+                Poll::Ready(Err(error)) => end = Some(Poll::Ready(Err(error))),
+                Poll::Pending => end = Some(Poll::Pending),
+            }
+        }
+        // What is cut off waits in `input` for the next read.
+        let rest = filled - at;
+        self.input_at = 0;
+        self.input_len = 0;
+        self.payload_end = 0;
+        self.payload_next = 0;
+        if rest > 0 {
+            self.reserve_input(rest);
+            self.input[..rest].copy_from_slice(&buf[at..filled]);
+            self.input_len = rest;
+        }
+        // What was opened goes before the end of the stream or an error, which the next read
+        // meets again, as `poll_read` does.
+        match end {
+            Some(end) if data.len() == first => {
+                self.release_idle_input();
+                end
+            }
+            _ => Poll::Ready(Ok(at)),
+        }
+    }
+}
+
+impl WriteRecords for Stream {
+    fn record_room(&mut self) -> RecordRoom {
+        RecordRoom {
+            head: 2 + TAG,
+            max: self.method.max_payload(),
+            tail: TAG,
+            count: CHUNKS_PER_WRITE,
+        }
+    }
+
+    /// A layer over this stream that lays out records is sealed as a write is, by copy: the
+    /// relay itself only fills them from a socket.
+    fn poll_write_records(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut Option<Buf>,
+        records: &[Range<usize>],
+    ) -> Poll<io::Result<()>> {
+        ready!(self.poll_send(cx))?;
+        let lent = buf.take().expect("a buffer to write");
+        let Some(cipher) = self.write_cipher.as_ref() else {
+            return Poll::Ready(Err(io::Error::other("shadowsocks: no write cipher")));
+        };
+        let mut nonce = self.write_nonce;
+        for record in records {
+            for part in split(&lent[record.clone()], self.method.max_payload()) {
+                crypto::seal_chunk_into(cipher, &mut nonce, &mut self.out, part);
+            }
+        }
+        self.write_nonce = nonce;
+        if let Poll::Ready(Err(error)) = self.poll_send(cx) {
+            return Poll::Ready(Err(error));
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    fn write_from(&mut self) -> Option<&mut dyn WriteFrom> {
+        Some(self)
+    }
+}
+
+impl WriteFrom for Stream {
+    /// Reads a socket straight into chunks laid out in a buffer of the relay's and seals them
+    /// there, sparing the copy of the plaintext into `out`.
+    fn poll_write_from(
+        &mut self,
+        cx: &mut Context<'_>,
+        source: &mut dyn ReadInto,
+    ) -> Poll<io::Result<Option<usize>>> {
+        ready!(self.poll_send(cx))?;
+        if !self.writes_chunks() {
+            return Poll::Ready(Err(io::ErrorKind::Unsupported.into()));
+        }
+        let max = self.method.max_payload();
+        let slot = sealed_len(max);
+        loop {
+            match source.poll_read_ready(cx) {
+                Poll::Ready(ready) => ready?,
+                Poll::Pending => return Poll::Ready(Ok(None)),
+            }
+            let mut buf = ours_bufpool::huge_stream_pool().get();
+            let read = {
+                let mut slots = buf.spare_mut().chunks_exact_mut(slot);
+                let mut slices: [io::IoSliceMut<'_>; CHUNKS_PER_WRITE] =
+                    std::array::from_fn(|_| match slots.next() {
+                        Some(slot) => io::IoSliceMut::new(&mut slot[2 + TAG..2 + TAG + max]),
+                        None => io::IoSliceMut::new(&mut []),
+                    });
+                source.read_into(&mut slices)
+            };
+            let read = match read {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                read => read?,
+            };
+            if read == 0 {
+                return Poll::Ready(Ok(Some(0)));
+            }
+            let Some(cipher) = self.write_cipher.as_ref() else {
+                return Poll::Ready(Err(io::Error::other("shadowsocks: no write cipher")));
+            };
+            // Every slot but the last is full, so the chunks lie one after another.
+            let mut nonce = self.write_nonce;
+            let spare = buf.spare_mut();
+            let (mut at, mut left) = (0, read);
+            while left > 0 {
+                let len = left.min(max);
+                crypto::seal_chunk_in_place(
+                    cipher,
+                    &mut nonce,
+                    &mut spare[at..at + sealed_len(len)],
+                );
+                at += sealed_len(len);
+                left -= len;
+            }
+            self.write_nonce = nonce;
+            buf.commit(at);
+            self.lent = Some(buf);
+            if let Poll::Ready(Err(error)) = self.poll_send(cx) {
+                return Poll::Ready(Err(error));
+            }
+            return Poll::Ready(Ok(Some(read)));
+        }
     }
 }
 
@@ -1338,5 +1616,76 @@ mod tests {
         let plain = crate::crypto::open_payload(&cipher, &mut nonce, &payload).unwrap();
         assert_eq!(&plain[..7], &[1, 192, 0, 2, 1, 0x00, 0x50]);
         assert_eq!(&plain[7..], b"hello");
+    }
+
+    async fn tcp_pair() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let near = tokio::net::TcpStream::connect(listener.local_addr().unwrap());
+        let (near, far) = tokio::join!(near, listener.accept());
+        (near.unwrap(), far.unwrap().0)
+    }
+
+    /// Relayed between sockets, both ends seal chunks where the socket read them and open them
+    /// where they were read: what goes in comes out, both ways, for every family.
+    #[tokio::test]
+    async fn a_relay_seals_and_opens_chunks_in_place() {
+        for (name, password) in [
+            ("2022-blake3-aes-128-gcm", psk_128()),
+            ("aes-128-gcm", "password".to_string()),
+            ("chacha20-ietf-poly1305", "password".to_string()),
+        ] {
+            let method = method(name, &password);
+            let destination = ours_api::Destination::Socket("127.0.0.1:443".parse().unwrap());
+            let (near, far) = tcp_pair().await;
+            let client =
+                Stream::client(ours_api::Stream::Tcp(near), method.clone(), &destination).unwrap();
+            let (mut app, app_in) = tcp_pair().await;
+            tokio::spawn(ours_relay::relay_stream(
+                ours_api::Stream::Tcp(app_in),
+                ours_api::Stream::Spliced(Box::new(client)),
+            ));
+            app.write_all(b"hello").await.unwrap();
+            let mut far = ours_api::Stream::Tcp(far);
+            let request = crate::request::read_request(
+                &mut far,
+                &method,
+                &crate::replay::ReplayFilter::new(),
+            )
+            .await
+            .unwrap();
+            let mut server = Stream::server(
+                far,
+                method.clone(),
+                method.client_psk().to_vec(),
+                request.read,
+            );
+            server.put_back(request.payload);
+            let mut hello = [0; 5];
+            server.read_exact(&mut hello).await.unwrap();
+            assert_eq!(&hello, b"hello");
+            let (mut target, target_out) = tcp_pair().await;
+            tokio::spawn(ours_relay::relay_stream(
+                ours_api::Stream::Spliced(Box::new(server)),
+                ours_api::Stream::Tcp(target_out),
+            ));
+
+            let up: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 + i / 251) as u8).collect();
+            let down: Vec<u8> = (0..3_000_000u32)
+                .map(|i| (i * 13 + i / 241) as u8)
+                .collect();
+            let (mut app_read, mut app_write) = app.split();
+            let (mut target_read, mut target_write) = target.split();
+            let mut got_up = vec![0; up.len()];
+            let mut got_down = vec![0; down.len()];
+            tokio::try_join!(
+                app_write.write_all(&up),
+                target_read.read_exact(&mut got_up),
+                target_write.write_all(&down),
+                app_read.read_exact(&mut got_down),
+            )
+            .unwrap();
+            assert!(got_up == up, "{name}: upload differs");
+            assert!(got_down == down, "{name}: download differs");
+        }
     }
 }
