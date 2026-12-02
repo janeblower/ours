@@ -26,7 +26,8 @@ const DEFAULT_IDLE: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct Sessions {
     next: u64,
-    all: HashMap<u64, Arc<Session>>,
+    /// Each with the shard its tasks run on.
+    all: HashMap<u64, (Arc<Session>, Option<usize>)>,
     /// Sessions without a stream, by age: the newest is taken first.
     idle: BTreeMap<u64, Instant>,
 }
@@ -48,18 +49,24 @@ impl Pool {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn take_idle(&self) -> Option<Arc<Session>> {
+    /// The newest idle session whose tasks run on `shard`: a stream relayed on another shard
+    /// than its session's crosses threads with every frame, which costs more than a new session.
+    fn take_idle(&self, shard: Option<usize>) -> Option<Arc<Session>> {
         let mut sessions = self.sessions();
-        while let Some((seq, _)) = sessions.idle.pop_last() {
-            if let Some(session) = sessions
-                .all
-                .get(&seq)
-                .filter(|session| !session.is_closed())
+        let sessions = &mut *sessions;
+        loop {
+            let seq = *sessions
+                .idle
+                .keys()
+                .rev()
+                .find(|seq| sessions.all.get(seq).is_some_and(|(_, on)| *on == shard))?;
+            sessions.idle.remove(&seq);
+            if let Some((session, _)) = sessions.all.get(&seq)
+                && !session.is_closed()
             {
                 return Some(Arc::clone(session));
             }
         }
-        None
     }
 
     /// Closes what has idled past the timeout, sparing the newest `min_idle`.
@@ -75,7 +82,7 @@ impl Pool {
                 } else if kept < self.min_idle {
                     *since = now;
                     kept += 1;
-                } else if let Some(session) = sessions.all.get(&seq) {
+                } else if let Some((session, _)) = sessions.all.get(&seq) {
                     expired.push(Arc::clone(session));
                 }
             }
@@ -103,7 +110,7 @@ impl Pool {
 impl Drop for Pool {
     fn drop(&mut self) {
         // A stream that outlives its outbound keeps its session; nothing else does.
-        for session in self.sessions().all.values() {
+        for (session, _) in self.sessions().all.values() {
             session.close_when_idle();
         }
     }
@@ -220,7 +227,10 @@ impl AnyTlsOutbound {
             })),
         };
         let session = Arc::new(Session::client(conn, Arc::clone(&self.pool.padding), hooks));
-        self.pool.sessions().all.insert(seq, Arc::clone(&session));
+        self.pool
+            .sessions()
+            .all
+            .insert(seq, (Arc::clone(&session), ours_runtime::balance::here()));
         if session.is_closed() {
             self.pool.sessions().all.remove(&seq);
         }
@@ -238,7 +248,8 @@ impl AnyTlsOutbound {
         let mut first = Vec::new();
         destination.write(Variant::SING, &mut first)?;
         first.extend_from_slice(after);
-        while let Some(session) = self.pool.take_idle() {
+        let shard = ours_runtime::balance::here();
+        while let Some(session) = self.pool.take_idle(shard) {
             match session.open(&first, &self.client_metadata) {
                 Ok(stream) => return Ok(stream),
                 Err(_) => session.close(),
@@ -292,5 +303,46 @@ impl Outbound for AnyTlsOutbound {
 
     fn host_cell(&self) -> Option<&ours_api::host::HostCell> {
         Some(self.dialer.host_cell())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_idle_session_is_taken_on_its_shard_only() {
+        let pool = Pool {
+            sessions: Mutex::default(),
+            padding: Arc::new(ArcSwap::from_pointee(Padding::default_scheme())),
+            idle_timeout: DEFAULT_IDLE,
+            min_idle: 0,
+            check_interval: DEFAULT_IDLE,
+            cleaning: AtomicBool::new(false),
+        };
+        let mut peers = Vec::new();
+        for (seq, shard) in [(1, Some(0)), (2, Some(1)), (3, Some(0))] {
+            let (near, far) = tokio::io::duplex(1024);
+            peers.push(far);
+            let session =
+                Session::client(Box::new(near), Arc::clone(&pool.padding), Hooks::default());
+            let mut sessions = pool.sessions();
+            sessions.all.insert(seq, (Arc::new(session), shard));
+            sessions.idle.insert(seq, Instant::now());
+        }
+        let taken = |shard| {
+            let session = pool.take_idle(shard)?;
+            let sessions = pool.sessions();
+            sessions
+                .all
+                .iter()
+                .find(|(_, (other, _))| Arc::ptr_eq(other, &session))
+                .map(|(&seq, _)| seq)
+        };
+        assert_eq!(taken(Some(0)), Some(3));
+        assert_eq!(taken(Some(1)), Some(2));
+        assert_eq!(taken(Some(1)), None);
+        assert_eq!(taken(None), None);
+        assert_eq!(taken(Some(0)), Some(1));
     }
 }
