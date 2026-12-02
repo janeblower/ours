@@ -3,13 +3,14 @@
 # Модули
 
 Модуль — крейт `ours-mod-*` в `modules/<группа>/<каталог>`, который описывает себя константой
-`MODULE: ours_api::Module` (`name`, `requires`, `provides`). Бинарник перечисляет модули в
+`MODULE: ours_api::Module` (`name`, `requires`, `provides`) или `INBOUND` и `OUTBOUND`, когда inbound
+и outbound — отдельные features. Бинарник перечисляет модули в
 `app/ours/src/modules.rs`, каждый под своей feature; ядро строит из списка реестр слотов
 (`ours_kernel::Modules`). Контракт `Module`/`Provide` — [контракт](../contract/README.md), как ядро
 собирает и перезагружает экземпляр — [ядро](../kernel/README.md), как модули участвуют в загрузке
 YAML — [конфигурация](../config/README.md).
 
-По файлу на модуль; имя файла — `name` из его `MODULE`. В каждом: назначение, `requires` и
+По файлу на крейт; имя файла — имя модуля без `-inbound`/`-outbound`. В каждом: назначение, `requires` и
 почему, что `provides`, features, зависимости от `libs/` и `crates/`, файлы `src/`, особенности,
 тесты.
 
@@ -47,6 +48,7 @@ YAML — [конфигурация](../config/README.md).
 - [`direct`](direct.md) — прямой outbound и inbound `direct`.
 - [`http`](http.md) — HTTP-прокси inbound/outbound.
 - [`mixed`](mixed.md) — inbound HTTP и SOCKS на одном порту.
+- [`mtproto`](mtproto.md) — inbound MTProto-прокси для Telegram за фальшивым TLS.
 - [`hysteria`](hysteria.md) — Hysteria v1 поверх QUIC.
 - [`hysteria2`](hysteria2.md) — Hysteria2 поверх QUIC/HTTP/3.
 - [`shadowsocks`](shadowsocks.md) — AEAD и 2022.
@@ -65,8 +67,8 @@ YAML — [конфигурация](../config/README.md).
 
 - [`transport`](transport.md) — точка `transport` и интерфейс транспортов.
 - [`transport-ws`](transport-ws.md) — WebSocket.
-- [`transport-http`](transport-http.md) — регистрация HTTP/1.1 и HTTP/2; общий HTTP/2-слой — `transport` с `h2`.
-- [`transport-grpc`](transport-grpc.md) — gRPC-lite поверх HTTP/2-слоя `transport`.
+- [`transport-http`](transport-http.md) — регистрация HTTP/1.1 и HTTP/2; общий HTTP/2-слой — `ours-proto` с `h2`.
+- [`transport-grpc`](transport-grpc.md) — gRPC-lite поверх HTTP/2-слоя `ours-proto`.
 - [`transport-httpupgrade`](transport-httpupgrade.md) — HTTP Upgrade.
 - [`transport-xhttp`](transport-xhttp.md) — XHTTP (split HTTP) Xray.
 
@@ -89,16 +91,16 @@ YAML — [конфигурация](../config/README.md).
 ## Граф `requires`
 
 ```
-dispatch, dial, tls, cache, transport, mux, block, tproxy,
-redirect, tun                                               — ничего
-direct, socks, shadowsocks, ntp                             — dial
-wireguard                                                   — dial, tproxy
-http, anytls, shadowtls, hysteria, hysteria2, tuic         — dial, tls
-mixed                                                       — dial, tls, http, socks
-trojan                                                      — dial, tls, transport
-vless                                                       — dial, tls, transport (+ mux с feature `mux`)
-transport-ws, transport-http, transport-httpupgrade         — transport
-transport-grpc, transport-xhttp                             — transport
+dispatch, dial, tls, cache, mux, block, tproxy, redirect, tun,
+mtproto                                                     — ничего
+direct, socks, ntp, wireguard                               — dial
+shadowsocks                                                 — dial (+ mux с `mux`; + tls, transport, transport-ws с `v2ray-plugin`)
+transport, http, mixed, anytls, shadowtls, hysteria,
+hysteria2, tuic                                             — dial, tls
+trojan, vless                                               — dial, tls, transport (+ mux с feature `mux`)
+transport-ws, transport-http, transport-httpupgrade,
+transport-grpc                                              — transport
+transport-xhttp                                             — transport, tls
 router, group                                               — tls, cache
 rule-process                                                — router
 dns                                                         — router, dial, tls, cache

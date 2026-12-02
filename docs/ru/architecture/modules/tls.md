@@ -16,7 +16,8 @@ TLS так, как sing-box 1.14.4 собирает его из опций (`com
 
 Ничего. Модуль требуют все, кто строит TLS или берёт хранилище корней: `http`, `anytls`,
 `shadowtls`, `trojan`, `vless`, `hysteria`, `hysteria2`, `tuic`, `router` (remote rule-set'ы),
-`group` (пробы), `dns` (DoT/DoH/DoQ), `subscriptions`.
+`group` (пробы), `dns` (DoT/DoH/DoQ), `adblock`, `subscriptions`, `mixed`, `transport`,
+`transport-xhttp` и `shadowsocks` с `v2ray-plugin`.
 
 ## `provides`
 

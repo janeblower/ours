@@ -16,7 +16,8 @@ downloads, servers for inbounds, the root store. rustls with ring; our own TLS 1
 
 Nothing. The module is required by everyone who builds TLS or takes the root store: `http`, `anytls`,
 `shadowtls`, `trojan`, `vless`, `hysteria`, `hysteria2`, `tuic`, `router` (remote rule-sets),
-`group` (probes), `dns` (DoT/DoH/DoQ), `subscriptions`.
+`group` (probes), `dns` (DoT/DoH/DoQ), `adblock`, `subscriptions`, `mixed`, `transport`,
+`transport-xhttp`, and `shadowsocks` with `v2ray-plugin`.
 
 ## `provides`
 

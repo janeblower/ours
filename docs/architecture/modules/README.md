@@ -3,13 +3,14 @@ English | [Русский](../../ru/architecture/modules/README.md)
 # Modules
 
 A module is an `ours-mod-*` crate in `modules/<group>/<directory>` that describes itself with the constant
-`MODULE: ours_api::Module` (`name`, `requires`, `provides`). The binary lists the modules in
+`MODULE: ours_api::Module` (`name`, `requires`, `provides`), or with `INBOUND` and `OUTBOUND` when the
+inbound and the outbound are separate features. The binary lists the modules in
 `app/ours/src/modules.rs`, each under its own feature; the kernel builds a slot registry from the list
 (`ours_kernel::Modules`). The `Module`/`Provide` contract — [contract](../contract/README.md), how the kernel
 builds and reloads an instance — [kernel](../kernel/README.md), how modules take part in loading
 YAML — [configuration](../config/README.md).
 
-One file per module; the file name is the `name` from its `MODULE`. Each has: the purpose, `requires` and
+One file per crate; the file name is the module name, without `-inbound`/`-outbound`. Each has: the purpose, `requires` and
 why, what it `provides`, features, dependencies on `libs/` and `crates/`, the `src/` files, specifics,
 tests.
 
@@ -47,6 +48,7 @@ Always in the build (except `ntp`); the rest rely on them.
 - [`direct`](direct.md) — the direct outbound and the `direct` inbound.
 - [`http`](http.md) — the HTTP proxy inbound/outbound.
 - [`mixed`](mixed.md) — an HTTP and SOCKS inbound on one port.
+- [`mtproto`](mtproto.md) — the MTProto proxy inbound for Telegram, behind fake TLS.
 - [`hysteria`](hysteria.md) — Hysteria v1 over QUIC.
 - [`hysteria2`](hysteria2.md) — Hysteria2 over QUIC/HTTP/3.
 - [`shadowsocks`](shadowsocks.md) — AEAD and 2022.
@@ -65,8 +67,8 @@ Always in the build (except `ntp`); the rest rely on them.
 
 - [`transport`](transport.md) — the `transport` point and the transport interface.
 - [`transport-ws`](transport-ws.md) — WebSocket.
-- [`transport-http`](transport-http.md) — HTTP/1.1 and HTTP/2 registration; the shared HTTP/2 layer is `transport` with `h2`.
-- [`transport-grpc`](transport-grpc.md) — gRPC-lite on top of the HTTP/2 layer of `transport`.
+- [`transport-http`](transport-http.md) — HTTP/1.1 and HTTP/2 registration; the shared HTTP/2 layer is `ours-proto` with `h2`.
+- [`transport-grpc`](transport-grpc.md) — gRPC-lite on top of the HTTP/2 layer of `ours-proto`.
 - [`transport-httpupgrade`](transport-httpupgrade.md) — HTTP Upgrade.
 - [`transport-xhttp`](transport-xhttp.md) — Xray's XHTTP (split HTTP).
 
@@ -89,16 +91,16 @@ Always in the build (except `ntp`); the rest rely on them.
 ## The `requires` graph
 
 ```
-dispatch, dial, tls, cache, transport, mux, block, tproxy,
-redirect, tun                                               — nothing
-direct, socks, shadowsocks, ntp                             — dial
-wireguard                                                   — dial, tproxy
-http, anytls, shadowtls, hysteria, hysteria2, tuic         — dial, tls
-mixed                                                       — dial, tls, http, socks
-trojan                                                      — dial, tls, transport
-vless                                                       — dial, tls, transport (+ mux with the `mux` feature)
-transport-ws, transport-http, transport-httpupgrade         — transport
-transport-grpc, transport-xhttp                             — transport
+dispatch, dial, tls, cache, mux, block, tproxy, redirect, tun,
+mtproto                                                     — nothing
+direct, socks, ntp, wireguard                               — dial
+shadowsocks                                                 — dial (+ mux with `mux`; + tls, transport, transport-ws with `v2ray-plugin`)
+transport, http, mixed, anytls, shadowtls, hysteria,
+hysteria2, tuic                                             — dial, tls
+trojan, vless                                               — dial, tls, transport (+ mux with the `mux` feature)
+transport-ws, transport-http, transport-httpupgrade,
+transport-grpc                                              — transport
+transport-xhttp                                             — transport, tls
 router, group                                               — tls, cache
 rule-process                                                — router
 dns                                                         — router, dial, tls, cache
