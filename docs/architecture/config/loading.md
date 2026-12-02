@@ -38,7 +38,8 @@ The same `load` is used by reload on a signal/`--watch`, by reload when subscrip
 `load_with` = `ours_yaml::parse` + `entity::lower`. The order in `lower` matters: it determines what
 each step already knows.
 
-0. `version::migrate` (`crates/native-config/src/version.rs`) takes `version`. A version newer than
+0. `version::migrate` (`crates/native-config/src/version.rs`) takes `version`. Today `CURRENT` is 1
+   and `STEPS` is empty. A version newer than
    `CURRENT` is an error on its value before anything else (sections of a future version may mean
    something else); without the field — `CURRENT`. A document of an earlier version goes through the steps `STEPS[n - 1]` (version
    `n` → `n + 1`), each writes a warning about what was rewritten. Then — renames within the
@@ -47,15 +48,15 @@ each step already knows.
    a step is added to `STEPS` and `CURRENT` grows.
    Then `root.known` — a top-level key not from `TOP_LEVEL` is an "unknown field" error on
    that key right away, before any section.
-1. `outbounds` and `groups` are taken from the root; all their names are entered into `Names` **before**
+1. `outbounds`, `groups` and `endpoints` are taken from the root; all their names are entered into `Names` **before**
    decoding — forward references work. The name `defaults` in `outbounds` is reserved.
 2. `subscriptions` and the names of `rule_sets` are taken (only the names: rules check
    `rule_set: name` before the rule-sets are decoded).
 3. A `Context` is built — the implementation of `Scope` for modules (see [types](contract-types.md)).
 4. `subscriptions`: the section is decoded by the module, then `Decoders::expand` gives out the servers
    (outbounds) and groups; subscription groups are appended after the written groups.
-5. The sections `log`, `certificate`, `ntp`, `network_namespaces`, `http_clients`.
-6. `inbounds` — every entity.
+5. The sections `log`, `certificate`, `ntp`, `network_namespaces`, `http_clients`, `adblock`.
+6. `inbounds` — every entity; then `endpoints` — every entity.
 7. `outbounds` (with `defaults`), then the subscription servers; then the groups: members
    are resolved, cycles are checked, every group is decoded as an outbound of type `group`.
 8. `dns`: the section is decoded by the DNS module; the `domain_resolver` blocks it gives are appended
@@ -64,12 +65,12 @@ each step already knows.
    the modules' `route.<key>` subsections, the rest of `route` — to the kernel.
 10. Vanished subscription groups get a substitute leading to `final`.
 11. `Decoders::check` — the modules' checks over everything decoded (`View`).
-12. `cache`, `reload`, `runtime`.
-13. `root.finish` — a remaining top-level key (for example, a section without a module in the build) is
-    an error.
+12. The listen-address collision check (`shared_listen`); then `cache`, `reload`, `runtime`, `admin`.
+13. `root.finish` — a top-level key that no step took is an error.
 
-An unknown top-level key is detected last: an error in a section earlier in the order
-will be shown before it.
+A top-level key not in `TOP_LEVEL` is rejected at step 0, before any section. A section whose module
+is not in the build fails at its own step ("not built in"), so an error in an earlier section is
+shown before it.
 
 ## The order of entities in `Config`
 
@@ -79,6 +80,7 @@ will be shown before it.
 - `outbounds`: groups (the written ones, then subscription groups), the written outbounds, subscription
   servers, the synthetic `block` from `final: block` and `direct` named `bypass` from
   `final: bypass`, substitutes for vanished groups;
+- `endpoints`: in the order written;
 - `rule_sets`: in the order written.
 
 Groups first — as in typical sing-box configurations; `route.final` is mandatory, so

@@ -13,15 +13,15 @@ edges for reload).
 
 | Namespace | Where | Check |
 | --- | --- | --- |
-| outbounds + groups | `Names` | shared: an outbound and a group cannot have the same name |
+| outbounds + groups + endpoints | `Names` | shared: an outbound and a group cannot have the same name |
 | subscription servers | `Names` (`servers`) | `<subscription>/<server>`, unique in advance |
 | inbounds | `Context::inbound_names` | for `Scope::unique` |
 | rule-sets | `Context::rule_sets` | `Scope::has_rule_set` |
 | DNS upstreams | the `dns` module | within the section |
 
 `check_name`: an empty name, the pattern characters `* ? [ ] { }` and `/` are forbidden in written names.
-`/` is reserved for subscription servers; for inbounds, rule-sets and upstreams `check_name`
-is called if the name contains `/`. A repeat — `` `x` is already the name of an outbound (first at
+`/` is reserved for subscription servers. Inbound, rule-set and upstream names may use pattern
+characters but not `/` (checked by `check_name`). A repeat — `` `x` is already the name of an outbound (first at
 line:column) ``.
 
 All names of outbounds and groups are entered into `Names` before anything is decoded — forward and

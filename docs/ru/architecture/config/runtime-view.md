@@ -18,6 +18,7 @@
   "sections":  { "<ключ>": <canonical>, ... },
   "inbounds":  { "<имя>": { "type": "<тип>", "<блок>": <canonical>, ... } },
   "outbounds": { ... },
+  "endpoints": { ... },
   "rule_sets": { ... }
 }
 ```
@@ -39,6 +40,7 @@
 | --- | --- |
 | `inbound[x]` | `inbounds.x`; слушатель DNS — `dns.listen` |
 | `outbound[x]` | `outbounds.x`, `groups.x`; сервер/группа подписки — `subscriptions.<подписка>`; синтетический `block` — `route.final` |
+| `endpoint[x]` | `endpoints.x` |
 | `rule-set[x]` | `rule_sets.x` |
 | `route`, `dns`, `route.final`, `dns.final` | ключ |
 | `route.rules[i]` | `route.rules[j]` с `count` (2 для `do: options` + `to`); правило загрузчика — `dns.listen` или `route.final` |
@@ -72,7 +74,8 @@ ours check -c config.yaml --view
 
 печатает `{"config": runtime(&config), "objects": objects(source)}` — то же, что получает
 дашборд, без запуска экземпляра. Удобно, чтобы увидеть, во что превратились `defaults`,
-шаблоны групп, подписки и `final`.
+шаблоны групп, подписки и `final`. Секреты скрыты, если не указан
+`--secrets`.
 
 Пример: группа `members: [direct-out, {match: "direct-*"}]` даёт в runtime-виде
 `"group": {"outbounds": ["direct-out"]}` — дубликат выброшен, шаблон разрешён; `dial: {fwmark: 1}`

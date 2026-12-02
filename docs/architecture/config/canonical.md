@@ -43,6 +43,7 @@ The kernel's graph (`Graph::build`) makes components out of `Config`:
 | From | Component | Options for the fingerprint |
 | --- | --- | --- |
 | inbound / outbound | `Inbound`/`Outbound` by name | `{type, tag, blocks: Blocks::cold()}` |
+| endpoint | `Outbound` and `Inbound` by name | the same as inbound / outbound |
 | a rule-set without parts | `RuleSet` | the same |
 | `Decoded::parts` of sections and rule-sets | the kind from `Part::kind` | `{part: Part::cold, "<section>.<key>": ...}` for `Part::reads` |
 | the `log` section | `Log` | `canonical` |
@@ -54,8 +55,8 @@ not there before — it is created, gone — it is closed. Several parts with on
 sections about one component) are merged into one array of options.
 
 A section that did not describe `parts` gives no components: its change is seen only by whoever
-reads it (the module's unit through `Build::section`, `Build::plan`). `reload` and `route` are skipped when
-parsing sections — `route` is described by the graph itself.
+reads it (the module's unit through `Build::section`, `Build::plan`). `reload` and `route` give no parts; the
+graph adds `route` itself as the `Route` component.
 
 ## Dependencies
 
@@ -76,9 +77,9 @@ inbound builds its identity from `ListenOptions::socket_identity` (`listen`, `li
 
 ## `ours_config::defaults`
 
-Constants with values for unset extension fields of this implementation: `UDP_NAT_MAX`,
+Constants with values for unset extension fields of this implementation:
 `FAKEIP_FLUSH_INTERVAL_SECS`, group probe parameters (`GROUP_TEST_URL`, `GROUP_*`,
-`FALLBACK_RECOVERY_SUCCESSES`), the `xhttp`/`xmux` parameters. They live in `ours-api`, next to the
+`FALLBACK_RECOVERY_SUCCESSES`), the `xhttp`/`xmux` parameters. They live in `ours-config`, next to the
 options, not in the modules that apply them: this way the value is the same for all consumers
 (for example, `GROUP_IDLE_TIMEOUT_SECS` is used by both `group` and the subscriptions module). They are not part of the
 canonical form and the fingerprint.

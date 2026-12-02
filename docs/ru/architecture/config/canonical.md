@@ -43,6 +43,7 @@ Reload сравнивает не тексты и не YAML-деревья, а т
 | Откуда | Компонент | Опции для отпечатка |
 | --- | --- | --- |
 | inbound / outbound | `Inbound`/`Outbound` по имени | `{type, tag, blocks: Blocks::cold()}` |
+| endpoint | `Outbound` и `Inbound` по имени | то же, что у inbound / outbound |
 | rule-set без частей | `RuleSet` | то же |
 | `Decoded::parts` секций и rule-sets | вид по `Part::kind` | `{part: Part::cold, "<секция>.<ключ>": ...}` для `Part::reads` |
 | секция `log` | `Log` | `canonical` |
@@ -54,8 +55,8 @@ Reload сравнивает не тексты и не YAML-деревья, а т
 секции об одном компоненте) сливаются в один массив опций.
 
 Секция, которая не описала `parts`, компонентов не даёт: её изменение видит только тот, кто
-её читает (юнит модуля через `Build::section`, `Build::plan`). `reload` и `route` в разборе
-секций пропускаются — `route` описывает сам граф.
+её читает (юнит модуля через `Build::section`, `Build::plan`). `reload` и `route` частей не дают;
+`route` граф добавляет сам как компонент `Route`.
 
 ## Зависимости
 
@@ -76,9 +77,9 @@ Reload сравнивает не тексты и не YAML-деревья, а т
 
 ## `ours_config::defaults`
 
-Константы значений для неустановленных полей расширений этой реализации: `UDP_NAT_MAX`,
+Константы значений для неустановленных полей расширений этой реализации:
 `FAKEIP_FLUSH_INTERVAL_SECS`, параметры проб групп (`GROUP_TEST_URL`, `GROUP_*`,
-`FALLBACK_RECOVERY_SUCCESSES`), параметры `xhttp`/`xmux`. Они лежат в `ours-api`, рядом с
+`FALLBACK_RECOVERY_SUCCESSES`), параметры `xhttp`/`xmux`. Они лежат в `ours-config`, рядом с
 опциями, а не в модулях, которые их применяют: так значение одно для всех потребителей
 (например, `GROUP_IDLE_TIMEOUT_SECS` использует и `group`, и модуль подписок). В
 канонический вид и отпечаток не входят.

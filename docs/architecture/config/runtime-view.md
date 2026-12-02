@@ -18,6 +18,7 @@ The dashboard shows the configuration in two ways: **as the modules understood i
   "sections":  { "<key>": <canonical>, ... },
   "inbounds":  { "<name>": { "type": "<type>", "<block>": <canonical>, ... } },
   "outbounds": { ... },
+  "endpoints": { ... },
   "rule_sets": { ... }
 }
 ```
@@ -39,6 +40,7 @@ Along the way the loader records `Origin { id, path, count }` for every object:
 | --- | --- |
 | `inbound[x]` | `inbounds.x`; a DNS listener — `dns.listen` |
 | `outbound[x]` | `outbounds.x`, `groups.x`; a subscription server/group — `subscriptions.<subscription>`; the synthetic `block` — `route.final` |
+| `endpoint[x]` | `endpoints.x` |
 | `rule-set[x]` | `rule_sets.x` |
 | `route`, `dns`, `route.final`, `dns.final` | the key |
 | `route.rules[i]` | `route.rules[j]` with `count` (2 for `do: options` + `to`); a loader rule — `dns.listen` or `route.final` |
@@ -72,7 +74,8 @@ ours check -c config.yaml --view
 
 prints `{"config": runtime(&config), "objects": objects(source)}` — the same the
 dashboard gets, without starting an instance. Handy to see what `defaults`,
-group patterns, subscriptions and `final` turned into.
+group patterns, subscriptions and `final` turned into. Secrets are redacted unless `--secrets`
+is given.
 
 Example: a group `members: [direct-out, {match: "direct-*"}]` gives in the runtime view
 `"group": {"outbounds": ["direct-out"]}` — the duplicate is dropped, the pattern is resolved; `dial: {fwmark: 1}`

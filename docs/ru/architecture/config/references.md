@@ -13,15 +13,15 @@
 
 | Пространство | Где | Проверка |
 | --- | --- | --- |
-| outbounds + группы | `Names` | общее: outbound и группа не могут называться одинаково |
+| outbounds + группы + endpoints | `Names` | общее: outbound и группа не могут называться одинаково |
 | серверы подписок | `Names` (`servers`) | `<подписка>/<сервер>`, уникальны заранее |
 | inbounds | `Context::inbound_names` | для `Scope::unique` |
 | rule-sets | `Context::rule_sets` | `Scope::has_rule_set` |
 | upstreams DNS | модуль `dns` | внутри секции |
 
 `check_name`: пустое имя, символы шаблонов `* ? [ ] { }` и `/` в написанных именах запрещены.
-`/` зарезервирован за серверами подписок; для inbounds, rule-sets и upstreams `check_name`
-вызывается, если в имени есть `/`. Повтор — `` `x` is already the name of an outbound (first at
+`/` зарезервирован за серверами подписок. В именах inbounds, rule-sets и upstreams символы шаблонов
+допустимы, а `/` — нет (проверяет `check_name`). Повтор — `` `x` is already the name of an outbound (first at
 строка:колонка) ``.
 
 Все имена outbounds и групп заносятся в `Names` до декодирования чего-либо — ссылки вперёд и
