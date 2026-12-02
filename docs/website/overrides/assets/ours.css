@@ -1,16 +1,16 @@
 :root,
 [data-md-color-scheme="default"] {
-  --ours-bg: #ffffff;
-  --ours-bg-sub: #f6f8fa;
-  --ours-fg: #1f2328;
-  --ours-muted: #59636e;
-  --ours-faint: #6e7781;
-  --ours-line: #d8dee4;
-  --ours-line-soft: #eaeef2;
-  --ours-link: #1d5fd1;
-  --ours-link-bg: #eef4ff;
-  --ours-warn: #9a6700;
-  --ours-warn-bg: #fff8e6;
+  --ours-bg: #f3f1eb;
+  --ours-bg-sub: #e9e6dd;
+  --ours-fg: #23262b;
+  --ours-muted: #555c66;
+  --ours-faint: #5e656e;
+  --ours-line: #d6d1c4;
+  --ours-line-soft: #e3dfd4;
+  --ours-link: #1d56bd;
+  --ours-link-bg: #e2e6ee;
+  --ours-warn: #8a5d00;
+  --ours-warn-bg: #f4e8cc;
 }
 
 [data-md-color-scheme="slate"] {
@@ -76,7 +76,7 @@ html {
   max-width: 38rem;
 }
 
-/* Header and tabs: white bar, one border, no shadow. */
+/* Header and tabs: a flat bar, one border, no shadow. */
 .md-header,
 .md-tabs {
   background: var(--ours-bg);
@@ -602,4 +602,9 @@ html {
   .md-typeset h1 {
     font-size: 1.5rem;
   }
+}
+
+/* In the picker the booleans are what changes; Material colours them like names. */
+.ours-builder .highlight .kc {
+  color: var(--md-code-hl-number-color);
 }
