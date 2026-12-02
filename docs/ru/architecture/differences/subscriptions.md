@@ -21,10 +21,10 @@
 | Что | Где пропускается | Оценка |
 |---|---|---|
 | VMess | `links.rs`, `clash.rs`, `xray.rs` | сделать вместе с протоколом ([protocols.md](protocols.md)) |
+| WireGuard | `clash.rs` (`REMOVED`) | сделать: переводить прокси Clash `wireguard` в endpoint `wireguard` |
 | naive, mieru, Snell, SSH, TrustTunnel, `http2://`, `http3://` | `links.rs`, `clash.rs` | naive/SSH/Snell — с протоколами; mieru, TrustTunnel — низкий приоритет |
 | ShadowsocksR | `links.rs`, `clash.rs` (`REMOVED`) | мусор: удалён в sing-box 1.6 |
 | ShadowQUIC, GOST relay, ZeroTier | `clash.rs` (`REMOVED`) | мусор |
-| WireGuard | `clash.rs` (`REMOVED`) | сделать вместе с endpoint'ом |
 | TUIC v4 | `links.rs`, `clash.rs` | мусор: v4 устарел |
 | SOCKS поверх TLS (Clash `tls: true`) | `clash.rs` | низкий приоритет |
 | Протокол, которого нет в сборке | `lib.rs` (`finish`, `is not built in`) | — |
@@ -43,7 +43,7 @@
 | `finalmask` Xray: `sudoku`, `header-custom`, `salamander` вне Hysteria 2 | **нет**; `fragment`, `noise` игнорируются | `common.rs` (`masks`), `links.rs`, `xray.rs` | см. [transports.md](transports.md) |
 | Hysteria (v1) `protocol` кроме `udp` (`wechat-video`, `faketcp`) | **нет** | `links.rs`, `clash.rs` | мусор: `faketcp` требует raw-сокетов, `wechat-video` — маскировка без смысла |
 | Опции, ссылающиеся на файлы (`cert`, `ca` в ссылках) | **нет** | `links.rs` | мусор: пути чужой машины |
-| REALITY с отпечатком uTLS, которого у нас нет | **нет** | `common.rs` | вместе с пресетами `libs/tls13` |
+| REALITY с отпечатком uTLS, которого у нас нет | **нет** | `common.rs` | сделать вместе с пресетами `libs/tls13` |
 | Цепочка на сервер вне подписки (Xray `proxySettings`, Clash `dialer-proxy`) | **нет**: сервер пропускается | `lib.rs` (`finish`), `config.rs` (`drop_dependents`) | — (дизайн: состав подписки самодостаточен) |
 | `vcn`/`verifyPeerCertByName`, `pcs`/`pinnedPeerCertSha256` | есть: `tls.verify_names`, `tls.certificate_sha256` | `common.rs` | — |
 
@@ -51,16 +51,16 @@
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
-| Clash `relay` | **нет** | `clash.rs` (`read_group`) | см. [groups.md](groups.md) |
+| Clash `relay` | **нет** (цепочка, не выбор) | `clash.rs` (`read_group`) | сделать через `dial.detour`-цепочку |
 | Clash `url-test`/`fallback`: `lazy`, `timeout`, `max-failed-times`, `expected-status` | **молча** | `clash.rs` | низкий приоритет |
-| Xray `leastLoad` кроме `expected`/`sampling` | **молча** | `xray.rs` (`balancer_rank`) | см. [groups.md](groups.md) |
+| Xray `leastLoad`: `baselines`, `costs`, `maxRTT`, `tolerance` | **молча**: берутся только `expected` и `sampling` | `xray.rs` (`balancer_rank`) | низкий приоритет |
 
 ## Загрузка
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
-| `User-Agent` по умолчанию | `ours/<версия>`: панель, не узнавшая клиента, отдаёт ссылки | `modules/config/subscriptions/src/runtime.rs`, `ours_http::USER_AGENT` | — |
-| Разбор `subscription-userinfo` | есть, показывается в дашборде | `runtime.rs` (`userinfo`) | — |
+| `User-Agent` по умолчанию | **есть**: `ours/<версия>` (см. [other.md](other.md)); панель, не узнавшая клиента, отдаёт ссылки | `modules/config/subscriptions/src/runtime.rs` | — |
+| Разбор `subscription-userinfo` | **есть**: показывается в дашборде | `runtime.rs` (`userinfo`) | — |
 | `profile-update-interval`, `profile-title` и прочие заголовки панелей | **нет** | `runtime.rs` | сделать: `profile-update-interval` может задавать `update` по умолчанию |
 | Загрузка через `http_clients` | **нет**: свой клиент, только `via` и `headers` | `runtime.rs` (`get`) | низкий приоритет |
 | `check --fetch` печатает имена до `rename` и фильтров | **иначе** | `app/ours/src/subscriptions.rs` (`check_fetch`) | сделать: показывать и итоговые имена |

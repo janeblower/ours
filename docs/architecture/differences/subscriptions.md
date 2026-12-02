@@ -21,10 +21,10 @@ A server that cannot be expressed is skipped with a reason (`Skipped`), the othe
 | What | Where it is skipped | Verdict |
 |---|---|---|
 | VMess | `links.rs`, `clash.rs`, `xray.rs` | do together with the protocol ([protocols.md](protocols.md)) |
+| WireGuard | `clash.rs` (`REMOVED`) | do: map Clash `wireguard` proxies to a `wireguard` endpoint |
 | naive, mieru, Snell, SSH, TrustTunnel, `http2://`, `http3://` | `links.rs`, `clash.rs` | naive/SSH/Snell — with the protocols; mieru, TrustTunnel — low priority |
 | ShadowsocksR | `links.rs`, `clash.rs` (`REMOVED`) | junk: removed in sing-box 1.6 |
 | ShadowQUIC, GOST relay, ZeroTier | `clash.rs` (`REMOVED`) | junk |
-| WireGuard | `clash.rs` (`REMOVED`) | do together with the endpoint |
 | TUIC v4 | `links.rs`, `clash.rs` | junk: v4 is obsolete |
 | SOCKS over TLS (Clash `tls: true`) | `clash.rs` | low priority |
 | A protocol not in the build | `lib.rs` (`finish`, `is not built in`) | — |
@@ -43,7 +43,7 @@ A server that cannot be expressed is skipped with a reason (`Skipped`), the othe
 | Xray's `finalmask`: `sudoku`, `header-custom`, `salamander` outside Hysteria 2 | **no**; `fragment`, `noise` are ignored | `common.rs` (`masks`), `links.rs`, `xray.rs` | see [transports.md](transports.md) |
 | Hysteria (v1) `protocol` other than `udp` (`wechat-video`, `faketcp`) | **no** | `links.rs`, `clash.rs` | junk: `faketcp` requires raw sockets, `wechat-video` is a pointless disguise |
 | Options that refer to files (`cert`, `ca` in links) | **no** | `links.rs` | junk: paths on someone else's machine |
-| REALITY with a uTLS fingerprint we do not have | **no** | `common.rs` | together with the `libs/tls13` presets |
+| REALITY with a uTLS fingerprint we do not have | **no** | `common.rs` | do together with the `libs/tls13` presets |
 | A chain to a server outside the subscription (Xray `proxySettings`, Clash `dialer-proxy`) | **no**: the server is skipped | `lib.rs` (`finish`), `config.rs` (`drop_dependents`) | — (design: a subscription's composition is self-contained) |
 | `vcn`/`verifyPeerCertByName`, `pcs`/`pinnedPeerCertSha256` | present: `tls.verify_names`, `tls.certificate_sha256` | `common.rs` | — |
 
@@ -51,16 +51,16 @@ A server that cannot be expressed is skipped with a reason (`Skipped`), the othe
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
-| Clash `relay` | **no** | `clash.rs` (`read_group`) | see [groups.md](groups.md) |
+| Clash `relay` | **no** (a chain, not a choice) | `clash.rs` (`read_group`) | do through a `dial.detour` chain |
 | Clash `url-test`/`fallback`: `lazy`, `timeout`, `max-failed-times`, `expected-status` | **silent** | `clash.rs` | low priority |
-| Xray `leastLoad` other than `expected`/`sampling` | **silent** | `xray.rs` (`balancer_rank`) | see [groups.md](groups.md) |
+| Xray `leastLoad`: `baselines`, `costs`, `maxRTT`, `tolerance` | **silent**: only `expected` and `sampling` are taken | `xray.rs` (`balancer_rank`) | low priority |
 
 ## Downloading
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
-| The default `User-Agent` | `ours/<version>`: a panel that did not recognize the client serves links | `modules/config/subscriptions/src/runtime.rs`, `ours_http::USER_AGENT` | — |
-| Parsing `subscription-userinfo` | present, shown in the dashboard | `runtime.rs` (`userinfo`) | — |
+| The default `User-Agent` | **present**: `ours/<version>` (see [other.md](other.md)); a panel that does not recognize the client serves links | `modules/config/subscriptions/src/runtime.rs` | — |
+| Parsing `subscription-userinfo` | **present**: shown in the dashboard | `runtime.rs` (`userinfo`) | — |
 | `profile-update-interval`, `profile-title` and other panel headers | **no** | `runtime.rs` | do: `profile-update-interval` could set the default `update` |
 | Downloading through `http_clients` | **no**: our own client, only `via` and `headers` | `runtime.rs` (`get`) | low priority |
 | `check --fetch` prints the names before `rename` and the filters | **different** | `app/ours/src/subscriptions.rs` (`check_fetch`) | do: show the final names too |

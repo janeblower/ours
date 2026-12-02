@@ -23,18 +23,18 @@ and `observatory`.
 | What | Status | Where | Verdict |
 |---|---|---|---|
 | A manual choice in a group with probes (Clash `url-test` with pinning) | **no**: ``the group chooses by … itself`` | `modules/routing/group/src/lib.rs` (`select`) | low priority |
-| Choosing separately for TCP and UDP | as in the reference (`selectedOutboundTCP/UDP`): probes over TCP, the UDP choice skips members without UDP | `modules/routing/group/src/probe.rs` (`choose`) | — |
-| The probe | HTTP(S) `HEAD` to a URL with a 15 s timeout, no more than 10 at once per group; no Clash `unified delay` | `modules/routing/group/src/probe.rs` | low priority |
-| Xray `leastLoad`: `baselines`, `costs`, `maxRTT`, `tolerance` | **no**: on import only `expected` and `sampling` are taken | `modules/config/subscriptions/src/xray.rs` (`balancer_rank`) | do on demand |
-| Xray's balancer `fallbackTag` | **no** | the same place | do: the counterpart is an `order` group on top |
-| Clash `relay` | **no** (a chain, not a choice) | `modules/config/subscriptions/src/clash.rs` (`read_group`) | do through a `dial.detour` chain |
+| Choosing separately for TCP and UDP | **present**: as in the reference (`selectedOutboundTCP/UDP`): probes over TCP, the UDP choice skips members without UDP | `modules/routing/group/src/probe.rs` | — |
+| The probe | **different**: HTTP(S) `HEAD` to a URL with a 15 s timeout, no more than 10 at once per group; no Clash `unified delay` | `modules/routing/group/src/probe.rs` | low priority |
+| Xray's balancer `fallbackTag` | **no** | `modules/config/subscriptions/src/xray.rs` (`balancer_rank`) | do: the counterpart is an `order` group on top |
 | Clash `exclude-filter`, `filter`, `use` (providers) in groups | **no** on import | `modules/config/subscriptions/src/clash.rs` | low priority: we have filters at the subscription level |
-| Saving the choice | the `manual` choice in `cache_file` by the group's name; the Clash API's `store_selected` — **different** (always, if the cache is enabled) | `modules/routing/group/src/lib.rs` (`attach_services`) | — |
-| Build errors | `no members`, ``default `y` is not a member`` — at build time, without a position | `modules/routing/group/src/lib.rs` | do: a check in the loader |
-| An empty group | allowed only for groups from subscriptions (`allow_empty` is set by the loader) | `crates/native-config/src/entity.rs` (`group`) | — (design) |
+| Saving the choice | **different**: the `manual` choice is kept in `cache_file` by the group's name; the Clash API's `store_selected` is always on if the cache is enabled | `modules/routing/group/src/lib.rs` (`attach_services`) | — |
+| An empty group | **different**: allowed only for groups from subscriptions (`allow_empty` is set by the loader) | `crates/native-config/src/entity.rs` (`group`) | — (design) |
 
 ## Beyond the reference
 
 `pick` greater than 1 and `spread` (`hash`, `sticky`, `round-robin`, `random`), `stable` with
 `max_failures`, `recovery`, patterns in `members`, groups as members of groups with cycle checks,
 inheriting the manual choice across a reload (`inherit_selection`).
+
+Importing Xray balancers and Clash groups: [subscriptions](subscriptions.md). Build errors of a
+group: [configuration format](config-format.md).
