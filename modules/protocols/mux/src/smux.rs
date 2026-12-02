@@ -415,10 +415,10 @@ async fn write_loop<W: AsyncWrite + Unpin>(
                 reply,
             } => {
                 let result = async {
-                    writer.write_all(&header).await?;
-                    if !payload.is_empty() {
-                        writer.write_all(&payload).await?;
-                    }
+                    // One write where the connection takes vectored writes: one TLS record for
+                    // the header and its data rather than one for each.
+                    let mut frame = bytes::Buf::chain(&header[..], &payload[..]);
+                    writer.write_all_buf(&mut frame).await?;
                     writer.flush().await
                 }
                 .await;
