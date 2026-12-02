@@ -209,6 +209,12 @@ fn create(plan: &Plan) -> io::Result<u32> {
             format!("/proc/sys/net/ipv4/conf/{}/rp_filter", plan.name),
             "0",
         );
+        // Replies to a connection to one of this host's own addresses come from that address,
+        // which the kernel drops as martian unless the interface accepts local sources.
+        let _ = std::fs::write(
+            format!("/proc/sys/net/ipv4/conf/{}/accept_local", plan.name),
+            "1",
+        );
         policy::add_rule(&rule(AF_INET, &plan.name))?;
         let lo = loopback()?;
         policy::add_local_route(&LocalRoute {

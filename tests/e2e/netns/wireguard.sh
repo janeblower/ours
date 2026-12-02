@@ -90,7 +90,7 @@ v6=${OURS_WG_V6:-}
 # The tunnel's addresses and what each side routes into it: ours, the peer (comma-separated).
 ours_addresses=10.90.0.1/24
 peer_address6=""
-ours_allowed=10.90.0.0/24,198.51.100.0/24
+ours_allowed=10.90.0.0/24,198.51.100.0/24,192.0.2.1/32
 peer_allowed=10.90.0.1/32,203.0.113.0/24
 if [ "$v6" = 1 ]; then
 	ip addr add fd00:3::1/64 dev v2 nodad
@@ -139,6 +139,9 @@ for side in "$far=203.0.113.10" "$peer=198.51.100.10"; do
 	nsenter -t "${side%%=*}" -n socat TCP4-LISTEN:2222,bind="${side#*=}",reuseaddr,fork SYSTEM:'echo banner' &
 	pids="$pids $!"
 done
+# The same on ours' own host address, which the peer `ours` dials back to.
+socat TCP4-LISTEN:2222,bind=192.0.2.1,reuseaddr,fork SYSTEM:'echo banner' &
+pids="$pids $!"
 if [ "$v6" = 1 ]; then
 	for side in "$far=2001:db8:3::10" "$peer=2001:db8:1::10"; do
 		nsenter -t "${side%%=*}" -n python3 -I "$work/server.py" "${side#*=}" &
@@ -512,6 +515,10 @@ check() {
 	expect "$impl: the server speaks first through the tunnel" banner banner curl --socks5 127.0.0.1:1080
 	if [ "$impl" != sing-box ]; then
 		expect "$impl: UDP through the tunnel" "ping" udp_echo env ping 10.90.0.1
+	fi
+	if [ "$impl" = ours ]; then
+		target=192.0.2.1
+		expect "$impl: ours' own address through the tunnel" banner banner curl --socks5 127.0.0.1:1080
 	fi
 	[ "$v6" = 1 ] || return 0
 	target=[2001:db8:3::10]

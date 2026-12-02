@@ -70,6 +70,9 @@ pub fn create(
         ours_net_info::link::add_route(index, *address, *prefix, MAIN_TABLE, ROUTE_METRIC)?;
     }
     let _ = std::fs::write(format!("/proc/sys/net/ipv4/conf/{name}/rp_filter"), "0");
+    // A connection to one of this host's own addresses gets its replies through the device from
+    // that address, which the kernel drops as martian unless the device accepts local sources.
+    let _ = std::fs::write(format!("/proc/sys/net/ipv4/conf/{name}/accept_local"), "1");
     Ok((fd, Device { name, offloads }))
 }
 
