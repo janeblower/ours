@@ -33,7 +33,8 @@ FATAL dup.yaml: 5:3: `d` is already the name of an outbound (first at 2:3)
 Обратный перевод — `config_error` в `rules.rs`: ошибка `Names`, вызванной модулем через
 `Scope`, возвращается модулю как `ours_codec::Error`.
 
-Ошибку сборки компонента (`Instance::check`, `Instance::new`) загрузчик уже не видит.
+Ошибки сборки компонента (`Instance::check`, `Instance::new`) возникают после загрузчика, поэтому
+спана у них нет.
 `ours_native_config::place` находит, о чём она: ``outbound `x` ``/``inbound `x` ``/``endpoint `x` `` —
 сущность по `Origin`, `parse rule[i]`/`dns rule[i]` — правило (индекс среды выполнения
 выбрасывается из текста), ``names inbound `x` `` — первое `inbound: x` в файле, `log.level`/

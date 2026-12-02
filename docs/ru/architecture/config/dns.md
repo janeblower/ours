@@ -19,8 +19,7 @@ Provide::Schema  { name: "dns", schema: schema::dns },
 ```
 
 `requires: ["router", "dial", "tls", "cache"]`: форму `match` DNS-правил читает
-маршрутизатор — функция `dns_conditions` в точке `conditions` под ключом `dns`, её DNS-модуль
-берёт через `Scope::extension` ([правила](rules.md)).
+маршрутизатор — см. [правила](rules.md#dnsrules).
 
 ## Декодирование секции
 

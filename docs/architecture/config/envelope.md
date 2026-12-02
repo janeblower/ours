@@ -22,34 +22,21 @@ The list of keys is fixed in the loader (`TOP_LEVEL` in `entity.rs`):
 | `rule_sets` | the loader: name and source, the body — to a module (`Provide::RuleSet`) |
 | `route` | the loader + modules: `route.rules` and `route.<key>` — to modules, the rest — to the kernel |
 
-A module cannot add a new top-level key: it is rejected by `root.finish` as
+A module cannot add a new top-level key: it is rejected by `root.known` as
 "unknown field". Only the `route` subkeys are open (see [sections](sections.md)). The sing-box
 `experimental` is read before that check and only for its old `cache_file` name ([migration](../../usage/migration.md#format-version-and-renames)).
 
 ## What the loader knows itself
 
 - **The shape of an entity**: the name is the key, the type is the only key not in `ENTITY_BLOCKS`
-  (`dial`, `reload`); `tls`, `transport`, `mux` (`PROTOCOL_BLOCKS`) are written inside the protocol
-  block, and `split_entity` takes them out from there; in detail in [entities](entities.md).
-- **The namespace of outbounds and groups** (`Names`): uniqueness, characters reserved for
-  patterns and `/`, references with a kind (`outbound: x`, `group: x`), group member patterns, group
-  cycles; see [names and references](references.md).
-- **`outbounds.defaults`**: merged into every outbound before decoding; `tls`, `transport`,
-  `mux` from `defaults` are written at its top level and merged with the block of the same name inside the
-  outbound's protocol.
-- **`route.final`** (`rules::route`): mandatory (`` route: `final` is required ``).
-  - `{outbound: x}` / `{group: x}` — the name is checked in `Names` and passed to the kernel as
-    `route.final`;
-  - `block` — the loader adds a synthetic `block` outbound (named `block`, `block-1`, …,
-    whichever is free in `Names`) and makes it `final`: whatever ends up at the "default outbound" is
-    refused too;
-  - any other value — the last rule `{to: <value>}` after the written ones.
-- **`route`**: forbidden keys with a hint — `rule_set` (rule-sets are at the top level),
-  `default_domain_resolver` (the resolver is set by `dns.rules`), `geoip`/`geosite`.
-- **Rule-set names**: the set of names before decoding; the source is exactly one of `remote`,
-  `file`, `inline`; the name is the key, `tag` is forbidden and appended by the loader.
-- **The `dns` → `route`/`outbounds` link**: the blocks the DNS module gives through
-  `Decoded::gives` the loader distributes to their recipients ([dns](dns.md)).
+  — [entities](entities.md).
+- **The namespace of outbounds and groups** (`Names`) — [names and references](references.md).
+- **`outbounds.defaults`**: merged into every outbound before decoding —
+  [entities](entities.md#outboundsdefaults).
+- **`route.final`**: mandatory — [rules](rules.md#routerules-as-a-whole).
+- **`route`**: forbidden keys with a hint — `rule_set`, `default_domain_resolver`, `geoip`/`geosite`.
+- **Rule-set names**: known before decoding — [entities](entities.md#rule-sets).
+- **The `dns` → `route`/`outbounds` link**: the blocks of `Decoded::gives` — [dns](dns.md).
 - **Object positions** (`Origin`) for the dashboard.
 
 ## What the kernel decodes

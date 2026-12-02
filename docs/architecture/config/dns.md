@@ -19,8 +19,7 @@ Provide::Schema  { name: "dns", schema: schema::dns },
 ```
 
 `requires: ["router", "dial", "tls", "cache"]`: the form of DNS rules' `match` is read by the
-router — the `dns_conditions` function in the `conditions` point under the key `dns`, which the DNS module
-takes through `Scope::extension` ([rules](rules.md)).
+router — see [rules](rules.md#dnsrules).
 
 ## Decoding the section
 

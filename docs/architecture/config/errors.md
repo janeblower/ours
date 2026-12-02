@@ -33,7 +33,8 @@ error type. The loader translates it with `located(error, fallback)`:
 The reverse translation is `config_error` in `rules.rs`: an error from `Names` called by a module through
 `Scope` is returned to the module as an `ours_codec::Error`.
 
-The loader no longer sees an error in building a component (`Instance::check`, `Instance::new`).
+Errors from building a component (`Instance::check`, `Instance::new`) arise after the loader has
+finished, so they carry no span.
 `ours_native_config::place` finds what it is about: ``outbound `x` ``/``inbound `x` ``/``endpoint `x` `` —
 an entity by `Origin`, `parse rule[i]`/`dns rule[i]` — a rule (the runtime index
 is dropped from the text), ``names inbound `x` `` — the first `inbound: x` in the file, `log.level`/

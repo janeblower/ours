@@ -60,14 +60,9 @@ groups (`members`, `match: "work/*"`), not to `final`, `to` or `detour`.
 
 ## Emptiness is allowed
 
-The set of servers changes in a running process, so:
-
-- a pattern or a name in a subscription namespace that selected nothing is a warning, not an error;
-- a group with such members is "open": `allow_empty`, and when empty it refuses new
-  connections;
-- a `rank.manual.default` pointing to a server that is currently missing is replaced with the first
-  member;
-- a DNS rule `outbound: work/*` with no servers matches nothing.
+The set of servers changes in a running process, so a pattern, a group or a default that selects no
+server right now is a warning, not an error — see [warnings](errors.md#warnings). A DNS rule
+`outbound: work/*` with no servers matches nothing.
 
 ## Vanished groups → `final`
 
