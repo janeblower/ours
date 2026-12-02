@@ -18,12 +18,17 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 /// fresh pages, and ranges past 8 MiB (`oversize_threshold`) go back to the kernel at once, so
 /// each frame paid for page faults. 2^9 times the smallest large size class is 8 MiB: any free
 /// range jemalloc keeps can serve one.
+///
+/// One arena for all threads: with one per thread, pages a thread freed stay with its arena,
+/// unused by the others until it allocates again, so a load that moves between threads, as a
+/// QUIC connection's from its relays to its endpoint does, holds the peak of each at once. The
+/// pools keep the data path out of the allocator, so there is little contention to spread.
 #[cfg(all(
     feature = "jemalloc",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[unsafe(export_name = "_rjem_malloc_conf")]
-static MALLOC_CONF: &u8 = &b"lg_extent_max_active_fit:9\0"[0];
+static MALLOC_CONF: &u8 = &b"lg_extent_max_active_fit:9,narenas:1\0"[0];
 
 /// Hands the pages freed since the last purge back to the kernel now, rather than over
 /// jemalloc's decay time: a rule-set build frees tens of MiB of scratch in one go, much of it in
