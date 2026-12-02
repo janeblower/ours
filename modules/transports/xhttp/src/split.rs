@@ -2,7 +2,7 @@
 //! end hands the relay its buffers as the HTTP layer below takes and gives them.
 use crate::http1::Body;
 use bytes::Bytes;
-use ours_api::stream::{ReadForm, ReadPieces, Splice, WriteForm, WriteOwned};
+use ours_api::stream::{ReadForm, ReadPieces, Splice, WriteForm, WriteFrom, WriteOwned};
 use ours_bufpool::Buf;
 use ours_proto::h2::tunnel::Tunnel;
 use std::{
@@ -38,6 +38,10 @@ pub trait WriteEnd: Send + Unpin {
         _buf: &mut Option<Buf>,
     ) -> Poll<io::Result<()>> {
         Poll::Ready(Err(io::ErrorKind::Unsupported.into()))
+    }
+    /// See [`WriteOwned::write_from`].
+    fn write_from(&mut self) -> Option<&mut dyn WriteFrom> {
+        None
     }
 }
 
@@ -163,6 +167,12 @@ impl WriteEnd for Wire {
             Wire::H3(body) => body.poll_write_owned(cx, buf),
         }
     }
+    fn write_from(&mut self) -> Option<&mut dyn WriteFrom> {
+        match self {
+            Wire::H2(tunnel) => WriteOwned::write_from(tunnel),
+            _ => None,
+        }
+    }
 }
 
 /// The connection a protocol runs over; `guard` lives as long as it does.
@@ -263,5 +273,8 @@ impl<E: Ends + 'static, G: Send + Unpin + 'static> WriteOwned for Split<E, G> {
         buf: &mut Option<Buf>,
     ) -> Poll<io::Result<()>> {
         self.ends.writer().poll_write_owned(cx, buf)
+    }
+    fn write_from(&mut self) -> Option<&mut dyn WriteFrom> {
+        self.ends.writer().write_from()
     }
 }
