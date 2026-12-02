@@ -9,14 +9,14 @@ The list of sections is `crates/native-config/src/entity.rs` (`TOP_LEVEL`); any 
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
-| `endpoints` | **partial**: only `wireguard` | `TOP_LEVEL`, `Provide::Endpoint` | Tailscale, OpenConnect, OpenVPN — low priority |
-| `services`: `ssm-api`, `resolved`, `derp`, `hysteria2-realm`, `ccm`, `ocm`, `oom-killer`, `usbip` | **no** | `TOP_LEVEL` | `ssm-api` — low priority; `resolved`, `derp`, realm — on demand; `ccm`/`ocm` (proxies for Claude Code/Codex), `usbip`, `oom-killer` — junk for a router's proxy kernel |
+| `endpoints` | **partial**: only `wireguard` | `TOP_LEVEL`, `Provide::Endpoint` | low priority: Tailscale, OpenConnect, OpenVPN |
+| `services`: `ssm-api`, `resolved`, `derp`, `hysteria2-realm`, `ccm`, `ocm`, `oom-killer`, `usbip` | **no** | `TOP_LEVEL` | `ssm-api`, `resolved`, `derp`, realm — low priority; `ccm`/`ocm` (proxies for Claude Code/Codex), `usbip`, `oom-killer` — junk for a router's proxy kernel |
 | `certificate_providers` (ACME, Tailscale, Cloudflare Origin CA) | **no** | `TOP_LEVEL` | see [tls.md](tls.md) |
 | `experimental.clash_api`, `experimental.v2ray_api` | **no**: ``experimental: `clash_api` is not supported`` | `crates/native-config/src/version.rs` (`experimental`) | `clash_api` — do, if third-party panels (yacd/metacubexd) are needed; `v2ray_api` (statistics over gRPC) — low priority. Our own management is the Admin API (`app/ui`) |
-| `log` | as in the reference | `app/ours/src/log.rs` | — |
-| `subscriptions`, `groups`, `rule_sets`, `reload` | extensions (not in sing-box) | — | — |
+| `log` | **present** | `app/ours/src/log.rs` | — |
+| `subscriptions`, `groups`, `rule_sets`, `reload` | **beyond the reference** | — | — |
 
-## NTP
+## NTP and clocks
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
@@ -37,7 +37,7 @@ The list of sections is `crates/native-config/src/entity.rs` (`TOP_LEVEL`); any 
 ## HTTP downloads
 
 Subscription, remote rule-set, and Adblock list downloads, along with `tools fetch`, send
-`User-Agent: ours/<version>` by default. Subscriptions and remote rule-sets accept a custom
+`User-Agent: ours/<version>` by default (`ours_http::USER_AGENT`, `crates/http/src/lib.rs`). Subscriptions and remote rule-sets accept a custom
 `User-Agent` through their configured headers.
 
 ## Cache file
@@ -56,15 +56,9 @@ Subscription, remote rule-set, and Adblock list downloads, along with `tools fet
 | `tools fetch` | **different**: HTTP/1.1 only, without `http3://` | `app/ours/src/tools.rs` | — |
 | `rule-set convert` | **beyond the reference**: `-t dat --category` — the categories of `geosite.dat`/`geoip.dat` into `.srs` | `app/ours/src/rule_set.rs` | — |
 | `format` | **different**: only spaces and empty lines of the YAML, see [config-format.md](config-format.md) | `app/ours/src/format.rs` | — |
-| `explain`, `check --diff/--view/--fetch`, `clean` (`auto-nft clean`), `schema` | extensions | the same place | — |
-| `client list/add/remove/export` (the [`clients`](../modules/clients.md) module), the dashboard's "Clients" section and `/api/clients*` | an extension: WireGuard peers (keys, an address, writing to `config_file` or the YAML) and their `wg`/`awg`/QR/sing-box/Xray configurations; `vless://`, `hysteria2://`, `tuic://` links and a subscription | `modules/config/clients`, `app/ours/src/clients.rs` | — |
-| Several configurations and a `-C` directory | **different**: one `-c` or `-C`, one YAML in the directory | the same place (`parse_args`, `native_options`) | see [config-format.md](config-format.md) |
-| Reload on `SIGHUP` | present, partial (without restarting what did not change) | the same place (`reload`) | — |
-| `--watch` | an extension | the same place (`changes`) | — |
+| `explain`, `check --diff/--view/--fetch`, `clean` (`auto-nft clean`), `schema` | **beyond the reference** | `app/ours/src/{explain,diff,auto_nft}.rs`, `main.rs` (`schema`) | — |
+| `client list/add/remove/export` (the [`clients`](../modules/clients.md) module), the dashboard's "Clients" section and `/api/clients*` | **beyond the reference**: WireGuard peers (keys, an address, writing to `config_file` or the YAML) and their `wg`/`awg`/QR/sing-box/Xray configurations; `vless://`, `hysteria2://`, `tuic://` links and a subscription | `modules/config/clients`, `app/ours/src/clients.rs` | — |
+| Several configurations and a `-C` directory | **different**: one `-c` or `-C`, one YAML in the directory | `app/ours/src/main.rs` (`parse_args`, `native_options`) | see [config-format.md](config-format.md) |
+| Reload on `SIGHUP` | **present**: rebuilds only what changed (see [design.md](design.md)) | `app/ours/src/main.rs` (`reload`) | — |
+| `--watch` | **beyond the reference** | `app/ours/src/main.rs` (`changes`) | — |
 | Platform clients (`libbox`, graphical clients) | **no** | — | junk for a kernel on Linux |
-
-## Code design
-
-| What | Status | Where | Verdict |
-|---|---|---|---|
-| `crates/*` crates depend on module crates (`ours-http` → `ours-mod-tls`, `ours-quic` → `ours-mod-dial`) | no more: TLS clients and the dialer's UDP side come through the contract (`ours_api::tls`, `ours_api::udp`), the TLS options are `crates/tls-options`; `tests/layers.py` forbids the edge | `crates/api/src/tls.rs`, `crates/api/src/udp.rs`, `tests/layers.py` | done |

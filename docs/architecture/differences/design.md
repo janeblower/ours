@@ -2,11 +2,11 @@ English | [Русский](../../ru/architecture/differences/design.md)
 
 # Deliberate design differences
 
-These are not debts: this is how it is meant to be, and there is no need to "catch up" with the reference here.
+These differences are deliberate: ours does not try to match the reference here.
 
 | What | In the reference | Ours | Why |
 |---|---|---|---|
-| Configuration format | sing-box JSON, Xray JSON | Only our own YAML; JSON is neither read nor converted | Go's `encoding/json` semantics must not get into loading and reload; error positions in YAML |
+| Configuration format | sing-box JSON, Xray JSON | Only our own YAML; JSON is neither read nor converted | JSON would bring the quirks of sing-box's Go decoding (case-insensitive keys, duplicate keys, `null`) into loading and reload; YAML errors point at a line and column |
 | Entities | Lists with `tag` | Maps "name → description"; `tag` is an error | Uniqueness of names is ensured by the structure |
 | Entity type | The `type` field | The key of the protocol/kind block (`vless:`, `transport: {ws:}`, `rank: {delay:}`) | One way to write it; protocol-dependent blocks (`tls`, `transport`, `mux`) are nested in its block |
 | Addresses | `server` + `server_port`, `listen` + `listen_port` | One `host:port` string; the pair is an error | Shorter, no desynchronization |
@@ -27,4 +27,4 @@ These are not debts: this is how it is meant to be, and there is no need to "cat
 | Management | Clash API, V2Ray API | Our own Admin API and dashboard (`app/ui`) | Working with the YAML text, preview/apply/rollback |
 | Cache file | A bbolt database | A directory of journals (`modules/system/cache/src/enabled.rs`) | Writing without blocking the data path |
 
-These decisions change only after a separate discussion; we do not add support for someone else's format "just in case".
+Support for other formats is not added "just in case".

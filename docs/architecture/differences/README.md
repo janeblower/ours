@@ -2,26 +2,24 @@ English | [Русский](../../ru/architecture/differences/README.md)
 
 # Differences from sing-box and Xray
 
-A working list for developers: what of sing-box 1.14.x (the reference is the `v1.14.4` tag of
-[SagerNet/sing-box](https://github.com/SagerNet/sing-box)) and Xray
-([XTLS/Xray-core](https://github.com/XTLS/Xray-core)) we have not implemented, implemented partially or differently. Items from sing-box 1.15 (still alpha) and
-recent Xray releases are marked with the version; the list is checked against sing-box v1.15.0-alpha.13 and Xray v26.11.9.
-The goal is to close everything in time, except what is marked as junk. The user
-documentation is in [`docs/usage`](../../usage/README.md), a summary for users —
-[Limitations and differences](../../usage/limitations.md); here only what is needed to
-choose the next piece of work.
+What sing-box 1.14.x (the `v1.14.4` tag of [SagerNet/sing-box](https://github.com/SagerNet/sing-box))
+and Xray ([XTLS/Xray-core](https://github.com/XTLS/Xray-core)) have that ours does not implement,
+implements partially or does differently. Items from sing-box 1.15 (alpha) and recent Xray releases
+carry the version. The lists are checked against sing-box v1.15.0-alpha.13 and Xray v26.11.9.
+A summary for users is [Limitations and differences](../../usage/limitations.md); the user
+documentation is in [`docs/usage`](../../usage/README.md).
 
 ## How to read the tables
 
 | Column | What is in it |
 |---|---|
 | What | A field, type or function of the reference |
-| Status | **no** — refused at load or build time; **partial** — does not work fully; **silent** — accepted and ignored; **different** — done differently, deliberately or by necessity |
+| Status | **no** — refused at load or build time; **partial** — does not work fully; **silent** — accepted and ignored, at most with a warning; **different** — done differently, deliberately or by necessity; **present** — works as in the reference; **beyond the reference** — the reference does not have it |
 | Where | The file and, if it matters, the function with the refusal or the omission (paths from the repository root) |
-| Verdict | **do** — unfinished; **junk** — outdated or meaningless for us, with the reason; **platform** — not Linux |
+| Verdict | **do** — unfinished; **low priority** — unfinished, rarely needed; **junk** — outdated or meaningless for us, with the reason; **platform** — not Linux; **—** — nothing to do, the reason in parentheses (**— (design)** — see [design](design.md)) |
 
 Refusals are worded uniformly in the code, which makes them easy to search for:
-`not implemented yet` (will be), `is not supported` (not planned or impossible),
+`not implemented yet` (a gap), `is not supported` (not planned or impossible),
 `is not built in (feature …)` (turned off in the build, not a difference).
 
 ## Areas
@@ -37,8 +35,7 @@ Refusals are worded uniformly in the code, which makes them easy to search for:
 - [Adblock and AdGuard Home](adblock.md) — modifiers, responses, clients, statistics.
 - [Groups](groups.md) — selector/urltest versus `rank`.
 - [Subscriptions](subscriptions.md) — what is not imported from links, Clash and Xray JSON.
-- [Other](other.md) — top-level sections, services, endpoints, experimental, CLI, NTP, cache,
-  code design debts.
+- [Other](other.md) — top-level sections, services, endpoints, experimental, CLI, NTP, cache.
 
 ## How to maintain it
 
