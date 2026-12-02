@@ -7,12 +7,13 @@ use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
-use ours_api::stream::AsyncStream;
+use ours_api::stream::{AsyncStream, ReadForm, ReadPieces, Splice, WriteForm, WriteOwned};
+use ours_bufpool::Buf;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
@@ -44,7 +45,7 @@ fn frame(command: u8, stream: u32, data: &[u8]) -> Vec<u8> {
 #[derive(Default)]
 struct WriteQueue {
     /// Each is one write of the reference's `writeConn`: what padding counts as a packet.
-    packets: VecDeque<Vec<u8>>,
+    packets: VecDeque<Bytes>,
     bytes: usize,
     waiting: Vec<Waker>,
 }
@@ -109,7 +110,7 @@ impl Shared {
     fn enqueue(&self, packet: Vec<u8>) {
         let mut queue = lock(&self.queue);
         queue.bytes += packet.len();
-        queue.packets.push_back(packet);
+        queue.packets.push_back(packet.into());
         drop(queue);
         self.writer.notify_one();
     }
@@ -296,8 +297,8 @@ impl Writer {
         self.conn.flush().await
     }
 
-    async fn packet(&mut self, packet: Vec<u8>) -> io::Result<()> {
-        let mut rest = packet.as_slice();
+    async fn packet(&mut self, packet: Bytes) -> io::Result<()> {
+        let mut rest = &packet[..];
         if self.pad {
             self.packets += 1;
             let padding = self.padding.load_full();
@@ -337,7 +338,7 @@ impl Writer {
 
     /// Writes `packets` together, done padding: TLS packs them into full records and the
     /// connection is flushed once.
-    async fn batch(&mut self, packets: &[Vec<u8>]) -> io::Result<()> {
+    async fn batch(&mut self, packets: &[Bytes]) -> io::Result<()> {
         let mut slices: Vec<_> = packets.iter().map(|packet| IoSlice::new(packet)).collect();
         let mut slices = slices.as_mut_slice();
         while !slices.is_empty() {
@@ -374,7 +375,7 @@ async fn write_loop(conn: WriteHalf<Conn>, shared: Arc<Shared>) {
             shared.writer.notified().await;
             continue;
         }
-        let bytes: usize = packets.iter().map(Vec::len).sum();
+        let bytes: usize = packets.iter().map(Bytes::len).sum();
         let written = match writer.pad {
             true => writer.packet(packets.pop().expect("a packet")).await,
             false => writer.batch(&packets).await,
@@ -607,38 +608,67 @@ impl Drop for Stream {
     }
 }
 
+impl Stream {
+    /// The next data received, empty at the end.
+    fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Bytes>> {
+        if !self.current.is_empty() {
+            return Poll::Ready(Ok(std::mem::take(&mut self.current)));
+        }
+        let mut received = lock(&self.half.received);
+        match received.chunks.pop_front() {
+            Some(chunk) => {
+                received.bytes -= chunk.len();
+                drop(received);
+                self.half.room.notify_one();
+                Poll::Ready(Ok(chunk))
+            }
+            None => match &received.end {
+                Some(End::Finished) => Poll::Ready(Ok(Bytes::new())),
+                Some(End::Failed(error)) => Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    error.clone(),
+                ))),
+                None => {
+                    received.reader = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            },
+        }
+    }
+
+    /// Queues the packet `packet` makes, unless the connection holds enough already.
+    fn poll_send(
+        &self,
+        cx: &mut Context<'_>,
+        packet: impl FnOnce() -> Bytes,
+    ) -> Poll<io::Result<()>> {
+        if self.half.released.load(Ordering::Acquire) || self.session.is_closed() {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        let mut queue = lock(&self.session.queue);
+        if queue.bytes >= WRITE_LIMIT {
+            queue.waiting.push(cx.waker().clone());
+            return Poll::Pending;
+        }
+        let packet = packet();
+        queue.bytes += packet.len();
+        queue.packets.push_back(packet);
+        drop(queue);
+        self.session.writer.notify_one();
+        Poll::Ready(Ok(()))
+    }
+}
+
 impl AsyncRead for Stream {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        if self.current.is_empty() {
-            let mut received = lock(&self.half.received);
-            match received.chunks.pop_front() {
-                Some(chunk) => {
-                    received.bytes -= chunk.len();
-                    drop(received);
-                    self.half.room.notify_one();
-                    self.current = chunk;
-                }
-                None => {
-                    return match &received.end {
-                        Some(End::Finished) => Poll::Ready(Ok(())),
-                        Some(End::Failed(error)) => Poll::Ready(Err(io::Error::new(
-                            io::ErrorKind::BrokenPipe,
-                            error.clone(),
-                        ))),
-                        None => {
-                            received.reader = Some(cx.waker().clone());
-                            Poll::Pending
-                        }
-                    };
-                }
-            }
-        }
-        let n = buf.remaining().min(self.current.len());
-        buf.put_slice(&self.current.split_to(n));
+        let mut chunk = ready!(self.poll_chunk(cx))?;
+        let n = buf.remaining().min(chunk.len());
+        buf.put_slice(&chunk.split_to(n));
+        self.current = chunk;
         Poll::Ready(Ok(()))
     }
 }
@@ -649,20 +679,8 @@ impl AsyncWrite for Stream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        if self.half.released.load(Ordering::Acquire) || self.session.is_closed() {
-            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
-        }
-        let mut queue = lock(&self.session.queue);
-        if queue.bytes >= WRITE_LIMIT {
-            queue.waiting.push(cx.waker().clone());
-            return Poll::Pending;
-        }
         let n = buf.len().min(usize::from(u16::MAX));
-        let packet = frame(PSH, self.half.id, &buf[..n]);
-        queue.bytes += packet.len();
-        queue.packets.push_back(packet);
-        drop(queue);
-        self.session.writer.notify_one();
+        ready!(self.poll_send(cx, || frame(PSH, self.half.id, &buf[..n]).into()))?;
         Poll::Ready(Ok(n))
     }
 
@@ -673,6 +691,73 @@ impl AsyncWrite for Stream {
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         finish(&self.half, End::Finished);
         self.session.release(&self.half, true);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl Splice for Stream {
+    /// A frame's length is 16 bits: the relay's 64 KiB buffer, less the header, fills one.
+    fn copy_buffer_size(&self) -> Option<usize> {
+        Some(64 * 1024)
+    }
+
+    fn read_form(&mut self) -> ReadForm<'_> {
+        ReadForm::Pieces(self)
+    }
+
+    fn write_form(&mut self) -> WriteForm<'_> {
+        WriteForm::Owned(self)
+    }
+
+    fn take_read_pending(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn take_write_head(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn put_back(&mut self, data: Vec<u8>) {
+        if !data.is_empty() {
+            self.current = [&data[..], &self.current].concat().into();
+        }
+    }
+}
+
+impl ReadPieces for Stream {
+    fn poll_read_piece(&mut self, cx: &mut Context<'_>) -> Option<Poll<io::Result<Bytes>>> {
+        Some(self.poll_chunk(cx))
+    }
+}
+
+impl WriteOwned for Stream {
+    fn headroom(&self) -> usize {
+        HEADER
+    }
+
+    /// The data is framed in place, behind the header written into the room before it.
+    fn poll_write_owned(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut Option<Buf>,
+    ) -> Poll<io::Result<()>> {
+        let id = self.half.id;
+        ready!(self.poll_send(cx, || {
+            let mut data = buf.take().expect("a buffer to write");
+            match data.len() <= usize::from(u16::MAX)
+                && data.prepend(&anytls::encode(PSH, id, data.len())).is_ok()
+            {
+                true => Bytes::from_owner(data),
+                false => {
+                    let mut packet =
+                        Vec::with_capacity(data.len() + data.len().div_ceil(0xffff) * HEADER);
+                    for part in data.chunks(usize::from(u16::MAX)) {
+                        anytls::put(&mut packet, PSH, id, part);
+                    }
+                    packet.into()
+                }
+            }
+        }))?;
         Poll::Ready(Ok(()))
     }
 }
@@ -765,8 +850,8 @@ mod tests {
             pad: true,
             packets: 0,
         };
-        writer.packet(Vec::new()).await.unwrap();
-        writer.packet(frame(PSH, 1, b"data")).await.unwrap();
+        writer.packet(Bytes::new()).await.unwrap();
+        writer.packet(frame(PSH, 1, b"data").into()).await.unwrap();
         drop(writer);
         let mut out = Vec::new();
         far.read_to_end(&mut out).await.unwrap();

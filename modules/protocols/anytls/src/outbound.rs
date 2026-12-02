@@ -268,7 +268,7 @@ impl Outbound for AnyTlsOutbound {
 
     fn connect_stream<'a>(&'a self, metadata: &'a Metadata) -> BoxFuture<'a, io::Result<Stream>> {
         Box::pin(async move {
-            Ok(Stream::Boxed(Box::new(
+            Ok(Stream::Spliced(Box::new(
                 self.open(metadata, &metadata.destination, &[]).await?,
             )))
         })
@@ -284,7 +284,7 @@ impl Outbound for AnyTlsOutbound {
                 .open(metadata, &magic, &uot::request(&metadata.destination)?)
                 .await?;
             Ok(
-                Box::new(uot::PacketStream::new(Stream::Boxed(Box::new(stream))))
+                Box::new(uot::PacketStream::new(Stream::Spliced(Box::new(stream))))
                     as Box<dyn PacketConn>,
             )
         })

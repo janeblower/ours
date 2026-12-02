@@ -341,7 +341,7 @@ async fn route(
     if !user.is_empty() {
         metadata.learn().user = Some(user);
     }
-    let stream = Stream::Boxed(Box::new(stream));
+    let stream = Stream::Spliced(Box::new(stream));
     let Some(version) = uot::version_of(&metadata.destination) else {
         shared.dispatcher.route_stream(stream, metadata);
         return Ok(());

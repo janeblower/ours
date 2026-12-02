@@ -23,6 +23,7 @@ getrandom.workspace = true
 ours-api.workspace = true
 ours-uot.workspace = true
 ours-net-sys.workspace = true
+ours-bufpool.workspace = true
 ours-tls-options.workspace = true
 sha2.workspace = true
 tokio.workspace = true
@@ -35,7 +36,6 @@ ours-mod-dial.workspace = true
 ours-testkit.workspace = true
 ours-mod-dispatch.workspace = true
 ours-mod-cache = { workspace = true, features = ["persistence"] }
-ours-bufpool.workspace = true
 ours-kernel.workspace = true
 ours-mod-dns = { workspace = true, features = ["hosts"] }
 ours-mod-direct.workspace = true
