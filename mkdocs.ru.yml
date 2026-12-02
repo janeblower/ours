@@ -12,20 +12,26 @@ not_in_nav: |
 theme:
   language: ru
   palette:
+    - media: "(prefers-color-scheme)"
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-auto
+        name: Светлая тема
     - media: "(prefers-color-scheme: light)"
       scheme: default
       primary: custom
       accent: custom
       toggle:
-        icon: material/weather-night
+        icon: material/weather-sunny
         name: Тёмная тема
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
       primary: custom
       accent: custom
       toggle:
-        icon: material/weather-sunny
-        name: Светлая тема
+        icon: material/weather-night
+        name: Тема системы
 
 extra:
   alternate:

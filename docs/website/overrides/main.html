@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+
+{% block extrahead %}
+<script>
+  // The first visit goes to the browser's language; after that the site stays where the reader is
+  // or where the language switch sent them (ours.js remembers it).
+  (() => {
+    let saved;
+    try { saved = localStorage.getItem("ours.lang"); } catch (e) { return; }
+    if (saved) return;
+    const here = "{{ config.theme.language }}";
+    const want = (navigator.languages || [navigator.language])
+      .map((tag) => String(tag).slice(0, 2).toLowerCase())
+      .find((lang) => lang === "ru" || lang === "en") || "en";
+    try { localStorage.setItem("ours.lang", want); } catch (e) { return; }
+    if (want === here) return;
+    const root = new URL("{{ config.site_url }}").pathname;
+    const path = location.pathname;
+    if (!path.startsWith(root)) return;
+    const english = here === "ru" ? root.slice(0, -"ru/".length) : root;
+    const rest = path.slice(root.length);
+    location.replace((want === "ru" ? english + "ru/" : english) + rest + location.search + location.hash);
+  })();
+</script>
+{% endblock %}

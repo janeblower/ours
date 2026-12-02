@@ -32,20 +32,26 @@ theme:
   icon:
     repo: material/github
   palette:
+    - media: "(prefers-color-scheme)"
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-auto
+        name: Light theme
     - media: "(prefers-color-scheme: light)"
       scheme: default
       primary: custom
       accent: custom
       toggle:
-        icon: material/weather-night
-        name: Dark mode
+        icon: material/weather-sunny
+        name: Dark theme
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
       primary: custom
       accent: custom
       toggle:
-        icon: material/weather-sunny
-        name: Light mode
+        icon: material/weather-night
+        name: System theme
   features:
     - navigation.tabs
     - navigation.indexes
