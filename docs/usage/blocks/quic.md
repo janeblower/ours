@@ -23,7 +23,7 @@ The protocols' defaults:
 | | `idle_timeout` | `keep_alive_period` | Stream / connection window | Server streams |
 |---|---|---|---|---|
 | `hysteria`, `hysteria2` | 30s | 10s | 8 MiB / 20 MiB | 1024 |
-| `tuic` | quinn default | — | quinn default | 1024 |
+| `tuic` | quinn default | none, `heartbeat` (10s) instead | 6 MiB / 64 MiB | 1024 |
 
 TLS is mandatory for QUIC and is always 1.3. [REALITY](reality.md), uTLS fingerprints, ClientHello
 fragmentation and kTLS do not work over QUIC: loading ends with an error.

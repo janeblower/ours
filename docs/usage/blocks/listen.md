@@ -71,20 +71,15 @@ Their QUIC settings are the shared [`quic`](quic.md) block in the protocol.
 An accepted connection must send the first request of the protocol within `timeout`, counted from
 acceptance: TLS (or REALITY) and the transport, if any, plus the protocol header — a SOCKS
 request, an HTTP head, a Shadowsocks, VLESS or Trojan header, the ClientHello of ShadowTLS v2/v3,
-the AnyTLS password. If it does not make it, the connection is closed silently, without an answer,
-as Xray (`policy.handshake`) and nginx (`client_header_timeout`) close it; the default of `60s` is
-taken from them too, so that a silent client drops off at the same time as it would with a web
-server. sing-box has no such limit: a silent connection lives there until the client or keepalive
-closes it. After the first request the connection is not limited: long idle periods of a tunnel,
-subsequent HTTP keep-alive requests, UDP ASSOCIATE and multiplexer streams are not affected by
-`timeout`.
+the AnyTLS password. If it does not arrive in time, the connection is closed silently. After the
+first request there is no limit: idle tunnels, keep-alive requests, UDP ASSOCIATE and mux streams
+are not affected.
 
 `limit` is how many connections of the inbound may be in this interval at the same time. While the
 limit is taken, the inbound does not accept new connections; they wait in the kernel queue
 (`backlog`), as with an overloaded server, rather than being refused. The limit is shared by the
-inbound across all shards. sing-box and Xray do not have it, so there is none here by default
-either; a reasonable value is several hundred to several thousand, by the number of clients that
-connect at the same time.
+inbound across all shards. No limit by default. A reasonable value is several hundred to several
+thousand, depending on how many clients connect at once.
 
 `direct`, `redirect` and `tproxy` do not wait for a first request: the block has no effect on
 them. AnyTLS is additionally limited by its own 15 s, and ShadowTLS v1 by the handshake server to
@@ -115,13 +110,12 @@ over: for `direct` and `tproxy`, the TCP connection itself; for proxy protocols,
 their header; for an HTTP proxy, also a plain request (not `CONNECT`) together with the response.
 Such a connection is accepted by [`shadowsocks`](../protocols/shadowsocks.md),
 [`socks`](../protocols/socks.md), [`trojan`](../protocols/trojan.md) and
-[`vless`](../protocols/vless.md) (in sing-box also `http` and `mixed`); for the others the log
+[`vless`](../protocols/vless.md); for the others the log
 says ``this inbound cannot be a detour``. A `vless` inbound over QUIC takes none, and kTLS needs
 the connection handed over to be a plain TCP one. A UDP flow is handed over too: what the
 inbound decoded and the address its client sent to. It is accepted by
 [`shadowsocks`](../protocols/shadowsocks.md) and [`direct`](../protocols/direct.md), which takes
 that address for its own; for the others the log says ``this inbound cannot be a UDP detour``.
-sing-box hands no UDP flow over (``inbound detour is not UDP injectable``).
 
 ```yaml
 inbounds:

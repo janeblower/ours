@@ -5,8 +5,8 @@ English | [Русский](../../ru/usage/transports/xhttp.md)
 XHTTP (formerly SplitHTTP) from Xray: the protocol stream is split into ordinary HTTP requests;
 the download goes as one long response, the upload as one streaming request or as a series of
 `POST` packets. Passes through CDNs that support neither WebSocket nor gRPC. Compatible with Xray
-XHTTP over HTTP/1.1, HTTP/2 and HTTP/3; sing-box has no such transport. Currently `vless` and
-`trojan` have XHTTP; HTTP/3 and `download` are `vless` only.
+XHTTP over HTTP/1.1, HTTP/2 and HTTP/3; sing-box has no such transport. `vless` and `trojan` have
+XHTTP; HTTP/3 and `download` are `vless` only.
 
 ## Fields
 
@@ -29,8 +29,8 @@ XHTTP over HTTP/1.1, HTTP/2 and HTTP/3; sing-box has no such transport. Currentl
 | `xmux` | block | see below | How the client shares HTTP connections between sessions |
 
 Limits: `posts.max_bytes` ≤ 16 MiB, `posts.max_buffered` ≤ 1024, their product ≤ 64 MiB,
-`padding` ≤ 8192. Xray names with prefixes (`sc_*`, `x_padding_bytes`, `c_*`, `h_*`) are an error
-with a hint.
+`padding` ≤ 8192; going over any of them gives `XHTTP buffering/header limits exceeded`. Xray
+names with prefixes (`sc_*`, `x_padding_bytes`, `c_*`, `h_*`) are an error with a hint.
 
 ### Modes
 
@@ -90,8 +90,8 @@ server (`vless`) with XHTTP over HTTP/3 listens on UDP instead of TCP, and TLS i
 | `max_concurrency` | How many sessions per connection (≤ 65535) |
 | `max_reuse_times` | How many times a connection may be reused (`0` means no limit) |
 | `max_request_times` | How many requests per connection |
-| `max_reusable` | How long a connection is fit for new sessions, a duration (`30m`) |
-| `keep_alive_period` | The HTTP/2 keep-alive period, a duration (`30s`) |
+| `max_reusable` | How long a connection is fit for new sessions, a duration (e.g. `30m`) |
+| `keep_alive_period` | The HTTP/2 keep-alive period, a duration (e.g. `30s`) |
 
 If `xmux` is not set at all: `max_connections: 3`, `max_request_times: 600`, `max_reusable: 30m`.
 If at least one field is set, the others are `0` (no limit).

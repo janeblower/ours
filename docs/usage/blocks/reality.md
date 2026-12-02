@@ -36,9 +36,9 @@ options are not implemented yet`).
 | `short_id` | hex string | `""` | One of the server's short IDs |
 | `mldsa65_verify` | string | — | The server's ML-DSA-65 public key, base64url (Xray `mldsa65Verify`): without its signature the server is not accepted |
 
-A REALITY client requires the [`tls.utls`](tls.md#utls) block: without it, `uTLS is required by
-reality client`. `verify_names`, `certificate_sha256` and `spoof` cannot be used with REALITY;
-`disable_sni` only together with `insecure`. The certificate the server shows is checked against
+A REALITY client requires the [`tls.utls`](tls.md#utls) block: without it,
+``reality needs `utls`, as `utls: {fingerprint: chrome}` ``. `verify_names`, `certificate_sha256`
+and `spoof` cannot be used with REALITY; `disable_sni` only together with `insecure`. The certificate the server shows is checked against
 the system store, not against the `certificate*` fields of the `tls` block.
 
 ## Post-quantum protection
@@ -50,12 +50,10 @@ the group that the `handshake` site picked.
 
 Signature. A server with `mldsa65_seed` puts an ML-DSA-65 signature of both hellos of the handshake
 into its certificate, as Xray does; a client with `mldsa65_verify` does not accept a server without
-a valid signature, and a client without it checks only the HMAC, as before. The key pair comes from
+a valid signature, and a client without it checks only the HMAC. The key pair comes from
 `xray mldsa65`: `Seed` for the server, `Verify` for the clients. `mldsa65_seed` cannot be the same
-as `private_key`. A certificate with the signature is 3.3 KB longer: the `handshake` site's record
-with the certificate must be no shorter, otherwise the handshake breaks off (`handshake longer than
-the site's`); sites with an ordinary chain of 2–3 certificates have enough room. sing-box does not
-have these fields.
+as `private_key`. The signature adds ~3.3 KB to the certificate; if the `handshake` site's
+certificate record is shorter, the handshake fails (`handshake longer than the site's`).
 
 The client sets a timestamp in the ClientHello, and the server checks it against
 `max_time_difference`, using the [`ntp`](../config/ntp.md) time if that section is present.

@@ -10,8 +10,7 @@ UDP-over-TCP (UoT) sing-box: UDP-пакеты идут внутри TCP-соед
 [`shadowsocks`](../protocols/shadowsocks.md). У `shadowsocks` с UoT блок `mux` не действует, как
 в sing-box.
 
-Присутствие поля включает UoT: `udp_over_tcp: {}` — версия 2; `enabled` не пишется. Можно
-также `udp_over_tcp: true`.
+Присутствие поля включает UoT: `udp_over_tcp: {}` — версия 2; `enabled` не пишется.
 
 | Поле | Тип | По умолчанию | Значение |
 |---|---|---|---|

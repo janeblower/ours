@@ -36,9 +36,9 @@ options are not implemented yet`).
 | `short_id` | hex-строка | `""` | Один из short ID сервера |
 | `mldsa65_verify` | строка | — | Открытый ключ ML-DSA-65 сервера, base64url (`mldsa65Verify` Xray): без его подписи сервер не принимается |
 
-Клиенту REALITY обязателен блок [`tls.utls`](tls.md#utls): без него — `uTLS is required by
-reality client`. Вместе с REALITY нельзя `verify_names`, `certificate_sha256`, `spoof`;
-`disable_sni` — только вместе с `insecure`. Сертификат, который показывает сервер,
+Клиенту REALITY обязателен блок [`tls.utls`](tls.md#utls): без него —
+``reality needs `utls`, as `utls: {fingerprint: chrome}` ``. Вместе с REALITY нельзя
+`verify_names`, `certificate_sha256`, `spoof`; `disable_sni` — только вместе с `insecure`. Сертификат, который показывает сервер,
 проверяется по системному хранилищу, а не по полям `certificate*` блока `tls`.
 
 ## Постквантовая защита
@@ -50,11 +50,10 @@ reality client`. Вместе с REALITY нельзя `verify_names`, `certifica
 
 Подпись. Сервер с `mldsa65_seed` кладёт в свой сертификат подпись ML-DSA-65 обоих hello
 рукопожатия, как Xray; клиент с `mldsa65_verify` без верной подписи сервер не принимает, клиент
-без него проверяет только HMAC, как раньше. Пара ключей — `xray mldsa65`: `Seed` — серверу,
-`Verify` — клиентам. `mldsa65_seed` не может совпадать с `private_key`. Сертификат с подписью
-длиннее на 3,3 КБ: у сайта `handshake` запись с сертификатом должна быть не короче, иначе
-рукопожатие обрывается (`handshake longer than the site's`) — у сайтов с обычной цепочкой из
-2–3 сертификатов места хватает. В sing-box этих полей нет.
+без него проверяет только HMAC. Пара ключей — `xray mldsa65`: `Seed` — серверу,
+`Verify` — клиентам. `mldsa65_seed` не может совпадать с `private_key`. Подпись удлиняет
+сертификат примерно на 3,3 КБ; если запись с сертификатом у сайта `handshake` короче,
+рукопожатие обрывается (`handshake longer than the site's`).
 
 Метку времени в ClientHello клиент ставит, а сервер сверяет с `max_time_difference`, по времени
 [`ntp`](../config/ntp.md), если секция есть.

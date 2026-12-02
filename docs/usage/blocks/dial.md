@@ -23,7 +23,7 @@ All outbounds take the block: `direct`, `socks`, `http`, `shadowsocks`, `trojan`
 | `tcp` | block | — | `fast_open` (TCP Fast Open), `multi_path` (MPTCP), `congestion` — the congestion control algorithm (`TCP_CONGESTION`, for example `bbr`, `cubic`), `keep_alive` — `false` turns it off, the block `{idle, interval}` sets the idle time before the first probe and the interval between probes. The same block as in [`listener`](listen.md) |
 | `udp` | block | — | `fragment` — allow fragmentation of outgoing UDP datagrams (`true` by default for `direct`) |
 | `interfaces` | block | — | Choosing the interface by network type, see below |
-| `fallback_delay` | duration | `300ms` / `250ms` | How long before trying the fallback interface (`300ms`) and the next address of a domain ([Happy Eyeballs](#happy-eyeballs), `250ms`) |
+| `fallback_delay` | duration | `300ms` / `250ms` | Pause before the fallback interface (default `300ms`) and between [Happy Eyeballs](#happy-eyeballs) attempts (default `250ms`, min `10ms`). One value set here applies to both |
 
 Durations are strings like `300ms`, `5s`, `1m`. The value of `dial` is a block of fields; any
 other value (a string, a number) is the error `dial: expected a mapping`.
@@ -78,9 +78,8 @@ dial:
 `strategy` as in sing-box: `default` is the default interface limited by `type`; `fallback` is
 `type` first, then `fallback` after `fallback_delay`; `hybrid` is all matching interfaces in
 parallel. The types are `wifi`, `cellular`, `ethernet`, `other`; the type of an interface is
-determined from sysfs. Cannot be used together with `interface`, `bind`, `tcp.fast_open`; next to
-`interface: eth0` the block would read as a choice between one specific interface and a selection
-rule. `fallback_delay` stands next to the block, not inside: it also sets the pause before the
+determined from sysfs. Cannot be combined with `interface`, `bind` or `tcp.fast_open`.
+`fallback_delay` stands next to the block, not inside: it also sets the pause before the
 second address family.
 
 ## Not supported
@@ -126,4 +125,4 @@ route:
     outbound: chained
 ```
 
-The description of the module for developers is `../../architecture/modules/dial.md`.
+For developers: [the `dial` module](../../architecture/modules/dial.md).

@@ -7,7 +7,7 @@
 обратные прокси, которые понимают только HTTP.
 
 Транспорт задаётся блоком `transport` внутри блока протокола. Вид транспорта — ключ внутри
-блока, поле `type` не пишется (`transport: the kind is the key, no type`).
+блока, поля `type` нет (`transport: {type: ws}` даёт ``unknown transport `type` ``).
 
 ```yaml
 outbounds:
@@ -35,14 +35,14 @@ route:
 
 Транспорт принимают только протоколы [`vless`](../protocols/vless.md) и
 [`trojan`](../protocols/trojan.md), у inbound и у outbound. Транспорт `quic` из sing-box не
-поддерживается (`unknown transport quic`).
+поддерживается.
 
 ## Общее поведение
 
 - TLS задаётся обычным блоком [`tls`](../blocks/tls.md) рядом с `transport`. Если в `tls` нет
   `alpn`, подставляется ALPN транспорта: `h2` для `grpc` и `http`, `http/1.1` для `ws` и
   `httpupgrade`, у `xhttp` — по выбранной версии HTTP.
-- С транспортом нельзя VLESS `flow: xtls-rprx-vision` (кроме VLESS Encryption):
+- С транспортом нельзя VLESS `flow: xtls-rprx-vision` (кроме [VLESS Encryption](../protocols/vless.md#vless-encryption)):
   `flow: Vision over transports is not supported`.
 - Мультиплексирование транспорта (HTTP/2-сессии gRPC/HTTP, `xmux` у XHTTP) — внутри
   транспорта; блок [`mux`](../blocks/mux.md) работает поверх него независимо.

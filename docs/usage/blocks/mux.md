@@ -25,7 +25,7 @@ mux:
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `max_connections` | number | `0` (no limit) | How many connections to the server to keep at the same time |
-| `min_streams` | number | `8` if no limit is set | How many streams to put into a connection before opening the next one |
+| `min_streams` | number | `0` | How many streams to put into a connection before opening the next one; used only with `max_connections` |
 | `max_streams` | number | `0` | The maximum number of streams in one connection (works if `max_connections` is not set) |
 | `padding` | bool | `false` | Pad the traffic with sing-mux padding; the server must require it too |
 | `brutal` | `{up_mbps, down_mbps}` | — | TCP Brutal, see below |
@@ -113,4 +113,4 @@ route:
     outbound: vless-out
 ```
 
-The description of the module for developers is `../../architecture/modules/mux.md`.
+For developers: [the `mux` module](../../architecture/modules/mux.md).

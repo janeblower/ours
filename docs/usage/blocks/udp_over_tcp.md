@@ -11,7 +11,7 @@ The field is written in the protocol block of an outbound. It works for
 `shadowsocks` with UoT the `mux` block has no effect, as in sing-box.
 
 The presence of the field enables UoT: `udp_over_tcp: {}` is version 2; `enabled` is not
-written. `udp_over_tcp: true` works too.
+written.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|

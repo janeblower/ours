@@ -7,8 +7,8 @@ stream not directly into TLS but inside WebSocket, gRPC, HTTP/2 or XHTTP. This l
 through CDNs and reverse proxies that understand only HTTP.
 
 The transport is set by the `transport` block inside the protocol block. The kind of transport is
-the key inside the block; the `type` field is not written (`transport: the kind is the key, no
-type`).
+the key inside the block; there is no `type` field (`transport: {type: ws}` gives
+``unknown transport `type` ``).
 
 ```yaml
 outbounds:
@@ -35,15 +35,14 @@ route:
 | `xhttp` | [xhttp.md](xhttp.md) | Xray (SplitHTTP/XHTTP); not in sing-box | no |
 
 Only the [`vless`](../protocols/vless.md) and [`trojan`](../protocols/trojan.md) protocols take a
-transport, on inbound and outbound. The sing-box `quic` transport is not supported
-(`unknown transport quic`).
+transport, on inbound and outbound. The sing-box `quic` transport is not supported.
 
 ## Common behavior
 
 - TLS is set by the ordinary [`tls`](../blocks/tls.md) block next to `transport`. If `tls` has no
   `alpn`, the transport's ALPN is used: `h2` for `grpc` and `http`, `http/1.1` for `ws` and
   `httpupgrade`, and for `xhttp` according to the chosen HTTP version.
-- VLESS `flow: xtls-rprx-vision` cannot be used with a transport (except with VLESS Encryption):
+- VLESS `flow: xtls-rprx-vision` cannot be used with a transport (except with [VLESS Encryption](../protocols/vless.md#vless-encryption)):
   `flow: Vision over transports is not supported`.
 - The transport's multiplexing (HTTP/2 sessions of gRPC/HTTP, `xmux` of XHTTP) is inside the
   transport; the [`mux`](../blocks/mux.md) block works on top of it independently.

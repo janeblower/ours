@@ -2,8 +2,8 @@
 
 # Общие блоки
 
-Inbound и outbound записываются как объект с **одним блоком протокола** и, рядом с ним,
-блоками общего назначения. Вид блока — его ключ; поля `type` и `enabled` не пишутся:
+У inbound и outbound **один блок протокола**. `tls`, `transport` и `mux` пишутся внутри него,
+`dial`, `listener` и `reload` — рядом. Вид блока — его ключ; поля `type` и `enabled` не пишутся:
 присутствие блока его включает.
 
 ```yaml
@@ -31,7 +31,7 @@ route:
 | [`transport`](../transports/README.md) | inbound, outbound | Транспорт V2Ray/Xray: `ws`, `grpc`, `http`, `httpupgrade`, `xhttp` |
 | [`dial`](dial.md) | outbound | Как outbound открывает соединение: интерфейс, fwmark, `detour`, таймауты, `tcp`, `udp` |
 | [`listener`](listen.md) | inbound | Сокет прослушивания: интерфейс, fwmark, `tcp`, `udp` |
-| [`mux`](mux.md) | inbound, outbound (VLESS) | Мультиплексирование sing-mux: `h2mux`, `smux`, `yamux` |
+| [`mux`](mux.md) | inbound, outbound (VLESS, Trojan, Shadowsocks) | Мультиплексирование sing-mux: `h2mux`, `smux`, `yamux` |
 | [`reload`](reload.md) | inbound, outbound, группа | Что перезагрузка конфигурации делает с живыми соединениями |
 
 Общие блоки внутри блока протокола — у всех протоколов, которые их берут, одного вида:
@@ -41,9 +41,9 @@ route:
 | [`quic`](quic.md) | `hysteria`, `hysteria2`, `tuic` | Окна приёма, keep-alive, idle-таймаут, MTU |
 | [`udp_over_tcp`](udp_over_tcp.md) | outbound `socks`, `shadowsocks` | UDP внутри TCP-соединения (UoT) |
 
-Общие блоки одинаковы у всех протоколов и различаются только стороной (inbound, outbound,
-правило): `tls` сервера и клиента разный, у trojan и vless на одной стороне — один. То, что есть
-только у одного протокола, пишется в его блоке под своим именем.
+Общие блоки одинаковы у всех протоколов и различаются только стороной (inbound или outbound):
+`tls` сервера и клиента разный, у trojan и vless на одной стороне — один. То, что есть только у
+одного протокола, пишется в его блоке под своим именем.
 
 ## Какой протокол какие блоки принимает
 
@@ -57,22 +57,23 @@ block`).
 | `http` | `tls` | `tls`, `dial` |
 | `mixed` | `tls` | — |
 | `hysteria`, `hysteria2`, `tuic` | `tls` | `tls`, `dial` |
-| `shadowsocks` | — | `dial` |
+| `shadowsocks` | `mux` | `dial`, `mux` |
 | `shadowtls` | — | `tls`, `dial` |
 | `socks` | — | `dial` |
-| `tproxy` | — | — |
-| `trojan` | `tls`, `transport` | `tls`, `transport`, `dial` |
+| `tproxy`, `redirect`, `tun` | — | (outbound нет) |
+| `trojan` | `tls`, `transport`, `mux` | `tls`, `transport`, `mux`, `dial` |
 | `vless` | `tls`, `transport`, `mux` | `tls`, `transport`, `mux`, `dial` |
 
-`reload` принимают все inbound и outbound.
+`reload` принимают все inbound, outbound и группы.
 
 ## Где что нельзя писать
 
 - У inbound нет блока `dial`: параметры сокета прослушивания — блок [`listener`](listen.md).
-- В блоке протокола outbound нельзя писать поля `dial` (`interface`, `fwmark`, `detour`…), а
-  также `tls`, `transport`, `multiplex` — каждое поле живёт в своём блоке, и загрузчик говорит,
-  в каком (`` `detour` belongs in the `dial` block ``).
+- В блоке протокола нельзя писать поля `dial` (`interface`, `fwmark`, `detour`…); загрузчик
+  подскажет, в каком блоке им место (`` `detour` belongs in the `dial` block ``).
+- `tls`, `transport` и `mux` пишутся только внутри блока протокола, не рядом с ним
+  (`` `tls` belongs inside the `vless` block ``). `multiplex` из sing-box здесь называется `mux`.
 - `outbounds.defaults` — зарезервированное имя: его блоки наследуют все outbound. Подробнее — в
   [dial.md](dial.md#outboundsdefaults).
 
-Описание модулей для разработчиков — `../../architecture/modules/`.
+Для разработчиков: [модули](../../architecture/modules/README.md).

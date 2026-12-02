@@ -23,7 +23,7 @@
 | `tcp` | блок | — | `fast_open` (TCP Fast Open), `multi_path` (MPTCP), `congestion` — алгоритм управления перегрузкой (`TCP_CONGESTION`, например `bbr`, `cubic`), `keep_alive` — `false` выключает, блок `{idle, interval}` задаёт простой до первой пробы и интервал между пробами. Тот же блок, что в [`listener`](listen.md) |
 | `udp` | блок | — | `fragment` — разрешить фрагментацию исходящих UDP-датаграмм (по умолчанию `true` у `direct`) |
 | `interfaces` | блок | — | Выбор интерфейса по типу сети, см. ниже |
-| `fallback_delay` | длительность | `300ms` / `250ms` | Через сколько пробовать запасной интерфейс (`300ms`) и следующий адрес домена ([Happy Eyeballs](#happy-eyeballs), `250ms`) |
+| `fallback_delay` | длительность | `300ms` / `250ms` | Пауза перед запасным интерфейсом (по умолчанию `300ms`) и между попытками [Happy Eyeballs](#happy-eyeballs) (по умолчанию `250ms`, не меньше `10ms`). Заданное здесь значение действует на оба случая |
 
 Длительности — строки вида `300ms`, `5s`, `1m`. Значение `dial` — блок полей; другое значение
 (строка, число) — ошибка `dial: expected a mapping`.
@@ -77,8 +77,7 @@ dial:
 `strategy` как в sing-box: `default` — интерфейс по умолчанию, ограниченный `type`; `fallback` —
 сначала `type`, затем `fallback` через `fallback_delay`; `hybrid` — все подходящие интерфейсы
 параллельно. Типы — `wifi`, `cellular`, `ethernet`, `other`; тип интерфейса определяется по
-sysfs. Нельзя вместе с `interface`, `bind`, `tcp.fast_open`; рядом с `interface: eth0` блок
-читается как выбор: один конкретный интерфейс или правило выбора. `fallback_delay` стоит рядом, а не
+sysfs. Нельзя вместе с `interface`, `bind` или `tcp.fast_open`. `fallback_delay` стоит рядом, а не
 внутри: он же задаёт паузу перед вторым семейством адресов.
 
 ## Не поддерживается
@@ -124,4 +123,4 @@ route:
     outbound: chained
 ```
 
-Описание модуля для разработчиков — `../../architecture/modules/dial.md`.
+Для разработчиков: [модуль `dial`](../../architecture/modules/dial.md).

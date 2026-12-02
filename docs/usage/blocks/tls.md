@@ -19,7 +19,7 @@ TLS is mandatory for `trojan` (inbound and outbound), `anytls` (outbound), `hyst
 | `insecure` | bool | `false` | Do not verify the certificate chain |
 | `alpn` | string or list | — | ALPN; with the field empty the transport supplies its own (`h2` for gRPC and so on) |
 | `min_version`, `max_version` | `"1.2"`, `"1.3"` | `1.2` … `1.3` | The version range; `1.0` and `1.1` are an error: TLS below 1.2 is not supported |
-| `cipher_suites` | list | the rustls set | Cipher suites by their Go names (`TLS_AES_128_GCM_SHA256`, …) |
+| `cipher_suites` | list | the rustls set | TLS 1.2 cipher suites by Go names (`TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`, …); TLS 1.3 suites are always on |
 | `curve_preferences` | list | `X25519MLKEM768`, `X25519`, `P256`, `P384` | Key exchange groups in order; `P521` is not supported |
 | `certificate`, `certificate_path` | PEM / path | the system store | Your own root certificates instead of the store |
 | `certificate_public_key_sha256` | list of base64 | — | Public key pinning; incompatible with `certificate*` |
@@ -30,7 +30,7 @@ TLS is mandatory for `trojan` (inbound and outbound), `anytls` (outbound), `hyst
 | `fragment` | block | — | ClientHello fragmentation, see below |
 | `ktls` | block | — | `tx`, `rx`: hand send/receive encryption to the kernel (kTLS, unstable), see below |
 | `handshake_timeout` | duration | `15s` | The handshake time limit |
-| `engine` | string | omitted | On outbound TLS, an empty string and the compatibility value `go` select the same implementation as omitting the field |
+| `engine` | string | omitted | Accepted only for sing-box compatibility: `go` or empty; `apple`, `windows` are an error |
 | `reality` | block | — | [REALITY](reality.md) |
 
 `verify_names` and `certificate_sha256` are extensions from Xray; sing-box does not have them.
@@ -62,39 +62,18 @@ only TLS 1.2 and are rejected. With `utls` the client speaks only TLS 1.3: a `ma
 #### Known limitations of the fingerprint
 
 `fingerprint` repeats the browser's ClientHello byte for byte, but does not make the connection
-indistinguishable from a browser: after the ClientHello the behavior is its own, as with uTLS in
-sing-box, not the browser's.
+indistinguishable from a browser: after the ClientHello the behavior is ours, not the browser's.
 
-- TLS 1.3 only. The presets announce TLS 1.2 and its ciphers, but if the server picks 1.2 the
-  client answers with a `protocol_version` alert, where a browser and uTLS in Go would continue
-  the handshake.
-- There is no session resumption: `session_ticket` and `psk_key_exchange_modes` are announced,
-  tickets from the server are dropped, every connection is a full handshake (as in sing-box; a
-  browser would resume). `chrome_psk` and the other variants with `psk` are aliases of `chrome`
-  without PSK.
-- The answer to ALPS goes as a separate record before Finished, as in uTLS; whether BoringSSL
-  merges these messages into one record has not been checked.
-- After a HelloRetryRequest the `cookie` extension is put in a random place, including for presets
-  without extension shuffling.
-- With the `ws` and `httpupgrade` transports ALPN is only `http/1.1`, while ALPS still names `h2`
-  (the same in uTLS).
-- The browser versions are those of sing-box 1.14.4 (metacubex/utls): Chrome 133, Edge 85, Safari
-  16.0, iOS 14, QQ 11.1; these are already rare fingerprints in traffic. `firefox` is Firefox 148.
-- The `ws` and `httpupgrade` transports under `utls` send the `User-Agent` of the same browser of
-  the same version (for `random` and `randomized`, of the chosen one): Chrome and Edge give
-  `X11; Linux x86_64` (since the User-Agent reduction Chrome names x86-64 on any Linux, and Edge 85
-  for Linux was x86-64 only), Firefox the build's architecture (`x86_64` or `aarch64`), Safari
-  macOS, iOS an iPhone, QQ Windows. The QQ Browser 11.1 string is plausible but has not been
-  compared with a capture. The other request headers are those of the sing-box Go client: there
-  are no browser `Origin`, `Accept-Language`, `Cache-Control` or
-  `Sec-WebSocket-Extensions: permessage-deflate`, and the header order is not a browser's. A
-  `User-Agent` in `headers` takes precedence; without `utls` it is `Go-http-client/1.1`.
-- `randomized` picks one of the real Chrome versions, 133 or 131 (131 has the old ALPS extension
-  code), once per process. The set of ciphers and extensions is the browser's and does not change
-  between connections; the extension order and random values change on every connection, as with
-  Chrome. In sing-box `randomized` is the uTLS generator with a random set chosen once per process
-  (in 1.14.4 it does not establish a connection: Go TLS rejects the groups it offers); such a set
-  matches no browser, so here the variants are limited to real Chrome versions.
+- TLS 1.3 only. If the server picks 1.2, the client answers with a `protocol_version` alert.
+- No session resumption: every connection is a full handshake. `chrome_psk` and the other `psk`
+  variants are aliases of `chrome`.
+- The browser versions are Chrome 133, Edge 85, Safari 16.0, iOS 14, QQ 11.1 and Firefox 148;
+  most of them are already rare in traffic.
+- The `ws` and `httpupgrade` transports under `utls` send the `User-Agent` of the same browser and
+  version; the other request headers and their order are not a browser's. A `User-Agent` in
+  `headers` takes precedence; without `utls` it is `Go-http-client/1.1`.
+- `randomized` picks Chrome 133 or 131 once per process. The extension order and random values
+  change on every connection, as with Chrome.
 
 ### ClientHello fragmentation
 
@@ -117,12 +96,12 @@ TLS records sent separately. The rest of the traffic does not change. Over QUIC 
 
 kTLS is unstable and not part of the regular build: it is built only with
 `cargo build -p ours --release --features unstable-ktls`. Without it `ktls` in the config is a
-load error; with it, a warning at startup. kTLS gives no measurable gain.
+load error; with it, a warning at startup. kTLS is rarely faster; only `splice` forwarding (direct
+TCP, VLESS without a transport) can benefit.
 
 `ktls: {tx: true, rx: true}` hands encryption to the Linux kernel after the handshake (the `tls`
 module is needed). kTLS requires TLS 1.3; with a TLS 1.2 handshake the connection ends with an
-error. As in sing-box, enabling it writes a warning to the log: there is a gain only with `splice`
-forwarding (direct TCP, VLESS without a transport). Over QUIC it is an error.
+error. Over QUIC it is an error.
 
 ## Inbound (server)
 
@@ -143,23 +122,14 @@ forwarding (direct TCP, VLESS without a transport). Over QUIC it is an error.
 
 A public `trojan`, `vless` or `anytls` server is best hidden behind REALITY or `fallbacks` to a
 real web server: then an active probe sees a live site. The built-in answer is a fallback for when
-there is neither. A connection that got through TLS but turned out not to be a client of the
-inbound gets the same as from Caddy 2 without a site for the requested name (compared with Caddy
-2.11.9):
-
-- an HTTP/1 request gets an empty `200 OK` with `Server: Caddy`, `Date` and `Content-Length: 0`;
-  the connection stays open for the next request, and `Connection: close` and HTTP/1.0 close it,
-  as Go `net/http` does;
-- bytes that do not parse as HTTP get Go `net/http`'s `400 Bad Request` as soon as the first line
-  ends (or the connection, or the time for the first request);
-- with ALPN `h2`, a `200` answer with `server: Caddy` over HTTP/2;
-- then `close_notify` and an ordinary TCP close (FIN), the same on TLS 1.3 and 1.2.
+there is neither. A TLS client that is not a client of the inbound gets the answer of an empty
+Caddy 2 site (`200 OK`, `Server: Caddy`; `400` to non-HTTP).
 
 The inbound may wait for a request no longer than `listener.first_request` (60 s by default, as
 Caddy). A transport stream (`ws`, `grpc`, `http` and so on) in which the protocol itself refused is
 closed in the transport's normal way: WebSocket close, END_STREAM. An inbound with TLS on a
-non-loopback address without `fallbacks` and REALITY writes a warning at startup. How this answer
-differs from a real Caddy is in the
+non-loopback address without `fallbacks` and REALITY writes a warning at startup. The exact answers and how they
+differ from a real Caddy are in the
 [differences](../../architecture/differences/protocols.md#answering-a-foreign-client-on-inbounds-with-tls).
 
 ### `client_auth`
@@ -224,4 +194,4 @@ route:
     outbound: direct
 ```
 
-The description of the module for developers is `../../architecture/modules/tls.md`.
+For developers: [the `tls` module](../../architecture/modules/tls.md).

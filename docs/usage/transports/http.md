@@ -17,7 +17,7 @@ connection. Compatible with sing-box `http`.
 | `headers` | mapping | — | Additional headers |
 | `idle_timeout` | duration | `0` (off) | After how much idleness to check the HTTP/2 session with a ping |
 | `ping_timeout` | duration | `15s` | How long to wait for the ping answer |
-| `session_mode` | string | `per_shard` | `per_shard` — an HTTP/2 session per execution thread of the client; `shared` — one per outbound, as in sing-box and Xray; `per_stream` — a busy session is not shared, and another one is opened (an ours extension, more in [grpc](grpc.md)) |
+| `session_mode` | string | `per_shard` | As in [grpc](grpc.md#fields) |
 | `session_per_shard` | bool | `false` | Deprecated: the same as `session_mode: per_shard` |
 | `share_session` | bool | `false` | Deprecated: the same as `session_mode: shared` |
 

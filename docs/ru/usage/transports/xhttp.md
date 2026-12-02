@@ -5,8 +5,8 @@
 XHTTP (бывший SplitHTTP) из Xray: поток протокола разбит на обычные HTTP-запросы — скачивание
 идёт одним длинным ответом, отправка — одним потоковым запросом или серией `POST`-пакетов.
 Проходит через CDN, которые не поддерживают WebSocket и gRPC. Совместим с XHTTP Xray по
-HTTP/1.1, HTTP/2 и HTTP/3; в sing-box такого транспорта нет. Сейчас XHTTP есть у `vless`
-и `trojan`; HTTP/3 и `download` — только у `vless`.
+HTTP/1.1, HTTP/2 и HTTP/3; в sing-box такого транспорта нет. XHTTP есть у `vless` и
+`trojan`; HTTP/3 и `download` — только у `vless`.
 
 ## Поля
 
@@ -29,8 +29,8 @@ HTTP/1.1, HTTP/2 и HTTP/3; в sing-box такого транспорта нет
 | `xmux` | блок | см. ниже | Как клиент делит HTTP-соединения между сессиями |
 
 Пределы: `posts.max_bytes` ≤ 16 МиБ, `posts.max_buffered` ≤ 1024, их произведение ≤ 64 МиБ,
-`padding` ≤ 8192. Имена Xray с префиксами (`sc_*`, `x_padding_bytes`, `c_*`, `h_*`) — ошибка с
-подсказкой.
+`padding` ≤ 8192; превышение любого из них — ошибка `XHTTP buffering/header limits exceeded`.
+Имена Xray с префиксами (`sc_*`, `x_padding_bytes`, `c_*`, `h_*`) — ошибка с подсказкой.
 
 ### Режимы
 
@@ -88,8 +88,8 @@ CORS и паддингом (`X-Padding` или по `padding_obfs`), как Xray
 | `max_concurrency` | Сколько сессий на одно соединение (≤ 65535) |
 | `max_reuse_times` | Сколько раз соединение можно переиспользовать (`0` — без предела) |
 | `max_request_times` | Сколько запросов на одно соединение |
-| `max_reusable` | Сколько соединение пригодно для новых сессий, длительность (`30m`) |
-| `keep_alive_period` | Период keep-alive HTTP/2, длительность (`30s`) |
+| `max_reusable` | Сколько соединение пригодно для новых сессий, длительность (например, `30m`) |
+| `keep_alive_period` | Период keep-alive HTTP/2, длительность (например, `30s`) |
 
 Если `xmux` не задан совсем: `max_connections: 3`, `max_request_times: 600`,
 `max_reusable: 30m`. Если задано хоть одно поле, остальные равны `0` (без предела).

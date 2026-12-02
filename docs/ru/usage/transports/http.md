@@ -16,7 +16,7 @@ HTTP/2-запроса (V2Ray `h2`); как потоки делят сессии,
 | `headers` | словарь | — | Дополнительные заголовки |
 | `idle_timeout` | длительность | `0` (выключено) | Через сколько простоя проверять HTTP/2-сессию пингом |
 | `ping_timeout` | длительность | `15s` | Сколько ждать ответа на пинг |
-| `session_mode` | строка | `per_shard` | `per_shard` — HTTP/2-сессия на каждый поток исполнения клиента; `shared` — одна на outbound, как в sing-box и Xray; `per_stream` — занятая сессия не делится, и открывается ещё одна (расширение ours, подробнее — в [grpc](grpc.md)) |
+| `session_mode` | строка | `per_shard` | Как в [grpc](grpc.md#поля) |
 | `session_per_shard` | bool | `false` | Устарело: то же, что `session_mode: per_shard` |
 | `share_session` | bool | `false` | Устарело: то же, что `session_mode: shared` |
 
