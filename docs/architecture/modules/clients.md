@@ -73,5 +73,3 @@ intact, the key not stored, removal, an endpoint without `peers`); adding to `co
 removal (the text appended, no temporary files, a read-only file is an error); links —
 a golden file and parsing the subscription with the `subscriptions` module (the server fields match); exporting an
 existing peer without the key; the list. `src/wg.rs`: address allocation, `public_endpoint`.
-The JSON for sing-box and Xray from the golden files was checked by hand with `sing-box check` 1.14.4 and
-`xray run -test` 26.11.9.

@@ -57,8 +57,8 @@
   API), `changes` (канал «серверы изменились» для бинарника, который перезагружает конфигурацию по
   её `reload.connections`), `follow` (файл — по изменению, URL — каждые `update`, условные
   запросы по `ETag`/`Last-Modified`).
-- `src/saved.rs` — `SavedSubscription`: последняя загрузка в каталоге файла кеша, в том формате и по тому
-  пути, что раньше вёл модуль кеша (`SBCS`, `<scope>/subscription/<name>`).
+- `src/saved.rs` — `SavedSubscription`: последняя загрузка в своём формате (`SBCS`) по пути
+  `<scope>/subscription/<name>` в каталоге кеша.
 
 ## Тесты
 

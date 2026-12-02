@@ -40,9 +40,7 @@ Syntax: [`tuic`](../../usage/protocols/tuic.md).
 
 ## Reload
 
-Users are an `ArcSwap`, `hot_changed`; the decoder `ours_config::listener_with_users` moves
-`users` out of the block's cold form, so changing them does not rebuild the inbound (as in
-[`http`](http.md#reload)). `validate_hot` checks the new list: an invalid one rejects the reload.
+Users reload in place, as in [`http`](http.md#reload). `validate_hot` checks the new list: an invalid one rejects the reload.
 
 ## Tests
 

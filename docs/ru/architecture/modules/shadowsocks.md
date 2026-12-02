@@ -62,10 +62,7 @@ Shadowsocks: legacy AEAD и методы 2022 из sing-box 1.14.4, inbound и o
 
 ## Reload
 
-Пользователи (2022 multi-user) — `ArcSwap`, `hot_changed` подменяет их. Декодер
-`ours_config::listener_with_users` выносит `users` из холодной формы блока, поэтому их смена не
-пересобирает inbound (как у [`http`](http.md#reload)). `validate_hot` проверяет новый список
-(ключи под `method`): неверный отклоняет reload.
+Пользователи (2022 multi-user) перезагружаются на месте, как в [`http`](http.md#reload). `validate_hot` проверяет новый список (ключи под `method`): неверный отклоняет reload.
 
 ## Ограничения
 

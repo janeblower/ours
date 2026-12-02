@@ -14,8 +14,7 @@ AnyTLS (sing-box `protocol/anytls` над `sing-anytls` 0.0.11): TLS, SHA-256 п
 
 ## `requires`
 
-`dial`, `tls` — диалер даёт фабрика, которую публикует `dial` (`ours_config::dial`); крейт
-берёт клиенты и серверы TLS у фабрики, которую публикует `tls` (`ours_tls_options::Tls`).
+`dial`, `tls` — соединения с сервером; клиенты и серверы TLS.
 
 ## `provides`
 
@@ -42,9 +41,7 @@ AnyTLS (sing-box `protocol/anytls` над `sing-anytls` 0.0.11): TLS, SHA-256 п
 
 ## Reload
 
-Пользователи — `ArcSwap`, `hot_changed`; декодер `ours_config::listener_with_users` выносит
-`users` из холодной формы блока, поэтому их смена не пересобирает inbound (как у
-[`http`](http.md#reload)).
+Пользователи перезагружаются на месте, как в [`http`](http.md#reload).
 
 ## Ограничения
 

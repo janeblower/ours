@@ -14,8 +14,7 @@ its address and sends them to `override_address`/`override_port` or, without the
 
 ## `requires`
 
-`dial` — the outbound is built entirely on a `Dialer` from the factory `dial` publishes
-(`ours_config::dial`): bind, `netns`, the mark, the network
+`dial` — the outbound is built entirely on a `Dialer`: bind, `netns`, the mark, the network
 strategy, the family race.
 
 ## `provides`
@@ -42,7 +41,7 @@ Syntax: [`direct`](../../usage/protocols/direct.md).
 ## Specifics
 
 - The direct outbound hands the relay a bare TCP socket — the splice path without copying into userspace.
-- Inbound: `detour` and listening in a `netns` are rejected at build time for now.
+- Inbound: `detour` and listening in a `netns` are rejected at build time.
 
 ## Tests
 

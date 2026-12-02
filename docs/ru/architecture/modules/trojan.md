@@ -14,9 +14,8 @@ Trojan (sing-box `protocol/trojan` и сервис `transport/trojan`): TLS вс
 
 ## `requires`
 
-`dial`, `tls`, `transport` (и `mux` с feature `mux`) — диалер даёт фабрика, которую
-публикует `dial` (`ours_config::dial`), TLS — фабрика, которую публикует `tls` (`ours_tls_options::Tls`);
-мультиплексоры — ручки блока `mux` и вариант `smux-server` точки `mux` (`ours_api::mux`); крейт
+`dial`, `tls`, `transport` (и `mux` с feature `mux`) — соединения с сервером; TLS;
+мультиплексоры: ручки блока `mux` и вариант `smux-server` точки `mux` (`ours_api::mux`). Крейт
 вызывает `ours-transport-api`.
 
 ## `provides`
@@ -51,10 +50,7 @@ Trojan (sing-box `protocol/trojan` и сервис `transport/trojan`): TLS вс
 
 ## Reload
 
-Пользователи — `ArcSwap`, `hot_changed` подменяет их; декодер
-`ours_config::listener_with_users` выносит `users` из холодной формы блока, поэтому их смена не
-пересобирает inbound (как у [`http`](http.md#reload)). `validate_hot` проверяет новый список:
-неверный отклоняет reload.
+Пользователи перезагружаются на месте, как в [`http`](http.md#reload). `validate_hot` проверяет новый список: неверный отклоняет reload.
 
 ## Ограничения
 
@@ -64,5 +60,4 @@ Trojan (sing-box `protocol/trojan` и сервис `transport/trojan`): TLS вс
 ## Тесты
 
 `modules/protocols/trojan/tests/trojan.rs` — TCP и UDP через TLS, неверный пользователь,
-повтор рукопожатия; dev-зависимости включают все транспорты. Юнит-тесты в `protocol.rs`,
-`udp.rs`, `replay.rs`.
+повтор рукопожатия. Юнит-тесты в `protocol.rs`, `udp.rs`, `replay.rs`.

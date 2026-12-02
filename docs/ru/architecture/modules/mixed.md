@@ -36,9 +36,6 @@ SOCKS-серверов `ours-proto`, поверх которых построе�
 `ours_proto::socks::Accepted::serve`: дальше всё как у inbound `socks` (CONNECT, UDP ASSOCIATE,
 UDP-over-TCP). Socket-опции `listen` у обеих сторон одни.
 
-SOCKS обслуживает только голый TCP: SOCKS-соединение внутри TLS отклоняется с ошибкой
-«SOCKS over TLS on a mixed inbound is not supported».
-
 ## Reload
 
 Пользователи вынесены из холодной формы блока (`listener_with_users`): их смена не пересобирает
@@ -48,7 +45,7 @@ inbound. `hot_changed` HTTP-стороны подменяет список и п
 
 ## Ограничения
 
-- SOCKS поверх TLS не поддерживается (у sing-box работает).
+- SOCKS поверх TLS отклоняется («SOCKS over TLS on a mixed inbound is not supported»); sing-box его допускает.
 - `detour`, `netns`, `set_system_proxy`, `domain_resolver` inbound'а отклоняются при сборке.
 
 ## Тесты

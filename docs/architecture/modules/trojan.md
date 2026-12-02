@@ -14,10 +14,9 @@ then the SHA-224 of the password in hex, CRLF, the command, the destination, CRL
 
 ## `requires`
 
-`dial`, `tls`, `transport` (and `mux` with the `mux` feature) — the dialer comes from the factory
-`dial` publishes (`ours_config::dial`), TLS from the factory `tls` publishes (`ours_tls_options::Tls`);
-the multiplexers — the handles of the `mux` block and the variant `smux-server` of the point `mux`
-(`ours_api::mux`); the crate calls `ours-transport-api`.
+`dial`, `tls`, `transport` (and `mux` with the `mux` feature) — connections to the server; TLS;
+the multiplexers: the handles of the `mux` block and the variant `smux-server` of the point `mux`
+(`ours_api::mux`). The crate calls `ours-transport-api`.
 
 ## `provides`
 
@@ -51,10 +50,7 @@ Syntax: [`trojan`](../../usage/protocols/trojan.md).
 
 ## Reload
 
-Users are an `ArcSwap`, and `hot_changed` replaces them; the decoder
-`ours_config::listener_with_users` moves `users` out of the block's cold form, so changing them does not
-rebuild the inbound (as in [`http`](http.md#reload)). `validate_hot` checks the new list:
-an invalid one rejects the reload.
+Users reload in place, as in [`http`](http.md#reload). `validate_hot` checks the new list: an invalid one rejects the reload.
 
 ## Limitations
 
@@ -64,5 +60,4 @@ are rejected.
 ## Tests
 
 `modules/protocols/trojan/tests/trojan.rs` — TCP and UDP through TLS, a wrong user,
-a repeated handshake; the dev dependencies include all transports. Unit tests in `protocol.rs`,
-`udp.rs`, `replay.rs`.
+a repeated handshake. Unit tests in `protocol.rs`, `udp.rs`, `replay.rs`.

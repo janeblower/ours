@@ -14,9 +14,8 @@ Outbound `direct` соединяется с назначением сам: до�
 
 ## `requires`
 
-`dial` — outbound целиком построен на `Dialer` из фабрики, которую публикует `dial`
-(`ours_config::dial`): bind, `netns`, метка, стратегия
-сети, гонка семейств.
+`dial` — outbound целиком построен на `Dialer`: bind, `netns`, метка, стратегия сети, гонка
+семейств.
 
 ## `provides`
 
@@ -42,7 +41,7 @@ Outbound `direct` соединяется с назначением сам: до�
 ## Особенности
 
 - Прямой outbound отдаёт relay голый TCP-сокет — путь splice без копирования в userspace.
-- Inbound: `detour` и прослушивание в `netns` пока отклоняются при сборке.
+- Inbound: `detour` и прослушивание в `netns` отклоняются при сборке.
 
 ## Тесты
 

@@ -36,9 +36,6 @@ server of the `tls` block (as the `http` module makes it) and an implementation 
 the bytes read to `ours_proto::socks::Accepted::serve`: from there everything is as in the `socks` inbound
 (CONNECT, UDP ASSOCIATE, UDP-over-TCP). The `listen` socket options are the same for both sides.
 
-SOCKS serves only bare TCP: a SOCKS connection inside TLS is rejected with the error
-"SOCKS over TLS on a mixed inbound is not supported".
-
 ## Reload
 
 Users are moved out of the block's cold form (`listener_with_users`): changing them does not rebuild the
@@ -48,7 +45,7 @@ new list.
 
 ## Limitations
 
-- SOCKS over TLS is not supported (it works in sing-box).
+- SOCKS over TLS is rejected ("SOCKS over TLS on a mixed inbound is not supported"); sing-box allows it.
 - The inbound's `detour`, `netns`, `set_system_proxy`, `domain_resolver` are rejected at build time.
 
 ## Tests

@@ -62,10 +62,7 @@ Syntax: [`shadowsocks`](../../usage/protocols/shadowsocks.md).
 
 ## Reload
 
-Users (2022 multi-user) are an `ArcSwap`, and `hot_changed` replaces them. The decoder
-`ours_config::listener_with_users` moves `users` out of the block's cold form, so changing them does not
-rebuild the inbound (as in [`http`](http.md#reload)). `validate_hot` checks the new list
-(the keys under `method`): an invalid one rejects the reload.
+Users (2022 multi-user) reload in place, as in [`http`](http.md#reload). `validate_hot` checks the new list (the keys under `method`): an invalid one rejects the reload.
 
 ## Limitations
 

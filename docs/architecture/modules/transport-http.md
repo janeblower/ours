@@ -30,15 +30,17 @@ Syntax: [HTTP](../../usage/transports/http.md).
 
 ## Design
 
-- `src/lib.rs` — `KIND` and `MODULE`; the rest is in `ours-proto`, `src/h2/mod.rs`: `Config` (the block), `Options` (the checked parameters; `Options::grpc` — the form of
-  a gRPC-lite request on the same HTTP/2 layer), `Client` (reusable HTTP/2 sessions, laid out as
-  `SessionMode` says, or transparent HTTP/1.1. A session is driven by one task, and its
-  streams together with its TLS are bound by one core at both ends. `PerShard`, the default, keeps one
-  session per shard (the key is the shard's OS thread), and a shard's streams do not move between OS threads;
-  `Shared` — one per outbound; `PerStream` does not share a busy session, and a session beyond the first one
-  is held only by its own streams and is closed with a GOAWAY together with the last of them. `SessionMode::resolve`
-  translates the deprecated `session_per_shard`/`share_session`), `Server` (HTTP/1.1 and HTTP/2 with prior knowledge),
-  `H2Io` (the server's connection as HTTP/2 reads it).
+- `src/lib.rs` — `KIND` and `MODULE`; everything else is in `ours-proto` (`crates/proto/src/h2/`).
+- `src/h2/mod.rs` (`ours-proto`) — `Config` (the block), `Options` (the checked parameters;
+  `Options::grpc` is the form of a gRPC-lite request on the same layer), `Client` (reusable HTTP/2
+  sessions or transparent HTTP/1.1), `Server` (HTTP/1.1 and HTTP/2 with prior knowledge), `H2Io` (the
+  server's connection as HTTP/2 reads it).
+- Session modes (`SessionMode`). A session is driven by one task; its streams and its TLS stay on one
+  core at both ends. `PerShard` (the default) keeps one session per shard, keyed by the shard's OS
+  thread, so a shard's streams do not move between threads. `Shared` keeps one per outbound.
+  `PerStream` does not share a busy session; a session beyond the first is held only by its own
+  streams and closes with a GOAWAY together with the last of them. `SessionMode::resolve` maps the
+  deprecated `session_per_shard`/`share_session`.
 - `src/h2/tunnel.rs` (`ours-proto`) — an HTTP/2 stream as a duplex byte stream (raw or as gRPC-lite
   messages); writes are handed to the connection in pooled buffers as they are, reading gives out what the
   connection received; `Tunnel` implements `Splice`.

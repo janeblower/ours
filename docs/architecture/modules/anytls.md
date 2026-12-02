@@ -14,8 +14,7 @@ inside a stream.
 
 ## `requires`
 
-`dial`, `tls` — the dialer comes from the factory `dial` publishes (`ours_config::dial`); the crate
-takes TLS clients and servers from the factory `tls` publishes (`ours_tls_options::Tls`).
+`dial`, `tls` — connections to the server; TLS clients and servers.
 
 ## `provides`
 
@@ -42,9 +41,7 @@ Syntax: [`anytls`](../../usage/protocols/anytls.md).
 
 ## Reload
 
-Users are an `ArcSwap`, `hot_changed`; the decoder `ours_config::listener_with_users` moves
-`users` out of the block's cold form, so changing them does not rebuild the inbound (as in
-[`http`](http.md#reload)).
+Users reload in place, as in [`http`](http.md#reload).
 
 ## Limitations
 

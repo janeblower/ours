@@ -49,9 +49,7 @@ TCP и UDP, как `protocol/socks` sing-box 1.14.4 над `sing/protocol/socks`
 
 ## Reload
 
-Пользователи — `ArcSwap<Users>`, `hot_changed` подменяет их. Декодер
-`ours_config::listener_with_users` выносит `users` из холодной формы блока, поэтому их смена не
-пересобирает inbound (как у [`http`](http.md#reload)).
+Пользователи перезагружаются на месте, как в [`http`](http.md#reload).
 
 ## Ограничения
 

@@ -3,10 +3,9 @@ English | [Русский](../../ru/architecture/modules/ntp.md)
 # `ntp`
 
 The SNTP client of the `ntp` section: an exchange at start, then once per interval; it keeps the clock offset and, where
-sing-box does it (Linux, `write_to_system`), writes the system time. The offset is also the process
-time (`ours_clock::Clock`) by which TLS, REALITY and Shadowsocks 2022 check
-certificates and timestamps; without an `ntp` section it is reset to the system time after a reload,
-and after the system time is written it is zeroed. Errors are logged and do not bring down the configuration:
+sing-box does it (Linux, `write_to_system`), writes the system time. TLS, REALITY and Shadowsocks 2022
+read time from `ours_clock::Clock`, which adds this offset. The offset returns to zero when a reload
+drops the `ntp` section and after the system clock has been written. Errors are logged and do not bring down the configuration:
 an unavailable time server must not get in the proxy's way.
 
 | | |
@@ -17,8 +16,8 @@ an unavailable time server must not get in the proxy's way.
 
 ## `requires`
 
-`dial` — the query goes through the configuration's dialer (`detour`, `netns`, the mark, DNS for the server's
-address); the dialer comes from the factory `dial` publishes (`ours_config::dial`), and the `DialTable` from the services.
+`dial` — the query goes through the configuration's dialer (`detour`, `netns`, the mark, DNS for the
+server's address); the `DialTable` comes from the services.
 
 ## `provides`
 

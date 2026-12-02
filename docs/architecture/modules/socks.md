@@ -50,9 +50,7 @@ The server and the wire formats, in `crates/proto/src/socks/`:
 
 ## Reload
 
-Users are an `ArcSwap<Users>`, and `hot_changed` replaces them. The decoder
-`ours_config::listener_with_users` moves `users` out of the block's cold form, so changing them does not
-rebuild the inbound (as in [`http`](http.md#reload)).
+Users reload in place, as in [`http`](http.md#reload).
 
 ## Limitations
 

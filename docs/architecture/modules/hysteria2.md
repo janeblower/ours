@@ -55,9 +55,7 @@ Syntax: [`hysteria2`](../../usage/protocols/hysteria2.md).
 
 ## Reload
 
-Users are an `ArcSwap`, `hot_changed`; the decoder `ours_config::listener_with_users` moves
-`users` out of the block's cold form, so changing them does not rebuild the inbound (as in
-[`http`](http.md#reload)).
+Users reload in place, as in [`http`](http.md#reload).
 
 ## Tests
 

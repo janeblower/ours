@@ -55,9 +55,7 @@ Hysteria2 (sing-box `protocol/hysteria2` над `sing-quic/hysteria2`): QUIC-с�
 
 ## Reload
 
-Пользователи — `ArcSwap`, `hot_changed`; декодер `ours_config::listener_with_users` выносит
-`users` из холодной формы блока, поэтому их смена не пересобирает inbound (как у
-[`http`](http.md#reload)).
+Пользователи перезагружаются на месте, как в [`http`](http.md#reload).
 
 ## Тесты
 

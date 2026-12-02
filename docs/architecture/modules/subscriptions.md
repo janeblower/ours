@@ -57,8 +57,8 @@ subscriptions), `base64`, `sha2`.
   API), `changes` (the "servers changed" channel for the binary, which reloads the configuration according to
   its `reload.connections`), `follow` (a file — on change, a URL — every `update`, conditional
   requests by `ETag`/`Last-Modified`).
-- `src/saved.rs` — `SavedSubscription`: the last download in the cache file's directory, in the format and at
-  the path the cache module used before (`SBCS`, `<scope>/subscription/<name>`).
+- `src/saved.rs` — `SavedSubscription`: the last download, in its own format (`SBCS`) at
+  `<scope>/subscription/<name>` in the cache directory.
 
 ## Tests
 
