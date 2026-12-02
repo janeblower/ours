@@ -45,12 +45,9 @@ nav:
       - index.md
       - Установка: usage/install.md
       - Первый конфиг: usage/first-config.md
-      - Примеры: usage/examples/
-      - Переход с sing-box / Xray: usage/migration.md
   - Руководства:
-      - Маршрутизация: usage/config/route/
-      - Фильтрация DNS (adblock): usage/config/adblock.md
-      - Подписки: usage/config/subscriptions/
+      - usage/examples/
+      - Переход с sing-box / Xray: usage/migration.md
       - Панель: usage/dashboard.md
       - Своя сборка: usage/build.md
       - Неполадки: usage/troubleshooting.md
@@ -61,6 +58,8 @@ nav:
           - Входящие: usage/config/inbounds.md
           - Исходящие: usage/config/outbounds.md
           - Группы: usage/config/groups.md
+          - Маршрутизация: usage/config/route/
+          - Подписки: usage/config/subscriptions/
           - Наборы правил: usage/config/rule-sets.md
           - HTTP-клиенты: usage/config/http-clients.md
           - Сертификаты: usage/config/certificate.md
@@ -84,6 +83,7 @@ nav:
           - mDNS: usage/config/dns/upstreams/mdns.md
           - Правила: usage/config/dns/rules.md
           - FakeIP: usage/config/dns/fakeip.md
+          - Фильтрация (adblock): usage/config/adblock.md
       - Протоколы: usage/protocols/
       - Транспорты: usage/transports/
       - Общие блоки: usage/blocks/

@@ -48,7 +48,6 @@ theme:
         name: Light mode
   features:
     - navigation.tabs
-    - navigation.sections
     - navigation.indexes
     - navigation.footer
     - toc.follow
@@ -101,12 +100,9 @@ nav:
       - index.md
       - Install: usage/install.md
       - First config: usage/first-config.md
-      - Examples: usage/examples/
-      - Coming from sing-box / Xray: usage/migration.md
   - Guides:
-      - Routing: usage/config/route/
-      - DNS filtering (adblock): usage/config/adblock.md
-      - Subscriptions: usage/config/subscriptions/
+      - usage/examples/
+      - Coming from sing-box / Xray: usage/migration.md
       - Dashboard: usage/dashboard.md
       - Build your own: usage/build.md
       - Troubleshooting: usage/troubleshooting.md
@@ -117,6 +113,8 @@ nav:
           - Inbounds: usage/config/inbounds.md
           - Outbounds: usage/config/outbounds.md
           - Groups: usage/config/groups.md
+          - Routing: usage/config/route/
+          - Subscriptions: usage/config/subscriptions/
           - Rule-sets: usage/config/rule-sets.md
           - HTTP clients: usage/config/http-clients.md
           - Certificates: usage/config/certificate.md
@@ -140,6 +138,7 @@ nav:
           - mDNS: usage/config/dns/upstreams/mdns.md
           - Rules: usage/config/dns/rules.md
           - FakeIP: usage/config/dns/fakeip.md
+          - Filtering (adblock): usage/config/adblock.md
       - Protocols: usage/protocols/
       - Transports: usage/transports/
       - Shared blocks: usage/blocks/
