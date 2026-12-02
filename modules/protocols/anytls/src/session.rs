@@ -3,7 +3,7 @@
 
 use ours_api::lock;
 use std::collections::{HashMap, VecDeque};
-use std::io;
+use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -334,6 +334,20 @@ impl Writer {
         }
         self.record(rest).await
     }
+
+    /// Writes `packets` together, done padding: TLS packs them into full records and the
+    /// connection is flushed once.
+    async fn batch(&mut self, packets: &[Vec<u8>]) -> io::Result<()> {
+        let mut slices: Vec<_> = packets.iter().map(|packet| IoSlice::new(packet)).collect();
+        let mut slices = slices.as_mut_slice();
+        while !slices.is_empty() {
+            match self.conn.write_vectored(slices).await? {
+                0 => return Err(io::ErrorKind::WriteZero.into()),
+                n => IoSlice::advance_slices(&mut slices, n),
+            }
+        }
+        self.conn.flush().await
+    }
 }
 
 async fn write_loop(conn: WriteHalf<Conn>, shared: Arc<Shared>) {
@@ -343,27 +357,37 @@ async fn write_loop(conn: WriteHalf<Conn>, shared: Arc<Shared>) {
         pad: shared.client,
         packets: 0,
     };
+    let mut packets = Vec::new();
     loop {
-        let packet = {
+        {
             let mut queue = lock(&shared.queue);
-            let packet = queue.packets.pop_front();
-            if let Some(packet) = &packet {
-                queue.bytes -= packet.len();
-                if queue.bytes < WRITE_LIMIT {
-                    queue.waiting.drain(..).for_each(Waker::wake);
-                }
+            if writer.pad {
+                packets.extend(queue.packets.pop_front());
+            } else {
+                packets.extend(queue.packets.drain(..));
             }
-            packet
+        }
+        if packets.is_empty() {
+            if shared.is_closed() {
+                break;
+            }
+            shared.writer.notified().await;
+            continue;
+        }
+        let bytes: usize = packets.iter().map(Vec::len).sum();
+        let written = match writer.pad {
+            true => writer.packet(packets.pop().expect("a packet")).await,
+            false => writer.batch(&packets).await,
         };
-        match packet {
-            Some(packet) => {
-                if let Err(error) = writer.packet(packet).await {
-                    debug!("anytls: write: {error}");
-                    break;
-                }
-            }
-            None if shared.is_closed() => break,
-            None => shared.writer.notified().await,
+        packets.clear();
+        if let Err(error) = written {
+            debug!("anytls: write: {error}");
+            break;
+        }
+        let mut queue = lock(&shared.queue);
+        queue.bytes -= bytes;
+        if queue.bytes < WRITE_LIMIT {
+            queue.waiting.drain(..).for_each(Waker::wake);
         }
     }
     shared.close();
