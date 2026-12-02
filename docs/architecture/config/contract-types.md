@@ -28,8 +28,8 @@ one component per element).
 ## `Given`
 
 `{ section, name, block, decoded }` — a block `block` that a section gives to the entity `name`
-of the `section` list; an empty `name` — to another section. Currently only DNS works this way:
-`outbounds/<name>/domain_resolver` and `route/default_domain_resolver` ([dns](dns.md)).
+of the `section` list; an empty `name` — to another section. Used only by DNS — see
+[dns](dns.md#outbound-resolvers-gives).
 
 ## `Part`
 
@@ -57,6 +57,7 @@ pub struct Config {
     pub sections: Blocks,                       // sections by key
     pub inbounds: Vec<(String, Blocks)>,
     pub outbounds: Vec<(String, Blocks)>,
+    pub endpoints: Vec<(String, Blocks)>,
     pub rule_sets: Vec<(String, Blocks)>,
 }
 ```
@@ -71,7 +72,7 @@ The build's decoders and the knowledge of what is not in the build. Built by `Mo
 
 | Field | Source | Methods |
 | --- | --- | --- |
-| `entries` | `Provide::Block`, `Inbound`, `Outbound`, `own` | `decode`, `decode_side`, `decode_protocol` |
+| `entries` | `Provide::Block`, `Inbound`, `Outbound`, `Endpoint`, `own` | `decode`, `decode_side`, `decode_protocol` |
 | `takes` | `Provide::Blocks` | `takes` |
 | `known` | `build.rs` (`Known`) | `left_out`, `knows_section`, error texts |
 | `extensions` | `Provide::Extension`, `Provide::Condition`, `Provide::Block` (its decoder) | `extension`, `extensions` |
@@ -117,9 +118,9 @@ supplied }` (`supplied` — the section whose source gave the entity, for exampl
 `defaults`) node. `Located { message, span, first }`. Example — `modules/protocols/tproxy/src/config.rs`
 (`auto_nft` only on one inbound, requirements on `dns.listen`).
 
-## Node helpers
+## Node helpers (`ours_config`)
 
-`members`, `take`, `finish` (an error on the first extra key with the list of allowed ones), `string`,
+They live in `crates/config` (`ours_config`), not in `ours_api::config`: `members`, `take`, `finish` (an error on the first extra key with the list of allowed ones), `string`,
 `strings`, `list`, `single`, `tagged`, `address`, `split_address`, `rename`, `enable`,
 `refuse`, `listener_members`/`dialer_members`, `listener`/`dialer`, `fuse_options`, `same`,
 `error`, `kind_of`. All errors are `ours_codec::Error` with an offset.

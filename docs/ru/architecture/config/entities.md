@@ -39,7 +39,7 @@ block` / `one protocol block expected, found ...`. Полей `type` и `tag`
 `Provide::Outbound { key, decode, build }`, вызов — `Decoders::decode_protocol(section, kind,
 ...)`. Неизвестный тип — `` unknown outbound type `x`; available: ... `` или «not built in».
 
-Модули протоколов обычно используют помощники `ours_api::config`:
+Модули протоколов обычно используют помощники `ours_config` (`crates/config`):
 
 - `listener::<T>(node)` — для inbound: `listen: host:port` → `listen` + `listen_port`
   (`split_address`), ключ `multiplex` внутри протокола —
@@ -71,17 +71,9 @@ block` / `one protocol block expected, found ...`. Полей `type` и `tag`
 
 ## Прочие блоки
 
-| Блок | inbound | outbound | Как декодируется |
-| --- | --- | --- | --- |
-| `tls` | да | да | `decode_side("tls", "inbound"/"outbound")` |
-| `transport` | да | да | вариант: `transport: {ws: ...}` → `decode("transport", "ws")` |
-| `mux` | да | да | inbound — `decode_side("mux", "inbound")`; outbound — вариант `h2mux`/`smux`/`yamux` |
-| `dial` | ошибка | да | `decode_side("dial", "outbound")`; `detour` проверяется в `Names` |
-| `reload` | да | да | ядро, `ReloadPolicy`, всегда допустим |
-
-Блок (кроме `reload`) принимается, только если тип его объявил:
-`Provide::Blocks { section, key, blocks }`. Тип без объявления не берёт ни одного блока —
-`` outbound `d`: `direct` takes no `transport` block ``. Подробно — [блоки](blocks.md).
+Кроме блока протокола, у сущности могут быть `tls`, `transport`, `mux`, `dial` (только у outbound)
+и `reload`. Каждый принимается, только если тип объявил его в `Provide::Blocks`; `reload` принимается
+всегда. Подробно — [блоки](blocks.md).
 
 ## `outbounds.defaults`
 

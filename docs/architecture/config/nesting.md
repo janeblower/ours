@@ -59,17 +59,17 @@ in `trojan`, `handshake` in `shadowtls`.
 
 ## Default values
 
-The same value has at most one place at each level:
+A dial setting can be given at three levels; the one closest to the outbound wins:
 
 1. the outbound's own `dial`;
 2. `outbounds.defaults.dial` — a template for outbounds, merged field by field;
 3. `route.dial` — for all of the kernel's sockets, including DNS upstreams and rule-set downloads.
 
-The one closest to the outbound wins.
+The merge rules of `outbounds.defaults` — [entities](entities.md#outboundsdefaults).
 
 ## Code
 
-- `ours_api::config`: `ungroup` (a block → flat option names, refusing flat names),
+- `ours_config` (`crates/config`): `ungroup` (a block → flat option names, refusing flat names),
   `unkind`, `dial_members`, `listener_block`, `tcp`, `route_dial`, `override_address`, `cache`,
   the tables `INTERFACES`, `DIAL_BIND`, `TCP`, `KEEP_ALIVE`, `DIAL_UDP`, `LISTEN_UDP`,
   `ROUTE_DIAL`, `ROUTE_INTERFACES`, `QUIC`.

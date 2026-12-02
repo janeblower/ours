@@ -59,17 +59,17 @@
 
 ## Значения по умолчанию
 
-У одного и того же значения не больше одного места на каждом уровне:
+Настройку `dial` можно задать на трёх уровнях; побеждает ближайший к выходу:
 
 1. свой `dial` выхода;
 2. `outbounds.defaults.dial` — шаблон для выходов, сливается по полям;
 3. `route.dial` — для всех сокетов ядра, включая DNS-upstream'ы и загрузку rule-set'ов.
 
-Побеждает ближайшее к выходу.
+Правила слияния `outbounds.defaults` — [сущности](entities.md#outboundsdefaults).
 
 ## Код
 
-- `ours_api::config`: `ungroup` (блок → плоские имена опций, отказ на плоские имена),
+- `ours_config` (`crates/config`): `ungroup` (блок → плоские имена опций, отказ на плоские имена),
   `unkind`, `dial_members`, `listener_block`, `tcp`, `route_dial`, `override_address`, `cache`,
   таблицы `INTERFACES`, `DIAL_BIND`, `TCP`, `KEEP_ALIVE`, `DIAL_UDP`, `LISTEN_UDP`,
   `ROUTE_DIAL`, `ROUTE_INTERFACES`, `QUIC`.

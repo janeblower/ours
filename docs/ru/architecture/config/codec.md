@@ -35,7 +35,8 @@ trait Fields { fn field_table() -> &'static FieldTable; ... }   // от derive
 | `exact_names` | `false` | имя поля только точное; иначе Go-свёртка регистра (`fold_name`) |
 | путь | пусто | ключи и индексы для текста ошибки (`with_key`, `with_index`) |
 
-`Decoded::of` и `read` модулей (`strict()`) ставят `exact_names = true`: в нативном формате у
+`Decoded::of` и собственные читатели модулей (например, `strict()` в синтаксисе router и DNS)
+ставят `exact_names = true`: в нативном формате у
 поля одно написание. `with_disallow` повторяет то, что в Go решается на каждый вызов
 `Unmarshal`: вложенный ручной декодер может принимать неизвестные поля.
 

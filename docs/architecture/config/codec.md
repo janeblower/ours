@@ -35,7 +35,8 @@ trait Fields { fn field_table() -> &'static FieldTable; ... }   // from derive
 | `exact_names` | `false` | the field name only exact; otherwise Go case folding (`fold_name`) |
 | path | empty | keys and indices for the error text (`with_key`, `with_index`) |
 
-`Decoded::of` and the modules' `read` (`strict()`) set `exact_names = true`: in the native format a
+`Decoded::of` and the modules' own readers (e.g. `strict()` in the router and DNS syntax) set
+`exact_names = true`: in the native format a
 field has one spelling. `with_disallow` repeats what in Go is decided per
 `Unmarshal` call: a nested hand-written decoder may accept unknown fields.
 

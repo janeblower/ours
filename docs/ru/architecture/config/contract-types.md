@@ -28,8 +28,8 @@
 ## `Given`
 
 `{ section, name, block, decoded }` — блок `block`, который секция отдаёт сущности `name`
-раздела `section`; пустой `name` — другой секции. Сейчас так работает только DNS:
-`outbounds/<имя>/domain_resolver` и `route/default_domain_resolver` ([dns](dns.md)).
+раздела `section`; пустой `name` — другой секции. Используется только DNS — см.
+[dns](dns.md#резолверы-outboundов-gives).
 
 ## `Part`
 
@@ -57,6 +57,7 @@ pub struct Config {
     pub sections: Blocks,                       // секции по ключу
     pub inbounds: Vec<(String, Blocks)>,
     pub outbounds: Vec<(String, Blocks)>,
+    pub endpoints: Vec<(String, Blocks)>,
     pub rule_sets: Vec<(String, Blocks)>,
 }
 ```
@@ -71,7 +72,7 @@ pub struct Config {
 
 | Поле | Источник | Методы |
 | --- | --- | --- |
-| `entries` | `Provide::Block`, `Inbound`, `Outbound`, `own` | `decode`, `decode_side`, `decode_protocol` |
+| `entries` | `Provide::Block`, `Inbound`, `Outbound`, `Endpoint`, `own` | `decode`, `decode_side`, `decode_protocol` |
 | `takes` | `Provide::Blocks` | `takes` |
 | `known` | `build.rs` (`Known`) | `left_out`, `knows_section`, тексты ошибок |
 | `extensions` | `Provide::Extension`, `Provide::Condition`, `Provide::Block` (его декодер) | `extension`, `extensions` |
@@ -117,9 +118,9 @@ supplied }` (`supplied` — секция, чей источник дал сущ�
 `defaults`) узле. `Located { message, span, first }`. Пример — `modules/protocols/tproxy/src/config.rs`
 (`auto_nft` только у одного inbound'а, требования к `dns.listen`).
 
-## Помощники узлов
+## Помощники узлов (`ours_config`)
 
-`members`, `take`, `finish` (ошибка на первом лишнем ключе со списком допустимых), `string`,
+Они лежат в `crates/config` (`ours_config`), а не в `ours_api::config`: `members`, `take`, `finish` (ошибка на первом лишнем ключе со списком допустимых), `string`,
 `strings`, `list`, `single`, `tagged`, `address`, `split_address`, `rename`, `enable`,
 `refuse`, `listener_members`/`dialer_members`, `listener`/`dialer`, `fuse_options`, `same`,
 `error`, `kind_of`. Все ошибки — `ours_codec::Error` со смещением.

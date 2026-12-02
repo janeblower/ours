@@ -39,7 +39,7 @@ It is decoded by the type's module: `Provide::Inbound { key, decode, build }` /
 `Provide::Outbound { key, decode, build }`, the call is `Decoders::decode_protocol(section, kind,
 ...)`. An unknown type — `` unknown outbound type `x`; available: ... `` or "not built in".
 
-Protocol modules usually use the `ours_api::config` helpers:
+Protocol modules usually use the `ours_config` helpers (`crates/config`):
 
 - `listener::<T>(node)` — for an inbound: `listen: host:port` → `listen` + `listen_port`
   (`split_address`), a `multiplex` key inside the protocol is
@@ -71,17 +71,9 @@ flat option names and rejects flat names next to it (`` `hop_interval` is `hop.i
 
 ## Other blocks
 
-| Block | inbound | outbound | How it is decoded |
-| --- | --- | --- | --- |
-| `tls` | yes | yes | `decode_side("tls", "inbound"/"outbound")` |
-| `transport` | yes | yes | a variant: `transport: {ws: ...}` → `decode("transport", "ws")` |
-| `mux` | yes | yes | inbound — `decode_side("mux", "inbound")`; outbound — the variant `h2mux`/`smux`/`yamux` |
-| `dial` | error | yes | `decode_side("dial", "outbound")`; `detour` is checked in `Names` |
-| `reload` | yes | yes | the kernel, `ReloadPolicy`, always allowed |
-
-A block (except `reload`) is accepted only if the type declared it:
-`Provide::Blocks { section, key, blocks }`. A type without a declaration takes no blocks —
-`` outbound `d`: `direct` takes no `transport` block ``. In detail — [blocks](blocks.md).
+Besides the protocol block an entity may carry `tls`, `transport`, `mux`, `dial` (outbound only)
+and `reload`. Each is accepted only if the type declares it in `Provide::Blocks`; `reload` is always
+accepted. In detail — [blocks](blocks.md).
 
 ## `outbounds.defaults`
 
