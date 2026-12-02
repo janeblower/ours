@@ -13,8 +13,9 @@ code, is in the [differences for developers](../architecture/differences/README.
   clients.
 - x86_64 (tests and end-to-end scenarios) and aarch64 (build and run) are checked; other
   architectures are not ([Platforms](install.md#platforms)).
-- There are no prebuilt binaries yet, the build is from source ([Installation](install.md)).
-  `cargo install` from crates.io does not work: QUIC is built from a fork of quinn.
+- Prebuilt binaries are for x86_64 and aarch64 only; other architectures build from source
+  ([Installation](install.md)). `cargo install` from crates.io does not work: QUIC is built from
+  a fork of quinn.
 
 ## Configuration
 
