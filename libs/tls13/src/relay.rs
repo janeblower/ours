@@ -11,10 +11,6 @@ use ours_net_sys::stream::{ReadForm, ReadRanges, Splice, WriteForm, WriteFrom, W
 use crate::KernelStream;
 
 impl Splice for KernelStream {
-    fn supports_vectored_writes(&self) -> bool {
-        false
-    }
-
     fn copy_buffer_size(&self) -> Option<usize> {
         self.copy_buffer_size()
     }
