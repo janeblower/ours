@@ -24,8 +24,8 @@
   ошибка с подсказкой (`` use `group: main` ``).
 - `do` — промежуточное: `sniff` (`protocols` → `sniffer`), `resolve` (без `server`: upstream
   выбирают `dns.rules`), `options` (→ `route-options`). Опции читает `route_options` в
-  `router/src/syntax.rs`: `override: host:port` (`split_address`), блоки `network`
-  (`DIAL_NETWORK`, как у `dial`), `udp` и `tls: {fragment, spoof}` раскрываются `ungroup` в
+  `router/src/syntax.rs`: `override: host:port` (`split_address`), блоки `interfaces`
+  (`INTERFACES`, как у `dial`), `udp` и `tls: {fragment, spoof}` раскрываются `ungroup` в
   плоские имена sing-box, `fallback_delay` — длительность, переводится в миллисекунды.
 - `do: options` + следующее правило с тем же `match` и `to` — одно правило: опции маршрута
   прикладываются к `to` (`fuse_options`, сравнение `match` без позиций — `same`). Такое
@@ -92,11 +92,19 @@ Android). Маршрутизатор о них не знает; без моду�
 ## `route.rules` целиком
 
 Загрузчик (`rules::route`) собирает один список: правило-перехватчик `dns.listen` (если
-есть), написанные правила, правило из `final`, если оно не outbound (`block` и `bypass` в
-`final` становятся синтетическими outbound'ами `block` и `direct`). `route_rules`
+есть), написанные правила, правило из `final`, если оно не outbound. `route_rules`
 возвращает `Decoded::new(Vec<Rule>)` с `written`; секция объявлена с видом `Route`. По `written` загрузчик
 вычисляет `Origin` каждого правила: позицию первого элемента и число элементов (2 для
 `do: options` + `to`); правила загрузчика получают путь `dns.listen` или `route.final`.
+
+`route.final` обязателен (`` route: `final` is required ``):
+
+- `{outbound: x}` / `{group: x}` — имя проверяется в `Names` и передаётся ядру как
+  `route.final`;
+- `block` и `bypass` — загрузчик добавляет синтетический outbound (`block` или `direct` с именем
+  `bypass`; если имя занято — `block-1`, `bypass-1`, …) и делает его `final`: то, что попадает в outbound по
+  умолчанию, тоже отказывается или идёт напрямую;
+- любое другое значение — последнее правило `{to: <значение>}` после написанных.
 
 ## `dns.rules`
 

@@ -33,7 +33,8 @@ a position:
 
 | What | Message |
 | --- | --- |
-| an anchor `&a`, an alias `*a` | `` anchors/aliases are not allowed: use `defaults` for repeated values `` |
+| an anchor `&a` | `` anchors are not allowed: use `defaults` for repeated values `` |
+| an alias `*a` | `` aliases are not allowed: use `defaults` for repeated values `` |
 | the merge key `<<` | `` merge keys are not allowed: use `defaults` ... `` |
 | a tag `!!str`, `!x` | `tags are not allowed` |
 | a non-string key | `a key must be a string` |
@@ -59,15 +60,8 @@ Spans: the parser counts characters, `CharOffsets` turns them into byte offsets.
 
 `libs/json` is JSON the way sing-box reads and writes it:
 
-- `parse`/`parse_with_comments` — `//`, `#`, `/* */` comments and trailing commas;
+- `parse` — accepts `//`, `#`, `/* */` comments and trailing commas;
   every value with a span. The product does not read a configuration in JSON; JSON means rule-set
   files in sing-box's source format, subscription responses (Xray JSON) and compatibility tests.
 - `to_string_pretty` — the same text that Go's `encoding/json` gives with a two-space indent.
   It serializes the canonical form for the reload fingerprint, `check --view`, the Admin API.
-- `comment` — comments bound to paths, and writing them back (as in sing's JSON fork).
-
-## Editing the text
-
-The YAML text is not regenerated from the tree: the dashboard edits the source in place
-(`ours_native_config::edit`), keeping the comments and formatting of the rest of the document —
-see [dashboard view](runtime-view.md).

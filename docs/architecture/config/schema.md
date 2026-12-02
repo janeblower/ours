@@ -39,16 +39,19 @@ modules add: the router inserts into `match` the conditions from the `conditions
 
 ## Assembling `json_schema`
 
-1. The loader puts in its own parts: `dial`, `tls`, `log`, `certificate`, `network_namespaces`,
-   `http_clients`, `inbounds`, `outbounds`, `groups`, `subscriptions`, `reload`, `route`
-   (without the rules module — only what the kernel reads).
+1. The loader puts in its own parts: `version`, `dial`, `listener`, `log`, `reload`, `runtime`,
+   `route` (without the rules module — only what the kernel reads), `inbounds`, `outbounds`,
+   `endpoints`, `groups`, `subscriptions`, and placeholders that modules replace: `tls`,
+   `certificate`, `network_namespaces`, `http_clients`, `transport`, `mux.inbound`, `mux.outbound`.
+   Only `dial` and `listener` are described from the `ours-config` option types, not from the
+   build's modules.
 2. The modules' parts replace the loader's parts of the same name and are added.
 3. `inbounds`/`outbounds` — `map_of(object)` with protocol blocks by `$ref` to
    `inbounds.<type>`/`outbounds.<type>`, plus `tls`, `transport`, `mux`, `dial` (outbound),
    `reload`; `subscriptions.patch` — the outbound schema. `transport` — the kinds from the
    `transport.<kind>` parts of the build's modules, so `quic` and transports not built into the binary do
    not appear in the schema.
-4. The root is an `object` with the sections from `SECTIONS` that have a part, by `$ref`; all parts are
+4. The root is an `object` with the keys `version` and `TOP_LEVEL` that have a part, by `$ref`; all parts are
    in `$defs`; `$schema` is draft 2020-12.
 
 ## The `ours_config::schema` building blocks
@@ -70,7 +73,3 @@ of an options type appears in the schema without editing the schema. Renames and
 ## Tests
 
 `crates/native-config/tests/json_schema.rs`, `crates/native-config/tests/schema.rs`.
-
-## Divergences from the build
-
-- `tls`, `dial`, `mux` are described by the loader itself, from the `ours-api` option types, not from the build's modules.

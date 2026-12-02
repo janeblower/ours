@@ -39,16 +39,18 @@ Provide::Schema { name: "dns", schema: schema::dns }
 
 ## Сборка `json_schema`
 
-1. Загрузчик кладёт свои части: `dial`, `tls`, `log`, `certificate`, `network_namespaces`,
-   `http_clients`, `inbounds`, `outbounds`, `groups`, `subscriptions`, `reload`, `route`
-   (без модуля правил — только то, что читает ядро).
+1. Загрузчик кладёт свои части: `version`, `dial`, `listener`, `log`, `reload`, `runtime`,
+   `route` (без модуля правил — только то, что читает ядро), `inbounds`, `outbounds`,
+   `endpoints`, `groups`, `subscriptions`, и заглушки, которые заменяют модули: `tls`,
+   `certificate`, `network_namespaces`, `http_clients`, `transport`, `mux.inbound`, `mux.outbound`.
+   Только `dial` и `listener` описываются по типам опций `ours-config`, а не по модулям сборки.
 2. Части модулей заменяют одноимённые части загрузчика и добавляются.
 3. `inbounds`/`outbounds` — `map_of(object)` с блоками протоколов по `$ref` на
    `inbounds.<тип>`/`outbounds.<тип>`, плюс `tls`, `transport`, `mux`, `dial` (outbound),
    `reload`; `subscriptions.patch` — схема outbound'а. `transport` — виды из частей
    `transport.<вид>` модулей сборки, поэтому `quic` и транспорты, не собранные в бинарник, в
    схеме не появляются.
-4. Корень — `object` с секциями из `SECTIONS`, у которых есть часть, по `$ref`; все части —
+4. Корень — `object` с ключами `version` и `TOP_LEVEL`, у которых есть часть, по `$ref`; все части —
    в `$defs`; `$schema` — draft 2020-12.
 
 ## Строительные блоки `ours_config::schema`
@@ -70,7 +72,3 @@ Provide::Schema { name: "dns", schema: schema::dns }
 ## Тесты
 
 `crates/native-config/tests/json_schema.rs`, `crates/native-config/tests/schema.rs`.
-
-## Расхождения со сборкой
-
-- `tls`, `dial`, `mux` загрузчик описывает сам, по типам опций `ours-api`, а не по модулям сборки.

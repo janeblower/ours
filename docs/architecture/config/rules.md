@@ -24,8 +24,8 @@ option types (`Rule`, `DNSRule`, `HeadlessRule`) with `default`/`logical` logic.
   an error with a hint (`` use `group: main` ``).
 - `do` — an intermediate one: `sniff` (`protocols` → `sniffer`), `resolve` (without `server`: the upstream
   is chosen by `dns.rules`), `options` (→ `route-options`). The options are read by `route_options` in
-  `router/src/syntax.rs`: `override: host:port` (`split_address`), the blocks `network`
-  (`DIAL_NETWORK`, as in `dial`), `udp` and `tls: {fragment, spoof}` are expanded by `ungroup` into
+  `router/src/syntax.rs`: `override: host:port` (`split_address`), the blocks `interfaces`
+  (`INTERFACES`, as in `dial`), `udp` and `tls: {fragment, spoof}` are expanded by `ungroup` into
   flat sing-box names, `fallback_delay` is a duration converted to milliseconds.
 - `do: options` + a following rule with the same `match` and a `to` are one rule: the route options
   are attached to `to` (`fuse_options`, comparing `match` without positions — `same`). Such a
@@ -92,11 +92,19 @@ it knows the extensions of the listed modules and does not know names.
 ## `route.rules` as a whole
 
 The loader (`rules::route`) assembles one list: the `dns.listen` hijacking rule (if
-any), the written rules, the rule from `final` if it is not an outbound (`block` and `bypass` in
-`final` become the synthetic outbounds `block` and `direct`). `route_rules`
+any), the written rules, the rule from `final` if it is not an outbound. `route_rules`
 returns `Decoded::new(Vec<Rule>)` with `written`; the section is declared with kind `Route`. From `written` the loader
 computes the `Origin` of every rule: the position of the first element and the number of elements (2 for
 `do: options` + `to`); the loader's own rules get the path `dns.listen` or `route.final`.
+
+`route.final` is mandatory (`` route: `final` is required ``):
+
+- `{outbound: x}` / `{group: x}` — the name is checked in `Names` and passed to the kernel as
+  `route.final`;
+- `block` and `bypass` — the loader adds a synthetic outbound (`block`, or `direct` named `bypass`;
+  if the name is taken, `block-1`, `bypass-1`, …) and makes it `final`: whatever ends up at the default
+  outbound is refused or goes direct too;
+- any other value — the last rule `{to: <value>}` after the written ones.
 
 ## `dns.rules`
 

@@ -33,7 +33,8 @@ pub struct Span   { pub start: usize, pub end: usize }   // байты исхо�
 
 | Что | Сообщение |
 | --- | --- |
-| якорь `&a`, алиас `*a` | `` anchors/aliases are not allowed: use `defaults` for repeated values `` |
+| якорь `&a` | `` anchors are not allowed: use `defaults` for repeated values `` |
+| алиас `*a` | `` aliases are not allowed: use `defaults` for repeated values `` |
 | merge key `<<` | `` merge keys are not allowed: use `defaults` ... `` |
 | тег `!!str`, `!x` | `tags are not allowed` |
 | нестроковый ключ | `a key must be a string` |
@@ -59,15 +60,8 @@ pub struct Span   { pub start: usize, pub end: usize }   // байты исхо�
 
 `libs/json` — JSON так, как его читает и пишет sing-box:
 
-- `parse`/`parse_with_comments` — комментарии `//`, `#`, `/* */` и висячие запятые;
+- `parse` — принимает комментарии `//`, `#`, `/* */` и висячие запятые;
   каждое значение со спаном. Конфигурацию в JSON продукт не читает; JSON — это файлы
   rule-set'ов в исходном формате sing-box, ответы подписок (Xray JSON) и тесты совместимости.
 - `to_string_pretty` — тот же текст, что даёт Go `encoding/json` с отступом в два пробела.
   Им сериализуется канонический вид для отпечатка reload, `check --view`, Admin API.
-- `comment` — комментарии, привязанные к путям, и их запись обратно (как в JSON-форке sing).
-
-## Правка текста
-
-YAML-текст не перегенерируется из дерева: дашборд правит исходник по месту
-(`ours_native_config::edit`), сохраняя комментарии и форматирование остального документа —
-см. [вид для дашборда](runtime-view.md).
