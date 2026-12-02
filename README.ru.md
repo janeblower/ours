@@ -2,118 +2,93 @@
 
 [English version](README.md)
 
-**Прокси-платформа для Linux, которую меняешь на ходу.** Один статический бинарник на Rust:
-VLESS/REALITY, Trojan, Shadowsocks 2022, Hysteria 2, TUIC, AnyTLS, ShadowTLS, WireGuard и
-другие протоколы, совместимость по проводу с sing-box и Xray и перезагрузка любой части
-конфигурации без обрыва соединений, которых изменение не касается.
+**Прокси-ядро для Linux, которое меняешь на ходу.** Один статический бинарник на Rust. Совместим по проводу с sing-box и Xray.
 
 ## Почему ours
 
-**Live reload по-настоящему.** `SIGHUP`, `--watch`, кнопка в дашборде или обновление подписки
-пересобирают только те компоненты, чьи настройки изменились. Каждое живое соединение
-перепроверяется по новым правилам: те, что теперь пошли бы в другое место, перенаправляются или
-закрываются, остальные продолжают работать. Что переживает релоад, задаётся отдельно для
-инбаунда, аутбаунда или правила, а `ours check --diff` заранее показывает, что будет пересобрано.
+| | ours | sing-box | Xray |
+|---|---|---|---|
+| Перезагрузка | Пересобирается только изменённое; незатронутые соединения живут | Пересоздаёт всё | Перезапуск |
+| Почему соединение ушло туда | Трасса каждого соединения, `ours explain` | — | — |
+| Управление | Встроенный дашборд и Admin API | Clash API, внешний UI | gRPC API |
+| Собрать только нужное | По протоколу, inbound и outbound отдельно (`build.toml`) | Build tags | — |
 
-**Видно, почему любое соединение пошло именно туда.** Чтобы перепроверять соединения при релоаде,
-ours хранит для каждого из них, как оно было смаршрутизировано: инбаунд, домен (из запроса,
-fakeip или сниффинга), цепочку групп и аутбаундов и пошаговую трассу правил, которые это решили.
-Откройте соединение в дашборде и перейдите прямо к сработавшему правилу. `ours explain` даёт ту же
-трассу для соединения или DNS-запроса, которого ещё не было.
+## Замеры
 
-**Дашборд внутри бинарника.** Без Node, отдельного веб-сервера и лишнего контейнера:
-`--dashboard 127.0.0.1:9090`, и у вас живые соединения, группы и пробы, подписки, adblock-DNS с
-журналом запросов и YAML-редактор поверх графа конфигурации. Правите, проверяете, смотрите, каких
-соединений коснётся изменение, применяете, а если не понравилось, откатываете.
+> **Числа — заглушки. Их заменят реальные замеры.**
 
-**Выкиньте всё, чем не пользуетесь.** ours — это маленькое ядро и модули: каждый протокол,
-транспорт и подсистема — отдельная Cargo-фича, а inbound и outbound собираются по отдельности.
-Нужен на роутере только VLESS-клиент за SOCKS-портом? Выключите остальное в копии `build.toml` и
-соберите ровно это:
+| | ours | sing-box | Xray | tachyon |
+|---|---|---|---|---|
+| Пропускная способность, TCP (Гбит/с) | **XX** | XX | XX | XX |
+| CPU на ГБ UDP (%) | **XX** | XX | XX | XX |
+| Время старта (мс) | **XX** | XX | XX | XX |
+| RSS в простое (МБ) | **XX** | XX | XX | XX |
+
+Методика: [docs/ru/architecture/testing/benchmarks.md](docs/ru/architecture/testing/benchmarks.md).
+
+## Что внутри
+
+- **Перезагрузка на ходу.** `SIGHUP`, `--watch`, дашборд или обновление подписки. Для inbound, outbound или правила выбираете, что переживёт перезагрузку. `ours check --diff` показывает, что пересоберётся.
+- **Трассы маршрутизации.** Каждое соединение хранит inbound, домен, цепочку групп и шаги правил, которые его направили.
+- **Свой стек TLS 1.3** с отпечатками браузеров для uTLS и REALITY. kTLS и `splice` на пути данных.
+- **Прозрачный прокси:** TPROXY, redirect, TUN. nftables настраивает сам процесс.
+- **Протоколы:** VLESS (Vision, REALITY, XUDP, mux.cool, VLESS Encryption), Trojan, Shadowsocks, Hysteria 2, TUIC v5, AnyTLS, ShadowTLS v1-v3, WireGuard, MTProxy.
+- **Транспорты:** WebSocket, gRPC, HTTP, HTTPUpgrade, XHTTP.
+- **WireGuard / AmneziaWG с AES-GCM**, о котором стороны договариваются в рукопожатии. С обычными пирами остаётся ChaCha20 ([подробнее](docs/ru/usage/protocols/wireguard.md#ciphers)).
+
+## Установка
 
 ```sh
-python3 dist/build.py --config router.toml
+curl -fsSL https://janeblower.github.io/ours/install.sh | sh
 ```
 
-Подробнее — [Сборка без лишних протоколов](docs/ru/usage/install.md#сборка-без-лишних-протоколов).
+Интерактивный установщик для Debian-подобных систем и OpenWrt. Или скачайте статический бинарник
+(x86_64 или aarch64, обычный или сжатый UPX) из
+[релизов](https://github.com/janeblower/ours/releases/latest):
 
-**Быстро там, где помогает ядро.** Собственный стек TLS 1.3 с браузерными отпечатками для uTLS и
-REALITY, kernel TLS и `splice` на пути данных, прозрачное проксирование (TPROXY, redirect, TUN) с
-nftables, которые процесс настраивает сам. Статическая сборка с musl запускается на любом Linux,
-включая OpenWrt.
-
-**AES-GCM в WireGuard и AmneziaWG.** А ещё я добавил выбор транспортного шифра: кроме
-ChaCha20-Poly1305 туннель может шифровать данные AES-GCM-128 или AES-GCM-256 — на процессорах с
-AES-инструкциями это быстрее и дешевле по CPU. Шифр согласуется в хендшейке, и это полностью
-обратно совместимо: размеры пакетов не меняются, ванильные WireGuard и AmneziaWG просто остаются на
-ChaCha20. Схема пришла из моего исследовательского форка
-[amneziawg-go](https://github.com/janeblower/amneziawg-go/blob/feat/aes-gcm/CIPHERS.md), и ours
-совместим с ним в обе стороны; чем ours отличается от форка — в
-[документации](docs/ru/usage/protocols/wireguard.md#ciphers).
-
-**Встаёт на любую сторону.** Клиентом или сервером может быть ours, sing-box или Xray.
-Конфигурация — собственный YAML ours; соответствие форматов описано в
-[миграции с sing-box](docs/ru/usage/migration.md).
+```
+https://github.com/janeblower/ours/releases/latest/download/ours-<x86_64|aarch64>-linux[-upx]
+```
 
 ## Быстрый старт
-
-Сборка (нужны [rustup](https://rustup.rs), компилятор C и `make`; готовых бинарников пока нет):
-
-```sh
-cargo build -p ours --release
-```
-
-Локальный SOCKS5/HTTP-прокси, `config.yaml`:
 
 ```yaml
 inbounds:
   local:
     mixed:
       listen: 127.0.0.1:1080
-
 outbounds:
   direct:
     direct:
-
 route:
   final:
     outbound: direct
 ```
 
-Запуск с дашбордом и live reload:
-
 ```sh
-./target/release/ours run -c config.yaml --watch --dashboard 127.0.0.1:9090
-```
-
-Откройте ссылку `Dashboard: http://127.0.0.1:9090/#token=…`, которую выведет ours, и пустите
-трафик:
-
-```sh
+ours run -c config.yaml --watch --dashboard 127.0.0.1:9090
 curl -x socks5h://127.0.0.1:1080 https://www.example.com/
 ```
 
-Соединение появится в дашборде вместе с трассой маршрута. Поменяйте `config.yaml`: ours подхватит
-изменение без перезапуска.
+Ещё: [сервер на VPS](docs/ru/usage/examples/server.md), [роутер](docs/ru/usage/examples/router.md), [десктоп](docs/ru/usage/examples/desktop.md).
 
-Дальше: [сервер и клиент VLESS + REALITY](docs/ru/usage/examples/server.md),
-[настройка роутера](docs/ru/usage/examples/router.md),
-[все готовые конфигурации](docs/ru/usage/examples/README.md).
+## Своя сборка
 
-## Статус
+Нужен бинарник поменьше? Соберите только то, чем пользуетесь, в своём форке, без локального тулчейна.
 
-Версия 0.1.0, релизов пока нет, только Linux. До 1.0 минорный релиз может изменить формат
-конфигурации, командную строку или Admin API; каждое такое изменение есть в
-[CHANGELOG.md](CHANGELOG.md) вместе с тем, что писать вместо старого.
+1. Сделайте форк и включите в нём Actions.
+2. Поправьте `build.toml`: ненужное — в `false`. Inbound и outbound протокола — отдельные ключи.
+3. Actions → Release → Run workflow.
+4. Бинарники (x86_64, aarch64, обычные и UPX) появятся в Releases форка как prerelease с тегом `build-<n>`.
+
+Локально: `python3 dist/build.py --config my.toml`
+([подробнее](docs/ru/usage/install.md#сборка-без-лишних-протоколов)).
 
 ## Документация
 
-- [Установка](docs/ru/usage/install.md): варианты сборки, платформы, требования к ядру, запуск как сервиса
-- [Использование](docs/ru/usage/README.md): командная строка, конфигурация, протоколы, транспорты, дашборд
-- [Ограничения](docs/ru/usage/limitations.md): что есть в sing-box и Xray и чего нет в ours
-- [Архитектура](docs/ru/architecture/README.md): для тех, кто меняет код
+[Сайт документации](https://janeblower.github.io/ours/) · [Ограничения](docs/ru/usage/limitations.md) · [Переход с sing-box](docs/ru/usage/migration.md) · [Changelog](CHANGELOG.md) · [Участие](CONTRIBUTING.md) · [Безопасность](SECURITY.md)
 
-[Как участвовать](CONTRIBUTING.md) · [Безопасность](SECURITY.md)
+Версия 0.1.0, только Linux. До 1.0 минорный релиз может изменить формат конфигурации, командную строку или Admin API.
 
 ## Лицензия
 
