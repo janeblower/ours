@@ -188,10 +188,10 @@ impl VlessOutbound {
                         let tls = tls.clone();
                         let metadata = metadata.clone();
                         Box::pin(async move {
-                            let stream = dialer.stream(&metadata).await?;
-                            match &tls {
-                                Some(tls) => tls.connect(stream).await,
-                                None => Ok(stream),
+                            match (&tls, dialer.stream(&metadata).await?) {
+                                (Some(tls), Stream::Tcp(tcp)) => tls.connect_tcp(tcp, true).await,
+                                (Some(tls), stream) => tls.connect(stream).await,
+                                (None, stream) => Ok(stream),
                             }
                         })
                     })

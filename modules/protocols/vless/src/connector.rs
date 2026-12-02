@@ -5,7 +5,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use ours_api::{Destination, Metadata, Network};
+use ours_api::{Destination, Metadata, Network, Stream};
 use ours_tls_options::OutboundTLSOptions;
 use ours_transport_api::{Connector, Dial, Leg};
 
@@ -94,10 +94,10 @@ impl Connector for Outbound {
         Ok(Arc::new(move || {
             let (dialer, tls, metadata) = (Arc::clone(&dialer), tls.clone(), metadata.clone());
             Box::pin(async move {
-                let stream = dialer.stream(&metadata).await?;
-                match &tls {
-                    Some(tls) => tls.connect(stream).await,
-                    None => Ok(stream),
+                match (&tls, dialer.stream(&metadata).await?) {
+                    (Some(tls), Stream::Tcp(tcp)) => tls.connect_tcp(tcp, true).await,
+                    (Some(tls), stream) => tls.connect(stream).await,
+                    (None, stream) => Ok(stream),
                 }
             })
         }))
