@@ -715,6 +715,7 @@ impl Splice for VlessStream {
             Conn::Tls(tls) if tls.kernel().1 => ReadForm::Raw(Side::Tls(tls.as_mut())),
             Conn::Transport(stream) => match stream.read_form() {
                 ReadForm::Pieces(reader) if pieces => ReadForm::Pieces(reader),
+                ReadForm::Ranges(reader) if pieces => ReadForm::Ranges(reader),
                 form => form.raw_only(),
             },
             _ => ReadForm::Copy,

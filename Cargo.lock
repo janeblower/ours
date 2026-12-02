@@ -1658,6 +1658,7 @@ dependencies = [
  "ours-codec",
  "ours-config",
  "ours-proto",
+ "ours-testkit",
  "ours-transport-api",
  "rand_core",
  "sha1",

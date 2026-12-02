@@ -23,6 +23,7 @@ sha1.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+ours-testkit.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]

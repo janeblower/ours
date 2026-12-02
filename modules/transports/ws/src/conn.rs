@@ -9,11 +9,12 @@
 //! otherwise, as `wrapWsError` maps it.
 
 use std::io;
+use std::ops::Range;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 use ours_api::Stream;
-use ours_api::stream::{ReadForm, Splice, WriteForm, WriteOwned};
+use ours_api::stream::{ReadForm, ReadRanges, Splice, WriteForm, WriteOwned};
 use ours_bufpool::Buf;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -111,6 +112,8 @@ pub struct Conn {
     write_waiter: Option<Waker>,
     /// The allocation of the last sent frame, reused by the next one until a flush.
     spare: Vec<u8>,
+    /// Where the stream below left the records it opened, for a read of ranges.
+    ranges: Vec<Range<usize>>,
 }
 
 struct Current {
@@ -172,6 +175,7 @@ impl Conn {
             write_frame: None,
             write_waiter: None,
             spare: Vec::new(),
+            ranges: Vec::new(),
         }
     }
 
@@ -292,6 +296,71 @@ impl Conn {
                 Poll::Pending => return Poll::Pending,
             }
         }
+    }
+}
+
+impl Conn {
+    /// Takes in a frame whose header was read: a control frame, its payload in `buffered`, is
+    /// answered; a data frame becomes the one being read.
+    fn begin_frame(&mut self, header: Header) -> io::Result<()> {
+        frame::check_header(&header, self.side, self.in_message)?;
+        if header.length > MAX_FRAME {
+            return Err(protocol_error("frame over the message limit"));
+        }
+        if header.is_control() {
+            let length = header.length as usize;
+            let mut payload = self.buffered.as_slice()[..length].to_vec();
+            self.buffered.consume(length);
+            if header.masked {
+                apply_mask(&mut payload, header.mask, 0);
+            }
+            match header.opcode {
+                OP_PING => self.queue_control(OP_PONG, &payload),
+                OP_PONG => {}
+                _ => {
+                    let end = match CloseBody::decode(&payload) {
+                        Ok(body) => {
+                            if !self.sent_close {
+                                self.queue_control(
+                                    OP_CLOSE,
+                                    &frame::close_response(&body).encode(),
+                                );
+                                self.sent_close = true;
+                            }
+                            CloseEnd::from(body.code)
+                        }
+                        Err(_) => {
+                            if !self.sent_close {
+                                let answer = CloseBody {
+                                    code: Some(frame::CLOSE_PROTOCOL_ERROR),
+                                    reason: String::new(),
+                                };
+                                self.queue_control(OP_CLOSE, &answer.encode());
+                                self.sent_close = true;
+                            }
+                            CloseEnd::Abnormal(frame::CLOSE_PROTOCOL_ERROR)
+                        }
+                    };
+                    self.close_end = Some(end);
+                }
+            }
+            return Ok(());
+        }
+        if header.opcode != OP_CONTINUATION {
+            self.discard_message = header.opcode == OP_TEXT;
+        }
+        if !header.fin {
+            self.in_message = true;
+        }
+        self.current = Some(Current {
+            fin: header.fin,
+            mask: header.mask,
+            masked: header.masked,
+            remaining: header.length,
+            consumed: 0,
+            discard: self.discard_message,
+        });
+        Ok(())
     }
 }
 
@@ -468,65 +537,9 @@ impl Conn {
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
                 Poll::Pending => pending!(),
             };
-            if let Err(error) = frame::check_header(&header, this.side, this.in_message) {
+            if let Err(error) = this.begin_frame(header) {
                 return Poll::Ready(Err(error));
             }
-            if header.length > MAX_FRAME {
-                return Poll::Ready(Err(protocol_error("frame over the message limit")));
-            }
-            if header.is_control() {
-                let length = header.length as usize;
-                let mut payload = this.buffered.as_slice()[..length].to_vec();
-                this.buffered.consume(length);
-                if header.masked {
-                    apply_mask(&mut payload, header.mask, 0);
-                }
-                match header.opcode {
-                    OP_PING => this.queue_control(OP_PONG, &payload),
-                    OP_PONG => {}
-                    _ => {
-                        let end = match CloseBody::decode(&payload) {
-                            Ok(body) => {
-                                if !this.sent_close {
-                                    this.queue_control(
-                                        OP_CLOSE,
-                                        &frame::close_response(&body).encode(),
-                                    );
-                                    this.sent_close = true;
-                                }
-                                CloseEnd::from(body.code)
-                            }
-                            Err(_) => {
-                                if !this.sent_close {
-                                    let answer = CloseBody {
-                                        code: Some(frame::CLOSE_PROTOCOL_ERROR),
-                                        reason: String::new(),
-                                    };
-                                    this.queue_control(OP_CLOSE, &answer.encode());
-                                    this.sent_close = true;
-                                }
-                                CloseEnd::Abnormal(frame::CLOSE_PROTOCOL_ERROR)
-                            }
-                        };
-                        this.close_end = Some(end);
-                    }
-                }
-                continue;
-            }
-            if header.opcode != OP_CONTINUATION {
-                this.discard_message = header.opcode == OP_TEXT;
-            }
-            if !header.fin {
-                this.in_message = true;
-            }
-            this.current = Some(Current {
-                fin: header.fin,
-                mask: header.mask,
-                masked: header.masked,
-                remaining: header.length,
-                consumed: 0,
-                discard: this.discard_message,
-            });
         }
     }
 }
@@ -664,8 +677,21 @@ impl Splice for Conn {
         Some(self.stream.copy_buffer_size().unwrap_or(COPY) - self.full_header())
     }
 
+    /// Records the stream below opens in place are read as they lie, unmasked there, the frame
+    /// headers between them left out; a header cut off by the end of a read is finished by a
+    /// copying read.
     fn read_form(&mut self) -> ReadForm<'_> {
-        ReadForm::Copy
+        let idle = self.unread.is_empty() && self.buffered.is_empty() && self.read_error.is_none();
+        if idle
+            && matches!(
+                self.stream.read_form().unless_spliced(),
+                ReadForm::Ranges(_)
+            )
+        {
+            ReadForm::Ranges(self)
+        } else {
+            ReadForm::Copy
+        }
     }
 
     fn write_form(&mut self) -> WriteForm<'_> {
@@ -683,6 +709,147 @@ impl Splice for Conn {
     fn put_back(&mut self, mut data: Vec<u8>) {
         data.extend_from_slice(&self.unread);
         self.unread = data;
+    }
+}
+
+impl ReadRanges for Conn {
+    fn poll_read_ranges(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+        data: &mut Vec<Range<usize>>,
+    ) -> Poll<io::Result<usize>> {
+        if let Some(error) = self.read_error.take() {
+            return Poll::Ready(Err(error));
+        }
+        if !self.outbox.is_empty() {
+            std::task::ready!(self.poll_outbox(cx))?;
+        }
+        if let Some(end) = self.close_end {
+            return Poll::Ready(end.result().map(|()| 0));
+        }
+        let ReadForm::Ranges(reader) = self.stream.read_form().unless_spliced() else {
+            return Poll::Ready(Err(io::ErrorKind::Unsupported.into()));
+        };
+        let mut ranges = std::mem::take(&mut self.ranges);
+        ranges.clear();
+        let polled = reader.poll_read_ranges(cx, buf, &mut ranges);
+        let first = data.len();
+        let result = match polled {
+            Poll::Pending => {
+                self.buffered.release_if_empty();
+                Poll::Pending
+            }
+            Poll::Ready(Ok(0)) => {
+                self.eof = true;
+                let inside = self.current.as_ref().is_some_and(|c| c.remaining > 0);
+                Poll::Ready(if inside || !self.buffered.is_empty() {
+                    Err(unexpected_eof())
+                } else {
+                    Ok(0)
+                })
+            }
+            Poll::Ready(Ok(used)) => {
+                let walked = ranges
+                    .iter()
+                    .try_for_each(|range| self.walk(buf, range.clone(), data));
+                self.buffered.release_if_empty();
+                match walked {
+                    // The payload already found goes back first, the error with the next read.
+                    Err(error) if data.len() > first => {
+                        self.read_error = Some(error);
+                        Poll::Ready(Ok(used))
+                    }
+                    Err(error) => Poll::Ready(Err(error)),
+                    Ok(()) => Poll::Ready(Ok(used)),
+                }
+            }
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+        };
+        self.ranges = ranges;
+        result
+    }
+}
+
+impl Conn {
+    /// Takes the frames in `buf[range]`: payload is unmasked where it lies and pushed to `data`,
+    /// headers and control frames go through `buffered`.
+    fn walk(
+        &mut self,
+        buf: &mut [u8],
+        range: Range<usize>,
+        data: &mut Vec<Range<usize>>,
+    ) -> io::Result<()> {
+        let mut at = range.start;
+        while at < range.end && self.close_end.is_none() {
+            let Some(current) = self.current.as_mut() else {
+                at += self.feed_header(&buf[at..range.end])?;
+                continue;
+            };
+            let take = ((range.end - at) as u64).min(current.remaining) as usize;
+            if !current.discard && take > 0 {
+                if current.masked {
+                    apply_mask(
+                        &mut buf[at..at + take],
+                        current.mask,
+                        current.consumed as usize,
+                    );
+                }
+                match data.last_mut() {
+                    Some(last) if last.end == at => last.end += take,
+                    _ => data.push(at..at + take),
+                }
+            }
+            current.remaining -= take as u64;
+            current.consumed += take as u64;
+            at += take;
+            if current.remaining == 0 {
+                let fin = current.fin;
+                self.current = None;
+                if fin {
+                    self.in_message = false;
+                    self.discard_message = false;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds what of `bytes` the next frame header needs to `buffered`, with a control frame's
+    /// payload, and begins the frame once that is whole. Returns how many bytes it took.
+    fn feed_header(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut used = 0;
+        loop {
+            let held = self.buffered.as_slice();
+            let need = if held.len() < 2 {
+                2
+            } else {
+                let head = 2 + header_extra(held[1]);
+                if held.len() < head {
+                    head
+                } else {
+                    let header = frame::decode_header(&held[..head])?;
+                    frame::check_header(&header, self.side, self.in_message)?;
+                    let whole = if header.is_control() {
+                        head + header.length as usize
+                    } else {
+                        head
+                    };
+                    if held.len() >= whole {
+                        self.buffered.consume(head);
+                        self.begin_frame(header)?;
+                        return Ok(used);
+                    }
+                    whole
+                }
+            };
+            if used == bytes.len() {
+                return Ok(used);
+            }
+            let take = (need - held.len()).min(bytes.len() - used);
+            self.buffered.extend(&bytes[used..used + take]);
+            used += take;
+        }
     }
 }
 
@@ -996,6 +1163,57 @@ mod tests {
         let mut body = bytes[14..].to_vec();
         apply_mask(&mut body, header.mask, 0);
         assert_eq!(body, payload);
+    }
+
+    #[tokio::test]
+    async fn frames_in_records_are_read_as_ranges() {
+        use ours_testkit::forms::{Reads, Writes, stream};
+        let (inner, mut peer, calls) = stream(Reads::Ranges, Writes::Copy, 1 << 20);
+        let mut conn = Conn::new(inner, Vec::new(), Side::Server);
+        let payload: Vec<u8> = (0..9000u32).map(|i| (i * 31 + i / 7) as u8).collect();
+        let mut bytes = frame_bytes(OP_BINARY, true, &payload[..2500], Some([1, 2, 3, 4]));
+        bytes.extend(frame_bytes(OP_PING, true, b"p", Some([5, 5, 5, 5])));
+        bytes.extend(frame_bytes(OP_TEXT, true, b"skipped", Some([6, 6, 6, 6])));
+        bytes.extend(frame_bytes(
+            OP_BINARY,
+            false,
+            &payload[2500..2600],
+            Some([7, 0, 7, 0]),
+        ));
+        bytes.extend(frame_bytes(
+            OP_CONTINUATION,
+            true,
+            &payload[2600..9000],
+            Some([9, 8, 7, 6]),
+        ));
+        bytes.extend(frame_bytes(
+            OP_CLOSE,
+            true,
+            &[0x03, 0xe8],
+            Some([1, 1, 1, 1]),
+        ));
+        peer.write_all(&bytes).await.unwrap();
+        let mut got = Vec::new();
+        let mut ranges = Vec::new();
+        let mut buf = vec![0u8; 3 * 1005 + 7];
+        loop {
+            assert!(matches!(conn.read_form(), ReadForm::Ranges(_)));
+            ranges.clear();
+            let used = std::future::poll_fn(|cx| conn.poll_read_ranges(cx, &mut buf, &mut ranges))
+                .await
+                .unwrap();
+            if used == 0 {
+                break;
+            }
+            for range in &ranges {
+                got.extend_from_slice(&buf[range.clone()]);
+            }
+        }
+        assert_eq!(got, payload);
+        assert!(calls.ranges.load(std::sync::atomic::Ordering::Relaxed) > 3);
+        let mut answers = [0u8; 7];
+        peer.read_exact(&mut answers).await.unwrap();
+        assert_eq!(answers, [0x8a, 0x01, b'p', 0x88, 0x02, 0x03, 0xe8]);
     }
 
     #[tokio::test]

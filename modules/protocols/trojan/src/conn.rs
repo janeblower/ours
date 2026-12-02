@@ -53,6 +53,7 @@ impl Conn {
             Conn::Tcp(tcp) => ReadForm::Raw(Side::Tcp(tcp)),
             Conn::Transport(stream) => match stream.read_form() {
                 ReadForm::Pieces(reader) => ReadForm::Pieces(reader),
+                ReadForm::Ranges(reader) => ReadForm::Ranges(reader),
                 form => form.raw_only(),
             },
             #[cfg(feature = "unstable-ktls")]
