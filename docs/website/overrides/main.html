@@ -2,17 +2,18 @@
 
 {% block extrahead %}
 <script>
-  // The first visit goes to the browser's language; after that the site stays where the reader is
-  // or where the language switch sent them (ours.js remembers it).
+  // Until the reader picks a language with the switch (ours.js remembers it), the site follows
+  // the browser's interface language: navigator.languages often starts with en-US in a Russian
+  // browser, so it only breaks a tie.
   (() => {
-    let saved;
-    try { saved = localStorage.getItem("ours.lang"); } catch (e) { return; }
-    if (saved) return;
+    let chosen;
+    try { chosen = localStorage.getItem("ours.language"); } catch (e) { return; }
+    if (chosen) return;
     const here = "{{ config.theme.language }}";
-    const want = (navigator.languages || [navigator.language])
+    const tags = [Intl.DateTimeFormat().resolvedOptions().locale, ...(navigator.languages || [navigator.language])];
+    const want = tags
       .map((tag) => String(tag).slice(0, 2).toLowerCase())
       .find((lang) => lang === "ru" || lang === "en") || "en";
-    try { localStorage.setItem("ours.lang", want); } catch (e) { return; }
     if (want === here) return;
     const root = new URL("{{ config.site_url }}").pathname;
     const path = location.pathname;

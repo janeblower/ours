@@ -3,7 +3,7 @@
 document.addEventListener("click", (event) => {
   const link = event.target.closest("a.md-select__link[hreflang]");
   if (!link || event.metaKey || event.ctrlKey) return;
-  try { localStorage.setItem("ours.lang", link.hreflang); } catch (e) { /* no storage */ }
+  try { localStorage.setItem("ours.language", link.hreflang); } catch (e) { /* no storage */ }
   const roots = [...document.querySelectorAll("a.md-select__link[hreflang]")]
     .map((a) => a.href)
     .sort((a, b) => b.length - a.length);
