@@ -516,8 +516,23 @@ html {
   font-size: 0.68rem;
 }
 
+.md-typeset .md-code__nav {
+  background: var(--ours-bg);
+  border: 1px solid var(--ours-line);
+  border-radius: 4px;
+}
+
+.md-typeset .md-code__button {
+  color: var(--ours-muted);
+}
+
+.md-typeset .md-code__button:hover,
+.md-typeset .md-code__button.focus-visible {
+  color: var(--ours-link);
+}
+
 .ours-picker .ours-row label {
-  min-width: 4.4rem;
+  min-width: 3rem;
   min-height: 1.15rem;
   margin: 0;
 }

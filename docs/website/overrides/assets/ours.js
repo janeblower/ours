@@ -80,15 +80,22 @@ document.querySelectorAll(".ours-picker").forEach((picker) => {
       boxes.push(input);
     };
     if (/^(true|false)\b/.test(value)) add(fieldset, key, null, value.startsWith("true"));
-    if (value.startsWith("{")) {
-      const row = document.createElement("div");
-      row.className = "ours-row";
-      const name = document.createElement("span");
-      name.textContent = key;
-      row.append(name);
-      for (const [, sub, on] of value.matchAll(/([\w-]+) = (true|false)/g)) add(row, sub, sub, on === "true");
-      if (row.childElementCount > 1) fieldset.append(row);
+    if (!value.startsWith("{")) return;
+    const subs = [...value.matchAll(/([\w-]+) = (true|false)/g)];
+    // Only protocols get a row each; elsewhere a table like `group = { enabled, probe }` reads as
+    // ordinary keys of its section.
+    if (fieldset.firstChild.textContent !== "protocols") {
+      subs.forEach(([, sub, on]) => add(fieldset, sub === "enabled" ? key : `${key}.${sub}`, sub, on === "true"));
+      return;
     }
+    const row = document.createElement("div");
+    row.className = "ours-row";
+    const name = document.createElement("span");
+    name.textContent = key;
+    row.append(name);
+    const short = { inbound: "in", outbound: "out" };
+    subs.forEach(([, sub, on]) => add(row, short[sub] || sub, sub, on === "true"));
+    if (row.childElementCount > 1) fieldset.append(row);
   });
   picker.querySelectorAll("fieldset").forEach((set) => { if (set.childElementCount === 1) set.remove(); });
   const layout = document.createElement("div");
