@@ -504,6 +504,54 @@ html {
   color: var(--ours-faint);
 }
 
+.ours-row {
+  display: grid;
+  grid-template-columns: 6rem repeat(4, max-content);
+  align-items: center;
+  column-gap: 0.4rem;
+}
+
+.ours-row > span {
+  font-family: var(--md-code-font-family);
+  font-size: 0.68rem;
+}
+
+.ours-picker .ours-row label {
+  min-width: 4.4rem;
+  min-height: 1.15rem;
+  margin: 0;
+}
+
+/* The picker needs the width the table of contents would take. */
+.md-main__inner:has(.ours-builder) .md-sidebar--secondary {
+  display: none;
+}
+
+.md-content__inner:has(.ours-builder) {
+  max-width: 56rem;
+}
+
+@media screen and (min-width: 60em) {
+  .ours-builder {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 1.5rem;
+    align-items: start;
+  }
+
+  .ours-builder > .highlight,
+  .ours-builder > pre {
+    position: sticky;
+    top: 4.5rem;
+    margin: 0;
+  }
+
+  .ours-builder pre > code {
+    max-height: calc(100vh - 6rem);
+    overflow: auto;
+  }
+}
+
 @media screen and (max-width: 44.9375em) {
   .ours-cols {
     grid-template-columns: 1fr;

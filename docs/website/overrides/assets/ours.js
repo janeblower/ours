@@ -68,7 +68,7 @@ document.querySelectorAll(".ours-picker").forEach((picker) => {
     const pair = line.match(/^([\w-]+) = (.*)$/);
     if (!pair || !fieldset) return;
     const [, key, value] = pair;
-    const add = (label, sub, on) => {
+    const add = (parent, label, sub, on) => {
       const element = document.createElement("label");
       const input = document.createElement("input");
       input.type = "checkbox";
@@ -76,14 +76,25 @@ document.querySelectorAll(".ours-picker").forEach((picker) => {
       input.dataset.line = index;
       if (sub) input.dataset.sub = sub;
       element.append(input, label);
-      fieldset.append(element);
+      parent.append(element);
       boxes.push(input);
     };
-    if (/^(true|false)\b/.test(value)) add(key, null, value.startsWith("true"));
-    for (const [, sub, on] of value.matchAll(/([\w-]+) = (true|false)/g)) {
-      if (value.startsWith("{")) add(`${key}.${sub}`, sub, on === "true");
+    if (/^(true|false)\b/.test(value)) add(fieldset, key, null, value.startsWith("true"));
+    if (value.startsWith("{")) {
+      const row = document.createElement("div");
+      row.className = "ours-row";
+      const name = document.createElement("span");
+      name.textContent = key;
+      row.append(name);
+      for (const [, sub, on] of value.matchAll(/([\w-]+) = (true|false)/g)) add(row, sub, sub, on === "true");
+      if (row.childElementCount > 1) fieldset.append(row);
     }
   });
+  picker.querySelectorAll("fieldset").forEach((set) => { if (set.childElementCount === 1) set.remove(); });
+  const layout = document.createElement("div");
+  layout.className = "ours-builder";
+  picker.before(layout);
+  layout.append(picker, code.closest(".highlight") || code.closest("pre"));
   const render = () => {
     const out = [...lines];
     boxes.forEach((box) => {
