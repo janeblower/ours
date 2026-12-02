@@ -1,0 +1,69 @@
+# Release binaries: static musl for x86_64 and aarch64, each plain and packed with UPX, built
+# from build.toml. A `v*` tag makes a draft release to publish by hand; a manual run (how a fork
+# builds its own feature set) publishes a prerelease tagged build-<run number>.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('build-{0}', github.run_number) }}
+
+jobs:
+  build:
+    name: ${{ matrix.arch }}
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          # A native runner: no cross toolchain for jemalloc and the C parts of the crypto.
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools upx-ucl
+      - run: rustup toolchain install && rustup target add "$TARGET"
+      - run: python3 dist/build.py --profile dist --target "$TARGET"
+      - run: |
+          name="ours-${{ matrix.arch }}-linux"
+          mkdir out
+          cp "target/$TARGET/dist/ours" "out/$name"
+          upx --best --lzma -o "out/$name-upx" "out/$name"
+          "out/$name" version
+          "out/$name-upx" version
+      - run: python3 dist/third-party-licenses.py --target "$TARGET" -o "out/THIRD-PARTY-LICENSES-${{ matrix.arch }}.txt" -- --no-default-features --features "$(python3 dist/build.py --print)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.arch }}
+          path: out/
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - run: cp LICENSE build.toml out/ && (cd out && sha256sum ours-* > SHA256SUMS)
+      - if: github.ref_type == 'tag'
+        run: gh release create "$TAG" --draft --verify-tag --generate-notes out/*
+      - if: github.ref_type != 'tag'
+        run: gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "$TAG" --notes "Built from build.toml at $GITHUB_SHA." out/*

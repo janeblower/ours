@@ -37,6 +37,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - The dashboard on SolidJS: one layout for every section, centred on a wide screen, with a
   tab bar at the bottom on a phone.
 - Oldest supported Rust: 1.99.
+- Release binaries for x86_64 and aarch64 (static musl, plain and UPX-packed) built from
+  `build.toml` by a GitHub Actions workflow that a fork can run for its own feature set.
 
 ### Removed
 
