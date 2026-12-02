@@ -527,6 +527,8 @@ struct Posts {
     queue: std::sync::Mutex<Queue>,
     /// Signals an answer to the task that waits to send.
     answered: tokio::sync::Notify,
+    /// Signals a write that found the queue full to the task that pauses before sending.
+    filled: tokio::sync::Notify,
     /// Signals the end of the connection to those that wait for answers.
     gone: tokio::sync::Notify,
 }
@@ -538,6 +540,13 @@ impl Posts {
     /// The server holds this many requests that arrive ahead of their turn.
     fn ahead(&self) -> usize {
         self.http.options.buffered.clamp(1, 16)
+    }
+    fn backlog(&self) -> bool {
+        let q = self
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.full || q.len >= self.post()
     }
     fn fail(&self, q: &mut Queue, error: io::Error) {
         if !q.closed {
@@ -559,19 +568,25 @@ impl Posts {
     async fn run(self: Arc<Self>) {
         let o = &self.http.options;
         loop {
-            // Xray's default pause batches small writes; a request that is already as large as
-            // it may be gains nothing from it, and with it a connection tops out at 1 MB per 30 ms.
-            let (last, backlog) = {
-                let q = self
-                    .queue
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (q.last, q.full || q.len >= self.post())
-            };
-            if let Some(last) = last
-                && (o.interval_set || !backlog)
-            {
-                tokio::time::sleep_until(last + o.interval).await;
+            let last = self
+                .queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .last;
+            if let Some(last) = last {
+                if o.interval_set {
+                    tokio::time::sleep_until(last + o.interval).await;
+                } else {
+                    // Xray's default pause batches small writes; a queue that fills up meanwhile
+                    // gains nothing from the rest of it, and with it a connection tops out at
+                    // 1 MB per 30 ms.
+                    let _ = tokio::time::timeout_at(last + o.interval, async {
+                        while !self.backlog() {
+                            self.filled.notified().await;
+                        }
+                    })
+                    .await;
+                }
             }
             let mut waited = false;
             loop {
@@ -721,6 +736,7 @@ impl Uploader {
             origin,
             id,
             answered: tokio::sync::Notify::new(),
+            filled: tokio::sync::Notify::new(),
             gone: tokio::sync::Notify::new(),
             queue: std::sync::Mutex::new(Queue {
                 chunks: Vec::new(),
@@ -836,6 +852,7 @@ impl WriteEnd for Uploader {
         if q.len >= limit {
             q.full = true;
             q.waker = Some(cx.waker().clone());
+            self.0.filled.notify_one();
             return Poll::Pending;
         }
         let n = data.len().min(limit - q.len);
@@ -919,6 +936,7 @@ impl WriteEnd for Uploader {
         if q.len + len > limit {
             q.full = true;
             q.waker = Some(cx.waker().clone());
+            self.0.filled.notify_one();
             return Poll::Pending;
         }
         let chunk = buf.take().expect("a buffer to write");

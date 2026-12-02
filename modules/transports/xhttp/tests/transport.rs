@@ -384,12 +384,13 @@ async fn packet_session(
     ours_transport_api::Connection,
     ours_mod_transport_xhttp::Client,
 ) {
-    packet_session_with(version, &Setup::default()).await
+    packet_session_with(version, &Setup::default(), 1).await
 }
 
 async fn packet_session_with(
     version: &str,
     server_setup: &Setup,
+    interval_ms: u32,
 ) -> (
     ours_transport_api::Connection,
     ours_transport_api::Connection,
@@ -401,7 +402,7 @@ async fn packet_session_with(
         path: "/test".into(),
         http_version: version.into(),
         mode: "packet-up".into(),
-        sc_min_posts_interval_ms: 1,
+        sc_min_posts_interval_ms: interval_ms,
         ..Default::default()
     };
     let server = Arc::new(ours_mod_transport_xhttp::Server::new(&options, server_setup).unwrap());
@@ -522,13 +523,36 @@ async fn a_slow_reader_holds_the_upload_back_instead_of_breaking_it() {
     }
 }
 
+/// Xray's default pause between requests would hold a busy connection to 1 MB per 30 ms.
+#[tokio::test]
+async fn a_busy_upload_does_not_wait_out_the_default_pause() {
+    for version in ["1.1", "2"] {
+        let (near, mut far, _client) = packet_session_with(version, &Setup::default(), 0).await;
+        let total = 24_000_000;
+        let (_r, mut w) = tokio::io::split(near.stream);
+        let send = tokio::spawn(async move {
+            w.write_all(&vec![7u8; total]).await.unwrap();
+            w
+        });
+        let started = std::time::Instant::now();
+        let mut got = vec![0; total];
+        far.stream.read_exact(&mut got).await.unwrap();
+        let took = started.elapsed();
+        assert!(
+            took < std::time::Duration::from_millis(360),
+            "{version}: 24 MB took {took:?}"
+        );
+        send.await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn uploads_resume_after_pauses_longer_than_the_handshake_timeout() {
     let setup = Setup {
         handshake_timeout: std::time::Duration::from_millis(300),
         ..Setup::default()
     };
-    let (mut near, mut far, _client) = packet_session_with("1.1", &setup).await;
+    let (mut near, mut far, _client) = packet_session_with("1.1", &setup, 1).await;
     for round in 0..3 {
         near.stream.write_all(b"ping").await.unwrap();
         let mut got = [0u8; 4];
