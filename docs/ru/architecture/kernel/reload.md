@@ -57,7 +57,7 @@ reverse-mapping и режим правил остаются тем же объе
 
 ## Живые соединения: политики
 
-`ReloadPolicy` (`crates/config/src/options/reload.rs`): `reroute_changed` (по умолчанию), `keep`,
+`ReloadPolicy` (`crates/api/src/options.rs`; секция `reload` — в `crates/config/src/options/reload.rs`): `reroute_changed` (по умолчанию), `keep`,
 `close`. Источники по приоритету (`Policies::resolve`, `crates/api/src/dispatch.rs`):
 
 1. `reload` из `route-options` правил, через которые прошло соединение;

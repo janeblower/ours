@@ -23,9 +23,9 @@ Instance::close(&runtime)        — inbound'ы (обратный порядок
 
 Общая для `new`, `reload` и `preview_reload` функция `build(config, modules, previous, ...)`:
 
-1. `reject_unimplemented` — `route.dial.interfaces.strategy` без `auto_detect_interface` и
-   `route.dial.interface` отвергается; секция `ntp` без модуля — ошибка `Modules::section`.
-2. `Host::detect` из `route` (интерфейсы, поиск процессов/соседей), `Graph::build`,
+1. `reject_unimplemented` — `route.dial.interfaces.strategy`, отличная от стратегии по умолчанию,
+   отвергается, если не задан `auto_detect_interface` или интерфейс по умолчанию; секция `ntp` без модуля — ошибка `Modules::section`.
+2. `SystemHost::detect` (`ours_runtime::host`) из `route` (интерфейсы, поиск процессов/соседей), `Graph::build`,
    `Plan::between` с графом `previous` (пустой план без него).
 3. `Services`: ядро кладёт `Arc<DialTable>` и `Arc<Extensions>`, затем каждый юнит в порядке
    модулей строит свою часть (`Unit::build`) и публикует сервисы — [Юниты](units.md).

@@ -30,9 +30,9 @@ that table against the features.
 ## The module list `LIST`
 
 `app/ours/src/modules.rs` — the constant `LIST: &[Module]`, one line per module, each under
-its own `#[cfg(feature = ...)]`. Always in the list: `dispatch`, `dial`, `tls`, `cache`, `transport`.
-The rest are under a feature named after the module (`router`, `dns`, `ntp`, `mux`, `rule-process`,
-`subscriptions`, `group`, `transport-ws`, protocols…). A protocol with both sides has two modules,
+its own `#[cfg(feature = ...)]`. Always in the list: `dispatch`, `dial`, `ui`, `tls`, `cache`, `transport`.
+The rest are under a feature named after the module (`router`, `dns`, `ntp`, `rule-process`,
+`subscriptions`, `group`, `transport-ws`, protocols…); `mux` is under any `mux-*` feature. A protocol with both sides has two modules,
 `<protocol>-inbound` and `<protocol>-outbound` (the crate's `INBOUND` and `OUTBOUND`); the
 side left out of `LIST` is not referenced, and LTO drops its code.
 
@@ -58,7 +58,9 @@ The order of lines in `LIST` does not matter: the kernel orders modules by `requ
 | DNS | `dns`, `dns-udp`, `dns-tcp`, `dns-tls`, `dns-https`, `dns-quic`, `dns-h3`, `dns-local`, `dns-mdns`, `dns-hosts`, `dns-fakeip` | the `dns` module (requires `router`) and its transports |
 | Subscriptions | `subscriptions`, `sub-links`, `sub-xray`, `sub-clash` | the `subscriptions` module (runtime) and the formats |
 | Sniffing | `sniff`, `sniff-<protocol>` | the `ours-sniff` sniffers; `sniff` — all of them and the support in `dispatch` |
-| Other | `ntp`, `cache`, `auto-nft`, `api`, `dashboard` | the `ntp` module; the persistent cache file (`ours-mod-cache/persistence`, `ours-mod-subscriptions/cache`); tproxy `auto_nft`; Admin API and UI |
+| Routing (`.dat`) | `rule-set-dat` | `.dat` rule-sets in `router` |
+| Clients | `clients` | the `clients` module; enables `wireguard` |
+| Other | `ntp`, `cache`, `auto-nft`, `api`, `dashboard`, `tools`, `jemalloc` | the `ntp` module; the persistent cache file (`ours-mod-cache/persistence`, `ours-mod-subscriptions/cache`); tproxy `auto_nft`; Admin API and UI; the `ours tools` command; jemalloc as the allocator (see "Allocator" below) |
 
 `default` enables almost everything; outside `default` are the individual `rule-*`, `sniff-*` (they are covered by
 `rule-conditions` and `sniff`), `api` (covered by `dashboard`) and the unstable `unstable-ktls`: kTLS gives
@@ -145,11 +147,8 @@ cargo build -p ours --release --no-default-features --features direct-outbound,s
   `syn 2`. A `RUSTFLAGS` variable replaces these flags, so it must repeat them.
 - `[profile.release]`: `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (a panic in a connection's
   task closes only that connection), `opt-level = "s"` except the crates every packet or handshake
-  goes through (cryptography, relay, QUIC, tokio and the like), which stay at 3. Against 3 for
-  everything the musl binary is a fifth smaller; on the cloud bench throughput and CPU per byte
-  stay within the noise, a REALITY server spends ~12 % more CPU per handshake (−2.5 % connections
-  per second). At "s" the listed crates cost up to 10 %, so a crate that joins the packet path
-  joins the list.
+  goes through (cryptography, relay, QUIC, tokio and the like), which stay at 3. `"s"` makes the
+  binary a fifth smaller; a crate that joins the packet or handshake path joins the list.
 - `[profile.dist]`: the binaries handed to users (the CI artifact), `release` without the symbol
   table (`strip = "symbols"`): 16.8 MB instead of 21.0 for the musl binary. The optimization settings
   are the same, so tests and benchmarks, which build `release` and whose backtraces name functions,
@@ -159,25 +158,20 @@ cargo build -p ours --release --no-default-features --features direct-outbound,s
   `tikv-jemallocator` as the global allocator on x86_64 and aarch64; on other targets (MIPS) and without the
   feature the system malloc is used. The reason is
   musl's malloc: one lock per process, and it returns empty groups to the kernel right away, so a change of a structure's size
-  on the hot path turns into `mmap`/`munmap` every few dozen packets. On the cloud
-  bench jemalloc and mimalloc both give +7…18 % connections per second over musl malloc at the same
-  throughput; jemalloc is lighter: ~13 MiB RSS when idle versus ~15.5 for mimalloc (musl:
-  ~8), per REALITY connection ~11–13.5 KiB versus 18–22 (measurements are in AUDIT, PERF-06).
+  on the hot path turns into `mmap`/`munmap` every few dozen packets.
   jemalloc is built from source (`configure` and `make`) and is licensed under BSD-2-Clause, the wrapper —
   MIT/Apache-2.0 (see `NOTICE`). A kernel with a page size larger than 4 KiB (some aarch64) requires
   building with `JEMALLOC_SYS_WITH_LG_PAGE` set for that size.
   - The built-in setting is `lg_extent_max_active_fit:9` (the `_rjem_malloc_conf` symbol; the
     `_RJEM_MALLOC_CONF` environment variable overrides it). jemalloc merges freed large blocks with
     their neighbours and by default does not carve a request out of a free range more than 64 times its
-    size. smux and yamux free 16 KiB frames in batches: merged ranges stop fitting
-    frames, the heap grows into new pages, and ranges larger than 8 MiB (`oversize_threshold`) are returned
-    to the kernel right away — every frame paid with page faults, smux lost ~30 %. 2⁹ × 16 KiB = 8 MiB:
-    any range jemalloc keeps fits a frame.
-  - mux frames are read into uninitialized memory: jemalloc zeroes a `calloc` of a large block freed by
-    another shard through `MADV_DONTNEED`, and with several shards smux lost
-    30–40 % on page faults and TLB shootdowns.
-  - The price is memory after load: jemalloc returns dirty pages after `dirty_decay_ms` (10 s);
-    3 s after load smux holds 15–17 MiB more than with mimalloc.
+    size. smux and yamux free 16 KiB frames in batches, so merged ranges stop fitting frames and
+    the heap keeps growing into new pages. 2⁹ × 16 KiB = 8 MiB (`oversize_threshold`): any range
+    jemalloc keeps fits a frame.
+  - mux frames are read into uninitialized memory: jemalloc zeroes a `calloc` of a large block
+    freed by another shard through `MADV_DONTNEED`, which costs page faults.
+  - jemalloc returns dirty pages after `dirty_decay_ms` (10 s), so memory stays higher for a while
+    after load.
 - `quinn`, `quinn-proto` and `quinn-udp` come from a fork — see [The quinn fork](#the-quinn-fork).
 - 32-bit MIPS (MT7621) has no 64-bit atomics: counters go through `ours-atomic64`
   (a standard atomic or a lock); `ours-mod-ntp` takes the 32-bit `tv_nsec` into account. There is no MIPS target in
@@ -230,13 +224,13 @@ patterns. RustCrypto is one generation (`x25519-dalek` 3, `ml-kem` 0.3, `rand_co
 QUIC (Hysteria, Hysteria 2, TUIC, VLESS and XHTTP over QUIC, DNS over QUIC) goes through `quinn`
 0.11 from the fork `github.com/janeblower/quinn`: `[patch.crates-io]` in the root `Cargo.toml`, branch
 `ours/0.11.12`, the commit pinned with `rev`. The base is the release commit of quinn-proto 0.11.19 / quinn-udp
-0.5.16 (quinn 0.11.12), with 12 of our own commits on top (+1294/−84 lines in 18 files).
+0.5.16 (quinn 0.11.12), with a set of our own commits on top.
 The fork keeps those upstream package versions. Identify the exact source by the Git revision
 in `Cargo.toml` and `Cargo.lock`. The fork includes Quinn's `LICENSE-MIT` and `LICENSE-APACHE`.
 
 Why a fork and not upstream: some of the changes alter on-the-wire behaviour so that the QUIC client
-looks like Chrome — upstream has no such settings and will not have them; the rest is performance
-that has not been proposed upstream yet.
+looks like Chrome — upstream has no such settings and will not have them; the rest are performance
+changes.
 
 What differs from upstream:
 
@@ -262,11 +256,7 @@ Consequences:
   building from git. An offline build needs a prior `cargo fetch` (or `cargo vendor`);
 - quinn security fixes are carried over to the fork by hand: some of the changes touch
   `connection` and `streams`;
-- upstream `main` has moved on to 0.12; the 0.11.x branch gets only backports.
+- the fork is rebased on each 0.11.x release.
 
 Only `ours-quic` and `ours-quinn-ext` depend on `quinn` (`tests/layers.py`, no exceptions): the modules name its types through `ours-quic`, and the fork's
 own API (`WindowBudget`, the Chrome mimicry) is called by `ours-quic` alone.
-
-Plan: propose the performance changes upstream (the `send-buffer-*` branches are prepared);
-keep the mimicry our own; rebase the fork on every new 0.11.x; moving to 0.12 is separate work
-(rebasing the core changes and fixing `ours-quic` and `ours-quinn-ext`).

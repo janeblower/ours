@@ -56,8 +56,8 @@ network, e.g. `cache` does not open the cache file), `default_mark`, `dns: &Arc<
 
 At most one value per type (`TypeId`): `insert` replaces, `get::<T>()` returns
 `Option<Arc<T>>`, `require::<T>()` — the error "`T` is not available in this build". Modules
-find each other by type, not by name: a consumer depends on the provider's crate (for the type) and
-therefore must require it (`requires`), which the binary's tests check.
+find each other by type, not by name. The type lives in the contract or a shared crate; a module
+that needs another module's service lists it in `requires`, so that the service is published first.
 
 The service layers of one configuration:
 

@@ -53,7 +53,7 @@ score = cpu + ACTIVE·(active + starting) + IDLE·idle + IN_FLIGHT·in_flight
   `shard-load` every 250 ms for all shards: with `pin` — the share of busy time of the shard's CPU from
   `/proc/stat` (user+nice+system+irq+softirq+steal over the total), with `none` — the CPU time of the shard's thread
   (`clock_gettime` on the thread clock). The cost is one read of `/proc/stat` or one `clock_gettime` per
-  shard per tick: on 12 idle shards ~0.04% of one CPU (`pin`) and ~0.02% (`none`). With one
+  shard per tick. With one
   shard the thread is not started.
 - `active` — live relays (`ours_relay`) that transferred data in the current or the previous epoch (~1 s,
   the same thread advances the epochs): a relay holds a `balance::Activity`, compares the byte counter once per
@@ -78,12 +78,11 @@ client) is started through `balance::spawn_movable(task)` and may move to anothe
 after it has started. The relay of the session's streams and their outgoing sockets stay on the shard where the connection
 was accepted (on the client — where the connection that needs the session was accepted); only the driver moves:
 the socket's TLS, encryption, parsing and assembling frames. This way one heavy stream occupies two cores:
-the driver on one, the relay on the other. Deciding when a stream is opened is impossible: it becomes heavy later,
-and at that moment the shards' scores say nothing about it yet (on the bench nothing was moved
-this way).
+the driver on one, the relay on the other. The decision cannot be made when a stream opens: a stream becomes heavy
+later, when the shard scores taken at its start no longer apply.
 
 - The `Movable` wrapper measures the time the task spends in `poll` and every 500 ms
-  (`MOVE_WINDOW`) asks `Balancer::choose_away(own, share)`, where `share` is its share of the
+  (`MOVE_WINDOW`) asks `Balancer::choose_away(own, home, share)`, where `share` is its share of the
   shard's time in thousandths.
 - A move happens only from an almost saturated shard (CPU ≥ `MOVE_BUSY` = 800 on average or by
   the last sample), only for tasks with a share ≥ `MOVE_SHARE` = 200, only to the best of the

@@ -57,7 +57,7 @@ through `ArcSwap`. Sections that declare no components are applied by their unit
 
 ## Live connections: policies
 
-`ReloadPolicy` (`crates/config/src/options/reload.rs`): `reroute_changed` (the default), `keep`,
+`ReloadPolicy` (`crates/api/src/options.rs`; the `reload` section is in `crates/config/src/options/reload.rs`): `reroute_changed` (the default), `keep`,
 `close`. The sources by priority (`Policies::resolve`, `crates/api/src/dispatch.rs`):
 
 1. `reload` from the `route-options` of the rules the connection passed through;

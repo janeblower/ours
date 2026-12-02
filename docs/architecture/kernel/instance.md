@@ -23,9 +23,9 @@ the disk (the `cache` module does not open the cache file), and the instance is 
 
 The function `build(config, modules, previous, ...)`, shared by `new`, `reload` and `preview_reload`:
 
-1. `reject_unimplemented` — `route.dial.interfaces.strategy` without `auto_detect_interface` and
-   `route.dial.interface` are rejected; an `ntp` section without the module is a `Modules::section` error.
-2. `Host::detect` from `route` (interfaces, process/neighbour lookup), `Graph::build`,
+1. `reject_unimplemented` — a `route.dial.interfaces.strategy` other than the default is rejected
+   unless `auto_detect_interface` or a default interface is set; an `ntp` section without the module is a `Modules::section` error.
+2. `SystemHost::detect` (`ours_runtime::host`) from `route` (interfaces, process/neighbour lookup), `Graph::build`,
    `Plan::between` with the `previous` graph (an empty plan without it).
 3. `Services`: the kernel puts in `Arc<DialTable>` and `Arc<Extensions>`, then every unit in module
    order builds its part (`Unit::build`) and publishes services — [Units](units.md).

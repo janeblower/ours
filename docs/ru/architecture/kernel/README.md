@@ -31,16 +31,17 @@ LIST ──► Modules::new ──► Modules ──► decoders() ──► our
 | `crates/kernel/src/plan.rs` | `PlanBetween`: план между двумя графами | [План](plan.md) |
 | `crates/kernel/src/instance.rs` | `Instance`: сборка, старт, reload, закрытие | [Экземпляр](instance.md), [Reload](reload.md) |
 | `crates/kernel/src/runtime.rs` | `Runtime`, `Shard`: поток на CPU | [Runtime и шарды](runtime.md) |
-| `crates/kernel/src/adapter.rs`, `dns.rs` | заглушки для сборок без router/DNS | [Экземпляр](instance.md) |
+| `crates/kernel/src/adapter.rs` | `no_rule_sets`, `no_rules`: заглушки для сборок без router; `no_dns` лежит в `crates/api/src/dns.rs` и реэкспортируется | [Экземпляр](instance.md) |
 
 Юниты и реестр сервисов, через которые модули с состоянием живут между конфигурациями, —
 [Юниты и сервисы](units.md).
 
 Сами типы `ComponentId`, `Plan`, `Change`, `ShardInfo`, `Handover` объявлены в `ours-api`
 (`crates/api/src/component.rs`, `plan.rs`, `shard.rs`): модули тоже их видят (DNS-модуль и
-юниты читают план). Ядро их реэкспортирует.
+юниты читают план).
 
 ## Зависимости ядра
 
-`ours-api`, `ours-codec`, `ours-json`, `ours-net-sys` — и только. Модули от ядра не зависят; ядро
+`ours-api`, `ours-config`, `ours-runtime` и библиотеки (`ours-bufpool`, `ours-codec`, `ours-json`,
+`ours-net-sys`, `ours-clock`), а также `tokio` и `tracing`. Модули от ядра не зависят; ядро
 вызывается только из `app/` (см. [Слои](../layers.md)).

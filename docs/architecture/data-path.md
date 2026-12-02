@@ -36,7 +36,8 @@ destination, user in `Learned`) and hands it to the dispatcher:
   `UDP_TIMEOUT` = 300 s, sing-box `udp_timeout`);
 - `connect(metadata)` — route and connect, but return the stream to the caller without relay
   (an HTTP proxy with several requests on one connection);
-- `inject(tag, stream, source)` — hand a stream to another inbound as its `detour`.
+- `inject(tag, stream, source)` — hand a stream to the inbound named `tag` (an inbound's `detour`),
+  without a socket;
 - `inject_packet(tag, conn, source)` — the same for a packet flow.
 
 An inbound that reads the packets of all clients from one socket (`tproxy`, `shadowsocks`, `direct`)
@@ -103,7 +104,9 @@ for `detour`, `netns`, bind, `routing_mark`, network strategy:
 - with `detour` the connection is handed to an outbound from `DialTable` (the tag table of the current
   configuration, replaced on reload); detour loops are caught by a stack of tags in a task-local;
 - without `detour` addresses are resolved through `DnsCell` (the DNS of the current configuration); addresses from DNS
-  are connected to in parallel (`connect_parallel`), a given IP — one after another; interfaces
+  are tried with Happy Eyeballs v2 (`connect_staggered`: families alternate, each attempt starts
+  after the fallback delay or when the previous one fails), a given IP — one after another
+  (`connect_serial`); interfaces
   are chosen by `Host` according to the network strategy, with a deferred fallback.
 
 For a packet stream whose destination was changed by routing (fake-ip, override),
@@ -122,18 +125,8 @@ a magic destination; used by the socks inbound/outbound.
   process does not need to look into (TCP, kTLS, the protocol has finished framing, `Stream::Spliced`);
   from then on — `splice` in the kernel. Each end states the buffer form it reads or writes in now
   (`Splice::read_form`/`write_form`, `ReadForm`/`WriteForm` in `ours-net-sys`), and one table in the
-  relay (`route`) picks the path for the pair; see [ours-relay](crates/relay.md#buffer-forms).
-  Through in-process TLS 256 KiB is copied at a time (`copy_buffer_size`):
-  sixteen records per system call, and received records are opened right in the relay buffer
-  (`ReadForm::Ranges`) and leave in one `writev` in pieces (up to 64 pieces and 256 KiB: a
-  QUIC piece is one packet, `ReadForm::Pieces`). A stream that takes whole buffers
-  (`WriteForm::Owned`: QUIC, HTTP/2, XHTTP) gets the read buffer without a copy. From TCP into its own
-  TLS (`WriteForm::Records` with `write_from`: `Stream::Spliced` over TLS, VLESS without Vision padding) the relay reads with `readv`
-  straight into the TLS record slots, and they are sealed in place — the plaintext is not copied.
-  The same goes for an HTTP/2 stream over its own TLS (gRPC, `http`): `readv` goes straight into DATA frames
-  laid out over TLS records (`ours_h2::Frames`, room for the record header, the frame header and
-  the gRPC message prefix), the session driver hands over the TLS buffer (`WriteRecords::poll_write_records`), and the TLS
-  seals the records where they lie; without its own TLS — the old 64 KiB buffer;
+  relay (`route`) picks the path for the pair. How each form is copied is in
+  [ours-relay](crates/relay.md#buffer-forms);
 - `relay_packet` — packets in both directions until an error or `idle` without packets. The outbound side is
   `Moved`: reload may send a new outbound through `Redirect` (`ours-tracker`), and the stream opens
   a connection through it and continues, keeping the NAT entry and the client.

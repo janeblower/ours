@@ -31,16 +31,17 @@ LIST ──► Modules::new ──► Modules ──► decoders() ──► our
 | `crates/kernel/src/plan.rs` | `PlanBetween`: the plan between two graphs | [Plan](plan.md) |
 | `crates/kernel/src/instance.rs` | `Instance`: build, start, reload, close | [Instance](instance.md), [Reload](reload.md) |
 | `crates/kernel/src/runtime.rs` | `Runtime`, `Shard`: a thread per CPU | [Runtime and shards](runtime.md) |
-| `crates/kernel/src/adapter.rs`, `dns.rs` | stubs for builds without router/DNS | [Instance](instance.md) |
+| `crates/kernel/src/adapter.rs` | `no_rule_sets`, `no_rules`: stubs for builds without a router; `no_dns` is in `crates/api/src/dns.rs` and re-exported | [Instance](instance.md) |
 
 Units and the service registry, through which stateful modules live across configurations —
 [Units and services](units.md).
 
 The types `ComponentId`, `Plan`, `Change`, `ShardInfo`, `Handover` themselves are declared in `ours-api`
 (`crates/api/src/component.rs`, `plan.rs`, `shard.rs`): modules see them too (the DNS module and
-units read the plan). The kernel re-exports them.
+units read the plan).
 
 ## Kernel dependencies
 
-`ours-api`, `ours-codec`, `ours-json`, `ours-net-sys` — and nothing else. Modules do not depend on the kernel; the kernel
+`ours-api`, `ours-config`, `ours-runtime` and libraries (`ours-bufpool`, `ours-codec`, `ours-json`,
+`ours-net-sys`, `ours-clock`), plus `tokio` and `tracing`. Modules do not depend on the kernel; the kernel
 is called only from `app/` (see [Layers](../layers.md)).
