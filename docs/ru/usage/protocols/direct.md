@@ -9,12 +9,8 @@
 
 Блок протокола пуст — `direct:` без полей. Всё о том, как открывать соединение, — в блоке
 [`dial`](../blocks/dial.md): интерфейс, `fwmark`, исходный адрес, таймауты. `detour` у
-`direct` запрещён.
-
-| Поле | Значение |
-|---|---|
-| `override_address`, `override_port` | Удалены в sing-box 1.13 — ошибка загрузки; используйте параметры маршрута |
-| `proxy_protocol` | Не поддерживается: ненулевое значение — ошибка |
+`direct` запрещён. `override_address`/`override_port` (удалены в sing-box 1.13) и ненулевой
+`proxy_protocol` — ошибка загрузки; вместо них используйте действия маршрута.
 
 Outbound `direct` без блока `dial` с `tproxy` и `auto_nft` считается «целью в ядро»: такой
 трафик ядро может маршрутизировать само, не отдавая процессу (см. [tproxy](tproxy.md)).
@@ -72,4 +68,4 @@ route:
     outbound: direct
 ```
 
-Описание модуля для разработчиков — `../../architecture/modules/direct.md`.
+Описание модуля для разработчиков — [modules/direct](../../architecture/modules/direct.md).

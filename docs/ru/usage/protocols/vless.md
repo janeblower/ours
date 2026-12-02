@@ -192,4 +192,4 @@ route:
 Минимальный клиент — `server`, `uuid` и блок `tls` с `sni`. Ключи в примерах —
 демонстрационные.
 
-Описание модуля для разработчиков — `../../architecture/modules/vless.md`.
+Описание модуля для разработчиков — [modules/vless](../../architecture/modules/vless.md).

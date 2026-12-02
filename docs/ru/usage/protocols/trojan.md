@@ -6,7 +6,7 @@ Trojan: клиент открывает TLS-соединение и первым
 адрес назначения; сервер ничего не отвечает и дальше пересылает поток. UDP идёт внутри того же
 TCP-соединения: каждый пакет — адрес, длина, данные. Совместим с `trojan` sing-box и Xray.
 
-TLS обязателен с обеих сторон (`tls is required`). Можно добавить транспорт
+TLS обязателен с обеих сторон (``a `tls` block is required``). Можно добавить транспорт
 ([ws](../transports/ws.md), [grpc](../transports/grpc.md), [http](../transports/http.md),
 [httpupgrade](../transports/httpupgrade.md), [xhttp](../transports/xhttp.md)).
 
@@ -22,8 +22,6 @@ TLS обязателен с обеих сторон (`tls is required`). Мож�
 
 Мультиплексирование trojan-go (команда `0x7f`, сессия smux) inbound принимает всегда, как
 sing-box, без блока `mux`.
-
-Не поддерживается: мультиплексирование — блока `mux` нет, команда mux клиента отвергается.
 
 ### Fallbacks
 
@@ -118,4 +116,4 @@ route:
 
 Минимальный клиент — без `transport` и `utls`.
 
-Описание модуля для разработчиков — `../../architecture/modules/trojan.md`.
+Описание модуля для разработчиков — [modules/trojan](../../architecture/modules/trojan.md).

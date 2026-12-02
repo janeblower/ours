@@ -24,7 +24,7 @@ QUIC — [quic.md](../blocks/quic.md).
 
 Сокетные настройки — блок [`listener`](../blocks/listen.md). Устаревшие `recv_window_conn`,
 `recv_window_client`, `max_conn_client`, `disable_mtu_discovery` действуют, если не заданы
-соответствующие поля блока [`quic`](../blocks/quic.md); это настройки hysteria v1, поэтому они в протоколе, а не в общем блоке.
+соответствующие поля блока [`quic`](../blocks/quic.md).
 
 ## Outbound
 

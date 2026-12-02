@@ -7,7 +7,7 @@ outbound (in routing, `to: {outbound: wg}`) and an inbound (the condition `inbou
 connections the peers open through the tunnel to foreign addresses go through routing as if they
 came from an inbound.
 
-```yaml
+```yaml fragment
 endpoints:
   wg:
     wireguard:
@@ -25,6 +25,9 @@ endpoints:
           reserved: [0, 0, 0]     # Cloudflare WARP bytes
     dial:                         # the socket to the peers
       interface: eth0
+outbounds:
+  direct:
+    direct:
 route:
   rules:
     - match: {inbound: wg}
@@ -33,8 +36,8 @@ route:
     outbound: wg
 ```
 
-The fields are as in sing-box (`name` is the interface name, `wg-<name>` by default), plus
-extensions:
+The fields are as in sing-box (`name` is the interface name, `wg-<name>` by default). Hostnames in
+`peers[].address` are resolved by the system resolver when the endpoint is built. Extensions:
 
 - `mode`: `userspace` (default) — its own implementation on a TUN device; `kernel` — an interface
   of the `wireguard` or `amneziawg` kernel module (kmod-wireguard / kmod-amneziawg on OpenWrt),
@@ -54,10 +57,8 @@ extensions:
 `wireguard-ciphers` features they are a configuration error (except a zero `awg` block and
 `ciphers: [chacha20-poly1305]`), not a silent fallback to plain WireGuard.
 
-In userspace, TCP and UDP connections that the peers open to foreign addresses go to routing as
-incoming connections of the endpoint (IPv4 and IPv6). ICMP from peers to foreign addresses is not
-forwarded (ping does not go further through the tunnel); the kernel answers for the endpoint's own
-addresses.
+ICMP from peers to foreign addresses is not forwarded (ping does not go further through the
+tunnel); the kernel answers for the endpoint's own addresses.
 
 ## `awg`
 
@@ -82,7 +83,7 @@ The peer's `persistent_keepalive_interval` also accepts a range `N-M` (AmneziaWG
 go before every transport message: `mtu` must leave room for them (as in amneziawg-go, a datagram
 longer than the path is not sent).
 
-```yaml
+```yaml fragment
 endpoints:
   wg:
     wireguard:
@@ -112,12 +113,11 @@ bytes.
 ## `ciphers`
 
 Tunnel data can be encrypted not only with ChaCha20-Poly1305 but also with AES-GCM-128 or
-AES-GCM-256. The cipher is chosen in the handshake by the scheme of the fork
-[janeblower/amneziawg-go `feat/aes-gcm`](https://github.com/janeblower/amneziawg-go/blob/feat/aes-gcm/CIPHERS.md)
-(its `Ciphers = …`) and is compatible with it in both directions. The handshake itself stays
-`Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s`, and the message sizes do not change.
+AES-GCM-256. The cipher is chosen in the handshake by the scheme of an amneziawg-go fork with
+AES-GCM support (its `Ciphers = …`) and is compatible with it in both directions. The handshake
+itself stays `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s`, and the message sizes do not change.
 
-```yaml
+```yaml fragment
 endpoints:
   wg:
     wireguard:
@@ -132,29 +132,19 @@ endpoints:
   the kernel, sing-box, amneziawg-go without the fork) counts as offering only
   `chacha20-poly1305`. With no common cipher the handshake is rejected: without
   `chacha20-poly1305` in the list such peers will not connect.
-- What it looks like on the wire: the initiator writes the list into the low 12 bits of the TAI64N
-  nanoseconds (wireguard-go and the kernel zero 24 bits there, and the receiver only compares the
-  time for monotonicity), inside the AEAD of the initiation. The responder returns the number of
-  the chosen cipher in the low 4 bits of its index, masked with the `tau` nibble from the KDF, and
-  mixes the number into the hash before `Empty`: substituting the cipher breaks the handshake
-  rather than downgrading it. The initiator checks `Empty` first by the choice, then the vanilla
-  way. If the upper 12 of the 24 bits are set (BoringTun does not zero them), the list is not read
-  and the peer counts as vanilla.
-- `[chacha20-poly1305]` is byte-for-byte equal to ordinary WireGuard as the initiator and for
-  vanilla peers; to a fork initiator that offered AES first, such a responder answers with the
-  slot number of `chacha20-poly1305`, as the fork does.
+- The negotiation is hidden inside the encrypted handshake fields; to a vanilla peer the handshake
+  looks normal.
 - Without `ciphers`: `[chacha20-poly1305, aes-gcm-256]` (the fork's default) if the processor has
   AES instructions (AES-NI and PCLMULQDQ on x86, AES and PMULL on ARMv8), and
-  `[chacha20-poly1305]` if not. ChaCha20 first means we never ask anyone for AES ourselves (on a
-  peer's router without AES it would be slower); AES-GCM-256 is taken only when the peer asks for
-  it first, and only where it is cheap. With AES in the list the initiation carries the list's tag
-  inside the encrypted timestamp: indistinguishable from outside, vanilla peers do not notice it,
-  but only `[chacha20-poly1305]` matches vanilla byte for byte. A list with AES on a processor
+  `[chacha20-poly1305]` if not. With ChaCha20 first, the endpoint never asks a peer for AES; it
+  uses AES-GCM-256 only when the peer asks for it first and the local CPU has AES instructions.
+  With AES in the list the initiation carries the list's tag inside the encrypted timestamp:
+  indistinguishable from outside, vanilla peers do not notice it, but only `[chacha20-poly1305]`
+  matches vanilla byte for byte. A list with AES on a processor
   without its instructions works, but a warning is written to the log.
 - Recommendation: on x86-64 and ARMv8 with AES instructions, if the peer is the same,
   `[aes-gcm-128, aes-gcm-256, chacha20-poly1305]` (AES-GCM-128 is the first 16 bytes of the KDF
-  key, cheaper than 256 in rounds; on x86-64 with VAES a tunnel with it is about 1.7 times faster
-  than with ChaCha20, at half the CPU per gigabyte); on MIPS, ARMv7 and others without AES, no
+  key, cheaper than AES-GCM-256 in rounds); on MIPS, ARMv7 and others without AES, no
   `ciphers` or `[chacha20-poly1305]`. `chacha20-poly1305` at the end of the list keeps
   compatibility with vanilla peers.
 - `mode: kernel` with a cipher other than `chacha20-poly1305` is a configuration error, and `auto`
@@ -167,17 +157,10 @@ endpoints:
 
 ### Differences from the fork
 
-On the wire ours and the fork are equal byte for byte: vectors from a Go harness over the fork
-check it. What differs is the behaviour around the scheme:
-
-| | The fork, `feat/aes-gcm` | ours |
+| | The fork | ours |
 |---|---|---|
-| Default list | always `chacha20-poly1305, aes-gcm-256` | `[chacha20-poly1305, aes-gcm-256]` only if the processor has AES instructions, otherwise `[chacha20-poly1305]` |
-| AES without hardware acceleration | logs once when AES is negotiated | warns when the endpoint is built if the list has AES |
 | Kernel | its own `amneziawg-linux-kernel-module` with AES-GCM | the kernel modules do not negotiate: `mode: kernel` with AES is a configuration error, `auto` picks userspace |
-| Where it is set | `Ciphers` in `[Interface]`, UAPI `ciphers=`, a patched `wg` | the `ciphers` field or `Ciphers` in [`config_file`](#config_file) |
 | Changing the list at runtime | sessions survive, the list applies from the next handshake | a reload rebuilds the endpoint, the peers handshake again |
-| Which cipher was chosen | `wg show`, the peer's `cipher:` line | the log at the `debug` level |
 
 ## `config_file`
 
@@ -199,7 +182,7 @@ endpoints:
 |---|---|
 | `[Interface]` `PrivateKey`, `ListenPort`, `Address` (several lines allowed), `MTU` | `private_key`, `listen_port`, `address`, `mtu` |
 | `Jc`, `Jmin`, `Jmax`, `S1`–`S4`, `H1`–`H4`, `I1`–`I5`, `HeaderProtectionKey`, `ContentPaddingAddition`, `RandomTrailers`, `DisableCookies`, `RekeyAfterTime`, `RekeyTimeout`, `RejectAfterTime`, `KeepaliveTimeout`, `MaxHandshakeAttempts` | the `awg` block |
-| `Ciphers` (as in janeblower/amneziawg-go) | `ciphers` |
+| `Ciphers` (as in the amneziawg-go fork) | `ciphers` |
 | `[Peer]` `PublicKey`, `PresharedKey`, `AllowedIPs`, `Endpoint`, `PersistentKeepalive`; the comment `# Name = …` | `peers[]` (`name`, `public_key`, …) |
 
 - Keys are case- and `_`-insensitive: `header_protection_key` (as in UAPI) = `HeaderProtectionKey`.
@@ -241,15 +224,12 @@ WAN one. For them, use `listen: all` (or the name of the LAN interface). The end
 start and whenever the WAN changes, naming the host's addresses that `auto` drops peers' datagrams
 to (loopback, link-local and the tunnel's own addresses aside).
 
-In both modes the socket listens on all addresses (the kernel module cannot do otherwise); the
-restriction is the nftables table `inet ours-wg-listen-<interface>`: its `input` chain drops UDP to
-the endpoint's port on addresses that are not allowed. So a change of the WAN address is a
+In every `listen` mode, and in both `userspace` and `kernel`, the socket listens on all addresses
+(the kernel module cannot do otherwise); the restriction is the nftables table
+`inet ours-wg-listen-<interface>`: its `input` chain drops UDP to the endpoint's port on addresses
+that are not allowed. So a change of the WAN address is a
 replacement of rules, not a new socket: the peers' sessions survive it. With `listen: all` there
 is no table. `CAP_NET_ADMIN` is needed (it is needed anyway).
-
-## Peer address resolution
-
-The system resolver looks up hostnames in `peers[].address` when the endpoint is built.
 
 ## `public_endpoint`
 
@@ -257,6 +237,8 @@ The address clients get ([`ours client`](../cli.md#ours-client), the dashboard):
 `host` (the port is `listen_port`) or `auto` (default) — the WAN address, public before private,
 IPv4 before IPv6. If it is private or CGNAT (`100.64.0.0/10`), the client gets it anyway, with a
 warning: such an address is not visible from outside. It does not affect how the endpoint works.
+
+## Routes and kernel mode
 
 `CAP_NET_ADMIN` is needed. Routes to the peers' `allowed_ips` are added with the lowest priority
 and do not override the system's routes. In kernel mode the peers' connections to foreign

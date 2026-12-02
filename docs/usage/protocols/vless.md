@@ -195,4 +195,4 @@ route:
 A minimal client is `server`, `uuid` and a `tls` block with `sni`. The keys in the examples are for
 demonstration.
 
-The description of the module for developers is `../../architecture/modules/vless.md`.
+Module description for developers: [modules/vless](../../architecture/modules/vless.md).

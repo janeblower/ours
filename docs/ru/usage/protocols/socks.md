@@ -7,8 +7,8 @@ SOCKS4, SOCKS4a и SOCKS5. Совместим с `socks` sing-box.
 ## Inbound
 
 Один TCP-порт для всех трёх версий: `CONNECT`, а у SOCKS5 — `UDP ASSOCIATE` (UDP-пакеты через
-отдельный UDP-сокет). Понимает UDP-over-TCP sing-box (соединение на
-`sp.v2.udp-over-tcp.arpa`, см. [udp_over_tcp](../blocks/udp_over_tcp.md)).
+отдельный UDP-сокет). Понимает UDP-over-TCP sing-box (соединение на `sp.v2.udp-over-tcp.arpa` или v1
+`sp.udp-over-tcp.arpa`; см. [udp_over_tcp](../blocks/udp_over_tcp.md)).
 
 | Поле | Тип | По умолчанию | Значение |
 |---|---|---|---|
@@ -28,8 +28,8 @@ SOCKS4, SOCKS4a и SOCKS5. Совместим с `socks` sing-box.
 | `network` | `tcp`, `udp` или список | оба | Что пропускать через этот outbound |
 | `udp_over_tcp` | блок | — | UDP внутри TCP: [udp_over_tcp](../blocks/udp_over_tcp.md) |
 
-UDP идёт через `UDP ASSOCIATE` SOCKS5 или, с `udp_over_tcp`, внутри TCP-соединения. SOCKS4 UDP
-не умеет.
+UDP идёт через `UDP ASSOCIATE` SOCKS5 или, с `udp_over_tcp`, внутри TCP-соединения. У SOCKS4
+своего UDP нет, но с `udp_over_tcp` UDP через него работает.
 
 Блок: [`dial`](../blocks/dial.md). Блока `tls` нет.
 
@@ -68,4 +68,4 @@ route:
     outbound: upstream
 ```
 
-Описание модуля для разработчиков — `../../architecture/modules/socks.md`.
+Описание модуля для разработчиков — [modules/socks](../../architecture/modules/socks.md).

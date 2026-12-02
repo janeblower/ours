@@ -52,7 +52,7 @@ writes a warning about this at startup.
 | `client_metadata` | string | — | Client metadata passed to the server when a stream is opened |
 
 Timeout values of 5 seconds or less are replaced with 30 seconds. The [`tls`](../blocks/tls.md)
-block is required (`TLS required`). The [`dial`](../blocks/dial.md) block, without
+block is required (``a `tls` block is required``). The [`dial`](../blocks/dial.md) block, without
 `tcp.fast_open` (`tcp_fast_open is not supported with anytls outbound`).
 
 ## Example
@@ -85,4 +85,4 @@ route:
     outbound: anytls-out
 ```
 
-The description of the module for developers is `../../architecture/modules/anytls.md`.
+Module description for developers: [modules/anytls](../../architecture/modules/anytls.md).

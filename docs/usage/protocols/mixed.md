@@ -3,8 +3,7 @@ English | [Русский](../../ru/usage/protocols/mixed.md)
 # `mixed` (inbound only)
 
 An HTTP proxy and SOCKS4/4a/5 on one port. The protocol is determined by the first byte: `4` and
-`5` are SOCKS, anything else is HTTP; there is no guessing error, because an HTTP method cannot
-start with these bytes. Compatible with sing-box `mixed`.
+`5` are SOCKS, anything else is HTTP. Compatible with sing-box `mixed`.
 
 The capabilities are those of the [`http`](http.md) inbound (CONNECT, forward requests, Basic) and
 the [`socks`](socks.md) inbound (CONNECT, SOCKS5 UDP ASSOCIATE, UDP-over-TCP). One `users` list

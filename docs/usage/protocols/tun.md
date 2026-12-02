@@ -86,36 +86,14 @@ the rules stay and, with `auto_redirect`, steer all of the host's TCP into a clo
 
 ## Performance limitations
 
-The process exchanges packets with the device one at a time: a separate `read` for each packet and
-a separate `write` for each answer. The device is opened without a vnet header, so offload
-(GSO/GRO, TSO) is off on it and the kernel does not coalesce packets: each is no larger than
-`mtu`. The process rewrites every TCP packet that passes through the device by itself, in both
-directions, and for each one takes the TCP connection table, one for all
-[shards](../config/runtime.md) of the inbound, under a shared lock. sing-tun on Linux reads the
-device in batches and enables offload, so under the same load `tun` in ours spends more system
-calls and CPU per byte transferred. How much more has not been measured.
+`tun` moves packets one at a time and without offload, so it costs more CPU than sing-tun on Linux.
+It shows on routers forwarding at high rates, on weak CPUs, with many TCP connections, and with
+dense UDP. To avoid it:
 
-It is noticeable when speed is bound by the processor rather than the link:
-
-- transit traffic on a router: packets arrive the size of the network's MTU (usually 1500 bytes),
-  with a call for each. The host's own traffic with the default `mtu` (65535) goes in large
-  packets, with fewer calls per byte;
-- a weak router processor, or speeds around a gigabit and above;
-- many parallel TCP connections on several shards: the shards wait for each other on the table;
-- dense UDP (QUIC, games, calls): each datagram goes through the process separately in both
-  directions.
-
-How to work around it:
-
-- `auto_redirect: true`: nftables steers TCP past the device straight to the kernel listener, and
-  only UDP and ICMP go through the device;
+- `auto_redirect: true`: TCP bypasses the device, only UDP and ICMP go through it;
 - on a router, the [`tproxy`](tproxy.md) (TCP and UDP) or [`redirect`](redirect.md) (TCP only)
-  inbound instead of `tun`: the kernel accepts the TCP connections, and the process does not touch
-  their individual packets;
-- do not reduce `mtu` without need: for the host's own traffic it sets the number of packets per
-  byte.
-
-A vnet header with offload on the device and a TCP table without a shared lock are planned.
+  inbound instead of `tun`;
+- do not lower `mtu` without need.
 
 ## Not supported
 

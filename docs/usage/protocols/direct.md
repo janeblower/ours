@@ -9,12 +9,8 @@ a route action) and opens a TCP/UDP socket. The usual target for "no proxy".
 
 The protocol block is empty: `direct:` without fields. Everything about how to open the connection
 is in the [`dial`](../blocks/dial.md) block: interface, `fwmark`, source address, timeouts.
-`detour` is forbidden for `direct`.
-
-| Field | Meaning |
-|---|---|
-| `override_address`, `override_port` | Removed in sing-box 1.13 — a load error; use route parameters |
-| `proxy_protocol` | Not supported: a non-zero value is an error |
+`detour` is forbidden for `direct`. `override_address`/`override_port` (removed in sing-box 1.13)
+and a non-zero `proxy_protocol` are load errors; use route actions instead.
 
 A `direct` outbound without a `dial` block, with `tproxy` and `auto_nft`, counts as a "target in
 the kernel": the kernel can route such traffic by itself without handing it to the process (see
@@ -74,4 +70,4 @@ route:
     outbound: direct
 ```
 
-The description of the module for developers is `../../architecture/modules/direct.md`.
+Module description for developers: [modules/direct](../../architecture/modules/direct.md).

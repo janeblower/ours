@@ -26,8 +26,8 @@ supported.
 | `users` | list of `{name, password}` | — | Multi-user mode: 2022 methods only, `password` is the user's key |
 | `network` | `tcp`, `udp` or a list | both | What to accept |
 
-Socket settings are the [`listener`](../blocks/listen.md) block. Salt replay protection is shared
-by all execution threads. The [`mux`](../blocks/mux.md) block enables accepting sing-mux. The
+Socket settings are the [`listener`](../blocks/listen.md) block. Salt replay protection covers the
+whole process. The [`mux`](../blocks/mux.md) block enables accepting sing-mux. The
 inbound always understands [UDP over TCP](../blocks/udp_over_tcp.md) connections. There are no
 `tls` and `transport` blocks.
 
@@ -110,4 +110,4 @@ route:
 
 The keys in the examples are for demonstration.
 
-The description of the module for developers is `../../architecture/modules/shadowsocks.md`.
+Module description for developers: [modules/shadowsocks](../../architecture/modules/shadowsocks.md).

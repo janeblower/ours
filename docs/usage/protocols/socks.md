@@ -6,9 +6,10 @@ SOCKS4, SOCKS4a and SOCKS5. Compatible with sing-box `socks`.
 
 ## Inbound
 
-One TCP port for all three versions: `CONNECT`, and for SOCKS5 `UDP ASSOCIATE` (UDP packets
-through a separate UDP socket). Understands sing-box UDP-over-TCP (a connection to
-`sp.v2.udp-over-tcp.arpa`, see [udp_over_tcp](../blocks/udp_over_tcp.md)).
+One TCP port for all three versions: `CONNECT`, and for SOCKS5 `UDP ASSOCIATE` (UDP packets through
+a separate UDP socket). Understands sing-box UDP-over-TCP (a connection to
+`sp.v2.udp-over-tcp.arpa`, or v1 `sp.udp-over-tcp.arpa`; see
+[udp_over_tcp](../blocks/udp_over_tcp.md)).
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
@@ -29,7 +30,7 @@ startup ends with the error `domain_resolver: not implemented yet`.
 | `udp_over_tcp` | block | — | UDP inside TCP: [udp_over_tcp](../blocks/udp_over_tcp.md) |
 
 UDP goes through SOCKS5 `UDP ASSOCIATE` or, with `udp_over_tcp`, inside the TCP connection. SOCKS4
-cannot do UDP.
+has no UDP of its own; with `udp_over_tcp` UDP still works over it.
 
 Block: [`dial`](../blocks/dial.md). There is no `tls` block.
 
@@ -68,4 +69,4 @@ route:
     outbound: upstream
 ```
 
-The description of the module for developers is `../../architecture/modules/socks.md`.
+Module description for developers: [modules/socks](../../architecture/modules/socks.md).

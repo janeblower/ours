@@ -7,7 +7,7 @@ command and the destination address; the server answers nothing and then forward
 goes inside the same TCP connection: each packet is an address, a length and the data. Compatible
 with sing-box and Xray `trojan`.
 
-TLS is required on both sides (`tls is required`). A transport can be added
+TLS is required on both sides (``a `tls` block is required``). A transport can be added
 ([ws](../transports/ws.md), [grpc](../transports/grpc.md), [http](../transports/http.md),
 [httpupgrade](../transports/httpupgrade.md), [xhttp](../transports/xhttp.md)).
 
@@ -23,8 +23,6 @@ Socket settings are the [`listener`](../blocks/listen.md) block. Blocks: [`tls`]
 
 The inbound always accepts trojan-go multiplexing (command `0x7f`, an smux session), as sing-box
 does, without a `mux` block.
-
-Not supported: multiplexing — there is no `mux` block, and the client's mux command is rejected.
 
 ### Fallbacks
 
@@ -121,4 +119,4 @@ route:
 
 A minimal client has no `transport` and `utls`.
 
-The description of the module for developers is `../../architecture/modules/trojan.md`.
+Module description for developers: [modules/trojan](../../architecture/modules/trojan.md).

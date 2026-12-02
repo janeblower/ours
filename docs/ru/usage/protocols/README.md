@@ -2,8 +2,8 @@
 
 # Протоколы
 
-Inbound принимает соединения, outbound их отправляет. Протокол — ключ блока внутри
-inbound/outbound, поле `type` не пишется; рядом — [общие блоки](../blocks/README.md) (`tls`,
+Inbound принимает соединения, outbound их отправляет. Внутри inbound'а или outbound'а имя
+протокола — ключ его блока (поля `type` нет). С ним идут [общие блоки](../blocks/README.md) (`tls`,
 `transport`, `dial`, `mux`, `reload`). Как устроены секции `inbounds` и `outbounds`, группы и
 маршрутизация — в [конфигурации](../config/README.md).
 
@@ -51,11 +51,12 @@ route:
 | [`vless`](vless.md) | TLS | да | да | все | sing-mux, mux.cool | XUDP | sing-box, Xray | VLESS: Vision, REALITY, XUDP, mux, VLESS Encryption |
 | [`wireguard`](wireguard.md) | UDP | endpoint | endpoint | — | — | да | sing-box, WireGuard | WireGuard: секция `endpoints`, и вход, и выход |
 
-Транспорт: [транспорты](../transports/README.md), поверх которых он работает (все пять: `ws`,
-`grpc`, `http`, `httpupgrade`, `xhttp`), свой QUIC или `v2ray-plugin` у Shadowsocks. Mux: блок
+Вид: поверх чего работает протокол или для чего он нужен (`local` — только для своей машины или
+роутера). Транспорт: [транспорты](../transports/README.md), поверх которых он работает (все пять:
+`ws`, `grpc`, `http`, `httpupgrade`, `xhttp`), свой QUIC или `v2ray-plugin` у Shadowsocks. Mux: блок
 [`mux`](../blocks/mux.md) (sing-mux) и mux.cool у VLESS. UDP: `UoT` — UDP внутри TCP-потока;
-`shadowtls` оборачивает другой протокол, и UDP везёт он, если умеет. Совместим с: с чем сторона
-ours этого протокола работает на другом конце.
+`shadowtls` оборачивает другой протокол, и UDP везёт он, если умеет. Совместим с: с чем сторона ours
+этого протокола работает на другом конце.
 
 Протоколов `vmess`, `naive`, `ssh`, `tor`, `selector`/`urltest`
 (для выбора есть [группы](../config/README.md)) нет.

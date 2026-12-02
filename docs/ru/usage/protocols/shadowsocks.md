@@ -26,8 +26,8 @@ Shadowsocks с AEAD-шифрами и шифрами Shadowsocks 2022 (SIP022), 
 | `users` | список `{name, password}` | — | Многопользовательский режим: только методы 2022, `password` — ключ пользователя |
 | `network` | `tcp`, `udp` или список | оба | Что принимать |
 
-Сокетные настройки — блок [`listener`](../blocks/listen.md). Защита от повтора соли общая на все потоки
-исполнения. Блок [`mux`](../blocks/mux.md) включает приём sing-mux. Соединения
+Сокетные настройки — блок [`listener`](../blocks/listen.md). Защита от повтора соли действует на
+весь процесс. Блок [`mux`](../blocks/mux.md) включает приём sing-mux. Соединения
 [UDP over TCP](../blocks/udp_over_tcp.md) inbound понимает всегда. Блоков `tls`, `transport` нет.
 
 Не поддерживается: `destinations` (relay), `managed` — `not implemented yet`.
@@ -109,4 +109,4 @@ route:
 
 Ключи в примерах — демонстрационные.
 
-Описание модуля для разработчиков — `../../architecture/modules/shadowsocks.md`.
+Описание модуля для разработчиков — [modules/shadowsocks](../../architecture/modules/shadowsocks.md).

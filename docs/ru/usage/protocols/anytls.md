@@ -51,7 +51,7 @@ REALITY при старте пишет об этом предупреждени�
 | `client_metadata` | строка | — | Метаданные клиента, передаются серверу при открытии потока |
 
 Значения таймаутов не больше 5 секунд заменяются на 30 секунд. Блок [`tls`](../blocks/tls.md)
-обязателен (`TLS required`). Блок [`dial`](../blocks/dial.md) — без `tcp.fast_open`
+обязателен (``a `tls` block is required``). Блок [`dial`](../blocks/dial.md) — без `tcp.fast_open`
 (`tcp_fast_open is not supported with anytls outbound`).
 
 ## Пример
@@ -84,4 +84,4 @@ route:
     outbound: anytls-out
 ```
 
-Описание модуля для разработчиков — `../../architecture/modules/anytls.md`.
+Описание модуля для разработчиков — [modules/anytls](../../architecture/modules/anytls.md).

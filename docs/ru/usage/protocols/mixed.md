@@ -3,8 +3,7 @@
 # `mixed` (только inbound)
 
 HTTP-прокси и SOCKS4/4a/5 на одном порту. Протокол определяется по первому байту: `4` и `5` —
-SOCKS, остальное — HTTP; ошибки угадывания нет, потому что HTTP-метод не может начинаться с
-этих байтов. Совместим с `mixed` sing-box.
+SOCKS, остальное — HTTP. Совместим с `mixed` sing-box.
 
 Возможности — как у [`http`](http.md) inbound (CONNECT, forward-запросы, Basic) и
 [`socks`](socks.md) inbound (CONNECT, UDP ASSOCIATE у SOCKS5, UDP-over-TCP). Один список

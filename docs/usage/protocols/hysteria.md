@@ -26,8 +26,7 @@ number.
 
 Socket settings are the [`listener`](../blocks/listen.md) block. The deprecated
 `recv_window_conn`, `recv_window_client`, `max_conn_client`, `disable_mtu_discovery` apply if the
-corresponding fields of the [`quic`](../blocks/quic.md) block are not set; these are hysteria v1
-settings, which is why they are in the protocol and not in the shared block.
+corresponding fields of the [`quic`](../blocks/quic.md) block are not set.
 
 ## Outbound
 

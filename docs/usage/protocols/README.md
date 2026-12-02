@@ -2,11 +2,10 @@ English | [Русский](../../ru/usage/protocols/README.md)
 
 # Protocols
 
-An inbound accepts connections, an outbound sends them. The protocol is the key of the block inside
-an inbound/outbound; the `type` field is not written; next to it are the
-[shared blocks](../blocks/README.md) (`tls`, `transport`, `dial`, `mux`, `reload`). How the
-`inbounds` and `outbounds` sections, groups and routing work is in the
-[configuration](../config/README.md).
+An inbound accepts connections, an outbound sends them. Inside an inbound or outbound, the protocol
+name is the key of its block (there is no `type` field). The [shared blocks](../blocks/README.md)
+(`tls`, `transport`, `dial`, `mux`, `reload`) go with it. How the `inbounds` and `outbounds`
+sections, groups and routing work is in the [configuration](../config/README.md).
 
 ```yaml
 inbounds:
@@ -53,7 +52,8 @@ error.
 | [`vless`](vless.md) | TLS | yes | yes | all | sing-mux, mux.cool | XUDP | sing-box, Xray | VLESS: Vision, REALITY, XUDP, mux, VLESS Encryption |
 | [`wireguard`](wireguard.md) | UDP | endpoint | endpoint | — | — | yes | sing-box, WireGuard | WireGuard: the `endpoints` section, both inbound and outbound |
 
-Transport: the [transports](../transports/README.md) it runs over (all five: `ws`, `grpc`,
+Kind: what the protocol runs over or what it is for (`local` means for the local machine or router
+only). Transport: the [transports](../transports/README.md) it runs over (all five: `ws`, `grpc`,
 `http`, `httpupgrade`, `xhttp`), its own QUIC, or Shadowsocks' `v2ray-plugin`. Mux: the
 [`mux`](../blocks/mux.md) block (sing-mux) and VLESS's mux.cool. UDP: `UoT` is UDP over a TCP
 stream; `shadowtls` wraps another protocol, which carries UDP if it can. Works with: what an

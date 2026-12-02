@@ -60,4 +60,4 @@ route:
     outbound: upstream
 ```
 
-The description of the module for developers is `../../architecture/modules/http.md`.
+Module description for developers: [modules/http](../../architecture/modules/http.md).

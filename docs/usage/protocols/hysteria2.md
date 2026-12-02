@@ -26,7 +26,7 @@ Socket settings are the [`listener`](../blocks/listen.md) block (the server list
 
 `masquerade` is one of three:
 
-```yaml
+```yaml fragment
 # a fixed answer
 masquerade:
   type: string
@@ -57,7 +57,7 @@ content type comes from the extension (Go's built-in table) or the first bytes.
 
 `type: proxy` goes to the site directly, bypassing routing, over HTTP/1.1, trusting the system root
 certificates. The client's path and query are appended to `url`; connection headers and
-`X-Forwarded-*` are dropped. The request body is up to 16 MiB. If the site is unavailable, `502`.
+`X-Forwarded-*` are dropped. The request body is up to 1 MiB. If the site is unavailable, `502`.
 
 ## Outbound
 
@@ -77,27 +77,11 @@ Blocks: [`tls`](../blocks/tls.md) (required), [`dial`](../blocks/dial.md).
 
 ## A Chrome-like handshake
 
-By default the client starts a connection the way sing-box does with `ChromeParrot` (Chrome's QUIC
-handshake):
-
-- Chrome's TLS ClientHello for QUIC: the ciphers `TLS_AES_128_GCM_SHA256`,
-  `TLS_AES_256_GCM_SHA384`, `TLS_CHACHA20_POLY1305_SHA256` without GREASE; the groups and key shares
-  X25519MLKEM768 and X25519; ALPS (new code) with the ALPN list; brotli certificate compression;
-  GREASE ECH; `trust_anchors`; an empty session ID; the extension order is random on every
-  connection;
-- Chrome's transport parameters in random order: windows of 6 MiB per stream and 15 MiB per
-  connection, 100/103 streams, an idle timeout of 30 s, `max_udp_payload_size` 1472, datagrams up
-  to 65536, `version_information`, `google_connection_options` (`ORIG`) and a GREASE parameter;
-- the DCID of the first packet is 8 bytes, its own CID is empty, Initial packet numbers start at
-  1, datagrams are 1250 bytes (1230 to a server over IPv6);
-- the ClientHello in the Initial is shuffled as Chrome does it: the head and the tail in the first
-  packet, CRYPTO cut into pieces, interleaved with PING and PADDING; each packet in its own
-  datagram.
-
-As in the reference implementation, these values replace the windows, the number of streams, the
-idle timeout and `initial_packet_size` from `quic`, as well as the versions, ciphers and groups
-from `tls`; `alpn`, `server_name`, `disable_sni`, certificate verification and the client
-certificate still apply. There is no session resumption and no 0-RTT.
+By default the client imitates Chrome's QUIC handshake, as sing-box does with `ChromeParrot`. This
+overrides the windows, stream limits, idle timeout and `initial_packet_size` from `quic`, and the
+versions, ciphers and groups from `tls`; `alpn`, `sni`, `disable_sni`, certificate verification and
+the client certificate still apply. There is no session resumption or 0-RTT.
+`disable_chrome_parrot: true` turns this off.
 
 ## Obfuscation
 
@@ -110,7 +94,7 @@ from `[min_packet_size, max_packet_size]` and sent as a separate datagram. The d
 and `1200`; `0 < min ≤ max ≤ 2048` is allowed. The sizes may differ between the sides: the
 receiver neither knows nor checks them. The password is the same on both sides.
 
-```yaml
+```yaml fragment
 obfs:
   gecko:
     password: obfs-secret
@@ -130,8 +114,7 @@ implementation's profiles:
 | `conservative` | 2.25 | 1.75 | 1.75 | 2 |
 | `aggressive` | 3.0 | 2.25 | 2.5 | 4 |
 
-The other knobs of the reference profiles (accounting for losses during startup, ACK aggregation)
-are missing from quinn's BBR. After the speed is negotiated, Brutal works; `brutal_debug: true`
+After the speed is negotiated, Brutal works; `brutal_debug: true`
 writes `… [brutal] ACK rate: …` lines every two seconds at the `debug` level, as the reference
 does.
 
@@ -180,4 +163,4 @@ route:
     outbound: hy2-out
 ```
 
-The description of the module for developers is `../../architecture/modules/hysteria2.md`.
+Module description for developers: [modules/hysteria2](../../architecture/modules/hysteria2.md).

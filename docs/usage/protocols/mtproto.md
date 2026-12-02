@@ -49,7 +49,7 @@ The client's link: `tg://proxy?server=<address>&port=443&secret=ee<secret><domai
 domain being the site of `fallbacks` (`www.example.com` → `7777772e6578616d706c652e636f6d`). The
 client puts it in the SNI; the inbound does not require the SNI to match it.
 
-## Differences from telemt and MTProxy
+## Differences from MTProxy and telemt (a Rust MTProxy server)
 
 - The time in the handshake's signature may differ from the server's clock by 2 minutes at most,
   as in MTProxy; a replayed signed handshake goes to `fallbacks`.
