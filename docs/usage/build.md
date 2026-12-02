@@ -30,8 +30,7 @@ binary.
 
 A key that is on needs the keys of its row, and they need theirs in turn: `dns.udp` needs
 `dns.enabled`, which needs `routing.router`. A key not in the table needs nothing. The picker
-above follows this table; `tests/test_build_config.py` checks it against the features of
-`app/ours/Cargo.toml`.
+above follows this table.
 
 | Key | Needs |
 |---|---|

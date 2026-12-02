@@ -19,7 +19,7 @@ admin:
 | Field | What it sets |
 |---|---|
 | `listen` | The Admin API address, as with `ours run --dashboard`: loopback `IP:port` only. The flag, if given, takes precedence. Without either, the Admin API is off |
-| `users` | Who logs in with HTTP Basic. Empty means login with the random token of the run, as before |
+| `users` | Who logs in with HTTP Basic. Empty: log in with the random token printed at startup |
 
 User fields:
 
@@ -47,6 +47,3 @@ password checks are forgotten. A new `listen` too: the process listens on the ne
 of the old one. Turning the Admin API on or off as a whole takes a restart; the reload writes a
 warning about it. The section does not affect the proxy components: a reload because of it
 rebuilds nothing.
-
-The section is optional and does not change the format version (`version: 1`): configurations
-without it are read as before.

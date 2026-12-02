@@ -3,8 +3,7 @@ English | [Русский](../../ru/usage/examples/README.md)
 # Ready configurations
 
 Complete configurations for typical tasks: copy one, replace the values, check it with
-`ours check`. Each of them passes `ours check` in the tests (`app/ours/tests/docs.rs`), so the
-fields and syntax here are current for this version.
+`ours check`. Each of them passes `ours check` for this version.
 
 | Task | Page |
 |---|---|

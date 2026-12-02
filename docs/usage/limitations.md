@@ -94,6 +94,4 @@ Different or partial:
 
 ## Performance
 
-There are no measurements for users yet: there is an internal bench, but there are no
-published reproducible figures against sing-box and Xray. Until there are, ours does not promise
-to be faster.
+There are no published benchmarks against sing-box and Xray; ours makes no speed claims.
