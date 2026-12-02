@@ -16,6 +16,8 @@ LINK = re.compile(r"\]\(([^)\s#]+)(#[^)\s]*)?\)")
 NEEDS_ROW = re.compile(r"^\|((?: *`[\w.-]+`,?)+) *\|((?: *`[\w.-]+`,?)+) *\|$", re.M)
 KEY = re.compile(r"`([\w.-]+)`")
 PICKER = '<div class="ours-picker" markdown>'
+# In the sidebar, under "Transports" or "Shared blocks", the word is noise: "The `ws` transport" is `ws`.
+SECTION_WORD = re.compile(r"^(?:The |Транспорт |Блок )?(`[^`]+`)(?: transport| block)?(.*)$")
 
 
 def needs(markdown):
@@ -55,6 +57,11 @@ def listing(docs, directory):
 def on_page_markdown(markdown, page, config, files):
     markdown = LANGUAGE_LINE.sub("", markdown, count=1)
     markdown = FRAGMENT.sub(r"\1", markdown)
+    if re.search(r"usage/(transports|blocks)/(?!README)", page.file.src_uri):
+        h1 = re.search(r"^# (.+)$", markdown, re.M)
+        word = SECTION_WORD.match(h1.group(1)) if h1 else None
+        if word:
+            page.meta["title"] = (word.group(1) + word.group(2)).replace("`", "")
     if PICKER in markdown:
         data = html.escape(json.dumps(needs(markdown)))
         markdown = markdown.replace(PICKER, f'<div class="ours-picker" markdown data-needs="{data}">')
