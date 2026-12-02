@@ -51,7 +51,10 @@ impl Conn {
     pub(crate) fn read_form(&mut self) -> ReadForm<'_> {
         match self {
             Conn::Tcp(tcp) => ReadForm::Raw(Side::Tcp(tcp)),
-            Conn::Transport(stream) => stream.read_form().raw_only(),
+            Conn::Transport(stream) => match stream.read_form() {
+                ReadForm::Pieces(reader) => ReadForm::Pieces(reader),
+                form => form.raw_only(),
+            },
             #[cfg(feature = "unstable-ktls")]
             Conn::Tls(tls) if tls.kernel().1 => ReadForm::Raw(Side::Tls(tls.as_mut())),
             _ => ReadForm::Copy,
@@ -61,7 +64,7 @@ impl Conn {
     pub(crate) fn write_form(&mut self) -> WriteForm<'_> {
         match self {
             Conn::Tcp(tcp) => WriteForm::Raw(Side::Tcp(tcp)),
-            Conn::Transport(stream) => stream.write_form().raw_only(),
+            Conn::Transport(stream) => stream.write_form(),
             #[cfg(feature = "unstable-ktls")]
             Conn::Tls(tls) if tls.kernel().0 => WriteForm::Raw(Side::Tls(tls.as_mut())),
             _ => WriteForm::Copy,
@@ -215,6 +218,13 @@ impl AsyncWrite for ServerStream {
 }
 
 impl Splice for ServerStream {
+    fn copy_buffer_size(&self) -> Option<usize> {
+        match &self.conn {
+            Conn::Transport(stream) => stream.copy_buffer_size(),
+            _ => None,
+        }
+    }
+
     fn read_form(&mut self) -> ReadForm<'_> {
         if self.at < self.pending.len() {
             return ReadForm::Copy;
