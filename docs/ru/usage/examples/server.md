@@ -2,8 +2,8 @@
 
 # Сервер на VPS
 
-Сервер с двумя входами на порту 443: VLESS с REALITY по TCP и Hysteria 2 по UDP. REALITY не
-нужен сертификат: тому, у кого нет ключа, сервер отвечает как настоящий сайт. Hysteria 2 работает
+[Первый конфиг](../first-config.md) с запасным Hysteria 2: VLESS с REALITY на 443/tcp и Hysteria 2
+на 443/udp. Hysteria 2 работает
 поверх QUIC и быстрее на сетях с потерями, но ему нужен сертификат своего домена. Клиент
 пробует REALITY и переходит на Hysteria 2, если тот не отвечает.
 
@@ -13,17 +13,13 @@ vpn.example.com`).
 
 ## Ключи
 
-На любой машине:
+Ключи REALITY — как в [первом конфиге](../first-config.md#ключи), плюс пароль для Hysteria 2:
 
 ```sh
-ours generate reality-keypair   # PrivateKey — серверу, PublicKey — клиенту
-ours generate uuid              # uuid пользователя
-ours generate rand 8 --hex      # short_id
-ours generate rand 16 --base64  # пароль Hysteria 2
+ours generate rand 16 --base64
 ```
 
-Для `handshake.server` и `sni` REALITY выберите чужой сайт с TLS 1.3, доступный из сети
-клиента и не заблокированный в ней; не свой домен. Хорошо, если он близко к VPS.
+`handshake.server` для REALITY берите не заблокированный в сети клиента и близкий к VPS.
 
 ## Сервер
 
@@ -140,7 +136,6 @@ route:
 - `rank: order` — первый участник, который отвечает на пробы: REALITY, а если он недоступен —
   Hysteria 2 ([группы](../config/groups.md)).
 - У REALITY `sni` — тот же чужой сайт, что на сервере, у Hysteria 2 — ваш домен.
-- Вместо ours на любой стороне может быть sing-box или Xray с теми же значениями.
 
 Проверка с клиента:
 

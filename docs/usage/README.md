@@ -5,10 +5,12 @@ English | [Русский](../ru/usage/README.md)
 ## Running
 
 - [Installation and first run](install.md) — building, kernel requirements, a minimal configuration, checking it.
+- [First config](first-config.md) — a VLESS + REALITY server and its client.
+- [Build your own](build.md) — a binary with only the protocols you need.
 - [Ready configurations](examples/README.md) — a server on a VPS, a router, a client with a subscription.
 - [Troubleshooting and FAQ](troubleshooting.md) — what to do if it does not start or does not connect.
 - [Limitations and differences](limitations.md) — what is missing compared to sing-box and Xray.
-- [Command line](cli.md) — `run`, `check`, `explain`, `schema`, `clean`.
+- [Command line](cli.md) — every command and its flags.
 
 ## Configuration
 

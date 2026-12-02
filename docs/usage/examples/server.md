@@ -2,9 +2,8 @@ English | [Русский](../../ru/usage/examples/server.md)
 
 # Server on a VPS
 
-A server with two inbounds on port 443: VLESS with REALITY over TCP and Hysteria 2 over UDP.
-REALITY needs no certificate: to anyone without the key the server answers as a real site.
-Hysteria 2 runs over QUIC and is faster on lossy networks, but it needs a certificate for your
+[First config](../first-config.md) with Hysteria 2 as a fallback: VLESS with REALITY on 443/tcp and
+Hysteria 2 on 443/udp. Hysteria 2 runs over QUIC and is faster on lossy networks, but it needs a certificate for your
 own domain. The client tries REALITY and falls back to Hysteria 2 if REALITY does not answer.
 
 You need: a VPS with Linux, a domain `vpn.example.com` pointing to it (for Hysteria 2 only), and a
@@ -13,18 +12,14 @@ vpn.example.com`).
 
 ## Keys
 
-On any machine:
+REALITY keys as in [First config](../first-config.md#keys), plus a password for Hysteria 2:
 
 ```sh
-ours generate reality-keypair   # PrivateKey for the server, PublicKey for the client
-ours generate uuid              # the user's uuid
-ours generate rand 8 --hex      # short_id
-ours generate rand 16 --base64  # Hysteria 2 password
+ours generate rand 16 --base64
 ```
 
-For REALITY's `handshake.server` and `sni`, pick someone else's site with TLS 1.3 that is
-reachable from the client's network and not blocked there; not your own domain. It is better if
-it is close to the VPS.
+Pick the REALITY `handshake.server` so that it is not blocked in the client's network and is
+close to the VPS.
 
 ## Server
 
@@ -142,7 +137,6 @@ route:
 - `rank: order` is the first member that answers the probes: REALITY, and if it is unavailable,
   Hysteria 2 ([groups](../config/groups.md)).
 - REALITY's `sni` is the same third-party site as on the server; Hysteria 2's is your domain.
-- Either side can be sing-box or Xray instead of ours, with the same values.
 
 Check from the client:
 
