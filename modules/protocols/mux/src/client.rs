@@ -21,17 +21,15 @@ use tokio::time::Instant;
 #[cfg(feature = "padding")]
 use rand_core::Rng;
 
+use ours_api::Stream;
 use ours_api::stream::{ReadForm, Splice, WriteForm};
 
 use crate::session::{AnySession, Options, SessionConfig};
 use crate::{AsyncStream, Protocol};
 
 /// Opens the connection a session runs over.
-pub type Dialer = Arc<
-    dyn Fn() -> Pin<Box<dyn Future<Output = io::Result<Box<dyn AsyncStream>>> + Send>>
-        + Send
-        + Sync,
->;
+pub type Dialer =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = io::Result<Stream>> + Send>> + Send + Sync>;
 
 /// How the client behaves beyond the configuration.
 #[derive(Clone, Debug)]
@@ -461,12 +459,13 @@ impl Drop for Client {
 /// A connection that writes the session request ahead of the session's first byte.
 pub struct RequestStream<C> {
     inner: C,
-    request: Option<Request>,
+    head: Vec<u8>,
 }
 
 impl<C> RequestStream<C> {
     pub fn new(inner: C, request: Option<Request>) -> RequestStream<C> {
-        RequestStream { inner, request }
+        let head = request.map_or_else(Vec::new, |request| request.encode(b""));
+        RequestStream { inner, head }
     }
 }
 
@@ -477,23 +476,20 @@ impl<C: AsyncWrite + Unpin> AsyncWrite for RequestStream<C> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        let Some(request) = this.request.take() else {
+        if this.head.is_empty() {
             return Pin::new(&mut this.inner).poll_write(cx, buf);
-        };
-        let head = request.encode(b"");
-        let mut framed = Vec::with_capacity(head.len() + buf.len());
-        framed.extend_from_slice(&head);
+        }
+        let head = this.head.len();
+        let mut framed = Vec::with_capacity(head + buf.len());
+        framed.extend_from_slice(&this.head);
         framed.extend_from_slice(buf);
         match Pin::new(&mut this.inner).poll_write(cx, &framed) {
-            Poll::Ready(Ok(written)) if written >= head.len() => {
-                Poll::Ready(Ok(written - head.len()))
+            Poll::Ready(Ok(written)) if written >= head => {
+                this.head = Vec::new();
+                Poll::Ready(Ok(written - head))
             }
             Poll::Ready(Ok(_)) => Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
-            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
-            Poll::Pending => {
-                this.request = Some(request);
-                Poll::Pending
-            }
+            other => other,
         }
     }
 
@@ -503,7 +499,7 @@ impl<C: AsyncWrite + Unpin> AsyncWrite for RequestStream<C> {
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if this.request.is_none() {
+        if this.head.is_empty() {
             return Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
         }
         let buf = bufs
@@ -523,6 +519,39 @@ impl<C: AsyncWrite + Unpin> AsyncWrite for RequestStream<C> {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// Over a protocol stream the request is one more head to send first, so the session can reach
+/// the stream's own forms, as h2mux does to read TLS records in place.
+impl Splice for RequestStream<Box<dyn Splice>> {
+    fn copy_buffer_size(&self) -> Option<usize> {
+        self.inner.copy_buffer_size()
+    }
+
+    fn read_form(&mut self) -> ReadForm<'_> {
+        self.inner.read_form()
+    }
+
+    fn write_form(&mut self) -> WriteForm<'_> {
+        if !self.head.is_empty() {
+            return WriteForm::Copy;
+        }
+        self.inner.write_form()
+    }
+
+    fn take_read_pending(&mut self) -> Vec<u8> {
+        self.inner.take_read_pending()
+    }
+
+    fn take_write_head(&mut self) -> Vec<u8> {
+        let mut head = self.inner.take_write_head();
+        head.append(&mut self.head);
+        head
+    }
+
+    fn put_back(&mut self, data: Vec<u8>) {
+        self.inner.put_back(data);
     }
 }
 
@@ -555,17 +584,16 @@ fn padded_request(protocol: Protocol) -> Request {
 
 /// As in sing-mux, the request goes out before the padded frames the session writes.
 #[cfg_attr(not(feature = "padding"), allow(unused_variables))]
-fn with_request(
-    conn: Box<dyn AsyncStream>,
-    request: Request,
-    padding: bool,
-) -> Box<dyn AsyncStream> {
-    let conn = RequestStream::new(conn, Some(request));
+fn with_request(conn: Stream, request: Request, padding: bool) -> Stream {
     #[cfg(feature = "padding")]
     if padding {
-        return Box::new(crate::padding::Padded::new(conn));
+        let conn = RequestStream::new(conn, Some(request));
+        return Stream::Boxed(Box::new(crate::padding::Padded::new(conn)));
     }
-    Box::new(conn)
+    match conn {
+        Stream::Spliced(conn) => Stream::Spliced(Box::new(RequestStream::new(conn, Some(request)))),
+        conn => Stream::Boxed(Box::new(RequestStream::new(conn, Some(request)))),
+    }
 }
 
 /// The server side of a multiplexed connection: the request names the protocol, then the

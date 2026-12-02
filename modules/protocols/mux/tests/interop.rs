@@ -299,7 +299,7 @@ async fn the_client_opens_a_session_and_frames_the_request() {
         let shared_conn = Arc::clone(&shared_conn);
         Box::pin(async move {
             let conn = shared_conn.lock().await.take().expect("one session");
-            Ok(Box::new(conn) as Box<dyn AsyncStream>)
+            Ok(ours_api::Stream::Boxed(Box::new(conn)))
         })
     });
     let options = Options {
@@ -353,7 +353,12 @@ async fn h2mux_exchanges_multiple_streams() {
     assert_eq!(options.protocol(), Protocol::H2Mux);
     assert!(ClientConfig::new(options).is_ok());
     let (client, server) = duplex(64 * 1024);
-    let client = AnySession::client(Protocol::H2Mux, client, &Default::default()).unwrap();
+    let client = AnySession::client(
+        Protocol::H2Mux,
+        ours_api::Stream::Boxed(Box::new(client)),
+        &Default::default(),
+    )
+    .unwrap();
     let server = AnySession::server(Protocol::H2Mux, server, &Default::default()).unwrap();
     let mut first = client.open().await.unwrap();
     let mut second = client.open().await.unwrap();
@@ -535,7 +540,12 @@ async fn a_padded_session_carries_streams() {
     // The request goes out bare; the padding starts with the session's first frame.
     let framed = padding::Padded::new(RequestStream::new(client_conn, Some(request)));
     let config = ours_mod_mux::session::SessionConfig::default();
-    let client = AnySession::client(Protocol::Smux, framed, &config).unwrap();
+    let client = AnySession::client(
+        Protocol::Smux,
+        ours_api::Stream::Boxed(Box::new(framed)),
+        &config,
+    )
+    .unwrap();
     let mut stream = ClientStream::new(
         client.open().await.unwrap(),
         Destination::Domain("padded.example".into(), 80),
@@ -599,7 +609,7 @@ fn dialer_over(
                 .await
                 .pop()
                 .ok_or_else(|| std::io::Error::other("no connection"))?;
-            Ok(conn)
+            Ok(ours_api::Stream::Boxed(conn))
         })
     });
     (dialer, dialed)
@@ -837,14 +847,10 @@ async fn mux_reserves_pending_dials() {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 let (io, peer) = tokio::io::duplex(65536);
                 peers.lock().unwrap().push(peer);
-                Ok(Box::new(io) as Box<dyn ours_mod_mux::AsyncStream>)
+                Ok(ours_api::Stream::Boxed(Box::new(io)))
             })
                 as std::pin::Pin<
-                    Box<
-                        dyn std::future::Future<
-                                Output = io::Result<Box<dyn ours_mod_mux::AsyncStream>>,
-                            > + Send,
-                    >,
+                    Box<dyn std::future::Future<Output = io::Result<ours_api::Stream>> + Send>,
                 >
         })
     };

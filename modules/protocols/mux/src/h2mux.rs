@@ -25,7 +25,7 @@ struct Shared {
 }
 
 enum Client {
-    New(Option<Box<dyn AsyncStream>>),
+    New(Option<ours_api::Stream>),
     Ready(ours_h2::client::SendRequest),
 }
 
@@ -46,7 +46,7 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn client(conn: impl AsyncStream + 'static) -> Arc<Self> {
+    pub fn client(conn: ours_api::Stream) -> Arc<Self> {
         let (_, incoming) = mpsc::channel(1);
         Arc::new(Self {
             shared: Arc::new(Shared {
@@ -54,7 +54,7 @@ impl Session {
                 active: AtomicUsize::new(0),
                 task: std::sync::Mutex::new(None),
             }),
-            client: Mutex::new(Some(Client::New(Some(Box::new(conn))))),
+            client: Mutex::new(Some(Client::New(Some(conn)))),
             incoming: Mutex::new(incoming),
         })
     }
@@ -72,7 +72,8 @@ impl Session {
         });
         let shared = Arc::clone(&session.shared);
         let task = ours_api::task::spawn(async move {
-            let mut connection = ours_h2::server::handshake(Io(Box::new(conn)), config());
+            let mut connection =
+                ours_h2::server::handshake(Io(ours_api::Stream::Boxed(Box::new(conn))), config());
             let ok = ours_h2::Fields::new().with(":status", "200");
             while let Some(result) = connection.accept().await {
                 let Ok((_, mut stream)) = result else { break };
@@ -161,8 +162,9 @@ impl Session {
     }
 }
 
-/// The session's connection as HTTP/2 runs over it.
-struct Io(Box<dyn AsyncStream>);
+/// The session's connection as HTTP/2 runs over it: TLS of our own opens records where they are
+/// read, as for the HTTP/2 transports.
+struct Io(ours_api::Stream);
 
 impl AsyncRead for Io {
     fn poll_read(
@@ -170,7 +172,7 @@ impl AsyncRead for Io {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.get_mut().0).poll_read(cx, buf)
+        Pin::new(&mut self.get_mut().0).poll_read(cx, buf)
     }
 }
 
@@ -180,27 +182,39 @@ impl AsyncWrite for Io {
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut *self.get_mut().0).poll_write(cx, data)
+        Pin::new(&mut self.get_mut().0).poll_write(cx, data)
     }
     fn poll_write_vectored(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut *self.get_mut().0).poll_write_vectored(cx, bufs)
+        Pin::new(&mut self.get_mut().0).poll_write_vectored(cx, bufs)
     }
     fn is_write_vectored(&self) -> bool {
         self.0.is_write_vectored()
     }
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.get_mut().0).poll_flush(cx)
+        Pin::new(&mut self.get_mut().0).poll_flush(cx)
     }
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.get_mut().0).poll_shutdown(cx)
+        Pin::new(&mut self.get_mut().0).poll_shutdown(cx)
     }
 }
 
-impl ours_h2::Io for Io {}
+impl ours_h2::Io for Io {
+    fn poll_read_ranges(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+        data: &mut Vec<std::ops::Range<usize>>,
+    ) -> Option<Poll<io::Result<usize>>> {
+        match self.0.read_form().unless_spliced() {
+            ReadForm::Ranges(reader) => Some(reader.poll_read_ranges(cx, buf, data)),
+            _ => None,
+        }
+    }
+}
 
 pub struct Stream {
     stream: ours_h2::Stream,

@@ -237,7 +237,7 @@ impl Pool {
         let worker = match worker {
             Some(worker) => worker,
             None => {
-                let worker = start((self.dial)().await?);
+                let worker = start(Box::new((self.dial)().await?));
                 self.workers
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -639,7 +639,7 @@ pub fn wrap(
             metadata.network = ours_api::Network::Tcp;
             metadata.destination = Destination::Domain(crate::cool::DESTINATION.into(), PORT);
             metadata.learn().resolved.clear();
-            Ok(Box::new(base.connect_stream(&metadata).await?) as Box<dyn crate::AsyncStream>)
+            base.connect_stream(&metadata).await
         })
     });
     Ok(Arc::new(XrayMux {
@@ -826,7 +826,7 @@ mod tests {
             Box::pin(async {
                 let (client, server) = tokio::io::duplex(1 << 16);
                 tokio::spawn(echo_server(server));
-                Ok(Box::new(client) as Box<dyn crate::AsyncStream>)
+                Ok(ours_api::Stream::Boxed(Box::new(client)))
             })
         });
         Pool::new(dial, concurrency)
@@ -839,7 +839,7 @@ mod tests {
             let client = Mutex::new(Some(client));
             let dial: Dialer = Arc::new(move || {
                 let client = client.lock().unwrap().take().unwrap();
-                Box::pin(async { Ok(Box::new(client) as Box<dyn crate::AsyncStream>) })
+                Box::pin(async { Ok(ours_api::Stream::Boxed(Box::new(client))) })
             });
             let pool = Pool::new(dial, 1);
             let mut session = pool

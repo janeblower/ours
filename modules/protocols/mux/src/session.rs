@@ -114,7 +114,7 @@ impl AnySession {
     #[cfg_attr(not(any(feature = "smux", feature = "yamux")), allow(unused_variables))]
     pub fn client(
         protocol: Protocol,
-        conn: impl crate::AsyncStream + 'static,
+        conn: ours_api::Stream,
         config: &SessionConfig,
     ) -> io::Result<AnySession> {
         match protocol {

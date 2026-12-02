@@ -26,7 +26,7 @@ pub fn wrap(
             metadata.network = Network::Tcp;
             metadata.destination = Destination::Domain(crate::server::DESTINATION.into(), 444);
             metadata.learn().resolved.clear();
-            Ok(Box::new(base.connect_stream(&metadata).await?) as Box<dyn crate::AsyncStream>)
+            base.connect_stream(&metadata).await
         })
     });
     Ok(Arc::new(Multiplex {
