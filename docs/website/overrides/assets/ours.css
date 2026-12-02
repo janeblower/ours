@@ -1,0 +1,508 @@
+:root,
+[data-md-color-scheme="default"] {
+  --ours-bg: #ffffff;
+  --ours-bg-sub: #f6f8fa;
+  --ours-fg: #1f2328;
+  --ours-muted: #59636e;
+  --ours-faint: #6e7781;
+  --ours-line: #d8dee4;
+  --ours-line-soft: #eaeef2;
+  --ours-link: #1d5fd1;
+  --ours-link-bg: #eef4ff;
+  --ours-warn: #9a6700;
+  --ours-warn-bg: #fff8e6;
+}
+
+[data-md-color-scheme="slate"] {
+  --ours-bg: #111418;
+  --ours-bg-sub: #181c21;
+  --ours-fg: #e6e8eb;
+  --ours-muted: #a2abb5;
+  --ours-faint: #8b949e;
+  --ours-line: #2c333b;
+  --ours-line-soft: #22282f;
+  --ours-link: #7aa7ff;
+  --ours-link-bg: #16213a;
+  --ours-warn: #d6a23a;
+  --ours-warn-bg: #261f0f;
+  --md-hue: 215;
+}
+
+[data-md-color-scheme="default"],
+[data-md-color-scheme="slate"] {
+  --md-default-bg-color: var(--ours-bg);
+  --md-default-fg-color: var(--ours-fg);
+  --md-default-fg-color--light: var(--ours-muted);
+  --md-default-fg-color--lighter: var(--ours-faint);
+  --md-default-fg-color--lightest: var(--ours-line);
+  --md-typeset-color: var(--ours-fg);
+  --md-primary-fg-color: var(--ours-bg);
+  --md-primary-fg-color--light: var(--ours-bg);
+  --md-primary-fg-color--dark: var(--ours-bg);
+  --md-primary-bg-color: var(--ours-fg);
+  --md-primary-bg-color--light: var(--ours-muted);
+  --md-accent-fg-color: var(--ours-link);
+  --md-accent-fg-color--transparent: var(--ours-link-bg);
+  --md-typeset-a-color: var(--ours-link);
+  --md-code-bg-color: var(--ours-bg-sub);
+  --md-code-fg-color: var(--ours-fg);
+  --md-typeset-table-color: var(--ours-line);
+  --md-footer-bg-color: var(--ours-bg);
+  --md-footer-bg-color--dark: var(--ours-bg);
+  --md-footer-fg-color: var(--ours-fg);
+  --md-footer-fg-color--light: var(--ours-muted);
+  --md-footer-fg-color--lighter: var(--ours-faint);
+  --md-shadow-z1: none;
+  --md-shadow-z2: none;
+  --md-shadow-z3: none;
+}
+
+/* Material scales everything from the root font size and enlarges it on wide screens; the body
+   text stays at 16px (0.8rem of 20px). */
+html {
+  font-size: 125%;
+}
+
+.md-typeset {
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+
+.md-grid {
+  max-width: 1400px;
+}
+
+.md-content__inner {
+  max-width: 38rem;
+}
+
+/* Header and tabs: white bar, one border, no shadow. */
+.md-header,
+.md-tabs {
+  background: var(--ours-bg);
+  color: var(--ours-fg);
+  box-shadow: none;
+}
+
+.md-header {
+  border-bottom: 1px solid var(--ours-line);
+}
+
+.md-header[data-md-state="shadow"],
+.md-header--shadow {
+  box-shadow: none;
+}
+
+.md-tabs {
+  border-bottom: 1px solid var(--ours-line);
+}
+
+.md-header__button.md-logo {
+  display: none;
+}
+
+.md-header__title {
+  margin-left: 0.8rem;
+  font-family: var(--md-code-font-family);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.md-tabs__link {
+  color: var(--ours-muted);
+  opacity: 1;
+  font-size: 0.75rem;
+}
+
+.md-tabs__item--active .md-tabs__link {
+  color: var(--ours-fg);
+  font-weight: 500;
+}
+
+.md-tabs__item--active {
+  box-shadow: inset 0 -2px 0 var(--ours-fg);
+}
+
+.md-search__form {
+  background: var(--ours-bg);
+  border: 1px solid var(--ours-line);
+  border-radius: 6px;
+}
+
+.md-search__form:hover {
+  background: var(--ours-bg);
+  border-color: var(--ours-faint);
+}
+
+.md-search__input,
+.md-search__input::placeholder,
+.md-search__icon {
+  color: var(--ours-muted);
+}
+
+[data-md-toggle="search"]:checked ~ .md-header .md-search__form {
+  border-color: var(--ours-link);
+  box-shadow: none;
+}
+
+.md-search__output,
+.md-search__scrollwrap {
+  background: var(--ours-bg);
+}
+
+/* Sidebar: section headings and a left rule as the active marker. */
+.md-nav {
+  font-size: 0.73rem;
+}
+
+.md-nav__link {
+  color: var(--ours-muted);
+}
+
+.md-nav__item .md-nav__link--active,
+.md-nav__item .md-nav__link--active code {
+  color: var(--ours-fg);
+  font-weight: 500;
+}
+
+.md-sidebar--primary .md-nav--secondary,
+.md-sidebar--primary .md-nav__link--active {
+  color: var(--ours-fg);
+}
+
+.md-sidebar--secondary .md-nav__link--active {
+  color: var(--ours-link);
+  font-weight: 400;
+}
+
+.md-nav--primary .md-nav__item--section > .md-nav__link {
+  color: var(--ours-fg);
+  font-weight: 600;
+}
+
+/* Typography. */
+.md-typeset h1 {
+  color: var(--ours-fg);
+  font-weight: 600;
+  font-size: 1.7rem;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  margin-bottom: 0.6rem;
+}
+
+.md-typeset h2 {
+  font-weight: 600;
+  font-size: 1.15rem;
+  line-height: 1.3;
+  margin-top: 2.2rem;
+  padding-bottom: 0.3rem;
+  border-bottom: 1px solid var(--ours-line-soft);
+}
+
+.md-typeset h3 {
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.md-typeset a:hover {
+  color: var(--ours-link);
+  text-decoration: underline;
+}
+
+.md-typeset code {
+  border: 1px solid var(--ours-line-soft);
+  border-radius: 4px;
+  padding: 0.05em 0.35em;
+  font-size: 0.86em;
+}
+
+.md-typeset pre > code {
+  border: 0;
+  padding: 0.7rem 0.8rem;
+}
+
+.md-typeset pre {
+  border: 1px solid var(--ours-line);
+  border-radius: 6px;
+}
+
+.md-typeset .tabbed-set {
+  border: 1px solid var(--ours-line);
+  border-radius: 6px;
+}
+
+.md-typeset .tabbed-set pre {
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+}
+
+.md-typeset .tabbed-labels {
+  background: var(--ours-bg-sub);
+  border-bottom: 1px solid var(--ours-line);
+  box-shadow: none;
+}
+
+.md-typeset .tabbed-labels > label {
+  color: var(--ours-muted);
+  font-size: 0.68rem;
+}
+
+.md-typeset .tabbed-set > input:checked + label,
+.md-typeset .tabbed-labels > label:hover {
+  color: var(--ours-fg);
+}
+
+.md-typeset .tabbed-content {
+  padding: 0;
+}
+
+.md-typeset .tabbed-block > pre:only-child,
+.md-typeset .tabbed-block > .highlight:only-child pre {
+  margin: 0;
+}
+
+.js .md-typeset .tabbed-labels::before {
+  background: var(--ours-fg);
+}
+
+/* A page title in code (`vless`) reads as a title, not as a snippet. */
+.md-typeset h1 code {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 0.9em;
+}
+
+/* Tables: rules, not boxes. */
+.md-typeset table:not([class]) {
+  border: 0;
+  border-radius: 0;
+  font-size: 0.72rem;
+  display: table;
+  width: 100%;
+}
+
+.md-typeset .md-typeset__table {
+  display: block;
+  width: 100%;
+}
+
+.md-typeset .md-typeset__table table:not([class]) {
+  display: table;
+}
+
+.md-typeset table:not([class]) th {
+  min-width: 0;
+  background: none;
+  font-weight: 600;
+  border-bottom: 1px solid var(--ours-line);
+  padding: 0.4rem 0.6rem 0.4rem 0;
+}
+
+.md-typeset table:not([class]) td {
+  border-top: 0;
+  border-bottom: 1px solid var(--ours-line-soft);
+  padding: 0.45rem 0.6rem 0.45rem 0;
+  vertical-align: top;
+}
+
+.md-typeset table:not([class]) tbody tr:hover {
+  background: var(--ours-bg-sub);
+  box-shadow: none;
+}
+
+.md-typeset table:not([class]) td:first-child code {
+  white-space: nowrap;
+}
+
+/* Admonitions: a 1px box with a coloured left rule. */
+.md-typeset .admonition,
+.md-typeset details {
+  border: 1px solid var(--ours-line);
+  border-left: 3px solid var(--ours-link);
+  border-radius: 4px;
+  box-shadow: none;
+  font-size: 0.75rem;
+  background: var(--ours-bg);
+}
+
+.md-typeset .admonition > .admonition-title,
+.md-typeset details > summary {
+  background: none;
+  font-weight: 600;
+}
+
+.md-typeset .admonition > .admonition-title::before,
+.md-typeset details > summary::before {
+  background-color: var(--ours-link);
+}
+
+.md-typeset .admonition.warning {
+  border-left-color: var(--ours-warn);
+  background: var(--ours-warn-bg);
+}
+
+.md-typeset .warning > .admonition-title::before {
+  background-color: var(--ours-warn);
+}
+
+/* Footer: pager boxes on the page background. */
+.md-footer {
+  border-top: 1px solid var(--ours-line-soft);
+}
+
+.md-footer__inner {
+  gap: 0.6rem;
+}
+
+.md-footer__link {
+  border: 1px solid var(--ours-line);
+  border-radius: 6px;
+  padding: 0.6rem 0.8rem;
+  margin: 0.6rem 0;
+  opacity: 1;
+}
+
+.md-footer__link:hover {
+  border-color: var(--ours-link);
+  opacity: 1;
+}
+
+.md-footer-meta {
+  background: var(--ours-bg);
+  border-top: 1px solid var(--ours-line-soft);
+}
+
+/* Focus rings everywhere, not only where Material draws them. */
+:focus-visible,
+.md-typeset :focus-visible,
+.md-nav__link:focus-visible,
+.md-tabs__link:focus-visible {
+  outline: 2px solid var(--ours-link);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* Home page. */
+.ours-home .lead {
+  font-size: 0.9rem;
+  color: var(--ours-muted);
+}
+
+.ours-cols {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.6rem;
+}
+
+.ours-cols h3 {
+  margin: 0 0 0.4rem;
+  font-size: 0.8rem;
+}
+
+.md-typeset .ours-cols ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.md-typeset .ours-cols ul li {
+  margin: 0;
+  padding: 0.25rem 0;
+  border-bottom: 1px solid var(--ours-line-soft);
+}
+
+.ours-cols li span {
+  display: block;
+  color: var(--ours-faint);
+  font-size: 0.68rem;
+}
+
+.md-typeset .ours-small,
+.ours-small {
+  font-size: 0.68rem;
+  color: var(--ours-faint);
+}
+
+.ours-num td:not(:first-child),
+.ours-num th:not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Protocol overview filter and build.toml picker. */
+.ours-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  border: 1px solid var(--ours-line);
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 0.3rem 0;
+}
+
+.ours-seg button {
+  border: 0;
+  border-right: 1px solid var(--ours-line);
+  background: var(--ours-bg);
+  color: var(--ours-muted);
+  padding: 0.25rem 0.6rem;
+  font: inherit;
+  font-size: 0.7rem;
+  cursor: pointer;
+}
+
+.ours-seg button:last-child {
+  border-right: 0;
+}
+
+.ours-seg button[aria-pressed="true"] {
+  background: var(--ours-bg-sub);
+  color: var(--ours-fg);
+  font-weight: 500;
+}
+
+.ours-picker fieldset {
+  border: 0;
+  border-top: 1px solid var(--ours-line-soft);
+  margin: 0;
+  padding: 0.5rem 0;
+}
+
+.ours-picker legend {
+  font-weight: 600;
+  font-size: 0.7rem;
+  padding: 0 0 0.2rem;
+  font-family: var(--md-code-font-family);
+}
+
+.ours-picker label {
+  display: inline-flex;
+  gap: 0.3rem;
+  align-items: center;
+  margin: 0.15rem 0.8rem 0.15rem 0;
+  font-size: 0.72rem;
+  min-height: 1.4rem;
+  cursor: pointer;
+}
+
+.ours-picker input[type="checkbox"] {
+  accent-color: var(--ours-link);
+  width: 0.8rem;
+  height: 0.8rem;
+}
+
+.ours-picker .ours-no {
+  color: var(--ours-faint);
+}
+
+@media screen and (max-width: 44.9375em) {
+  .ours-cols {
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+
+  .md-typeset h1 {
+    font-size: 1.5rem;
+  }
+}

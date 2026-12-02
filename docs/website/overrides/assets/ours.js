@@ -1,0 +1,98 @@
+// The Russian site mirrors the English one under ru/; Material keeps the page only on the way
+// from the root site to a nested one, so the switch is done here in both directions.
+document.addEventListener("click", (event) => {
+  const link = event.target.closest("a.md-select__link[hreflang]");
+  if (!link || event.metaKey || event.ctrlKey) return;
+  const roots = [...document.querySelectorAll("a.md-select__link[hreflang]")]
+    .map((a) => a.href)
+    .sort((a, b) => b.length - a.length);
+  const here = roots.find((root) => location.href.startsWith(root));
+  if (!here) return;
+  event.preventDefault();
+  event.stopPropagation();
+  location.href = link.href + location.href.slice(here.length);
+}, true);
+
+const following = (element, selector) => {
+  for (let next = element.nextElementSibling; next; next = next.nextElementSibling) {
+    const found = next.matches(selector) ? next : next.querySelector(selector);
+    if (found) return found;
+  }
+  return null;
+};
+
+// The table after <div class="ours-filter" data-column="N" data-all="All"> gets buttons for the
+// values of its column N.
+document.querySelectorAll(".ours-filter").forEach((box) => {
+  const table = following(box, "table");
+  if (!table) return;
+  const column = Number(box.dataset.column);
+  const rows = [...table.tBodies[0].rows];
+  const value = (row) => row.cells[column].textContent.trim();
+  const values = [box.dataset.all, ...new Set(rows.map(value))];
+  const group = document.createElement("div");
+  group.className = "ours-seg";
+  group.setAttribute("role", "group");
+  values.forEach((name, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = name;
+    button.setAttribute("aria-pressed", String(index === 0));
+    button.onclick = () => {
+      group.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
+      rows.forEach((row) => { row.hidden = index !== 0 && value(row) !== name; });
+    };
+    group.append(button);
+  });
+  box.append(group);
+});
+
+// The build.toml block after <div class="ours-picker"> becomes a form: one checkbox per
+// true/false key, and the block shows the file with the choices made.
+document.querySelectorAll(".ours-picker").forEach((picker) => {
+  const code = following(picker, "pre code");
+  if (!code) return;
+  const lines = code.textContent.replace(/\n$/, "").split("\n");
+  const boxes = [];
+  let fieldset = null;
+  lines.forEach((line, index) => {
+    const section = line.match(/^\[([^\]]+)\]/);
+    if (section) {
+      fieldset = document.createElement("fieldset");
+      const legend = document.createElement("legend");
+      legend.textContent = section[1];
+      fieldset.append(legend);
+      picker.append(fieldset);
+      return;
+    }
+    const pair = line.match(/^([\w-]+) = (.*)$/);
+    if (!pair || !fieldset) return;
+    const [, key, value] = pair;
+    const add = (label, sub, on) => {
+      const element = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = on;
+      input.dataset.line = index;
+      if (sub) input.dataset.sub = sub;
+      element.append(input, label);
+      fieldset.append(element);
+      boxes.push(input);
+    };
+    if (/^(true|false)\b/.test(value)) add(key, null, value.startsWith("true"));
+    for (const [, sub, on] of value.matchAll(/([\w-]+) = (true|false)/g)) {
+      if (value.startsWith("{")) add(`${key}.${sub}`, sub, on === "true");
+    }
+  });
+  const render = () => {
+    const out = [...lines];
+    boxes.forEach((box) => {
+      const i = Number(box.dataset.line);
+      out[i] = box.dataset.sub
+        ? out[i].replace(new RegExp(`\\b${box.dataset.sub} = (true|false)`), `${box.dataset.sub} = ${box.checked}`)
+        : out[i].replace(/= (true|false)/, `= ${box.checked}`);
+    });
+    code.textContent = out.join("\n") + "\n";
+  };
+  picker.addEventListener("change", render);
+});

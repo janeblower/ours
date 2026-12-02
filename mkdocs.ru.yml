@@ -1,0 +1,96 @@
+# The Russian site, built into the `ru/` directory of the English one; see mkdocs.yml.
+INHERIT: mkdocs.yml
+site_url: https://janeblower.github.io/ours/ru/
+edit_uri: edit/master/docs/ru/
+docs_dir: docs/ru
+exclude_docs: |
+  /README.md
+  /architecture/debt.md
+not_in_nav: |
+  /usage/README.md
+
+theme:
+  language: ru
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Тёмная тема
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Светлая тема
+
+extra:
+  alternate:
+    - name: English
+      link: ../
+      lang: en
+    - name: Русский
+      link: ./
+      lang: ru
+
+plugins:
+  - search:
+      lang: [ru, en]
+
+nav:
+  - Начало:
+      - index.md
+      - Установка: usage/install.md
+      - Первый конфиг: usage/first-config.md
+      - Примеры: usage/examples/
+      - Переход с sing-box / Xray: usage/migration.md
+  - Руководства:
+      - Маршрутизация: usage/config/route/
+      - DNS:
+          - usage/config/dns/
+          - usage/config/adblock.md
+      - Подписки: usage/config/subscriptions/
+      - Панель: usage/dashboard.md
+      - Своя сборка: usage/build.md
+      - Неполадки: usage/troubleshooting.md
+      - Ограничения: usage/limitations.md
+  - Справочник:
+      - Конфигурация:
+          - usage/config/README.md
+          - Входящие: usage/config/inbounds.md
+          - Исходящие: usage/config/outbounds.md
+          - Группы: usage/config/groups.md
+          - Наборы правил: usage/config/rule-sets.md
+          - HTTP-клиенты: usage/config/http-clients.md
+          - Сертификаты: usage/config/certificate.md
+          - Журнал: usage/config/log.md
+          - Кэш: usage/config/cache.md
+          - NTP: usage/config/ntp.md
+          - Перезагрузка: usage/config/reload.md
+          - Runtime: usage/config/runtime.md
+          - Сетевые пространства имён: usage/config/network-namespaces.md
+      - Протоколы: usage/protocols/
+      - Транспорты: usage/transports/
+      - Общие блоки: usage/blocks/
+      - Инструменты:
+          - CLI: usage/cli.md
+          - Admin API: usage/config/admin.md
+  - Устройство:
+      - architecture/README.md
+      - architecture/layers.md
+      - architecture/data-path.md
+      - Ядро: architecture/kernel/
+      - Контракт модуля: architecture/contract/
+      - Конфигурация: architecture/config/
+      - Модули: architecture/modules/
+      - Крейты: architecture/crates/
+      - Библиотеки: architecture/libs/
+      - architecture/build.md
+      - Тестирование:
+          - architecture/testing.md
+          - architecture/testing/
+      - Как сделать: architecture/how-to/
+      - Отличия: architecture/differences/
