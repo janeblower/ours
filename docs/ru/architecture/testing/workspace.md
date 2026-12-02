@@ -22,16 +22,28 @@ python3 tests/run.py -- cargo test --workspace                   # финаль�
   ядра `tls` и смена ключей kTLS (`modules/system/tls/tests`, `modules/protocols/vless`,
   `modules/protocols/http`), и замеры стоимости (`bench_cost.rs` в `libs/net-info` и
   `modules/routing/router`). Запуск — `-- --ignored` (и `--exact <имя>` для одного).
-- Тесты `netns` в auto-nft и TUN помечены как `ignored`. Их нужно запускать
-  последовательно внутри отдельного netns с `OURS_NETNS_TESTS=1` — см. [auto-nft](../crates/auto-nft.md).
+- Тесты `netns` в auto-nft и TUN помечены как `ignored`; см. [тесты netns](#тесты-netns).
 - Cargo объединяет features всех членов workspace, поэтому `cargo test --workspace` проверяет
   их объединение; отдельные сочетания — `tests/features.py`.
 - Тесты бинарника (`app/ours/src/modules.rs`) сверяют `LIST` с модулями workspace и
   `requires` с зависимостями крейтов — см. [how-to: модуль](../how-to/module.md).
-  Интеграционные тесты `app/ours/tests/` запускают собранный бинарник:
+  Интеграционные тесты `app/ours/tests/` запускают собранный бинарник, например:
   `check.rs` (`check` не трогает кэш, проверяет `log.level`), `handover.rs` (два reload подряд
   передают слушающие сокеты), `mixed.rs` (SOCKS и HTTP на одном порту), `users.rs` (смена
-  пользователей без пересборки входа), `subscriptions.rs`, `fallback.rs`.
+  пользователей без пересборки входа), `docs.rs` (каждая полная конфигурация из `docs/usage` и
+  `examples/` проходит `check`).
+
+### Тесты netns
+
+`crates/auto-nft/tests/netns.rs` и `modules/protocols/tun/tests/netns.rs` меняют netfilter, интерфейсы и
+маршруты, поэтому идут только в собственном network namespace, последовательно и с `OURS_NETNS_TESTS=1`:
+
+```sh
+cargo test -p ours-auto-nft --test netns --no-run     # или -p ours-mod-tun
+unshare -rn sh -c 'ip link set lo up && OURS_NETNS_TESTS=1 "$1" --ignored --test-threads 1' sh /path/to/test-binary
+```
+
+Подставьте путь к исполняемому файлу из вывода Cargo.
 
 ## Clippy
 
@@ -40,8 +52,9 @@ python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 Уровень `clippy::all = warn` задан в `[workspace.lints.clippy]`; `-D warnings` делает
-предупреждения ошибкой. `ours-ktls-sys` вдобавок требует комментарий `// SAFETY:` у каждого
-`unsafe` (`undocumented_unsafe_blocks = "deny"`).
+предупреждения ошибкой. Workspace запрещает `unsafe_code`; крейты, которым он нужен (`ours-alloc`,
+`ours-sys`, `ours-ktls-sys`, `ours-tun-sys` и инструмент `allocs`), разрешают его и требуют комментарий
+`// SAFETY:` у каждого блока `unsafe` (`undocumented_unsafe_blocks = "deny"`).
 
 ## Слои: `tests/layers.py`
 
@@ -52,7 +65,7 @@ python3 tests/layers.py
 По `cargo metadata --no-deps` проверяет (подробно — [Слои](../layers.md)):
 
 - библиотеки `libs/` не зависят ни от одного крейта workspace вне `libs/` (включая dev);
-- `ours-api` зависит только от `libs/` и внешних `arc-swap`, `bytes`, `tokio`, `tracing`;
+- `ours-api` зависит только от `libs/` и внешних `arc-swap`, `tokio`, `tracing`;
 - `ours-kernel` — только от `ours-api`, `ours-config`, `ours-runtime` и `libs/`; `ours-runtime` — только от `ours-api` и `libs/`;
 - от `ours-kernel` зависят (обычной зависимостью) только крейты `app/`;
 - модули — ровно крейты `ours-mod-*` под `modules/`;
@@ -91,8 +104,8 @@ python3 tests/run.py -- python3 tests/features.py [--clippy]
 
 ## Сборка под MIPS
 
-Цель — роутеры на MT7621 (`mipsel`, 32 бита, без 64-битных атомиков). Проверяется сборкой
-бинарника:
+Цель — роутеры на MT7621 (`mipsel`, 32 бита, без 64-битных атомиков). Проверка — `cargo check`
+бинарника под эту цель:
 
 ```sh
 CC_mipsel_unknown_linux_musl=clang CFLAGS_mipsel_unknown_linux_musl=--target=mipsel-linux-musl \

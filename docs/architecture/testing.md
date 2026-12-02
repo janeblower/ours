@@ -9,19 +9,19 @@ What verifies the correctness of ours, where it lives and how to run it. Details
 |---|---|---|
 | Shared runner: log in `/tmp`, short summary | `tests/run.py` | [runner](testing/runner.md) |
 | Rust unit and integration tests | `src/`, `tests/` of every crate | [workspace](testing/workspace.md) |
-| Clippy, layers, feature sets, MIPS build | `tests/layers.py`, `tests/features.py` | [workspace](testing/workspace.md) |
+| Clippy, layers, feature sets, MIPS build (by hand) | `tests/layers.py`, `tests/features.py` | [workspace](testing/workspace.md) |
 | End-to-end scenarios in Docker against the reference | `tests/e2e/` | [e2e](testing/e2e.md) |
 | On-the-wire compatibility with sing-box | `tests/interop/` | [interop](testing/interop.md) |
 | Admin API and dashboard (Python and browser) | `tests/dashboard/` | [dashboard](testing/dashboard.md) |
 | Measurements and the kernel compatibility matrix | `janeblower/benchlab` | [benchmarks](testing/benchmarks.md) |
 | Dependencies: vulnerabilities (RustSec), licenses, duplicates, sources | `deny.toml`, `cargo deny check` | [below](#dependencies) |
-| Fuzzing | `libs/h2/fuzz`, `libs/srs/fuzz`, `libs/tls13/fuzz`, `libs/wire/fuzz`, `libs/wireguard/fuzz`, `modules/dns/dns/fuzz`, `modules/protocols/mux/fuzz` | [Libraries](libs/README.md), [dns](modules/dns.md), [mux](modules/mux.md) |
-| CI (disabled, manual runs) | `.github/workflows/ci.yml` | [below](#ci) |
+| Fuzzing | a `fuzz/` crate next to the code it tests | [Libraries](libs/README.md), [dns](modules/dns.md), [mux](modules/mux.md) |
+| CI | `.github/workflows/ci.yml` | [below](#ci) |
 
 ## Environment
 
 - The toolchain is pinned in `rust-toolchain.toml` (1.100.0, Clippy, rustfmt, the
-  `x86_64-unknown-linux-musl` target for E2E). The MIPS check requires nightly.
+  `x86_64-unknown-linux-musl` target for E2E). The [MIPS check](testing/workspace.md#the-mips-build) is run by hand and requires nightly.
 - `CARGO_TARGET_DIR` is optional: without it the build goes to `target/` in the repository root. If
   several working trees share one build directory, export it before any build: it
   determines which binary E2E mounts into the container and which binary the dashboard tests find
@@ -45,7 +45,8 @@ separately.
    the E2E scenarios relevant to the task.
 2. Once behaviour has settled — one final set: workspace tests, Clippy with `-D warnings`,
    `tests/layers.py`, `tests/features.py`, the MIPS check; the E2E scenarios on `ours` and on the reference.
-3. Check documentation with links and the diff, without a build.
+3. A change to documentation only needs no build: run `mkdocs build --strict` for both
+   languages (`mkdocs.yml`, `mkdocs.ru.yml`), which fails on a dead link, and read the diff.
 
 The full tool output goes to a log file, the terminal gets the result and the log path: that is what
 the [runner](testing/runner.md) is for.
@@ -74,6 +75,7 @@ decide whether it is compatible with the GPL and to add it to `allow`; the licen
 (`workflow_dispatch`). It checks formatting, builds the workspace, runs `cargo test --workspace`, Clippy,
 `tests/layers.py`, `tests/tracked.py`, the Python tests in `tests/` and the dashboard tests, builds a static musl
 binary, checks the build with the oldest supported Rust version (`rust-version`) and the aarch64 cross build,
+runs the tests on big-endian 32-bit PowerPC under qemu,
 checks dependencies against `deny.toml`, fuzzes and runs E2E on `ours` and `sing-box`.
 
 A pull request or a push to `master` does not fuzz: a short run finds next to nothing that a campaign of

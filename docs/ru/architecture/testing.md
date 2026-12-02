@@ -9,19 +9,19 @@
 |---|---|---|
 | Общий runner: лог в `/tmp`, краткая сводка | `tests/run.py` | [runner](testing/runner.md) |
 | Юнит- и интеграционные тесты Rust | `src/`, `tests/` каждого крейта | [workspace](testing/workspace.md) |
-| Clippy, слои, наборы features, сборка под MIPS | `tests/layers.py`, `tests/features.py` | [workspace](testing/workspace.md) |
+| Clippy, слои, наборы features, сборка под MIPS (вручную) | `tests/layers.py`, `tests/features.py` | [workspace](testing/workspace.md) |
 | Сквозные сценарии в Docker против эталона | `tests/e2e/` | [e2e](testing/e2e.md) |
 | Совместимость на проводе с sing-box | `tests/interop/` | [interop](testing/interop.md) |
 | Admin API и дашборд (Python и браузер) | `tests/dashboard/` | [dashboard](testing/dashboard.md) |
 | Замеры и матрица совместимости ядер | `janeblower/benchlab` | [benchmarks](testing/benchmarks.md) |
 | Зависимости: уязвимости (RustSec), лицензии, дубликаты, источники | `deny.toml`, `cargo deny check` | [ниже](#зависимости) |
-| Фаззинг | `libs/h2/fuzz`, `libs/srs/fuzz`, `libs/tls13/fuzz`, `libs/wire/fuzz`, `libs/wireguard/fuzz`, `modules/dns/dns/fuzz`, `modules/protocols/mux/fuzz` | [Библиотеки](libs/README.md), [dns](modules/dns.md), [mux](modules/mux.md) |
-| CI (отключён, запуск вручную) | `.github/workflows/ci.yml` | [ниже](#ci) |
+| Фаззинг | крейт `fuzz/` рядом с проверяемым кодом | [Библиотеки](libs/README.md), [dns](modules/dns.md), [mux](modules/mux.md) |
+| CI | `.github/workflows/ci.yml` | [ниже](#ci) |
 
 ## Окружение
 
 - Toolchain закреплён в `rust-toolchain.toml` (1.100.0, Clippy, rustfmt, target
-  `x86_64-unknown-linux-musl` для E2E). Проверка MIPS требует nightly.
+  `x86_64-unknown-linux-musl` для E2E). [Проверка MIPS](testing/workspace.md#сборка-под-mips) запускается вручную и требует nightly.
 - `CARGO_TARGET_DIR` необязателен: без него сборка идёт в `target/` в корне репозитория. Если
   несколько рабочих деревьев делят один каталог сборки, экспортировать его до любой сборки: от
   него зависит, какой бинарь E2E смонтирует в контейнер и какой бинарь найдут тесты дашборда
@@ -45,7 +45,8 @@ digest в `tests/e2e/Dockerfile`); расширения VLESS сверяются
    относящиеся к задаче E2E-сценарии.
 2. Когда поведение устоялось — один финальный набор: workspace-тесты, Clippy с `-D warnings`,
    `tests/layers.py`, `tests/features.py`, MIPS check; сценарии E2E на `ours` и на эталоне.
-3. Документацию проверять ссылками и diff, без сборки.
+3. Изменению только документации сборка не нужна: запустить `mkdocs build --strict` для обоих
+   языков (`mkdocs.yml`, `mkdocs.ru.yml`) — он падает на мёртвой ссылке — и прочитать diff.
 
 Полный вывод инструментов — в лог-файл, в терминал — итог и путь к логу: для этого и
 существует [runner](testing/runner.md).
@@ -74,6 +75,7 @@ cargo deny check
 (`workflow_dispatch`). Он проверяет форматирование, собирает workspace, гоняет `cargo test --workspace`, Clippy,
 `tests/layers.py`, `tests/tracked.py`, Python-тесты из `tests/` и тесты дашборда, собирает статический
 musl-бинарь, проверяет сборку самой старой поддерживаемой версией Rust (`rust-version`) и кросс-сборку aarch64,
+гоняет тесты на big-endian 32-битном PowerPC под qemu,
 проверяет зависимости по `deny.toml`, фаззит и проходит E2E на `ours` и `sing-box`.
 
 Pull request и push в `master` не фаззят: короткий прогон почти ничего не находит сверх того, что нашла

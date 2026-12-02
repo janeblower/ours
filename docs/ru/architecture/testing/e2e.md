@@ -93,4 +93,4 @@ network namespace своего user namespace — netfilter и маршрути�
 остатки после SIGKILL и их удаление стартом и `ours clean` (только ours: sing-box после SIGKILL
 тоже оставляет свою таблицу и правила).
 `PROXY=sing-box SING_BOX_BIN=<sing-box 1.14>` — тот же сценарий на эталоне; бинарь берётся,
-например, из образа `sbrs-e2e/sing-box` (`docker cp`).
+например, из образа `sbrs-e2e/sing-box`, который собирает `PROXY=sing-box tests/e2e/run.sh` (`docker cp`).

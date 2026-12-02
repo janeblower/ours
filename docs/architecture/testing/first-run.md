@@ -30,8 +30,7 @@ python3 tests/layers.py
 
 `tests/run.py` writes the full output to `/tmp/ours-check-*.log`, and to the terminal — the result
 (`passed/failed/ignored`) and the log path; see [runner](runner.md). The first `cargo test --workspace`
-from a clean clone takes about two and a half minutes on 12 cores, and `target/` after the whole set,
-including E2E, takes about 13 GB; while working, the tests of the affected crate are enough: `python3 tests/run.py -- cargo test -p <crate>`.
+from a clean clone takes a few minutes, and `target/` grows past 10 GB with E2E; while working, the tests of the affected crate are enough: `python3 tests/run.py -- cargo test -p <crate>`.
 
 The tree is formatted with rustfmt at its defaults: run `cargo fmt --all` before committing; CI
 checks it with `cargo fmt --all -- --check`.
@@ -42,8 +41,8 @@ checks it with `cargo fmt --all -- --check`.
 
 | What | Without it | How to enable |
 |---|---|---|
-| kTLS tests (`modules/system/tls`, `vless`) | skip themselves with the message ``skipping: the kernel module `tls` is not loaded`` | `sudo modprobe tls` |
-| Rust `netns` tests (auto-nft and TUN) | reported as ignored | a separate netns, `OURS_NETNS_TESTS=1` and `--ignored --test-threads 1`, see the [test command](../crates/auto-nft.md#tests) |
+| kTLS tests (`modules/system/tls`, `vless`) | skip themselves with the message ``skipping: `ktls` is unavailable``; with `OURS_EXPECT=ktls` they fail instead | `sudo modprobe tls` |
+| Rust `netns` tests (auto-nft and TUN) | reported as ignored | a separate netns, `OURS_NETNS_TESTS=1` and `--ignored --test-threads 1`, see the [test command](workspace.md#the-netns-tests) |
 | `#[ignore]`: network, kTLS key updates, measurements | are not run | `-- --ignored` |
 | `tests/e2e/netns/*.sh` (tun, wireguard, inbound, auto-nft) | — | unprivileged user namespaces; on Ubuntu 24.04 — `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0` |
 
@@ -90,7 +89,7 @@ python3 tests/run.py -- python3 tests/dashboard/test_demo.py
 
 ## CI
 
-`.github/workflows/ci.yml` repeats the mandatory set, the dashboard tests, the musl binary build and E2E
-on ours and the reference. It is disabled: it runs only manually (`workflow_dispatch`); how to enable it is
-in the comment at the top of the file. So commits have no green check mark; the state is confirmed by a
-local run.
+`.github/workflows/ci.yml` runs on pushes to `master`, on tags and on pull requests: the mandatory set,
+rustfmt, the dashboard tests, the musl build, cross builds, cargo-deny, a fuzz replay and E2E. A pull
+request runs E2E only when `tests/e2e_affected.py` says the change reaches the binary, or when it has the
+`e2e` label. Details are in [Checks](../testing.md#ci).

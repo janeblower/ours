@@ -30,8 +30,7 @@ python3 tests/layers.py
 
 `tests/run.py` пишет полный вывод в `/tmp/ours-check-*.log`, а в терминал — итог
 (`passed/failed/ignored`) и путь к логу; см. [runner](runner.md). Первый `cargo test --workspace`
-с чистого клона на 12 ядрах идёт около двух с половиной минут, а `target/` после всего набора,
-включая E2E, занимает около 13 ГБ; во время работы достаточно тестов затронутого крейта: `python3 tests/run.py -- cargo test -p <крейт>`.
+с чистого клона идёт несколько минут, а `target/` вместе с E2E вырастает больше 10 ГБ; во время работы достаточно тестов затронутого крейта: `python3 tests/run.py -- cargo test -p <крейт>`.
 
 Дерево отформатировано rustfmt с настройками по умолчанию: перед коммитом — `cargo fmt --all`;
 CI проверяет это `cargo fmt --all -- --check`.
@@ -42,8 +41,8 @@ CI проверяет это `cargo fmt --all -- --check`.
 
 | Что | Без него | Как включить |
 |---|---|---|
-| Тесты kTLS (`modules/system/tls`, `vless`) | пропускаются сами, с сообщением ``skipping: the kernel module `tls` is not loaded`` | `sudo modprobe tls` |
-| Rust-тесты `netns` (auto-nft и TUN) | помечены как `ignored` | отдельный netns, `OURS_NETNS_TESTS=1` и `--ignored --test-threads 1`, см. [команду запуска](../crates/auto-nft.md#тесты) |
+| Тесты kTLS (`modules/system/tls`, `vless`) | пропускаются сами, с сообщением ``skipping: `ktls` is unavailable``; с `OURS_EXPECT=ktls` вместо этого падают | `sudo modprobe tls` |
+| Rust-тесты `netns` (auto-nft и TUN) | помечены как `ignored` | отдельный netns, `OURS_NETNS_TESTS=1` и `--ignored --test-threads 1`, см. [команду запуска](workspace.md#тесты-netns) |
 | `#[ignore]`: сеть, смена ключей kTLS, замеры | не запускаются | `-- --ignored` |
 | `tests/e2e/netns/*.sh` (tun, wireguard, inbound, auto-nft) | — | непривилегированные user namespaces; на Ubuntu 24.04 — `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0` |
 
@@ -90,7 +89,7 @@ python3 tests/run.py -- python3 tests/dashboard/test_demo.py
 
 ## CI
 
-`.github/workflows/ci.yml` повторяет обязательный набор, тесты дашборда, сборку musl-бинаря и E2E
-на ours и эталоне. Он отключён: запускается только вручную (`workflow_dispatch`), как включить —
-в комментарии в начале файла. Зелёной галочки у коммитов поэтому нет; состояние подтверждается
-локальным прогоном.
+`.github/workflows/ci.yml` запускается на push в `master`, на теги и на pull request'ы: обязательный
+набор, rustfmt, тесты дашборда, сборка musl, кросс-сборки, cargo-deny, повтор fuzz-целей и E2E. В pull
+request'е E2E идёт, только если `tests/e2e_affected.py` решил, что изменение доходит до бинаря, или если
+у него есть метка `e2e`. Подробно — в [Проверках](../testing.md#ci).

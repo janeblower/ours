@@ -93,4 +93,4 @@ server, reload with a changed inbound (ours only), removal of the rules and the 
 leftovers after SIGKILL and their removal by a start and by `ours clean` (ours only: sing-box also leaves its table and rules
 after SIGKILL).
 `PROXY=sing-box SING_BOX_BIN=<sing-box 1.14>` — the same scenario on the reference; the binary can be taken,
-for example, from the `sbrs-e2e/sing-box` image (`docker cp`).
+for example, from the `sbrs-e2e/sing-box` image that `PROXY=sing-box tests/e2e/run.sh` builds (`docker cp`).

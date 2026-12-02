@@ -22,16 +22,28 @@ python3 tests/run.py -- cargo test --workspace                     # the final r
   kernel module and kTLS key updates (`modules/system/tls/tests`, `modules/protocols/vless`,
   `modules/protocols/http`), and cost measurements (`bench_cost.rs` in `libs/net-info` and
   `modules/routing/router`). Run with `-- --ignored` (and `--exact <name>` for one).
-- The auto-nft and TUN `netns` tests are ignored by default. Run them serially inside a separate
-  netns with `OURS_NETNS_TESTS=1`. See [auto-nft](../crates/auto-nft.md).
+- The auto-nft and TUN `netns` tests are ignored by default; see [the netns tests](#the-netns-tests).
 - Cargo unifies the features of all workspace members, so `cargo test --workspace` checks
   their union; individual combinations — `tests/features.py`.
 - The binary's tests (`app/ours/src/modules.rs`) compare `LIST` with the workspace modules and
   `requires` with the crates' dependencies — see [how-to: a module](../how-to/module.md).
-  The integration tests in `app/ours/tests/` run the built binary:
+  The integration tests in `app/ours/tests/` run the built binary, for example:
   `check.rs` (`check` does not touch the cache, checks `log.level`), `handover.rs` (two reloads in a row
   hand over listening sockets), `mixed.rs` (SOCKS and HTTP on one port), `users.rs` (changing
-  users without rebuilding the inbound), `subscriptions.rs`, `fallback.rs`.
+  users without rebuilding the inbound), `docs.rs` (every complete configuration in `docs/usage` and
+  `examples/` passes `check`).
+
+### The netns tests
+
+`crates/auto-nft/tests/netns.rs` and `modules/protocols/tun/tests/netns.rs` change netfilter, links and
+routes, so they run only in their own network namespace, serially and with `OURS_NETNS_TESTS=1`:
+
+```sh
+cargo test -p ours-auto-nft --test netns --no-run     # or -p ours-mod-tun
+unshare -rn sh -c 'ip link set lo up && OURS_NETNS_TESTS=1 "$1" --ignored --test-threads 1' sh /path/to/test-binary
+```
+
+Use the executable path printed by Cargo.
 
 ## Clippy
 
@@ -40,8 +52,9 @@ python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 The level `clippy::all = warn` is set in `[workspace.lints.clippy]`; `-D warnings` turns
-warnings into errors. `ours-ktls-sys` additionally requires a `// SAFETY:` comment on every
-`unsafe` (`undocumented_unsafe_blocks = "deny"`).
+warnings into errors. The workspace forbids `unsafe_code`; the crates that need it (`ours-alloc`,
+`ours-sys`, `ours-ktls-sys`, `ours-tun-sys` and the `allocs` tool) allow it and require a `// SAFETY:`
+comment on every `unsafe` block (`undocumented_unsafe_blocks = "deny"`).
 
 ## Layers: `tests/layers.py`
 
@@ -52,7 +65,7 @@ python3 tests/layers.py
 Using `cargo metadata --no-deps` it checks (in detail — [Layers](../layers.md)):
 
 - the `libs/` libraries do not depend on any workspace crate outside `libs/` (including dev);
-- `ours-api` depends only on `libs/` and the external `arc-swap`, `bytes`, `tokio`, `tracing`;
+- `ours-api` depends only on `libs/` and the external `arc-swap`, `tokio`, `tracing`;
 - `ours-kernel` — only on `ours-api`, `ours-config`, `ours-runtime` and `libs/`; `ours-runtime` — only on `ours-api` and `libs/`;
 - only `app/` crates depend (as a normal dependency) on `ours-kernel`;
 - modules are exactly the `ours-mod-*` crates under `modules/`;
@@ -91,8 +104,8 @@ With `--clippy`, `clippy -- -D warnings` instead of `check` in every combination
 
 ## The MIPS build
 
-The target is routers on MT7621 (`mipsel`, 32 bits, no 64-bit atomics). It is checked by building
-the binary:
+The target is routers on MT7621 (`mipsel`, 32 bits, no 64-bit atomics). It is checked by `cargo check` of
+the binary for that target:
 
 ```sh
 CC_mipsel_unknown_linux_musl=clang CFLAGS_mipsel_unknown_linux_musl=--target=mipsel-linux-musl \

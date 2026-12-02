@@ -44,21 +44,21 @@ It prints `DEMO …: http://127.0.0.1:<port>/#token=<token>`.
 
 ## Browser (`.mjs`)
 
-Run the live dashboard, rule editor and offline scenarios with one command. This starts headless
+`test_browser.py` runs three scenarios: `browser`, `diagram-edit` and `draft-offline`. It starts headless
 Chromium with a temporary profile and a fresh `ours` process for each scenario. It requires Node
 with built-in WebSocket support, Chromium and a built dashboard-enabled `ours` binary.
 
 The scenarios read and change the page through the names in `page.mjs` (`state`, `tab()`,
 `selectObject()`, `setSource()`…): they are installed before the page loads, over the modules the
-dashboard exposes as `window.ours`, and every write is applied to the DOM at once. The page is in
-Russian in the scenarios unless the browser already chose another language.
+dashboard exposes as `window.ours`, and every write is applied to the DOM at once. `page.mjs` sets the dashboard language to Russian
+(`dashboard-lang`) unless one is stored, because the scenarios check Russian texts.
 
 ```sh
 python3 tests/run.py -- python3 tests/dashboard/test_browser.py
 ```
 
 Set `CHROMIUM_BINARY` if Chromium is outside `PATH`. `OURS_BINARY` and `CARGO_TARGET_DIR` work
-as above. For scenarios that need other fixtures, start Chromium and the fixture manually.
+as above. The other scenarios are run by hand:
 
 1. Start headless Chromium with `--remote-debugging-port=18773` (the CDP address can be changed with
    `CDP_URL`, by default `http://127.0.0.1:18773/json`).
@@ -69,21 +69,21 @@ as above. For scenarios that need other fixtures, start Chromium and the fixture
 
 | Scenario | Against what | What it checks |
 |---|---|---|
-| `demo-browser.mjs` | `demo.py` with `example.yaml` | the demo label, the DNS rules block, TPROXY and five rule-sets, a layout without overlaps, changes are forbidden |
-| `direction-drag.mjs` | `demo.py` with `example.yaml` | the direction "inbound → rules → outbounds", refusals as actions, all edges, dragging the background with the mouse |
-| `diagram.mjs` | `demo.py --config tests/dashboard/diagram.yaml` | rules in the original order, rule blocks instead of aggregates, DNS hijack, fakeip, finals |
-| `browser.mjs` | a live `run -c <test_admin config> --dashboard` | the token removed from the address, the editor, a draft, preview → apply, connections and their trace, mobile width |
-| `basic-auth.mjs` | a live `run` with `admin.users` (`ADMIN_USER`/`ADMIN_PASSWORD`, by default `admin`/`secret`) | in a separate browser context: a Basic challenge on the page itself, answered through `Fetch.continueWithAuth` as from the login window, all requests with `Basic`, without `Bearer`; the token field is hidden; a token left in `sessionStorage` is not sent |
-| `graph-theme.mjs` | a live `run … --dashboard` | the block grid, a group to the left of/above its members, a selector choice, panning |
-| `diagram-edit.mjs` | a live `run … --dashboard` | editing rules and DNS servers as a draft, keyboard tabs and rule reordering, apply through the API, decline or confirm rollback |
-| `connections.mjs` | a live `run … --dashboard` with a long destination or outbound tag | the connections table at 1280 and 390 px without overflowing the panel; ~4350 connections (the `/api/v1/connections` response is padded through CDP `Fetch`): bounded rendering, focus during polling, searching by values, sorting, the detail in view |
-| `draft-offline.mjs` | a live `run … --dashboard` | no connection and a foreign token — the "no connection" status, Russian text, actions blocked; `beforeunload` and `confirm` with a changed draft, rollback does not touch the draft, "Undo edit" and "Reset draft"; with `OURS_PID` — a real stop of the process |
-| `texts.mjs` | a live `run … --dashboard`, the rule `domain_suffix: blocked.test` → `to: block`, two connections through SOCKS: an open one and one to `blocked.test:443` | server texts in Russian and without `{:?}`: the route check, preview changes, connection states; durations in `м`/`ч`/`д`, connection start, event times, the "event ↔ connection" links |
-| `first-open.mjs` | a live `run … --dashboard` without `admin.users` | in a separate context: without a token — only the login form with a `journalctl` hint, a wrong token is called wrong; `localhost` and another port (a tunnel) are accepted; a foreign `Host` on `/` — an HTML hint, on the API — `403` |
-| `phone.mjs` | a live `run … --dashboard` (applies a group member with a long tag) | 390 px: no section scrolls sideways, fields do not overflow the panel; the bottom tab bar does not hide the end of the page, the theme is in the «more» menu |
-| `graph-zoom.mjs` | a live `run … --dashboard` (a large config only as a draft) | 60 outbounds, 6 groups, 81 rules: fitting no smaller than 60 % from the inbounds, zooming with the wheel and pinch around a point, a long tag does not hide a rule condition; a small graph on a phone |
-| `graph-groups.mjs` | a live `run … --dashboard` (applies groups of eight members: `manual`, `delay` with `pick: 3` and `pick: 7`, probes — to the scenario's local HTTP server) | no more than five members, the chosen ones first and marked, "K more" expands and collapses (with the mouse and the keyboard), links of collapsed ones go from that row; zoom below 60 % by hand; zoom, position and expanded groups are not written to `localStorage` before leaving and survive `visibilitychange`/navigation, the position is bounded by the graph, for another graph — only the zoom; "Expand"/"Collapse"/`Esc`, focus on the button; 390 px without sideways scrolling |
-| `config-errors.mjs` | a live `run … --dashboard` | an error with a position — just one, line numbers in the editor, the link puts the cursor at the line and column, including from editing an object in the graph |
+| `demo-browser.mjs` | `demo.py` with `example.yaml` | the demo label, the DNS rules, a layout without overlaps, changes are forbidden |
+| `direction-drag.mjs` | `demo.py` with `example.yaml` | the direction of the graph, all edges, dragging the background |
+| `diagram.mjs` | `demo.py --config tests/dashboard/diagram.yaml` | rules in their order, DNS hijack, fakeip, finals |
+| `browser.mjs` | a live `run -c <test_admin config> --dashboard` | the editor, a draft, preview → apply, connections and their trace, mobile width |
+| `basic-auth.mjs` | a live `run` with `admin.users` (`ADMIN_USER`/`ADMIN_PASSWORD`, by default `admin`/`secret`) | Basic authentication instead of a token |
+| `graph-theme.mjs` | a live `run … --dashboard` | the block grid, group placement, a selector choice, panning |
+| `diagram-edit.mjs` | a live `run … --dashboard` | editing rules and DNS servers as a draft, apply, rollback |
+| `connections.mjs` | a live `run … --dashboard` with a long destination or outbound tag | the connections table at 1280 and 390 px and with ~4350 connections |
+| `draft-offline.mjs` | a live `run … --dashboard` | the "no connection" state and leaving a changed draft |
+| `texts.mjs` | a live `run … --dashboard`, the rule `domain_suffix: blocked.test` → `to: block`, two connections through SOCKS: an open one and one to `blocked.test:443` | server texts in Russian, durations and event links |
+| `first-open.mjs` | a live `run … --dashboard` without `admin.users` | the login form, accepted hosts and ports |
+| `phone.mjs` | a live `run … --dashboard` (applies a group member with a long tag) | no sideways scrolling at 390 px |
+| `graph-zoom.mjs` | a live `run … --dashboard` (a large config only as a draft) | fitting and zooming a large graph |
+| `graph-groups.mjs` | a live `run … --dashboard` (applies groups of eight members: `manual`, `delay` with `pick: 3` and `pick: 7`, probes — to the scenario's local HTTP server) | collapsed and expanded groups, the saved zoom and position |
+| `config-errors.mjs` | a live `run … --dashboard` | an error with a position leads to its line in the editor |
 
 - The dashboard asks for confirmation when leaving a page with a changed draft. A scenario
   that leaves the draft changed after keyboard or mouse input through CDP will delay the
