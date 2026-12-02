@@ -173,7 +173,13 @@ impl AnyTlsOutbound {
     async fn new_session(&self, metadata: &Metadata) -> io::Result<Arc<Session>> {
         let to_server = metadata.to_server(Network::Tcp, &self.server);
         let stream = self.dialer.stream(&to_server).await?;
-        let mut conn = match self.tls.connect(stream).await? {
+        // Over TCP, TLS 1.3 goes on in this crate's own stream rather than rustls's: it seals
+        // records in place and sends them in batches.
+        let conn = match stream {
+            Stream::Tcp(tcp) => self.tls.connect_tcp(tcp, true).await?,
+            stream => self.tls.connect(stream).await?,
+        };
+        let mut conn = match conn {
             Stream::Boxed(conn) => conn,
             conn => Box::new(conn),
         };
