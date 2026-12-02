@@ -35,11 +35,13 @@ implementation speaks plain HTTP only (`crates/http/tests/plaintext.rs`).
 ## Who uses it
 
 An optional dependency of the binary (the `subscriptions` feature) and of the modules `subscriptions`
-(`runtime`), `dns` (DoH), `router` (remote rule-sets), `group` (`probe`).
+(`runtime`), `dns` (DoH), `router` (remote rule-sets), `group` (`probe`), `adblock` (list downloads), `hysteria2`
+(masquerade).
 
 ## Tests
 
 `crates/http/tests/`: `client.rs` (through `direct` to a local server, HTTP and TLS, data in
 `crates/http/tests/data/`), `h2.rs` (against the server of the `h2` crate, version selection by ALPN, the `101` upgrade),
-`plaintext.rs` (without TLS), `network.rs` — 4 tests going to the internet, `#[ignore]`, run with
+`plaintext.rs` (without TLS), `stall.rs` (a download from a server that stops sending fails instead
+of waiting forever), `network.rs` — 4 tests going to the internet, `#[ignore]`, run with
 `--ignored`.

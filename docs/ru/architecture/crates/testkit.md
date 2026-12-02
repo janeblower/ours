@@ -31,10 +31,17 @@
   верного кадра и называет случай, на котором он паникует.
 - `forms::stream(reads, writes, capacity) -> (Stream, DuplexStream, Arc<Calls>)` — поток протокола
   в памяти, который читает в заданной форме буфера (`Pieces`, отклоняющий одно чтение после каждого
-  пятого куска, `Ranges` между пятибайтовыми заголовками или `Copy`) и пишет в заданной (`Owned`,
-  `Records` — каждая с `write_from` или без, или `Copy`); `Calls` считает вызовы каждой формы.
+  пятого куска, `Ranges` между пятибайтовыми заголовками или `Copy`) и пишет в заданной (`Owned { fill }`,
+  `Records { fill }` — `fill` говорит, заполняет ли поток сокет через `write_from`, — или `Copy`);
+  `Calls` считает вызовы каждой формы.
   `forms::raw(tcp)` — поток протокола над сокетом, сырой в обе стороны. Для теста релея по всем
   парам форм.
+- `skip_unless(capability, available)` — запускать ли тест, которому что-то нужно от окружения.
+  Без этого тест пропускается с сообщением ``skipping: `<capability>` is unavailable``; если
+  `OURS_EXPECT=<имена>` (через запятую) его называет, тест вместо этого паникует, чтобы сломанный
+  стенд не прошёл молча. Им пользуются тесты kTLS и zerocopy.
+- `transport` — общее для тестов транспортов и протоколов: `pair()` (два конца loopback-соединения
+  TCP), `echo`, `echo_server`, `exchange`, `round_trip` (обмены большими объёмами).
 
 YAML принимает flow-синтаксис JSON, поэтому короткая конфигурация пишется в строку:
 
@@ -43,12 +50,8 @@ let text = r#"{"outbounds": {"out": {"direct": null}}, "route": {"final": {"outb
 let options = ours_testkit::config(text.as_bytes(), &MODULES.decoders());
 ```
 
-Тесту одного входа (`shadowsocks`, `an_injected_stream_routes_without_a_listener`;
-`tcp_gets_through` в `trojan`, `tcp_gets_through_in_memory` в `vless`,
-`socks5_authentication_accepts_the_right_password_only` в `socks`; для датаграмм
-`one_udp_flow_carries_several_destinations` в `shadowsocks`,
-`injected_datagrams_go_where_the_inbound_sends_them` в `direct`) не нужны ни ядро, ни другие
-модули:
+Тесту одного входа не нужны ни ядро, ни другие модули (примеры: `tcp_gets_through` в `trojan`,
+`one_udp_flow_carries_several_destinations` в `shadowsocks`):
 
 ```rust
 let mut served = ours_testkit::serve(inbound);
@@ -66,10 +69,9 @@ let (conn, metadata, idle) = served.routed_packet().await;
 
 ## Кто использует
 
-Только как dev-зависимость: модули протоколов (`socks`, `http`, `shadowsocks`, `direct`, `trojan`,
-`vless`, `anytls`, `tuic`, `hysteria`, `hysteria2`), `router`, `group`, `ntp`, бинарник.
+Только как dev-зависимость: большинства модулей, `ours-kernel`, `ours-relay` и бинарника.
 
 ## Особенности
 
-Зависит от `bytes`, `ours-api`, `ours-bufpool` и `ours-native-config`; тесту остаётся самому подключить `ours-kernel` и
+Зависит от `bytes`, `ours-api`, `ours-bufpool`, `ours-native-config` и `tokio`; тесту остаётся самому подключить `ours-kernel` и
 нужные модули в `[dev-dependencies]`.

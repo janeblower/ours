@@ -35,11 +35,13 @@ TLS-клиенты строит фабрика, которую передаёт 
 ## Кто использует
 
 Необязательная зависимость бинарника (фича `subscriptions`) и модулей `subscriptions`
-(`runtime`), `dns` (DoH), `router` (remote rule-sets), `group` (`probe`).
+(`runtime`), `dns` (DoH), `router` (remote rule-sets), `group` (`probe`), `adblock` (загрузка списков), `hysteria2`
+(masquerade).
 
 ## Тесты
 
 `crates/http/tests/`: `client.rs` (через `direct` к локальному серверу, HTTP и TLS, данные в
 `crates/http/tests/data/`), `h2.rs` (против сервера крейта `h2`, выбор версии по ALPN, upgrade `101`),
-`plaintext.rs` (без TLS), `network.rs` — 4 теста в интернет, `#[ignore]`, запуск
+`plaintext.rs` (без TLS), `stall.rs` (загрузка с сервера, переставшего слать данные, падает, а не
+ждёт вечно), `network.rs` — 4 теста в интернет, `#[ignore]`, запуск
 `--ignored`.

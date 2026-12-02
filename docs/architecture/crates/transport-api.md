@@ -44,7 +44,7 @@ module, which only owns the point and the transport over QUIC
 
 ## Dependencies
 
-`ours-api`, `ours-codec`, `ours-json`, `ours-runtime` (the shard of a connection), `ours-tls-options`
+`ours-api`, `ours-clock`, `ours-codec`, `ours-json`, `ours-runtime` (the shard of a connection), `ours-tls-options`
 (`Leg`), `tokio`; with `quic` — `ours-quic`. Not `ours-config`: the crate reads no configuration
 itself (with `quic` it comes in through `ours-quic`, which does) (`tests/layers.py`, `CONFIG_READERS`).
 

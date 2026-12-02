@@ -37,7 +37,7 @@
 
 ## Почему в `crates/`
 
-Дозвон идёт через `ours_api::udp::UdpDialer`, который реализует `ours-mod-dial`, а общий код нужен трём модулям сразу. QUIC-части,
+Дозвон идёт через `ours_api::udp::UdpDialer`, который реализует `ours-mod-dial`, а код общий для трёх QUIC-протоколов и — ради TLS и типов — для `tls`, `transport`, `dns` и `xhttp`. QUIC-части,
 не знающие о прокси, — в [`ours-quinn-ext`](../libs/quinn-ext.md).
 
 ## Кто использует
@@ -48,8 +48,9 @@
 
 ## Особенности
 
-Зависит от `quinn`, `rustls`, `rand_core` + `getrandom`, `tokio`, `ours-api`, `ours-bufpool`, `ours-codec`,
-`ours-net-sys`, `ours-quinn-ext`, `ours-tls-options` (опции, которые берёт `QuicTls`).
+Зависит от `quinn`, `quinn-proto`, `rustls`, `ring`, `rand_core` + `getrandom`, `bytes`, `tokio`, `ours-api`,
+`ours-config`, `ours-runtime`, `ours-bufpool`, `ours-codec`, `ours-net-sys`, `ours-quinn-ext`, `ours-tls13`,
+`ours-tls-options` (опции, которые берёт `QuicTls`).
 
 ## Тесты
 

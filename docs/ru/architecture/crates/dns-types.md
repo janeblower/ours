@@ -25,15 +25,18 @@
 - `client` — опции запроса, кодирование client subnet (`Subnet`), форматирование записей и
   rcode — независимо от DNS-клиента.
 - `response` — придуманные ответы (`FixedResponse*` из `dns/client.go`): `status`, `addresses`.
+- `filter` — что модуль, фильтрующий запросы (adblock), даёт DNS-роутеру: `Filter`, опубликованный
+  как сервис `Hook`, и опции в точке `POINT` (`dns_filter`).
 
 ## Кто использует
 
-`ours-mod-dns`, `ours-mod-router`. В dev-зависимостях — `ours-kernel`, `ours-native-config`,
+`ours-mod-dns`, `ours-mod-router`, `ours-mod-adblock`. В dev-зависимостях — `ours-kernel`, `ours-native-config`,
 `ours-mod-rule-process`, `ui`.
 
 ## Особенности
 
-Зависит от `ours-api`, `ours-codec`, `ours-json`, `ours-dns-wire`, `ours-tls-options`.
+Зависит от `ours-api`, `ours-config`, `ours-route-api`, `ours-codec`, `ours-json`, `ours-clock`,
+`ours-dns-wire`, `ours-tls-options`.
 
 ## Тесты
 

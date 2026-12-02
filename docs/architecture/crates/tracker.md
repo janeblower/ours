@@ -10,10 +10,10 @@ English | [Русский](../../ru/architecture/crates/tracker.md)
   id: shards do not fight over one lock on every open and close.
 - An entry is created **before** the connection's task is started, not after routing
   (`register` → `Tracked`): the task's abort handle goes straight into the entry (`attach`), and reload
-  marks the entry itself. A connection costs exactly its entry — there is no separate "closer" next to it.
+  marks the entry itself. A tracked connection needs nothing beyond its entry: the abort handle lives in it, so no separate closer object is kept.
 - An entry is invisible to reconsideration and statistics until routing has filled in what it goes through
   (`routed`): reload must not judge a connection that is still being sniffed or resolved.
-- `Connection` — `is_closing`, `is_routed`, `close`; `for_each`, `len`.
+- `Connection` — `metadata`, `outbound`, `redirect`; `is_closing`, `close`. `Tracker::for_each`, `len`.
 - `Redirect`/`RedirectReceiver` — the channel through which reload hands a packet stream a new
   outbound. A TCP stream cannot be moved, it has no channel: reload closes it.
 - `observe` — optional (`enable_monitor`) bounded diagnostics: `Monitor`, `Counters`,

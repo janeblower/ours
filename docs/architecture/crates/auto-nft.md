@@ -30,28 +30,22 @@ Only the binary: `app/ours/src/auto_nft.rs` (the `auto-nft` feature, pulls in `t
 
 ## Why not a module
 
-The table is a property of the process, not of one configuration: the binary writes the capture set
-requested by the running configuration's rules at start, after reload and after a rule-set update, and
-removes it on exit, including on an error after start (`app/ours/src/auto_nft.rs`);
-`clean` removes leftovers after a crash — on the `ours clean` command and at `run` start (`clean_left`:
-only if the `inet ours` table is in place — routing table 100 may belong to the host too), if there is
-no other ours process in the network namespace (`app/ours/src/leftovers.rs`: every `run` holds
-the abstract Unix socket `ours/run/<pid>`, which the kernel closes on any death of the process, and
-`/proc/net/unix` shows only the sockets of its own namespace). The set needs the tproxy options (`ours-mod-tproxy`) and the router's rules (`ours_mod_router::bypass`)
-— hence the binary and not a module.
+- The table belongs to the process, not to one configuration, and the set needs both the tproxy
+  options (`ours-mod-tproxy`) and the router's rules (`ours_mod_router::bypass`). So the binary owns it.
+- The binary writes the capture set the running configuration's rules ask for at start, after a reload
+  and after a rule-set update. It removes the set on exit, including on an error after start
+  (`app/ours/src/auto_nft.rs`).
+- `clean` removes what a crashed process left: on `ours clean` and at `run` start (`clean_left`). At
+  start it runs only if the `inet ours` table is in place, since routing table 100 may belong to the
+  host, and only if no other ours process runs in the network namespace.
+- `app/ours/src/leftovers.rs` finds such a process: every `run` holds the abstract Unix socket
+  `ours/run/<pid>`, which the kernel closes however the process dies, and `/proc/net/unix` shows only
+  the sockets of its own namespace.
 
 ## Tests
 
 `crates/auto-nft/tests/netns.rs` — the table as the kernel holds it (`nft list table`), against
 the reference in `crates/auto-nft/tests/data/`. The tests change netfilter, so they run only in their own network
-namespace and with `OURS_NETNS_TESTS=1`:
-
-```sh
-cargo test -p ours-auto-nft --test netns --no-run
-unshare -rn sh -c 'ip link set lo up && OURS_NETNS_TESTS=1 "$1" --ignored --test-threads 1' sh /path/to/test-binary
-```
-
-Use the executable path printed by Cargo. For the TUN tests, use `-p ours-mod-tun` in the
-first step, then run the resulting binary in a separate netns.
+namespace and with `OURS_NETNS_TESTS=1`; the command is in [the netns tests](../testing/workspace.md#the-netns-tests).
 
 The end-to-end scenario without root is `tests/e2e/netns/auto-nft.sh`, see [E2E](../testing/e2e.md).

@@ -25,15 +25,18 @@ is moved here so that no module depends on another just for types.
 - `client` — query options, client subnet encoding (`Subnet`), formatting of records and
   rcode — independently of the DNS client.
 - `response` — made-up responses (`FixedResponse*` from `dns/client.go`): `status`, `addresses`.
+- `filter` — what a module that filters queries (adblock) gives the DNS router: a `Filter` published
+  as a `Hook` service and the options at `POINT` (`dns_filter`).
 
 ## Who uses it
 
-`ours-mod-dns`, `ours-mod-router`. In dev dependencies — `ours-kernel`, `ours-native-config`,
+`ours-mod-dns`, `ours-mod-router`, `ours-mod-adblock`. In dev dependencies — `ours-kernel`, `ours-native-config`,
 `ours-mod-rule-process`, `ui`.
 
 ## Specifics
 
-Depends on `ours-api`, `ours-codec`, `ours-json`, `ours-dns-wire`, `ours-tls-options`.
+Depends on `ours-api`, `ours-config`, `ours-route-api`, `ours-codec`, `ours-json`, `ours-clock`,
+`ours-dns-wire`, `ours-tls-options`.
 
 ## Tests
 

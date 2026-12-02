@@ -43,7 +43,7 @@ WebSocket, HTTP Upgrade, HTTP, gRPC, XHTTP): транспорт превраща
 
 ## Зависимости
 
-`ours-api`, `ours-codec`, `ours-json`, `ours-runtime` (шард соединения), `ours-tls-options`
+`ours-api`, `ours-clock`, `ours-codec`, `ours-json`, `ours-runtime` (шард соединения), `ours-tls-options`
 (`Leg`), `tokio`; с `quic` — `ours-quic`. Не `ours-config`: сам крейт конфигурацию не читает (с `quic` она приходит через `ours-quic`, который читает)
 (`tests/layers.py`, `CONFIG_READERS`).
 

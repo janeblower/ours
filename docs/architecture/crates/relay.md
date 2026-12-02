@@ -7,8 +7,10 @@ task, and the UDP flow table for inbounds with a shared socket.
 
 ## Streams
 
-- `relay_stream(a, b)` / `relay_stream_observed` — until both sides close; returns the
-  bytes in each direction (`Moved`). `_observed` updates the tracker's counters.
+- `relay_stream(a, b)` — until both sides close, or one has and the other stays idle for
+  `HALF_CLOSE_TIMEOUT`; returns the bytes each way.
+- `relay_stream_ended(a, b, counters, half_close)` → `Ended` — the same, also counting into the
+  tracker's `Counters` and telling which side closed first.
 - Each direction is joined in the kernel with splice ([`ours-net-sys`](../libs/net-sys.md))
   as soon as both of its ends are sockets the process does not need to look into: plain TCP,
   kTLS or a protocol that has finished framing. Until then copying goes through a pooled buffer
@@ -52,22 +54,27 @@ it reads and writes the former itself. One function, `route`, picks the path for
 | `Ranges` | ranges + zerocopy (`all`), else `writev` | ranges + vectored write | owned | ranges + vectored write | ranges + vectored write |
 | `Copy` | own + zerocopy | own + write | owned | own + write | own + write |
 
-"Own" is a pool buffer of the relay. "+ zerocopy" sends with MSG_ZEROCOPY whatever goes out in one
-send of `MIN_WRITE` (10 KiB) or more — the own buffer, the ranges in it, or up to 64 pieces — and with
-`writev` below that or when the socket refuses. Data sent so is left with the kernel until it reports
-the send complete: the buffer stays out of its pool (a piece keeps its allocation) and the next read
-takes a new one. Ranges and pieces go so only with `runtime.zerocopy: all` (or `OURS_ZEROCOPY=all`),
-the own buffer unless zerocopy is off ([`net-sys`](../libs/net-sys.md)). Only a plain socket is sent to
-so: every other writer frames, seals or encrypts into buffers of its own and sends those itself. With
-`all`, our TLS sends its record batches by zerocopy when it runs right on a plain socket (not with
-`unstable-ktls`); a protocol's raw socket is written through
-the protocol until splice, since some (Vision) write it themselves past their TLS. A `Pieces` reader that
-declines a read is read as `Copy`. Kernel TLS (`unstable-ktls`) adds `ReadForm::KernelTls`, spliced
-to a raw writer and read as ranges otherwise; the normal build has no such form.
+"Own" is a pool buffer of the relay. "+ zerocopy" sends with MSG_ZEROCOPY. A `Pieces` reader that
+declines a read is read as `Copy`.
+
+- When zerocopy applies: to one send of `MIN_WRITE` (10 KiB) or more — the own buffer, the ranges in
+  it, or up to 64 pieces — and only to a plain socket; smaller sends, and sends the socket refuses, go by
+  `writev`. Ranges and pieces go so only with `runtime.zerocopy: all` (or `OURS_ZEROCOPY=all`), the
+  own buffer unless zerocopy is off ([`net-sys`](../libs/net-sys.md)). Every other writer frames, seals
+  or encrypts into buffers of its own and sends those itself. With `all`, our TLS sends its record
+  batches by zerocopy when it runs right on a plain socket (not with `unstable-ktls`). A protocol's raw
+  socket is written through the protocol until splice, since some (Vision) write it themselves past
+  their TLS.
+- Buffer lifetime: data sent by zerocopy stays with the kernel until it reports the send complete. The
+  buffer stays out of its pool (a piece keeps its allocation), and the next read takes a new one.
+- Kernel TLS (`unstable-ktls`) adds `ReadForm::KernelTls`: spliced to a raw writer, read as ranges
+  otherwise. The normal build has no such form.
 
 ## Packets
 
-- `relay_packet` / `relay_packet_observed` — pumping datagrams between `PacketConn`s.
+- `relay_packet_ended(inbound, moved, idle, counters)` → `PacketEnded` — pumps datagrams until a side
+  fails or nothing moves for `idle`. `Moved` carries the outbound and the `RedirectReceiver` through
+  which a reload moves the flow to another outbound.
 - `udpnat::UdpNat` — flows from a socket that receives from many clients (tproxy): the first packet
   from a source opens a flow, which is routed like a connection; the following ones
   join it. `UdpNatConfig`: `mapping` — whether the destination address is part of the flow's
@@ -81,19 +88,22 @@ to a raw writer and read as ranges otherwise; the normal build has no such form.
 ## Who uses it
 
 `ours-mod-dispatch`, `ours-mod-direct`, `ours-proto` (`http-server`), `ours-mod-shadowsocks`,
-`ours-mod-tproxy`, `ours-mod-wireguard`;
+`ours-mod-tproxy`, `ours-mod-tun`, `ours-mod-wireguard`;
 dev — the `grpc` and `xhttp` transports.
 
 ## Specifics
 
-- Depends on `ours-api`, `ours-bufpool`, `ours-net-sys`, `ours-tracker`, `ours-codec`.
+- Depends on `ours-api`, `ours-bufpool`, `ours-net-sys`, `ours-runtime`, `ours-tracker`, `ours-codec`,
+  `bytes`.
 - The `unstable-ktls` feature (off by default) only enables the `splices_into_kernel_tls` and
   `copies_through_tls_in_the_process` tests (TLS in the kernel and in the process, with a KeyUpdate in
   the middle), which need `ours-mod-tls` from the dev dependencies.
 
 ## Tests
 
-12 unit tests in `src/` (splice, buffers, the NAT table). `tests/forms.rs` relays between every
+Unit tests in `src/` (splice, buffers, the NAT table). `tests/stream.rs` — a full side does not stall the
+other direction; `tests/copied.rs` — zerocopy on a route the kernel copies for turns itself off.
+`tests/forms.rs` relays between every
 pair of 17 kinds of stream (plain TCP, a raw protocol socket and the fakes of
 [`ours_testkit::forms`](testkit.md) for each read form × write form), random data both ways at once,
 and checks by the fakes' call counts that each pair took the path of the table; a failing pair is

@@ -16,7 +16,7 @@ JSON Schema формата.
   `Modules::decoders()`). Результат — `ours_api::config::Config`, который берёт ядро. Ошибки
   указывают строку и столбец YAML.
 - `entity.rs` — верхний уровень (`TOP_LEVEL`), inbounds, outbounds, groups, блоки сущностей
-  (`ENTITY_BLOCKS`: `tls`, `transport`, `dial`, `mux`, `reload`), `defaults`, сервера
+  (`ENTITY_BLOCKS`: `tls`, `transport`, `dial`, `listener`, `mux`, `reload`), `defaults`, сервера
   подписок; `rules.rs` — `route` и rule-sets; `dns.rs` — секция `dns` вокруг того, что читает
   её модуль; `tree.rs` — обход YAML-дерева со span'ами (`Map`, `Origin`, `Names`).
 - `edit.rs` — правка YAML-текста на месте: замена/перемещение объекта или элементов списка,
@@ -24,7 +24,7 @@ JSON Schema формата.
 - `schema.rs` — `json_schema(decoders)`: схема для редакторов (yaml-language-server). Каркас
   строит загрузчик, члены блоков — из таблиц полей `#[derive(Options)]` и частей, которые
   модули описывают `Provide::Schema`.
-- `view::runtime` — загруженная конфигурация для того, что её показывает (дашборд).
+- `runtime` (`view.rs`) — загруженная конфигурация для того, что её показывает (дашборд).
 - `is_native_path` — нативный ли файл по пути (бинарник так отбирает файлы `-c`/`-C`).
 
 ## Кто использует
@@ -34,13 +34,11 @@ JSON Schema формата.
 
 ## Особенности
 
-- Зависит только от `ours-api`, `ours-codec`, `ours-json`, `ours-yaml` — ни от ядра, ни от модулей:
+- Зависит только от `ours-api`, `ours-config`, `ours-codec`, `ours-json`, `ours-yaml` — ни от ядра, ни от модулей:
   что за секции и типы существуют, загрузчик узнаёт из `Decoders`.
-- Но список секций верхнего уровня задан руками: `TOP_LEVEL` и порядок разбора в
-  `crates/native-config/src/entity.rs`, `SECTIONS` в `crates/native-config/src/schema.rs`.
-  Новая секция требует правки здесь — см. [how-to: секция](../how-to/section.md).
-- Схема транспортов тоже собрана руками (`TRANSPORTS` в `schema.rs`, типы
-  `ours_api::options::V2Ray*Options`), а не из модулей транспортов.
+- Но список секций верхнего уровня задан руками: `TOP_LEVEL` в `entity.rs` (он же порядок
+  разбора) и список `parts` в `schema.rs`. Новая секция требует правки здесь — см.
+  [how-to: секция](../how-to/section.md).
 
 ## Тесты
 

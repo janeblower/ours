@@ -15,7 +15,7 @@
 - Модули живут внутри конфигурации и пересобираются при reload. API управляет самим reload
   (apply, rollback) и должен переживать его.
 - Что зависит от состава сборки (протоколы, подписки, лог), бинарник одалживает API через трейт
-  `Host` (`app/ui/src/lib.rs`): `modules`, `explain`, `events`, `load`, `subscriptions`,
+  `Host` (`app/ui/src/lib.rs`): `version`, `modules`, `explain`, `events`, `load`, `subscriptions`,
   `update_subscriptions`, `clients`, `prepare_log`, `reloaded`. Реализация — `Admin` в
   `app/ours/src/main.rs`.
 - Секция `admin` и её часть схемы всё же регистрируются так же, как у модуля: `ui::MODULE`
@@ -26,10 +26,11 @@
 
 ```toml
 default = ["api", "dashboard"]
-api = ["dep:ours-native-config"]   # loopback HTTP Admin API
-dashboard = ["api"]              # статика дашборда рядом с API
+api = ["dep:ours-native-config", "dep:subtle", "dep:ours-route-api", "dep:ours-tracker", "dep:argon2", "dep:base64", "dep:hmac", "dep:sha2"]
+dashboard = ["api", "dep:flate2"]
 ```
 
+`api` — HTTP Admin API на loopback, `dashboard` добавляет рядом статику дашборда.
 В бинарнике: `api = ["ui/api"]`, `dashboard = ["api", "ui/dashboard"]` (в `default`).
 Без `api` компилируется `app/ui/src/disabled.rs` — необитаемые заглушки тех же имён
 (`Request`, `Requests`, `State`, `listen`): бинарник собирается одинаково, а `--dashboard`
@@ -83,6 +84,7 @@ dashboard = ["api"]              # статика дашборда рядом с
 | `GET status` | версия API и сборки, ревизия, модули с API, `can_rollback`/`can_save`/`saved` |
 | `GET config` | текст, декодированная конфигурация (`ours_native_config::runtime`), объекты, граф |
 | `GET connections`, `groups`, `events` | живые ресурсы, которые дашборд опрашивает раз в 2 с; `config` — только при смене ревизии |
+| `GET metrics` | текст Prometheus (`ours_metrics::render`); единственный путь, который может читать роль `metrics` |
 | `GET subscriptions`, `POST subscriptions/update` | состояние подписок, загрузка в фоне |
 | `POST preview` | полная проверка сборщиком без открытия listener'ов и проб: план, влияние на соединения |
 | `POST apply`, `rollback` | reload на новый текст / на предыдущий |
@@ -94,16 +96,18 @@ dashboard = ["api"]              # статика дашборда рядом с
 | `GET clients`, `POST clients/{add,remove,export}` | модуль [`clients`](../modules/clients.md) через `Host::clients`: изменённый `config_file` бинарник пишет сам, и API применяет тот же YAML заново; изменённый YAML API применяет и сохраняет (`save`), если активная конфигурация была сохранена, иначе — предупреждение. Ответы с приватным ключом — только за токеном, как весь `/api/*` |
 | `<модуль>/<путь>` | `ours_api::admin::Admin`: запросы модулей (сейчас `adblock`) |
 
-Чего пока нет: потоковых ресурсов (соединения, журнал, трафик — только опрос), постраничной
-выдачи соединений, машинных кодов ошибок (только текст и HTTP-статус).
+Ресурсы опрашиваются, а не передаются потоком; `connections` не разбит на страницы; ошибка — текст и
+HTTP-статус.
 
 ## Кто использует
 
-Только бинарник `app/ours`. Зависимости: `ours-api`, `ours-kernel`, `ours-tracker`,
-`ours-json`, `ours-native-config` (необязательная, под `api`), `tokio`, `tracing`; под `api`
-также `argon2`, `hmac`, `sha2`, `base64` (RustCrypto, MIT OR Apache-2.0).
+Только бинарник `app/ours`. Зависимости: `ours-api`, `ours-kernel`, `ours-config`, `ours-codec`,
+`ours-clock`, `ours-runtime`, `ours-metrics`, `ours-json`, `tokio`, `tracing`; под `api` также
+`ours-native-config`, `ours-route-api`, `ours-tracker`, `subtle` и `argon2`, `hmac`, `sha2`, `base64`
+(RustCrypto, MIT OR Apache-2.0); под `dashboard` — `flate2`.
 
 ## Тесты
 
-Два юнит-теста в `src/`; основное — чёрный ящик и браузер в `tests/dashboard/`, см.
+Юнит-тесты в `src/`; интеграционные тесты в `app/ui/tests/`; fuzz-цели в `app/ui/fuzz/` (`request`,
+`credentials`, `accept_encoding`). Тесты чёрного ящика и браузерные — в `tests/dashboard/`, см.
 [Дашборд](../testing/dashboard.md).

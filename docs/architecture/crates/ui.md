@@ -15,7 +15,7 @@ in [usage](../../usage/README.md).
 - Modules live inside a configuration and are rebuilt on reload. The API drives reload itself
   (apply, rollback) and must survive it.
 - What depends on the build's composition (protocols, subscriptions, the log) the binary lends the API through the
-  `Host` trait (`app/ui/src/lib.rs`): `modules`, `explain`, `events`, `load`, `subscriptions`,
+  `Host` trait (`app/ui/src/lib.rs`): `version`, `modules`, `explain`, `events`, `load`, `subscriptions`,
   `update_subscriptions`, `clients`, `prepare_log`, `reloaded`. The implementation is `Admin` in
   `app/ours/src/main.rs`.
 - The `admin` section and its schema part are still registered the way a module's are: `ui::MODULE`
@@ -26,10 +26,11 @@ in [usage](../../usage/README.md).
 
 ```toml
 default = ["api", "dashboard"]
-api = ["dep:ours-native-config"]   # loopback HTTP Admin API
-dashboard = ["api"]              # dashboard static files next to the API
+api = ["dep:ours-native-config", "dep:subtle", "dep:ours-route-api", "dep:ours-tracker", "dep:argon2", "dep:base64", "dep:hmac", "dep:sha2"]
+dashboard = ["api", "dep:flate2"]
 ```
 
+`api` is the loopback HTTP Admin API, `dashboard` adds the dashboard static files next to it.
 In the binary: `api = ["ui/api"]`, `dashboard = ["api", "ui/dashboard"]` (in `default`).
 Without `api`, `app/ui/src/disabled.rs` is compiled — uninhabited stubs with the same names
 (`Request`, `Requests`, `State`, `listen`): the binary builds the same way, and `--dashboard`
@@ -83,6 +84,7 @@ taken out of the loop: `probe` takes the group's `Arc` from `dial_table` and wai
 | `GET status` | API and build version, revision, modules with an API, `can_rollback`/`can_save`/`saved` |
 | `GET config` | the text, the decoded configuration (`ours_native_config::runtime`), objects, the graph |
 | `GET connections`, `groups`, `events` | live resources the dashboard polls every 2 s; `config` — only when the revision changes |
+| `GET metrics` | Prometheus text (`ours_metrics::render`); the only path the `metrics` role may read |
 | `GET subscriptions`, `POST subscriptions/update` | subscription state, a download in the background |
 | `POST preview` | a full check by the builder without opening listeners or probes: the plan, the effect on connections |
 | `POST apply`, `rollback` | reload to a new text / to the previous one |
@@ -94,16 +96,18 @@ taken out of the loop: `probe` takes the group's `Arc` from `dial_table` and wai
 | `GET clients`, `POST clients/{add,remove,export}` | the [`clients`](../modules/clients.md) module through `Host::clients`: a changed `config_file` the binary writes itself, and the API applies the same YAML again; a changed YAML the API applies and saves (`save`) if the active configuration was saved, otherwise — a warning. Responses with a private key — only behind the token, like all of `/api/*` |
 | `<module>/<path>` | `ours_api::admin::Admin`: module requests (currently `adblock`) |
 
-What is not there yet: streaming resources (connections, the log, traffic — only polling), paginated
-output of connections, machine-readable error codes (only text and the HTTP status).
+Resources are polled, not streamed; `connections` is not paginated; an error is text plus the HTTP
+status.
 
 ## Who uses it
 
-Only the `app/ours` binary. Dependencies: `ours-api`, `ours-kernel`, `ours-tracker`,
-`ours-json`, `ours-native-config` (optional, under `api`), `tokio`, `tracing`; under `api`
-also `argon2`, `hmac`, `sha2`, `base64` (RustCrypto, MIT OR Apache-2.0).
+Only the `app/ours` binary. Dependencies: `ours-api`, `ours-kernel`, `ours-config`, `ours-codec`,
+`ours-clock`, `ours-runtime`, `ours-metrics`, `ours-json`, `tokio`, `tracing`; under `api` also
+`ours-native-config`, `ours-route-api`, `ours-tracker`, `subtle` and `argon2`, `hmac`, `sha2`, `base64`
+(RustCrypto, MIT OR Apache-2.0); under `dashboard`, `flate2`.
 
 ## Tests
 
-Two unit tests in `src/`; the main part is black-box and browser tests in `tests/dashboard/`, see
+Unit tests in `src/`; integration tests in `app/ui/tests/`; fuzz targets in `app/ui/fuzz/` (`request`,
+`credentials`, `accept_encoding`). The black-box and browser tests are in `tests/dashboard/`, see
 [Dashboard](../testing/dashboard.md).

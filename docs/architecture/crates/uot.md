@@ -17,13 +17,14 @@ addresses.
 
 ## Who uses it
 
-`ours-mod-socks`, `ours-proto` (`socks-server`), `ours-mod-anytls`, `ours-mod-tuic` (the outbounds'
+`ours-mod-socks`, `ours-proto` (`socks-server`), `ours-mod-anytls`, `ours-mod-tuic`, `ours-mod-shadowsocks` (the outbounds'
 `udp_over_tcp` option and the server side).
 
 ## Specifics
 
-Depends on `ours-api`, `ours-bufpool`, `tokio`.
+Depends on `ours-api`, `ours-bufpool`, `ours-wire`, `tokio`.
 
 ## Tests
 
-None of its own; it is checked by the tests of the modules that use it.
+No unit tests; fuzz targets in `fuzz/` (`packets`, `roundtrip`); the rest is checked by the tests of
+the modules that use it.

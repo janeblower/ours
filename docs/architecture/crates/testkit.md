@@ -32,9 +32,16 @@ English | [Русский](../../ru/architecture/crates/testkit.md)
 - `forms::stream(reads, writes, capacity) -> (Stream, DuplexStream, Arc<Calls>)` — a protocol
   stream in memory that reads in the given buffer form (`Pieces`, which declines one read after
   every fifth piece, `Ranges` between five-byte headers, or `Copy`) and writes in the given one
-  (`Owned`, `Records`, each with or without `write_from`, or `Copy`); `Calls` counts the calls of
+  (`Owned { fill }`, `Records { fill }` — `fill` says whether a socket fills the stream through
+  `write_from` — or `Copy`); `Calls` counts the calls of
   each form. `forms::raw(tcp)` — a protocol stream over a socket, raw both ways. For the relay's
   test of every pair of forms.
+- `skip_unless(capability, available)` — whether a test that needs something from the environment
+  runs. Without it the test is skipped with ``skipping: `<capability>` is unavailable``; if
+  `OURS_EXPECT=<names>` (comma-separated) lists it, the test panics instead, so a broken runner does
+  not pass silently. The kTLS and zerocopy tests use it.
+- `transport` — what transport and protocol tests share: `pair()` (two ends of a loopback TCP
+  connection), `echo`, `echo_server`, `exchange`, `round_trip` (bulk exchanges).
 
 YAML accepts JSON flow syntax, so a short configuration is written in a single line:
 
@@ -43,12 +50,8 @@ let text = r#"{"outbounds": {"out": {"direct": null}}, "route": {"final": {"outb
 let options = ours_testkit::config(text.as_bytes(), &MODULES.decoders());
 ```
 
-A test of an inbound alone (`shadowsocks`, `an_injected_stream_routes_without_a_listener`;
-`tcp_gets_through` in `trojan`, `tcp_gets_through_in_memory` in `vless`,
-`socks5_authentication_accepts_the_right_password_only` in `socks`; for datagrams
-`one_udp_flow_carries_several_destinations` in `shadowsocks`,
-`injected_datagrams_go_where_the_inbound_sends_them` in `direct`) needs neither the kernel nor
-other modules:
+A test of an inbound alone needs neither the kernel nor other modules (examples:
+`tcp_gets_through` in `trojan`, `one_udp_flow_carries_several_destinations` in `shadowsocks`):
 
 ```rust
 let mut served = ours_testkit::serve(inbound);
@@ -66,10 +69,9 @@ builds `Modules::new(LIST)` and a kernel instance `Instance::new(&options, &MODU
 
 ## Who uses it
 
-Only as a dev dependency: the protocol modules (`socks`, `http`, `shadowsocks`, `direct`, `trojan`,
-`vless`, `anytls`, `tuic`, `hysteria`, `hysteria2`), `router`, `group`, `ntp`, the binary.
+Only as a dev dependency: of most modules, `ours-kernel`, `ours-relay` and the binary.
 
 ## Specifics
 
-Depends on `bytes`, `ours-api`, `ours-bufpool` and `ours-native-config`; the test itself has to add `ours-kernel` and
+Depends on `bytes`, `ours-api`, `ours-bufpool`, `ours-native-config` and `tokio`; the test itself has to add `ours-kernel` and
 the needed modules to `[dev-dependencies]`.

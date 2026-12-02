@@ -37,7 +37,7 @@ an inbound accepts on.
 
 ## Why in `crates/`
 
-Dialing goes through `ours_api::udp::UdpDialer`, which `ours-mod-dial` implements, and the shared code is needed by three modules at once. The QUIC parts
+Dialing goes through `ours_api::udp::UdpDialer`, which `ours-mod-dial` implements, and the code is shared by the three QUIC protocols and, for TLS and types, by `tls`, `transport`, `dns` and `xhttp`. The QUIC parts
 that know nothing about proxying are in [`ours-quinn-ext`](../libs/quinn-ext.md).
 
 ## Who uses it
@@ -48,8 +48,9 @@ that know nothing about proxying are in [`ours-quinn-ext`](../libs/quinn-ext.md)
 
 ## Specifics
 
-Depends on `quinn`, `rustls`, `rand_core` + `getrandom`, `tokio`, `ours-api`, `ours-bufpool`, `ours-codec`,
-`ours-net-sys`, `ours-quinn-ext`, `ours-tls-options` (the options `QuicTls` takes).
+Depends on `quinn`, `quinn-proto`, `rustls`, `ring`, `rand_core` + `getrandom`, `bytes`, `tokio`, `ours-api`,
+`ours-config`, `ours-runtime`, `ours-bufpool`, `ours-codec`, `ours-net-sys`, `ours-quinn-ext`, `ours-tls13`,
+`ours-tls-options` (the options `QuicTls` takes).
 
 ## Tests
 

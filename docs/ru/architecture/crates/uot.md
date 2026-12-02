@@ -17,13 +17,14 @@
 
 ## Кто использует
 
-`ours-mod-socks`, `ours-proto` (`socks-server`), `ours-mod-anytls`, `ours-mod-tuic` (опция
+`ours-mod-socks`, `ours-proto` (`socks-server`), `ours-mod-anytls`, `ours-mod-tuic`, `ours-mod-shadowsocks` (опция
 `udp_over_tcp` исходящих и серверная сторона).
 
 ## Особенности
 
-Зависит от `ours-api`, `ours-bufpool`, `tokio`.
+Зависит от `ours-api`, `ours-bufpool`, `ours-wire`, `tokio`.
 
 ## Тесты
 
-Своих нет; проверяется тестами модулей, которые его используют.
+Юнит-тестов нет; fuzz-цели в `fuzz/` (`packets`, `roundtrip`); остальное проверяется тестами
+модулей, которые его используют.
