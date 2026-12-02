@@ -2,8 +2,6 @@ English | [Русский](../../ru/usage/config/README.md)
 
 # Configuration
 
-The [examples directory](../../../examples/) has standalone configurations for a local client, a SOCKS server and an explicit proxy with routing rules. Validate any of them with `ours check examples/client.yaml` using the corresponding filename.
-
 The ours configuration is one YAML file. It is a format of its own: the protocols are compatible
 with sing-box and Xray, but a sing-box JSON file is neither accepted nor converted. What maps to
 what is in [Migrating from sing-box](../migration.md).
@@ -27,8 +25,8 @@ route:
     outbound: direct
 ```
 
-Only the `route` section with the `final` field is required; without outbounds there is nothing
-for `final` to point to.
+Only `route.final` is required. Without outbounds, `final` can only be a built-in action such as
+`block`.
 
 ## Top-level sections
 
@@ -63,10 +61,10 @@ version: 1
 ```
 
 An optional top-level field: the format version the file is written for, currently `1`. Without it
-the file is read as version `1`, also after the format moves on, so an old file is brought to the
-current version rather than read as it. A version newer than the build understands is an error
+the file is treated as version `1`. When a newer format comes out, ours converts such a file to
+the newer format when it loads it. A version newer than the build understands is an error
 even before the rest of the file is parsed: ``configuration format version 2 is newer than this
-build reads (1): update ours``. How ours reads previous versions and previous section names is in
+build reads (1): update ours, …``. How ours reads previous versions and previous section names is in
 [Format migration](../migration.md#format-version-and-renames).
 
 ## Writing rules
@@ -95,7 +93,7 @@ are equivalent.
 
 | What | How it is written |
 |---|---|
-| Duration | A string with a unit: `300ms`, `30s`, `5m`, `1h30m`, `1d`. Units `ns`, `us`, `ms`, `s`, `m`, `h`, `d`. Negative durations are invalid. The unit is required everywhere: `timeout: 30` is an error |
+| Duration | A string with a unit: `300ms`, `30s`, `5m`, `1h30m`, `1d`. Units `ns`, `us`, `ms`, `s`, `m`, `h`, `d`. Negative durations are invalid. The unit is required: `timeout: 30` is an error (only `adblock` also takes a number of seconds) |
 | Address | One `host:port` string: `de.example.com:443`, `[2001:db8::1]:443`, `127.0.0.1:1080`. There are no `server` + `server_port` and `listen` + `listen_port` pairs |
 | List | A YAML list. For protocol fields and rule conditions a single value can be written without brackets: `port: 443` instead of `port: [443]`; a group's `members` is a list or a single `match:` element |
 
@@ -146,7 +144,9 @@ Which blocks a protocol takes is decided by its module: an extra block is an err
 [Protocols](../protocols/README.md).
 
 Where a block is chosen by a key (`transport`, `mux`, the kind of an upstream, a group's `rank`),
-the key specifies the kind. The presence of a `tls` block enables TLS. Other sections define their own flags, including `dns.cache.optimistic.enabled`, `dns.cache.disabled` and `log.disabled`.
+the key specifies the kind. A block is on when it is present, as
+`tls` is. Only a few fields switch something on or off explicitly: `dns.cache.optimistic.enabled`,
+`dns.cache.disabled`, `log.disabled`.
 
 ## References to entities
 
@@ -172,7 +172,7 @@ route:
 ```
 
 A string without a kind is always a built-in action, so an outbound named `block` is not confused
-with anything. A wrong kind is an error with a hint: `` `direct` is an outbound: use `outbound:
+with anything. A wrong kind is an error with a hint: `` `direct` is an outbound, use `outbound:
 direct` ``.
 
 Where only one kind of entity is possible, just the name is written: a group's `members`,
@@ -205,6 +205,9 @@ subscription servers: their membership changes, so there it is a warning.
 ```sh
 ours check -c config.yaml
 ```
+
+Ready-made configurations are in [examples](../../../examples/): `client.yaml`, `server.yaml`,
+`router.yaml`. Check one with `ours check examples/client.yaml`.
 
 For an editor there is a JSON Schema: `ours schema schema.json` (see
 [Command line](../cli.md#schema)).

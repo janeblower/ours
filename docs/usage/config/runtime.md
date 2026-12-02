@@ -33,7 +33,7 @@ The command line can replace the fields: `--cpus`, `--cpu-affinity`, `--shards`
 - Usually, the defaults. With `none` the system moves a shard off a CPU busy with something else:
   on a router the network card's interrupts are often handled on CPU 0.
 - `pin` — when you lay out the CPUs yourself, for example a separate CPU for interrupts and `cpus`
-  without it. On a bench with dedicated CPUs `pin` and `none` are the same in speed and CPU.
+  without it.
 - To limit ours to part of the machine: `cpus: [2, 3]`.
 
 `pin` with more shards than CPUs in `cpus` gives a warning: several shards share one CPU.
@@ -68,8 +68,8 @@ stream, 1 MiB per connection) and double them up to the protocol's maximums (8/2
 in flight, and so how much may pile up in memory on the reading side (and on the sender, if it is
 ours). `quic_window_budget` limits the total window growth of the connections of the whole process:
 a connection grows its window only while there is room in the budget, and returns what it took on
-close. Without a shared budget each shard has its own connection, and under a cut-down CPU
-(cgroup) they all grow to the maximum at the same time.
+close. Without a budget, every connection, one per shard or more, could grow to the maximum at
+once and use a lot of memory.
 
 The initial windows are not part of the budget: a connection works even with the budget exhausted,
 but no faster than 1 MiB per round trip allows. 16 MiB is enough for one connection for about
@@ -80,12 +80,10 @@ smaller one for a router with little memory.
 
 With `MSG_ZEROCOPY` the kernel sends from the process's own buffer instead of copying it into a
 freshly zeroed page, and the buffer stays with the kernel until the peer has acknowledged the data.
-`basic` sends so a whole buffer that a relay read itself into a plain TCP connection, and UDP
-batches. `all` also sends so data read in TLS records or in pieces (QUIC, HTTP/2, XHTTP) into a
-plain TCP connection and the records of ours' own TLS, with at most two sends in flight per
-connection. On a two-host bench with a real network card `all` was neither faster nor cheaper in CPU
-than `basic` and took a few MiB more memory per busy TLS connection, so it is off by default. `off`
-copies every send. The environment variable `OURS_ZEROCOPY` overrides the field: `0` for `off`,
+`basic`: plain-TCP relays of whole buffers, and UDP batches. `all` adds data from TLS records,
+QUIC, HTTP/2 and XHTTP, and ours' own TLS records (at most two sends in flight per connection).
+`all` costs a few MiB more memory per busy TLS connection and is usually no faster. `off` copies
+every send. The environment variable `OURS_ZEROCOPY` overrides the field: `0` for `off`,
 `all` for `all`.
 
 ## Reload

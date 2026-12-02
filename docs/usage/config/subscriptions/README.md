@@ -153,8 +153,9 @@ fields that replace the way of choosing set by the provider.
 
 ## References to servers and groups
 
-- A subscription server can be referenced only through a group: `to: {outbound: work/de-1}`,
-  `final`, `dial.detour` and `via` pointing to it are an error. In the `members` of groups and in
+- A subscription server cannot be a direct target: `to: {outbound: work/de-1}`, `final`,
+  `dial.detour` and `via` naming it are errors. Put it in a group (`members: [work/de-1]`) and
+  target the group. In the `members` of groups and in
   the `outbound` condition of DNS rules the servers are available, by name or by the pattern
   `work/*`.
 - A name or pattern that currently selects nothing gives a warning, not an error.
@@ -165,8 +166,8 @@ fields that replace the way of choosing set by the provider.
 
 ## Updates
 
-- At startup the servers are taken from the file or from `cache_file` (if [`cache`](../cache.md)
-  is enabled), without the network; then `remote` is downloaded.
+- At startup the servers are taken from the file or from the [`cache`](../cache.md) (if
+  enabled), without the network; then `remote` is downloaded.
 - If the set of servers changed, the configuration is rebuilt as on reload, with the
   [`reload`](../reload.md) policy. A failed download keeps the previous servers; the retry is after
   `min(update, 5m)`.

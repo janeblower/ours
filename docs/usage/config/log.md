@@ -55,5 +55,5 @@ What goes to the log:
   way as `SIGTERM` (the `auto_nft` interception is removed), with exit code 1 and a backtrace in
   the log. A backtrace of a connection panic needs `RUST_BACKTRACE=1`.
 
-With `--dashboard` the last 256 log records (not below the configured level) are visible in the
-Events section of the [Dashboard](../dashboard.md).
+With the dashboard on (`--dashboard` or `admin.listen`) the last 256 log records (not below the
+configured level) are visible in the Events section of the [Dashboard](../dashboard.md).

@@ -110,12 +110,13 @@ These ways choose by themselves, by probe results; a member cannot be chosen by 
 
 How the ways behave when nobody answers:
 
-- before the first probe, and while the choice is empty, `order` tries the first member that
-  supports the connection's network (TCP or UDP). If no member has passed `recovery` probes in a
-  row, the members that answered the last probe are chosen, in `members` order; while the choice
-  is empty, the probe is repeated every 5 seconds (or more often, if `interval` says so). This way
-  a short network failure does not leave the group without connectivity for `recovery` ×
-  `interval`;
+- `order`:
+    - before the first probe and while nothing is chosen, the first member that supports the
+      connection's network (TCP or UDP);
+    - if no member has passed `recovery` probes in a row, the members that answered the last
+      probe, in `members` order;
+    - while nothing is chosen, probes repeat every 5 seconds (or more often, if `interval` says
+      so).
 - `delay` and `stable` take the first `pick` members before the first probe, and if nobody
   answered, the first member that supports the connection's network (TCP or UDP).
 

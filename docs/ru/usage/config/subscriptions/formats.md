@@ -17,7 +17,7 @@
 ## Протоколы
 
 Серверы становятся выходами протоколов `vless`, `trojan`, `shadowsocks`, `socks`, `http`,
-`anytls`, `shadowtls`, `hysteria`, `hysteria2`, `tuic`. Сервер протокола, которого нет в этой
+`anytls`, `hysteria`, `hysteria2`, `tuic`. Сервер протокола, которого нет в этой
 сборке, пропускается с причиной `protocol … is not built in`.
 
 ### Ссылки

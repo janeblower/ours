@@ -50,10 +50,11 @@ not exist at all (`vmess`, `naive`, …) is ``unknown inbound type `vmess` ``.
 | `tls` | `http`, `mixed`, `trojan`, `vless`, `anytls`, `hysteria`, `hysteria2`, `tuic` |
 | `transport` | `trojan`, `vless` |
 | `mux` | `vless`, `trojan`, `shadowsocks` |
+| `listener` | all |
 | `reload` | all |
 
-The `dial` block is forbidden on an inbound: the listener's socket parameters are written in the
-protocol block. An extra block is the error ``inbound `x`: `socks` takes no `tls` block``.
+An inbound has no `dial` block: its socket parameters are in the [`listener`](../blocks/listen.md)
+block, next to the protocol block. An extra block is the error ``inbound `x`: `socks` takes no `tls` block``.
 
 Example: VLESS with TLS and WebSocket.
 
@@ -74,7 +75,7 @@ inbounds:
 ```
 
 Blocks: [tls](../blocks/tls.md), [transports](../transports/README.md), [mux](../blocks/mux.md),
-[reload](../blocks/reload.md).
+[listener](../blocks/listen.md), [reload](../blocks/reload.md).
 
 ## Inbound names
 

@@ -76,7 +76,8 @@ A URL the set is downloaded from: `remote: <url>` or a block with `url` and down
 | `initial_path` | A file with content for the first start, while nothing has been downloaded | |
 
 What the download goes through, in order: `http_client`, then `via`, then
-`route.default_http_client`, otherwise the outbound from `route.final`. `via` and `http_client`
+`route.default_http_client` (or, without it, the first client of `http_clients`), otherwise
+directly through the outbound of `route.final`. `via` and `http_client`
 together are an error.
 
 A downloaded set is saved in [`cache`](cache.md) if it is enabled. At startup the set is taken from
@@ -155,7 +156,7 @@ The shorthands `geosite: <x>` and `geoip: <x>` in `match` refer to the set `geos
 `geoip-<x>`; it still has to be declared in `rule_sets`.
 
 A file is read whole on every load, and a remote set keeps the whole downloaded `.dat` in
-`cache_file`. For many codes of one database a single `file` is more convenient, or converting to
+the [`cache`](cache.md). For many codes of one database a single `file` is more convenient, or converting to
 `.srs` in advance with `ours rule-set convert -t dat` ([Command line](../cli.md#rule-set)).
 
 ## Conditions inside a set
@@ -171,9 +172,8 @@ A file is read whole on every load, and a remote set keeps the whole downloaded 
 | `network_type` | The type of the current network |
 
 The descriptions are in [Conditions](route/conditions.md). There is nothing else in a set:
-`inbound`, `protocol`, `rule_set` inside a set are an error. `package_name*`, `wifi_*`,
-`network_is_*`, `network_interface_address`, `default_interface_address` are not supported: a set
-with them does not load.
+`inbound`, `protocol`, `rule_set` inside a set are an error, and so are sing-box's Android and
+Wi-Fi conditions.
 
 `rule_set_ip_cidr_match_source: true` in a rule that refers to a set makes the set's `ip_cidr`
 check the source IP.

@@ -18,7 +18,7 @@ stay in that case.
 ## Protocols
 
 Servers become outbounds of the `vless`, `trojan`, `shadowsocks`, `socks`, `http`, `anytls`,
-`shadowtls`, `hysteria`, `hysteria2`, `tuic` protocols. A server of a protocol that is not in this
+`hysteria`, `hysteria2`, `tuic` protocols. A server of a protocol that is not in this
 build is skipped with the reason `protocol … is not built in`.
 
 ### Links

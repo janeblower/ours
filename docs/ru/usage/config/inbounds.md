@@ -49,9 +49,11 @@ inbounds:
 | `tls` | `http`, `mixed`, `trojan`, `vless`, `anytls`, `hysteria`, `hysteria2`, `tuic` |
 | `transport` | `trojan`, `vless` |
 | `mux` | `vless`, `trojan`, `shadowsocks` |
+| `listener` | все |
 | `reload` | все |
 
-Блок `dial` у входа запрещён: параметры сокета слушателя пишутся в блоке протокола. Лишний блок —
+Блока `dial` у входа нет: параметры его сокета задаются в блоке [`listener`](../blocks/listen.md)
+рядом с блоком протокола. Лишний блок —
 ошибка ``inbound `x`: `socks` takes no `tls` block``.
 
 Пример: VLESS с TLS и WebSocket.
@@ -73,7 +75,7 @@ inbounds:
 ```
 
 Блоки: [tls](../blocks/tls.md), [транспорты](../transports/README.md), [mux](../blocks/mux.md),
-[reload](../blocks/reload.md).
+[listener](../blocks/listen.md), [reload](../blocks/reload.md).
 
 ## Имена входов
 
