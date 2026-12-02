@@ -180,6 +180,14 @@ html {
   font-weight: 600;
 }
 
+@media screen and (min-width: 76.25em) {
+  .md-nav--primary .md-nav__item--section .md-nav__item--section > .md-nav {
+    margin-left: 0.1rem;
+    padding-left: 0.6rem;
+    border-left: 1px solid var(--ours-line);
+  }
+}
+
 /* Typography. */
 .md-typeset h1 {
   color: var(--ours-fg);
