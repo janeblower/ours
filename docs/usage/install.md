@@ -3,8 +3,43 @@ English | [Русский](../ru/usage/install.md)
 # Installation and first run
 
 ours runs only on Linux: a build for any other target (macOS, Windows, BSD, Android) stops with an
-error from `ours-net-sys`. There are no prebuilt binaries yet (they will come with releases, once
-CI is enabled), so the binary is built from source.
+error from `ours-net-sys`. Prebuilt binaries are published with releases and installed by the
+installer below; otherwise the binary is built from source.
+
+## Installer
+
+On Linux x86_64 and aarch64 the quickest way is the interactive installer, run as root:
+
+```sh
+curl -fsSL https://janeblower.github.io/ours/install.sh | sh
+```
+
+It detects the system (Debian-based with systemd, or OpenWrt with procd), the architecture and
+the free space, and asks about each setting; Enter accepts the default in brackets: the
+architecture, the build (the UPX-compressed binary is the default when little space is free, as
+on an OpenWrt overlay), the version (`latest` or a tag), the binary path (`/usr/local/bin/ours`
+on Debian, `/usr/bin/ours` on OpenWrt), the configuration directory (`/etc/ours`) and whether to
+install and enable the service. After a summary it asks `Install? [Y/n]`. Without a terminal it
+accepts all defaults.
+
+The installer downloads the binary from the GitHub release, checks it against `SHA256SUMS`, and
+installs the [systemd unit](#running-as-a-service) or the procd script
+[`dist/openwrt/ours.init`](../../dist/openwrt/ours.init). An existing configuration is never
+overwritten; if there is none, it writes the one from [First run](#first-run) and checks it with
+`ours check`.
+
+| Flag | Meaning |
+|---|---|
+| `--yes` | Accept all defaults without asking |
+| `--arch x86_64\|aarch64` | Architecture |
+| `--upx`, `--plain` | UPX-compressed or plain binary |
+| `--version <tag>` | Release tag instead of the latest |
+| `--bin <path>`, `--conf-dir <dir>` | Binary path, configuration directory |
+| `--no-service` | Do not install the service |
+| `--uninstall` | Remove the binary and the service, keep the configuration |
+| `--purge` | With `--uninstall`: remove the configuration directory too |
+
+To read the script before running it, download `install.sh` and run `sh install.sh`.
 
 ## Requirements
 
