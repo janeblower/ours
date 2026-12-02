@@ -24,7 +24,7 @@ An entity (inbound/outbound) block decoded by the owner module of the point with
 | Point (owner) | Variants | How it is written |
 | --- | --- | --- |
 | `transport` (`transport`) | `ws`, `http`, `httpupgrade`, `grpc`, `xhttp` — the `transport-*` modules | `transport: { ws: {...} }` — the variant key |
-| `mux` (`mux`) | `h2mux`, `smux`, `yamux`, `inbound` | on an outbound — `mux: { smux: {...} }`; on an inbound — `mux: {...}` without variants (key `inbound`) |
+| `mux` (`mux`) | `h2mux`, `smux`, `yamux`, `xray` (feature `cool`), `inbound` | on an outbound — `mux: { smux: {...} }`; on an inbound — `mux: {...}` without variants (key `inbound`) |
 | `tls` (`tls`) | `inbound`, `outbound` | `tls: {...}` — without variants, the key is the side |
 | `dial` (`dial`) | `outbound` | `dial: {...}` |
 
@@ -53,8 +53,9 @@ The consumer gets it with a type check:
 
 `Provide::Condition(Entry)` is a shorthand for `Extension { point: "conditions", key:
 entry.key, value: &entry }` ([Rules and conditions](routing.md)). Currently `Extension` in explicit form
-is used by `router` for the `dns` condition in its own `conditions` point, by `transport` for `quic`
-and by `mux` for `smux-server` (trojan-go's smux server, `ours_api::mux::Sessions`).
+is used by `router` for the `dns` condition in its own `conditions` point, by `transport` for `quic`,
+by `mux` for `smux-server` (trojan-go's smux server, `ours_api::mux::Sessions`) and by `adblock`
+for `skip_adblock` in the `dns_filter` point of `dns`.
 
 A `Block` is a variant of its point too: `Extensions::get::<BlockDecoder>(block, key)` gives its
 decoder, so that a module builds the variant from options of its own (`shadowsocks` `v2ray-plugin`
@@ -64,7 +65,7 @@ decodes a `transport.ws` block it makes of `plugin_opts`).
 
 | Point | Owner | Extended by |
 | --- | --- | --- |
-| `transport` | `transport` | `transport-ws`, `transport-http`, `transport-httpupgrade`, `transport-grpc`, `transport-xhttp` |
+| `transport` | `transport` | `transport` itself (`quic`, feature `quic`), `transport-ws`, `transport-http`, `transport-httpupgrade`, `transport-grpc`, `transport-xhttp` |
 | `tls` | `tls` | `tls` itself (`inbound`, `outbound`) |
 | `mux` | `mux` | `mux` itself (and `smux-server`) |
 | `dial` | `dial` | `dial` itself (`outbound`) |

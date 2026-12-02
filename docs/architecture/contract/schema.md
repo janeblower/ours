@@ -32,6 +32,7 @@ block members so that an editor suggests names and catches extra ones.
 | `inbound::<T>()` | an inbound protocol block from the field table of `T`: without `listen_port` and the shared blocks; `bind_interface` → `interface`, `routing_mark` → `fwmark` (`listener`) |
 | `outbound::<T>()` | an outbound protocol block: without `server_port`, `tls`/`transport`/`multiplex` and the members of `DialerOptions`; `udp_over_tcp` is a nested block |
 | `fields_of::<T>(without)`, `table_names(table, without)` | field names from a `FieldTable` (`ours_codec::Fields`) |
+| `without(part, names)`, `replaced(part, remove, key, value)` | `part` without the members `names`; `part` with the members `remove` replaced by `key: value` |
 | `renamed(names, renames)` | rename, sort, remove duplicates |
 | `block(names)`, `with(names, blocks)` | an object of leaf members (any values) and nested blocks |
 | `object(properties)` | an object with exactly these members (`additionalProperties: false`), allows `null` (`key:` without a value) |
@@ -41,11 +42,11 @@ block members so that an editor suggests names and catches extra ones.
 | `rule(conditions, actions, targets)` | a rule: `match`, `do`, `to` |
 | `conditions(decoders, place)` | the schemas of conditions from the `conditions` point allowed in `Place::Route`/`Place::Dns` |
 
-Example (`modules/protocols/vless/src/lib.rs`):
+Example (`modules/protocols/anytls/src/lib.rs`):
 
 ```rust
 ours_api::Provide::Schema {
-    name: "inbounds.vless",
-    schema: |_| ours_config::schema::inbound::<options::VLESSInboundOptions>(),
+    name: "inbounds.anytls",
+    schema: |_| ours_config::schema::inbound::<options::AnyTLSInboundOptions>(),
 },
 ```

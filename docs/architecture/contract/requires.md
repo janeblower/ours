@@ -34,7 +34,7 @@ a point by name).
 | Check | Where | When |
 | --- | --- | --- |
 | `requires_are_listed(LIST)` in `const _: () = assert!(...)` | `app/ours/src/modules.rs` | compiling the binary: every `requires` is in `LIST` with the given set of features |
-| `Modules::new` | `crates/kernel/src/modules.rs` | start and the `the_list_is_sound` test: presence, a cycle, extending without requiring |
+| `Modules::new` | `crates/kernel/src/modules.rs` | start, and the binary's `the_list_is_sound` test (`app/ours/src/modules.rs`): presence, a cycle, extending without requiring |
 | `a_module_requires_the_modules_its_crate_depends_on` | `app/ours/src/modules.rs` | `cargo test`: a crate dependency ⇒ `requires` (by the `uses.rs` table from `build.rs`) |
 | `tests/features.py` | — | every feature and `default` minus one compile, so the const check passes in every combination |
 

@@ -18,7 +18,9 @@ The module decodes the section into its own type itself; the result lies in `Con
 key, and the module's unit or factory takes it back (`Build::section::<T>(key)`,
 `Blocks::get::<T>(key)`). `kind` is the component the whole section is, if it is one:
 `Decoders::decode_section` adds it to the decoded value as `whole(kind)`. A section of several
-components (`http_clients`, `dns`) gives `None` and names them in its parts. `Scope` gives the decoder knowledge of the rest of the configuration: entity kinds and names,
+components (`http_clients`, `dns`) gives `None` and names them in its parts.
+
+`Scope` gives the decoder knowledge of the rest of the configuration: entity kinds and names,
 references, selection by pattern, rule-sets, point extensions, warnings.
 
 A key may be a "path" inside a kernel section: `router` owns `route.rules` and
@@ -73,8 +75,10 @@ Provide::Check(fn(view: &dyn View) -> Result<(), Located>)
 Runs after everything has been decoded. `View` shows the inbounds and outbounds of other modules
 only through their decoded `Blocks` (`Seen`) and places in the text (`written`). `Located` is
 a message and spans (`first` — the earlier of two incompatible places). The first finding
-stops the check. Currently — `tproxy`: `auto_nft` on only one inbound, DNS listens
-where the redirection leads, no outbound marks sockets with the `auto_nft` bits.
+stops the check. Currently there are two: `tproxy` (`auto_nft` on only one inbound, DNS listens
+where the redirection leads, no outbound marks sockets with the `auto_nft` bits) and `tun`
+(`auto_redirect` on only one inbound, not together with `auto_nft`, no outbound marks its
+sockets).
 
 ## `RuleSet` — a rule-set source
 

@@ -60,7 +60,8 @@ Provide::Dispatcher(fn(routing: Routing, services: &mut Services) -> Arc<dyn Dis
 
 Снимок, по которому маршрутизируют: `rules`, `outbounds` по тегу, `default` (`route.final`
 или первый), `policies` (`Policies`: `reload.connections` и блоки `reload` inbound'ов и
-outbound'ов), `dns`, `host`, `inbounds` по тегу (для `inject` и `inject_packet`). Строит ядро
+outbound'ов), `dns`, `host`, `inbounds` по тегу (для `inject` и `inject_packet`), `veto` (сервис `Vetoes`: последнее слово
+модуля после правил), `half_close_timeout` (`route.tcp_half_close_timeout`). Строит ядро
 ([Экземпляр](../kernel/instance.md)); как применяются политики — [Reload](../kernel/reload.md).
 
 `UDP_TIMEOUT` (300 с) — таймаут пакетного потока, если inbound не задал свой.

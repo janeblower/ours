@@ -27,7 +27,7 @@ uses `get` and does without it.
 
 | Who publishes | When | Where it goes |
 | --- | --- | --- |
-| the kernel | at the beginning of every `build()` | `Arc<DialTable>`, `Arc<Extensions>` |
+| the kernel | at the beginning of every `build()` | `Arc<DialTable>`, `Arc<Extensions>`, `OwnMark`, `ours_clock::Clock`, `QuicWindowBudget` |
 | module units | `Unit::build`, in module order | the services of this configuration |
 | the dispatcher factory | once in `Instance::new` | the instance's services |
 
@@ -41,6 +41,7 @@ then those of the instance. The table of what modules publish — [Units and ser
 | Type | Provider | Who takes it |
 | --- | --- | --- |
 | `ours_api::DialTable` | the kernel | the `ntp`, `subscriptions` units |
+| `ours_config::dial::Dialers` (`publish`/`dialers`) | `dial` | outbounds with a `dial` block (`cx.dialer`), DNS transports, `subscriptions`, `adblock` |
 | `ours_api::Extensions` | the kernel | `router` rule-sets (`modules/routing/router/src/rule_set.rs`), `vless` (the transport over QUIC), `shadowsocks` (`v2ray-plugin`: the `ws` transport) |
 | `ours_tls_options::Tls` | `tls` | HTTP downloads: `router` remote rule-sets, `group` probes, `adblock`, `subscriptions`, the binary (`fetch`, `check --fetch`); TLS over streams: `http`, `mixed`, `anytls`, `trojan`, `vless`, `shadowtls`, `shadowsocks` (`v2ray-plugin`); `dns` (DoT, DoH), the `hysteria2` masquerade |
 | `ours_quic::tls::Factory` | `tls` (feature `quic`) | the QUIC protocols (`hysteria`, `hysteria2`, `tuic`), the QUIC transport (the variant `quic` of the point `transport`, for `vless`), `dns` (DoQ, DoH3) |

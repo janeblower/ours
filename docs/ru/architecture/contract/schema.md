@@ -32,6 +32,7 @@ type SchemaPart = fn(decoders: &Decoders) -> Value;
 | `inbound::<T>()` | протокольный блок inbound по таблице полей `T`: без `listen_port` и общих блоков; `bind_interface` → `interface`, `routing_mark` → `fwmark` (`listener`) |
 | `outbound::<T>()` | протокольный блок outbound: без `server_port`, `tls`/`transport`/`multiplex` и членов `DialerOptions`; `udp_over_tcp` — вложенный блок |
 | `fields_of::<T>(without)`, `table_names(table, without)` | имена полей из `FieldTable` (`ours_codec::Fields`) |
+| `without(part, names)`, `replaced(part, remove, key, value)` | `part` без членов `names`; `part`, в котором члены `remove` заменены на `key: value` |
 | `renamed(names, renames)` | переименовать, отсортировать, убрать дубли |
 | `block(names)`, `with(names, blocks)` | объект из листовых членов (любые значения) и вложенных блоков |
 | `object(properties)` | объект ровно с этими членами (`additionalProperties: false`), допускает `null` (`key:` без значения) |
@@ -41,11 +42,11 @@ type SchemaPart = fn(decoders: &Decoders) -> Value;
 | `rule(conditions, actions, targets)` | правило: `match`, `do`, `to` |
 | `conditions(decoders, place)` | схемы условий из точки `conditions`, допустимых в `Place::Route`/`Place::Dns` |
 
-Пример (`modules/protocols/vless/src/lib.rs`):
+Пример (`modules/protocols/anytls/src/lib.rs`):
 
 ```rust
 ours_api::Provide::Schema {
-    name: "inbounds.vless",
-    schema: |_| ours_config::schema::inbound::<options::VLESSInboundOptions>(),
+    name: "inbounds.anytls",
+    schema: |_| ours_config::schema::inbound::<options::AnyTLSInboundOptions>(),
 },
 ```

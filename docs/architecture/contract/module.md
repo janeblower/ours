@@ -36,6 +36,7 @@ take the same slot.
 | --- | --- |
 | `Inbound { key }` | `("inbounds", key)` |
 | `Outbound { key }` | `("outbounds", key)` |
+| `Endpoint { key }` | `("endpoints", key)` |
 | `RuleSets(_)` | `("rule_sets", "")` |
 | `Rules(_)` | `("rules", "")` |
 | `Dns(_)` | `("dns", "")` |

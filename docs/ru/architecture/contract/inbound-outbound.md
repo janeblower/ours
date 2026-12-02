@@ -18,12 +18,9 @@ Provide::Outbound { key: &'static str, decode: BlockDecoder, build: OutboundFact
 ([Точки и расширения](points.md)). Всё вместе — `Blocks` сущности; `Blocks::kind()` — ключ
 протокольного блока.
 
-Типовые декодеры в `ours_api::config`: `listener::<T>` (протокольный блок inbound:
-`listen: host:port` разбирается на `listen`/`listen_port`, родные имена слушателя, поля sing-box,
-заменённые действиями правил, — ошибка), `listener_with_users::<T>` (то же; `users` вне холодной
-формы — их смена идёт через `hot_changed` без пересборки),
-`dialer::<T>` (outbound: `server: host:port`, `udp_over_tcp` по присутствию, без членов блока
-`dial`).
+Типовые декодеры лежат в `ours_config` (`crates/config/src/blocks.rs`): `listener::<T>`,
+`listener_with_users::<T>` и `dialer::<T>`; что делает каждый — в
+[Добавить протокол](../how-to/protocol.md).
 
 Фабрики:
 

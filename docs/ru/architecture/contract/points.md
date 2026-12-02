@@ -24,7 +24,7 @@ Provide::Extension { point: "conditions", key: "dns", value: &X }  // вариа
 | Точка (владелец) | Варианты | Как пишется |
 | --- | --- | --- |
 | `transport` (`transport`) | `ws`, `http`, `httpupgrade`, `grpc`, `xhttp` — модули `transport-*` | `transport: { ws: {...} }` — ключ варианта |
-| `mux` (`mux`) | `h2mux`, `smux`, `yamux`, `inbound` | у outbound — `mux: { smux: {...} }`; у inbound — `mux: {...}` без вариантов (ключ `inbound`) |
+| `mux` (`mux`) | `h2mux`, `smux`, `yamux`, `xray` (feature `cool`), `inbound` | у outbound — `mux: { smux: {...} }`; у inbound — `mux: {...}` без вариантов (ключ `inbound`) |
 | `tls` (`tls`) | `inbound`, `outbound` | `tls: {...}` — без вариантов, ключ — сторона |
 | `dial` (`dial`) | `outbound` | `dial: {...}` |
 
@@ -53,8 +53,9 @@ inbound блока `dial` нет. Решение принимает загруз
 
 `Provide::Condition(Entry)` — сокращение для `Extension { point: "conditions", key:
 entry.key, value: &entry }` ([Правила и условия](routing.md)). Сейчас `Extension` в явном виде
-использует `router` для условия `dns` в своей же точке `conditions`, `transport` — для `quic`
-и `mux` — для `smux-server` (сервер smux trojan-go, `ours_api::mux::Sessions`).
+использует `router` для условия `dns` в своей же точке `conditions`, `transport` — для `quic`,
+`mux` — для `smux-server` (сервер smux trojan-go, `ours_api::mux::Sessions`) и `adblock` — для
+`skip_adblock` в точке `dns_filter` модуля `dns`.
 
 `Block` — тоже вариант своей точки: `Extensions::get::<BlockDecoder>(block, key)` даёт его декодер,
 чтобы модуль строил вариант из своих опций (`v2ray-plugin` у `shadowsocks` декодирует блок
@@ -64,7 +65,7 @@ entry.key, value: &entry }` ([Правила и условия](routing.md)). С
 
 | Точка | Владелец | Расширяют |
 | --- | --- | --- |
-| `transport` | `transport` | `transport-ws`, `transport-http`, `transport-httpupgrade`, `transport-grpc`, `transport-xhttp` |
+| `transport` | `transport` | сам `transport` (`quic`, feature `quic`), `transport-ws`, `transport-http`, `transport-httpupgrade`, `transport-grpc`, `transport-xhttp` |
 | `tls` | `tls` | сам `tls` (`inbound`, `outbound`) |
 | `mux` | `mux` | сам `mux` (и `smux-server`) |
 | `dial` | `dial` | сам `dial` (`outbound`) |

@@ -18,12 +18,9 @@ decodes the protocol block through `decode` (`fn(&Node) -> Result<Decoded>`); th
 ([Points and extensions](points.md)). All of it together is the entity's `Blocks`; `Blocks::kind()` is the key of
 the protocol block.
 
-Typical decoders in `ours_api::config`: `listener::<T>` (an inbound's protocol block:
-`listen: host:port` is split into `listen`/`listen_port`, native listener names, sing-box fields
-replaced by rule actions are an error), `listener_with_users::<T>` (the same; `users` outside the cold
-form — changing them goes through `hot_changed` without a rebuild),
-`dialer::<T>` (outbound: `server: host:port`, `udp_over_tcp` by presence, without the members of the
-`dial` block).
+Typical decoders are in `ours_config` (`crates/config/src/blocks.rs`): `listener::<T>`,
+`listener_with_users::<T>` and `dialer::<T>`; what each does is in
+[Add a protocol](../how-to/protocol.md).
 
 Factories:
 

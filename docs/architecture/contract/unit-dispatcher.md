@@ -60,7 +60,8 @@ to notify of the end.
 
 The snapshot used for routing: `rules`, `outbounds` by tag, `default` (`route.final`
 or the first one), `policies` (`Policies`: `reload.connections` and the `reload` blocks of inbounds and
-outbounds), `dns`, `host`, `inbounds` by tag (for `inject` and `inject_packet`). Built by the kernel
+outbounds), `dns`, `host`, `inbounds` by tag (for `inject` and `inject_packet`), `veto` (the `Vetoes` service: a module's last
+word after the rules), `half_close_timeout` (`route.tcp_half_close_timeout`). Built by the kernel
 ([Instance](../kernel/instance.md)); how the policies are applied — [Reload](../kernel/reload.md).
 
 `UDP_TIMEOUT` (300 s) — the packet stream timeout, if the inbound did not set its own.

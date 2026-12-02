@@ -24,7 +24,7 @@ pub const MODULE: ours_api::Module = ours_api::Module {
 
 | Kind | Document |
 | --- | --- |
-| `Inbound`, `Outbound`, `Blocks` | [Inbound and outbound](inbound-outbound.md) |
+| `Inbound`, `Outbound`, `Endpoint`, `Blocks` | [Inbound and outbound](inbound-outbound.md) |
 | `Point`, `Extension`, `Block` | [Points and extensions](points.md) |
 | `Section`, `Source`, `Check`, `RuleSet` | [Sections, sources, checks](sections.md) |
 | `Rules`, `RuleSets`, `Condition`, `Dns` | [Rules, rule-sets, conditions, DNS](routing.md) |
@@ -61,4 +61,8 @@ The decoded configuration (`ours_api::config`: `Config`, `Blocks`, `Decoded`, `D
 | `cache.rs` | `Cache`, `Store`, `SavedRuleSet`, `Journal` and `Snapshot` (a store written behind its owner): the cache file the `cache` module publishes for `dns`, `group`, `router` |
 | `memory.rs` | `set_purge`, `purge`: the binary installs its allocator's purge (`ours-alloc`), `router` calls it after building a rule-set |
 | `mux.rs` | `MuxClient`, `MuxServer`, `Session`, `Route` and the `mux` block's handles `Client`, `Server`: the multiplexers the `mux` module implements for `trojan`, `vless`, `shadowsocks` |
-| `options/` | shared option types |
+| `options.rs` | `DomainStrategy`, `DNSQueryType`, `ReloadPolicy`, `UDPNATBehavior`, `UDP_NAT_MAX`: option values the contract's traits name |
+| `admin.rs` | `Admin`, `Endpoints`: Admin API endpoints a module serves |
+| `detour.rs` | `detour`: an inbound's `detour` to another inbound |
+| `panic.rs` | what a panic ends: in a connection's task only that connection |
+| `task.rs` | `spawn`, `boxed`: spawning behind one future type |

@@ -24,7 +24,7 @@ pub const MODULE: ours_api::Module = ours_api::Module {
 
 | Вид | Документ |
 | --- | --- |
-| `Inbound`, `Outbound`, `Blocks` | [Inbound и outbound](inbound-outbound.md) |
+| `Inbound`, `Outbound`, `Endpoint`, `Blocks` | [Inbound и outbound](inbound-outbound.md) |
 | `Point`, `Extension`, `Block` | [Точки и расширения](points.md) |
 | `Section`, `Source`, `Check`, `RuleSet` | [Секции, источники, проверки](sections.md) |
 | `Rules`, `RuleSets`, `Condition`, `Dns` | [Правила, rule-set'ы, условия, DNS](routing.md) |
@@ -61,4 +61,8 @@ pub const MODULE: ours_api::Module = ours_api::Module {
 | `cache.rs` | `Cache`, `Store`, `SavedRuleSet`, `Journal` и `Snapshot` (хранилище, которое пишется вслед за владельцем): файл кеша, который модуль `cache` публикует для `dns`, `group`, `router` |
 | `memory.rs` | `set_purge`, `purge`: бинарь ставит очистку своего аллокатора (`ours-alloc`), `router` зовёт её после сборки rule-set |
 | `mux.rs` | `MuxClient`, `MuxServer`, `Session`, `Route` и ручки блока `mux` `Client`, `Server`: мультиплексоры, которые модуль `mux` реализует для `trojan`, `vless`, `shadowsocks` |
-| `options/` | общие типы опций |
+| `options.rs` | `DomainStrategy`, `DNSQueryType`, `ReloadPolicy`, `UDPNATBehavior`, `UDP_NAT_MAX`: значения опций, которые называют трейты контракта |
+| `admin.rs` | `Admin`, `Endpoints`: эндпоинты Admin API, которые обслуживает модуль |
+| `detour.rs` | `detour`: `detour` входа на другой вход |
+| `panic.rs` | что завершает паника: в задаче соединения — только это соединение |
+| `task.rs` | `spawn`, `boxed`: запуск задач за одним типом future |

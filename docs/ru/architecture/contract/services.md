@@ -27,7 +27,7 @@ impl Services {
 
 | Кто публикует | Когда | Куда попадает |
 | --- | --- | --- |
-| ядро | в начале каждого `build()` | `Arc<DialTable>`, `Arc<Extensions>` |
+| ядро | в начале каждого `build()` | `Arc<DialTable>`, `Arc<Extensions>`, `OwnMark`, `ours_clock::Clock`, `QuicWindowBudget` |
 | юниты модулей | `Unit::build`, в порядке модулей | сервисы этой конфигурации |
 | фабрика диспетчера | один раз в `Instance::new` | сервисы экземпляра |
 
@@ -41,6 +41,7 @@ rule-set'ов. Снаружи — `Instance::service::<T>()`: сначала с�
 | Тип | Поставщик | Кто берёт |
 | --- | --- | --- |
 | `ours_api::DialTable` | ядро | юниты `ntp`, `subscriptions` |
+| `ours_config::dial::Dialers` (`publish`/`dialers`) | `dial` | outbound'ы с блоком `dial` (`cx.dialer`), транспорты DNS, `subscriptions`, `adblock` |
 | `ours_api::Extensions` | ядро | rule-set'ы `router` (`modules/routing/router/src/rule_set.rs`), `vless` (транспорт поверх QUIC), `shadowsocks` (`v2ray-plugin`: транспорт `ws`) |
 | `ours_tls_options::Tls` | `tls` | HTTP-загрузки: remote rule-set'ы `router`, пробы `group`, `adblock`, `subscriptions`, бинарник (`fetch`, `check --fetch`); TLS над потоком: `http`, `mixed`, `anytls`, `trojan`, `vless`, `shadowtls`, `shadowsocks` (`v2ray-plugin`); `dns` (DoT, DoH), маскировка `hysteria2` |
 | `ours_quic::tls::Factory` | `tls` (фича `quic`) | протоколы QUIC (`hysteria`, `hysteria2`, `tuic`), QUIC-транспорт (вариант `quic` точки `transport`, для `vless`), `dns` (DoQ, DoH3) |

@@ -34,7 +34,7 @@
 | Проверка | Где | Когда |
 | --- | --- | --- |
 | `requires_are_listed(LIST)` в `const _: () = assert!(...)` | `app/ours/src/modules.rs` | компиляция бинарника: каждый `requires` есть в `LIST` при данном наборе features |
-| `Modules::new` | `crates/kernel/src/modules.rs` | старт и тест `the_list_is_sound`: наличие, цикл, расширение без требования |
+| `Modules::new` | `crates/kernel/src/modules.rs` | старт и тест бинарника `the_list_is_sound` (`app/ours/src/modules.rs`): наличие, цикл, расширение без требования |
 | `a_module_requires_the_modules_its_crate_depends_on` | `app/ours/src/modules.rs` | `cargo test`: зависимость крейта ⇒ `requires` (по таблице `uses.rs` из `build.rs`) |
 | `tests/features.py` | — | каждая feature и `default` без одной — компилируются, значит const-проверка проходит в каждой комбинации |
 
