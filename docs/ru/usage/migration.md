@@ -38,6 +38,8 @@ outbounds as mappings by name and the protocol as the key of its block; see docs
 | `type: logical`, `mode`, `rules`, `invert` | `match: {all: […]}`, `match: {any: […]}`, `match: {not: …}` |
 | `route.final: "proxy"`, иначе первый выход | `route.final: {outbound: proxy}` — обязателен |
 | `route.rule_set` | Секция [`rule_sets`](config/rule-sets.md) |
+| `route.default_domain_resolver` | Правило `dns.rules` с `match: {outbound: "*"}` — [Резолверы для выходов](config/dns/rules.md#резолверы-для-выходов) |
+| `route.geoip`, `route.geosite` | Встроенной базы нет; условия `geoip`/`geosite` ссылаются на rule-set'ы, в том числе из `geosite.dat`/`geoip.dat` ([формат `dat`](config/rule-sets.md#базы-v2rayxray-dat)) |
 | `dns.servers` списком, `type: tls` | `dns.upstreams` картой по именам, вид `dot` ([DNS](config/dns/README.md)) |
 | `clash_api`, `v2ray_api` | Свой Admin API и [дашборд](dashboard.md) |
 

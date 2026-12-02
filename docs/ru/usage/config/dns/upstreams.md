@@ -52,7 +52,7 @@ dns:
 | `dial` | сетевые | Параметры сокета — блок [dial](../../blocks/dial.md) (`interface`, `fwmark`, `connect_timeout`, …) |
 | `skip_adblock` | все | `true` — запросы к нему не фильтрует [`adblock`](../adblock.md#где-adblock-не-применяется); поле есть, только если модуль в сборке |
 
-`path`, `method` и `headers` — поля только [`https`](upstreams/https.md) и [`h3`](upstreams/h3.md).
+`path` и `headers` — поля [`https`](upstreams/https.md) и [`h3`](upstreams/h3.md), `method` — только `https`.
 
 `via` — способ доставки самого запроса, а не настройка выхода: upstream с `via: proxy` спрашивает
 сервер через `proxy`.

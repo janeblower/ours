@@ -39,6 +39,8 @@ inbound or outbound, `action` and `outbound` in a rule, a list instead of a mapp
 | `type: logical`, `mode`, `rules`, `invert` | `match: {all: […]}`, `match: {any: […]}`, `match: {not: …}` |
 | `route.final: "proxy"`, otherwise the first outbound | `route.final: {outbound: proxy}` — required |
 | `route.rule_set` | The [`rule_sets`](config/rule-sets.md) section |
+| `route.default_domain_resolver` | A `dns.rules` rule with `match: {outbound: "*"}`, see [Resolvers for outbounds](config/dns/rules.md#resolvers-for-outbounds) |
+| `route.geoip`, `route.geosite` | No built-in database; the `geoip`/`geosite` conditions refer to rule-sets, including ones from `geosite.dat`/`geoip.dat` ([the `dat` format](config/rule-sets.md#v2rayxray-databases-dat)) |
 | `dns.servers` as a list, `type: tls` | `dns.upstreams` as a mapping by name, kind `dot` ([DNS](config/dns/README.md)) |
 | `clash_api`, `v2ray_api` | Its own Admin API and [dashboard](dashboard.md) |
 

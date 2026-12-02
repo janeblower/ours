@@ -33,10 +33,8 @@ After `to` the rules are no longer checked.
 A name without a kind (`to: proxy`) is an error: the kind is written explicitly, `outbound:` or
 `group:`.
 
-For a connection that has already reached the process, `block` resets TCP (RST), and
-`block: drop` closes it without RST. In DNS with `auto_nft` the difference is this: for a domain
-all of whose paths lead to a refusal, with `block` the client gets a REFUSED answer, with
-`block: drop` no answer.
+With `auto_nft`, the refusal method also sets the DNS answer for a domain whose every route is a
+refusal, see [Fakeip and `auto_nft`](../dns/fakeip.md#fakeip-and-auto_nft).
 
 `block: reply` is accepted, but is not supported for TCP and UDP: TCP is reset (RST), the UDP flow
 is closed, and an error is written to the log.
@@ -44,8 +42,7 @@ is closed, and an error is written to the log.
 `to: bypass` makes sense together with `auto_nft` on a `tproxy` inbound: destinations for which all
 paths by the rules lead to `bypass` or to a plain `direct` are not brought into the process. If
 such a connection still reaches the process, the rule with `bypass` is skipped and the check goes
-on. With `final: bypass` such a connection goes directly: the loader adds a plain `direct` outbound
-named `bypass` for it.
+on. For `final: bypass`, see [`final`](README.md#final).
 
 ## `do` — intermediate actions
 
@@ -70,7 +67,7 @@ change: the connection goes where it was going.
 
 | Field | Meaning | Default |
 |---|---|---|
-| `protocols` | Which protocols to recognize: `tls`, `http`, `quic`, `dns`, `stun`, `bittorrent`, `dtls`, `ssh`, `rdp`, `ntp` | all |
+| `protocols` | Which protocols to recognize: `tls`, `http`, `quic`, `dns`, `stun`, `bittorrent`, `dtls`, `ssh`, `rdp`, `ntp` | all built in |
 | `timeout` | How long to wait for the first data | `300ms` |
 
 `dns` recognizes DNS queries both in TCP and in UDP.
@@ -100,7 +97,8 @@ Resolves the destination domain with the built-in DNS, so that the next rules wi
 | `client_subnet` | The subnet for EDNS Client Subnet |
 
 The upstream is not given here (a `server` field is an error): [`dns.rules`](../dns/rules.md)
-choose it by the `outbound` condition.
+choose it. The query carries the connection's inbound, source and domain and has no outbound, so
+`outbound` rules do not apply. If the name does not resolve, the connection is refused.
 
 ### Connection parameters: `options`
 
@@ -122,7 +120,6 @@ Sets the parameters with which the connection will be established once it gets a
 | `interfaces` | Through which networks to connect: a block `{strategy, type, fallback}`, like [`dial.interfaces`](../../blocks/dial.md#interfaces) |
 | `fallback_delay` | The pause before the fallback, a duration (`300ms`) |
 | `udp` | UDP of the connection: `timeout` — the idle time of a flow before it is closed; `connect` — a connected UDP socket; `disable_domain_unmapping` — do not substitute the domain back for the address in answers |
-| `tls` | `fragment: {packet, record, fallback_delay}` and `spoof: {sni, method}`, as in the outbound [`tls`](../../blocks/tls.md) block |
 | `reload` | The reload policy for such connections: `reroute_changed`, `keep`, `close`, see [`reload`](../reload.md) |
 
 The sing-box names (`override_address`, `udp_timeout`, `network_strategy`, `tls_fragment`, …) are
@@ -131,8 +128,8 @@ an error with a hint of where the field moved: `` `udp_timeout` is `udp.timeout`
 An empty `options` is an error. Several `do: options` in a row complement each other, and the last
 value of a field wins.
 
-`tls.fragment` and `tls.spoof` are accepted by the parser, but a configuration with them does not
-load: they are not implemented yet (`tls.fragment: not implemented yet`).
+`tls.fragment` (`packet`, `record`, `fallback_delay`) and `tls.spoof` (`sni`, `method`) are not
+supported: a configuration with them does not load.
 
 To make the parameters apply to one route only, put `do: options` immediately before the `to` rule
 with the same `match`, see [Rules](rules.md#do-options-before-to).

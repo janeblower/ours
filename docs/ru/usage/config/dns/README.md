@@ -22,7 +22,7 @@ outbounds:
 
 dns:
   upstreams:
-    local:
+    router:
       udp: 192.168.1.1
     remote:
       https: 1.1.1.1
@@ -31,11 +31,11 @@ dns:
     - match:
         outbound: "*"
       to:
-        upstream: local
+        upstream: router
     - match:
         domain_suffix: lan
       to:
-        upstream: local
+        upstream: router
   final:
     upstream: remote
   cache:
@@ -50,6 +50,9 @@ route:
   final:
     outbound: proxy
 ```
+
+Первое правило задаёт резолвер для серверов выходов, см.
+[Резолверы для выходов](rules.md#резолверы-для-выходов).
 
 ## Разделы
 
@@ -70,18 +73,16 @@ route:
 | `listen` | Адреса собственных DNS-слушателей |
 | `cache` | Кэш ответов, см. ниже |
 | `strategy` | Какие адреса возвращать при резолве для прокси: `prefer_ipv4`, `prefer_ipv6`, `ipv4_only`, `ipv6_only` |
-| `timeout` | Таймаут запроса к upstream'у |
+| `timeout` | Таймаут запроса к upstream'у; по умолчанию `10s` |
 | `client_subnet` | Подсеть EDNS Client Subnet для всех запросов: `203.0.113.0/24` или адрес |
 | `reverse_mapping` | Запоминать, какой домен дал какой адрес, чтобы соединения на этот адрес получали домен для правил `route` |
-
-Поля `servers` нет: upstream'ы — карта `upstreams` по именам.
 
 ## Кэш: `cache`
 
 | Поле | Смысл | По умолчанию |
 |---|---|---|
 | `capacity` | Сколько ответов хранить; меньше 1024 не бывает (`check` предупреждает) | 1024 |
-| `optimistic` | Отвечать устаревшей записью и обновлять её в фоне: `true` или блок `{enabled: true, timeout: 1d}` (сколько ещё можно отдавать устаревшее) | выкл. |
+| `optimistic` | Отвечать устаревшей записью и обновлять её в фоне: `true` или блок `{enabled: true, timeout: 1d}` (сколько ещё можно отдавать устаревшее; по умолчанию `3d`). Нужен кэш: с `disabled` или `disable_expire` — ошибка загрузки | выкл. |
 | `disabled` | Не кэшировать вовсе | `false` |
 | `disable_expire` | Не учитывать TTL: записи живут, пока их не вытеснят | `false` |
 

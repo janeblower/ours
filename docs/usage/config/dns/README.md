@@ -22,7 +22,7 @@ outbounds:
 
 dns:
   upstreams:
-    local:
+    router:
       udp: 192.168.1.1
     remote:
       https: 1.1.1.1
@@ -31,11 +31,11 @@ dns:
     - match:
         outbound: "*"
       to:
-        upstream: local
+        upstream: router
     - match:
         domain_suffix: lan
       to:
-        upstream: local
+        upstream: router
   final:
     upstream: remote
   cache:
@@ -50,6 +50,9 @@ route:
   final:
     outbound: proxy
 ```
+
+The first rule sets the resolver for outbound servers, see
+[Resolvers for outbounds](rules.md#resolvers-for-outbounds).
 
 ## Sections
 
@@ -70,18 +73,16 @@ route:
 | `listen` | Addresses of own DNS listeners |
 | `cache` | The answer cache, see below |
 | `strategy` | Which addresses to return when resolving for the proxy: `prefer_ipv4`, `prefer_ipv6`, `ipv4_only`, `ipv6_only` |
-| `timeout` | The timeout of a query to an upstream |
+| `timeout` | The timeout of a query to an upstream; `10s` by default |
 | `client_subnet` | The EDNS Client Subnet for all queries: `203.0.113.0/24` or an address |
 | `reverse_mapping` | Remember which domain gave which address, so that connections to that address get the domain for the `route` rules |
-
-There is no `servers` field: upstreams are the `upstreams` mapping by name.
 
 ## Cache: `cache`
 
 | Field | Meaning | Default |
 |---|---|---|
 | `capacity` | How many answers to keep; never less than 1024 (`check` warns) | 1024 |
-| `optimistic` | Answer with a stale record and refresh it in the background: `true` or a block `{enabled: true, timeout: 1d}` (how long a stale record may still be served) | off |
+| `optimistic` | Answer with a stale record and refresh it in the background: `true` or a block `{enabled: true, timeout: 1d}` (how long a stale record may still be served; `3d` by default). Needs the cache: with `disabled` or `disable_expire` it is a load error | off |
 | `disabled` | Do not cache at all | `false` |
 | `disable_expire` | Ignore the TTL: records live until they are evicted | `false` |
 

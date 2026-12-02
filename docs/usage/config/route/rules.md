@@ -35,9 +35,10 @@ Actions are in [Actions](actions.md), conditions in [Conditions](conditions.md).
 
 - Different conditions of one `match` must all hold (AND).
 - Several values of one condition need only one to match (OR): `port: [80, 443]`.
-- Conditions on the same attribute of the destination are combined with OR, as in sing-box: for
-  example, `domain_suffix` and `ip_cidr` in one `match` match if either of them matched. The same
-  goes for the pairs `source_ip_cidr`/`source_ip_is_private` and `port`/`port_range`.
+- Some conditions form groups combined with OR, as in sing-box: the destination address
+  (`domain*`, `ip_cidr`, `ip_is_private`), `source_ip_cidr`/`source_ip_is_private`,
+  `source_port`/`source_port_range` and `port`/`port_range`. For example, `domain_suffix` and
+  `ip_cidr` in one `match` match if either of them matched.
 
 ```yaml
 - match:
@@ -79,7 +80,8 @@ conditions are written inside it.
 
 Connection parameters (`do: options`, see [Actions](actions.md#connection-parameters-options)) can
 be applied to the route of one rule: write `do: options` and right after it a rule with `to` and
-the very same `match`. Such a pair is one rule:
+the very same `match`. Such a pair is one rule. Its `to` must be `outbound`, `group` or `bypass`;
+with `block` or `hijack-dns` it is a load error.
 
 ```yaml
 - match:

@@ -52,7 +52,7 @@ dns:
 | `dial` | network ones | Socket parameters, the [dial](../../blocks/dial.md) block (`interface`, `fwmark`, `connect_timeout`, …) |
 | `skip_adblock` | all | `true` means [`adblock`](../adblock.md#where-adblock-does-not-apply) does not filter queries to it; the field exists only if the module is in the build |
 
-`path`, `method` and `headers` are fields of [`https`](upstreams/https.md) and [`h3`](upstreams/h3.md) only.
+`path` and `headers` are fields of [`https`](upstreams/https.md) and [`h3`](upstreams/h3.md); `method` is a field of `https` only.
 
 `via` is how the query itself is delivered, not a setting of an outbound: an upstream with
 `via: proxy` asks the server through `proxy`.

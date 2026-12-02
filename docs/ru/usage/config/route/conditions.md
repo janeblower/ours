@@ -33,9 +33,9 @@
 | `port` | Порт назначения: `443` или `[80, 443]` |
 | `port_range` | Диапазон портов: `"1000:2000"`, `":1024"`, `"8000:"` |
 
-Домен назначения известен, если клиент сам прислал домен, если адрес взят из пула fakeip, если
-домен нашёл сниффинг, или если включён `dns.reverse_mapping`. Для соединения на голый IP без этого
-доменные условия ложны.
+Домен назначения известен, если клиент сам прислал домен, если адрес взят из пула fakeip, если домен
+нашёл сниффинг, или если включён `dns.reverse_mapping` и адрес пришёл в ответе встроенного DNS. Для
+соединения на голый IP без этого доменные условия ложны.
 
 IP назначения известен, если клиент прислал IP, или после действия
 [`do: resolve`](actions.md#резолв-resolve).
@@ -109,7 +109,7 @@ route:
 | `network_is_expensive`, `network_is_constrained` | Система не сообщает о лимитных сетях |
 | `package_name`, `package_name_regex` | Только Android |
 | `clash_mode` | Нет Clash API |
-| `interface_address`, `network_interface_address`, `default_interface_address` | Ещё не реализованы |
-| `preferred_by` | Ещё не реализовано |
+| `interface_address`, `network_interface_address`, `default_interface_address` | Не поддерживаются |
+| `preferred_by` | Не поддерживается |
 
 Поля `invert`, `type`, `mode`, `rules` — ошибка: логика пишется узлами `any`, `all`, `not`.

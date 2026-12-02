@@ -50,7 +50,7 @@ route:
 | `outbound: <имя>` | В выход |
 | `group: <имя>` | В группу |
 | `block` | Отказать |
-| `block: drop` / `block: reply` | Отказать указанным способом |
+| `block: drop` | Отказать молча |
 | `hijack-dns` | Ответить встроенным DNS |
 | `bypass` | Мимо прокси; дошедшее до процесса уходит напрямую |
 
@@ -58,18 +58,19 @@ route:
 маршрута, например загрузка rule-set'ов без `via`. `final: block` тоже отказывает и таким
 соединениям. Для `final: bypass` загрузчик добавляет простой выход `direct` с именем `bypass`
 (`bypass-1`, … если имя занято) и делает его выходом по умолчанию. Остальные значения работают
-как последнее правило без условий.
+как последнее правило без условий, а выходом по умолчанию тогда становится первый выход из
+`outbounds`.
 
 ## Прочие поля
 
 | Поле | Смысл |
 |---|---|
-| `find_process` | Определять процесс-владельца каждого соединения, даже если ни одно правило этого не требует (видно в дашборде). Условия `process_*`, `package_*`, `user` ищут процесс и без этого флага |
+| `find_process` | Определять процесс-владельца каждого соединения, даже если ни одно правило этого не требует (видно в дашборде). Условия `process_*`, `user`, `user_id` ищут процесс и без этого флага |
 | `find_neighbor` | То же для MAC-адреса и имени хоста источника (таблица соседей и аренда DHCP), которые нужны условиям `source_mac_address` и `source_hostname` |
-| `dhcp_lease_files` | Файлы аренды DHCP для `find_neighbor` и `local`-upstream'а с `neighbor_domain`; по умолчанию — известные пути dnsmasq/odhcpd |
+| `dhcp_lease_files` | Файлы аренды DHCP для `find_neighbor` и `local`-upstream'а с `neighbor_domain`; по умолчанию `/tmp/dhcp.leases`, `/var/lib/dhcp/dhcpd.leases`, `/var/lib/dhcpd/dhcpd.leases`, `/var/lib/kea/kea-leases4.csv`, `/var/lib/kea/kea-leases6.csv` (те, что есть) |
 | `auto_detect_interface` | Следить за интерфейсом по умолчанию и привязывать исходящие сокеты к нему |
 | `tcp_half_close_timeout` | Длительность, по умолчанию `60s`. Когда одна сторона TCP-соединения закончила передачу (FIN), другое направление продолжает пересылаться, но соединение закрывается, если по нему ничего не идёт дольше этого времени. Длинные молчаливые ответы на полузакрытый запрос (`ssh host cmd < /dev/null`) требуют большего значения, например `1h` |
-| `dial` | Как по умолчанию дозваниваются все сокеты ядра — выходы, DNS-upstream'ы, загрузка rule-set'ов: `interface`, `fwmark` (у сокетов без своей метки), `interfaces` — блок `{strategy, type, fallback}` как [`dial.interfaces`](../../blocks/dial.md#interfaces), стратегия требует `auto_detect_interface` или `dial.interface`; `fallback_delay`; `tcp` — блок `{congestion}`, алгоритм управления перегрузкой для сокетов без своего ([`dial.tcp.congestion`](../../blocks/dial.md#tcpcongestion)). Приоритет: свой `dial` выхода, затем [`outbounds.defaults.dial`](../outbounds.md), затем `route.dial` |
+| `dial` | Параметры сокетов по умолчанию, см. [ниже](#dial) |
 | `default_http_client` | Имя клиента из [`http_clients`](../http-clients.md), через который скачиваются rule-set'ы без своего клиента |
 | `override_android_vpn` | Принимается для совместимости; на Linux не действует, `check` предупреждает |
 
@@ -83,15 +84,23 @@ route:
   find_process: true
 ```
 
-## Чего в `route` нет
+### `dial`
 
-| Поле sing-box | Что вместо |
+Как по умолчанию дозваниваются все сокеты ядра: выходы, DNS-upstream'ы, загрузка rule-set'ов.
+
+| Поле | Смысл |
 |---|---|
-| `rule_set` | Секция верхнего уровня [`rule_sets`](../rule-sets.md) |
-| `default_domain_resolver` | Правило `dns.rules` с `match: {outbound: "*"}` — [Резолверы для выходов](../dns/rules.md#резолверы-для-выходов) |
-| `geoip`, `geosite` | Встроенной базы нет; условия `geoip`/`geosite` ссылаются на rule-set'ы, в том числе из `geosite.dat`/`geoip.dat` ([формат `dat`](../rule-sets.md#базы-v2rayxray-dat)) |
+| `interface` | Интерфейс, к которому привязывать сокет |
+| `fwmark` | Метка для сокетов без своей метки |
+| `interfaces` | Блок `{strategy, type, fallback}` как [`dial.interfaces`](../../blocks/dial.md#interfaces); стратегия требует `auto_detect_interface` или `dial.interface` |
+| `fallback_delay` | Как в блоке [`dial`](../../blocks/dial.md) |
+| `tcp.congestion` | Алгоритм управления перегрузкой для сокетов без своего ([`dial.tcp.congestion`](../../blocks/dial.md#tcpcongestion)) |
 
-Такие поля — ошибка загрузки с подсказкой.
+Приоритет: свой `dial` выхода, затем [`outbounds.defaults.dial`](../outbounds.md), затем
+`route.dial`.
+
+Поля sing-box `rule_set`, `default_domain_resolver`, `geoip` и `geosite` — ошибка загрузки с
+подсказкой, см. [Миграцию](../../migration.md).
 
 ## Проверка маршрута
 

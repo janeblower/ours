@@ -34,8 +34,9 @@ of".
 | `port_range` | A port range: `"1000:2000"`, `":1024"`, `"8000:"` |
 
 The destination domain is known if the client sent a domain itself, if the address was taken from
-the fakeip pool, if sniffing found the domain, or if `dns.reverse_mapping` is enabled. For a
-connection to a bare IP without any of these, domain conditions are false.
+the fakeip pool, if sniffing found the domain, or if `dns.reverse_mapping` is on and the address
+came from an answer of the built-in DNS. For a connection to a bare IP without any of these, domain
+conditions are false.
 
 The destination IP is known if the client sent an IP, or after the action
 [`do: resolve`](actions.md#resolving-resolve).
@@ -110,8 +111,8 @@ These sing-box conditions are known, but a configuration with them does not load
 | `network_is_expensive`, `network_is_constrained` | The system does not report metered networks |
 | `package_name`, `package_name_regex` | Android only |
 | `clash_mode` | There is no Clash API |
-| `interface_address`, `network_interface_address`, `default_interface_address` | Not implemented yet |
-| `preferred_by` | Not implemented yet |
+| `interface_address`, `network_interface_address`, `default_interface_address` | Not supported |
+| `preferred_by` | Not supported |
 
 The fields `invert`, `type`, `mode`, `rules` are an error: logic is written with the `any`, `all`,
 `not` nodes.

@@ -51,7 +51,7 @@ rule's `to`:
 | `outbound: <name>` | To an outbound |
 | `group: <name>` | To a group |
 | `block` | Refuse |
-| `block: drop` / `block: reply` | Refuse in the given way |
+| `block: drop` | Refuse silently |
 | `hijack-dns` | Answer with the built-in DNS |
 | `bypass` | Past the proxy; what reaches the process goes directly |
 
@@ -59,18 +59,18 @@ The outbound or group from `final` is also the default outbound: everything that
 a route goes through it, for example downloading rule-sets without `via`. `final: block` refuses
 such connections too. For `final: bypass` the loader adds a plain `direct` outbound named `bypass`
 (`bypass-1`, … if the name is taken) and makes it the default outbound. The other values work as a
-last rule without conditions.
+last rule without conditions; the default outbound is then the first outbound in `outbounds`.
 
 ## Other fields
 
 | Field | Meaning |
 |---|---|
-| `find_process` | Determine the owning process of every connection, even if no rule needs it (visible in the dashboard). The `process_*`, `package_*`, `user` conditions look up the process without this flag too |
+| `find_process` | Determine the owning process of every connection, even if no rule needs it (visible in the dashboard). The `process_*`, `user`, `user_id` conditions look up the process without this flag too |
 | `find_neighbor` | The same for the source's MAC address and host name (the neighbor table and DHCP leases), which the `source_mac_address` and `source_hostname` conditions need |
-| `dhcp_lease_files` | DHCP lease files for `find_neighbor` and for the `local` upstream with `neighbor_domain`; the known dnsmasq/odhcpd paths by default |
+| `dhcp_lease_files` | DHCP lease files for `find_neighbor` and for the `local` upstream with `neighbor_domain`; by default `/tmp/dhcp.leases`, `/var/lib/dhcp/dhcpd.leases`, `/var/lib/dhcpd/dhcpd.leases`, `/var/lib/kea/kea-leases4.csv`, `/var/lib/kea/kea-leases6.csv` (those that exist) |
 | `auto_detect_interface` | Watch the default interface and bind outgoing sockets to it |
 | `tcp_half_close_timeout` | A duration, `60s` by default. When one side of a TCP connection has finished sending (FIN), the other direction keeps being forwarded, but the connection is closed if nothing goes over it for longer than this. Long silent answers to a half-closed request (`ssh host cmd < /dev/null`) need a larger value, for example `1h` |
-| `dial` | How all sockets of the kernel dial by default — outbounds, DNS upstreams, rule-set downloads: `interface`, `fwmark` (for sockets without a mark of their own), `interfaces` — a block `{strategy, type, fallback}` like [`dial.interfaces`](../../blocks/dial.md#interfaces), and the strategy requires `auto_detect_interface` or `dial.interface`; `fallback_delay`; `tcp` — a block `{congestion}`, the congestion control algorithm for sockets without their own ([`dial.tcp.congestion`](../../blocks/dial.md#tcpcongestion)). Priority: the outbound's own `dial`, then [`outbounds.defaults.dial`](../outbounds.md), then `route.dial` |
+| `dial` | Default socket parameters, see [below](#dial) |
 | `default_http_client` | The name of a client from [`http_clients`](../http-clients.md) through which rule-sets without a client of their own are downloaded |
 | `override_android_vpn` | Accepted for compatibility; has no effect on Linux, `check` warns |
 
@@ -84,15 +84,23 @@ route:
   find_process: true
 ```
 
-## What `route` does not have
+### `dial`
 
-| sing-box field | What instead |
+How all sockets of the kernel dial by default: outbounds, DNS upstreams, rule-set downloads.
+
+| Field | Meaning |
 |---|---|
-| `rule_set` | The top-level section [`rule_sets`](../rule-sets.md) |
-| `default_domain_resolver` | A `dns.rules` rule with `match: {outbound: "*"}`, see [Resolvers for outbounds](../dns/rules.md#resolvers-for-outbounds) |
-| `geoip`, `geosite` | There is no built-in database; the `geoip`/`geosite` conditions refer to rule-sets, including ones from `geosite.dat`/`geoip.dat` ([the `dat` format](../rule-sets.md#v2rayxray-databases-dat)) |
+| `interface` | The interface to bind to |
+| `fwmark` | The mark for sockets without a mark of their own |
+| `interfaces` | A block `{strategy, type, fallback}` like [`dial.interfaces`](../../blocks/dial.md#interfaces); the strategy requires `auto_detect_interface` or `dial.interface` |
+| `fallback_delay` | As in the [`dial`](../../blocks/dial.md) block |
+| `tcp.congestion` | The congestion control algorithm for sockets without their own ([`dial.tcp.congestion`](../../blocks/dial.md#tcpcongestion)) |
 
-Such fields are a load error with a hint.
+Priority: the outbound's own `dial`, then [`outbounds.defaults.dial`](../outbounds.md), then
+`route.dial`.
+
+The sing-box fields `rule_set`, `default_domain_resolver`, `geoip` and `geosite` are a load error
+with a hint, see [Migration](../../migration.md).
 
 ## Checking a route
 

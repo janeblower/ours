@@ -8,15 +8,7 @@ DNS over QUIC.
 
 ## Поля
 
-| Поле | Смысл |
-|---|---|
-| `via` | Выход или группа, через которую идут запросы. Без него — напрямую |
-| `bootstrap` | Чем резолвить имя самого сервера — см. [`bootstrap`](../upstreams.md#bootstrap) |
-| `tls` | Настройки TLS — блок [tls](../../../blocks/tls.md) выхода |
-| `dial` | Параметры сокета — блок [dial](../../../blocks/dial.md) (`interface`, `fwmark`, `connect_timeout`, …) |
-| `skip_adblock` | `true` — запросы к нему не фильтрует [`adblock`](../../adblock.md#где-adblock-не-применяется); поле есть, только если модуль в сборке |
-
-Общие поля и `bootstrap` описаны в [Upstream'ах DNS](../upstreams.md).
+Общие поля (`via`, `bootstrap`, `tls`, `dial`, `skip_adblock`) описаны в [Upstream'ах DNS](../upstreams.md#поля-рядом-с-видом).
 
 ## Пример
 

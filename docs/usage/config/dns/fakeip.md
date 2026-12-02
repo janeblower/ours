@@ -76,12 +76,14 @@ after a restart, enable `cache.store: [fakeip]`, see [cache](../cache.md).
 
 ### Fakeip and `auto_nft`
 
-With `auto_nft` on a `tproxy` inbound (and `fakeip_for_direct: false`) a marked query may get the
-real address: if all possible routes of the domain by `route.rules` bypass the process (to a plain
-`direct` or `bypass`), the client gets the real answer with a TTL of no more than 60 seconds, and
-the traffic goes through the kernel without the proxy. If all routes lead to a refusal, the answer
-follows the refusal method (`block` gives REFUSED, `block: drop` no answer). More at the
-[tproxy protocol](../../protocols/README.md).
+This applies with `auto_nft` on a `tproxy` inbound and `fakeip_for_direct: false`.
+
+- If every route of the domain in `route.rules` bypasses the process (a plain `direct` or
+  `bypass`), the client gets the real address with a TTL of at most 60 seconds, and the kernel
+  carries the traffic.
+- If every route is a refusal, `block` answers REFUSED and `block: drop` does not answer.
+
+More in [tproxy](../../protocols/tproxy.md).
 
 ## Listeners: `listen`
 

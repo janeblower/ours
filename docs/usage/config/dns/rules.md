@@ -38,11 +38,13 @@ dns:
 - **Client queries** — from connections sent to `to: hijack-dns`, and from the own listeners
   [`dns.listen`](fakeip.md#listeners-listen).
 - **Internal queries** — the proxy itself resolves a name: an outbound's server, a destination
-  domain, `do: resolve`, addresses for group probes and for downloads of rule-sets and
-  subscriptions.
+  domain, addresses for group probes and for downloads of rule-sets and subscriptions.
 
 Both kinds go through one list of rules. Conditions on the inbound and the source (`inbound`,
 `source_*`) match only client queries, and the `outbound` condition only internal ones.
+
+A [`do: resolve`](../route/actions.md#resolving-resolve) query is matched like a client query: it has the
+connection's inbound and source, and no outbound.
 
 ## Conditions
 
@@ -55,9 +57,13 @@ All the [`route` rule conditions](../route/conditions.md) except `client`, and a
 | `query_dnssec` | `true`: the query asks for DNSSEC |
 | `outbound` | The internal query is made for this outbound; a glob is allowed, `*` is any outbound |
 
-Domain conditions check the name being asked. There are no conditions on the answer
-(`match_response`, `response_rcode`, `response_answer`, `response_ns`, `response_extra`): a rule
-chooses the upstream before the answer, and such a condition is a load error.
+Domain conditions check the name being asked. `ip_cidr` and `ip_is_private` check the addresses
+in the answer: such a rule applies only to A and AAAA queries, and if the answer does not match,
+the next rule is tried. Port and source conditions check the connection the query came with.
+
+The other answer conditions (`match_response`, `response_rcode`, `response_answer`, `response_ns`,
+`response_extra`) do not exist here: a rule chooses the upstream before the answer, and such a
+condition is a load error.
 
 `outbound` takes the names of outbounds, not groups: a group resolves nothing by itself. For an
 outbound inside a group, the condition sees the name of that outbound.
@@ -85,12 +91,7 @@ The `options` parameters:
 | `remove_client_subnet` | Remove the client's EDNS Client Subnet |
 
 As in `route`, `do: options` immediately before a `to` with the same `match` applies only to that
-`to`. Only in such a pair are two more fields allowed:
-
-| Field | Meaning |
-|---|---|
-| `race` | Do not wait for the answer: go on checking the next rules; the first answer of a final rule to arrive wins |
-| `speculative` | Used together with the preceding `race` rule |
+`to`.
 
 ```yaml
 dns:
@@ -168,13 +169,15 @@ route:
 - Each such leading rule with an exact outbound name makes the upstream the resolver of that
   outbound. `outbound: "*"` is the resolver of all the other outbounds. The queries of these
   outbounds go straight to the upstream, and the other rules do not see them.
-- The leading part ends at the first rule of another form, at a repeated name, or after `*`.
+- The leading part ends at the first rule of another form, at a repeated name, or after `*`. A
+  group name there is an error.
 - A rule with `outbound` further down the list is an ordinary rule: an internal query reaches it
-  in order.
+  in order. Loading it logs ``outbound DNS rule item is deprecated, use `domain_resolver` instead``,
+  a warning inherited from sing-box; ignore it.
 - An outbound without a resolver resolves the name through the whole list of rules with `outbound`
   equal to its name, and `final`.
 
-The `fakeip` mark has no effect on internal queries: the proxy always gets the real address.
+Internal queries ignore the [`fakeip` mark](fakeip.md#how-a-marked-query-is-answered).
 
 If the resolver's upstream itself goes through the same outbound (`via`), the query cannot
 complete: make sure the resolver of a proxy server goes directly or through another outbound.
