@@ -51,6 +51,26 @@ document.querySelectorAll(".ours-filter").forEach((box) => {
 // true/false key, and the block shows the file with the choices made. data-needs is the table of
 // what needs what from the page (docs/website/hooks.py): ticking a key ticks what it needs,
 // unticking one unticks what needs it.
+// The setups of docs/usage/examples; what their keys need is ticked with them.
+const PRESETS = [
+  ["Everything", "Всё", null],
+  ["VPS server", "Сервер на VPS", [
+    "protocols.vless.inbound", "protocols.hysteria2.inbound", "protocols.direct.outbound",
+    "protocols.block.outbound", "tls.enabled", "routing.router", "routing.rules.ip", "app.dashboard",
+  ]],
+  ["Router client", "Клиент на роутере", [
+    "protocols.tproxy.auto-nft", "protocols.direct.outbound", "protocols.vless.outbound",
+    "protocols.trojan.outbound", "protocols.shadowsocks.outbound", "protocols.hysteria2.outbound",
+    "transports.ws", "transports.grpc", "routing.group.probe", "routing.rules.ip",
+    "routing.rules.domain", "routing.rule-sets.inline", "dns.udp", "dns.https", "dns.fakeip",
+    "subscriptions.links", "subscriptions.xray", "subscriptions.clash",
+  ]],
+  ["Minimal", "Минимум", [
+    "protocols.mixed.inbound", "protocols.vless.outbound", "protocols.direct.outbound",
+    "tls.enabled", "routing.router",
+  ]],
+];
+
 document.querySelectorAll(".ours-picker").forEach((picker) => {
   const code = following(picker, "pre code");
   if (!code) return;
@@ -76,7 +96,7 @@ document.querySelectorAll(".ours-picker").forEach((picker) => {
       const element = document.createElement("label");
       const input = document.createElement("input");
       input.type = "checkbox";
-      input.checked = on;
+      input.checked = input.defaultChecked = on;
       input.dataset.line = index;
       input.dataset.key = sub ? `${prefix}.${sub}` : prefix;
       if (sub) input.dataset.sub = sub;
@@ -154,8 +174,28 @@ document.querySelectorAll(".ours-picker").forEach((picker) => {
     warning.hidden = !missing.length;
   };
 
+  const presets = document.createElement("div");
+  presets.className = "ours-seg";
+  presets.setAttribute("role", "group");
+  const press = (pressed) => presets.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === pressed)));
+  PRESETS.forEach(([en, russian, keys], index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = ru ? russian : en;
+    button.setAttribute("aria-pressed", String(index === 0));
+    button.onclick = () => {
+      boxes.forEach((box) => { box.checked = keys ? keys.includes(box.dataset.key) : box.defaultChecked; });
+      boxes.filter((box) => box.checked).forEach(follow);
+      press(button);
+      render();
+    };
+    presets.append(button);
+  });
+  layout.before(presets);
+
   picker.addEventListener("change", (event) => {
     follow(event.target);
+    press(null);
     render();
   });
   render();
