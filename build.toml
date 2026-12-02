@@ -71,7 +71,6 @@ dat = true
 
 [dns]
 enabled = true
-adblock = true
 udp = true
 tcp = true
 tls = true
@@ -94,6 +93,7 @@ cache = true
 
 [app]
 api = true
+adblock = true
 dashboard = true
 clients = true
 tools = true
