@@ -28,6 +28,16 @@ on:
       - docs/ru/architecture/**
       - .github/ISSUE_TEMPLATE/**
       - .github/pull_request_template.md
+      # The docs site and the release, each with its own workflow. docs/website/hooks.py is
+      # not here: tests/test_build_config.py reads it.
+      - mkdocs.yml
+      - mkdocs.ru.yml
+      - docs/website/overrides/**
+      - docs/website/requirements.txt
+      - .github/workflows/pages.yml
+      - .github/workflows/release.yml
+      - dist/install.sh
+      - dist/openwrt/**
   pull_request:
     # labeled: the `e2e` label forces the e2e job.
     types: [opened, synchronize, reopened, labeled]
