@@ -1,0 +1,344 @@
+:root {
+  --ours-bg: #f3f1eb;
+  --ours-bg-sub: #e9e6dd;
+  --ours-fg: #23262b;
+  --ours-muted: #555c66;
+  --ours-faint: #5e656e;
+  --ours-line: #d6d1c4;
+  --ours-line-soft: #e3dfd4;
+  --ours-link: #1d56bd;
+  --ours-link-bg: #e2e6ee;
+  --ours-warn: #8a5d00;
+  --ours-warn-bg: #f4e8cc;
+}
+
+.dark {
+  --ours-bg: #111418;
+  --ours-bg-sub: #181c21;
+  --ours-fg: #e6e8eb;
+  --ours-muted: #a2abb5;
+  --ours-faint: #8b949e;
+  --ours-line: #2c333b;
+  --ours-line-soft: #22282f;
+  --ours-link: #7aa7ff;
+  --ours-link-bg: #16213a;
+  --ours-warn: #d6a23a;
+  --ours-warn-bg: #261f0f;
+}
+
+:root,
+.dark {
+  --vp-font-family-base: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --vp-font-family-mono: "JetBrains Mono", ui-monospace, monospace;
+  --vp-c-bg: var(--ours-bg);
+  --vp-c-bg-alt: var(--ours-bg-sub);
+  --vp-c-bg-elv: var(--ours-bg);
+  --vp-c-bg-soft: var(--ours-bg-sub);
+  --vp-c-text-1: var(--ours-fg);
+  --vp-c-text-2: var(--ours-muted);
+  --vp-c-text-3: var(--ours-faint);
+  --vp-c-divider: var(--ours-line-soft);
+  --vp-c-border: var(--ours-line);
+  --vp-c-gutter: var(--ours-line);
+  --vp-c-brand-1: var(--ours-link);
+  --vp-c-brand-2: var(--ours-link);
+  --vp-c-brand-3: var(--ours-link);
+  --vp-c-brand-soft: var(--ours-link-bg);
+  --vp-code-block-bg: var(--ours-bg-sub);
+  --vp-code-bg: var(--ours-bg-sub);
+  --vp-code-color: var(--ours-fg);
+  --vp-sidebar-bg-color: var(--ours-bg);
+  --vp-nav-bg-color: var(--ours-bg);
+  --vp-local-nav-bg-color: var(--ours-bg);
+}
+
+.VPNavBarTitle .title {
+  font-family: var(--vp-font-family-mono);
+  letter-spacing: -0.02em;
+}
+
+/* Typography. */
+.vp-doc h1 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.vp-doc h1 code {
+  background: none;
+  padding: 0;
+  font-size: 0.9em;
+}
+
+.vp-doc div[class*="language-"] {
+  border: 1px solid var(--ours-line);
+}
+
+/* Tables: rules, not boxes. */
+.vp-doc table {
+  display: table;
+  width: 100%;
+  font-size: 0.9em;
+}
+
+.vp-doc tr,
+.vp-doc tr:nth-child(2n) {
+  background: none;
+}
+
+.vp-doc th,
+.vp-doc td {
+  border: 0;
+  border-bottom: 1px solid var(--ours-line-soft);
+  padding: 0.5rem 0.75rem 0.5rem 0;
+  vertical-align: top;
+}
+
+.vp-doc th {
+  background: none;
+  white-space: nowrap;
+  border-bottom-color: var(--ours-line);
+}
+
+.vp-doc tbody tr:hover {
+  background: var(--ours-bg-sub);
+}
+
+.vp-doc td:first-child code {
+  white-space: nowrap;
+}
+
+/* Home page. */
+.ours-home .lead {
+  font-size: 1.1rem;
+  color: var(--ours-muted);
+}
+
+.ours-cols {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2rem;
+}
+
+.vp-doc .ours-cols h3 {
+  margin: 0 0 0.5rem;
+}
+
+.vp-doc .ours-cols ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.vp-doc .ours-cols li {
+  margin: 0;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--ours-line-soft);
+}
+
+.ours-cols li span {
+  display: block;
+  color: var(--ours-faint);
+  font-size: 0.85em;
+}
+
+.vp-doc .ours-small {
+  font-size: 0.85em;
+  color: var(--ours-faint);
+}
+
+.ours-num td:not(:first-child),
+.ours-num th:not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Protocol overview filter and build.toml picker. */
+.ours-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  border: 1px solid var(--ours-line);
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 0.4rem 0;
+}
+
+.ours-seg button {
+  border-right: 1px solid var(--ours-line);
+  background: var(--ours-bg);
+  color: var(--ours-muted);
+  padding: 0.3rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+.ours-seg button:last-child {
+  border-right: 0;
+}
+
+.ours-seg button[aria-pressed="true"] {
+  background: var(--ours-bg-sub);
+  color: var(--ours-fg);
+  font-weight: 500;
+}
+
+.ours-picker fieldset {
+  border: 0;
+  border-top: 1px solid var(--ours-line-soft);
+  margin: 0;
+  padding: 0.6rem 0;
+}
+
+.ours-picker legend {
+  font-weight: 600;
+  font-size: 0.875rem;
+  font-family: var(--vp-font-family-mono);
+}
+
+.ours-picker label {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: center;
+  margin: 0.2rem 1rem 0.2rem 0;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.ours-picker label.ours-auto {
+  animation: ours-auto 1s ease-out;
+}
+
+@keyframes ours-auto {
+  from {
+    background: var(--ours-link-bg);
+    box-shadow: 0 0 0 0.2rem var(--ours-link-bg);
+  }
+}
+
+.vp-doc .ours-warn {
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--ours-warn);
+  background: var(--ours-warn-bg);
+  font-size: 0.9rem;
+}
+
+.vp-doc .ours-warn[hidden] {
+  display: none;
+}
+
+.ours-picker input[type="checkbox"] {
+  accent-color: var(--ours-link);
+}
+
+.ours-row {
+  display: grid;
+  grid-template-columns: 7rem repeat(4, max-content);
+  align-items: center;
+  column-gap: 0.5rem;
+}
+
+.ours-row > span {
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.85rem;
+}
+
+.ours-picker .ours-row label {
+  min-width: 3.5rem;
+  margin: 0;
+}
+
+/* The picker needs the width the outline would take. */
+.VPDoc:has(.ours-builder) .aside {
+  display: none;
+}
+
+.VPDoc.has-aside:has(.ours-builder) .content-container {
+  max-width: 1000px;
+}
+
+@media (min-width: 960px) {
+  .ours-builder {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 1.5rem;
+    align-items: start;
+  }
+
+  .ours-out {
+    position: sticky;
+    top: calc(var(--vp-nav-height) + 1rem);
+  }
+
+  .vp-doc .ours-out > div[class*="language-"] {
+    margin: 0;
+  }
+
+  .ours-builder pre {
+    max-height: calc(100vh - var(--vp-nav-height) - 3rem);
+    overflow: auto;
+  }
+}
+
+@media (max-width: 719px) {
+  .ours-cols {
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+}
+
+/* The picker's build.toml, coloured by ours.js; the booleans are what changes. */
+.ours-builder code .c1 { color: var(--ours-faint); font-style: italic; }
+.ours-builder code .k { color: var(--ours-link); font-weight: 600; }
+.ours-builder code .s2 { color: #2f6b3a; }
+.ours-builder code .kc { color: #a33a2b; font-weight: 600; }
+.ours-builder code .n,
+.ours-builder code .o,
+.ours-builder code .p { color: var(--ours-fg); }
+.dark .ours-builder code .s2 { color: #9fd3a6; }
+.dark .ours-builder code .kc { color: #f0a493; }
+
+/* Differences tables: tags for status and verdict, the file column set back. */
+.vp-doc table[data-diff] td:first-child {
+  font-weight: 500;
+}
+
+.vp-doc .ours-where {
+  min-width: 9rem;
+  color: var(--ours-muted);
+  font-size: 0.92em;
+}
+
+.vp-doc .ours-where code {
+  overflow-wrap: anywhere;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+.vp-doc .ours-tag {
+  display: inline-block;
+  padding: 0 0.4em;
+  border-radius: 3px;
+  font-size: 0.9em;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  color: var(--ours-muted);
+  background: var(--ours-bg-sub);
+}
+
+.vp-doc .ours-tag[data-kind="bad"] { color: #a33a2b; background: #f3dfd8; }
+.vp-doc .ours-tag[data-kind="warn"] { color: var(--ours-warn); background: var(--ours-warn-bg); }
+.vp-doc .ours-tag[data-kind="info"] { color: var(--ours-link); background: var(--ours-link-bg); }
+.vp-doc .ours-tag[data-kind="good"] { color: #2f6b3a; background: #dcebd8; }
+.dark .vp-doc .ours-tag[data-kind="bad"] { color: #f0a493; background: #45261f; }
+.dark .vp-doc .ours-tag[data-kind="good"] { color: #9fd3a6; background: #213a26; }
+
+/* A benchmark value held back by the test link rather than by the core. */
+.vp-doc .ours-cap {
+  padding: 0 0.3em;
+  border-radius: 3px;
+  color: var(--ours-link);
+  background: var(--ours-link-bg);
+  font-weight: 600;
+  cursor: help;
+}

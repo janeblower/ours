@@ -1,6 +1,5 @@
 ---
-hide:
-  - toc
+aside: false
 ---
 
 [English](../index.md) | Русский

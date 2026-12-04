@@ -45,8 +45,8 @@ separately.
    the E2E scenarios relevant to the task.
 2. Once behaviour has settled — one final set: workspace tests, Clippy with `-D warnings`,
    `tests/layers.py`, `tests/features.py`, the MIPS check; the E2E scenarios on `ours` and on the reference.
-3. A change to documentation only needs no build: run `mkdocs build --strict` for both
-   languages (`mkdocs.yml`, `mkdocs.ru.yml`), which fails on a dead link, and read the diff.
+3. A change to documentation only needs no build: run `npm ci && npm run build` in `docs/`, which
+   fails on a dead link, and read the diff.
 
 The full tool output goes to a log file, the terminal gets the result and the log path: that is what
 the [runner](testing/runner.md) is for.

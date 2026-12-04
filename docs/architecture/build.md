@@ -101,7 +101,7 @@ that enables a module without what it requires does not compile.
 
 `KNOWN` is there for the sake of the error message. `Modules::decoders()` hands the loader both the decoders of the
 modules in the build and `known` for all modules of the workspace. A key that is in `known` but not in the build
-gives `... is not built in (feature `<module>`); available: <keys of this build>` (`Decoders::find`,
+gives `` ... is not built in (feature `<module>`); available: <keys of this build> `` (`Decoders::find`,
 `crates/api/src/config.rs`); a key that is nowhere gives `unknown ...`. The same for sections
 (`Decoders::decode_section`, `Modules::section`) and rule-set sources. Without `with_known` anything
 unknown to the build would look like a typo.

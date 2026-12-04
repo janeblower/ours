@@ -1,18 +1,11 @@
-// The Russian site mirrors the English one under ru/; Material keeps the page only on the way
-// from the root site to a nested one, so the switch is done here in both directions.
-document.addEventListener("click", (event) => {
-  const link = event.target.closest("a.md-select__link[hreflang]");
-  if (!link || event.metaKey || event.ctrlKey) return;
-  try { localStorage.setItem("ours.language", link.hreflang); } catch (e) { /* no storage */ }
-  const roots = [...document.querySelectorAll("a.md-select__link[hreflang]")]
-    .map((a) => a.href)
-    .sort((a, b) => b.length - a.length);
-  const here = roots.find((root) => location.href.startsWith(root));
-  if (!here) return;
-  event.preventDefault();
-  event.stopPropagation();
-  location.href = link.href + location.href.slice(here.length);
-}, true);
+// The language switch: the choice outlives the visit, see the script in the head (config.mts).
+export function remember() {
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest("a[hreflang]");
+    if (!link) return;
+    try { localStorage.setItem("ours.language", link.hreflang); } catch (e) { /* no storage */ }
+  }, true);
+}
 
 const following = (element, selector) => {
   for (let next = element.nextElementSibling; next; next = next.nextElementSibling) {
@@ -22,9 +15,12 @@ const following = (element, selector) => {
   return null;
 };
 
+// Runs on every page the router shows; an element done once is marked.
+export function enhance() {
 // The table after <div class="ours-filter" data-column="N" data-all="All"> gets buttons for the
 // values of its column N.
-document.querySelectorAll(".ours-filter").forEach((box) => {
+document.querySelectorAll(".ours-filter:not([data-done])").forEach((box) => {
+  box.dataset.done = "";
   const table = following(box, "table");
   if (!table) return;
   const column = Number(box.dataset.column);
@@ -72,7 +68,8 @@ const PRESETS = [
   ]],
 ];
 
-document.querySelectorAll(".ours-picker").forEach((picker) => {
+document.querySelectorAll(".ours-picker:not([data-done])").forEach((picker) => {
+  picker.dataset.done = "";
   const code = following(picker, "pre code");
   if (!code) return;
   const ru = document.documentElement.lang.startsWith("ru");
@@ -155,11 +152,11 @@ document.querySelectorAll(".ours-picker").forEach((picker) => {
   warning.className = "ours-warn";
   warning.setAttribute("role", "status");
   picker.before(layout);
-  out.append(warning, code.closest(".highlight") || code.closest("pre"));
+  out.append(warning, code.closest("div[class*=\"language-\"]") || code.closest("pre"));
   layout.append(picker, out);
 
-  // Rewriting the block drops Pygments' spans; this puts the same classes back for build.toml's
-  // small subset of TOML.
+  // Rewriting the block drops Shiki's colours; ours.css colours these classes instead, for
+  // build.toml's small subset of TOML.
   const escape = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
   const toml = (source) => source.replace(
     /(#.*)|(^\[[^\]\n]*\])|("(?:[^"\\\n]|\\.)*")|\b(true|false)\b|([\w-]+)(?= = )|(=)|([{},])|([^#"\[\]{},=\w]+|[\w-]+|.)/gm,
@@ -221,7 +218,8 @@ const TAGS = {
   platform: "muted", платформа: "muted",
 };
 const TAG = new RegExp(`^\\s*(?:<strong>)?(${Object.keys(TAGS).sort((x, y) => y.length - x.length).join("|")})(?:</strong>)?(?=[\\s:;,—(]|$)[:;,]?\\s*`, "iu");
-document.querySelectorAll(".md-typeset table").forEach((table) => {
+document.querySelectorAll(".vp-doc table:not([data-done])").forEach((table) => {
+  table.dataset.done = "";
   const head = [...table.tHead?.rows[0]?.cells || []].map((cell) => cell.textContent.trim());
   const columns = ["Status", "Статус", "Verdict", "Оценка"].map((name) => head.indexOf(name)).filter((i) => i >= 0);
   const where = head.findIndex((name) => name === "Where" || name === "Где");
@@ -237,3 +235,4 @@ document.querySelectorAll(".md-typeset table").forEach((table) => {
     });
   });
 });
+}

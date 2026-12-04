@@ -1,4 +1,5 @@
 """The features dist/build.py takes from a build profile."""
+import re
 import sys
 import tomllib
 import unittest
@@ -6,10 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "dist"))
-sys.path.insert(0, str(ROOT / "docs/website"))
 
 from build import resolve  # noqa: E402
-from hooks import needs  # noqa: E402
 
 FEATURES = tomllib.loads((ROOT / "app/ours/Cargo.toml").read_text())["features"]
 
@@ -49,6 +48,21 @@ def alone(key):
         table = table.setdefault(name, {})
     table[last] = True
     return config
+
+
+# A row of the table of what needs what: both cells are lists of build.toml keys. The site's
+# picker reads the same table (docs/.vitepress/config.mts).
+NEEDS_ROW = re.compile(r"^\|((?: *`[\w.-]+`,?)+) *\|((?: *`[\w.-]+`,?)+) *\|$", re.M)
+KEY = re.compile(r"`([\w.-]+)`")
+
+
+def needs(markdown):
+    """The build.toml keys each key needs, from the table of what needs what."""
+    out = {}
+    for row in NEEDS_ROW.finditer(markdown):
+        for key in KEY.findall(row.group(1)):
+            out.setdefault(key, []).extend(KEY.findall(row.group(2)))
+    return out
 
 
 def needs_of(page):

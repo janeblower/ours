@@ -1,7 +1,7 @@
-# The documentation site on GitHub Pages: docs/ in English at the root, docs/ru/ under ru/, and
-# the installer at /install.sh. build.toml is here because the Build your own page shows it.
-# A pull request gets the same build and checks as a deploy, without the deploy; CI skips
-# changes that touch only the site.
+# The documentation site on GitHub Pages (VitePress, docs/.vitepress): docs/ in English at the
+# root, docs/ru/ under ru/, and the installer at /install.sh. build.toml is here because the
+# Build your own page shows it. A pull request gets the same build and checks as a deploy,
+# without the deploy; CI skips changes that touch only the site.
 
 name: Pages
 
@@ -10,8 +10,6 @@ on:
     branches: [master]
     paths: &site
       - docs/**
-      - mkdocs.yml
-      - mkdocs.ru.yml
       - build.toml
       - dist/install.sh
       - tests/test_build_config.py
@@ -34,22 +32,22 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          python-version: "3.12"
-      - run: pip install -r docs/website/requirements.txt
+          node-version: 24
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
       - run: python3 -m unittest tests/test_build_config.py
       - run: sh -n dist/install.sh
-      - run: mkdocs build --strict -f mkdocs.yml -d _site
-        env:
-          NO_MKDOCS_2_WARNING: "1"
-      - run: mkdocs build --strict -f mkdocs.ru.yml -d _site/ru
-        env:
-          NO_MKDOCS_2_WARNING: "1"
-      - run: cp dist/install.sh _site/install.sh
+      - run: npm ci
+        working-directory: docs
+      # Fails on a dead link.
+      - run: npm run build
+        working-directory: docs
+      - run: cp dist/install.sh docs/.vitepress/dist/install.sh
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: _site
+          path: docs/.vitepress/dist
 
   deploy:
     if: github.event_name != 'pull_request'

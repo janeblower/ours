@@ -101,7 +101,7 @@ unstable-ktls`.
 
 `KNOWN` нужен ради сообщения об ошибке. `Modules::decoders()` передаёт загрузчику и декодеры
 модулей сборки, и `known` всех модулей workspace. Ключ, который есть в `known`, но не в сборке,
-даёт `... is not built in (feature `<модуль>`); available: <ключи этой сборки>` (`Decoders::find`,
+даёт `` ... is not built in (feature `<модуль>`); available: <ключи этой сборки> `` (`Decoders::find`,
 `crates/api/src/config.rs`); ключ, которого нет нигде, — `unknown ...`. Так же для секций
 (`Decoders::decode_section`, `Modules::section`) и источников rule-set. Без `with_known` любая
 неизвестная сборке вещь выглядела бы опечаткой.

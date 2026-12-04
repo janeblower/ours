@@ -28,12 +28,10 @@ on:
       - docs/ru/architecture/**
       - .github/ISSUE_TEMPLATE/**
       - .github/pull_request_template.md
-      # The docs site and the release: pages.yml builds and checks the site. docs/website/hooks.py
-      # is not here: tests/test_build_config.py, which CI also runs, reads it.
-      - mkdocs.yml
-      - mkdocs.ru.yml
-      - docs/website/overrides/**
-      - docs/website/requirements.txt
+      # The docs site and the release: pages.yml builds and checks the site.
+      - docs/.vitepress/**
+      - docs/package.json
+      - docs/package-lock.json
       - .github/workflows/pages.yml
       - .github/workflows/release.yml
       - dist/install.sh
