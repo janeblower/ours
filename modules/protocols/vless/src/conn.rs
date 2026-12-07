@@ -766,6 +766,8 @@ impl Splice for VlessStream {
                 }
             }
             Conn::Transport(stream) => stream.write_form(),
+            #[cfg(feature = "vlessenc")]
+            Conn::Encrypted(s) => WriteForm::Records(s.as_mut()),
             _ => WriteForm::Copy,
         }
     }

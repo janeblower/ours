@@ -3,6 +3,9 @@ use crate::{
     crypto::{ctr, mask},
 };
 
+use ours_bufpool::{Buf, RecordRoom};
+use ours_net_sys::ReadInto;
+use ours_net_sys::stream::{WriteFrom, WriteRecords};
 use std::{
     io,
     ops::Range,
@@ -20,6 +23,8 @@ const MAX_SEALED: usize = 5 + 16640;
 const RECORDS_PER_WRITE: usize = 8;
 /// Plaintext one write takes, and what a relay should copy at a time.
 pub const COPY_SIZE: usize = RECORD * RECORDS_PER_WRITE;
+/// A record with room for its header and tag.
+const SLOT: usize = 5 + RECORD + 16;
 /// Ciphertext read from the socket at once.
 const INPUT: usize = 64 * 1024;
 
@@ -44,6 +49,8 @@ pub struct Encrypted<S> {
     need: usize,
     output: Vec<u8>,
     written: usize,
+    /// Records sealed in a buffer of the pool, sent after `output`.
+    lent: Option<Buf>,
     failed: bool,
     raw_tx: MaskState,
     raw_rx: MaskState,
@@ -76,6 +83,7 @@ impl<S: Io> Encrypted<S> {
             need: 0,
             output: Vec::new(),
             written: 0,
+            lent: None,
             failed: false,
             raw_tx: MaskState::default(),
             raw_rx: MaskState::default(),
@@ -105,6 +113,7 @@ impl<S: Io> Encrypted<S> {
         self.tc.is_none()
             && self.rc.is_none()
             && self.output.is_empty()
+            && self.lent.is_none()
             && self.plain.is_empty()
             && self.start == self.end
     }
@@ -143,22 +152,41 @@ impl<S: Io> Encrypted<S> {
         }
         self.output.clear();
         self.written = 0;
+        if let Some(lent) = &mut self.lent {
+            while !lent.is_empty() {
+                let n = ready!(Pin::new(&mut self.inner).poll_write(cx, lent))?;
+                if n == 0 {
+                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+                }
+                lent.advance(n);
+            }
+            self.lent = None;
+        }
         Poll::Ready(Ok(()))
     }
     /// Seals `data`, at most [`RECORD`] bytes, as the next record at the end of `output`.
     fn seal_record(&mut self, data: &[u8]) -> io::Result<()> {
-        let len = (data.len() + 16) as u16;
+        let at = self.output.len();
+        self.output.extend([0; 5]);
+        self.output.extend_from_slice(data);
+        self.output.extend([0; 16]);
+        let mut output = std::mem::take(&mut self.output);
+        let sealed = self.seal_in_place(&mut output[at..]);
+        self.output = output;
+        sealed
+    }
+    /// Seals the plaintext of `record`, which lies between room for its header and its tag.
+    fn seal_in_place(&mut self, record: &mut [u8]) -> io::Result<()> {
+        let len = (record.len() - 5) as u16;
         let header = [23, 3, 3, (len >> 8) as u8, len as u8];
         let last = self.tx.last();
-        let at = self.output.len();
-        self.output.extend(header);
-        self.output.extend_from_slice(data);
-        let tag = self.tx.seal_slice(&mut self.output[at + 5..], &header)?;
-        self.output.extend(tag);
+        record[..5].copy_from_slice(&header);
+        let (body, tag) = record[5..].split_at_mut(len as usize - 16);
+        tag.copy_from_slice(&self.tx.seal_slice(body, &header)?);
         if last {
-            self.tx = Aead::new(&self.output[at..], &self.united, self.tx.aes);
+            self.tx = Aead::new(record, &self.united, self.tx.aes);
         }
-        mask(&mut self.tc, &mut self.output[at..at + 5]);
+        mask(&mut self.tc, &mut record[..5]);
         Ok(())
     }
     /// A read failed: the stream is done, and a ticket it resumed is not offered again.
@@ -358,6 +386,98 @@ impl<S: Io> Encrypted<S> {
         Poll::Ready(Ok(if data.len() > first { at } else { 0 }))
     }
 }
+impl<S: Io> WriteRecords for Encrypted<S> {
+    fn record_room(&mut self) -> RecordRoom {
+        RecordRoom {
+            head: 5,
+            max: RECORD,
+            tail: 16,
+            count: RECORDS_PER_WRITE,
+        }
+    }
+
+    /// A layer over this stream that lays out records is sealed as a write is, by copy: the
+    /// relay itself only fills them from a socket.
+    fn poll_write_records(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut Option<Buf>,
+        records: &[Range<usize>],
+    ) -> Poll<io::Result<()>> {
+        if self.failed {
+            return Poll::Ready(Err(bad("failed encrypted stream")));
+        }
+        ready!(self.drain(cx))?;
+        let lent = buf.take().expect("a buffer to write");
+        for record in records {
+            for data in lent[record.clone()].chunks(RECORD) {
+                self.seal_record(data)?;
+            }
+        }
+        if let Poll::Ready(Err(e)) = self.drain(cx) {
+            return Poll::Ready(Err(e));
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    fn write_from(&mut self) -> Option<&mut dyn WriteFrom> {
+        Some(self)
+    }
+}
+
+impl<S: Io> WriteFrom for Encrypted<S> {
+    /// Reads a socket straight into records laid out in a buffer of the pool and seals them
+    /// there, sparing the copy of the plaintext into `output`.
+    fn poll_write_from(
+        &mut self,
+        cx: &mut Context<'_>,
+        source: &mut dyn ReadInto,
+    ) -> Poll<io::Result<Option<usize>>> {
+        if self.failed {
+            return Poll::Ready(Err(bad("failed encrypted stream")));
+        }
+        ready!(self.drain(cx))?;
+        loop {
+            match source.poll_read_ready(cx) {
+                Poll::Ready(ready) => ready?,
+                Poll::Pending => return Poll::Ready(Ok(None)),
+            }
+            let mut buf = ours_bufpool::huge_stream_pool().get();
+            let read = {
+                let mut slots = buf.spare_mut().chunks_exact_mut(SLOT);
+                let mut slices: [io::IoSliceMut<'_>; RECORDS_PER_WRITE] =
+                    std::array::from_fn(|_| match slots.next() {
+                        Some(slot) => io::IoSliceMut::new(&mut slot[5..5 + RECORD]),
+                        None => io::IoSliceMut::new(&mut []),
+                    });
+                source.read_into(&mut slices)
+            };
+            let read = match read {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                read => read?,
+            };
+            if read == 0 {
+                return Poll::Ready(Ok(Some(0)));
+            }
+            // Every slot but the last is full, so the records lie one after another.
+            let spare = buf.spare_mut();
+            let (mut at, mut left) = (0, read);
+            while left > 0 {
+                let len = left.min(RECORD);
+                self.seal_in_place(&mut spare[at..at + 5 + len + 16])?;
+                at += 5 + len + 16;
+                left -= len;
+            }
+            buf.commit(at);
+            self.lent = Some(buf);
+            if let Poll::Ready(Err(e)) = self.drain(cx) {
+                return Poll::Ready(Err(e));
+            }
+            return Poll::Ready(Ok(Some(read)));
+        }
+    }
+}
+
 impl<S: Io> AsyncRead for Encrypted<S> {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -502,6 +622,7 @@ impl<S> Drop for Encrypted<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ours_net_sys::stream::WriteFrom;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -636,6 +757,46 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn records_filled_from_a_socket_read_back() {
+        let data: Vec<u8> = (0..150_000u32).map(|i| (i * 13 + i / 97) as u8).collect();
+        for masked in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut source_peer = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (mut source, _) = listener.accept().await.unwrap();
+            let (a, b) = tokio::io::duplex(1 << 16);
+            let (mut w, mut r) = pair(a, b, masked);
+            let sent = data.clone();
+            let feeding = tokio::spawn(async move {
+                for piece in sent.chunks(9_000) {
+                    source_peer.write_all(piece).await.unwrap();
+                }
+                source_peer.shutdown().await.unwrap();
+                source_peer
+            });
+            let reading = tokio::spawn(async move {
+                let mut got = Vec::new();
+                r.read_to_end(&mut got).await.unwrap();
+                got
+            });
+            loop {
+                let read = std::future::poll_fn(|cx| w.poll_write_from(cx, &mut source)).await;
+                match read.unwrap() {
+                    Some(0) => break,
+                    Some(_) => {}
+                    None => source.readable().await.unwrap(),
+                }
+            }
+            w.shutdown().await.unwrap();
+            drop(feeding.await.unwrap());
+            let got = reading.await.unwrap();
+            assert_eq!(got.len(), data.len(), "masked={masked}: length");
+            assert!(got == data, "masked={masked}: payload differs");
         }
     }
 

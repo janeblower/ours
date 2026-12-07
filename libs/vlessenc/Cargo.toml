@@ -22,5 +22,6 @@ aes = "0.9"
 ctr = "0.10"
 tokio.workspace = true
 ours-bufpool.workspace = true
+ours-net-sys.workspace = true
 [lints]
 workspace = true
