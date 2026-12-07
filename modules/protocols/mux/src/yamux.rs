@@ -1,9 +1,9 @@
 //! yamux, the framing `hashicorp/yamux` carries as sing-box configures it.
 //!
 //! Every frame is a 12-byte header — version, type, flags, stream id, length — followed by the
-//! payload of a data frame, all integers big endian. Each direction of a stream has a window of
-//! 256 KiB; the reader returns what it consumed with `WINDOW_UPDATE` frames, and the writer waits
-//! for them. A stream opens with `WINDOW_UPDATE | SYN` and the peer confirms it with
+//! payload of a data frame, all integers big endian. Each direction of a stream starts with a
+//! window of 256 KiB; the reader returns what it consumed with `WINDOW_UPDATE` frames, and the
+//! writer waits for them. A stream opens with `WINDOW_UPDATE | SYN` and the peer confirms it with
 //! `WINDOW_UPDATE | ACK`.
 
 use std::collections::{HashMap, VecDeque};
@@ -30,12 +30,20 @@ use ours_wire::yamux::{
 use crate::AsyncStream;
 use crate::outbox::{Frame, Outbox};
 
-/// The window each direction of a stream starts with, and the most a reader lets it grow to.
+/// The window each direction of a stream starts with, as both sides assume it.
 pub const INITIAL_WINDOW: u32 = 256 * 1024;
 
-/// The largest data frame taken from the peer, so a header alone does not become one large
-/// allocation.
-const MAX_DATA_FRAME: usize = 256 * 1024;
+/// The window a stream that keeps reading grows to, as yamux's `MaxStreamWindowSize`: 256 KiB
+/// holds a single stream to a few Gbit/s once the round trip passes 0.2 ms.
+pub const MAX_WINDOW: u32 = 4 * 1024 * 1024;
+
+/// The window beyond [`INITIAL_WINDOW`] that the streams of one session, and of all sessions,
+/// may hold together. A granted window cannot be taken back and the peer may fill all of it, so
+/// this, not the stream count, bounds what the peer makes this side buffer past 256 KiB a stream.
+const SESSION_EXTRA: usize = 16 << 20;
+const PROCESS_EXTRA: usize = 256 << 20;
+
+static PROCESS_POOL: AtomicUsize = AtomicUsize::new(PROCESS_EXTRA);
 
 /// The most one write of a stream queues; at most half a window, so a write waiting for the
 /// whole of its size in the window gets it once the peer returns what it read.
@@ -74,6 +82,8 @@ pub struct Session {
 
 struct Shared {
     config: Config,
+    /// What is left of [`SESSION_EXTRA`].
+    extra: Arc<AtomicUsize>,
     client: bool,
     streams: Mutex<HashMap<u32, Arc<StreamState>>>,
     outbox: Outbox,
@@ -91,6 +101,9 @@ struct Shared {
 struct StreamState {
     id: u32,
     read: Mutex<ReadState>,
+    /// The session's [`Shared::extra`], which `ReadState::extra` returns to once nothing can
+    /// fill the window any more.
+    pool: Arc<AtomicUsize>,
     /// Bytes the peer may still take; starts at [`INITIAL_WINDOW`].
     send_window: AtomicU32,
     established: AtomicBool,
@@ -108,19 +121,23 @@ struct ReadState {
     queued: usize,
     /// The window the peer believes this side has left.
     recv_window: u32,
+    /// The window granted beyond [`INITIAL_WINDOW`], taken from the session and the process.
+    extra: u32,
     waker: Option<Waker>,
 }
 
 impl StreamState {
-    fn new(id: u32) -> StreamState {
+    fn new(id: u32, pool: Arc<AtomicUsize>) -> StreamState {
         StreamState {
             id,
             read: Mutex::new(ReadState {
                 queue: VecDeque::new(),
                 queued: 0,
                 recv_window: INITIAL_WINDOW,
+                extra: 0,
                 waker: None,
             }),
+            pool,
             send_window: AtomicU32::new(INITIAL_WINDOW),
             established: AtomicBool::new(false),
             local_fin: AtomicBool::new(false),
@@ -206,6 +223,34 @@ impl StreamState {
     }
 }
 
+impl Drop for StreamState {
+    fn drop(&mut self) {
+        let extra = self
+            .read
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extra as usize;
+        self.pool.fetch_add(extra, Ordering::SeqCst);
+        PROCESS_POOL.fetch_add(extra, Ordering::SeqCst);
+    }
+}
+
+/// Takes up to `want` from `pool`; returns what it took.
+fn take(pool: &AtomicUsize, want: usize) -> usize {
+    pool.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+        Some(left - left.min(want))
+    })
+    .map_or(0, |left| left.min(want))
+}
+
+/// Takes up to `want` of extra window from both the session and the process.
+fn reserve(session: &AtomicUsize, process: &AtomicUsize, want: usize) -> usize {
+    let got = take(session, want);
+    let granted = take(process, got);
+    session.fetch_add(got - granted, Ordering::SeqCst);
+    granted
+}
+
 impl Session {
     /// Starts a session as the client that opened `conn`; its streams get odd ids.
     pub fn client(conn: impl AsyncStream + 'static, config: Config) -> io::Result<Arc<Session>> {
@@ -227,6 +272,7 @@ impl Session {
         let inner = Arc::new(Shared {
             config,
             client,
+            extra: Arc::new(AtomicUsize::new(SESSION_EXTRA)),
             streams: Mutex::new(HashMap::new()),
             outbox: Outbox::default(),
             closed: AtomicBool::new(false),
@@ -286,7 +332,7 @@ impl Session {
                 break id;
             }
         };
-        let state = Arc::new(StreamState::new(id));
+        let state = Arc::new(StreamState::new(id, Arc::clone(&self.inner.extra)));
         self.inner
             .streams
             .lock()
@@ -580,7 +626,7 @@ async fn handle_stream_frame<R: AsyncRead + Unpin>(
         let Ok(permit) = accepted.try_reserve() else {
             return reject_stream(shared, reader, msg_type, sid, length).await;
         };
-        let stream = Arc::new(StreamState::new(sid));
+        let stream = Arc::new(StreamState::new(sid, Arc::clone(&shared.extra)));
         {
             let mut streams = shared
                 .streams
@@ -637,9 +683,8 @@ async fn handle_stream_frame<R: AsyncRead + Unpin>(
             .read
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .recv_window as usize;
-        let bound = window.min(MAX_DATA_FRAME);
-        if length as usize > bound {
+            .recv_window;
+        if length > window {
             shared.close_with(io::ErrorKind::InvalidData, "yamux: receive window exceeded");
             return false;
         }
@@ -896,7 +941,7 @@ impl Stream {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if read.queued > 0 {
             let taken = take(&mut read);
-            let update = read.window_update();
+            let update = read.window_update(&self.state.pool);
             drop(read);
             if let Some(delta) = update {
                 self.shared
@@ -975,12 +1020,20 @@ impl AsyncRead for Stream {
 }
 
 impl ReadState {
-    /// The window to hand back for what the reader consumed, once it is worth a frame: yamux
-    /// returns half a window at a time.
-    fn window_update(&mut self) -> Option<u32> {
-        let delta = (INITIAL_WINDOW - self.queued as u32) - self.recv_window;
+    /// The window to hand back for what the reader consumed, once it is worth a frame. Half the
+    /// initial window, not half the grown one: an echo that stops reading while its write waits
+    /// stalls once megabytes sit consumed but unreturned. A stream that got this far is moving
+    /// data, so the window grows as far as the session's and the process's shares allow.
+    fn window_update(&mut self, pool: &AtomicUsize) -> Option<u32> {
+        let mut max = INITIAL_WINDOW + self.extra;
+        let mut delta = (max - self.queued as u32) - self.recv_window;
         if delta < INITIAL_WINDOW / 2 {
             return None;
+        }
+        if max < MAX_WINDOW {
+            self.extra += reserve(pool, &PROCESS_POOL, (MAX_WINDOW - max) as usize) as u32;
+            max = INITIAL_WINDOW + self.extra;
+            delta = (max - self.queued as u32) - self.recv_window;
         }
         self.recv_window += delta;
         Some(delta)
@@ -1159,7 +1212,7 @@ mod tests {
         let (accepted, _streams) = mpsc::channel(256);
         // A live stream of the peer's parity: the frame must be stopped by the window bound, not
         // drained as one addressing a missing stream (which would close on the short read).
-        let state = Arc::new(StreamState::new(2));
+        let state = Arc::new(StreamState::new(2, Arc::clone(&shared.extra)));
         shared
             .streams
             .lock()
@@ -1188,7 +1241,7 @@ mod tests {
         let (_session, shared) = test_session(conn, false);
         let (accepted, _streams) = mpsc::channel(1);
         // Fill the backlog, so the next SYN is one yamux resets.
-        let queued = Arc::new(StreamState::new(2));
+        let queued = Arc::new(StreamState::new(2, Arc::clone(&shared.extra)));
         shared
             .streams
             .lock()
@@ -1241,7 +1294,7 @@ mod tests {
         let (_peer, conn) = tokio::io::duplex(1 << 16);
         let (_session, shared) = test_session(conn, true);
         let (accepted, _streams) = mpsc::channel(256);
-        let state = Arc::new(StreamState::new(3));
+        let state = Arc::new(StreamState::new(3, Arc::clone(&shared.extra)));
         shared
             .streams
             .lock()
@@ -1428,5 +1481,62 @@ mod tests {
         let server: u32 = 2;
         assert_eq!(client % 2, 1);
         assert_eq!(server % 2, 0);
+    }
+
+    #[tokio::test]
+    async fn streams_grow_their_windows_only_within_the_session_share() {
+        const STREAMS: u32 = 8;
+        let (peer, conn) = tokio::io::duplex(1 << 20);
+        let session = Session::server(conn, Config::default()).unwrap();
+        let (mut from_session, mut to_session) = tokio::io::split(peer);
+        let data = vec![7u8; MAX_WINDOW as usize];
+        let mut streams = Vec::new();
+        for n in 0..STREAMS {
+            let sid = 2 * n + 1;
+            let frame = &data[..INITIAL_WINDOW as usize];
+            to_session
+                .write_all(&encode_frame(TYPE_DATA, FLAG_SYN, sid, INITIAL_WINDOW, frame))
+                .await
+                .unwrap();
+            let mut stream = session.accept().await.unwrap();
+            stream.read_exact(&mut vec![0; frame.len()]).await.unwrap();
+            streams.push(stream);
+        }
+        let mut windows = HashMap::new();
+        while windows.len() < STREAMS as usize {
+            let mut header = [0u8; HEADER];
+            from_session.read_exact(&mut header).await.unwrap();
+            let header = yamux::decode(&header).unwrap();
+            if header.flags & FLAG_ACK == 0 {
+                // Each stream read its whole initial window, so the update is its new window.
+                windows.insert(header.stream, header.length);
+            }
+        }
+        let extra: usize = windows.values().map(|&w| (w - INITIAL_WINDOW) as usize).sum();
+        assert_eq!(extra, SESSION_EXTRA, "windows {windows:?}");
+        assert_eq!(windows[&1], MAX_WINDOW);
+        assert_eq!(session.inner.extra.load(Ordering::SeqCst), 0);
+
+        // The grown window may come as a single frame.
+        to_session
+            .write_all(&encode_frame(TYPE_DATA, 0, 1, MAX_WINDOW, &data))
+            .await
+            .unwrap();
+        streams[0].read_exact(&mut vec![0; data.len()]).await.unwrap();
+        assert!(!session.is_closed());
+
+        drop(streams);
+        assert_eq!(session.inner.extra.load(Ordering::SeqCst), SESSION_EXTRA);
+    }
+
+    #[test]
+    fn extra_window_is_bounded_by_both_pools() {
+        let session = AtomicUsize::new(10);
+        let process = AtomicUsize::new(4);
+        assert_eq!(reserve(&session, &process, 6), 4);
+        assert_eq!((session.load(Ordering::SeqCst), process.load(Ordering::SeqCst)), (6, 0));
+        process.store(100, Ordering::SeqCst);
+        assert_eq!(reserve(&session, &process, 8), 6);
+        assert_eq!(reserve(&session, &process, 8), 0);
     }
 }
