@@ -444,7 +444,7 @@ impl<S: Io> WriteFrom for Encrypted<S> {
             }
             let mut buf = ours_bufpool::huge_stream_pool().get();
             let read = {
-                let mut slots = buf.spare_mut().chunks_exact_mut(SLOT);
+                let mut slots = buf.spare_mut().as_chunks_mut::<SLOT>().0.iter_mut();
                 let mut slices: [io::IoSliceMut<'_>; RECORDS_PER_WRITE] =
                     std::array::from_fn(|_| match slots.next() {
                         Some(slot) => io::IoSliceMut::new(&mut slot[5..5 + RECORD]),
