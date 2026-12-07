@@ -678,6 +678,8 @@ impl Splice for VlessStream {
         match &self.conn {
             Conn::Transport(stream) => stream.copy_buffer_size(),
             Conn::Tls(tls) => tls.copy_buffer_size(),
+            #[cfg(feature = "vlessenc")]
+            Conn::Encrypted(_) => Some(ours_vlessenc::COPY_SIZE),
             _ => None,
         }
     }
@@ -706,6 +708,10 @@ impl Splice for VlessStream {
         #[cfg(not(feature = "unstable-ktls"))]
         let kernel_next = false;
         if idle && !kernel_next && matches!(&self.conn, Conn::Tls(tls) if !tls.kernel().1) {
+            return ReadForm::Ranges(self);
+        }
+        #[cfg(feature = "vlessenc")]
+        if idle && matches!(&self.conn, Conn::Encrypted(_)) {
             return ReadForm::Ranges(self);
         }
         let pieces = idle && self.vision.is_none();
@@ -795,7 +801,9 @@ impl ReadRanges for VlessStream {
         self.input.release();
         match &mut self.conn {
             Conn::Tls(tls) => tls.poll_read_ranges(cx, buf, data),
-            _ => unreachable!("ranges are read from TLS"),
+            #[cfg(feature = "vlessenc")]
+            Conn::Encrypted(s) => s.poll_read_ranges(cx, buf, data),
+            _ => unreachable!("ranges are read from TLS or VLESS encryption"),
         }
     }
 }

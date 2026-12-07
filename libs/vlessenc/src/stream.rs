@@ -5,11 +5,24 @@ use crate::{
 
 use std::{
     io,
+    ops::Range,
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll, ready},
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+/// The most plaintext a record carries as Xray writes them.
+const RECORD: usize = 8192;
+/// A sealed record as large as a peer may send: Xray reads up to 16640 bytes of body.
+const MAX_SEALED: usize = 5 + 16640;
+/// Records one write seals and sends together.
+const RECORDS_PER_WRITE: usize = 8;
+/// Plaintext one write takes, and what a relay should copy at a time.
+pub const COPY_SIZE: usize = RECORD * RECORDS_PER_WRITE;
+/// Ciphertext read from the socket at once.
+const INPUT: usize = 64 * 1024;
+
 pub struct Encrypted<S> {
     pub inner: S,
     united: Vec<u8>,
@@ -20,10 +33,14 @@ pub struct Encrypted<S> {
     lazy: Option<bool>,
     random: bool,
     resume: Option<Arc<Mutex<Option<Ticket>>>>,
+    /// Bytes read from the socket; `start..end` not yet opened, `plain` opened and not yet
+    /// returned.
     input: Vec<u8>,
-    at: usize,
-    header: Vec<u8>,
-    body: Vec<u8>,
+    start: usize,
+    end: usize,
+    plain: Range<usize>,
+    opened: Vec<Range<usize>>,
+    /// Body length of the record whose header at `start` is already unmasked; 0 for none.
     need: usize,
     output: Vec<u8>,
     written: usize,
@@ -52,9 +69,10 @@ impl<S: Io> Encrypted<S> {
             random: false,
             resume: None,
             input: Vec::new(),
-            at: 0,
-            header: Vec::new(),
-            body: Vec::new(),
+            start: 0,
+            end: 0,
+            plain: 0..0,
+            opened: Vec::new(),
             need: 0,
             output: Vec::new(),
             written: 0,
@@ -68,14 +86,27 @@ impl<S: Io> Encrypted<S> {
         self.random = random;
         self
     }
+    /// What was read and not returned, once the peer stopped sending records (Vision): the
+    /// rest of the last record, then the raw bytes read past it.
     pub fn take_pending(&mut self) -> Vec<u8> {
-        let b = self.input.split_off(self.at);
-        self.input.clear();
-        self.at = 0;
-        b
+        let mut pending = self.input[self.plain.clone()].to_vec();
+        let at = pending.len();
+        pending.extend_from_slice(&self.input[self.start..self.end]);
+        if let Err(e) = self.raw_rx.apply(&mut self.rc, &mut pending[at..], true) {
+            debug_assert!(false, "{e}");
+        }
+        self.plain = 0..0;
+        self.start = 0;
+        self.end = 0;
+        release(&mut self.input);
+        pending
     }
     pub fn can_splice(&self) -> bool {
-        self.tc.is_none() && self.rc.is_none() && self.output.is_empty()
+        self.tc.is_none()
+            && self.rc.is_none()
+            && self.output.is_empty()
+            && self.plain.is_empty()
+            && self.start == self.end
     }
     pub fn poll_raw_read(
         &mut self,
@@ -114,106 +145,217 @@ impl<S: Io> Encrypted<S> {
         self.written = 0;
         Poll::Ready(Ok(()))
     }
-}
-fn fill(
-    inner: &mut impl Io,
-    data: &mut Vec<u8>,
-    n: usize,
-    cx: &mut Context<'_>,
-) -> Poll<io::Result<bool>> {
-    // Record bodies come from the pool; the few header bytes would only pin a pooled buffer.
-    if data.capacity() == 0 && n > 64 {
-        *data = ours_bufpool::take_vec(n);
+    /// Seals `data`, at most [`RECORD`] bytes, as the next record at the end of `output`.
+    fn seal_record(&mut self, data: &[u8]) -> io::Result<()> {
+        let len = (data.len() + 16) as u16;
+        let header = [23, 3, 3, (len >> 8) as u8, len as u8];
+        let last = self.tx.last();
+        let at = self.output.len();
+        self.output.extend(header);
+        self.output.extend_from_slice(data);
+        let tag = self.tx.seal_slice(&mut self.output[at + 5..], &header)?;
+        self.output.extend(tag);
+        if last {
+            self.tx = Aead::new(&self.output[at..], &self.united, self.tx.aes);
+        }
+        mask(&mut self.tc, &mut self.output[at..at + 5]);
+        Ok(())
     }
-    while data.len() < n {
-        let mut b = [0; 8192];
-        let len = b.len().min(n - data.len());
-        let mut rb = ReadBuf::new(&mut b[..len]);
-        ready!(Pin::new(&mut *inner).poll_read(cx, &mut rb))?;
-        if rb.filled().is_empty() {
-            if data.is_empty() {
-                return Poll::Ready(Ok(false));
+    /// A read failed: the stream is done, and a ticket it resumed is not offered again.
+    fn fail(&mut self) {
+        self.failed = true;
+        if let Some(t) = self.resume.take() {
+            let mut t = t.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if t.as_ref().is_some_and(|t| self.united.starts_with(&t.pfs)) {
+                *t = None;
             }
-            return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
         }
-        data.extend_from_slice(rb.filled());
     }
-    Poll::Ready(Ok(true))
-}
-impl<S: Io> Encrypted<S> {
-    fn poll_record(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        let s = self;
-        if buf.remaining() == 0 {
-            return Poll::Ready(Ok(()));
-        }
-        if s.failed {
-            return Poll::Ready(Err(bad("failed encrypted stream")));
-        }
-        if s.at < s.input.len() {
-            let n = buf.remaining().min(s.input.len() - s.at);
-            buf.put_slice(&s.input[s.at..s.at + n]);
-            s.at += n;
-            return Poll::Ready(Ok(()));
-        }
-        if let Some(aes) = s.lazy {
-            if !ready!(fill(&mut s.inner, &mut s.header, 16, cx))? {
-                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+    /// Opens the record at `buf[*at..filled]` in place, if it is all there.
+    fn open_next(
+        &mut self,
+        buf: &mut [u8],
+        at: &mut usize,
+        filled: usize,
+    ) -> io::Result<Option<Range<usize>>> {
+        if self.need == 0 {
+            if filled - *at < 5 {
+                return Ok(None);
             }
-            s.rx = Some(Aead::new(&s.header, &s.united, aes));
-            if s.random {
-                s.rc = Some(ctr(&s.united, &s.header));
+            let header = &mut buf[*at..*at + 5];
+            mask(&mut self.rc, header);
+            let need = u16::from_be_bytes([header[3], header[4]]) as usize;
+            if header[..3] != [23, 3, 3] || !(17..=MAX_SEALED - 5).contains(&need) {
+                return Err(bad(
+                    "invalid encrypted record header; new handshake required",
+                ));
             }
-            s.lazy = None;
-            s.header.clear();
+            self.need = need;
         }
-        if s.need == 0 {
-            if !ready!(fill(&mut s.inner, &mut s.header, 5, cx))? {
-                return Poll::Ready(Ok(()));
+        let end = *at + 5 + self.need;
+        if filled < end {
+            return Ok(None);
+        }
+        let rx = self
+            .rx
+            .as_mut()
+            .expect("the peer's key is known before its records");
+        let next = rx
+            .last()
+            .then(|| Aead::new(&buf[*at..end], &self.united, rx.aes));
+        let (header, body) = buf[*at..end].split_at_mut(5);
+        let len = rx.open_slice(body, header)?;
+        if let Some(next) = next {
+            self.rx = Some(next);
+        }
+        self.resume = None;
+        let plain = *at + 5..*at + 5 + len;
+        *at = end;
+        self.need = 0;
+        Ok(Some(plain))
+    }
+    /// Opens the records in `buf[*at..*filled]`, reading more after them as `buf` has room,
+    /// and pushes the ranges of their plaintext to `data`; `one` stops at the first. Ready
+    /// without a record only at the end of the stream. `buf` must hold `MAX_SEALED + 16`.
+    fn poll_open(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+        at: &mut usize,
+        filled: &mut usize,
+        data: &mut Vec<Range<usize>>,
+        one: bool,
+    ) -> Poll<io::Result<()>> {
+        let first = data.len();
+        let mut end = None;
+        loop {
+            loop {
+                if let Some(aes) = self.lazy {
+                    if *filled - *at < 16 {
+                        break;
+                    }
+                    let random = &buf[*at..*at + 16];
+                    self.rx = Some(Aead::new(random, &self.united, aes));
+                    if self.random {
+                        self.rc = Some(ctr(&self.united, random));
+                    }
+                    self.lazy = None;
+                    *at += 16;
+                }
+                match self.open_next(buf, at, *filled)? {
+                    Some(plain) => data.push(plain),
+                    None => break,
+                }
+                if one {
+                    return Poll::Ready(Ok(()));
+                }
             }
-            mask(&mut s.rc, &mut s.header);
-            s.need = u16::from_be_bytes(s.header[3..5].try_into().unwrap()) as usize;
-            if s.header[..3] != [23, 3, 3] || !(17..=16640).contains(&s.need) {
-                s.failed = true;
-                if let Some(t) = &s.resume {
-                    let mut t = t.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if t.as_ref().is_some_and(|t| s.united.starts_with(&t.pfs)) {
-                        *t = None;
+            if data.len() > first {
+                if end.is_some() || buf.len() - *filled < MAX_SEALED {
+                    return Poll::Ready(Ok(()));
+                }
+            } else if let Some(end) = end {
+                return end;
+            } else if buf.len() - *filled < MAX_SEALED {
+                buf.copy_within(*at..*filled, 0);
+                *filled -= *at;
+                *at = 0;
+            }
+            let mut spare = ReadBuf::new(&mut buf[*filled..]);
+            end = match Pin::new(&mut self.inner).poll_read(cx, &mut spare) {
+                Poll::Ready(Ok(())) if spare.filled().is_empty() => {
+                    if *at == *filled && self.need == 0 && self.lazy.is_none() {
+                        Some(Poll::Ready(Ok(())))
+                    } else {
+                        Some(Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into())))
                     }
                 }
-                return Poll::Ready(Err(bad(
-                    "invalid encrypted record header; new handshake required",
-                )));
+                Poll::Ready(Ok(())) => {
+                    *filled += spare.filled().len();
+                    None
+                }
+                Poll::Ready(Err(e)) => Some(Poll::Ready(Err(e))),
+                Poll::Pending => Some(Poll::Pending),
+            };
+        }
+    }
+    fn poll_record(&mut self, cx: &mut Context<'_>, out: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        if out.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        if self.failed {
+            return Poll::Ready(Err(bad("failed encrypted stream")));
+        }
+        if self.plain.is_empty() {
+            if self.input.is_empty() {
+                self.input = ours_bufpool::take_initialized(INPUT);
+                self.input.resize(INPUT, 0);
+            }
+            let mut buf = std::mem::take(&mut self.input);
+            let mut opened = std::mem::take(&mut self.opened);
+            let (mut at, mut filled) = (self.start, self.end);
+            let polled = self.poll_open(cx, &mut buf, &mut at, &mut filled, &mut opened, true);
+            (self.start, self.end) = (at, filled);
+            self.input = buf;
+            let plain = opened.pop();
+            self.opened = opened;
+            ready!(polled)?;
+            match plain {
+                Some(plain) => self.plain = plain,
+                None => return Poll::Ready(Ok(())),
             }
         }
-        if !ready!(fill(&mut s.inner, &mut s.body, s.need, cx))? {
-            s.failed = true;
-            return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+        let n = out.remaining().min(self.plain.len());
+        out.put_slice(&self.input[self.plain.start..self.plain.start + n]);
+        self.plain.start += n;
+        Poll::Ready(Ok(()))
+    }
+
+    /// Reads records into `buf` and opens them there, pushing the ranges of their plaintext to
+    /// `data`; ready with how much of `buf` was used, 0 at the end. Only a record cut off by
+    /// the end of `buf` is copied, to be finished at the front of the next one.
+    pub fn poll_read_ranges(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+        data: &mut Vec<Range<usize>>,
+    ) -> Poll<io::Result<usize>> {
+        // What `poll_read` left unopened has to fit in front of a whole record.
+        if !self.plain.is_empty()
+            || self.end - self.start + MAX_SEALED + 16 > buf.len()
+            || self.failed
+        {
+            let mut read = ReadBuf::new(buf);
+            ready!(Pin::new(&mut *self).poll_read(cx, &mut read))?;
+            let n = read.filled().len();
+            if n > 0 {
+                data.push(0..n);
+            }
+            return Poll::Ready(Ok(n));
         }
-        let rx = s.rx.as_mut().unwrap();
-        let next = if rx.last() {
-            let mut ctx = s.header.clone();
-            ctx.extend(&s.body);
-            Some(Aead::new(&ctx, &s.united, rx.aes))
-        } else {
-            None
-        };
-        if let Err(e) = rx.open(&mut s.body, &s.header) {
-            s.failed = true;
+        let mut filled = self.end - self.start;
+        buf[..filled].copy_from_slice(&self.input[self.start..self.end]);
+        let mut at = 0;
+        let first = data.len();
+        let polled = self.poll_open(cx, buf, &mut at, &mut filled, data, false);
+        if let Poll::Ready(Err(e)) = polled {
+            self.fail();
             return Poll::Ready(Err(e));
         }
-        if let Some(next) = next {
-            s.rx = Some(next);
+        let rest = filled - at;
+        (self.start, self.end) = (0, rest);
+        if rest > 0 {
+            if self.input.is_empty() {
+                self.input = ours_bufpool::take_initialized(INPUT);
+                self.input.resize(INPUT, 0);
+            }
+            self.input[..rest].copy_from_slice(&buf[at..filled]);
         }
-        s.resume = None;
-        std::mem::swap(&mut s.input, &mut s.body);
-        s.body.clear();
-        s.at = 0;
-        s.need = 0;
-        s.header.clear();
-        let n = buf.remaining().min(s.input.len());
-        buf.put_slice(&s.input[..n]);
-        s.at = n;
-        Poll::Ready(Ok(()))
+        if polled.is_pending() {
+            self.release_read();
+            return Poll::Pending;
+        }
+        Poll::Ready(Ok(if data.len() > first { at } else { 0 }))
     }
 }
 impl<S: Io> AsyncRead for Encrypted<S> {
@@ -228,13 +370,7 @@ impl<S: Io> AsyncRead for Encrypted<S> {
             s.release_read();
         }
         if matches!(result, Poll::Ready(Err(_))) {
-            s.failed = true;
-            if let Some(t) = s.resume.take() {
-                let mut t = t.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if t.as_ref().is_some_and(|t| s.united.starts_with(&t.pfs)) {
-                    *t = None;
-                }
-            }
+            s.fail();
         }
         result
     }
@@ -253,21 +389,13 @@ impl<S: Io> AsyncWrite for Encrypted<S> {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let n = buf.len().min(8192);
-        let len = (n + 16) as u16;
-        let header = [23, 3, 3, (len >> 8) as u8, len as u8];
-        let last = s.tx.last();
+        let n = buf.len().min(COPY_SIZE);
         if s.output.capacity() == 0 {
-            s.output = ours_bufpool::take_vec(5 + 8192 + 16);
+            s.output = ours_bufpool::take_vec(RECORDS_PER_WRITE * (5 + RECORD + 16));
         }
-        s.output.extend(header);
-        s.output.extend_from_slice(&buf[..n]);
-        let tag = s.tx.seal_slice(&mut s.output[5..], &header)?;
-        s.output.extend(tag);
-        if last {
-            s.tx = Aead::new(&s.output, &s.united, s.tx.aes);
+        for record in buf[..n].chunks(RECORD) {
+            s.seal_record(record)?;
         }
-        mask(&mut s.tc, &mut s.output[..5]);
         if let Poll::Ready(Err(e)) = s.drain(cx) {
             return Poll::Ready(Err(e));
         }
@@ -291,12 +419,9 @@ impl<S: Io> Encrypted<S> {
     /// Lets go of the record buffers while a read waits, so an idle connection holds none; a
     /// partly read record stays.
     fn release_read(&mut self) {
-        if self.at >= self.input.len() {
+        if self.plain.is_empty() && self.start == self.end {
             release(&mut self.input);
-            self.at = 0;
-        }
-        if self.body.is_empty() {
-            release(&mut self.body);
+            (self.start, self.end, self.plain) = (0, 0, 0..0);
         }
     }
 }
@@ -370,7 +495,6 @@ impl<S> Drop for Encrypted<S> {
         use zeroize::Zeroize;
         self.united.zeroize();
         self.input.zeroize();
-        self.body.zeroize();
         self.output.zeroize();
     }
 }
@@ -422,10 +546,125 @@ mod tests {
                 "round {round}: a read with nothing sent did not wait"
             );
             assert_eq!(
-                (r.input.capacity(), r.body.capacity()),
-                (0, 0),
-                "round {round}: a waiting reader keeps its buffers"
+                r.input.capacity(),
+                0,
+                "round {round}: a waiting reader keeps its buffer"
             );
+        }
+    }
+
+    fn pair<A: Io, B: Io>(a: A, b: B, masked: bool) -> (Encrypted<A>, Encrypted<B>) {
+        let key = b"test secret";
+        let iv = [9u8; 16];
+        let w = Encrypted::new(
+            a,
+            key.to_vec(),
+            Aead::new(b"ctx", key, true),
+            None,
+            masked.then(|| ctr(key, &iv)),
+            None,
+            None,
+        );
+        let r = Encrypted::new(
+            b,
+            key.to_vec(),
+            Aead::new(b"other", key, true),
+            Some(Aead::new(b"ctx", key, true)),
+            None,
+            masked.then(|| ctr(key, &iv)),
+            None,
+        );
+        (w, r)
+    }
+
+    #[tokio::test]
+    async fn records_cross_whatever_the_socket_gives() {
+        let data: Vec<u8> = (0..150_000u32).map(|i| (i * 7 + i / 251) as u8).collect();
+        for masked in [false, true] {
+            for pipe in [1, 7, 16 * 1024 + 3, 1 << 20] {
+                // 0: through `AsyncRead`; a buffer under a whole record also falls back to it.
+                for size in [0, 1000, MAX_SEALED + 16, 20_000, 100_000] {
+                    let case = format!("masked={masked} pipe={pipe} size={size}");
+                    let (a, b) = tokio::io::duplex(pipe);
+                    let (mut w, mut r) = pair(a, b, masked);
+                    let sent = data.clone();
+                    let writer = tokio::spawn(async move {
+                        for piece in sent.chunks(70_001).flat_map(|c| c.chunks(8193)) {
+                            w.write_all(piece).await.unwrap();
+                            assert!(
+                                w.output.capacity() <= RECORDS_PER_WRITE * (5 + RECORD + 16),
+                                "a write held more than its batch of records"
+                            );
+                        }
+                        w.write_all(&sent[..1]).await.unwrap();
+                        w.shutdown().await.unwrap();
+                    });
+                    let mut got = Vec::new();
+                    if size == 0 {
+                        r.read_to_end(&mut got).await.unwrap();
+                    } else {
+                        // A first read, as of a request, may leave more unopened than `buf`
+                        // holds.
+                        let mut first = [0u8; 1];
+                        r.read_exact(&mut first).await.unwrap();
+                        got.push(first[0]);
+                        let mut buf = vec![0u8; size];
+                        let mut ranges = Vec::new();
+                        loop {
+                            ranges.clear();
+                            let used = std::future::poll_fn(|cx| {
+                                r.poll_read_ranges(cx, &mut buf, &mut ranges)
+                            })
+                            .await
+                            .unwrap();
+                            if used == 0 {
+                                break;
+                            }
+                            for range in &ranges {
+                                assert!(range.end <= used, "{case}: range past what was used");
+                                got.extend_from_slice(&buf[range.clone()]);
+                            }
+                        }
+                    }
+                    writer.await.unwrap();
+                    assert_eq!(got.len(), data.len() + 1, "{case}: length");
+                    assert!(got[..data.len()] == data[..], "{case}: payload differs");
+                    assert!(
+                        r.input.capacity() <= 128 * 1024,
+                        "{case}: read buffer of {}",
+                        r.input.capacity()
+                    );
+                }
+            }
+        }
+    }
+
+    /// Vision: past the record that ends them, the peer sends raw bytes, which a read may
+    /// already hold; they come back unmasked after the rest of that record.
+    #[tokio::test]
+    async fn take_pending_returns_raw_bytes_read_past_the_records() {
+        for masked in [false, true] {
+            let (a, b) = tokio::io::duplex(1 << 20);
+            let (mut w, mut r) = pair(a, b, masked);
+            w.write_all(b"first").await.unwrap();
+            w.write_all(b"last record").await.unwrap();
+            let raw = [&[23u8, 3, 3, 0, 4, 1, 2, 3, 4][..], b"more raw"].concat();
+            let mut n = 0;
+            while n < raw.len() {
+                n += std::future::poll_fn(|cx| w.poll_raw_write(cx, &raw[n..]))
+                    .await
+                    .unwrap();
+            }
+            w.flush().await.unwrap();
+            let mut first = [0u8; 5];
+            r.read_exact(&mut first).await.unwrap();
+            assert_eq!(&first, b"first");
+            let mut last = [0u8; 4];
+            r.read_exact(&mut last).await.unwrap();
+            assert_eq!(&last, b"last");
+            let pending = r.take_pending();
+            assert_eq!(pending, [&b" record"[..], &raw].concat(), "masked={masked}");
+            assert!(r.can_splice() || masked);
         }
     }
 

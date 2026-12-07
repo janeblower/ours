@@ -85,6 +85,18 @@ impl Aead {
         data.truncate(len);
         Ok(())
     }
+    /// Opens a sealed body where it lies; ready with the length of its plaintext.
+    pub fn open_slice(&mut self, data: &mut [u8], aad: &[u8]) -> io::Result<usize> {
+        let nonce = self.next()?;
+        self.key
+            .open_in_place(
+                aead::Nonce::assume_unique_for_key(nonce),
+                aead::Aad::from(aad),
+                data,
+            )
+            .map(|plain| plain.len())
+            .map_err(|_| bad("authentication failed"))
+    }
     pub fn last(&self) -> bool {
         self.nonce == [255; 12]
     }

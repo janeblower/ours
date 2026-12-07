@@ -21,7 +21,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-pub use stream::Encrypted;
+pub use stream::{COPY_SIZE, Encrypted};
 
 /// The byte stream a handshake runs over and the encrypted stream wraps.
 pub trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
