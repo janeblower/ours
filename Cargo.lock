@@ -1481,6 +1481,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hmac",
  "ours-api",
+ "ours-bufpool",
  "ours-codec",
  "ours-config",
  "ours-json",
