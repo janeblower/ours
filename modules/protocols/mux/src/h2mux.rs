@@ -29,10 +29,12 @@ enum Client {
     Ready(ours_h2::client::SendRequest),
 }
 
-/// Windows as for the HTTP/2 transports: a stream carries one proxied connection.
-fn config() -> ours_h2::Config {
+/// A stream carries one proxied connection. Only uploads are held back by the receiver's stream
+/// window, so only the server's is larger. Whatever the stream window, a session holds at most
+/// the connection's 8 MiB unread however many streams the peer opens.
+fn config(stream_window: u32) -> ours_h2::Config {
     ours_h2::Config {
-        stream_window: 1024 * 1024,
+        stream_window,
         connection_window: 8 * 1024 * 1024,
         max_concurrent_streams: u32::MAX,
         ..ours_h2::Config::default()
@@ -72,8 +74,10 @@ impl Session {
         });
         let shared = Arc::clone(&session.shared);
         let task = ours_api::task::spawn(async move {
-            let mut connection =
-                ours_h2::server::handshake(Io(ours_api::Stream::Boxed(Box::new(conn))), config());
+            let mut connection = ours_h2::server::handshake(
+                Io(ours_api::Stream::Boxed(Box::new(conn))),
+                config(4 * 1024 * 1024),
+            );
             let ok = ours_h2::Fields::new().with(":status", "200");
             while let Some(result) = connection.accept().await {
                 let Ok((_, mut stream)) = result else { break };
@@ -106,7 +110,7 @@ impl Session {
         let state = client.as_mut().ok_or(io::ErrorKind::Unsupported)?;
         if let Client::New(conn) = state {
             let conn = conn.take().ok_or(io::ErrorKind::BrokenPipe)?;
-            let (sender, connection) = ours_h2::client::handshake(Io(conn), config());
+            let (sender, connection) = ours_h2::client::handshake(Io(conn), config(1024 * 1024));
             let shared = Arc::clone(&self.shared);
             let task = ours_api::task::spawn(async move {
                 let _ = connection.await;

@@ -378,6 +378,57 @@ async fn h2mux_exchanges_multiple_streams() {
     server.close();
 }
 
+/// Writes until the stream stops taking data; how much it took.
+async fn fill(stream: &mut (impl tokio::io::AsyncWrite + Unpin)) -> usize {
+    let block = vec![7u8; 16 * 1024];
+    let mut taken = 0;
+    while let Ok(result) =
+        tokio::time::timeout(Duration::from_millis(300), stream.write_all(&block)).await
+    {
+        result.unwrap();
+        taken += block.len();
+    }
+    taken
+}
+
+#[tokio::test]
+async fn h2mux_session_holds_at_most_its_connection_window() {
+    const MIB: usize = 1024 * 1024;
+    // Queued on the sending side and in the pipe, not held by the receiver.
+    const SLACK: usize = 256 * 1024 + 64 * 1024;
+    let (client, server) = duplex(64 * 1024);
+    let client = AnySession::client(
+        Protocol::H2Mux,
+        ours_api::Stream::Boxed(Box::new(client)),
+        &Default::default(),
+    )
+    .unwrap();
+    let server = AnySession::server(Protocol::H2Mux, server, &Default::default()).unwrap();
+    let mut streams = Vec::new();
+    let mut accepted = Vec::new();
+    let mut first = client.open().await.unwrap();
+    accepted.push(server.accept().await.unwrap());
+    let alone = fill(&mut first).await;
+    assert!(
+        (4 * MIB..=4 * MIB + SLACK).contains(&alone),
+        "a lone unread stream took {alone} bytes"
+    );
+    streams.push(first);
+    let mut total = alone;
+    for _ in 0..7 {
+        let mut stream = client.open().await.unwrap();
+        accepted.push(server.accept().await.unwrap());
+        total += fill(&mut stream).await;
+        streams.push(stream);
+    }
+    assert!(
+        total <= 8 * MIB + streams.len() * SLACK,
+        "eight unread streams took {total} bytes"
+    );
+    client.close();
+    server.close();
+}
+
 /// The server side of a session, as an inbound uses it: streams arrive with their request.
 #[tokio::test]
 async fn server_accepts_streams_with_their_requests() {
