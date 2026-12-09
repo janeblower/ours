@@ -10,8 +10,9 @@
 `Runtime::start(&Layout)` запускает `layout.shards` потоков `shard-<n>` и строит в каждом
 однопоточный tokio-runtime. `Layout` — секция `runtime` конфигурации
 ([runtime](../../usage/config/runtime.md)), применённая к маске CPU процесса
-(`Layout::of(options, allowed)`; бинарник берёт `ours_net_sys::allowed_cpus()` и флаги `--cpus`,
-`--cpu-affinity`, `--shards`): CPU из списка вне маски — ошибка конфигурации. При `pin` шард `i`
+(`Layout::of(options, allowed, parallelism)`; бинарник берёт `ours_net_sys::allowed_cpus()`,
+`std::thread::available_parallelism()` и флаги `--cpus`, `--cpu-affinity`, `--shards`;
+автоматическое `shards` не больше `parallelism`, который учитывает квоту `cpu.max` cgroup): CPU из списка вне маски — ошибка конфигурации. При `pin` шард `i`
 привязан к `cpus[i mod N]`, при `none` (по умолчанию) — к множеству `cpus` целиком; неудача —
 только предупреждение. `Runtime::new(cpus)` — по шарду, привязанному к каждому CPU, пустой список — один
 непривязанный шард (так запускают тесты).

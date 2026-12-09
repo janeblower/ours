@@ -680,7 +680,9 @@ fn layout(args: &Args, options: &Config) -> Result<ours_kernel::Layout, String> 
     }
     let allowed =
         ours_net_sys::allowed_cpus().map_err(|error| format!("read CPU affinity: {error}"))?;
-    ours_kernel::Layout::of(&runtime, &allowed)
+    // std reads the cgroup's cpu.max as well as the affinity mask.
+    let parallelism = std::thread::available_parallelism().map_or(usize::MAX, |cpus| cpus.get());
+    ours_kernel::Layout::of(&runtime, &allowed, parallelism)
 }
 
 /// Waits for a change to the files, if they are watched at all.
