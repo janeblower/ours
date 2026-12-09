@@ -193,7 +193,8 @@ pub struct VerifiedStream<S> {
     hmac_ignore: Option<HmacSha1>,
     out: Vec<u8>,
     out_at: usize,
-    failed: bool,
+    /// Why the stream failed; reads end with it once the records verified before are handed out.
+    failed: Option<String>,
 }
 
 impl<S> VerifiedStream<S> {
@@ -221,7 +222,7 @@ impl<S> VerifiedStream<S> {
             hmac_ignore,
             out: Vec::new(),
             out_at: 0,
-            failed: false,
+            failed: None,
         }
     }
 
@@ -303,9 +304,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> VerifiedStream<S> {
 
     /// Fails the connection as the reference does: with an alert of random bytes, so the
     /// stream still looks like TLS to whoever watches it end.
-    fn fail(&mut self, cx: &mut Context<'_>, message: &str) -> io::Error {
-        if !self.failed {
-            self.failed = true;
+    fn fail(&mut self, cx: &mut Context<'_>, message: String) {
+        if self.failed.is_none() {
+            self.failed = Some(message);
             let mut alert = [0u8; 31];
             alert[..HEADER].copy_from_slice(&[ALERT, 3, 3, 0, 26]);
             rand_core::Rng::fill_bytes(
@@ -315,7 +316,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> VerifiedStream<S> {
             self.out.extend_from_slice(&alert);
             let _ = self.poll_drain(cx);
         }
-        invalid(message)
     }
 }
 
@@ -337,6 +337,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for VerifiedStream<S> {
                 }
                 continue;
             }
+            if let Some(message) = &this.failed {
+                return Poll::Ready(if buf.filled().len() > start {
+                    Ok(())
+                } else {
+                    Err(invalid(message.clone()))
+                });
+            }
             if let Some(length) = this.record() {
                 let record = this.plain_end;
                 let frame = &this.input[record..record + length];
@@ -352,16 +359,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for VerifiedStream<S> {
                             this.hmac_ignore = None;
                         }
                         if !verify(frame, &mut this.hmac_verify, true) {
-                            return Poll::Ready(Err(
-                                this.fail(cx, "application data verification failed")
-                            ));
+                            this.fail(cx, "application data verification failed".into());
+                            continue;
                         }
                         (this.at, this.plain_end) = (record + SIGNED_HEADER, record + length);
                     }
                     kind => {
-                        return Poll::Ready(Err(
-                            this.fail(cx, &format!("unexpected TLS record type: {kind}"))
-                        ));
+                        this.fail(cx, format!("unexpected TLS record type: {kind}"));
+                        continue;
                     }
                 }
                 continue;
