@@ -4,7 +4,7 @@ use ours_h2::{Config, Error, Fields, Reason, Stream, client, server};
 use std::future::{Future, poll_fn};
 use std::task::Poll;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
 use tokio::net::{TcpListener, TcpStream};
 
 trait Io: ours_h2::Io + Send {}
@@ -346,6 +346,65 @@ async fn graceful_shutdown_finishes_open_streams_and_refuses_new_ones() {
     assert!(sender.send_request(&request("/echo"), false).is_err());
     drop((reader, writer, sender));
     let _ = driver.await.unwrap();
+}
+
+/// A server that echoes one stream of a raw client and shuts down; returns the client, once the
+/// server ended its side with all it sent left unread, and the server's task.
+async fn served_and_shut() -> (TcpStream, tokio::task::JoinHandle<()>) {
+    let (mut c, s) = tcp_pair().await;
+    let server = tokio::spawn(async move {
+        let mut connection = server::handshake(s, Config::default());
+        let (_, stream) = connection.accept().await.unwrap().unwrap();
+        let task = tokio::spawn(echo(stream));
+        connection.graceful_shutdown();
+        assert!(connection.accept().await.is_none());
+        task.await.unwrap();
+    });
+    let mut out = frame::PREFACE.to_vec();
+    put_frame(&mut out, frame::SETTINGS, 0, 0, &[]);
+    put_frame(
+        &mut out,
+        frame::HEADERS,
+        frame::END_HEADERS,
+        1,
+        &request_block("/echo", &[]),
+    );
+    put_frame(&mut out, frame::DATA, frame::END_STREAM, 1, b"echoed");
+    c.write_all(&out).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !c.ready(Interest::READABLE).await.unwrap().is_read_closed() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the server ends its side");
+    (c, server)
+}
+
+#[tokio::test]
+async fn a_done_server_reads_on_until_the_peer_closes() {
+    // Frames the peer sends after the server's last, such as WINDOW_UPDATE for what it reads,
+    // must not meet a closed socket: the kernel answers them with a reset, which fails the
+    // peer's connection before it read all that was sent.
+    let (mut c, server) = served_and_shut().await;
+    let mut ping = Vec::new();
+    put_frame(&mut ping, frame::PING, 0, 0, &[7; 8]);
+    c.write_all(&ping).await.unwrap();
+    let mut got = Vec::new();
+    c.read_to_end(&mut got).await.unwrap();
+    assert!(got.windows(6).any(|w| w == b"echoed"), "{got:?}");
+    c.write_all(&ping).await.expect("frames after the server's end are read");
+    c.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_millis(500), server)
+        .await
+        .expect("the server ends once the peer closes")
+        .unwrap();
+
+    let (_c, server) = served_and_shut().await;
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("a peer that never closes is waited for a while only")
+        .unwrap();
 }
 
 #[tokio::test]

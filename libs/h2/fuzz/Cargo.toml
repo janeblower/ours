@@ -10,7 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = { version = "0.4", features = ["arbitrary-derive"] }
 bytes = "1"
-tokio = "1"
+tokio = { version = "1", features = ["rt", "time"] }
 ours-h2 = { path = ".." }
 
 [workspace]
