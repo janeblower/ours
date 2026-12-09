@@ -563,12 +563,17 @@ async fn tcp_carries_a_large_body() {
         // chunking of a single write is exercised, then the same again as one more write.
         for size in [65535usize, 131072, 1024 * 1024, 4 * 1024 * 1024] {
             let data: Vec<u8> = (0..size as u32).map(|i| (i * 7 + i / 4093) as u8).collect();
-            stream.write_all(&data).await.unwrap();
-            stream.flush().await.unwrap();
             let mut back = vec![0u8; data.len()];
-            let read =
-                tokio::time::timeout(Duration::from_secs(30), stream.read_exact(&mut back)).await;
-            assert!(read.is_ok(), "{method}: no echo at {size}");
+            let echo = async {
+                stream.write_all(&data).await?;
+                stream.flush().await?;
+                stream.read_exact(&mut back).await
+            };
+            // The big-endian job runs this under qemu, where 4 MiB each way takes tens of
+            // seconds: the deadline catches a stall, not a slow machine.
+            let read = tokio::time::timeout(Duration::from_secs(120), echo).await;
+            let read = read.unwrap_or_else(|_| panic!("{method}: no echo at {size}"));
+            read.unwrap_or_else(|error| panic!("{method}: echo at {size}: {error}"));
             assert_eq!(back, data, "{method}: echo differs at {size}");
         }
         pair.server.close(&pair._runtime).await;
