@@ -355,6 +355,63 @@ pub fn release(handle: &Handle) {
     }
 }
 
+/// How old a handshake is when the module has given up on renewing it: `REKEY_AFTER_TIME` and
+/// `REKEY_TIMEOUT`, as wireguard-tools' `reresolve-dns.sh` takes.
+const STALE: i64 = 135;
+
+/// Looks the peers given by domain up again while their handshake is stale: the module starts
+/// handshakes itself and tells only when the last one was.
+pub async fn refresh(
+    tag: std::sync::Arc<str>,
+    plan: Plan,
+    index: u32,
+    names: Vec<Option<std::sync::Arc<crate::resolve::Name>>>,
+) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+    loop {
+        tick.tick().await;
+        let state = match wg::get(plan.family, index) {
+            Ok(state) => state,
+            Err(error) => {
+                warn!("endpoint/wireguard[{tag}]: read interface {}: {error}", plan.name);
+                continue;
+            }
+        };
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the module stamps handshakes by the host's clock, not the NTP-corrected one"
+        )]
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs() as i64);
+        for (peer, name) in plan.peers.iter().zip(&names) {
+            let Some(name) = name else { continue };
+            let fresh = state.peers.iter().any(|state| {
+                state.public_key == peer.public_key && now - state.last_handshake.0 < STALE
+            });
+            if fresh {
+                continue;
+            }
+            let (family, kind, public_key, interface) =
+                (plan.family, plan.kind, peer.public_key, plan.name.clone());
+            let log = std::sync::Arc::clone(&tag);
+            name.refresh(&tag, move |endpoint| {
+                let device = wg::Device {
+                    peers: vec![Peer {
+                        public_key,
+                        endpoint: Some(endpoint),
+                        ..Peer::default()
+                    }],
+                    ..wg::Device::default()
+                };
+                if let Err(error) = wg::set(family, kind, index, &device) {
+                    warn!("endpoint/wireguard[{log}]: set endpoint on {interface}: {error}");
+                }
+            });
+        }
+    }
+}
+
 pub fn table_name(interface: &str) -> String {
     format!("ours-wg-{interface}")
 }

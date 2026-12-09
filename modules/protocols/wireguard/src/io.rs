@@ -27,6 +27,7 @@ use tokio::sync::Notify;
 use tracing::debug;
 
 use crate::nat::Nat;
+use crate::resolve::Name;
 
 /// The most segments one TUN read may stand for: a 64 KiB super-packet of the smallest MSS.
 const OUT_LEN: usize = 512 * 1024;
@@ -43,19 +44,35 @@ pub struct Shared {
     pub nat: Arc<Nat>,
     /// The socket of the first shard, which the timers send from.
     pub first: std::sync::Mutex<Option<(Arc<UdpSocket>, bool)>>,
+    /// The domains of the peers given by one, by peer.
+    pub names: Vec<Option<Arc<Name>>>,
     handshakes: AtomicU64,
     under_load: AtomicBool,
 }
 
 impl Shared {
-    pub fn new(tag: Arc<str>, device: Arc<Device>, nat: Arc<Nat>) -> Shared {
+    pub fn new(
+        tag: Arc<str>,
+        device: Arc<Device>,
+        nat: Arc<Nat>,
+        names: Vec<Option<Arc<Name>>>,
+    ) -> Shared {
         Shared {
             tag,
             device,
             nat,
             first: std::sync::Mutex::new(None),
+            names,
             handshakes: AtomicU64::new(0),
             under_load: AtomicBool::new(false),
+        }
+    }
+
+    /// Looks peer `id`'s domain up again as a handshake with it starts.
+    fn refresh(&self, id: usize) {
+        if let Some(Some(name)) = self.names.get(id) {
+            let device = Arc::clone(&self.device);
+            name.refresh(&self.tag, move |next| device.peers[id].set_endpoint(next));
         }
     }
 }
@@ -363,6 +380,7 @@ fn initiate(shared: &Shared, peer: &Peer, socket: &UdpSocket, v6: bool, now: Ins
         return;
     };
     if let Some(datagrams) = shared.device.initiate(peer, now, false) {
+        shared.refresh(peer.id);
         for datagram in datagrams {
             send_now(socket, v6, &datagram, endpoint);
         }
@@ -803,6 +821,7 @@ pub async fn timers(shared: Arc<Shared>) {
         for action in shared.device.tick(now) {
             match action {
                 Action::Initiate(id, datagrams) => {
+                    shared.refresh(id);
                     if let Some(endpoint) = shared.device.peers[id].endpoint() {
                         for datagram in datagrams {
                             send_now(&socket, v6, &datagram, endpoint);

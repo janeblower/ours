@@ -28,7 +28,7 @@ pub struct Detour {
 /// really is.
 struct Bridge {
     socket: std::net::UdpSocket,
-    endpoint: SocketAddr,
+    endpoint: Destination,
 }
 
 /// The address the device's own socket takes when the peers are reached only through the detour.
@@ -44,7 +44,7 @@ impl Detour {
     }
 
     /// Takes the peer's endpoint over: returns the loopback address the device is to send to.
-    pub fn bridge(&self, endpoint: SocketAddr) -> Result<SocketAddr, String> {
+    pub fn bridge(&self, endpoint: Destination) -> Result<SocketAddr, String> {
         let socket = std::net::UdpSocket::bind((LOOPBACK, 0))
             .map_err(|error| format!("dial.detour: bind a loopback socket: {error}"))?;
         let local = socket
@@ -97,11 +97,10 @@ enum Event {
 /// packet connection opens with the first datagram and opens again after it fails.
 pub async fn relay(
     socket: UdpSocket,
-    endpoint: SocketAddr,
+    endpoint: Destination,
     outbound: Arc<dyn Outbound>,
     tag: Arc<str>,
 ) {
-    let destination = Destination::Socket(endpoint);
     let source = socket
         .local_addr()
         .unwrap_or_else(|_| SocketAddr::from((LOOPBACK, 0)));
@@ -141,7 +140,7 @@ pub async fn relay(
                         "wireguard",
                         Network::Udp,
                         source,
-                        destination.clone(),
+                        endpoint.clone(),
                     );
                     match outbound.connect_packet(&metadata).await {
                         Ok(open) => conn = Some(open),
@@ -155,7 +154,7 @@ pub async fn relay(
                     }
                 }
                 if let Some(open) = conn.as_mut()
-                    && let Err(error) = send(open.as_mut(), packet, &destination).await
+                    && let Err(error) = send(open.as_mut(), packet, &endpoint).await
                 {
                     debug!("endpoint/wireguard[{tag}]: dial.detour: send to {endpoint}: {error}");
                     conn = None;
@@ -252,7 +251,7 @@ mod tests {
         let endpoint = peer.local_addr().unwrap();
         let outbound = Arc::new(Plain(Mutex::default()));
         let detour = Detour::new("via");
-        let bridge = detour.bridge(endpoint).unwrap();
+        let bridge = detour.bridge(Destination::Socket(endpoint)).unwrap();
         let table = DialTable::new();
         table.set(
             [(

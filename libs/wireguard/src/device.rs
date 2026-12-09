@@ -170,7 +170,7 @@ impl Peer {
     }
 
     /// Sets where the peer is; a new endpoint is assumed to take what AmneziaWG first assumes.
-    fn set_endpoint(&self, source: SocketAddr) {
+    pub fn set_endpoint(&self, source: SocketAddr) {
         let mut endpoint = lock(&self.endpoint);
         if *endpoint != Some(source) {
             *endpoint = Some(source);

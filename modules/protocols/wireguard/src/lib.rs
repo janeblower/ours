@@ -18,6 +18,7 @@ pub mod conf;
 mod detour;
 mod io;
 mod kernel;
+mod resolve;
 pub mod listen;
 pub mod nat;
 pub mod options;
@@ -32,7 +33,7 @@ use ours_api::dial::Dialer;
 use ours_api::dispatch::UDP_TIMEOUT;
 use ours_api::shard::Handover;
 use ours_api::{
-    BoxFuture, Dispatch, Inbound, Metadata, Network, Outbound, PacketConn, ShardInfo,
+    BoxFuture, Destination, Dispatch, Inbound, Metadata, Network, Outbound, PacketConn, ShardInfo,
     SocketIdentity, Stream,
 };
 use ours_config::dial::DialOptions;
@@ -360,6 +361,15 @@ pub fn build(
         .enumerate()
         .map(|(index, options)| peer(options).map_err(|error| format!("peers[{index}]: {error}")))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut names: Vec<_> = options
+        .peers
+        .iter()
+        .zip(&peers)
+        .map(|(options, peer)| {
+            peer.endpoint
+                .and_then(|found| resolve::Name::of(&options.address, found))
+        })
+        .collect();
     let dial = ours_config::dial::options(blocks);
     let detour = (!dial.detour.is_empty()).then(|| detour::Detour::new(&dial.detour));
     let table = cx.services.get::<ours_api::DialTable>();
@@ -367,8 +377,13 @@ pub fn build(
         if let Some(table) = &table {
             detour.set_table(table);
         }
-        for peer in &mut peers {
+        for (peer, name) in peers.iter_mut().zip(&mut names) {
             if let Some(endpoint) = peer.endpoint {
+                // The detour looks the domain up itself, on each connection it opens.
+                let endpoint = match name.take() {
+                    Some(name) => Destination::Domain(name.host.as_str().into(), name.port),
+                    None => Destination::Socket(endpoint),
+                };
                 peer.endpoint = Some(detour.bridge(endpoint)?);
             }
         }
@@ -510,7 +525,7 @@ pub fn build(
         }),
         socket,
         udp_timeout,
-        shared: Arc::new(io::Shared::new(Arc::clone(&tag), Arc::new(device), nat)),
+        shared: Arc::new(io::Shared::new(Arc::clone(&tag), Arc::new(device), nat, names)),
         udp_nat: UdpNat::new(UdpNatConfig {
             mapping: options.udp_mapping,
             filtering: options.udp_filtering,
@@ -830,6 +845,14 @@ impl WireGuard {
                 0 => ours_net_info::wireguard::get(plan.family, link.index)?.listen_port,
                 port => port,
             };
+            if self.shared.names.iter().any(Option::is_some) {
+                tasks.push(ours_api::task::spawn(kernel::refresh(
+                    Arc::clone(&self.tag),
+                    plan.clone(),
+                    link.index,
+                    self.shared.names.clone(),
+                )));
+            }
             info!(
                 "endpoint/{TYPE}[{}]: listening on UDP port {port}",
                 self.tag
