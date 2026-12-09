@@ -1214,19 +1214,28 @@ mod tests {
         }
     }
 
-    /// A conn that hands out at most `split` bytes per read.
+    /// A conn that hands out at most `split` bytes per read; when it `stalls`, every other read
+    /// is pending first, waking the task as a socket would.
     struct Trickle {
         data: Vec<u8>,
         at: usize,
         split: usize,
+        stalls: bool,
+        stalled: bool,
     }
 
     impl AsyncRead for Trickle {
         fn poll_read(
             mut self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
+            cx: &mut Context<'_>,
             buf: &mut ReadBuf<'_>,
         ) -> Poll<io::Result<()>> {
+            if self.stalls && !self.stalled {
+                self.stalled = true;
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            self.stalled = false;
             let left = self.data.len() - self.at;
             let count = buf.remaining().min(left).min(self.split);
             let (start, end) = (self.at, self.at + count);
@@ -1398,13 +1407,14 @@ mod tests {
                 &salt,
                 &[1, 0, 5, 1500, 0, 16 * 1024 + 3, method.max_payload(), 0],
             );
-            let mut splits: Vec<usize> = (1..=48).collect();
-            splits.extend([255, 1024, 4096, 16 * 1024, 65535, sealed.len()]);
-            for split in splits {
+            let splits = (1..=48).chain([255, 1024, 4096, 16 * 1024, 65535, sealed.len()]);
+            for (split, stalls) in splits.flat_map(|split| [(split, false), (split, true)]) {
                 let inner = Trickle {
                     data: sealed.clone(),
                     at: 0,
                     split,
+                    stalls,
+                    stalled: false,
                 };
                 let read = ServerRead {
                     salt: salt.clone(),
@@ -1424,9 +1434,10 @@ mod tests {
                     stream.read_exact(&mut seen),
                 )
                 .await;
-                let read = result.unwrap_or_else(|_| panic!("{name} at split {split}: no read"));
-                read.unwrap_or_else(|error| panic!("{name} at split {split}: {error}"));
-                assert!(seen == plain, "{name} at split {split}: plaintext differs");
+                let case = format!("{name} at split {split}, stalls {stalls}");
+                let read = result.unwrap_or_else(|_| panic!("{case}: no read"));
+                read.unwrap_or_else(|error| panic!("{case}: {error}"));
+                assert!(seen == plain, "{case}: plaintext differs");
             }
         }
     }
@@ -1444,6 +1455,8 @@ mod tests {
             split: sealed.len(),
             data: sealed,
             at: 0,
+            stalls: false,
+            stalled: false,
         };
         let read = ServerRead {
             salt: salt.clone(),
@@ -1476,6 +1489,8 @@ mod tests {
                     data: response,
                     at: 0,
                     split: usize::MAX,
+                    stalls: false,
+                    stalled: false,
                 };
                 let mut client = Stream::client_with_salt(
                     ours_api::Stream::Boxed(Box::new(inner)),
