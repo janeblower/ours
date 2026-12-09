@@ -38,6 +38,10 @@ fn answer(query: &Message) -> Vec<u8> {
     .write()
 }
 
+#[allow(
+    deprecated,
+    reason = "rustls deprecates its ring provider for lacking post-quantum groups; a test needs none"
+)]
 fn server(alpn: &str) -> ours_quic::Endpoint {
     let certificates: Vec<CertificateDer<'static>> =
         CertificateDer::pem_file_iter(data("server.pem"))

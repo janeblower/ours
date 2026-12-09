@@ -17,6 +17,10 @@ fn data(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
+#[allow(
+    deprecated,
+    reason = "rustls deprecates its ring provider for lacking post-quantum groups; a test needs none"
+)]
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

@@ -97,7 +97,7 @@ fn server(
 }
 
 fn client(short_id: [u8; 8]) -> Config {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::ring_provider());
     Config {
         preset: &presets::CHROME,
         alpn: Vec::new(),
@@ -424,7 +424,7 @@ pub fn x509(data: &[u8]) {
     let Some((certificates, rest)) = parts(rest, 2 + usize::from(count % 4)) else {
         return;
     };
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::ring_provider());
     let mut store = rustls::RootCertStore::empty();
     store.add_parsable_certificates([CertificateDer::from(certificates[0].to_vec())]);
     let roots = (flags & 8 == 0).then(|| {

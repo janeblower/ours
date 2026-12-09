@@ -133,6 +133,13 @@ impl KeyShare {
 /// ring. The X25519 half can also be offered and agreed on alone, as Go offers it.
 pub static RUSTLS_X25519MLKEM768: &dyn SupportedKxGroup = &RustlsHybrid;
 
+/// rustls's *ring* provider. rustls deprecates it for lacking post-quantum key exchange, which
+/// [`RUSTLS_X25519MLKEM768`] adds here.
+#[allow(deprecated, reason = "ours brings its own post-quantum group to ring")]
+pub fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 #[derive(Debug)]
 struct RustlsHybrid;
 

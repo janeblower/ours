@@ -9,6 +9,10 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
+#[allow(
+    deprecated,
+    reason = "rustls deprecates its ring provider for lacking post-quantum groups; an example needs none"
+)]
 fn endpoint(
     address: IpAddr,
     port: u16,

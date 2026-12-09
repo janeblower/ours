@@ -521,13 +521,11 @@ async fn server_ktls_key_update_under_load() {
     roots
         .add(rustls::pki_types::CertificateDer::from_pem_slice(text("ca.pem").as_bytes()).unwrap())
         .unwrap();
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(ours_tls13::ring_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut stream = tokio_rustls::TlsConnector::from(Arc::new(tls))
         .connect("example.com".try_into().unwrap(), tcp)

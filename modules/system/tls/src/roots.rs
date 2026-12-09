@@ -219,7 +219,7 @@ impl Loaded {
         let verifier = if roots.is_empty() {
             None
         } else {
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let provider = Arc::new(ours_tls13::ring_provider());
             let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
                 .build()
                 .map_err(|error| format!("initializing certificate store: {error}"))?;

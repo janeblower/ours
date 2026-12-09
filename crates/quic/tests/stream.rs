@@ -23,14 +23,13 @@ async fn served(
 ) -> (Stream, quinn::Connection, tokio::task::JoinHandle<()>) {
     let certificate = CertificateDer::from_pem_slice(&data("server.pem")).unwrap();
     let key = PrivateKeyDer::from_pem_slice(&data("server.key")).unwrap();
-    let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(vec![certificate], key)
-    .unwrap();
+    let mut tls =
+        rustls::ServerConfig::builder_with_provider(Arc::new(ours_tls13::ring_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], key)
+            .unwrap();
     tls.alpn_protocols = vec![b"test".to_vec()];
     let transport = Arc::new(quinn::TransportConfig::default());
     let server = quinn::Endpoint::server(
@@ -43,13 +42,12 @@ async fn served(
     roots
         .add(CertificateDer::from_pem_slice(&data("ca.pem")).unwrap())
         .unwrap();
-    let mut client_tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let mut client_tls =
+        rustls::ClientConfig::builder_with_provider(Arc::new(ours_tls13::ring_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
     client_tls.alpn_protocols = vec![b"test".to_vec()];
     let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
     client.set_default_client_config(ours_quic::client_config(client_tls, transport).unwrap());

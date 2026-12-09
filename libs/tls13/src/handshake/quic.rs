@@ -650,7 +650,7 @@ mod tests {
     }
 
     fn config(alpn: &[&[u8]]) -> Arc<Config> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(crate::ring_provider());
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(CertificateDer::from_pem_slice(&data("ca.pem")).unwrap())
@@ -680,17 +680,16 @@ mod tests {
     }
 
     fn server(alpn: &[u8]) -> Connection {
-        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from_pem_slice(&data("server.pem")).unwrap()],
-            PrivateKeyDer::from_pem_slice(&data("server.key")).unwrap(),
-        )
-        .unwrap();
+        let mut config =
+            rustls::ServerConfig::builder_with_provider(Arc::new(crate::ring_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![CertificateDer::from_pem_slice(&data("server.pem")).unwrap()],
+                    PrivateKeyDer::from_pem_slice(&data("server.key")).unwrap(),
+                )
+                .unwrap();
         config.alpn_protocols = vec![alpn.to_vec()];
         config.max_early_data_size = 0;
         Connection::Server(
@@ -705,11 +704,22 @@ mod tests {
         let mut client_level = 0;
         let mut client_keys = None;
         for _ in 0..8 {
-            let mut out = Vec::new();
             loop {
                 let mut chunk = Vec::new();
+                let space = match client_level {
+                    0 => rustls::quic::Space::Initial,
+                    1 => rustls::quic::Space::Handshake,
+                    _ => rustls::quic::Space::ApplicationData,
+                };
                 let keys = client.write(&mut chunk);
-                out.extend(chunk);
+                if !chunk.is_empty() {
+                    server
+                        .read_hs_in_space(&chunk, space)
+                        .map_err(|error| Error {
+                            alert: 0,
+                            message: error.to_string(),
+                        })?;
+                }
                 match keys {
                     Some(keys) => {
                         client_level += 1;
@@ -719,12 +729,6 @@ mod tests {
                     }
                     None => break,
                 }
-            }
-            if !out.is_empty() {
-                server.read_hs(&out).map_err(|error| Error {
-                    alert: 0,
-                    message: error.to_string(),
-                })?;
             }
             loop {
                 let mut out = Vec::new();

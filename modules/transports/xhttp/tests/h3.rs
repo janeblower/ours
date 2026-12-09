@@ -21,6 +21,10 @@ fn data(name: &str) -> String {
         .into_owned()
 }
 
+#[allow(
+    deprecated,
+    reason = "rustls deprecates its ring provider for lacking post-quantum groups; a test needs none"
+)]
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

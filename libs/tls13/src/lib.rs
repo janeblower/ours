@@ -53,7 +53,7 @@ pub use handshake::{Config, REALITY_UNAUTHENTICATED, RealityClient, connect, qui
 #[cfg(feature = "implementation")]
 pub use ktls::KernelStream;
 #[cfg(feature = "implementation")]
-pub use kx::RUSTLS_X25519MLKEM768;
+pub use kx::{RUSTLS_X25519MLKEM768, ring_provider};
 #[cfg(feature = "implementation")]
 pub use presets::by_name as preset;
 #[cfg(feature = "implementation")]

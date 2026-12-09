@@ -236,20 +236,19 @@ async fn key_update_under_load() {
     if !kernel() {
         return;
     }
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![
-            rustls::pki_types::pem::PemObject::from_pem_slice(text("server.pem").as_bytes())
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(ours_tls13::ring_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![
+                rustls::pki_types::pem::PemObject::from_pem_slice(text("server.pem").as_bytes())
+                    .unwrap(),
+            ],
+            rustls::pki_types::pem::PemObject::from_pem_slice(text("server.key").as_bytes())
                 .unwrap(),
-        ],
-        rustls::pki_types::pem::PemObject::from_pem_slice(text("server.key").as_bytes()).unwrap(),
-    )
-    .unwrap();
+        )
+        .unwrap();
     let (far, near) = pair().await;
     let chunk: Vec<u8> = (0..64 * 1024u32).map(|i| (i * 13) as u8).collect();
     let total = 4 * 1024 * 1024;
@@ -324,20 +323,19 @@ async fn an_older_kernel_refuses_a_key_update() {
         return;
     }
     let client = client(false, (true, true));
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![
-            rustls::pki_types::pem::PemObject::from_pem_slice(text("server.pem").as_bytes())
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(ours_tls13::ring_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![
+                rustls::pki_types::pem::PemObject::from_pem_slice(text("server.pem").as_bytes())
+                    .unwrap(),
+            ],
+            rustls::pki_types::pem::PemObject::from_pem_slice(text("server.key").as_bytes())
                 .unwrap(),
-        ],
-        rustls::pki_types::pem::PemObject::from_pem_slice(text("server.key").as_bytes()).unwrap(),
-    )
-    .unwrap();
+        )
+        .unwrap();
     let (far, near) = pair().await;
     let serving = async {
         let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(config))
@@ -587,7 +585,7 @@ async fn a_client_that_puts_chacha20_first_gets_it() {
     // A client whose fingerprints leave only ChaCha20 gets it: the server does not overrule
     // the client's order.
     let config = rustls::ClientConfig::builder_with_provider(Arc::new({
-        let mut provider = rustls::crypto::ring::default_provider();
+        let mut provider = ours_tls13::ring_provider();
         provider.cipher_suites =
             vec![rustls::crypto::ring::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256];
         provider
@@ -810,7 +808,7 @@ async fn randomized_fragmentation_hands_aes_keys_to_kernel() {
         return;
     }
     use rustls::pki_types::pem::PemObject;
-    let mut provider = rustls::crypto::ring::default_provider();
+    let mut provider = ours_tls13::ring_provider();
     // This WSL kernel has AES kTLS but no ChaCha20-Poly1305 module.
     provider
         .cipher_suites

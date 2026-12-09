@@ -245,7 +245,7 @@ fn provider(
     cipher_suites: &[String],
     curves: &[CurvePreference],
 ) -> Result<Arc<CryptoProvider>, String> {
-    let mut provider = rustls::crypto::ring::default_provider();
+    let mut provider = ours_tls13::ring_provider();
     provider.kx_groups = vec![
         tls13::RUSTLS_X25519MLKEM768,
         kx_group::X25519,

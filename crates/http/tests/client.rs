@@ -334,6 +334,10 @@ async fn a_download_can_choose_a_smaller_body_limit() {
 }
 
 #[tokio::test]
+#[allow(
+    deprecated,
+    reason = "rustls deprecates its ring provider for lacking post-quantum groups; a test needs none"
+)]
 async fn tls_checks_the_server_certificate() {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let tls = rustls::ServerConfig::builder_with_provider(provider)
