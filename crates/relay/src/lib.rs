@@ -25,7 +25,7 @@ use ours_api::adapter::{BoxFuture, Outbound};
 use ours_api::dispatch::{HALF_CLOSE_TIMEOUT, PAYLOAD_TIMEOUT};
 use ours_api::session::{Destination, Metadata};
 use ours_api::stream::{PacketConn, ReadForm, Stream, WriteForm, WriteFrom};
-use ours_bufpool::{Buf, huge_stream_pool, large_stream_pool, stream_pool};
+use ours_bufpool::{Buf, huge_stream_pool, jumbo_stream_pool, large_stream_pool, stream_pool};
 use ours_runtime::balance::Activity;
 
 /// Relays both ways until both sides have closed, or one has and the other way stays idle for
@@ -557,8 +557,10 @@ impl Copy {
                 .copy_buffer_size()
                 .or_else(|| from.copy_buffer_size())
                 .unwrap_or(16 * 1024)
-                .clamp(1, 256 * 1024);
-            let pool = if size > 64 * 1024 {
+                .clamp(1, 320 * 1024);
+            let pool = if size > 256 * 1024 {
+                jumbo_stream_pool()
+            } else if size > 64 * 1024 {
                 huge_stream_pool()
             } else if size > 16 * 1024 {
                 large_stream_pool()
