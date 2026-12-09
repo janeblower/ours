@@ -23,7 +23,8 @@ use crate::method::Method;
 
 /// What the relay copies at a time. A read opens chunks where they lie in its buffer when two of
 /// the largest fit, whatever the method: a legacy peer may send chunks longer than it should.
-const COPY_SIZE: usize = 256 * 1024;
+/// The cut-off chunk a read leaves goes in front of the next, which still takes 256 KiB.
+const COPY_SIZE: usize = 320 * 1024;
 
 /// The most chunks one write seals in a buffer of the relay's.
 const CHUNKS_PER_WRITE: usize = 16;
@@ -1134,7 +1135,7 @@ impl WriteFrom for Stream {
                 Poll::Ready(ready) => ready?,
                 Poll::Pending => return Poll::Ready(Ok(None)),
             }
-            let mut buf = ours_bufpool::huge_stream_pool().get();
+            let mut buf = ours_bufpool::jumbo_stream_pool().get();
             let read = {
                 let mut slots = buf.spare_mut().chunks_exact_mut(slot);
                 let mut slices: [io::IoSliceMut<'_>; CHUNKS_PER_WRITE] =
@@ -1692,15 +1693,37 @@ mod tests {
             let (mut target_read, mut target_write) = target.split();
             let mut got_up = vec![0; up.len()];
             let mut got_down = vec![0; down.len()];
-            tokio::try_join!(
-                app_write.write_all(&up),
-                target_read.read_exact(&mut got_up),
-                target_write.write_all(&down),
-                app_read.read_exact(&mut got_down),
-            )
-            .unwrap();
+            let pool = ours_bufpool::jumbo_stream_pool();
+            let peak = {
+                let transfer = async {
+                    tokio::try_join!(
+                        app_write.write_all(&up),
+                        target_read.read_exact(&mut got_up),
+                        target_write.write_all(&down),
+                        app_read.read_exact(&mut got_down),
+                    )
+                };
+                tokio::pin!(transfer);
+                let mut peak = 0;
+                loop {
+                    tokio::select! {
+                        done = &mut transfer => {
+                            done.unwrap();
+                            break peak;
+                        }
+                        () = tokio::task::yield_now() => peak = peak.max(pool.in_use()),
+                    }
+                }
+            };
             assert!(got_up == up, "{name}: upload differs");
             assert!(got_down == down, "{name}: download differs");
+            // Two relays, each with a buffer a direction at most, whatever the amount relayed.
+            assert!(
+                (1..=4).contains(&peak),
+                "{name}: {peak} relay buffers held at once"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert_eq!(pool.in_use(), 0, "{name}: idle relays hold no buffer");
         }
     }
 }

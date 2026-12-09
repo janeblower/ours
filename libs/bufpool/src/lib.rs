@@ -420,6 +420,12 @@ pub fn huge_stream_pool() -> &'static BufPool {
     POOL.get_or_init(|| BufPool::new(256 * 1024, 0, 8))
 }
 
+/// For copies whose reads keep a cut-off frame of up to 64 KiB in front of a whole huge read.
+pub fn jumbo_stream_pool() -> &'static BufPool {
+    static POOL: OnceLock<BufPool> = OnceLock::new();
+    POOL.get_or_init(|| BufPool::new(320 * 1024, 0, 8))
+}
+
 /// How a stream that seals records where they lie, as TLS does, wants them laid out in a buffer
 /// handed to it: `head` bytes of room before each record's plaintext of at most `max` bytes,
 /// `tail` bytes after it, and at most `count` records in one buffer.
