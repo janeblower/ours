@@ -216,6 +216,7 @@ ours-mod-hysteria = { opt-level = 3 }
 ours-mod-hysteria2 = { opt-level = 3 }
 ours-mod-mtproto = { opt-level = 3 }
 ours-mod-tproxy = { opt-level = 3 }
+ours-mod-transport-ws = { opt-level = 3 }
 ours-mod-tuic = { opt-level = 3 }
 ours-net-sys = { opt-level = 3 }
 ours-proto = { opt-level = 3 }
