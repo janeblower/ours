@@ -18,10 +18,10 @@ pub mod conf;
 mod detour;
 mod io;
 mod kernel;
-mod resolve;
 pub mod listen;
 pub mod nat;
 pub mod options;
+mod resolve;
 mod tun;
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, ToSocketAddrs};
@@ -525,7 +525,12 @@ pub fn build(
         }),
         socket,
         udp_timeout,
-        shared: Arc::new(io::Shared::new(Arc::clone(&tag), Arc::new(device), nat, names)),
+        shared: Arc::new(io::Shared::new(
+            Arc::clone(&tag),
+            Arc::new(device),
+            nat,
+            names,
+        )),
         udp_nat: UdpNat::new(UdpNatConfig {
             mapping: options.udp_mapping,
             filtering: options.udp_filtering,

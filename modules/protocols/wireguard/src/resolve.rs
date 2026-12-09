@@ -47,7 +47,10 @@ impl Name {
                 }
             };
             let moved = {
-                let mut last = name.last.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut last = name
+                    .last
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let moved = pick(*last, &found);
                 if let Some(next) = moved {
                     *last = next;

@@ -1495,7 +1495,13 @@ mod tests {
             let sid = 2 * n + 1;
             let frame = &data[..INITIAL_WINDOW as usize];
             to_session
-                .write_all(&encode_frame(TYPE_DATA, FLAG_SYN, sid, INITIAL_WINDOW, frame))
+                .write_all(&encode_frame(
+                    TYPE_DATA,
+                    FLAG_SYN,
+                    sid,
+                    INITIAL_WINDOW,
+                    frame,
+                ))
                 .await
                 .unwrap();
             let mut stream = session.accept().await.unwrap();
@@ -1512,7 +1518,10 @@ mod tests {
                 windows.insert(header.stream, header.length);
             }
         }
-        let extra: usize = windows.values().map(|&w| (w - INITIAL_WINDOW) as usize).sum();
+        let extra: usize = windows
+            .values()
+            .map(|&w| (w - INITIAL_WINDOW) as usize)
+            .sum();
         assert_eq!(extra, SESSION_EXTRA, "windows {windows:?}");
         assert_eq!(windows[&1], MAX_WINDOW);
         assert_eq!(session.inner.extra.load(Ordering::SeqCst), 0);
@@ -1522,7 +1531,10 @@ mod tests {
             .write_all(&encode_frame(TYPE_DATA, 0, 1, MAX_WINDOW, &data))
             .await
             .unwrap();
-        streams[0].read_exact(&mut vec![0; data.len()]).await.unwrap();
+        streams[0]
+            .read_exact(&mut vec![0; data.len()])
+            .await
+            .unwrap();
         assert!(!session.is_closed());
 
         drop(streams);
@@ -1534,7 +1546,13 @@ mod tests {
         let session = AtomicUsize::new(10);
         let process = AtomicUsize::new(4);
         assert_eq!(reserve(&session, &process, 6), 4);
-        assert_eq!((session.load(Ordering::SeqCst), process.load(Ordering::SeqCst)), (6, 0));
+        assert_eq!(
+            (
+                session.load(Ordering::SeqCst),
+                process.load(Ordering::SeqCst)
+            ),
+            (6, 0)
+        );
         process.store(100, Ordering::SeqCst);
         assert_eq!(reserve(&session, &process, 8), 6);
         assert_eq!(reserve(&session, &process, 8), 0);

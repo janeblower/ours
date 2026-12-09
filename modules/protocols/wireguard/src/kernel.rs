@@ -373,7 +373,10 @@ pub async fn refresh(
         let state = match wg::get(plan.family, index) {
             Ok(state) => state,
             Err(error) => {
-                warn!("endpoint/wireguard[{tag}]: read interface {}: {error}", plan.name);
+                warn!(
+                    "endpoint/wireguard[{tag}]: read interface {}: {error}",
+                    plan.name
+                );
                 continue;
             }
         };
