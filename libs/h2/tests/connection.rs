@@ -393,7 +393,9 @@ async fn a_done_server_reads_on_until_the_peer_closes() {
     let mut got = Vec::new();
     c.read_to_end(&mut got).await.unwrap();
     assert!(got.windows(6).any(|w| w == b"echoed"), "{got:?}");
-    c.write_all(&ping).await.expect("frames after the server's end are read");
+    c.write_all(&ping)
+        .await
+        .expect("frames after the server's end are read");
     c.shutdown().await.unwrap();
     tokio::time::timeout(Duration::from_millis(500), server)
         .await
