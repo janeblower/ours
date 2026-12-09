@@ -60,6 +60,8 @@ const MAX_CONTINUATIONS: u32 = 64;
 /// Consecutive DATA frames without content or END_STREAM taken from a peer.
 const MAX_EMPTY_DATA: u32 = 1024;
 const MAX_IOV: usize = 64;
+/// How long a connection that is done waits for the peer to close it.
+const LINGER: Duration = Duration::from_secs(1);
 /// The least window a stream is left with, however little of the connection's is free.
 const MIN_WINDOW: u32 = 16 * 1024;
 /// How long the sum of the windows of the streams in use serves before it is taken anew.
@@ -1381,6 +1383,8 @@ pub(crate) struct Driver<T> {
     stage: Vec<u8>,
     eof: bool,
     closing: Option<Result<(), Error>>,
+    /// Done, its write side shut once `.1`: what the peer still sends is read and dropped.
+    linger: Option<(Pin<Box<tokio::time::Sleep>>, bool)>,
 }
 
 impl<T: crate::Io> Driver<T> {
@@ -1441,6 +1445,7 @@ impl<T: crate::Io> Driver<T> {
             stage: Vec::new(),
             eof: false,
             closing: None,
+            linger: None,
         }
     }
 
@@ -1449,6 +1454,9 @@ impl<T: crate::Io> Driver<T> {
         {
             let mut state = self.shared.lock();
             park(&mut state.driver, cx);
+        }
+        if self.linger.is_some() {
+            return self.poll_linger(cx);
         }
         // A busy connection yields now and then to the other tasks of its thread.
         for _ in 0..32 {
@@ -1464,10 +1472,40 @@ impl<T: crate::Io> Driver<T> {
                 return Poll::Ready(Err(self.end(error)));
             }
             if let Some(result) = self.done() {
+                if result.is_ok() && !self.eof {
+                    self.linger = Some((Box::pin(tokio::time::sleep(LINGER)), false));
+                    return self.poll_linger(cx);
+                }
                 return Poll::Ready(result);
             }
             if !progress {
                 return Poll::Pending;
+            }
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+
+    /// Closing with the peer's frames unread, or with more of them on the way, makes the kernel
+    /// reset the connection, and a reset drops what the peer received and has not read yet.
+    fn poll_linger(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        let (timer, shut) = self.linger.as_mut().expect("lingering");
+        if timer.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Ok(()));
+        }
+        if !*shut {
+            if Pin::new(&mut self.io).poll_shutdown(cx).is_pending() {
+                return Poll::Pending;
+            }
+            *shut = true;
+        }
+        let mut scratch = [0; 4096];
+        for _ in 0..32 {
+            let mut buf = ReadBuf::new(&mut scratch);
+            match Pin::new(&mut self.io).poll_read(cx, &mut buf) {
+                Poll::Ready(Ok(())) if !buf.filled().is_empty() => {}
+                Poll::Ready(_) => return Poll::Ready(Ok(())),
+                Poll::Pending => return Poll::Pending,
             }
         }
         cx.waker().wake_by_ref();

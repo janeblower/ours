@@ -515,7 +515,16 @@ fn check_output(mut output: &[u8], client: bool, max_frame: Option<u32>) {
     }
 }
 
+// A connection that is done lingers on a timer.
+static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+});
+
 fuzz_target!(|input: Input| {
+    let _runtime = RUNTIME.enter();
     let peer = Rc::new(RefCell::new(Peer {
         budget: usize::MAX,
         ranges: input.ranges,
