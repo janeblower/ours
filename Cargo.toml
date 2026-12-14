@@ -152,6 +152,7 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 rand_core = "0.10"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+aho-corasick = "1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ring = "0.17"

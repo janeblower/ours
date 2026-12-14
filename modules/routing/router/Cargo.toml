@@ -27,6 +27,7 @@ ours-net-sys.workspace = true
 ours-net-info = { workspace = true, optional = true }
 ours-atomic64 = { workspace = true, optional = true }
 ours-tls-options = { workspace = true, optional = true }
+aho-corasick = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
 tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }
@@ -62,7 +63,7 @@ rule-set-dat = ["dep:ours-geodat", "rule-set-binary"]
 rule-conditions = ["rule-metadata", "rule-ip", "rule-domain", "rule-dns", "rule-port", "rule-network", "rule-neighbor"]
 rule-metadata = []
 rule-ip = ["dep:ours-srs"]
-rule-domain = ["dep:ours-srs", "dep:regex"]
+rule-domain = ["dep:ours-srs", "dep:regex", "dep:aho-corasick"]
 rule-dns = ["ours-dns-types/records"]
 rule-port = []
 rule-network = []

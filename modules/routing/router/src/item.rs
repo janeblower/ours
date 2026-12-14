@@ -13,6 +13,8 @@ use std::collections::HashSet;
 #[cfg(any(feature = "rule-ip", feature = "rule-dns"))]
 use std::net::IpAddr;
 
+#[cfg(feature = "rule-domain")]
+use aho_corasick::AhoCorasick;
 #[cfg(any(feature = "rule-ip", feature = "rule-domain", feature = "rule-dns"))]
 use ours_api::Destination;
 use ours_api::Metadata;
@@ -155,7 +157,7 @@ enum Kind {
     #[cfg(feature = "rule-domain")]
     AdGuard(AdGuardMatcher),
     #[cfg(feature = "rule-domain")]
-    DomainKeyword(Vec<String>),
+    DomainKeyword(AhoCorasick),
     #[cfg(feature = "rule-domain")]
     DomainRegex(Vec<Regex>),
     #[cfg(feature = "rule-ip")]
@@ -385,11 +387,13 @@ impl Item {
 
     condition!(
         "rule-domain",
-        fn domain_keyword(keywords: &[String]) -> Item {
-            Item {
+        fn domain_keyword(keywords: &[String]) -> Result<Item, String> {
+            let automaton =
+                AhoCorasick::new(keywords).map_err(|error| format!("domain_keyword: {error}"))?;
+            Ok(Item {
                 description: list("domain_keyword", keywords, true),
-                kind: Kind::DomainKeyword(keywords.to_vec()),
-            }
+                kind: Kind::DomainKeyword(automaton),
+            })
         }
     );
 
@@ -717,11 +721,9 @@ impl Item {
                 domain_host(subject).is_some_and(|host| matcher.matches(&host))
             }
             #[cfg(feature = "rule-domain")]
-            Kind::DomainKeyword(keywords) => domain_host(subject).is_some_and(|host| {
-                keywords
-                    .iter()
-                    .any(|keyword| host.contains(keyword.as_str()))
-            }),
+            Kind::DomainKeyword(keywords) => {
+                domain_host(subject).is_some_and(|host| keywords.is_match(&*host))
+            }
             #[cfg(feature = "rule-domain")]
             Kind::DomainRegex(regexes) => domain_host(subject)
                 .is_some_and(|host| regexes.iter().any(|regex| regex.is_match(&host))),
@@ -861,11 +863,7 @@ impl Item {
             #[cfg(feature = "rule-domain")]
             Kind::AdGuard(matcher) => domain(&|host| matcher.matches(host)),
             #[cfg(feature = "rule-domain")]
-            Kind::DomainKeyword(keywords) => domain(&|host| {
-                keywords
-                    .iter()
-                    .any(|keyword| host.contains(keyword.as_str()))
-            }),
+            Kind::DomainKeyword(keywords) => domain(&|host| keywords.is_match(host)),
             #[cfg(feature = "rule-domain")]
             Kind::DomainRegex(regexes) => {
                 domain(&|host| regexes.iter().any(|regex| regex.is_match(host)))
