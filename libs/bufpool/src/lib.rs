@@ -244,7 +244,13 @@ struct Cache {
 /// Buffers other threads gave back to a thread, which takes them in when its own run out.
 #[derive(Default)]
 struct Inbox {
-    returned: Mutex<Vec<Returned>>,
+    returned: Mutex<Queue>,
+}
+
+#[derive(Default)]
+struct Queue {
+    buffers: Vec<Returned>,
+    bytes: usize,
 }
 
 struct Returned {
@@ -262,9 +268,9 @@ impl Inbox {
             .returned
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let held: usize = queue.iter().map(|returned| returned.storage.len()).sum();
-        let freed = if held + returned.storage.len() <= INBOX_BYTES {
-            queue.push(returned);
+        let freed = if queue.bytes + returned.storage.len() <= INBOX_BYTES {
+            queue.bytes += returned.storage.len();
+            queue.buffers.push(returned);
             None
         } else {
             Some(returned)
@@ -312,7 +318,8 @@ impl Cache {
                 .returned
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        );
+        )
+        .buffers;
         for Returned {
             pool,
             max_cached,
