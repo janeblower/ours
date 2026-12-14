@@ -36,10 +36,10 @@ bytes = 3088
 peak = 31
 
 [router_compile]
-allocs = 6625
-reallocs = 121
-deallocs = 6625
-bytes = 530968
+allocs = 6640
+reallocs = 138
+deallocs = 6640
+bytes = 542088
 peak = 358956
 
 [router_walk]
