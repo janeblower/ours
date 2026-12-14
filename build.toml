@@ -3,7 +3,7 @@
 # (trojan pulls tls, dns.quic pulls tls and QUIC), whatever that key says.
 
 [allocator]
-kind = "jemalloc" # jemalloc | mimalloc | system
+kind = "jemalloc" # jemalloc | system
 
 # Inbound and outbound of a protocol build separately; a protocol with one side lists only it.
 [protocols]

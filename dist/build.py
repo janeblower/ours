@@ -28,8 +28,8 @@ def features_of_manifest():
 def resolve(profile, known):
     """The features a profile turns on; a key that names no feature is an error."""
     allocator = profile.pop("allocator", {}).get("kind", "system")
-    if allocator not in ("jemalloc", "mimalloc", "system"):
-        raise ValueError(f"allocator.kind: {allocator!r} is not jemalloc, mimalloc or system")
+    if allocator not in ("jemalloc", "system"):
+        raise ValueError(f"allocator.kind: {allocator!r} is not jemalloc or system")
     features = set() if allocator == "system" else {allocator}
 
     def walk(table, path):
