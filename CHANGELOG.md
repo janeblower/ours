@@ -40,6 +40,10 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - Release binaries for x86_64 and aarch64 (static musl, plain and UPX-packed) built from
   `build.toml` by a GitHub Actions workflow that a fork can run for its own feature set.
 
+### Changed
+
+- The oldest supported Rust (`rust-version`) is 1.100.1.
+
 ### Removed
 
 - Shadowsocks `aes-192-gcm`: a configuration with it fails with `unsupported method`; use

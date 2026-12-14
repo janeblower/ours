@@ -58,7 +58,7 @@ OpenWrt), каталог конфигурации (`/etc/ours`) и нужно л
 | Linux aarch64, glibc | кросс-сборка, `ours version` под qemu; тесты там не запускаются |
 | Другие архитектуры Linux (aarch64 musl, MIPS, ARMv7) | не проверяются: могут собраться, но ничего не обещано |
 
-Rust: 1.99 или новее (`rust-version` в `Cargo.toml`, проверяется этим toolchain); версия, на которой
+Rust: 1.100.1 или новее (`rust-version` в `Cargo.toml`, проверяется этим toolchain); версия, на которой
 ведётся разработка, закреплена в `rust-toolchain.toml`.
 
 QUIC берётся из форка quinn 0.11, закреплённого в `[patch.crates-io]`, поэтому ours собирается

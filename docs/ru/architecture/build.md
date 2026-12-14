@@ -134,10 +134,9 @@ cargo build -p ours --release --no-default-features --features direct-outbound,s
 - `rust-toolchain.toml` фиксирует toolchain и добавляет цель `x86_64-unknown-linux-musl`;
   E2E-стенд (`tests/e2e/run.sh`) собирает бинарник под неё, как для OpenWrt.
 - `rust-version` в `Cargo.toml` — самая старая версия Rust, которой собирается дерево (сейчас
-  1.99: Cargo 1.98 не принимает `default-features = false` поверх зависимости workspace с
-  включёнными default features). Проверяется заданием `msrv` в CI (`cargo +1.99 check --workspace
-  --all-targets`). Поднимается только ради изменения, которому нужна новая версия, не выше
-  стабильного релиза перед закреплённым в `rust-toolchain.toml`, с записью в `CHANGELOG.md`.
+  1.100.1, та же, что закреплена). Проверяется заданием `msrv` в CI (`cargo +1.100.1 check
+  --workspace --all-targets`). Поднимается не выше релиза, закреплённого в `rust-toolchain.toml`,
+  с записью в `CHANGELOG.md`.
 - aarch64 проверяется кросс-сборкой `aarch64-unknown-linux-gnu` и запуском `ours version` под
   qemu (задание `aarch64` в CI); тесты на aarch64 не запускаются.
 - `.cargo/config.toml`: для `target_env = "musl"` линкуется с `-z pack-relative-relocs`, чтобы
