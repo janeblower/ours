@@ -1718,12 +1718,11 @@ mod tests {
             assert!(got_up == up, "{name}: upload differs");
             assert!(got_down == down, "{name}: download differs");
             // Two relays, each with a buffer a direction at most, whatever the amount relayed.
-            assert!(
-                (1..=4).contains(&peak),
-                "{name}: {peak} relay buffers held at once"
-            );
+            assert!(peak <= 4, "{name}: {peak} relay buffers held at once");
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             assert_eq!(pool.in_use(), 0, "{name}: idle relays hold no buffer");
+            // Sampling may never catch a buffer held when writes never wait; one came back here.
+            assert!(pool.cached() > 0, "{name}: the relays took no jumbo buffer");
         }
     }
 }
