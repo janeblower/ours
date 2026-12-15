@@ -403,9 +403,16 @@ async fn read_loop(mut conn: ReadHalf<Conn>, shared: Arc<Shared>, accept: Option
     shared.close();
 }
 
+/// Read into memory nobody zeroes first: the stream that frees a payload often runs on another
+/// shard, and jemalloc then zeroes a recycled block of that size with page faults.
 async fn payload(conn: &mut ReadHalf<Conn>, length: usize) -> io::Result<Vec<u8>> {
-    let mut data = vec![0; length];
-    conn.read_exact(&mut data).await?;
+    let mut data = Vec::with_capacity(length);
+    let mut frame = conn.take(length as u64);
+    while data.len() < length {
+        if frame.read_buf(&mut data).await? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+    }
     Ok(data)
 }
 
