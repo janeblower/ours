@@ -31,8 +31,9 @@ pub const MAX_FRAME: u64 = 32 * 1024 * 1024;
 /// One read from the socket fills at most this much.
 const CHUNK: usize = 16 * 1024;
 
-/// The relay's copy size over a stream that names none, such as plain TCP.
-const COPY: usize = 64 * 1024;
+/// The relay's copy size over a stream that names none, such as plain TCP: a frame and a socket
+/// read or write each carry this much, so a byte costs fewer syscalls.
+const COPY: usize = 256 * 1024;
 
 /// Bytes read from the socket and not yet consumed. Payload is mostly read straight into the
 /// caller's buffer, so this holds headers and what one read brought past them. The allocation is
@@ -1134,6 +1135,17 @@ mod tests {
         let key = [bytes[2], bytes[3], bytes[4], bytes[5]];
         apply_mask(&mut payload, key, 0);
         assert_eq!(payload, b"hi");
+    }
+
+    #[tokio::test]
+    async fn a_copy_over_a_socket_is_one_bounded_frame() {
+        for side in [Side::Client, Side::Server] {
+            let (mut conn, _peer) = pair().await;
+            conn.side = side;
+            let frame = conn.copy_buffer_size().unwrap() + conn.full_header();
+            assert_eq!(frame, COPY, "{side:?}: a copy and its header");
+            assert!(frame <= ours_bufpool::huge_stream_pool().get().capacity());
+        }
     }
 
     #[tokio::test]
