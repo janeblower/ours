@@ -4,13 +4,15 @@
 //!
 //! A pipe is made only once its direction has data, so an idle connection holds no pipe and no
 //! descriptors for one. It starts at the kernel's default of 64 KiB and grows to 1 MiB, as Go
-//! does for every splice, once a single call fills it: a bulk transfer then needs a sixteenth of
-//! the calls, while short exchanges never pay for the larger pipe.
+//! does for every splice, once the socket outlasts one call: a bulk transfer then needs far fewer
+//! calls, while short exchanges never pay for the larger pipe. Only so many pipes in the process
+//! are large at once.
 
 use std::future::poll_fn;
 use std::io;
 use std::net::Shutdown;
 use std::os::fd::OwnedFd;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::task::{Context, Poll};
 
 use rustix::pipe::{
@@ -22,6 +24,12 @@ use tokio::net::TcpStream;
 
 /// The size a busy pipe grows to; `fs.pipe-max-size` allows it by default.
 const LARGE_PIPE: usize = 1 << 20;
+
+/// Pipes grown at once in the process, at most [`MAX_GROWN`]: a full large pipe pins 1 MiB of
+/// received pages, and an unprivileged user past `fs.pipe-user-pages-soft` (64 MiB of slots by
+/// default) gets two-slot pipes for every new connection.
+static GROWN: AtomicUsize = AtomicUsize::new(0);
+const MAX_GROWN: usize = 32;
 
 /// Relays both ways until both sides have closed; returns the bytes sent each way. A side that
 /// reaches end of stream is passed on as a write shutdown of the other.
@@ -100,6 +108,16 @@ struct Pipe {
     write: OwnedFd,
     capacity: usize,
     grown: bool,
+    /// The count of grown pipes this one is in, while it is large.
+    counted: Option<&'static AtomicUsize>,
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        if let Some(count) = self.counted {
+            count.fetch_sub(1, Relaxed);
+        }
+    }
 }
 
 impl Pipe {
@@ -111,16 +129,34 @@ impl Pipe {
             write,
             capacity,
             grown: false,
+            counted: None,
         })
     }
 
-    /// Grows the pipe after a call has filled it, once. A refusal, such as the per-user limit on
-    /// pipe memory, leaves it as it is.
+    /// Grows the pipe, once, if fewer than [`MAX_GROWN`] pipes are large. A refusal, such as the
+    /// per-user limit on pipe memory, leaves it as it is.
     fn grow(&mut self) {
-        if !self.grown {
-            self.grown = true;
-            if let Ok(capacity) = fcntl_setpipe_size(&self.write, LARGE_PIPE) {
+        self.grow_counted(&GROWN);
+    }
+
+    fn grow_counted(&mut self, count: &'static AtomicUsize) {
+        if self.grown {
+            return;
+        }
+        self.grown = true;
+        if count
+            .try_update(Relaxed, Relaxed, |n| (n < MAX_GROWN).then_some(n + 1))
+            .is_err()
+        {
+            return;
+        }
+        match fcntl_setpipe_size(&self.write, LARGE_PIPE) {
+            Ok(capacity) => {
                 self.capacity = capacity;
+                self.counted = Some(count);
+            }
+            Err(_) => {
+                count.fetch_sub(1, Relaxed);
             }
         }
     }
@@ -132,6 +168,8 @@ pub struct Direction {
     pipe: Option<Pipe>,
     /// Bytes in the pipe not yet sent on.
     buffered: usize,
+    /// The last read from the source found data and none has found it drained since.
+    unread: bool,
     /// Bytes that came through the process, sent on before anything else.
     stash: Vec<u8>,
     total: u64,
@@ -266,12 +304,16 @@ impl Direction {
                 }) {
                     Ok(0) => self.eof = true,
                     Ok(received) => {
-                        if received == pipe.capacity {
+                        // A pipe holds a page slot per segment, not only so many bytes: from a
+                        // NIC that splits segments a 64 KiB pipe stops at ~23 KiB. Data still
+                        // waiting at the next read shows the pipe, not the socket, was the limit.
+                        if self.unread || received == pipe.capacity {
                             pipe.grow();
                         }
+                        self.unread = true;
                         self.buffered = received;
                     }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => self.unread = false,
                     // kTLS refuses to splice a record that is not data.
                     #[cfg(feature = "unstable-ktls")]
                     Err(error)
@@ -357,6 +399,67 @@ mod tests {
         client.read_to_end(&mut response).await.unwrap();
         assert_eq!(response, b"response");
         assert_eq!(relay.await.unwrap().unwrap(), (3_000_000, 8));
+    }
+
+    #[tokio::test]
+    async fn a_pipe_grows_when_data_waits_at_the_next_read() {
+        let (mut peer, incoming) = pair().await;
+        let (outgoing, _sink) = pair().await;
+        let mut direction = Direction::default();
+        let (mut from, mut to) = (Side::Tcp(&incoming), Side::Tcp(&outgoing));
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut step = |direction: &mut Direction| {
+            let _ = direction.poll(&mut cx, &mut from, &mut to).unwrap();
+        };
+        let grown = |direction: &Direction| direction.pipe.as_ref().unwrap().grown;
+
+        // Reads short of the capacity, each followed by a drained socket: an exchange.
+        for _ in 0..2 {
+            peer.write_all(&[7; 1000]).await.unwrap();
+            incoming.readable().await.unwrap();
+            step(&mut direction);
+            step(&mut direction);
+            assert!(!grown(&direction), "a drained socket keeps the small pipe");
+        }
+        // The next read finds data again before the socket drained.
+        peer.write_all(&[7; 1000]).await.unwrap();
+        incoming.readable().await.unwrap();
+        step(&mut direction);
+        peer.write_all(&[7; 1000]).await.unwrap();
+        incoming.readable().await.unwrap();
+        step(&mut direction);
+        assert!(
+            grown(&direction),
+            "data waiting at the next read grows the pipe"
+        );
+        let pipe = direction.pipe.as_ref().unwrap();
+        assert_eq!(pipe.capacity, fcntl_getpipe_size(&pipe.read).unwrap());
+    }
+
+    #[test]
+    fn only_so_many_pipes_are_large_at_once() {
+        let count: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
+        let mut pipes: Vec<Pipe> = (0..MAX_GROWN + 1).map(|_| Pipe::new().unwrap()).collect();
+        let initial = pipes[0].capacity;
+        for pipe in &mut pipes {
+            pipe.grow_counted(count);
+        }
+        let large = pipes.iter().filter(|pipe| pipe.capacity > initial).count();
+        assert_eq!((large, count.load(Relaxed)), (MAX_GROWN, MAX_GROWN));
+        assert_eq!(
+            pipes[MAX_GROWN].capacity, initial,
+            "the one past the limit stays small"
+        );
+
+        pipes.truncate(1);
+        assert_eq!(
+            count.load(Relaxed),
+            1,
+            "dropping a large pipe frees its place"
+        );
+        let mut more = Pipe::new().unwrap();
+        more.grow_counted(count);
+        assert!(more.capacity > initial);
     }
 
     #[test]
