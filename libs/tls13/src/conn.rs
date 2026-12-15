@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker, ready};
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use ours_bufpool::{Buf, BufPool};
@@ -38,7 +39,17 @@ pub struct Incoming {
     buf: Vec<u8>,
     start: usize,
     end: usize,
+    /// `buf` is one of the [`MAX_LARGE`] read buffers of [`LARGE_READ`] bytes.
+    large: bool,
 }
+
+/// Room a stream moving data reads into: several records, so one read takes in what arrived
+/// since the last one instead of a record at a time.
+const LARGE_READ: usize = 4 * (HEADER + MAX_CIPHERTEXT);
+/// Large read buffers held at once in the process; past them a stream reads as during the
+/// handshake. A peer that stops mid-record keeps its connection's buffer.
+const MAX_LARGE: usize = 256;
+static LARGE: AtomicUsize = AtomicUsize::new(0);
 
 // A poll borrows scratch only until it returns, including Pending: idle connections must not
 // each retain a TLS record buffer. The thread's cache in `ours_bufpool` keeps them bounded per
@@ -263,6 +274,12 @@ impl Drop for Scratch {
     }
 }
 
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        self.unmark_large();
+    }
+}
+
 impl Incoming {
     /// The next whole record: its header and where its payload lies in the buffer. An error for
     /// a record longer than any TLS 1.3 peer may send.
@@ -292,8 +309,32 @@ impl Incoming {
     /// Room to read into, after moving what is unread to the front: enough for the record that
     /// has begun, and some more. Consumed bytes, opened records among them, are dropped.
     pub fn spare(&mut self) -> &mut [u8] {
+        // Room for two whole records at most, so one read can bring in more than one.
+        self.room(4096, 2 * (HEADER + MAX_CIPHERTEXT))
+    }
+
+    /// [`Self::spare`] for a stream moving application data: [`LARGE_READ`] while the process
+    /// has one to spare.
+    fn spare_for_data(&mut self) -> &mut [u8] {
+        if !self.large
+            && self.buf.len() < LARGE_READ
+            && LARGE
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+                    (held < MAX_LARGE).then_some(held + 1)
+                })
+                .is_ok()
+        {
+            self.large = true;
+        }
+        match self.large {
+            true => self.room(LARGE_READ, LARGE_READ),
+            false => self.spare(),
+        }
+    }
+
+    fn room(&mut self, first: usize, most: usize) -> &mut [u8] {
         if self.buf.is_empty() {
-            self.buf = take_buffer(4096);
+            self.buf = take_buffer(first);
         }
         if self.start > 0 {
             self.buf.copy_within(self.start..self.end, 0);
@@ -305,8 +346,7 @@ impl Incoming {
         } else {
             HEADER
         };
-        // Room for two whole records at most, so one read can bring in more than one.
-        let wanted = needed.max((self.end + 4096).min(2 * (HEADER + MAX_CIPHERTEXT)));
+        let wanted = needed.max((self.end + 4096).min(most));
         if self.buf.len() < wanted {
             self.buf.resize(wanted, 0);
         }
@@ -346,6 +386,13 @@ impl Incoming {
             recycle_buffer(std::mem::take(&mut self.buf));
             self.start = 0;
             self.end = 0;
+            self.unmark_large();
+        }
+    }
+
+    fn unmark_large(&mut self) {
+        if std::mem::take(&mut self.large) {
+            LARGE.fetch_sub(1, Ordering::Relaxed);
         }
     }
 
@@ -471,6 +518,7 @@ impl<S> TlsStream<S> {
                 buf: unfinished,
                 start: 0,
                 end,
+                large: false,
             },
             done,
         );
@@ -1195,7 +1243,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for TlsStream<S> {
             if let Poll::Ready(Err(error)) = this.poll_key_update(cx) {
                 return Poll::Ready(Err(error));
             }
-            let mut spare = ReadBuf::new(this.incoming.spare());
+            let mut spare = ReadBuf::new(this.incoming.spare_for_data());
             match Pin::new(&mut this.io).poll_read(cx, &mut spare) {
                 Poll::Ready(result) => result?,
                 Poll::Pending => {
@@ -2014,6 +2062,31 @@ mod tests {
         stream.messages.extend_from_slice(&message[2000..]);
         stream.post_handshake().unwrap();
         assert_eq!(stream.messages.capacity(), 0);
+    }
+
+    #[test]
+    fn large_reads_are_bounded_per_process() {
+        let mut held = Vec::new();
+        while held.len() <= MAX_LARGE {
+            let mut incoming = Incoming::default();
+            let room = incoming.spare_for_data().len();
+            if !incoming.large {
+                assert!(room < LARGE_READ, "a small buffer read {room} bytes");
+                break;
+            }
+            assert_eq!(room, LARGE_READ);
+            held.push(incoming);
+        }
+        assert!(
+            !held.is_empty() && held.len() < MAX_LARGE + 1,
+            "{} large buffers held at once",
+            held.len()
+        );
+        let mut idle = held.pop().unwrap();
+        idle.release_if_empty();
+        let mut next = Incoming::default();
+        next.spare_for_data();
+        assert!(next.large, "a released large buffer is not taken again");
     }
 
     #[test]
