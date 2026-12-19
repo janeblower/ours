@@ -16,6 +16,7 @@ ours-api.workspace = true
 ours-atomic64.workspace = true
 ours-bufpool.workspace = true
 ours-codec.workspace = true
+ours-clock.workspace = true
 ours-json.workspace = true
 ours-net-info.workspace = true
 ours-net-sys.workspace = true

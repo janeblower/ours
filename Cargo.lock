@@ -1831,6 +1831,7 @@ dependencies = [
  "ours-api",
  "ours-atomic64",
  "ours-bufpool",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-json",

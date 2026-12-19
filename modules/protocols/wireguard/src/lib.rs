@@ -76,6 +76,8 @@ pub struct WireGuard {
     /// `dial.detour`: the peers are reached through that outbound only.
     detour: Option<detour::Detour>,
     running: Mutex<Running>,
+    /// The instance's time, which the handshakes of the status are told in.
+    clock: ours_clock::Clock,
 }
 
 #[derive(Default)]
@@ -548,6 +550,7 @@ pub fn build(
         listen,
         detour,
         running: Mutex::default(),
+        clock: ours_config::options::clock(cx.services),
     });
     Ok(ours_api::Endpoint {
         inbound: Arc::clone(&endpoint) as Arc<dyn Inbound>,
@@ -1056,7 +1059,7 @@ impl Outbound for WireGuard {
                 .map(|state| {
                     let handshake = state
                         .handshake()
-                        .and_then(|at| SystemTime::now().checked_sub(at.elapsed()));
+                        .and_then(|at| self.clock.now().checked_sub(at.elapsed()));
                     peer(state.public(), state.endpoint(), handshake, state.traffic())
                 })
                 .collect(),
