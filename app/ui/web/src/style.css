@@ -362,7 +362,6 @@ body.graph-max{overflow:hidden}
 .fmenu .chk{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 8px;border-radius:6px;cursor:pointer}
 .fmenu .chk:hover{background:var(--sunk)}
 .fmenu .chk .ell{flex:1}.fmenu .n{color:var(--faint);white-space:nowrap}
-.fmenu .chk.dns{grid-column:1/-1;padding:10px 12px;background:var(--dns-bg)}.fmenu .chk.dns>span:nth-child(2){flex:1}.fmenu .chk.dns .n{color:var(--dns)}
 .fmenu .actions{grid-column:1/-1;justify-content:flex-end;margin:0;padding-top:12px;border-top:1px solid var(--rule)}
 .fchips{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .fchip{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:2px 6px 2px 10px;border-radius:14px;font-size:13px}

@@ -33,34 +33,33 @@ const KEYS = { destination: c => c.destination, route: c => c.chain.join(' → '
 export const [connFilter, setConnFilter] = createSignal('');
 export const [connMode, setConnMode] = createSignal('all');
 
-// What the filter menu hides: DNS, values of a group by `group:value`, and all but failures.
+// What the filter menu hides: values of a group by `group:value`, and all but failures.
+// DNS queries say little of where traffic goes, and there are many of them.
 const FILTERS = 'dashboard-connection-filters';
-const DEFAULTS = { dns: true, off: [], failed: false };
+const DEFAULTS = { off: ['protocol:dns'], failed: false };
 const [filters, keepFilters] = createSignal((() => {
   try {
     const f = JSON.parse(localStorage.getItem(FILTERS));
-    return { dns: f.dns !== false, off: Array.isArray(f.off) ? f.off.filter(k => typeof k === 'string') : [], failed: f.failed === true };
+    return { off: f.off.filter(k => typeof k === 'string'), failed: f.failed === true };
   } catch { return DEFAULTS; }
 })());
 function setFilters(f) {
   keepFilters(f);
   try { localStorage.setItem(FILTERS, JSON.stringify(f)); } catch {}
 }
-const isDns = c => c.protocol === 'dns' || c.chain[0] === 'dns-out';
 const GROUPS = [
   ['network', T('Сеть'), c => c.network || ''],
   ['protocol', T('Протокол'), c => c.protocol || ''],
   ['inbound', T('Вход'), c => c.inbound || ''],
   ['outbound', T('Выход'), c => c.chain[0] || ''],
 ];
-const valueText = (group, v) => v ? (group === 'network' ? v.toUpperCase() : v) : group === 'protocol' ? T('Не определён') : '—';
-const hiddenBy = (f, c) => (f.dns && isDns(c)) || (f.failed && !failed(c)) || GROUPS.some(([k, , get]) => f.off.includes(k + ':' + get(c)));
-const isDefault = f => f.dns && !f.failed && !f.off.length;
+const valueText = (group, v) => v ? (group === 'network' || group === 'protocol' ? v.toUpperCase() : v) : group === 'protocol' ? T('Не определён') : '—';
+const hiddenBy = (f, c) => (f.failed && !failed(c)) || GROUPS.some(([k, , get]) => f.off.includes(k + ':' + get(c)));
+const isDefault = f => !f.failed && f.off.join() === DEFAULTS.off.join();
 const flip = key => { const f = filters(); setFilters({ ...f, off: f.off.includes(key) ? f.off.filter(k => k !== key) : [...f.off, key] }); };
 const resetFilters = () => setFilters(DEFAULTS);
 function chips() {
   const f = filters(), out = [];
-  if (f.dns) out.push([T('Без DNS'), () => setFilters({ ...f, dns: false })]);
   if (f.failed) out.push([T('Только с ошибкой'), () => setFilters({ ...f, failed: false })]);
   for (const key of f.off) {
     const group = GROUPS.find(([k]) => key.startsWith(k + ':'));
@@ -82,9 +81,9 @@ function FilterChips() {
 
 function Filters(props) {
   const [open, setOpen] = createSignal(false);
-  // Counts are of what the state and DNS switches leave, so a value is counted before it is hidden.
+  // Counts are of what the state switch and the search leave, so a value is counted while hidden.
   const groups = createMemo(() => {
-    const base = props.base().filter(c => !(filters().dns && isDns(c)));
+    const base = props.base();
     return GROUPS.map(([k, title, get]) => {
       const counts = new Map();
       for (const c of base) counts.set(get(c), (counts.get(get(c)) || 0) + 1);
@@ -92,7 +91,6 @@ function Filters(props) {
       return { k, title, items: [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])) };
     });
   });
-  const dnsCount = createMemo(() => props.base().filter(isDns).length);
   return (
     <div class="fwrap">
       <button type="button" id="connection-filters" class="tbtn" aria-haspopup="dialog" aria-expanded={String(open())} aria-pressed={String(!!chips().length)} onClick={() => setOpen(!open())}>
@@ -102,11 +100,6 @@ function Filters(props) {
       <Show when={open()}>
         <div class="fbackdrop" onClick={() => setOpen(false)} />
         <div class="card fmenu" id="filter-menu" role="dialog" aria-label={T('Фильтры соединений')} onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }}>
-          <label class="chk dns">
-            <input type="checkbox" id="hide-dns" checked={filters().dns} onChange={e => setFilters({ ...filters(), dns: e.currentTarget.checked })} />
-            <span><b>{T('Скрывать DNS')}</b><span class="sub">{T('Запросы, распознанные как DNS или отданные в hijack-dns.')}</span></span>
-            <span class="mono n">{T`скрыто ${dnsCount()}`}</span>
-          </label>
           <For each={groups()}>{g => (
             <fieldset data-group={g.k}>
               <legend>{g.title}</legend>
@@ -303,7 +296,7 @@ export function Connections() {
 export function showConnection(id) {
   setConnFilter(''); setConnMode('all');
   const c = snap.get()?.connections.find(c => c.id === id);
-  if (c && hiddenBy(filters(), c)) setFilters({ ...DEFAULTS, dns: !isDns(c) });
+  if (c && hiddenBy(filters(), c)) setFilters({ off: [], failed: false });
   selectedConn.set(id);
   tab('connections');
 }

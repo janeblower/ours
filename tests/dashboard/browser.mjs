@@ -42,7 +42,7 @@ await evaluate('tab("connections")');await until('!busy&&!refreshing');
 await evaluate('$("filter").value="no-such-connection";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()');await check('empty filter state','$("connection-rows").textContent.includes("нет")');
 await evaluate('$("filter").value="";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush();document.querySelector("[data-detail]").click()');await check('live connection detail has actual trace','$("connection-detail").querySelectorAll(".trace li").length>0');
 await check('DNS is hidden by default','!!$("filter-chips")&&!$("filter-reset")');
-await evaluate('$("connection-filters").click();ours.flush()');await check('the filter menu opens with DNS hidden','$("hide-dns").checked');
+await evaluate('$("connection-filters").click();ours.flush()');await check('the filter menu opens with DNS left out','document.querySelector("#filter-menu [data-group=protocol] [data-value=dns]")?.checked===false');
 await evaluate('document.querySelector("#filter-menu [data-group=network] [data-value=tcp]").click();ours.flush()');
 await check('a network left out hides its rows','document.querySelectorAll("#connection-rows [data-detail]").length===0&&$("connection-count").textContent.includes("·")');
 await check('the filters are kept','JSON.parse(localStorage.getItem("dashboard-connection-filters")).off.includes("network:tcp")');
