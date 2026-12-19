@@ -73,13 +73,13 @@ Developed on kernel 6.18. What individual features need:
 | Feature | What it needs from the kernel and permissions |
 |---|---|
 | Network inbounds and outbounds, routing, DNS | Nothing special |
-| [`tproxy`](protocols/tproxy.md) | Modules `nft_tproxy`, `nf_tproxy_ipv4`, `nf_tproxy_ipv6`; with `auto_nft` also `nf_tables` and `nft_fib_inet`, and `CAP_NET_ADMIN` |
+| [`tproxy`](protocols/tproxy.md) | Modules `nft_tproxy`, `nf_tproxy_ipv4`, `nf_tproxy_ipv6`; with `auto_nft` also `nf_tables`, `nft_fib_inet` and `nf_conntrack_netlink`, and `CAP_NET_ADMIN` |
 | [`redirect`](protocols/redirect.md) | Your own `redirect`/`dnat` rules in nftables or iptables |
 | [`tun`](protocols/tun.md) | `/dev/net/tun`, `CAP_NET_ADMIN`; with `auto_redirect` also `nf_tables`, `nft_redir`, `nft_nat`, `nft_reject_inet` |
 | [WireGuard](protocols/wireguard.md) | `mode: userspace` — `/dev/net/tun`, `CAP_NET_ADMIN`, UDP segmentation on the device since Linux 6.2 (works without it on an older kernel); `mode: kernel` — the `wireguard` or `amneziawg` module |
 | [kTLS](blocks/tls.md#ktls-unstable) (unstable, separate build) | The `tls` module; TLS 1.3 key updates in the kernel need Linux 6.14, on an older kernel a connection that gets one is closed with an error |
 
-To load the modules: `sudo modprobe -a nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_fib_inet`.
+To load the modules: `sudo modprobe -a nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_fib_inet nf_conntrack_netlink`.
 
 ## Building
 

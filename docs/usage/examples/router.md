@@ -18,8 +18,9 @@ How it works:
 - the servers come from the [subscription](../config/subscriptions/README.md), and the
   subscription's group picks the fastest one.
 
-You need the kernel modules `nft_tproxy`, `nf_tproxy_ipv4`, `nf_tproxy_ipv6`, `nft_fib_inet` (on
-OpenWrt, the packages `kmod-nft-tproxy`, `kmod-nft-fib`) and to run as root. The binary for a
+You need the kernel modules `nft_tproxy`, `nf_tproxy_ipv4`, `nf_tproxy_ipv6`, `nft_fib_inet`,
+`nf_conntrack_netlink` (on OpenWrt, the packages `kmod-nft-tproxy`, `kmod-nft-fib`,
+`kmod-nf-conntrack-netlink`) and to run as root. The binary for a
 router is the static musl one ([Installation](../install.md#building)).
 
 ## Configuration

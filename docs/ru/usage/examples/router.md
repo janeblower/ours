@@ -15,8 +15,9 @@
 - серверы берутся из [подписки](../config/subscriptions/README.md), группа подписки выбирает
   самый быстрый.
 
-Нужны модули ядра `nft_tproxy`, `nf_tproxy_ipv4`, `nf_tproxy_ipv6`, `nft_fib_inet` (в OpenWrt —
-пакеты `kmod-nft-tproxy`, `kmod-nft-fib`) и запуск от root. Бинарь для роутера — статический
+Нужны модули ядра `nft_tproxy`, `nf_tproxy_ipv4`, `nf_tproxy_ipv6`, `nft_fib_inet`,
+`nf_conntrack_netlink` (в OpenWrt — пакеты `kmod-nft-tproxy`, `kmod-nft-fib`,
+`kmod-nf-conntrack-netlink`) и запуск от root. Бинарь для роутера — статический
 musl ([Установка](../install.md#сборка)).
 
 ## Конфигурация
