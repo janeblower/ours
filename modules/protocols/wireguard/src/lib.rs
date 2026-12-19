@@ -530,6 +530,7 @@ pub fn build(
             Arc::new(device),
             nat,
             names,
+            mtu as usize,
         )),
         udp_nat: UdpNat::new(UdpNatConfig {
             mapping: options.udp_mapping,
