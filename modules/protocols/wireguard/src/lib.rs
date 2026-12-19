@@ -1014,7 +1014,10 @@ impl Outbound for WireGuard {
                     handshake: Option<SystemTime>,
                     (tx, rx): (u64, u64)| {
             Node::new(Value::Object(vec![
-                Member::new("public_key", Value::String(ours_wireguard::keys::encode(key))),
+                Member::new(
+                    "public_key",
+                    Value::String(ours_wireguard::keys::encode(key)),
+                ),
                 Member::new(
                     "endpoint",
                     endpoint.map_or(Value::Null, |at| Value::String(at.to_string())),
@@ -1037,9 +1040,8 @@ impl Outbound for WireGuard {
                         .iter()
                         .map(|state| {
                             let (seconds, nanos) = state.last_handshake;
-                            let handshake = (seconds > 0).then(|| {
-                                UNIX_EPOCH + Duration::new(seconds as u64, nanos as u32)
-                            });
+                            let handshake = (seconds > 0)
+                                .then(|| UNIX_EPOCH + Duration::new(seconds as u64, nanos as u32));
                             peer(
                                 &state.public_key,
                                 state.endpoint,
@@ -1067,7 +1069,14 @@ impl Outbound for WireGuard {
         Some(Value::Object(vec![
             Member::new(
                 "mode",
-                Value::String(if self.kernel.is_some() { "kernel" } else { "userspace" }.into()),
+                Value::String(
+                    if self.kernel.is_some() {
+                        "kernel"
+                    } else {
+                        "userspace"
+                    }
+                    .into(),
+                ),
             ),
             Member::new("interface", Value::String(self.name.clone())),
             Member::new("mtu", Value::Number(u64::from(self.mtu).into())),
