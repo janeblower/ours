@@ -440,10 +440,6 @@ impl Dispatcher {
                     }
                 },
             };
-            // What a hijack takes is DNS by its route, sniffed or not, as a tun's port 53 is.
-            if matches!(decision, Decision::HijackDns) && metadata.protocol().is_none() {
-                metadata.learn().protocol = Some("dns");
-            }
             let shared = Arc::new(metadata);
             let current = || {
                 std::ptr::eq(&**self.routing.load(), &*routing)
@@ -2138,41 +2134,6 @@ mod fake_hold_tests {
         })
         .await
         .expect("the hold is released once the relay ends");
-    }
-
-    #[tokio::test]
-    async fn a_hijacked_flow_is_dns_without_sniffing() {
-        let dispatcher = Dispatcher::new(Routing {
-            rules: Arc::new(NoRules),
-            outbounds: Default::default(),
-            default: named("direct", "direct", None, None),
-            policies: Default::default(),
-            dns: Arc::new(Pool(Arc::new(AtomicUsize::new(0)))),
-            host: None,
-            inbounds: Default::default(),
-            veto: None,
-            half_close_timeout: ours_api::dispatch::HALF_CLOSE_TIMEOUT,
-        });
-        let mut metadata = Metadata::new(
-            "dns".into(),
-            "direct",
-            Network::Tcp,
-            "192.0.2.1:1000".parse().unwrap(),
-            Destination::Socket("192.0.2.53:53".parse().unwrap()),
-        );
-        metadata.hijack_dns = true;
-        let tracked = dispatcher
-            .tracker
-            .register(Arc::new(metadata.clone()), None);
-        let (_client, inbound) = tokio::io::duplex(64);
-        let mut stream = Stream::Boxed(Box::new(inbound));
-        match dispatcher
-            .route(metadata, Input::Stream(&mut stream), &tracked)
-            .await
-        {
-            Ok(Route::HijackDns { metadata, .. }) => assert_eq!(metadata.protocol(), Some("dns")),
-            _ => panic!("the flow was not hijacked"),
-        }
     }
 
     struct Named {
