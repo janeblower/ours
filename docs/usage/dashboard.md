@@ -228,10 +228,11 @@ of one field (the dashboard polls the live resources every 2 seconds, and `confi
 
 | Request | What it returns |
 |---|---|
-| `GET /api/v1/status` | `api` (the API version, `1`), `version` (the build, as `ours version`), `revision`, `modules` — modules with their own requests, `can_rollback`, `can_save`, `saved` |
+| `GET /api/v1/status` | `api` (the API version, `1`), `version` (the build, as `ours version`), `revision`, `modules` — modules with their own requests, `can_rollback`, `can_save`, `saved`; `summary` — what every page shows: `total_live`, `shown` (connections in `connections`), `omitted`, `up` and `down` (bytes of every tracked connection so far, the closed ones included), `errors` (`ERROR` records in `events`); `groups` and `outbounds` as their own requests give them |
 | `GET /api/v1/config` | `revision`, `source` (YAML), `config` (what the modules decoded), `objects` (where each object is written), `graph` (components and dependencies) |
 | `GET /api/v1/connections` | `connections` — live ones and the last 256 closed, `total_live`, `omitted`; a connection's `state` is a code (`routing`, `dialing`, `active`, `closed`, `rejected`, `failed`, `error`), `reason` the cause (the refusal method, what rejected it, the error text), `started_ms` the start (Unix, ms) |
 | `GET /api/v1/groups` | Groups: members, the choice for TCP/UDP (`tcp`/`udp` the best, `chosen` all taken with `pick` above 1), probe delays |
+| `GET /api/v1/outbounds` | Outbounds and endpoints with a state of their own, `tag`, `kind`, `status`; a WireGuard endpoint gives `mode`, `interface`, `mtu` and `peers`: `public_key`, `endpoint`, `handshake_ms` (the last completed handshake, Unix ms, `null` before one), `tx` and `rx` (bytes of transport datagrams) |
 | `GET /api/v1/events` | The last 256 log records: `time_ms` (Unix, ms), `level`, `message` |
 | `GET /api/v1/metrics` | Counters in the Prometheus text format (see below) |
 | `GET /api/v1/subscriptions` | The state of the subscriptions |

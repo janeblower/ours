@@ -223,10 +223,11 @@ loopback; `Origin`, если есть, — `http://` с тем же `Host`. Ст
 
 | Запрос | Что отдаёт |
 |---|---|
-| `GET /api/v1/status` | `api` (версия API, `1`), `version` (сборка, как `ours version`), `revision`, `modules` — модули со своими запросами, `can_rollback`, `can_save`, `saved` |
+| `GET /api/v1/status` | `api` (версия API, `1`), `version` (сборка, как `ours version`), `revision`, `modules` — модули со своими запросами, `can_rollback`, `can_save`, `saved`; `summary` — то, что видно на всех страницах: `total_live`, `shown` (соединений в `connections`), `omitted`, `up` и `down` (байты всех учтённых соединений с запуска, закрытых тоже), `errors` (записей `ERROR` в `events`); `groups` и `outbounds` — как в их собственных запросах |
 | `GET /api/v1/config` | `revision`, `source` (YAML), `config` (что декодировали модули), `objects` (где записан каждый объект), `graph` (компоненты и зависимости) |
 | `GET /api/v1/connections` | `connections` — живые и последние 256 закрытых, `total_live`, `omitted`; у соединения `state` — код (`routing`, `dialing`, `active`, `closed`, `rejected`, `failed`, `error`), `reason` — причина (метод отказа, что отклонило, текст ошибки), `started_ms` — начало (Unix, мс) |
 | `GET /api/v1/groups` | Группы: члены, выбор для TCP/UDP (`tcp`/`udp` — лучший, `chosen` — все взятые при `pick` больше 1), задержки проб |
+| `GET /api/v1/outbounds` | Выходы и эндпоинты со своим состоянием: `tag`, `kind`, `status`; эндпоинт WireGuard отдаёт `mode`, `interface`, `mtu` и `peers`: `public_key`, `endpoint`, `handshake_ms` (последнее завершённое рукопожатие, Unix, мс; `null`, пока его не было), `tx` и `rx` (байты транспортных датаграмм) |
 | `GET /api/v1/events` | Последние 256 записей журнала: `time_ms` (Unix, мс), `level`, `message` |
 | `GET /api/v1/metrics` | Счётчики в текстовом формате Prometheus (см. ниже) |
 | `GET /api/v1/subscriptions` | Состояние подписок |
