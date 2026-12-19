@@ -171,6 +171,10 @@ domain (from the request, fakeip or sniffing), the chosen chain of outbounds and
 volume and speed, a trace of the rules by which the route was chosen. A connection can be closed,
 and you can jump to the rule that matched in the editor.
 
+Besides the search, the **Filters** menu hides connections by network, protocol, inbound and
+outbound, or leaves only the failed ones. DNS queries — recognized as DNS or sent to
+`hijack-dns` — are hidden by default. The browser remembers the filters.
+
 Up to 4096 live and 256 finished connections are kept, up to 128 trace steps per connection;
 records beyond that are skipped with a mark.
 

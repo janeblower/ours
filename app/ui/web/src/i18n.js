@@ -444,6 +444,18 @@ export const EN = {
 'выключено': 'off',
 'Граф трассы. Стрелки влево и вправо сдвигают граф.': 'Trace graph. The left and right arrows move it.',
 'Детали': 'Details',
+'Не определён': 'Unknown',
+'Фильтры': 'Filters',
+'Фильтры соединений': 'Connection filters',
+'Скрывать DNS': 'Hide DNS',
+'Запросы, распознанные как DNS или отданные в hijack-dns.': 'Queries recognized as DNS or sent to hijack-dns.',
+'скрыто {}': '{} hidden',
+'Только с ошибкой': 'Failed only',
+'Сбросить': 'Reset',
+'Готово': 'Done',
+'Без DNS': 'No DNS',
+'{}: без {}': '{}: no {}',
+'Убрать фильтр {}': 'Remove filter {}',
 'Показать или скрыть панель деталей': 'Show or hide the details panel',
 };
 

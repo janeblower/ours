@@ -41,6 +41,14 @@ await evaluate('tab("overview");$("destination").value="www.example.org:443";$("
 await evaluate('tab("connections")');await until('!busy&&!refreshing');
 await evaluate('$("filter").value="no-such-connection";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()');await check('empty filter state','$("connection-rows").textContent.includes("нет")');
 await evaluate('$("filter").value="";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush();document.querySelector("[data-detail]").click()');await check('live connection detail has actual trace','$("connection-detail").querySelectorAll(".trace li").length>0');
+await check('DNS is hidden by default','!!$("filter-chips")&&!$("filter-reset")');
+await evaluate('$("connection-filters").click();ours.flush()');await check('the filter menu opens with DNS hidden','$("hide-dns").checked');
+await evaluate('document.querySelector("#filter-menu [data-group=network] [data-value=tcp]").click();ours.flush()');
+await check('a network left out hides its rows','document.querySelectorAll("#connection-rows [data-detail]").length===0&&$("connection-count").textContent.includes("·")');
+await check('the filters are kept','JSON.parse(localStorage.getItem("dashboard-connection-filters")).off.includes("network:tcp")');
+await capture('connection-filters');
+await evaluate('$("filter-reset").click();$("connection-filters").click();ours.flush()');
+await check('reset brings the rows back','document.querySelectorAll("#connection-rows [data-detail]").length>0&&!$("filter-reset")&&!$("filter-menu")');
 await capture('connections-desktop');
 await evaluate('$("find-rule").click()');await check('connection links to the rule that decided its route','(()=>{const d=traceDecision(state.connections.find(c=>c.id===selectedId));return !$("config").hidden && $("object-title").textContent===(d?"route.rules["+d.index+"]":"route.final");})()');
 await evaluate('tab("events")');await until('!busy&&!refreshing');await check('events rendered','$("event-rows").textContent.includes("dashboard")');

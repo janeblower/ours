@@ -33,6 +33,101 @@ const KEYS = { destination: c => c.destination, route: c => c.chain.join(' → '
 export const [connFilter, setConnFilter] = createSignal('');
 export const [connMode, setConnMode] = createSignal('all');
 
+// What the filter menu hides: DNS, values of a group by `group:value`, and all but failures.
+const FILTERS = 'dashboard-connection-filters';
+const DEFAULTS = { dns: true, off: [], failed: false };
+const [filters, keepFilters] = createSignal((() => {
+  try {
+    const f = JSON.parse(localStorage.getItem(FILTERS));
+    return { dns: f.dns !== false, off: Array.isArray(f.off) ? f.off.filter(k => typeof k === 'string') : [], failed: f.failed === true };
+  } catch { return DEFAULTS; }
+})());
+function setFilters(f) {
+  keepFilters(f);
+  try { localStorage.setItem(FILTERS, JSON.stringify(f)); } catch {}
+}
+const isDns = c => c.protocol === 'dns' || c.chain[0] === 'dns-out';
+const GROUPS = [
+  ['network', T('Сеть'), c => c.network || ''],
+  ['protocol', T('Протокол'), c => c.protocol || ''],
+  ['inbound', T('Вход'), c => c.inbound || ''],
+  ['outbound', T('Выход'), c => c.chain[0] || ''],
+];
+const valueText = (group, v) => v ? (group === 'network' ? v.toUpperCase() : v) : group === 'protocol' ? T('Не определён') : '—';
+const hiddenBy = (f, c) => (f.dns && isDns(c)) || (f.failed && !failed(c)) || GROUPS.some(([k, , get]) => f.off.includes(k + ':' + get(c)));
+const isDefault = f => f.dns && !f.failed && !f.off.length;
+const flip = key => { const f = filters(); setFilters({ ...f, off: f.off.includes(key) ? f.off.filter(k => k !== key) : [...f.off, key] }); };
+const resetFilters = () => setFilters(DEFAULTS);
+function chips() {
+  const f = filters(), out = [];
+  if (f.dns) out.push([T('Без DNS'), () => setFilters({ ...f, dns: false })]);
+  if (f.failed) out.push([T('Только с ошибкой'), () => setFilters({ ...f, failed: false })]);
+  for (const key of f.off) {
+    const group = GROUPS.find(([k]) => key.startsWith(k + ':'));
+    if (group) out.push([T`${group[1]}: без ${valueText(group[0], key.slice(group[0].length + 1))}`, () => flip(key)]);
+  }
+  return out;
+}
+
+function FilterChips() {
+  return (
+    <Show when={chips().length}>
+      <div class="fchips" id="filter-chips">
+        <For each={chips()}>{([label, remove]) => <button type="button" class="fchip" aria-label={T`Убрать фильтр ${label}`} onClick={remove}>{label}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button>}</For>
+        <Show when={!isDefault(filters())}><button type="button" class="link" id="filter-reset" onClick={resetFilters}>{T('Сбросить')}</button></Show>
+      </div>
+    </Show>
+  );
+}
+
+function Filters(props) {
+  const [open, setOpen] = createSignal(false);
+  // Counts are of what the state and DNS switches leave, so a value is counted before it is hidden.
+  const groups = createMemo(() => {
+    const base = props.base().filter(c => !(filters().dns && isDns(c)));
+    return GROUPS.map(([k, title, get]) => {
+      const counts = new Map();
+      for (const c of base) counts.set(get(c), (counts.get(get(c)) || 0) + 1);
+      for (const key of filters().off) if (key.startsWith(k + ':')) { const v = key.slice(k.length + 1); counts.set(v, counts.get(v) || 0); }
+      return { k, title, items: [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])) };
+    });
+  });
+  const dnsCount = createMemo(() => props.base().filter(isDns).length);
+  return (
+    <div class="fwrap">
+      <button type="button" id="connection-filters" class="tbtn" aria-haspopup="dialog" aria-expanded={String(open())} aria-pressed={String(!!chips().length)} onClick={() => setOpen(!open())}>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4" /></svg>{T('Фильтры')}
+        <Show when={chips().length}><span class="badge">{chips().length}</span></Show>
+      </button>
+      <Show when={open()}>
+        <div class="fbackdrop" onClick={() => setOpen(false)} />
+        <div class="card fmenu" id="filter-menu" role="dialog" aria-label={T('Фильтры соединений')} onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }}>
+          <label class="chk dns">
+            <input type="checkbox" id="hide-dns" checked={filters().dns} onChange={e => setFilters({ ...filters(), dns: e.currentTarget.checked })} />
+            <span><b>{T('Скрывать DNS')}</b><span class="sub">{T('Запросы, распознанные как DNS или отданные в hijack-dns.')}</span></span>
+            <span class="mono n">{T`скрыто ${dnsCount()}`}</span>
+          </label>
+          <For each={groups()}>{g => (
+            <fieldset data-group={g.k}>
+              <legend>{g.title}</legend>
+              <For each={g.items}>{([v, n]) => (
+                <label class="chk"><input type="checkbox" data-value={v} checked={!filters().off.includes(g.k + ':' + v)} onChange={() => flip(g.k + ':' + v)} /><span class="ell">{valueText(g.k, v)}</span><span class="mono n">{n}</span></label>
+              )}</For>
+              <Show when={g.k === 'outbound'}>
+                <label class="chk"><input type="checkbox" id="failed-only" checked={filters().failed} onChange={e => setFilters({ ...filters(), failed: e.currentTarget.checked })} /><span>{T('Только с ошибкой')}</span></label>
+              </Show>
+            </fieldset>
+          )}</For>
+          <div class="actions">
+            <button type="button" onClick={resetFilters}>{T('Сбросить')}</button>
+            <button type="button" class="primary" onClick={() => setOpen(false)}>{T('Готово')}</button>
+          </div>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
 // The details panel can be hidden from the toolbar; the table then takes its width.
 const [details, setDetails] = createSignal(true);
 
@@ -144,10 +239,14 @@ function TraceGraph(props) {
 export function Connections() {
   const [sort, setSort] = createSignal({ key: '', dir: 1 });
   const [limit, setLimit] = createSignal(PAGE);
-  const rows = createMemo(() => {
+  const base = createMemo(() => {
     if (view.get() !== 'connections') return [];
     const filter = connFilter().toLowerCase().trim(), mode = connMode();
-    let r = snap.get().connections.filter(c => (mode === 'all' || (mode === 'closed') === c.closed) && (!filter || text(c).includes(filter)));
+    return snap.get().connections.filter(c => (mode === 'all' || (mode === 'closed') === c.closed) && (!filter || text(c).includes(filter)));
+  });
+  const rows = createMemo(() => {
+    const f = filters();
+    let r = base().filter(c => !hiddenBy(f, c));
     const { key, dir } = sort();
     if (key) r = r.map((c, i) => [KEYS[key](c), i, c]).sort((a, b) => (typeof a[0] === 'string' ? a[0].localeCompare(b[0]) : a[0] - b[0]) * dir || a[1] - b[1]).map(x => x[2]);
     return r;
@@ -167,11 +266,13 @@ export function Connections() {
           <For each={[['all', T('Все')], ['live', T('Активные')], ['closed', T('Завершённые')]]}>{([k, name]) =>
             <button type="button" data-mode={k} class={{ on: connMode() === k }} aria-pressed={String(connMode() === k)} onClick={() => { setConnMode(k); setLimit(PAGE); }}>{name}</button>}</For>
         </div>
-        <span id="connection-count" class="muted">{shown().length < rows().length ? T`${shown().length} из ${rows().length}` : rows().length}</span>
+        <Filters base={base} />
+        <span id="connection-count" class="muted">{shown().length < rows().length ? T`${shown().length} из ${rows().length}` : rows().length}<Show when={base().length > rows().length}> · {T`скрыто ${base().length - rows().length}`}</Show></span>
         <button type="button" id="toggle-detail" class="tbtn" aria-pressed={String(details())} title={T('Показать или скрыть панель деталей')} onClick={() => setDetails(!details())}>
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></svg>{T('Детали')}
         </button>
       </div>
+      <FilterChips />
       <div class={['split', { open: !!selected() && details() }]}>
         <div class="card conn-scroll">
           <table class="conn-table">
@@ -201,6 +302,8 @@ export function Connections() {
 
 export function showConnection(id) {
   setConnFilter(''); setConnMode('all');
+  const c = snap.get()?.connections.find(c => c.id === id);
+  if (c && hiddenBy(filters(), c)) setFilters({ ...DEFAULTS, dns: !isDns(c) });
   selectedConn.set(id);
   tab('connections');
 }
