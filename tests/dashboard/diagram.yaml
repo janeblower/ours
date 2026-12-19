@@ -13,6 +13,17 @@ outbounds:
       tls:
         sni: example.org
 
+endpoints:
+  wg:
+    wireguard:
+      address: [10.0.0.2/32]
+      private_key: cJmWVBWJ6MyunycgXmImTK13mx09Uu3UeUHYScJDQhI=
+      peers:
+        - address: 203.0.113.20
+          port: 51820
+          public_key: Bx+BUcMFUys30tjVu6YzlPKHqGl34qMArYeCelPeoq8=
+          allowed_ips: [0.0.0.0/0]
+
 groups:
   fallback:
     members: [direct, vless-1]
@@ -55,6 +66,10 @@ route:
     - match:
         rule_set: block
       to: block
+    - match:
+        domain_suffix: t.me
+      to:
+        outbound: wg
   final:
     group: fallback
 

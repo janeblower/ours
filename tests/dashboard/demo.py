@@ -47,7 +47,7 @@ def model(view):
             result.append(item)
         return result
     sections = view.get('sections', {})
-    config = dict(inbounds=entities('inbounds'), outbounds=entities('outbounds'))
+    config = dict(inbounds=entities('inbounds'), outbounds=entities('outbounds'), endpoints=entities('endpoints'))
     if 'route' in sections or 'route.rules' in sections:
         config['route'] = dict(sections.get('route') or {}, rules=sections.get('route.rules') or [], rule_set=entities('rule_sets'))
     if 'dns' in sections: config['dns'] = sections['dns']
@@ -65,6 +65,8 @@ def graph(config):
         deps = [f'outbound[{tag}]' for tag in outbound.get('outbounds', [])]
         if outbound.get('detour'): deps.append(f'outbound[{outbound["detour"]}]')
         add('outbound', outbound.get('tag', str(i)), deps)
+    for endpoint in config.get('endpoints', []):
+        add('outbound', endpoint['tag'])
     route = config.get('route')
     if route is not None:
         deps = []

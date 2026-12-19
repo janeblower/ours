@@ -143,7 +143,7 @@ export function decode(view) {
   const entities = section => Object.entries(view?.[section] || {}).map(([tag, { type, dial, ...blocks }]) => ({ ...blocks[type], tag, type, ...(dial?.detour ? { detour: dial.detour } : {}) }));
   const sections = view?.sections || {}, rules = sections['route.rules'];
   return {
-    inbounds: entities('inbounds'), outbounds: entities('outbounds'), dns: sections.dns,
+    inbounds: entities('inbounds'), outbounds: entities('outbounds'), endpoints: entities('endpoints'), dns: sections.dns,
     route: sections.route || rules ? { ...sections.route, rules: rules || [], rule_set: entities('rule_sets') } : undefined,
   };
 }

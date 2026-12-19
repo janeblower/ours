@@ -29,9 +29,11 @@ export const rankName = c => !c.rank ? 'manual' : typeof c.rank === 'string' ? c
 export const CONTINUING = { route: ['sniff', 'resolve', 'route-options'], dns: ['evaluate', 'route-options'] };
 const TERMINAL_ACTIONS = ['reject', 'predefined', 'respond'];
 const COL_W = 150, MIN_GAP = 28, LANE = 8, STACK_GAP = 22, FOLD_AT = 8, MEMBERS_SHOWN = 5;
+// Endpoints (wireguard) are routed to like outbounds.
+const exits = cfg => [...(cfg?.outbounds || []), ...(cfg?.endpoints || [])];
 function outboundConfig(node) {
   if (node.kind !== 'outbound') return undefined;
-  return (model.v?.config?.outbounds || []).find((o, i) => (o.tag || String(i)) === node.tag);
+  return exits(model.v?.config).find((o, i) => (o.tag || String(i)) === node.tag);
 }
 const ruleActionFields = new Set(['action','outbound','server','server_name','method','no_drop','sniffer','timeout','override_destination','strategy','disable_cache','disable_optimistic_cache','rewrite_ttl','client_subnet','remove_client_subnet','rcode','answer','ns','extra','tag','race','speculative','fallback_delay','udp_timeout','udp_connect','udp_disable_domain_unmapping','tls_fragment','tls_fragment_fallback_delay','tls_record_fragment','tls_spoof','tls_spoof_method','override_address','override_port','network_strategy','network_type','fallback_network_type']);
 function ruleFields(rule) {
@@ -81,7 +83,7 @@ function buildModel() {
   const add = n => { const node = { dependencies: [], unresolved: [], ...backend.get(n.id), ...n }; nodes.set(n.id, node); return node; };
   for (const [i, c] of (cfg.inbounds || []).entries()) add({ id: `inbound[${c.tag || i}]`, kind: 'inbound', tag: c.tag || String(i), config: c, area: 'in' });
   for (const [i, c] of (cfg.route?.rule_set || []).entries()) add({ id: `rule-set[${c.tag || i}]`, kind: 'rule-set', tag: c.tag || String(i), config: c, area: 'sets' });
-  for (const [i, c] of (cfg.outbounds || []).entries())
+  for (const [i, c] of exits(cfg).entries())
     add({ id: `outbound[${c.tag || i}]`, kind: 'outbound', tag: c.tag || String(i), config: c, area: 'exit', group: GROUP_TYPES.includes(c.type) });
   for (const [i, c] of (cfg.dns?.servers || []).entries()) add({ id: `dns-server[${c.tag || i}]`, kind: 'dns-server', tag: c.tag || String(i), config: c, section: 'dns', path: ['servers', i], area: 'dns' });
   const missing = (area, tag) => {
@@ -576,7 +578,7 @@ export function markSelection() {
 // as, with its path; editing goes through the object editor.
 function configObject(objects, id) {
   const m = /^(route|dns)\.action\[(\d+)\]$/.exec(id), key = m ? `${m[1]}.rules[${m[2]}]` : id;
-  const found = objects?.[key];
+  const found = objects?.[key] ?? objects?.[key.replace(/^outbound\[/, 'endpoint[')];
   return found ? { id: key, path: found.path, value: found.text } : null;
 }
 export function closeGraphPopover() { document.querySelectorAll('.gpop').forEach(p => p.hidden = true); document.querySelectorAll('.tgraph').forEach(g => g.style.minHeight = ''); document.querySelectorAll('.gcard.open,.grow.open,.gset.open').forEach(x => x.classList.remove('open')); }
@@ -892,7 +894,7 @@ export function traceGraphHtml(c){
  }
  if(!decided&&c.chain.length)rows.push(`<div class="grow final hit decision" data-cfg="route.final" data-note="${T('ни одно правило не завершило маршрут')}"><span class="gi">∗</span><span class="gc"><span class="k">${T('final — правила не совпали')}</span></span><span class="pill">${esc(c.chain[0])}</span></div>`);
  if(!rows.length)rows.push(`<div class="grow noport"><span class="gi">—</span><span class="gc"><span class="k">${c.trace_truncated?T('трассировка сокращена'):T('правила не проверялись')}</span></span></div>`);
- const outs=new Map([...(cfg.outbounds||[]).map((o,i)=>[o.tag||String(i),['outbound',o]])]);
+ const outs=new Map([...exits(cfg).map((o,i)=>[o.tag||String(i),['outbound',o]])]);
  const card=(cls,title,sub,ref='',note='')=>`<div class="gcard ${cls}" data-chain${ref?` data-cfg="${esc(ref)}" data-note="${esc(note)}"`:''}><span class="gline"><b>${esc(title)}</b></span>${sub?`<span class="t">${esc(sub)}</span>`:''}</div>`;
  const by=decided?`route.rules[${decided.index}]`:'';
  let chain=c.chain.map((tag,k)=>{const [kind,o]=outs.get(tag)||[];if(!o)return tag==='reject'?card('action reject','reject','',by,T('действие правила')):card('leaf',tag,'',`outbound[${tag}]`);const next=c.chain[k+1];return card(GROUP_TYPES.includes(o.type)?'group':'leaf',tag,(GROUP_TYPES.includes(o.type)?rankName(o):o.type)+(o.server?` · ${o.server}${o.server_port?':'+o.server_port:''}`:''),`${kind}[${tag}]`,next?T('выбран: ')+next:'');});
