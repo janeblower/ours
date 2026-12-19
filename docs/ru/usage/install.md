@@ -72,13 +72,13 @@ QUIC берётся из форка quinn 0.11, закреплённого в `[
 | Возможность | Что нужно от ядра и прав |
 |---|---|
 | Входы и выходы по сети, маршрутизация, DNS | Ничего особенного |
-| [`tproxy`](protocols/tproxy.md) | Модули `nft_tproxy`, `nf_tproxy_ipv4`, `nf_tproxy_ipv6`; с `auto_nft` ещё `nf_tables` и `nft_fib_inet`, права `CAP_NET_ADMIN` |
+| [`tproxy`](protocols/tproxy.md) | Модули `nft_tproxy`, `nf_tproxy_ipv4`, `nf_tproxy_ipv6`; с `auto_nft` ещё `nf_tables`, `nft_fib_inet` и `nf_conntrack_netlink`, права `CAP_NET_ADMIN` |
 | [`redirect`](protocols/redirect.md) | Свои правила `redirect`/`dnat` в nftables или iptables |
 | [`tun`](protocols/tun.md) | `/dev/net/tun`, права `CAP_NET_ADMIN`; с `auto_redirect` — `nf_tables`, `nft_redir`, `nft_nat`, `nft_reject_inet` |
 | [WireGuard](protocols/wireguard.md) | `mode: userspace` — `/dev/net/tun`, `CAP_NET_ADMIN`, сегментация UDP на устройстве с Linux 6.2 (на старом ядре работает без неё); `mode: kernel` — модуль `wireguard` или `amneziawg` |
 | [kTLS](blocks/tls.md#ktls-нестабильно) (нестабильно, отдельная сборка) | Модуль `tls`; смена ключей TLS 1.3 в ядре — Linux 6.14, на старом ядре соединение с ней закрывается с ошибкой |
 
-Модули грузятся так: `sudo modprobe -a nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_fib_inet`.
+Модули грузятся так: `sudo modprobe -a nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_fib_inet nf_conntrack_netlink`.
 
 ## Сборка
 

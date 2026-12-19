@@ -154,7 +154,13 @@ fn forget(plan: &Plan, previous: &[Element], elements: &[Element]) -> Result<usi
             element.contains(flow.source, flow.destination, flow.protocol, flow.port)
         })
     };
-    let flows = conntrack::flows().map_err(|error| format!("list conntrack entries: {error}"))?;
+    let flows = conntrack::flows().map_err(|error| match error.raw_os_error() {
+        // nfnetlink answers EINVAL for a subsystem nobody registered.
+        Some(22) => format!(
+            "list conntrack entries: {error} (load nf_conntrack_netlink; on OpenWrt, install kmod-nf-conntrack-netlink)"
+        ),
+        _ => format!("list conntrack entries: {error}"),
+    })?;
     let stale: Vec<conntrack::Flow> = flows
         .into_iter()
         .filter(|flow| {
