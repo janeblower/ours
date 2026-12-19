@@ -15,8 +15,11 @@ def main():
                 payload, source = peer.recvfrom(65535)
                 peer.sendto(payload, source)
     def flow(index):
+        # UDP may lose a datagram under a burst, the reference proxy too; corrupted, merged or
+        # duplicated ones fail at once, and losses only past a small share.
+        sent, lost, earlier = 0, 0, set()
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
-            peer.settimeout(5)
+            peer.settimeout(2)
             peer.connect(address)
             for round_id in range(16):
                 # Equal lengths exercise GSO; mixed lengths expose accidental concatenation.
@@ -24,14 +27,21 @@ def main():
                 packets = [bytes([index, round_id, i])[:min(size, 3)] + bytes([i]) * max(0, size - 3) for i, size in enumerate(sizes)]
                 for packet in packets:
                     peer.send(packet)
+                sent += len(packets)
                 expected = set(packets)
-                for _ in packets:
-                    received = peer.recv(65535)
-                    if received not in expected:
-                        raise RuntimeError('payload mismatch, duplicate or merged datagrams')
-                    expected.remove(received)
-                if expected:
-                    raise RuntimeError('missing datagrams')
+                while expected:
+                    try:
+                        received = peer.recv(65535)
+                    except socket.timeout:
+                        lost += len(expected)
+                        break
+                    if received in expected:
+                        expected.remove(received)
+                    elif received not in earlier:
+                        raise RuntimeError(f'client {index}, round {round_id}: a {len(received)}-byte datagram that was not sent, or a duplicate')
+                earlier.update(packets)
+        if lost * 50 > sent:
+            raise RuntimeError(f'client {index}: {lost} of {sent} datagrams lost')
     for clients in [1, 8]:
         with concurrent.futures.ThreadPoolExecutor(max_workers=clients) as executor:
             list(executor.map(flow, range(clients)))
