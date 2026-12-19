@@ -21,11 +21,12 @@ struct Wanted<'a> {
 }
 
 fn listen_ports(options: &Config) -> (Option<u16>, Option<u16>) {
-    // The loader puts the rule for `dns.listen` first, naming the inbounds it adds.
+    // The loader puts the rules for `dns.listen` first: a sniff, then the hijack naming the
+    // inbounds it adds.
     let Some(first) = options
         .sections
         .get::<Vec<Rule>>("route.rules")
-        .and_then(|rules| rules.first())
+        .and_then(|rules| rules.get(1))
     else {
         return (None, None);
     };

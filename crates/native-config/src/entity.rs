@@ -199,9 +199,9 @@ pub fn lower(document: Node, decoders: &Decoders) -> Result<crate::Loaded> {
     }
     let dns_written = dns_node.clone();
     let default_resolver = dns::dns(&cx, dns_node)?;
-    // What the DNS module supplies for its listeners: the inbounds, and the rule that answers
+    // What the DNS module supplies for its listeners: the inbounds, and the rules that answer
     // what they take before any written rule sees it.
-    let mut hijack = None;
+    let mut hijack = Vec::new();
     if let Some(written) = &dns_written {
         let listen_path = vec![Segment::key("dns"), Segment::key("listen")];
         let offset = written.span.start;
@@ -227,7 +227,7 @@ pub fn lower(document: Node, decoders: &Decoders) -> Result<crate::Loaded> {
                         },
                     )?);
                 }
-                _ => hijack = Some((entity.node, listen_path.clone())),
+                _ => hijack.push((entity.node, listen_path.clone())),
             }
         }
     }

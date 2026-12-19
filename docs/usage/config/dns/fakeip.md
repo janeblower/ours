@@ -105,5 +105,6 @@ dns:
 - The value is a `host:port` address or a list of addresses; the port is required. `":53"` is all
   addresses.
 - For each address a `direct` inbound named `dns`, `dns-1`, … (the first free one) is created,
-  and before all `route` rules a rule that sends connections from these inbounds to `hijack-dns`.
+  and before all `route` rules three rules for these inbounds: `sniff` with `protocols: [dns]`,
+  `hijack-dns` for what was recognized as a DNS query, and `block` for anything else.
   These inbounds are visible in `explain`, the dashboard and the `inbound` condition of DNS rules.

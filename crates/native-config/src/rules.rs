@@ -12,13 +12,13 @@ const SOURCES: &[&str] = &["remote", "file", "inline"];
 
 /// The `route` section and the rule-sets, each read by its owner: the rules by their module, the
 /// rest by the kernel. A `final` of `block` adds a block outbound.
-/// `first` is a rule the loader puts before the written ones: the one that answers `dns.listen`.
+/// `first` are the rules the loader puts before the written ones: those that answer `dns.listen`.
 pub fn route(
     cx: &Context,
     route: Option<Node>,
     rule_sets: Option<Map>,
     outbounds: &mut Vec<String>,
-    first: Option<(Node, Vec<Segment>)>,
+    first: Vec<(Node, Vec<Segment>)>,
     default_resolver: Option<Node>,
 ) -> Result<()> {
     let span = route.as_ref().map(|node| node.span).unwrap_or_default();
@@ -120,11 +120,9 @@ pub fn route(
                         .unwrap_or(written.len());
                     cx.origin(id, rules_path(*start), end.saturating_sub(*start).max(1));
                 }
-                None => match &first {
-                    Some((rule, path)) if rule.span == rules[index] => {
-                        cx.origin(id, path.clone(), 1)
-                    }
-                    _ => cx.origin(id, final_path.clone(), 1),
+                None => match first.iter().find(|(rule, _)| rule.span == rules[index]) {
+                    Some((_, path)) => cx.origin(id, path.clone(), 1),
+                    None => cx.origin(id, final_path.clone(), 1),
                 },
             }
         }

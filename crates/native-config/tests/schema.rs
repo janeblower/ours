@@ -306,8 +306,12 @@ route:
         "{json}"
     );
     assert!(
-        json.contains("\"rules\":[{\"inbound\":[\"dns-1\",\"dns-2\"],\"action\":\"hijack-dns\"}"),
-        "the listeners' rule comes first: {json}"
+        json.contains(concat!(
+            "\"rules\":[{\"inbound\":[\"dns-1\",\"dns-2\"],\"action\":\"sniff\",\"sniffer\":\"dns\"},",
+            "{\"inbound\":[\"dns-1\",\"dns-2\"],\"protocol\":\"dns\",\"action\":\"hijack-dns\"},",
+            "{\"inbound\":[\"dns-1\",\"dns-2\"],\"action\":\"reject\"}"
+        )),
+        "the listeners' rules come first, sniffed before hijacked: {json}"
     );
 }
 

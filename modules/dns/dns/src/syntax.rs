@@ -898,21 +898,45 @@ pub fn listeners(
         });
     }
     if let Some(first) = addresses.first() {
+        // What reaches a listener is taken for DNS only once sniffed as a query; the rest is
+        // refused rather than answered as one.
         let span = first.span;
-        let condition = object(vec![member("inbound", array(names, span))], span);
-        let rule = object(
+        let inbound = || member("inbound", array(names.clone(), span));
+        let dns = || array(vec![text("dns", span)], span);
+        let rules = [
             vec![
-                member("match", condition),
+                member("match", object(vec![inbound()], span)),
+                member(
+                    "do",
+                    object(
+                        vec![member(
+                            "sniff",
+                            object(vec![member("protocols", dns())], span),
+                        )],
+                        span,
+                    ),
+                ),
+            ],
+            vec![
+                member(
+                    "match",
+                    object(vec![inbound(), member("protocol", dns())], span),
+                ),
                 member("to", text("hijack-dns", span)),
             ],
-            span,
-        );
-        expanded.entities.push(ours_api::config::Entity {
-            section: "route.rules",
-            name: String::new(),
-            node: rule,
-            namespace: None,
-        });
+            vec![
+                member("match", object(vec![inbound()], span)),
+                member("to", text("block", span)),
+            ],
+        ];
+        for rule in rules {
+            expanded.entities.push(ours_api::config::Entity {
+                section: "route.rules",
+                name: String::new(),
+                node: object(rule, span),
+                namespace: None,
+            });
+        }
     }
     Ok(expanded)
 }
