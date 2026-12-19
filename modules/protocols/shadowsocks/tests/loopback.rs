@@ -665,9 +665,7 @@ async fn shadowsocks_sniff_case(sniff: bool) -> Result<Vec<u8>, tokio::time::err
             data
         })
     });
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
+    let port = ours_testkit::free_port();
     let rules = if sniff { r#"{"do": "sniff"}"# } else { "" };
     let config = format!(
         r#"{{"inbounds": {{"ss": {{"shadowsocks": {{"listen": "127.0.0.1:{port}", "network": "tcp", "method": "aes-128-gcm", "password": "test"}}}}}}, "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"rules": [{rules}], "final": {{"outbound": "direct"}}}}}}"#

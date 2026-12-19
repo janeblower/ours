@@ -130,11 +130,7 @@ struct Pair {
 }
 
 async fn pair(password: &str, scheme: &str) -> Pair {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = ours_testkit::free_port();
     let server = format!(
         r#"{{"inbounds": {{"in": {{"anytls": {{"listen": "127.0.0.1:{port}",
             "users": [{{"name": "alice", "password": "password"}}], "padding_scheme": {scheme},
