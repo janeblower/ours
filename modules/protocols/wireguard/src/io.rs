@@ -46,6 +46,8 @@ pub struct Shared {
     pub first: std::sync::Mutex<Option<(Arc<UdpSocket>, bool)>>,
     /// The domains of the peers given by one, by peer.
     pub names: Vec<Option<Arc<Name>>>,
+    /// The device's MTU: a packet is padded to at most this, as the reference implementations do.
+    pub mtu: usize,
     handshakes: AtomicU64,
     under_load: AtomicBool,
 }
@@ -56,6 +58,7 @@ impl Shared {
         device: Arc<Device>,
         nat: Arc<Nat>,
         names: Vec<Option<Arc<Name>>>,
+        mtu: usize,
     ) -> Shared {
         Shared {
             tag,
@@ -63,6 +66,7 @@ impl Shared {
             nat,
             first: std::sync::Mutex::new(None),
             names,
+            mtu,
             handshakes: AtomicU64::new(0),
             under_load: AtomicBool::new(false),
         }
@@ -167,13 +171,14 @@ fn run_end(sizes: &[usize], start: usize) -> usize {
 
 /// Seals each packet for `peer` and sends it; what a handshake let go.
 fn send_packets(
-    device: &Device,
+    shared: &Shared,
     peer: &Peer,
     socket: &UdpSocket,
     v6: bool,
     packets: impl IntoIterator<Item = Vec<u8>>,
     keepalive: bool,
 ) {
+    let device = &shared.device;
     let (Some(keypair), Some(endpoint)) = (device.sending(peer), peer.endpoint()) else {
         return;
     };
@@ -181,20 +186,20 @@ fn send_packets(
     let mut any = false;
     for packet in packets {
         any = true;
-        seal_one(device, peer, &keypair, &mut message, &packet);
+        seal_one(shared, peer, &keypair, &mut message, &packet);
         send_now(socket, v6, &message, endpoint);
     }
     if !any && keepalive {
-        seal_one(device, peer, &keypair, &mut message, &[]);
+        seal_one(shared, peer, &keypair, &mut message, &[]);
         send_now(socket, v6, &message, endpoint);
     }
     device.sent(peer, any, Instant::now());
 }
 
-fn seal_one(device: &Device, peer: &Peer, keypair: &Keypair, message: &mut Vec<u8>, packet: &[u8]) {
-    let wire = device.wire().as_ref();
+fn seal_one(shared: &Shared, peer: &Peer, keypair: &Keypair, message: &mut Vec<u8>, packet: &[u8]) {
+    let wire = shared.device.wire().as_ref();
     let prefix = wire.prefix_len(Kind::Transport);
-    let padded = padded_len(wire, peer, prefix, packet.len(), usize::MAX);
+    let padded = padded_len(wire, peer, prefix, packet.len(), usize::MAX, shared.mtu);
     message.clear();
     message.resize(prefix + TRANSPORT_HEADER_LEN + padded + TAG_LEN, 0);
     message[prefix + TRANSPORT_HEADER_LEN..prefix + TRANSPORT_HEADER_LEN + packet.len()]
@@ -208,18 +213,32 @@ fn seal_one(device: &Device, peer: &Peer, keypair: &Keypair, message: &mut Vec<u
     if !wire.plain() {
         wire.finish_transport(message);
     }
+    peer.count_sent(message.len());
 }
 
 /// The length a packet of `len` bytes is padded to in a transport message; at most `room`.
 #[inline]
-fn padded_len(wire: &dyn Wire, peer: &Peer, prefix: usize, len: usize, room: usize) -> usize {
+fn padded_len(
+    wire: &dyn Wire,
+    peer: &Peer,
+    prefix: usize,
+    len: usize,
+    room: usize,
+    mtu: usize,
+) -> usize {
     if wire.varies() {
         peer.widen((prefix + TRANSPORT_MIN_LEN + len) as u32);
     }
     match wire.transport_padding(len, peer.window()) {
         Some(extra) => len + extra.min(room.saturating_sub(len)),
-        None => len.next_multiple_of(session::PADDING),
+        None => plain_padded(len, mtu),
     }
+}
+
+/// WireGuard's padding: to a multiple of 16, but not past the MTU, so that a full-sized packet
+/// still fits the path the MTU was chosen for.
+fn plain_padded(len: usize, mtu: usize) -> usize {
+    len.next_multiple_of(session::PADDING).min(mtu.max(len))
 }
 
 /// Reads the TUN queue: every packet goes, sealed, to the peer whose allowed IPs hold its
@@ -303,19 +322,22 @@ pub async fn from_tun(
             let mut total = 0;
             for (index, len) in lens.iter().enumerate() {
                 let at = index * stride;
-                let sealed = keypair.seal(
+                let sealed = keypair.seal_padded(
                     wire,
                     counter + index as u64,
                     &mut out[at..at + stride],
                     *len,
+                    plain_padded(*len, shared.mtu),
                 );
                 peer.mark(&mut out[at..at + sealed]);
+                peer.count_sent(sealed);
                 total = at + sealed;
             }
             send_segments(&socket, &out[..total], stride, mapped(endpoint, v6)).await;
         } else {
             seal_obfuscated(
                 wire,
+                shared.mtu,
                 peer,
                 &keypair,
                 counter,
@@ -340,6 +362,7 @@ pub async fn from_tun(
 )]
 async fn seal_obfuscated(
     wire: &dyn Wire,
+    mtu: usize,
     peer: &Peer,
     keypair: &Keypair,
     counter: u64,
@@ -355,7 +378,7 @@ async fn seal_obfuscated(
     let mut total = 0;
     for (index, len) in lens.iter_mut().enumerate() {
         let at = index * stride;
-        let padded = padded_len(wire, peer, prefix, *len, room);
+        let padded = padded_len(wire, peer, prefix, *len, room, mtu);
         let sealed = keypair.seal_padded(
             wire,
             counter + index as u64,
@@ -365,6 +388,7 @@ async fn seal_obfuscated(
         );
         peer.mark(&mut out[at + prefix..at + prefix + sealed]);
         *len = prefix + sealed;
+        peer.count_sent(*len);
         total = at + prefix + sealed;
     }
     wire.finish_transports(out, stride, lens);
@@ -481,6 +505,7 @@ impl Opener {
                         .open(message)
                         .filter(|(counter, _)| keypair.accept(*counter));
                     if let Some((_, plain)) = opened {
+                        peer.count_received(end - at);
                         let start = at + offset + TRANSPORT_HEADER_LEN;
                         // AmneziaWG pads keepalives with zeros, which no IP packet starts with.
                         let data = plain > 0 && buffer[start] != 0;
@@ -493,7 +518,7 @@ impl Opener {
                                 if let Some(done) =
                                     received.replace((Arc::clone(peer), Arc::clone(keypair), data))
                                 {
-                                    record(device, socket, v6, done, source, now);
+                                    record(shared, socket, v6, done, source, now);
                                 }
                             }
                         }
@@ -542,7 +567,7 @@ impl Opener {
                     }
                     if let Some(id) = handled.established {
                         let peer = &device.peers[id];
-                        send_packets(device, peer, socket, v6, peer.take_staged(), true);
+                        send_packets(shared, peer, socket, v6, peer.take_staged(), true);
                     }
                 }
                 None => {}
@@ -550,7 +575,7 @@ impl Opener {
             at = end;
         }
         if let Some(done) = received.take() {
-            record(device, socket, v6, done, source, now);
+            record(shared, socket, v6, done, source, now);
         }
         coalescer.finish(buffer);
     }
@@ -762,15 +787,15 @@ pub async fn open_from(
 /// Runs the receive timers and roaming once per session a batch had messages of; a session the
 /// peer confirms lets what waited for it go.
 fn record(
-    device: &Device,
+    shared: &Shared,
     socket: &UdpSocket,
     v6: bool,
     (peer, keypair, data): (Arc<Peer>, Arc<Keypair>, bool),
     source: SocketAddr,
     now: Instant,
 ) {
-    if device.received(&peer, &keypair, source, data, now) {
-        send_packets(device, &peer, socket, v6, peer.take_staged(), false);
+    if shared.device.received(&peer, &keypair, source, data, now) {
+        send_packets(shared, &peer, socket, v6, peer.take_staged(), false);
     }
 }
 
@@ -830,7 +855,7 @@ pub async fn timers(shared: Arc<Shared>) {
                 }
                 Action::Keepalive(id) => {
                     let peer = &shared.device.peers[id];
-                    send_packets(&shared.device, peer, &socket, v6, peer.take_staged(), true);
+                    send_packets(&shared, peer, &socket, v6, peer.take_staged(), true);
                 }
             }
         }
@@ -840,6 +865,20 @@ pub async fn timers(shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn padding_stops_at_the_mtu() {
+        for (len, mtu, padded) in [
+            (0, 1412, 0),
+            (1, 1412, 16),
+            (1408, 1412, 1408),
+            (1409, 1412, 1412),
+            (1412, 1412, 1412),
+            (1400, 1420, 1408),
+        ] {
+            assert_eq!(plain_padded(len, mtu), padded, "len {len}, mtu {mtu}");
+        }
+    }
 
     fn runs(sizes: &[usize]) -> Vec<usize> {
         let mut ends = Vec::new();

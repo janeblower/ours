@@ -209,8 +209,12 @@ class Demo:
             if o['type'] == 'group':
                 choice = default(o) if manual(o) else ''
                 groups.append(dict(tag=o['tag'],kind=rank(o),members=o['outbounds'],tcp=choice,udp=choice,chosen=dict(tcp=[choice][:bool(choice)],udp=[choice][:bool(choice)]),delays=[]))
+        now = int(time.time()*1000)
+        outbounds = [dict(tag=e['tag'],kind=e['type'],status=dict(mode='userspace',interface='wg-'+e['tag'],mtu=e.get('mtu',1408),
+                     peers=[dict(public_key=p.get('public_key',''),endpoint=f"{p.get('address')}:{p.get('port')}",handshake_ms=now-(delta%120+5)*1000,tx=delta*2048,rx=delta*16384) for p in e.get('peers',[])]))
+                     for e in self.config.get('endpoints',[]) if e.get('type')=='wireguard']
         return dict(demo=True,revision='demo-1',source=self.source,config=self.view,objects=self.objects,graph=graph(self.config),connections=connections,
-                    total_live=sum(not c['closed'] for c in connections),omitted=0,groups=groups,
+                    total_live=sum(not c['closed'] for c in connections),omitted=0,groups=groups,outbounds=outbounds,
                     events=[dict(time_ms=int(self.wall*1000),level='INFO',message='Демо: 10 синтетических соединений; traces получены настоящим CLI explain без внешних dials и TPROXY.')],
                     can_rollback=False,can_save=False,saved=True)
 
@@ -221,6 +225,7 @@ RESOURCES = {
     'config': ('revision', 'source', 'config', 'objects', 'graph'),
     'connections': ('connections', 'total_live', 'omitted'),
     'groups': 'groups',
+    'outbounds': 'outbounds',
     'events': 'events',
     'subscriptions': 'subscriptions',
 }

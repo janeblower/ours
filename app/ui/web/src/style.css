@@ -13,7 +13,7 @@
   --dns:#55bfb0;--dns-bg:#192e2b;--canvas:#101317;--dot:#232a32;--block:#1a2027;--gshadow:0 1px 2px #0006,0 6px 18px #0008;color-scheme:dark}
 
 *{box-sizing:border-box}
-html{background:var(--outer)}
+html{background:var(--outer);scrollbar-gutter:stable}
 body{margin:0;color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums}
 [hidden]{display:none!important}
 :focus-visible{outline:2px solid var(--flow);outline-offset:2px}

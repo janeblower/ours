@@ -306,6 +306,7 @@ impl State {
                     ),
                 ])),
                 "groups" => Ok(self.groups(instance)),
+                "outbounds" => Ok(self.outbounds(instance)),
                 "events" => Ok(array(host.events().into_iter().map(
                     |(time, level, message)| {
                         obj([
@@ -663,6 +664,23 @@ impl State {
             ])
         }))
     }
+    /// The outbounds and endpoints that report a state of their own, such as a tunnel's peers.
+    fn outbounds(&self, instance: &Instance) -> Value {
+        let outbounds = self.options.outbounds.iter().enumerate();
+        let tags = outbounds
+            .map(|(i, (name, _))| ours_kernel::graph::effective_tag(name, i))
+            .chain(self.options.endpoints.iter().map(|(name, _)| name.clone()));
+        array(tags.filter_map(|tag| {
+            let outbound = instance.dial_table().get(&tag)?;
+            let status = outbound.status()?;
+            Some(obj([
+                ("tag", text(tag)),
+                ("kind", text(outbound.kind())),
+                ("status", status),
+            ]))
+        }))
+    }
+
     fn groups(&self, instance: &Instance) -> Value {
         array(
             self.options
