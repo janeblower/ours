@@ -20,7 +20,13 @@ start_service() {
 }
 
 # auto_nft and tun leave tables and routes behind after any exit; see ours.service.
-stop_service() {
+# procd only signals the instance, and clean refuses while it runs: wait for it first.
+service_stopped() {
+	tries=50
+	while [ "$tries" -gt 0 ] && pidof "${PROG##*/}" >/dev/null; do
+		sleep 1
+		tries=$((tries - 1))
+	done
 	"$PROG" clean -c "$CONF"
 }
 
