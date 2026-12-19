@@ -36,11 +36,11 @@ function Stats() {
   const cfg = () => s().config;
   const outbounds = () => cfg().outbounds || [];
   const groups = () => outbounds().filter(o => GROUP_TYPES.includes(o.type)).length;
-  const rate = key => s().connections.reduce((n, c) => n + (c[key] || 0), 0);
+  const rate = key => s()[key] || 0;
   const inbounds = () => (cfg().inbounds || []).map((v, i) => v.tag || i).join(', ');
   return (
     <div id="summary" class="stats">
-      <div class="stat"><div class="k">{T('Соединения')}</div><div class="v">{s().total_live}<small>/ {s().connections.length}</small></div><div class="s">{T('активные / в истории')}</div></div>
+      <div class="stat"><div class="k">{T('Соединения')}</div><div class="v">{s().total_live}<small>/ {s().shown}</small></div><div class="s">{T('активные / в истории')}</div></div>
       <div class="stat"><div class="k">{T('Трафик')}</div><div class="v">{bytes(rate('down_rate')).split(' ')[0]}<small>{bytes(rate('down_rate')).split(' ')[1]}/s ↓</small></div><div class="s">↑ {bytes(rate('up_rate'))}/s</div></div>
       <div class="stat"><div class="k">{T('Входы')}</div><div class="v">{(cfg().inbounds || []).length}</div><div class="s ell">{inbounds() || T('не настроены')}</div></div>
       <div class="stat"><div class="k">{T('Выходы')}</div><div class="v">{outbounds().length - groups()}<Show when={groups()}><small>+ {counted(groups(), T('группа'), T('группы'), T('групп'))}</small></Show></div><div class="s ell">{T('по умолчанию — ') + (cfg().route?.final || outbounds()[0]?.tag || 'direct')}</div></div>

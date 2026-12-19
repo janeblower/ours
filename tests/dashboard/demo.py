@@ -215,13 +215,15 @@ class Demo:
                      for e in self.config.get('endpoints',[]) if e.get('type')=='wireguard']
         return dict(demo=True,revision='demo-1',source=self.source,config=self.view,objects=self.objects,graph=graph(self.config),connections=connections,
                     total_live=sum(not c['closed'] for c in connections),omitted=0,groups=groups,outbounds=outbounds,
+                    summary=dict(total_live=sum(not c['closed'] for c in connections),shown=len(connections),omitted=0,
+                                 up=sum(c['up'] for c in connections),down=sum(c['down'] for c in connections),errors=0),
                     events=[dict(time_ms=int(self.wall*1000),level='INFO',message='Демо: 10 синтетических соединений; traces получены настоящим CLI explain без внешних dials и TPROXY.')],
                     can_rollback=False,can_save=False,saved=True)
 
 
 # The Admin API's resources, as the keys of the demo's state each one answers with.
 RESOURCES = {
-    'status': ('demo', 'revision', 'can_rollback', 'can_save', 'saved'),
+    'status': ('demo', 'revision', 'can_rollback', 'can_save', 'saved', 'summary', 'groups', 'outbounds'),
     'config': ('revision', 'source', 'config', 'objects', 'graph'),
     'connections': ('connections', 'total_live', 'omitted'),
     'groups': 'groups',

@@ -35,7 +35,7 @@ function count(name) {
   if (!s) return '';
   if (name === 'connections') return s.total_live || '';
   if (name === 'config') return dirty() ? '●' : '';
-  if (name === 'events') return s.events.filter(e => e.level === 'ERROR').length || '';
+  if (name === 'events') return s.errors || '';
   return '';
 }
 

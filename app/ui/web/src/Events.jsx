@@ -18,12 +18,11 @@ export function Events() {
     const l = level(), f = filter().toLowerCase();
     return snap.get().events.filter(e => (!l || e.level === l) && e.message.toLowerCase().includes(f));
   });
-  const known = createMemo(() => new Set(snap.get().connections.map(c => c.id)));
-  // `[id]` opens the connection while the tracker still holds it.
+  // `[id]` opens the connection; one the tracker no longer holds opens none.
   const Message = props => {
     const m = () => /^\[(\d+)\](.*)$/s.exec(props.text);
     return (
-      <Show when={m() && known().has(m()[1])} fallback={props.text}>
+      <Show when={m()} fallback={props.text}>
         <button type="button" class="link mono" data-conn={m()[1]} onClick={() => showConnection(m()[1])}>[{m()[1]}]</button>{m()[2]}
       </Show>
     );

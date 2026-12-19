@@ -19,6 +19,9 @@ export const undoLog = box([]);
 export const paused = box(false);
 export const busy = box(false);
 export const view = box('overview');
+// A page that opens gets its list now, paused or not: pausing stops the ticks only.
+const showView = view.set;
+view.set = v => { const was = view.v; showView(v); if (v !== was && snap.v) refresh(); };
 export const sourceMode = box(false);
 export const live = box({ kind: 'wait', text: T('Подключение…') });
 export const notice = box(null);
@@ -204,19 +207,34 @@ export async function apply() {
 
 addEventListener('beforeunload', e => { if (snap.v && draft.v !== snap.v.source && !snap.v.demo) { e.preventDefault(); e.returnValue = ''; } });
 
-// The live parts every time; the configuration only when its revision moved.
+// The status every time, which carries what every page shows; a list only for the page that
+// shows it, the last one kept for the others; the configuration only when its revision moved.
+const LISTS = { overview: ['subscriptions'], connections: ['connections'], events: ['events'] };
 async function fetchSnapshot() {
-  const [status, conns, groups, outbounds, events, subscriptions] = await Promise.all(['status', 'connections', 'groups', 'outbounds', 'events', 'subscriptions'].map(r => api(r)));
+  const lists = LISTS[view.v] || [];
+  const [status, ...got] = await Promise.all(['status', ...lists].map(r => api(r)));
   const s = snap.v;
   const config = s && s.revision === status.revision ? { revision: s.revision, source: s.source, config: s.view, objects: s.objects, graph: s.graph } : await api('config');
-  return { ...status, ...conns, groups, outbounds, events, subscriptions, ...config, view: config.config };
+  const parts = { connections: s?.connections || [], events: s?.events || [], subscriptions: s?.subscriptions || [] };
+  lists.forEach((name, i) => { parts[name] = name === 'connections' ? got[i].connections : got[i]; });
+  return { ...status, ...status.summary, ...parts, ...config, view: config.config };
 }
 
-let refreshing = false, rateTime = performance.now();
+let refreshing = false, again = false;
 export const isRefreshing = () => refreshing;
+// The last counters seen of each connection, peer and the totals, and when: a rate is over the
+// time since that sample, however long a page did not ask for it.
 const prior = new Map();
+function rate(key, up, down, now) {
+  const old = prior.get(key);
+  prior.set(key, { up, down, t: now });
+  if (!old || now <= old.t) return [0, 0];
+  const dt = (now - old.t) / 1000;
+  return [Math.max(0, up - old.up) / dt, Math.max(0, down - old.down) / dt];
+}
 export async function refresh() {
-  if (refreshing || busy.v) return;
+  if (busy.v) return;
+  if (refreshing) { again = true; return; }
   refreshing = true;
   try {
     const wasOffline = live.v.kind === 'off';
@@ -227,22 +245,19 @@ export async function refresh() {
       previewed.set(null);
       if (wasDirty) notice.set(T('Активный конфиг изменился. Черновик сохранён; сравните его с новой версией перед применением.'));
     }
-    const now = performance.now(), dt = Math.max(.001, (now - rateTime) / 1000);
-    rateTime = now;
-    for (const c of next.connections) {
-      const old = prior.get(c.id);
-      c.up_rate = old && !c.closed ? Math.max(0, c.up - old.up) / dt : 0;
-      c.down_rate = old && !c.closed ? Math.max(0, c.down - old.down) / dt : 0;
-      prior.set(c.id, { up: c.up, down: c.down });
-    }
+    const now = performance.now();
+    [next.up_rate, next.down_rate] = rate('total', next.up, next.down, now);
+    const keys = new Set(['total']);
+    if (next.connections !== s?.connections) for (const c of next.connections) {
+      keys.add(c.id);
+      [c.up_rate, c.down_rate] = c.closed ? [0, 0] : rate(c.id, c.up, c.down, now);
+    } else for (const c of next.connections) keys.add(c.id);
     for (const o of next.outbounds) for (const p of o.status.peers || []) {
-      const key = `peer:${o.tag}/${p.public_key}`, old = prior.get(key);
-      p.tx_rate = old ? Math.max(0, p.tx - old.up) / dt : 0;
-      p.rx_rate = old ? Math.max(0, p.rx - old.down) / dt : 0;
-      prior.set(key, { up: p.tx, down: p.rx });
+      const key = `peer:${o.tag}/${p.public_key}`;
+      keys.add(key);
+      [p.tx_rate, p.rx_rate] = rate(key, p.tx, p.rx, now);
     }
-    const ids = new Set([...next.connections.map(c => c.id), ...next.outbounds.flatMap(o => (o.status.peers || []).map(p => `peer:${o.tag}/${p.public_key}`))]);
-    for (const id of prior.keys()) if (!ids.has(id)) prior.delete(id);
+    for (const key of prior.keys()) if (!keys.has(key)) prior.delete(key);
     next.config = decode(next.config);
     snap.set(next);
     stale.set(false);
@@ -251,7 +266,10 @@ export async function refresh() {
       draft.set(next.source);
       setModel({ config: next.view, graph: next.graph, objects: next.objects });
     }
-  } catch (e) { lost(e); } finally { refreshing = false; }
+  } catch (e) { lost(e); } finally {
+    refreshing = false;
+    if (again) { again = false; refresh(); }
+  }
 }
 
 // Whatever is on screen is from the last good answer; say so instead of keeping a green status.

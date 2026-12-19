@@ -38,11 +38,12 @@ await evaluate('$("save").click()');await until('!busy&&!refreshing');await chec
 await evaluate('setSource("{bad");$("preview").click()');await until('!busy&&!refreshing');await check('validation error prevents apply','!$("preview-result").hidden && $("preview-result").querySelector(".bad") && off("apply")');
 await evaluate('setSource(state.source);clearPreview()');
 await evaluate('tab("overview");$("destination").value="www.example.org:443";$("route-form").requestSubmit()');await until('!busy&&!refreshing');await check('route simulator explains matching rule','$("route-result").textContent.includes("B") && $("route-result").textContent.includes("совпало")');
-await evaluate('tab("connections");$("filter").value="no-such-connection";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()');await check('empty filter state','$("connection-rows").textContent.includes("нет")');
+await evaluate('tab("connections")');await until('!busy&&!refreshing');
+await evaluate('$("filter").value="no-such-connection";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()');await check('empty filter state','$("connection-rows").textContent.includes("нет")');
 await evaluate('$("filter").value="";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush();document.querySelector("[data-detail]").click()');await check('live connection detail has actual trace','$("connection-detail").querySelectorAll(".trace li").length>0');
 await capture('connections-desktop');
 await evaluate('$("find-rule").click()');await check('connection links to the rule that decided its route','(()=>{const d=traceDecision(state.connections.find(c=>c.id===selectedId));return !$("config").hidden && $("object-title").textContent===(d?"route.rules["+d.index+"]":"route.final");})()');
-await evaluate('tab("events")');await check('events rendered','$("event-rows").textContent.includes("dashboard")');
+await evaluate('tab("events")');await until('!busy&&!refreshing');await check('events rendered','$("event-rows").textContent.includes("dashboard")');
 await evaluate('const savedToken=token;token="incorrect";await refresh();token=savedToken');await check('permission state offers token entry','!!$("auth") && $("live").classList.contains("off")');
 await evaluate('await refresh();clearNotice()');
 await evaluate('const omitted=state.omitted;state.omitted=1;renderOverview();state.omitted=omitted');await check('partial diagnostics clearly labelled','$("health").textContent.includes("пропущено")');await evaluate('renderOverview()');

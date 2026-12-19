@@ -45,6 +45,8 @@ struct Records {
     active: HashMap<usize, Sample>,
     history: VecDeque<Sample>,
     trace_bytes: usize,
+    /// Bytes up and down of the connections that finished, so that a total never goes back.
+    finished: (u64, u64),
 }
 #[derive(Default)]
 pub struct Monitor {
@@ -99,6 +101,8 @@ impl Monitor {
     pub fn finish(&self, id: usize) {
         let mut records = self.records.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(mut record) = records.active.remove(&id) {
+            records.finished.0 += record.up.up.load(Ordering::Relaxed);
+            records.finished.1 += record.up.down.load(Ordering::Relaxed);
             record.closed = true;
             record.elapsed_ms = record.started.elapsed().as_millis() as u64;
             if matches!(record.state.as_str(), "active" | "dialing" | "routing") {
@@ -111,6 +115,16 @@ impl Monitor {
             }
             records.history.push_back(record);
         }
+    }
+    /// The connections a snapshot holds, and the bytes up and down of every tracked one so far.
+    pub fn summary(&self) -> (usize, u64, u64) {
+        let records = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut up, mut down) = records.finished;
+        for sample in records.active.values() {
+            up += sample.up.up.load(Ordering::Relaxed);
+            down += sample.up.down.load(Ordering::Relaxed);
+        }
+        (records.active.len() + records.history.len(), up, down)
     }
     pub fn snapshot(&self) -> Vec<Sample> {
         let records = self.records.lock().unwrap_or_else(|e| e.into_inner());

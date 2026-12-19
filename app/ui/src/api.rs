@@ -285,6 +285,9 @@ impl State {
                     ("can_rollback", Value::Bool(!self.previous.is_empty())),
                     ("can_save", Value::Bool(self.disk.is_some())),
                     ("saved", Value::Bool(self.saved)),
+                    ("summary", self.summary(instance, host)),
+                    ("groups", self.groups(instance)),
+                    ("outbounds", self.outbounds(instance)),
                 ])),
                 "config" => Ok(obj([
                     ("revision", text(self.revision)),
@@ -663,6 +666,30 @@ impl State {
                 ("trace_truncated", Value::Bool(s.trace_truncated)),
             ])
         }))
+    }
+    /// What every page shows: counts and byte totals, which the dashboard takes rates of.
+    fn summary(&self, instance: &Instance, host: &dyn Host) -> Value {
+        let (shown, up, down) = self.monitor.summary();
+        let errors = host
+            .events()
+            .iter()
+            .filter(|(_, level, _)| level == "ERROR")
+            .count();
+        obj([
+            ("total_live", number(tracker(instance).len() as u64)),
+            ("shown", number(shown as u64)),
+            (
+                "omitted",
+                number(
+                    self.monitor
+                        .omitted
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                ),
+            ),
+            ("up", number(up)),
+            ("down", number(down)),
+            ("errors", number(errors as u64)),
+        ])
     }
     /// The outbounds and endpoints that report a state of their own, such as a tunnel's peers.
     fn outbounds(&self, instance: &Instance) -> Value {
