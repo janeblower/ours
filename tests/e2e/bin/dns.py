@@ -3,7 +3,8 @@
 
     dns.py serve <address>                  answers A queries for names under .example with
                                             203.0.113.10, nx.example with NXDOMAIN
-    dns.py query <server> <name> [tcp]      prints the A addresses of the answer, or its rcode;
+    dns.py query <server> <name> [tcp|ttl]  prints the A addresses of the answer, or its rcode;
+                                            `ttl` asks over UDP and prints `ttl=<the lowest>`;
                                             DNS_TIMEOUT sets how long it waits, in seconds
     dns.py mdns <name>=<address>...         answers one-shot mDNS A queries (RFC 6762 §5.1)
                                             for the names, unicast to the asker
@@ -128,16 +129,19 @@ def query(server, name, transport):
         return "wrong id"
     _, at = read_name(reply, 12)
     at += 4
-    addresses = []
+    addresses, ttls = [], []
     for _ in range(count):
         _, at = read_name(reply, at)
-        rtype, _, _, length = struct.unpack("!HHIH", reply[at:at + 10])
+        rtype, _, ttl, length = struct.unpack("!HHIH", reply[at:at + 10])
         at += 10
         if rtype == 1:
             addresses.append(socket.inet_ntoa(reply[at:at + 4]))
+            ttls.append(ttl)
         at += length
     if rcode != 0 or not addresses:
         return RCODES.get(rcode, str(rcode))
+    if transport == "ttl":
+        return f"ttl={min(ttls)}"
     return " ".join(addresses)
 
 

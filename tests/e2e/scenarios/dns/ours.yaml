@@ -75,6 +75,11 @@ dns:
       to:
         upstream: target
     - match:
+        domain: ttl.fake.example
+      do:
+        options:
+          rewrite_ttl: 42
+    - match:
         domain_suffix: fake.example
       do: fakeip
     - match:

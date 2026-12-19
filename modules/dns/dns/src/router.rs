@@ -1030,7 +1030,11 @@ impl Router {
             {
                 match self.real_answer(query, message, &response) {
                     Some(outcome) => outcome.unwrap_or(Outcome::Response(response, server)),
-                    None => self.label_fake_ip(id, &fake, message, response).await,
+                    None => {
+                        let rewrite_ttl = walk.effective.rewrite_ttl;
+                        self.label_fake_ip(id, &fake, message, response, rewrite_ttl)
+                            .await
+                    }
                 }
             }
             (_, outcome) => outcome,
@@ -1103,6 +1107,7 @@ impl Router {
         fake: &Server,
         query: &Message,
         response: Message,
+        rewrite_ttl: Option<u32>,
     ) -> Outcome {
         let qtype = query.questions[0].qtype;
         match qtype {
@@ -1118,8 +1123,10 @@ impl Router {
                 if !has_address {
                     return Outcome::Response(response, None);
                 }
+                // A pool address keeps the TTL the rules asked for, as a real one does.
                 let options = QueryOptions {
                     disable_cache: true,
+                    rewrite_ttl,
                     ..QueryOptions::default()
                 };
                 match self

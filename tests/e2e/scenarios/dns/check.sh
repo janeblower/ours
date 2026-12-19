@@ -18,5 +18,6 @@ expect_log "the domain behind it" proxy "found fakeip domain: www.fake.example"
 # The hop answers from the domain's real address; the client must still hear its fake one.
 expect "a UDP answer comes from the fake address" 198.18.0.3 client sh -c \
 	"python3 /e2e/bin/udp_options.py raw \$($(ask udp.fake.example)) 9001 128 2>&1 | tail -n 1"
+expect "a rewritten TTL holds for a fake address" ttl=42 client sh -c "$(ask ttl.fake.example ttl)"
 expect "direct looks the domain up" ok client sh -c "curl -fsS --max-time 3 http://203.0.113.10:8081/ || echo failed"
 expect "resolve feeds the address rules" failed client sh -c "curl -fsS --max-time 3 http://203.0.113.10:8082/ 2>/dev/null || echo failed"

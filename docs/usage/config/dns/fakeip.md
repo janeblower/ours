@@ -43,7 +43,7 @@ The mark does not stop processing: the query goes further through the rules to a
 and is resolved as usual. Then the answer is transformed:
 
 - an A/AAAA answer that has addresses of the right family gets an address from the pool (one per
-  domain), TTL 600 s;
+  domain), TTL 600 s or the `rewrite_ttl` of the rules' `options`;
 - NXDOMAIN and an answer without addresses are passed as is: a domain that does not exist gets no
   fake address, and a domain without IPv6 gets no fake IPv6;
 - HTTPS and SVCB get the upstream's answer without the `ipv4hint`/`ipv6hint` hints and without

@@ -15,6 +15,7 @@
       { "type": "hosts", "tag": "fixed", "predefined": { "fixed.example": "192.0.2.1" } }
     ],
     "rules": [
+      { "domain": "ttl.fake.example", "server": "fake", "rewrite_ttl": 42 },
       { "domain_suffix": "fake.example", "server": "fake" },
       { "domain": "blocked.example", "action": "reject" },
       { "domain": "fixed.example", "server": "fixed" }
