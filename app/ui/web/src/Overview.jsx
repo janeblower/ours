@@ -1,7 +1,7 @@
 import { For, Show, createSignal } from 'solid-js';
 import { T, LANG, counted } from './i18n.js';
 import { snap, demo, action, api, toast } from './store.js';
-import { bytes } from './util.js';
+import { bytes, duration } from './util.js';
 import { GROUP_TYPES } from './graph.js';
 import { Page, PauseButton, DemoChip } from './App.jsx';
 
@@ -101,6 +101,38 @@ function Groups() {
   );
 }
 
+// A WireGuard session lives 180 s (REJECT_AFTER_TIME); an older handshake leaves none.
+const SESSION_MS = 180e3;
+function Tunnels() {
+  const rows = () => (snap.get().outbounds || []).flatMap(o => (o.status.peers || []).map(p => ({ o, p })));
+  const age = p => Date.now() - p.handshake_ms;
+  const state = p => p.handshake_ms == null ? ['bad', T('нет рукопожатия')] : age(p) < SESSION_MS ? ['ok', T('подключён')] : ['bad', T('нет связи')];
+  return (
+    <Show when={rows().length}>
+      <div class="card" id="tunnels">
+        <header><h3>{T('Туннели')}</h3></header>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>{T('Выход')}</th><th>{T('Пир')}</th><th>{T('Состояние')}</th><th>{T('Рукопожатие')}</th><th class="r">↑</th><th class="r">↓</th></tr></thead>
+            <tbody>
+              <For each={rows()}>{({ o, p }) => (
+                <tr data-tunnel={o.tag}>
+                  <td><b>{o.tag}</b><span class="sub">{o.status.mode} · {o.status.interface} · MTU {o.status.mtu}</span></td>
+                  <td><span class="mono">{p.endpoint || '—'}</span><span class="sub mono" title={p.public_key}>{p.public_key.slice(0, 8)}…</span></td>
+                  <td><span class={'tag ' + state(p)[0]}>{state(p)[1]}</span></td>
+                  <td>{p.handshake_ms == null ? '—' : duration(age(p)) + T(' назад')}</td>
+                  <td class="r">{bytes(p.tx_rate)}/s<span class="sub">{bytes(p.tx)}</span></td>
+                  <td class="r">{bytes(p.rx_rate)}/s<span class="sub">{bytes(p.rx)}</span></td>
+                </tr>
+              )}</For>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </Show>
+  );
+}
+
 function RouteCheck() {
   const [result, setResult] = createSignal(null);
   let form;
@@ -179,6 +211,7 @@ export function Overview() {
     <Page name="overview" top={<><DemoChip /><span class="sp" /><PauseButton /></>}>
       <Health />
       <Stats />
+      <Tunnels />
       <div class="grid2">
         <Groups />
         <RouteCheck />

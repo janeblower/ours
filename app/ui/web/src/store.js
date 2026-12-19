@@ -206,10 +206,10 @@ addEventListener('beforeunload', e => { if (snap.v && draft.v !== snap.v.source 
 
 // The live parts every time; the configuration only when its revision moved.
 async function fetchSnapshot() {
-  const [status, conns, groups, events, subscriptions] = await Promise.all(['status', 'connections', 'groups', 'events', 'subscriptions'].map(r => api(r)));
+  const [status, conns, groups, outbounds, events, subscriptions] = await Promise.all(['status', 'connections', 'groups', 'outbounds', 'events', 'subscriptions'].map(r => api(r)));
   const s = snap.v;
   const config = s && s.revision === status.revision ? { revision: s.revision, source: s.source, config: s.view, objects: s.objects, graph: s.graph } : await api('config');
-  return { ...status, ...conns, groups, events, subscriptions, ...config, view: config.config };
+  return { ...status, ...conns, groups, outbounds, events, subscriptions, ...config, view: config.config };
 }
 
 let refreshing = false, rateTime = performance.now();
@@ -235,7 +235,13 @@ export async function refresh() {
       c.down_rate = old && !c.closed ? Math.max(0, c.down - old.down) / dt : 0;
       prior.set(c.id, { up: c.up, down: c.down });
     }
-    const ids = new Set(next.connections.map(c => c.id));
+    for (const o of next.outbounds) for (const p of o.status.peers || []) {
+      const key = `peer:${o.tag}/${p.public_key}`, old = prior.get(key);
+      p.tx_rate = old ? Math.max(0, p.tx - old.up) / dt : 0;
+      p.rx_rate = old ? Math.max(0, p.rx - old.down) / dt : 0;
+      prior.set(key, { up: p.tx, down: p.rx });
+    }
+    const ids = new Set([...next.connections.map(c => c.id), ...next.outbounds.flatMap(o => (o.status.peers || []).map(p => `peer:${o.tag}/${p.public_key}`))]);
     for (const id of prior.keys()) if (!ids.has(id)) prior.delete(id);
     next.config = decode(next.config);
     snap.set(next);

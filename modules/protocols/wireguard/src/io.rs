@@ -213,6 +213,7 @@ fn seal_one(shared: &Shared, peer: &Peer, keypair: &Keypair, message: &mut Vec<u
     if !wire.plain() {
         wire.finish_transport(message);
     }
+    peer.count_sent(message.len());
 }
 
 /// The length a packet of `len` bytes is padded to in a transport message; at most `room`.
@@ -329,6 +330,7 @@ pub async fn from_tun(
                     plain_padded(*len, shared.mtu),
                 );
                 peer.mark(&mut out[at..at + sealed]);
+                peer.count_sent(sealed);
                 total = at + sealed;
             }
             send_segments(&socket, &out[..total], stride, mapped(endpoint, v6)).await;
@@ -386,6 +388,7 @@ async fn seal_obfuscated(
         );
         peer.mark(&mut out[at + prefix..at + prefix + sealed]);
         *len = prefix + sealed;
+        peer.count_sent(*len);
         total = at + prefix + sealed;
     }
     wire.finish_transports(out, stride, lens);
@@ -502,6 +505,7 @@ impl Opener {
                         .open(message)
                         .filter(|(counter, _)| keypair.accept(*counter));
                     if let Some((_, plain)) = opened {
+                        peer.count_received(end - at);
                         let start = at + offset + TRANSPORT_HEADER_LEN;
                         // AmneziaWG pads keepalives with zeros, which no IP packet starts with.
                         let data = plain > 0 && buffer[start] != 0;

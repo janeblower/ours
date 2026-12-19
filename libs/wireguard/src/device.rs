@@ -111,6 +111,9 @@ pub struct Peer {
     /// Drawn when `unanswered` and `unacknowledged` are set: seconds until they fire.
     unanswered_after: AtomicU32,
     unacknowledged_after: AtomicU32,
+    /// Transport datagrams sent to and received from the peer, in bytes, as the kernel counts.
+    tx_bytes: AtomicU64,
+    rx_bytes: AtomicU64,
 }
 
 #[derive(Default)]
@@ -159,6 +162,29 @@ impl Peer {
 
     pub fn window(&self) -> u32 {
         self.window.load(Ordering::Relaxed)
+    }
+
+    /// When the session data goes with was made: the last handshake that completed.
+    pub fn handshake(&self) -> Option<Instant> {
+        self.current.load().as_ref().map(|keypair| keypair.created)
+    }
+
+    #[inline]
+    pub fn count_sent(&self, bytes: usize) {
+        self.tx_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn count_received(&self, bytes: usize) {
+        self.rx_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    /// The bytes sent and received.
+    pub fn traffic(&self) -> (u64, u64) {
+        (
+            self.tx_bytes.load(Ordering::Relaxed),
+            self.rx_bytes.load(Ordering::Relaxed),
+        )
     }
 
     /// Records a transport datagram of `size` bytes sent to or received from the peer.
@@ -283,6 +309,8 @@ impl Device {
                 last_data_received: AtomicU64::new(0),
                 unanswered_after: AtomicU32::new(0),
                 unacknowledged_after: AtomicU32::new(0),
+                tx_bytes: AtomicU64::new(0),
+                rx_bytes: AtomicU64::new(0),
             }));
         }
         Ok(Device {

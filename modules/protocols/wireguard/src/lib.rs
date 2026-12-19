@@ -999,6 +999,79 @@ impl Outbound for WireGuard {
         &self.tag
     }
 
+    fn status(&self) -> Option<ours_json::Value> {
+        use ours_json::{Member, Node, Value};
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let unix_ms = |at: SystemTime| {
+            at.duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as u64)
+        };
+        let peer = |key: &[u8; 32],
+                    endpoint: Option<SocketAddr>,
+                    handshake: Option<SystemTime>,
+                    (tx, rx): (u64, u64)| {
+            Node::new(Value::Object(vec![
+                Member::new("public_key", Value::String(ours_wireguard::keys::encode(key))),
+                Member::new(
+                    "endpoint",
+                    endpoint.map_or(Value::Null, |at| Value::String(at.to_string())),
+                ),
+                Member::new(
+                    "handshake_ms",
+                    handshake.map_or(Value::Null, |at| Value::Number(unix_ms(at).into())),
+                ),
+                Member::new("tx", Value::Number(tx.into())),
+                Member::new("rx", Value::Number(rx.into())),
+            ]))
+        };
+        let peers: Vec<Node> = match &self.kernel {
+            Some(plan) => {
+                let index = self.running().link.as_ref().map(|link| link.index);
+                match index {
+                    Some(index) => ours_net_info::wireguard::get(plan.family, index)
+                        .ok()?
+                        .peers
+                        .iter()
+                        .map(|state| {
+                            let (seconds, nanos) = state.last_handshake;
+                            let handshake = (seconds > 0).then(|| {
+                                UNIX_EPOCH + Duration::new(seconds as u64, nanos as u32)
+                            });
+                            peer(
+                                &state.public_key,
+                                state.endpoint,
+                                handshake,
+                                (state.tx_bytes, state.rx_bytes),
+                            )
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                }
+            }
+            None => self
+                .shared
+                .device
+                .peers
+                .iter()
+                .map(|state| {
+                    let handshake = state
+                        .handshake()
+                        .and_then(|at| SystemTime::now().checked_sub(at.elapsed()));
+                    peer(state.public(), state.endpoint(), handshake, state.traffic())
+                })
+                .collect(),
+        };
+        Some(Value::Object(vec![
+            Member::new(
+                "mode",
+                Value::String(if self.kernel.is_some() { "kernel" } else { "userspace" }.into()),
+            ),
+            Member::new("interface", Value::String(self.name.clone())),
+            Member::new("mtu", Value::Number(u64::from(self.mtu).into())),
+            Member::new("peers", Value::Array(peers)),
+        ]))
+    }
+
     fn connect_stream<'a>(
         &'a self,
         metadata: &'a Metadata,

@@ -155,6 +155,11 @@ pub trait Outbound: Send + Sync {
         None
     }
 
+    /// The state of its own the dashboard shows, such as a tunnel's peers; `None` for none.
+    fn status(&self) -> Option<ours_json::Value> {
+        None
+    }
+
     /// Whether opening a connection waits for the server to accept it, so that a refusal fails
     /// `connect_stream` and a connection that ends unanswered later is the destination's doing.
     fn accepted_on_open(&self) -> bool {
