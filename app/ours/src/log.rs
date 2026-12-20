@@ -45,6 +45,10 @@ pub fn hook_panics() {
         // Rust ignores SIGPIPE, so a reader that leaves early (`ours version | head -1`) makes
         // `println!` panic; other tools end quietly then, and so does ours.
         if message.starts_with("failed printing to stdout") && message.contains("os error 32") {
+            #[expect(
+                clippy::exit,
+                reason = "the command is done: there is no one left to read"
+            )]
             std::process::exit(0);
         }
         let place = info
