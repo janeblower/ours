@@ -42,6 +42,11 @@ pub fn hook_panics() {
             .copied()
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
             .unwrap_or("");
+        // Rust ignores SIGPIPE, so a reader that leaves early (`ours version | head -1`) makes
+        // `println!` panic; other tools end quietly then, and so does ours.
+        if message.starts_with("failed printing to stdout") && message.contains("os error 32") {
+            std::process::exit(0);
+        }
         let place = info
             .location()
             .map(|location| format!("{}:{}", location.file(), location.line()))

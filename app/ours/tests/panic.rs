@@ -162,3 +162,20 @@ fn a_panic_elsewhere_stops_the_process() {
         "the panic is not in the log:\n{log}"
     );
 }
+
+#[test]
+fn a_reader_that_leaves_early_is_no_panic() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_ours"))
+        .arg("version")
+        .stdout(writer)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stderr.is_empty(),
+        "{:?}: {stderr}",
+        out.status
+    );
+}
