@@ -21,6 +21,19 @@ def main():
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
             peer.settimeout(2)
             peer.connect(address)
+            # The proxy may drop what arrives while it still opens the flow's session; the
+            # bursts check boundaries, not that setup.
+            hello = b'hello' + bytes([index])
+            for attempt in range(5):
+                peer.send(hello)
+                try:
+                    if peer.recv(65535) == hello:
+                        break
+                except socket.timeout:
+                    pass
+            else:
+                raise RuntimeError(f'client {index}: no echo to open the flow')
+            earlier.add(hello)
             for round_id in range(16):
                 # Equal lengths exercise GSO; mixed lengths expose accidental concatenation.
                 sizes = [1200] * 8 if round_id % 2 == 0 else [1, 17, 64, 257, 511, 800, 1100, 1280]
