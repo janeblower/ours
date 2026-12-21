@@ -28,5 +28,9 @@ tracing = { workspace = true, default-features = false, features = ["std"] }
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
+[features]
+# The packet path, for the fuzz targets.
+fuzzing = []
+
 [lints]
 workspace = true
