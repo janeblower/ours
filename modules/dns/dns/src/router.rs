@@ -2,11 +2,9 @@
 //! for each query, asks it through the cache, and looks up addresses the same way.
 //!
 //! Rules are walked in one of two modes, picked from the rules and the rule-sets they refer to.
-//! In the current one, `evaluate` asks a server and leaves the answer for later rules to match
-//! on (`match_response`) and `respond` with; a `race` rule waits on its answers while the walk
-//! goes on, and the first final rule to be decided wins. The deprecated legacy mode instead
-//! matches a rule without its address conditions, asks its server, and goes on to the next
-//! rule when the answer fails them.
+//! In the current one, the first rule that routes or rejects decides. The deprecated legacy mode
+//! matches a rule without its address conditions, asks its server, and goes on to the next rule
+//! when the answer fails them.
 
 use ours_api::{lock, read, write};
 use std::collections::HashMap;
@@ -18,8 +16,6 @@ use std::time::{Duration, Instant};
 use ours_api::Metadata;
 use ours_api::dns::{RealAnswer, RealAnswers};
 use ours_api::options::DomainStrategy;
-use tokio::sync::mpsc;
-use tokio::task::AbortHandle;
 use tracing::{debug, error, info, warn};
 
 use crate::client::{Checker, Client, Error, QueryOptions, Server, Subnet, join_families};
@@ -32,23 +28,19 @@ use ours_dns_types::filter::{Answered, Asked, Checked, Filter};
 use ours_dns_types::options::SkipFilter;
 
 use crate::rules::{
-    Action, LEGACY_ADDRESS_FILTER, LEGACY_RULE_STRATEGY, LookupOptions, Mode, Query, Responses,
-    Rules,
+    Action, LEGACY_ADDRESS_FILTER, LEGACY_RULE_STRATEGY, LookupOptions, Mode, Query, Rules,
 };
 
 /// The longest TTL of a real answer to a query labeled `fakeip`.
 const REAL_TTL_MAX: u32 = 60;
 
-const RESPOND_MISSING: &str =
-    "respond action requires an evaluated response from a preceding evaluate action";
-
-/// One rule as an explanation saw it; `matched` is `None` when only an answer could tell.
+/// One rule as an explanation saw it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub index: usize,
     pub rule: String,
     pub action: String,
-    pub matched: Option<bool>,
+    pub matched: bool,
     pub why: String,
 }
 
@@ -201,70 +193,6 @@ impl Gate<'_> {
     }
 }
 
-/// One query's walk through the rules: what the evaluations asked and what the race rules wait
-/// for.
-struct Walk {
-    index: usize,
-    logged: Option<usize>,
-    effective: QueryOptions,
-    anonymous: Option<usize>,
-    named_futures: HashMap<String, usize>,
-    named: HashMap<String, Option<Message>>,
-    named_servers: HashMap<String, Server>,
-    futures: Vec<Evaluation>,
-    armed: Vec<Armed>,
-    terminal: Option<(usize, usize)>,
-    /// The fakeip server a `fakeip` label on the way named.
-    fake: Option<Server>,
-    done: mpsc::UnboundedReceiver<(usize, Result<Message, String>)>,
-    report: mpsc::UnboundedSender<(usize, Result<Message, String>)>,
-}
-
-/// An evaluation under way, or its result.
-struct Evaluation {
-    tag: String,
-    terminal: bool,
-    server: Server,
-    abort: AbortHandle,
-    result: Option<Result<Message, String>>,
-    settled: bool,
-}
-
-impl Evaluation {
-    fn resolved(&self) -> bool {
-        self.result.is_some()
-    }
-
-    fn view(&self) -> Option<&Message> {
-        self.result.as_ref()?.as_ref().ok()
-    }
-}
-
-/// A race rule waiting for answers before it is matched.
-struct Armed {
-    index: usize,
-    futures: Vec<usize>,
-    anonymous: Option<usize>,
-    binds_anonymous: bool,
-    options: QueryOptions,
-}
-
-/// Where a walk stopped before deciding.
-enum Suspension {
-    Await(usize),
-    Drain,
-    Pending(Pending),
-}
-
-/// The final exchange a walk decided on: with a server, or the answer of a speculative one.
-struct Pending {
-    server: Server,
-    /// The rule that picked the server.
-    rule: Option<usize>,
-    options: QueryOptions,
-    future: Option<usize>,
-}
-
 /// How a question reads in sing-box's logs: `www.example.com. IN A`.
 pub fn format_question(question: &Question) -> String {
     let class = if question.qclass == 1 {
@@ -302,56 +230,6 @@ fn prefix(id: usize) -> String {
         String::new()
     } else {
         format!("[{id}] ")
-    }
-}
-
-impl Walk {
-    fn new(options: QueryOptions) -> Walk {
-        let (report, done) = mpsc::unbounded_channel();
-        Walk {
-            index: 0,
-            logged: None,
-            effective: options,
-            anonymous: None,
-            named_futures: HashMap::new(),
-            named: HashMap::new(),
-            named_servers: HashMap::new(),
-            futures: Vec::new(),
-            armed: Vec::new(),
-            terminal: None,
-            fake: None,
-            done,
-            report,
-        }
-    }
-
-    /// Takes in the evaluations that finished meanwhile.
-    fn collect(&mut self) {
-        while let Ok((index, result)) = self.done.try_recv() {
-            self.futures[index].result = Some(result);
-        }
-    }
-
-    /// Waits for the next evaluation to finish.
-    async fn wake(&mut self) {
-        if let Some((index, result)) = self.done.recv().await {
-            self.futures[index].result = Some(result);
-        }
-    }
-
-    fn resolved(&mut self, future: usize) -> bool {
-        self.collect();
-        self.futures[future].resolved()
-    }
-
-    fn anonymous_view(&self) -> Option<&Message> {
-        self.futures[self.anonymous?].view()
-    }
-
-    fn cancel(&self) {
-        for future in &self.futures {
-            future.abort.abort();
-        }
     }
 }
 
@@ -465,68 +343,6 @@ impl Router {
         options
     }
 
-    fn launch(
-        &self,
-        walk: &mut Walk,
-        tag: &str,
-        server: &Server,
-        message: &Message,
-        options: QueryOptions,
-    ) -> usize {
-        let index = walk.futures.len();
-        let (client, task_server, message, options) = (
-            Arc::clone(&self.client),
-            server.clone(),
-            message.clone(),
-            self.finalize(options),
-        );
-        let report = walk.report.clone();
-        let task = ours_api::task::spawn(async move {
-            let result = client
-                .exchange(0, &task_server, &message, &options, None)
-                .await
-                .map_err(|error| error.to_string());
-            let _ = report.send((index, result));
-        });
-        walk.futures.push(Evaluation {
-            tag: tag.to_string(),
-            terminal: false,
-            server: server.clone(),
-            abort: task.abort_handle(),
-            result: None,
-            settled: false,
-        });
-        index
-    }
-
-    fn settle(&self, id: usize, message: &Message, walk: &mut Walk) {
-        walk.collect();
-        for index in 0..walk.futures.len() {
-            let future = &mut walk.futures[index];
-            if future.settled || !future.resolved() {
-                continue;
-            }
-            future.settled = true;
-            if let (Some(Err(error)), false) = (&future.result, future.terminal) {
-                error!(
-                    "{}exchange failed for {}: {error}",
-                    prefix(id),
-                    format_question(&message.questions[0])
-                );
-            }
-            if future.tag.is_empty() {
-                continue;
-            }
-            let (tag, view, server) = (
-                future.tag.clone(),
-                future.view().cloned(),
-                future.server.clone(),
-            );
-            walk.named.insert(tag.clone(), view);
-            walk.named_servers.insert(tag, server);
-        }
-    }
-
     fn log_match(&self, id: usize, index: usize) {
         let rule = self.rules.rule(index);
         match rule.description.as_str() {
@@ -549,404 +365,6 @@ impl Router {
         Ok(found.clone())
     }
 
-    fn walk(
-        &self,
-        id: usize,
-        query: &Query<'_>,
-        message: &Message,
-        walk: &mut Walk,
-        allow_fake_ip: bool,
-    ) -> Result<Outcome, Suspension> {
-        while walk.index < self.rules.len() {
-            let index = walk.index;
-            let rule = self.rules.rule(index);
-            let bindings = !rule.response_tags.is_empty() || rule.response_anonymous;
-            if bindings {
-                self.settle(id, message, walk);
-                if rule.race {
-                    let mut pending = Vec::new();
-                    for tag in &rule.response_tags {
-                        if let Some(&future) = walk.named_futures.get(tag)
-                            && !walk.resolved(future)
-                        {
-                            pending.push(future);
-                        }
-                    }
-                    let anonymous = if rule.response_anonymous {
-                        walk.anonymous
-                    } else {
-                        None
-                    };
-                    if let Some(future) = anonymous.filter(|&future| !walk.resolved(future)) {
-                        pending.push(future);
-                    }
-                    if !pending.is_empty() {
-                        debug!(
-                            "{}armed[{index}] {} => {}",
-                            prefix(id),
-                            rule.description,
-                            rule.action
-                        );
-                    }
-                    let empty = pending.is_empty();
-                    walk.armed.push(Armed {
-                        index,
-                        futures: pending,
-                        anonymous,
-                        binds_anonymous: rule.response_anonymous,
-                        options: walk.effective.clone(),
-                    });
-                    if empty
-                        && let Some(decided) = self.sweep(id, query, message, walk, allow_fake_ip)
-                    {
-                        return match decided {
-                            Ok(outcome) => Ok(outcome),
-                            Err(pending) => {
-                                walk.armed.clear();
-                                Err(Suspension::Pending(pending))
-                            }
-                        };
-                    }
-                    walk.index += 1;
-                    continue;
-                }
-                let mut waiting = None;
-                for tag in &rule.response_tags {
-                    if let Some(&future) = walk.named_futures.get(tag)
-                        && !walk.resolved(future)
-                    {
-                        waiting = Some(future);
-                        break;
-                    }
-                }
-                if waiting.is_none() && rule.response_anonymous {
-                    waiting = walk.anonymous.filter(|&future| !walk.resolved(future));
-                }
-                if let Some(future) = waiting {
-                    return Err(Suspension::Await(future));
-                }
-            }
-            walk.collect();
-            let responses = Responses {
-                anonymous: walk.anonymous_view(),
-                named: Some(&walk.named),
-            };
-            if !self.rules.matches(index, query, responses, None) {
-                walk.index += 1;
-                continue;
-            }
-            if walk.logged != Some(index) {
-                walk.logged = Some(index);
-                self.log_match(id, index);
-            }
-            match &rule.action {
-                Action::RouteOptions(options) => options.apply(&mut walk.effective, false),
-                Action::FakeIp { server } => {
-                    if allow_fake_ip {
-                        match self
-                            .servers
-                            .get(server)
-                            .filter(|found| found.transport.fake_ip().is_some())
-                        {
-                            Some(found) => walk.fake = Some(found.clone()),
-                            None => error!("{}fakeip server not found: {server}", prefix(id)),
-                        }
-                    }
-                }
-                Action::Evaluate {
-                    server,
-                    tag,
-                    speculative,
-                    options,
-                } => {
-                    let Some(server) = self.servers.get(server).cloned() else {
-                        error!("{}transport not found: {server}", prefix(id));
-                        if tag.is_empty() {
-                            walk.anonymous = None;
-                        }
-                        walk.index += 1;
-                        continue;
-                    };
-                    if !speculative && !walk.armed.is_empty() {
-                        return Err(Suspension::Drain);
-                    }
-                    let mut query_options = walk.effective.clone();
-                    options.apply(&mut query_options, false);
-                    let future = self.launch(walk, tag, &server, message, query_options);
-                    if tag.is_empty() {
-                        walk.anonymous = Some(future);
-                    } else {
-                        walk.named_futures.insert(tag.clone(), future);
-                    }
-                }
-                Action::Respond => {
-                    if !walk.armed.is_empty() {
-                        return Err(Suspension::Drain);
-                    }
-                    if let Some(tag) = &rule.response_tag {
-                        return Ok(match walk.named.get(tag).cloned().flatten() {
-                            Some(response) => {
-                                Outcome::Response(response, walk.named_servers.get(tag).cloned())
-                            }
-                            None => Outcome::Failed(RESPOND_MISSING.to_string()),
-                        });
-                    }
-                    if !bindings
-                        && let Some(future) =
-                            walk.anonymous.filter(|&future| !walk.resolved(future))
-                    {
-                        return Err(Suspension::Await(future));
-                    }
-                    return Ok(match walk.anonymous_view().cloned() {
-                        Some(response) => Outcome::Response(
-                            response,
-                            walk.anonymous
-                                .map(|future| walk.futures[future].server.clone()),
-                        ),
-                        None => Outcome::Failed(RESPOND_MISSING.to_string()),
-                    });
-                }
-                Action::Route {
-                    server,
-                    speculative,
-                    options,
-                } => {
-                    let server = match self.route_server(server, allow_fake_ip) {
-                        Ok(server) => server,
-                        Err(skipped) => {
-                            if !skipped {
-                                error!("{}transport not found: {server}", prefix(id));
-                            }
-                            walk.index += 1;
-                            continue;
-                        }
-                    };
-                    let mut query_options = walk.effective.clone();
-                    options.apply(&mut query_options, false);
-                    if server.transport.fake_ip().is_some() {
-                        query_options.disable_cache = true;
-                    }
-                    if !walk.armed.is_empty() {
-                        if *speculative && walk.terminal.is_none() {
-                            let future = self.launch(walk, "", &server, message, query_options);
-                            walk.futures[future].terminal = true;
-                            walk.terminal = Some((future, index));
-                        }
-                        return Err(Suspension::Drain);
-                    }
-                    if let Some((future, _)) =
-                        walk.terminal.filter(|&(_, terminal)| terminal == index)
-                    {
-                        return Err(Suspension::Pending(Pending {
-                            server: walk.futures[future].server.clone(),
-                            rule: Some(index),
-                            options: query_options,
-                            future: Some(future),
-                        }));
-                    }
-                    return Err(Suspension::Pending(Pending {
-                        server,
-                        rule: Some(index),
-                        options: query_options,
-                        future: None,
-                    }));
-                }
-                Action::Reject { drop } => {
-                    if !walk.armed.is_empty() {
-                        return Err(Suspension::Drain);
-                    }
-                    return Ok(Outcome::Rejected {
-                        drop: *drop,
-                        response: (!drop).then(|| refused(message)),
-                    });
-                }
-                Action::Predefined {
-                    rcode,
-                    answer,
-                    ns,
-                    extra,
-                } => {
-                    if !walk.armed.is_empty() {
-                        return Err(Suspension::Drain);
-                    }
-                    return Ok(Outcome::Response(
-                        Action::predefined(*rcode, answer, ns, extra, message),
-                        None,
-                    ));
-                }
-            }
-            walk.index += 1;
-        }
-        if !walk.armed.is_empty() {
-            return Err(Suspension::Drain);
-        }
-        Err(Suspension::Pending(Pending {
-            server: self.default.clone(),
-            rule: None,
-            options: walk.effective.clone(),
-            future: None,
-        }))
-    }
-
-    /// Matches the race rules whose answers are all in, in order; the first that decides
-    /// commits the walk: `Ok` with its outcome, `Err` with the exchange still to make.
-    fn sweep(
-        &self,
-        id: usize,
-        query: &Query<'_>,
-        message: &Message,
-        walk: &mut Walk,
-        allow_fake_ip: bool,
-    ) -> Option<Result<Outcome, Pending>> {
-        walk.collect();
-        let mut position = 0;
-        while position < walk.armed.len() {
-            if !walk.armed[position]
-                .futures
-                .iter()
-                .all(|&future| walk.futures[future].resolved())
-            {
-                position += 1;
-                continue;
-            }
-            let armed = walk.armed.remove(position);
-            let anonymous = if armed.binds_anonymous {
-                armed
-                    .anonymous
-                    .and_then(|future| walk.futures[future].view())
-            } else {
-                walk.anonymous_view()
-            };
-            let responses = Responses {
-                anonymous,
-                named: Some(&walk.named),
-            };
-            if !self.rules.matches(armed.index, query, responses, None) {
-                continue;
-            }
-            self.log_match(id, armed.index);
-            let rule = self.rules.rule(armed.index);
-            match &rule.action {
-                Action::Respond => {
-                    let (response, server) = if let Some(tag) = &rule.response_tag {
-                        (
-                            walk.named.get(tag).cloned().flatten(),
-                            walk.named_servers.get(tag).cloned(),
-                        )
-                    } else if let Some(future) = armed.anonymous {
-                        (
-                            walk.futures[future].view().cloned(),
-                            Some(walk.futures[future].server.clone()),
-                        )
-                    } else if let Some(future) = walk.anonymous {
-                        (
-                            walk.futures[future].view().cloned(),
-                            Some(walk.futures[future].server.clone()),
-                        )
-                    } else {
-                        (None, None)
-                    };
-                    return Some(Ok(match response {
-                        Some(response) => Outcome::Response(response, server),
-                        None => Outcome::Failed(RESPOND_MISSING.to_string()),
-                    }));
-                }
-                Action::Route {
-                    server, options, ..
-                } => {
-                    let server = match self.route_server(server, allow_fake_ip) {
-                        Ok(server) => server,
-                        Err(skipped) => {
-                            if !skipped {
-                                error!("{}transport not found: {server}", prefix(id));
-                            }
-                            continue;
-                        }
-                    };
-                    let mut query_options = armed.options.clone();
-                    options.apply(&mut query_options, false);
-                    if server.transport.fake_ip().is_some() {
-                        query_options.disable_cache = true;
-                    }
-                    return Some(Err(Pending {
-                        server,
-                        rule: Some(armed.index),
-                        options: query_options,
-                        future: None,
-                    }));
-                }
-                Action::Reject { drop } => {
-                    return Some(Ok(Outcome::Rejected {
-                        drop: *drop,
-                        response: (!drop).then(|| refused(message)),
-                    }));
-                }
-                Action::Predefined {
-                    rcode,
-                    answer,
-                    ns,
-                    extra,
-                } => {
-                    return Some(Ok(Outcome::Response(
-                        Action::predefined(*rcode, answer, ns, extra, message),
-                        None,
-                    )));
-                }
-                Action::RouteOptions(_) | Action::Evaluate { .. } | Action::FakeIp { .. } => {}
-            }
-        }
-        None
-    }
-
-    async fn finish(
-        &self,
-        id: usize,
-        message: &Message,
-        walk: &mut Walk,
-        pending: Pending,
-        gate: Option<&Gate<'_>>,
-    ) -> Outcome {
-        for (index, future) in walk.futures.iter().enumerate() {
-            if pending.future != Some(index) {
-                future.abort.abort();
-            }
-        }
-        if let Some(future) = pending.future {
-            while !walk.resolved(future) {
-                walk.wake().await;
-            }
-            let evaluation = &walk.futures[future];
-            return match &evaluation.result {
-                Some(Ok(response)) => {
-                    Outcome::Response(response.clone(), Some(evaluation.server.clone()))
-                }
-                Some(Err(error)) => Outcome::Failed(decided_by(pending.rule, error)),
-                None => unreachable!("resolved"),
-            };
-        }
-        if let Some(answer) =
-            gate.and_then(|gate| gate.check(self, Some(&pending.server), pending.rule))
-        {
-            return Outcome::Response(answer, None);
-        }
-        let cached = gate.map(|gate| &gate.cached);
-        match self
-            .client
-            .exchange_noting(
-                id,
-                &pending.server,
-                message,
-                &self.finalize(pending.options),
-                None,
-                cached,
-            )
-            .await
-        {
-            Ok(response) => Outcome::Response(response, Some(pending.server)),
-            Err(error) => Outcome::Failed(decided_by(pending.rule, error)),
-        }
-    }
-
     /// Walks the rules for a query in the current mode and makes the exchange they decide on.
     pub async fn exchange_with_rules(
         &self,
@@ -966,55 +384,85 @@ impl Router {
         id: usize,
         query: &Query<'_>,
         message: &Message,
-        options: QueryOptions,
+        mut effective: QueryOptions,
         allow_fake_ip: bool,
         gate: Option<&Gate<'_>>,
     ) -> Outcome {
-        let mut walk = Walk::new(options);
-        let mut suspension = match self.walk(id, query, message, &mut walk, allow_fake_ip) {
-            Ok(outcome) => {
-                walk.cancel();
-                return outcome;
+        let mut fake = None;
+        let mut decided = None;
+        for index in 0..self.rules.len() {
+            if !self.rules.matches(index, query, None) {
+                continue;
             }
-            Err(suspension) => suspension,
+            self.log_match(id, index);
+            match &self.rules.rule(index).action {
+                Action::RouteOptions(options) => options.apply(&mut effective, false),
+                Action::FakeIp { server } => {
+                    if allow_fake_ip {
+                        match self
+                            .servers
+                            .get(server)
+                            .filter(|found| found.transport.fake_ip().is_some())
+                        {
+                            Some(found) => fake = Some(found.clone()),
+                            None => error!("{}fakeip server not found: {server}", prefix(id)),
+                        }
+                    }
+                }
+                Action::Route { server, options } => {
+                    let server = match self.route_server(server, allow_fake_ip) {
+                        Ok(server) => server,
+                        Err(skipped) => {
+                            if !skipped {
+                                error!("{}transport not found: {server}", prefix(id));
+                            }
+                            continue;
+                        }
+                    };
+                    let mut query_options = effective.clone();
+                    options.apply(&mut query_options, false);
+                    if server.transport.fake_ip().is_some() {
+                        query_options.disable_cache = true;
+                    }
+                    decided = Some((server, Some(index), query_options));
+                    break;
+                }
+                Action::Reject { drop } => {
+                    return Outcome::Rejected {
+                        drop: *drop,
+                        response: (!drop).then(|| refused(message)),
+                    };
+                }
+            }
+        }
+        let (server, rule, options) =
+            decided.unwrap_or_else(|| (self.default.clone(), None, effective.clone()));
+        let outcome = match gate.and_then(|gate| gate.check(self, Some(&server), rule)) {
+            Some(answer) => Outcome::Response(answer, None),
+            None => match self
+                .client
+                .exchange_noting(
+                    id,
+                    &server,
+                    message,
+                    &self.finalize(options),
+                    None,
+                    gate.map(|gate| &gate.cached),
+                )
+                .await
+            {
+                Ok(response) => Outcome::Response(response, Some(server)),
+                Err(error) => Outcome::Failed(decided_by(rule, error)),
+            },
         };
-        let outcome = loop {
-            self.settle(id, message, &mut walk);
-            if let Some(decided) = self.sweep(id, query, message, &mut walk, allow_fake_ip) {
-                break match decided {
-                    Ok(outcome) => outcome,
-                    Err(pending) => self.finish(id, message, &mut walk, pending, gate).await,
-                };
-            }
-            match suspension {
-                Suspension::Pending(pending) => {
-                    break self.finish(id, message, &mut walk, pending, gate).await;
-                }
-                Suspension::Await(future) if !walk.resolved(future) => {
-                    walk.wake().await;
-                    continue;
-                }
-                Suspension::Drain if !walk.armed.is_empty() => {
-                    walk.wake().await;
-                    continue;
-                }
-                _ => {}
-            }
-            suspension = match self.walk(id, query, message, &mut walk, allow_fake_ip) {
-                Ok(outcome) => break outcome,
-                Err(next) => next,
-            };
-        };
-        walk.cancel();
-        match (walk.fake, outcome) {
+        match (fake, outcome) {
             (Some(fake), Outcome::Response(response, server))
                 if !gate.is_some_and(Gate::blocked) =>
             {
                 match self.real_answer(query, message, &response) {
                     Some(outcome) => outcome.unwrap_or(Outcome::Response(response, server)),
                     None => {
-                        let rewrite_ttl = walk.effective.rewrite_ttl;
-                        self.label_fake_ip(id, &fake, message, response, rewrite_ttl)
+                        self.label_fake_ip(id, &fake, message, response, effective.rewrite_ttl)
                             .await
                     }
                 }
@@ -1312,8 +760,8 @@ impl Router {
                     return (Some(server.clone()), Some(index));
                 }
                 Action::RouteOptions(route) => route.apply(options, true),
-                Action::Reject { .. } | Action::Predefined { .. } => return (None, Some(index)),
-                Action::Evaluate { .. } | Action::Respond | Action::FakeIp { .. } => {}
+                Action::Reject { .. } => return (None, Some(index)),
+                Action::FakeIp { .. } => {}
             }
         }
         (Some(self.default.clone()), None)
@@ -1367,17 +815,6 @@ impl Router {
                 match &self.rules.rule(index).action {
                     Action::Reject { drop: true } => return Ok(None),
                     Action::Reject { drop: false } => return Ok(Some((refused(message), None))),
-                    Action::Predefined {
-                        rcode,
-                        answer,
-                        ns,
-                        extra,
-                    } => {
-                        return Ok(Some((
-                            Action::predefined(*rcode, answer, ns, extra, message),
-                            None,
-                        )));
-                    }
                     _ => {}
                 }
             }
@@ -1566,20 +1003,10 @@ impl Router {
             let (server, rule) =
                 self.match_legacy(id, query, false, after, true, &mut query_options);
             after = rule;
-            if let Some(index) = rule {
-                match &self.rules.rule(index).action {
-                    Action::Reject { .. } => return Err("rejected".to_string()),
-                    Action::Predefined { rcode, answer, .. } => {
-                        if *rcode != RCODE_SUCCESS {
-                            return Err(crate::client::rcode_name(*rcode));
-                        }
-                        return Ok(answer
-                            .iter()
-                            .filter_map(crate::message::Record::address)
-                            .collect());
-                    }
-                    _ => {}
-                }
+            if let Some(index) = rule
+                && let Action::Reject { .. } = self.rules.rule(index).action
+            {
+                return Err("rejected".to_string());
             }
             let server = server.expect("a rule without an answer of its own has a server");
             let checker = self.address_checker(query, rule);
@@ -1604,8 +1031,7 @@ impl Router {
         }
     }
 
-    /// Walks the rules for a query without asking any server: rules that match on an answer are
-    /// left undecided, and the walk goes on past them.
+    /// Walks the rules for a query without asking any server.
     pub fn explain(&self, query: &Query<'_>) -> Explained {
         let legacy = self.legacy();
         let mut steps = Vec::new();
@@ -1617,29 +1043,11 @@ impl Router {
         for index in 0..self.rules.len() {
             let rule = self.rules.rule(index);
             let mut why = String::new();
-            let bindings = !rule.response_tags.is_empty() || rule.response_anonymous;
-            let matched = if bindings && !legacy {
-                None
-            } else if legacy {
-                Some(self.rules.pre_match(index, query, Some(&mut why)))
+            let matched = if legacy {
+                self.rules.pre_match(index, query, Some(&mut why))
             } else {
-                Some(
-                    self.rules
-                        .matches(index, query, Responses::default(), Some(&mut why)),
-                )
+                self.rules.matches(index, query, Some(&mut why))
             };
-            if matched.is_none() {
-                let answers: Vec<String> = rule
-                    .response_tags
-                    .iter()
-                    .map(|tag| format!("evaluation `{tag}`"))
-                    .chain(
-                        rule.response_anonymous
-                            .then(|| "the last evaluation".to_string()),
-                    )
-                    .collect();
-                why = format!("depends on the answer of {}", answers.join(" and "));
-            }
             steps.push(Step {
                 index,
                 rule: rule.description.clone(),
@@ -1647,14 +1055,11 @@ impl Router {
                 matched,
                 why,
             });
-            if matched != Some(true) {
+            if !matched {
                 continue;
             }
             let decision = match &rule.action {
-                Action::RouteOptions(_) | Action::Evaluate { .. } | Action::FakeIp { .. } => {
-                    continue;
-                }
-                Action::Respond => "respond with the answer of the last evaluation".to_string(),
+                Action::RouteOptions(_) | Action::FakeIp { .. } => continue,
                 Action::Route { server, .. } => match self.servers.get(server) {
                     None => continue,
                     Some(found) if legacy && self.rules.with_address_limit(index) => {
@@ -1667,7 +1072,6 @@ impl Router {
                 },
                 Action::Reject { drop: false } => "reject: refused".to_string(),
                 Action::Reject { drop: true } => "reject: dropped".to_string(),
-                action @ Action::Predefined { .. } => action.to_string(),
             };
             return decided(steps, decision);
         }

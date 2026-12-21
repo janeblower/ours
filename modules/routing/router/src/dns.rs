@@ -1,6 +1,7 @@
 //! DNS rules (`route/rule/rule_dns.go` and the mode checks of `dns/router.go` in sing-box
-//! 1.14.4): the conditions route rules have, those of DNS queries and their answers, and the
-//! actions that pick a server.
+//! 1.14.4): the conditions route rules have, those of DNS queries, and the actions that pick a
+//! server. sing-box's `evaluate`, `respond`, `predefined` and the conditions on an evaluated
+//! answer are not supported.
 //!
 //! Which mode the rules run in depends on the rule-sets they refer to, so it is decided once
 //! those are loaded, and an update of a rule-set that would change it is turned down.
@@ -10,28 +11,20 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use ours_api::options::DomainStrategy;
+use ours_dns_types::Message;
 use ours_dns_types::client::Subnet;
 use ours_dns_types::options::{DNSRule, DNSRuleAction, DefaultDNSRule, RawDefaultDNSRule};
 use ours_dns_types::rules::{
-    Action, LEGACY_ADDRESS_FILTER, LEGACY_RULE_STRATEGY, Mode, Query, Responses, RouteOptions,
-    Rule, Rules,
+    Action, LEGACY_ADDRESS_FILTER, LEGACY_RULE_STRATEGY, Mode, Query, RouteOptions, Rule, Rules,
 };
-use ours_dns_types::{Message, Record};
 use tracing::warn;
 
-use crate::item::{Asked, Item, Scope, Section, Subject};
+use crate::item::{Asked, Item, Scope, Subject};
 use crate::rule_set::{Metadata, RuleSet, RuleSetItem, Validator};
 use crate::{Condition, Group, Groups, duration};
 
-const ACCEPT_EMPTY: &str = "legacy `rule_set_ip_cidr_accept_empty` DNS rule item is deprecated, match the response instead";
+const ACCEPT_EMPTY: &str = "legacy `rule_set_ip_cidr_accept_empty` DNS rule item is deprecated";
 const OUTBOUND_ITEM: &str = "outbound DNS rule item is deprecated, use `domain_resolver` instead";
-
-/// Which answer a rule's conditions look at (`match_response`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Binding {
-    Anonymous,
-    Tag(String),
-}
 
 struct Compiled {
     condition: Condition,
@@ -136,19 +129,12 @@ fn compile_rule(
         return Err("missing conditions".to_string());
     }
     let action = action_of(rule);
-    if !top && action.action == "evaluate" {
-        return Err("evaluate is only allowed on top-level DNS rules".to_string());
-    }
     validate_action(action)?;
-    if top {
-        let server = match action.action.as_str() {
-            "evaluate" => Some(&action.evaluate_options.server),
-            "" | "route" => Some(&action.route_options.server),
-            _ => None,
-        };
-        if server.is_some_and(String::is_empty) {
-            return Err("missing server field".to_string());
-        }
+    if top
+        && matches!(action.action.as_str(), "" | "route")
+        && action.route_options.server.is_empty()
+    {
+        return Err("missing server field".to_string());
     }
     let compiled_action = if top {
         compile_action(action)?
@@ -172,16 +158,6 @@ fn compile_rule(
                         .map_err(|error| format!("sub rule[{index}]: {error}"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let mut tags: Vec<String> = Vec::new();
-            for tag in subs.iter().flat_map(|sub| &sub.rule.response_tags) {
-                if !tags.contains(tag) {
-                    tags.push(tag.clone());
-                }
-            }
-            let anonymous = subs.iter().any(|sub| sub.rule.response_anonymous);
-            if action.race && tags.is_empty() && !anonymous {
-                return Err("`race` requires `match_response` in sub-rules".to_string());
-            }
             let address_limit = subs.iter().any(|sub| sub.address_limit);
             let condition = Condition::Logical {
                 and,
@@ -191,10 +167,6 @@ fn compile_rule(
             let rule = Rule {
                 action: compiled_action,
                 description: condition.describe(),
-                response_tags: tags,
-                response_anonymous: anonymous,
-                response_tag: None,
-                race: action.race,
             };
             Ok(Compiled {
                 condition,
@@ -203,16 +175,7 @@ fn compile_rule(
             })
         }
         "" | "default" => {
-            let raw = &rule.default_options.raw;
-            if action.race
-                && !raw
-                    .match_response
-                    .as_ref()
-                    .is_some_and(|response| response.enabled)
-            {
-                return Err("`race` requires `match_response`".to_string());
-            }
-            let groups = default(raw, rule_sets)?;
+            let groups = default(&rule.default_options.raw, rule_sets)?;
             let address_limit = groups
                 .items
                 .iter()
@@ -221,19 +184,10 @@ fn compile_rule(
                     .rule_set
                     .as_ref()
                     .is_some_and(RuleSetItem::has_destination_ip);
-            let binding = groups.response.clone();
             let condition = Condition::Default(groups);
-            let response_tag = match &binding {
-                Some(Binding::Tag(tag)) => Some(tag.clone()),
-                _ => None,
-            };
             let rule = Rule {
                 action: compiled_action,
                 description: condition.describe(),
-                response_tags: response_tag.iter().cloned().collect(),
-                response_anonymous: binding == Some(Binding::Anonymous),
-                response_tag,
-                race: action.race,
             };
             Ok(Compiled {
                 condition,
@@ -251,7 +205,6 @@ fn validate_action(action: &DNSRuleAction) -> Result<(), String> {
     }
     let options = match action.action.as_str() {
         "" | "route" => Some(&action.route_options.options),
-        "evaluate" => Some(&action.evaluate_options.options),
         "route-options" => Some(&action.route_options_options.0),
         _ => None,
     };
@@ -263,15 +216,7 @@ fn validate_action(action: &DNSRuleAction) -> Result<(), String> {
         );
     }
     if action.race {
-        if !matches!(
-            action.action.as_str(),
-            "" | "route" | "respond" | "reject" | "predefined"
-        ) {
-            return Err("`race` requires a final action".to_string());
-        }
-        if action.route_options.speculative {
-            return Err("`race` and `speculative` cannot be combined on the same rule".to_string());
-        }
+        return Err("`race` is not supported".to_string());
     }
     Ok(())
 }
@@ -291,34 +236,12 @@ fn route_options(options: &ours_dns_types::options::AbstractDNSRouteActionOption
     }
 }
 
-#[cfg(feature = "rule-dns")]
-fn records(options: &[ours_dns_types::options::DNSRecordOptions]) -> Result<Vec<Record>, String> {
-    options
-        .iter()
-        .filter_map(|record| record.record.as_ref())
-        .map(|record| Record::unpack(&record.pack()?).map_err(|error| error.0))
-        .collect()
-}
-
-#[cfg(not(feature = "rule-dns"))]
-fn records(_: &[ours_dns_types::options::DNSRecordOptions]) -> Result<Vec<Record>, String> {
-    Err("DNS records need the feature `rule-dns`".to_string())
-}
-
 fn compile_action(action: &DNSRuleAction) -> Result<Action, String> {
     Ok(match action.action.as_str() {
         "" | "route" => Action::Route {
             server: action.route_options.server.clone(),
-            speculative: action.route_options.speculative,
             options: route_options(&action.route_options.options),
         },
-        "evaluate" => Action::Evaluate {
-            server: action.evaluate_options.server.clone(),
-            tag: action.evaluate_options.tag.clone(),
-            speculative: action.evaluate_options.speculative,
-            options: route_options(&action.evaluate_options.options),
-        },
-        "respond" => Action::Respond,
         "fakeip" => Action::FakeIp {
             server: action.fakeip_options.server.clone(),
         },
@@ -326,15 +249,6 @@ fn compile_action(action: &DNSRuleAction) -> Result<Action, String> {
         "reject" => Action::Reject {
             drop: action.reject_options.method == "drop",
         },
-        "predefined" => {
-            let predefined = &action.predefined_options;
-            Action::Predefined {
-                rcode: predefined.rcode.map_or(0, |rcode| rcode.0 as u16),
-                answer: records(&predefined.answer)?,
-                ns: records(&predefined.ns)?,
-                extra: records(&predefined.extra)?,
-            }
-        }
         other => return Err(format!("unknown DNS rule action: {other}")),
     })
 }
@@ -343,6 +257,15 @@ fn compile_action(action: &DNSRuleAction) -> Result<Action, String> {
 /// rules lack, and the same Android-only ones.
 fn unsupported(raw: &RawDefaultDNSRule) -> Option<String> {
     let set = [
+        (
+            raw.match_response.is_some()
+                || raw.response_rcode.is_some()
+                || !raw.response_answer.is_empty()
+                || !raw.response_ns.is_empty()
+                || !raw.response_extra.is_empty(),
+            "match_response",
+            "DNS rules do not match an evaluated answer",
+        ),
         (
             !raw.clash_mode.is_empty(),
             "clash_mode",
@@ -403,11 +326,6 @@ fn default(
         return Err(reason);
     }
     let mut groups = Groups::new(raw.invert);
-    groups.response = match &raw.match_response {
-        Some(response) if response.enabled && response.tag.is_empty() => Some(Binding::Anonymous),
-        Some(response) if response.enabled => Some(Binding::Tag(response.tag.clone())),
-        _ => None,
-    };
     if !raw.inbound.is_empty() {
         groups.push(Group::Each, Item::inbound(&raw.inbound)?);
     }
@@ -481,21 +399,6 @@ fn default(
     if raw.ip_accept_any {
         groups.push(Group::DestinationIp, Item::accept_any()?);
     }
-    if let Some(rcode) = raw.response_rcode {
-        groups.push(Group::Each, Item::response_rcode(rcode.0 as u16)?);
-    }
-    for (name, section, options) in [
-        ("response_answer", Section::Answer, &raw.response_answer),
-        ("response_ns", Section::Ns, &raw.response_ns),
-        ("response_extra", Section::Extra, &raw.response_extra),
-    ] {
-        if !options.is_empty() {
-            groups.push(
-                Group::Each,
-                Item::response_records(name, section, records(options)?)?,
-            );
-        }
-    }
     if !raw.source_port.is_empty() {
         groups.push(Group::SourcePort, Item::ports(true, &raw.source_port)?);
     }
@@ -552,13 +455,6 @@ fn action_of(rule: &DNSRule) -> &DNSRuleAction {
     }
 }
 
-/// Which evaluations a rule's answers come from.
-#[derive(Default)]
-struct Usage {
-    anonymous: bool,
-    tags: Vec<String>,
-}
-
 /// What the rules say about the legacy mode (`dnsRuleModeFlags`).
 #[derive(Clone, Copy, Default)]
 struct Flags {
@@ -575,35 +471,11 @@ impl Flags {
     }
 }
 
-fn has_response_fields(raw: &RawDefaultDNSRule) -> bool {
-    raw.response_rcode.is_some()
-        || !raw.response_answer.is_empty()
-        || !raw.response_ns.is_empty()
-        || !raw.response_extra.is_empty()
-}
-
-fn disables_legacy(raw: &RawDefaultDNSRule, action: &DNSRuleAction) -> bool {
-    raw.match_response
-        .as_ref()
-        .is_some_and(|response| response.enabled)
-        || has_response_fields(raw)
-        || matches!(action.action.as_str(), "evaluate" | "respond")
-        || raw.ip_version > 0
-        || !raw.query_type.is_empty()
-}
-
 fn action_disables_legacy(action: &DNSRuleAction) -> bool {
-    if action.race {
-        return true;
-    }
     match action.action.as_str() {
         "" | "route" => {
             action.route_options.options.disable_optimistic_cache
                 || action.route_options.speculative
-        }
-        "evaluate" => {
-            action.evaluate_options.options.disable_optimistic_cache
-                || action.evaluate_options.speculative
         }
         "route-options" => action.route_options_options.0.disable_optimistic_cache,
         _ => false,
@@ -613,7 +485,6 @@ fn action_disables_legacy(action: &DNSRuleAction) -> bool {
 fn has_strategy(action: &DNSRuleAction) -> bool {
     let strategy = match action.action.as_str() {
         "" | "route" => action.route_options.options.strategy,
-        "evaluate" => action.evaluate_options.options.strategy,
         "route-options" => action.route_options_options.0.strategy,
         _ => DomainStrategy::AsIs,
     };
@@ -628,11 +499,10 @@ fn accepts_empty(rule: &DNSRule) -> bool {
 }
 
 impl DnsRules {
-    fn subject<'a>(query: &'a Query<'a>, responses: Responses<'a>, ignore: bool) -> Subject<'a> {
+    fn subject<'a>(query: &'a Query<'a>, ignore: bool) -> Subject<'a> {
         Subject::Query(Asked {
             query,
-            response: responses.anonymous,
-            responses,
+            response: None,
             from_response: false,
             ignore_destination_ip: ignore,
         })
@@ -672,8 +542,7 @@ impl DnsRules {
         let from_strategy = has_strategy(action);
         if rule.type_name == "logical" {
             let mut flags = Flags {
-                disabled: matches!(action.action.as_str(), "evaluate" | "respond")
-                    || action_disables_legacy(action),
+                disabled: action_disables_legacy(action),
                 needed: from_strategy,
                 from_strategy,
             };
@@ -686,14 +555,11 @@ impl DnsRules {
             return Ok(flags);
         }
         let raw = &rule.default_options.raw;
-        let match_response = raw
-            .match_response
-            .as_ref()
-            .is_some_and(|response| response.enabled);
-        let address_filter =
-            !match_response && (raw.ip_accept_any || !raw.ip_cidr.is_empty() || raw.ip_is_private);
+        let address_filter = raw.ip_accept_any || !raw.ip_cidr.is_empty() || raw.ip_is_private;
         let mut flags = Flags {
-            disabled: disables_legacy(raw, action) || action_disables_legacy(action),
+            disabled: raw.ip_version > 0
+                || !raw.query_type.is_empty()
+                || action_disables_legacy(action),
             needed: raw.rule_set_ip_cidr_accept_empty || address_filter || from_strategy,
             from_strategy,
         };
@@ -707,71 +573,15 @@ impl DnsRules {
         Ok(flags)
     }
 
-    /// `validateLegacyDNSModeDisabledRules`: the rules of the current mode refer to answers they
-    /// can have; returns warnings for what has no effect.
+    /// `validateLegacyDNSModeDisabledRules`: the rules of the current mode have no address
+    /// conditions; returns warnings for what has no effect.
     fn validate_current(&self, overrides: &HashMap<&str, Metadata>) -> Result<Vec<String>, String> {
         let mut warnings = Vec::new();
-        let (mut anonymous_evaluated, mut race_seen) = (false, false);
-        let mut defined: Vec<String> = Vec::new();
-        let mut referenced: HashSet<String> = HashSet::new();
-        let mut last_anonymous: Option<usize> = None;
-        let mut anonymous_read = false;
         for (index, rule) in self.raw.iter().enumerate() {
-            let usage = self
-                .validate_tree(rule, overrides)
+            self.validate_tree(rule, overrides)
                 .map_err(|error| format!("validate dns rule[{index}]: {error}"))?;
-            let action = action_of(rule);
-            let evaluate = action.action == "evaluate";
-            let speculative = if evaluate {
-                action.evaluate_options.speculative
-            } else {
-                action.route_options.speculative
-            };
-            if speculative && !race_seen {
-                warnings.push(format!(
-                    "dns rule[{index}]: `speculative` has no effect without a preceding `race` rule"
-                ));
-            }
-            race_seen |= action.race;
-            if usage.anonymous {
-                if !anonymous_evaluated {
-                    if !defined.is_empty() {
-                        return Err(format!(
-                            "dns rule[{index}]: response-based matching requires a preceding evaluate action without `tag`; use `match_response` with an evaluate tag to reference a tagged result"
-                        ));
-                    }
-                    return Err(format!(
-                        "dns rule[{index}]: response-based matching requires a preceding evaluate action"
-                    ));
-                }
-                anonymous_read = true;
-            }
-            for tag in &usage.tags {
-                if !defined.contains(tag) {
-                    return Err(format!("dns rule[{index}]: undefined evaluate tag: {tag}"));
-                }
-                referenced.insert(tag.clone());
-            }
-            if evaluate {
-                let tag = &action.evaluate_options.tag;
-                if tag.is_empty() {
-                    if let Some(last) = last_anonymous.filter(|_| !anonymous_read) {
-                        warnings.push(format!("dns rule[{last}]: evaluated response is overwritten by dns rule[{index}] before any use"));
-                    }
-                    anonymous_evaluated = true;
-                    last_anonymous = Some(index);
-                    anonymous_read = false;
-                } else {
-                    if defined.contains(tag) {
-                        return Err(format!("dns rule[{index}]: duplicate evaluate tag: {tag}"));
-                    }
-                    defined.push(tag.clone());
-                }
-            }
-        }
-        for tag in defined {
-            if !referenced.contains(&tag) {
-                warnings.push(format!("evaluate tag is never referenced: {tag}"));
+            if action_of(rule).route_options.speculative {
+                warnings.push(format!("dns rule[{index}]: `speculative` has no effect"));
             }
         }
         Ok(warnings)
@@ -781,60 +591,28 @@ impl DnsRules {
         &self,
         rule: &DNSRule,
         overrides: &HashMap<&str, Metadata>,
-    ) -> Result<Usage, String> {
+    ) -> Result<(), String> {
         if rule.type_name == "logical" {
-            let mut usage = Usage::default();
             for (index, sub) in rule.logical_options.raw.rules.iter().enumerate() {
-                let sub = self
-                    .validate_tree(sub, overrides)
+                self.validate_tree(sub, overrides)
                     .map_err(|error| format!("sub rule[{index}]: {error}"))?;
-                usage.anonymous |= sub.anonymous;
-                usage.tags.extend(sub.tags);
             }
-            if rule.logical_options.rule_action.action == "respond" {
-                if !usage.tags.is_empty() {
-                    return Err("respond on a logical rule cannot bind a `match_response` tag from its sub rules; use a non-logical rule".to_string());
-                }
-                usage.anonymous = true;
-            }
-            return Ok(usage);
+            return Ok(());
         }
-        let (raw, action) = (&rule.default_options.raw, &rule.default_options.rule_action);
-        let match_response = raw
-            .match_response
-            .as_ref()
-            .filter(|response| response.enabled);
-        if (has_response_fields(raw)
-            || !raw.ip_cidr.is_empty()
-            || raw.ip_is_private
-            || raw.ip_accept_any)
-            && match_response.is_none()
-        {
-            return Err("Response Match Fields (ip_cidr, ip_is_private, ip_accept_any, response_rcode, response_answer, response_ns, response_extra) require match_response to be enabled".to_string());
+        let raw = &rule.default_options.raw;
+        if !raw.ip_cidr.is_empty() || raw.ip_is_private || raw.ip_accept_any {
+            return Err("address conditions (ip_cidr, ip_is_private, ip_accept_any) need the legacy mode, which ip_version, query_type, disable_optimistic_cache and speculative turn off".to_string());
         }
-        if match_response.is_none() {
-            for tag in raw.rule_set.iter() {
-                let metadata = self.metadata(tag, overrides)?;
-                if metadata.ip_cidr && !metadata.non_ip_cidr {
-                    return Err(LEGACY_ADDRESS_FILTER.to_string());
-                }
+        for tag in raw.rule_set.iter() {
+            let metadata = self.metadata(tag, overrides)?;
+            if metadata.ip_cidr && !metadata.non_ip_cidr {
+                return Err(LEGACY_ADDRESS_FILTER.to_string());
             }
         }
         if raw.rule_set_ip_cidr_accept_empty {
             return Err(ACCEPT_EMPTY.to_string());
         }
-        let mut usage = Usage::default();
-        match match_response {
-            Some(response) if !response.tag.is_empty() => usage.tags.push(response.tag.clone()),
-            Some(_) => usage.anonymous = true,
-            None => {}
-        }
-        if action.action == "respond"
-            && match_response.is_none_or(|response| response.tag.is_empty())
-        {
-            usage.anonymous = true;
-        }
-        Ok(usage)
+        Ok(())
     }
 
     /// `ValidateRuleSetMetadataUpdate`: whether the rules can run with a rule-set's new rules.
@@ -868,29 +646,17 @@ impl Rules for DnsRules {
         &self.rules[index].rule
     }
 
-    fn matches(
-        &self,
-        index: usize,
-        query: &Query<'_>,
-        responses: Responses<'_>,
-        why: Option<&mut String>,
-    ) -> bool {
-        let subject = DnsRules::subject(query, responses, false);
+    fn matches(&self, index: usize, query: &Query<'_>, why: Option<&mut String>) -> bool {
+        let subject = DnsRules::subject(query, false);
         self.rules[index]
             .condition
             .matches(&subject, Scope::default(), why)
     }
 
     fn pre_match(&self, index: usize, query: &Query<'_>, why: Option<&mut String>) -> bool {
-        let condition = &self.rules[index].condition;
-        if matches!(condition, Condition::Default(groups) if groups.response.is_some()) {
-            return false;
-        }
-        condition.matches(
-            &DnsRules::subject(query, Responses::default(), true),
-            Scope::default(),
-            why,
-        )
+        self.rules[index]
+            .condition
+            .matches(&DnsRules::subject(query, true), Scope::default(), why)
     }
 
     fn with_address_limit(&self, index: usize) -> bool {
@@ -901,14 +667,12 @@ impl Rules for DnsRules {
         let subject = Subject::Query(Asked {
             query,
             response: Some(response),
-            responses: Responses::default(),
             from_response: true,
             ignore_destination_ip: false,
         });
-        match &self.rules[index].condition {
-            Condition::Default(groups) => groups.eval_unbound(&subject, Scope::default(), &mut 0),
-            condition => condition.eval(&subject, Scope::default(), &mut 0),
-        }
+        self.rules[index]
+            .condition
+            .eval(&subject, Scope::default(), &mut 0)
     }
 
     fn mode(&self) -> Result<Mode, String> {

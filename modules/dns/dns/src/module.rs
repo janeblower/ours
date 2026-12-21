@@ -18,7 +18,7 @@ use ours_dns_types::options::{DNSClientOptions, DNSOptions};
 use crate::client::{Client, ClientOptions, QueryOptions, Server, Subnet};
 use crate::message::Message;
 use crate::router::Router;
-use crate::rules::{Action, LookupOptions};
+use crate::rules::LookupOptions;
 use crate::transport;
 
 pub use crate::rules::Compile;
@@ -230,17 +230,6 @@ fn build_dns(
     };
 
     let rules = compile(&dns.rules, rule_sets)?;
-    for index in 0..rules.len() {
-        if let Action::Evaluate { server, .. } = &rules.rule(index).action
-            && servers
-                .get(server)
-                .is_some_and(|server| server.transport.fake_ip().is_some())
-        {
-            return Err(format!(
-                "dns rule[{index}]: evaluate action cannot use fakeip server: {server}"
-            ));
-        }
-    }
     let router = Router::new(
         servers.clone(),
         default,

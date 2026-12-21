@@ -1,18 +1,16 @@
-//! The DNS router walking its rules as sing-box 1.14.4 does: the cases of its
-//! `dns/router_race_test.go` (evaluations asked at once, race rules decided by the first answer
-//! that matches, speculative queries), and the legacy mode.
+//! The DNS router walking its rules as sing-box 1.14.4 does, in either mode.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ours_api::BoxFuture;
 use ours_api::options::DomainStrategy;
 use ours_mod_dns::client::{Client, ClientOptions, QueryOptions, Server};
-use ours_mod_dns::message::{RCODE_NAME_ERROR, RCODE_SUCCESS, TYPE_A};
-use ours_mod_dns::router::{Outcome, Router};
+use ours_mod_dns::message::{RCODE_SUCCESS, TYPE_A};
+use ours_mod_dns::router::Router;
 use ours_mod_dns::rules::{LookupOptions, Query};
 use ours_mod_dns::{Message, Name, Question, Transport, response};
 
@@ -24,7 +22,6 @@ struct Fake {
     address: Option<IpAddr>,
     failure: Option<&'static str>,
     asked: AtomicUsize,
-    first: Mutex<Option<Instant>>,
 }
 
 fn fake(tag: &'static str, delay: u64, rcode: u16, address: Option<&str>) -> Arc<Fake> {
@@ -35,17 +32,12 @@ fn fake(tag: &'static str, delay: u64, rcode: u16, address: Option<&str>) -> Arc
         address: address.map(|address| address.parse().unwrap()),
         failure: None,
         asked: AtomicUsize::new(0),
-        first: Mutex::new(None),
     })
 }
 
 impl Fake {
     fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
-    }
-
-    fn first(&self) -> Instant {
-        self.first.lock().unwrap().expect("queried")
     }
 }
 
@@ -60,7 +52,6 @@ impl Transport for Fake {
 
     fn exchange<'a>(&'a self, query: &'a Message) -> BoxFuture<'a, Result<Message, String>> {
         Box::pin(async move {
-            self.first.lock().unwrap().get_or_insert_with(Instant::now);
             self.asked.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(self.delay).await;
             if let Some(failure) = self.failure {
@@ -79,9 +70,7 @@ impl Transport for Fake {
     }
 }
 
-/// A router over these servers, `final` the default, with the cache off as sing-box's
-/// `raceTestRouter` has it. Not started: the race cases build their rules without the mode
-/// checks, as sing-box's `raceTestRules` does.
+/// A router over these servers, `final` the default, with the cache off.
 fn router(rules: &str, transports: &[Arc<Fake>]) -> Router {
     let servers_json: Vec<String> = ["x", "y", "z", "final"]
         .iter()
@@ -126,30 +115,6 @@ fn router(rules: &str, transports: &[Arc<Fake>]) -> Router {
     )
 }
 
-/// sing-box's `raceTestExchange`.
-async fn exchange(router: &Router) -> Result<Message, String> {
-    let message = Message {
-        id: 1,
-        ..Message::query(Question::new(
-            Name::parse("race.example.org").unwrap(),
-            TYPE_A,
-        ))
-    };
-    let query = Query {
-        domain: "race.example.org".to_string(),
-        query_type: TYPE_A,
-        ..Query::default()
-    };
-    match router
-        .exchange_with_rules(0, &query, &message, QueryOptions::default(), false)
-        .await
-    {
-        Outcome::Response(response, _) => Ok(response),
-        Outcome::Failed(error) => Err(error),
-        Outcome::Rejected { .. } => Err("rejected".to_string()),
-    }
-}
-
 fn address(response: &Message) -> IpAddr {
     assert_eq!(response.answers.len(), 1);
     response.answers[0].address().unwrap()
@@ -157,306 +122,6 @@ fn address(response: &Message) -> IpAddr {
 
 fn ip(text: &str) -> IpAddr {
     text.parse().unwrap()
-}
-
-fn evaluate(server: &str, tag: &str) -> String {
-    format!(r#"{{"action": "evaluate", "server": "{server}", "tag": "{tag}"}}"#)
-}
-
-/// A respond rule bound to the evaluation `tag`, needing a successful answer.
-fn respond(tag: &str, race: bool) -> String {
-    let binding = if tag.is_empty() {
-        "true".to_string()
-    } else {
-        format!(r#""{tag}""#)
-    };
-    format!(
-        r#"{{"match_response": {binding}, "response_rcode": "NOERROR", "action": "respond", "race": {race}}}"#
-    )
-}
-
-fn route(server: &str, speculative: bool) -> String {
-    format!(r#"{{"action": "route", "server": "{server}", "speculative": {speculative}}}"#)
-}
-
-fn rules(rules: &[String]) -> String {
-    format!("[{}]", rules.join(", "))
-}
-
-#[tokio::test]
-async fn evaluations_go_out_at_once_and_a_failed_one_falls_through() {
-    let x = Arc::new(Fake {
-        failure: Some("context deadline exceeded"),
-        ..Arc::into_inner(fake("x", 200, 0, None)).unwrap()
-    });
-    let y = fake("y", 10, RCODE_SUCCESS, Some("192.0.2.2"));
-    let router = router(
-        &rules(&[
-            evaluate("x", "x"),
-            evaluate("y", "y"),
-            respond("x", false),
-            respond("y", false),
-        ]),
-        &[Arc::clone(&x), Arc::clone(&y)],
-    );
-    let started = Instant::now();
-    assert_eq!(address(&exchange(&router).await.unwrap()), ip("192.0.2.2"));
-    assert_eq!((x.asked(), y.asked()), (1, 1));
-    assert!(y.first() - x.first() < Duration::from_millis(100));
-    assert!(started.elapsed() < Duration::from_millis(350));
-}
-
-#[tokio::test]
-async fn the_fastest_race_rule_wins() {
-    let x = fake("x", 500, RCODE_SUCCESS, Some("192.0.2.1"));
-    let y = fake("y", 20, RCODE_SUCCESS, Some("192.0.2.2"));
-    let router = router(
-        &rules(&[
-            evaluate("x", "x"),
-            evaluate("y", "y"),
-            respond("x", true),
-            respond("y", true),
-        ]),
-        &[x, y],
-    );
-    let started = Instant::now();
-    assert_eq!(address(&exchange(&router).await.unwrap()), ip("192.0.2.2"));
-    assert!(started.elapsed() < Duration::from_millis(400));
-}
-
-#[tokio::test]
-async fn an_answer_already_in_wins_over_an_earlier_armed_rule() {
-    let x = fake("x", 200, RCODE_SUCCESS, Some("192.0.2.1"));
-    let y = fake("y", 0, RCODE_SUCCESS, Some("192.0.2.2"));
-    let router = router(
-        &rules(&[
-            evaluate("x", "x"),
-            evaluate("y", "y"),
-            respond("x", true),
-            respond("y", true),
-        ]),
-        &[x, y],
-    );
-    let started = Instant::now();
-    assert_eq!(address(&exchange(&router).await.unwrap()), ip("192.0.2.2"));
-    assert!(started.elapsed() < Duration::from_millis(100));
-}
-
-#[tokio::test]
-async fn a_race_rule_that_misses_lets_the_walk_go_on() {
-    let x = fake("x", 100, RCODE_SUCCESS, Some("192.0.2.1"));
-    let y = fake("y", 0, RCODE_NAME_ERROR, None);
-    let router = router(
-        &rules(&[
-            evaluate("x", "x"),
-            evaluate("y", "y"),
-            respond("y", true),
-            respond("x", true),
-        ]),
-        &[x, y],
-    );
-    let started = Instant::now();
-    assert_eq!(address(&exchange(&router).await.unwrap()), ip("192.0.2.1"));
-    assert!(started.elapsed() >= Duration::from_millis(90));
-}
-
-#[tokio::test]
-async fn a_race_route_commits_once_its_answer_is_in() {
-    let x = fake("x", 200, RCODE_SUCCESS, Some("192.0.2.1"));
-    let y = fake("y", 0, RCODE_SUCCESS, Some("192.0.2.2"));
-    let last = fake("final", 10, RCODE_SUCCESS, Some("192.0.2.9"));
-    let race_route = r#"{"match_response": "y", "response_rcode": "NOERROR", "action": "route", "server": "final", "race": true}"#.to_string();
-    let router = router(
-        &rules(&[
-            evaluate("x", "x"),
-            evaluate("y", "y"),
-            respond("x", true),
-            race_route,
-        ]),
-        &[x, y, Arc::clone(&last)],
-    );
-    let started = Instant::now();
-    assert_eq!(address(&exchange(&router).await.unwrap()), ip("192.0.2.9"));
-    assert_eq!(last.asked(), 1);
-    assert!(started.elapsed() < Duration::from_millis(100));
-}
-
-#[tokio::test]
-async fn without_race_the_order_decides() {
-    let x = fake("x", 200, RCODE_SUCCESS, Some("192.0.2.1"));
-    let y = fake("y", 10, RCODE_SUCCESS, Some("192.0.2.2"));
-    let router = router(
-        &rules(&[
-            evaluate("x", "x"),
-            evaluate("y", "y"),
-            respond("x", false),
-            respond("y", false),
-        ]),
-        &[x, y],
-    );
-    assert_eq!(address(&exchange(&router).await.unwrap()), ip("192.0.2.1"));
-}
-
-#[tokio::test]
-async fn a_pending_race_holds_back_the_default_server() {
-    let hit = fake("x", 100, RCODE_SUCCESS, Some("192.0.2.1"));
-    let last = fake("final", 10, RCODE_SUCCESS, Some("192.0.2.9"));
-    let router_hit = router(
-        &rules(&[evaluate("x", "x"), respond("x", true)]),
-        &[hit, Arc::clone(&last)],
-    );
-    assert_eq!(
-        address(&exchange(&router_hit).await.unwrap()),
-        ip("192.0.2.1")
-    );
-    assert_eq!(last.asked(), 0);
-
-    let miss = fake("x", 100, RCODE_NAME_ERROR, None);
-    let last = fake("final", 10, RCODE_SUCCESS, Some("192.0.2.9"));
-    let router_miss = router(
-        &rules(&[evaluate("x", "x"), respond("x", true)]),
-        &[miss, Arc::clone(&last)],
-    );
-    let started = Instant::now();
-    assert_eq!(
-        address(&exchange(&router_miss).await.unwrap()),
-        ip("192.0.2.9")
-    );
-    assert_eq!(last.asked(), 1);
-    assert!(last.first() - started >= Duration::from_millis(90));
-}
-
-#[tokio::test]
-async fn a_speculative_route_is_asked_early_and_used_only_after_a_miss() {
-    let miss = fake("x", 100, RCODE_NAME_ERROR, None);
-    let last = fake("final", 10, RCODE_SUCCESS, Some("192.0.2.9"));
-    let router_miss = router(
-        &rules(&[evaluate("x", "x"), respond("x", true), route("final", true)]),
-        &[miss, Arc::clone(&last)],
-    );
-    let started = Instant::now();
-    assert_eq!(
-        address(&exchange(&router_miss).await.unwrap()),
-        ip("192.0.2.9")
-    );
-    assert_eq!(last.asked(), 1);
-    assert!(last.first() - started < Duration::from_millis(90));
-    assert!(started.elapsed() >= Duration::from_millis(90));
-
-    let hit = fake("x", 100, RCODE_SUCCESS, Some("192.0.2.1"));
-    let last = fake("final", 10, RCODE_SUCCESS, Some("192.0.2.9"));
-    let router_hit = router(
-        &rules(&[evaluate("x", "x"), respond("x", true), route("final", true)]),
-        &[hit, Arc::clone(&last)],
-    );
-    assert_eq!(
-        address(&exchange(&router_hit).await.unwrap()),
-        ip("192.0.2.1")
-    );
-    assert_eq!(last.asked(), 1);
-}
-
-#[tokio::test]
-async fn a_rule_without_race_waits_for_a_pending_race() {
-    let hit = fake("x", 150, RCODE_SUCCESS, Some("192.0.2.1"));
-    let y = fake("y", 10, RCODE_SUCCESS, Some("192.0.2.2"));
-    let all = rules(&[
-        evaluate("x", "x"),
-        evaluate("y", "y"),
-        respond("x", true),
-        respond("y", false),
-    ]);
-    let started = Instant::now();
-    assert_eq!(
-        address(&exchange(&router(&all, &[hit, y])).await.unwrap()),
-        ip("192.0.2.1")
-    );
-    assert!(started.elapsed() >= Duration::from_millis(140));
-
-    let miss = fake("x", 150, RCODE_NAME_ERROR, None);
-    let y = fake("y", 10, RCODE_SUCCESS, Some("192.0.2.2"));
-    let started = Instant::now();
-    assert_eq!(
-        address(&exchange(&router(&all, &[miss, y])).await.unwrap()),
-        ip("192.0.2.2")
-    );
-    assert!(started.elapsed() >= Duration::from_millis(140));
-}
-
-#[tokio::test]
-async fn a_speculative_bound_route_is_asked_as_soon_as_it_matches() {
-    let miss = fake("x", 100, RCODE_NAME_ERROR, None);
-    let y = fake("y", 10, RCODE_SUCCESS, Some("192.0.2.2"));
-    let last = fake("final", 10, RCODE_SUCCESS, Some("192.0.2.9"));
-    let bound = r#"{"match_response": "y", "response_rcode": "NOERROR", "action": "route", "server": "final", "speculative": true}"#.to_string();
-    let router = router(
-        &rules(&[
-            evaluate("x", "x"),
-            evaluate("y", "y"),
-            respond("x", true),
-            bound,
-        ]),
-        &[miss, y, Arc::clone(&last)],
-    );
-    let started = Instant::now();
-    assert_eq!(address(&exchange(&router).await.unwrap()), ip("192.0.2.9"));
-    assert_eq!(last.asked(), 1);
-    assert!(last.first() - started < Duration::from_millis(90));
-    assert!(started.elapsed() >= Duration::from_millis(90));
-}
-
-#[tokio::test]
-async fn a_race_rule_turning_its_answer_down_lets_the_other_win() {
-    let x = fake("x", 10, RCODE_NAME_ERROR, None);
-    let y = fake("y", 100, RCODE_SUCCESS, Some("192.0.2.2"));
-    let router = router(
-        &rules(&[
-            evaluate("x", "x"),
-            evaluate("y", "y"),
-            respond("x", true),
-            respond("y", true),
-        ]),
-        &[x, y],
-    );
-    assert_eq!(address(&exchange(&router).await.unwrap()), ip("192.0.2.2"));
-}
-
-#[tokio::test]
-async fn a_logical_race_rule_is_judged_once_all_its_answers_are_in() {
-    let logical = r#"{"type": "logical", "mode": "and", "rules": [
-        {"match_response": true, "response_rcode": "NOERROR"},
-        {"match_response": "y", "response_rcode": "NOERROR"}], "action": "respond", "race": true}"#
-        .to_string();
-    let all = rules(&[
-        evaluate("x", ""),
-        evaluate("y", "y"),
-        evaluate("z", "z"),
-        logical,
-        respond("z", true),
-    ]);
-
-    let x = fake("x", 100, RCODE_SUCCESS, Some("192.0.2.1"));
-    let y = fake("y", 10, RCODE_SUCCESS, Some("192.0.2.2"));
-    let z = fake("z", 250, RCODE_SUCCESS, Some("192.0.2.3"));
-    let started = Instant::now();
-    assert_eq!(
-        address(&exchange(&router(&all, &[x, y, z])).await.unwrap()),
-        ip("192.0.2.1")
-    );
-    assert!(
-        started.elapsed() >= Duration::from_millis(90)
-            && started.elapsed() < Duration::from_millis(240)
-    );
-
-    let x = fake("x", 100, RCODE_NAME_ERROR, None);
-    let y = fake("y", 10, RCODE_SUCCESS, Some("192.0.2.2"));
-    let z = fake("z", 250, RCODE_SUCCESS, Some("192.0.2.3"));
-    let started = Instant::now();
-    assert_eq!(
-        address(&exchange(&router(&all, &[x, y, z])).await.unwrap()),
-        ip("192.0.2.3")
-    );
-    assert!(started.elapsed() >= Duration::from_millis(240));
 }
 
 #[tokio::test]
@@ -493,12 +158,11 @@ async fn legacy_rules_go_on_when_the_answer_fails_their_address_filter() {
 }
 
 #[tokio::test]
-async fn reject_predefined_and_lookups_by_server() {
+async fn reject_and_lookups_by_server() {
     let x = fake("x", 0, RCODE_SUCCESS, Some("192.0.2.1"));
     let last = fake("final", 0, RCODE_SUCCESS, Some("192.0.2.9"));
     let all = r#"[{"domain": "blocked.example", "action": "reject"},
                   {"domain": "dropped.example", "action": "reject", "method": "drop"},
-                  {"domain": "fixed.example", "action": "predefined", "answer": "*.example. IN A 192.0.2.77"},
                   {"domain_suffix": "example", "server": "x"}]"#;
     let router = router(all, &[Arc::clone(&x), Arc::clone(&last)]);
     router.start().unwrap();
@@ -520,13 +184,6 @@ async fn reject_predefined_and_lookups_by_server() {
             .is_none(),
         "dropped: no answer at all"
     );
-    let fixed = router
-        .exchange(0, &ask("fixed.example"), None)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(fixed.answers[0].name.to_string(), "fixed.example.");
-    assert_eq!(address(&fixed), ip("192.0.2.77"));
     assert_eq!(
         address(
             &router
@@ -560,14 +217,12 @@ async fn reject_predefined_and_lookups_by_server() {
 }
 
 #[test]
-fn an_explanation_asks_nobody_and_leaves_answers_undecided() {
-    let all = r#"[{"query_type": "AAAA", "action": "predefined"},
-                  {"action": "evaluate", "server": "x"},
-                  {"match_response": true, "ip_cidr": "10.0.0.0/8", "action": "respond"},
+fn an_explanation_asks_nobody() {
+    let all = r#"[{"query_type": "AAAA", "action": "reject"},
+                  {"domain_suffix": "example.org", "action": "route-options", "disable_cache": true},
                   {"domain_suffix": "example.org", "server": "y"}]"#;
-    let x = fake("x", 0, RCODE_SUCCESS, Some("10.0.0.1"));
     let y = fake("y", 0, RCODE_SUCCESS, Some("192.0.2.2"));
-    let router = router(all, &[Arc::clone(&x), y]);
+    let router = router(all, &[Arc::clone(&y)]);
     router.start().unwrap();
     let query = Query {
         domain: "race.example.org".to_string(),
@@ -576,14 +231,10 @@ fn an_explanation_asks_nobody_and_leaves_answers_undecided() {
         ..Query::default()
     };
     let explained = router.explain(&query);
-    let verdicts: Vec<Option<bool>> = explained.steps.iter().map(|step| step.matched).collect();
-    assert_eq!(verdicts, [Some(false), Some(true), None, Some(true)]);
-    assert_eq!(
-        explained.steps[2].why,
-        "depends on the answer of the last evaluation"
-    );
+    let verdicts: Vec<bool> = explained.steps.iter().map(|step| step.matched).collect();
+    assert_eq!(verdicts, [false, true, true]);
     assert_eq!(explained.decision, "server y (fake)");
-    assert_eq!(x.asked(), 0, "nobody is asked");
+    assert_eq!(y.asked(), 0, "nobody is asked");
 }
 
 /// A failed lookup names the rule that chose the server, the final server or the resolver, in

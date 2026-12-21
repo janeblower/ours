@@ -21,17 +21,16 @@ DNS-правил компилирует `modules/routing/router/src/dns.rs`. Э�
 
 ## Действия
 
-Маршрутизатор умеет все действия эталона (`route`, `route-options`, `reject`, `predefined`,
-`evaluate`, `respond`) и режим `race` (`router.rs`), но YAML выражает только часть:
+У маршрутизатора есть `route`, `route-options` и `reject` эталона (`router.rs`) и своя метка
+`fakeip`:
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
-| `predefined` (ответ из конфигурации: `rcode`, `answer`, `ns`, `extra`) | **нет**: нет в YAML | `modules/dns/dns/src/syntax.rs` (`dns_rule`) | не доделано: `to: {answer: …}`; частично заменяется upstream'ом `hosts` |
-| `evaluate` + `respond`, условия по ответу (`match_response`, `ip_accept_any`, `response_rcode`, `response_answer/ns/extra`) | **нет**: нет в YAML; `match_response`, `response_*` в `match` — ошибка загрузки; `ip_accept_any` принимается, но без `evaluate` не совпадает | там же (`refuse_response_conditions`); схема их скрывает — `modules/dns/dns/src/schema.rs` (`DNS_RESPONSE_CONDITIONS`) | не доделано: синтаксис для проверки ответа; `ip_accept_any` — отказывать до этого |
+| `predefined` (ответ из конфигурации: `rcode`, `answer`, `ns`, `extra`) | **нет**: не поддерживается; в YAML нет синтаксиса, компилятор правил отказывает (`unknown DNS rule action`) | `modules/dns/dns/src/syntax.rs` (`dns_rule`), `modules/routing/router/src/dns.rs` | редко нужно: фиксированные адреса отвечает upstream `hosts` |
+| `evaluate` + `respond`, `race`, `speculative`, условия по ответу (`match_response`, `response_rcode`, `response_answer/ns/extra`) | **нет**: не поддерживается; в YAML `match_response`, `response_*` в `match` и `race` — ошибка загрузки, `speculative` принимается с предупреждением, что ни на что не влияет | там же (`refuse_response_conditions`); схема их скрывает — `modules/dns/dns/src/schema.rs` (`DNS_RESPONSE_CONDITIONS`) | — (дизайн): правило выбирает upstream до ответа; ответ своего upstream'а проверяют адресные условия legacy-режима |
 | `reject` `reply` | **нет**, как эталон | `modules/routing/router/src/dns.rs` | — |
 | `reject.no_drop` | **нет**: нет в YAML | `syntax.rs` (`reject`) | редко нужно |
 | `route` на сервер `fakeip` | **иначе**: метка `do: fakeip` | дизайн | — |
-| `route.speculative` без `race` | **молча**: предупреждение при загрузке | `modules/routing/router/src/dns.rs` | — |
 
 ## Условия
 
@@ -39,7 +38,7 @@ DNS-правил компилирует `modules/routing/router/src/dns.rs`. Э�
 |---|---|---|---|
 | Те же платформенные и нереализованные, что в `route` (`wifi_*`, `clash_mode`, `*_interface_address`, `preferred_by`, …) | **нет** | `modules/routing/router/src/dns.rs` (`unsupported`) | см. [routing.md](routing.md) |
 | `outbound` | **иначе**: в эталоне устарело с 1.12 и удалено в 1.14 (сообщение `OUTBOUND_ITEM` в `router/src/dns.rs`); у нас — основной механизм резолверов выходов, с glob | `modules/dns/dns/src/syntax.rs` (`resolver_prefix`) | — (дизайн) |
-| Адресные условия без `evaluate` (`ip_cidr`, `ip_is_private`, `rule_set_ip_cidr_accept_empty`) | **иначе**: «legacy mode» эталона — проверка ответа выбранного сервера; принимается, с предупреждениями устаревания | `modules/dns/dns/src/router.rs`, `crates/dns-types/src/rules.rs` | мусор после появления `evaluate` в YAML |
+| Адресные условия (`ip_cidr`, `ip_is_private`, `ip_accept_any`, `rule_set_ip_cidr_accept_empty`) | **иначе**: «legacy mode» эталона — проверка ответа выбранного сервера; принимается, с предупреждениями устаревания эталона | `modules/dns/dns/src/router.rs`, `crates/dns-types/src/rules.rs` | — (дизайн): единственный способ проверить ответ, `evaluate` не поддерживается |
 | `strategy` в действии `route` | **есть**: устарело в эталоне (`LEGACY_RULE_STRATEGY`) | `crates/dns-types/src/rules.rs` | — |
 
 ## Клиент и кэш
