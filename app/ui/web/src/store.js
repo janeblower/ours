@@ -262,7 +262,7 @@ export async function refresh() {
     snap.set(next);
     stale.set(false);
     live.set({ kind: 'on', at: new Date() });
-    if (!s || (!wasDirty && next.source !== s.source)) {
+    if (!s || (!wasDirty && next.revision !== s.revision)) {
       draft.set(next.source);
       setModel({ config: next.view, graph: next.graph, objects: next.objects });
     }
