@@ -55,6 +55,9 @@ without a trailing `/` and `…/index.html` are redirected (`301`). `Last-Modifi
 `If-Modified-Since` and a single `Range` are supported; several ranges give the whole file. The
 content type comes from the extension (Go's built-in table) or the first bytes.
 
+One connection gets at most 16 masquerade answers at a time; its other requests wait. An
+answer that waits 30 seconds on its peer (the request body, or room to send) is cut off.
+
 `type: proxy` goes to the site directly, bypassing routing, over HTTP/1.1, trusting the system root
 certificates. The client's path and query are appended to `url`; connection headers and
 `X-Forwarded-*` are dropped. The request body is up to 1 MiB. If the site is unavailable, `502`.
