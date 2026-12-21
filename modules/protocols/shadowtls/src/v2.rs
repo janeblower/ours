@@ -4,6 +4,7 @@
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
+use subtle::ConstantTimeEq;
 
 use hmac::Mac;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -239,6 +240,9 @@ impl Relayed {
     }
 
     pub fn matches(&self, prefix: &[u8]) -> bool {
-        self.any && (prefix == sum::<8>(&self.hmac) || self.last.is_some_and(|last| prefix == last))
+        let now = sum::<8>(&self.hmac);
+        let last = self.last.unwrap_or(now);
+        // Both are compared whatever the first gives, so the time says nothing of either.
+        self.any && bool::from(prefix.ct_eq(&now) | prefix.ct_eq(&last))
     }
 }
