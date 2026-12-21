@@ -1212,3 +1212,48 @@ transport_test!("httpupgrade", shared_httpupgrade_transport);
 transport_test!("http", shared_http_transport);
 transport_test!("grpc", shared_grpc_transport);
 transport_test!("xhttp", shared_xhttp_transport);
+
+/// A wrong password through a transport is refused as one without it is: counted, and logged at
+/// info at most once a minute, not as an error on each stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_through_a_transport_is_counted() {
+    ours_metrics::enable();
+    let port = ours_testkit::free_port();
+    let transport = r#""transport": {"ws": {"path": "/trojan"}},"#;
+    let server = format!(
+        r#"{{"inbounds": {{"viaws": {{"trojan": {{"listen": "127.0.0.1:{port}", "users": [{{"name": "alice", "password": "password"}}], {transport}
+            "tls": {{"certificate": {cert:?}, "key": {key:?}}}}}}}}},
+            "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#,
+        cert = text("server.pem"),
+        key = text("server.key"),
+    );
+    let client = format!(
+        r#"{{"outbounds": {{"proxy": {{"trojan": {{"server": "127.0.0.1:{port}", "password": "wrong", {transport}
+            "tls": {{"sni": "example.com", "insecure": true}}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#
+    );
+    let server = Instance::new(&native(&server, &REGISTRY), &REGISTRY).unwrap();
+    let runtime = Runtime::new(&[]).unwrap();
+    server.start(&runtime).await.unwrap();
+    let pair = Pair {
+        _runtime: runtime,
+        server,
+        client: Instance::new(&native(&client, &REGISTRY), &REGISTRY).unwrap(),
+        port,
+    };
+    let target = echo_server().await;
+    let mut stream = pair.connect(target).await;
+    let _ = stream.write_all(b"hello").await;
+    let mut rest = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest)).await;
+    let counted = r#"ours_inbound_refused_total{inbound="viaws"} 1"#;
+    let mut metrics = String::new();
+    for _ in 0..100 {
+        metrics = ours_metrics::render(0);
+        if metrics.contains(counted) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(metrics.contains(counted), "no `{counted}` in:\n{metrics}");
+    pair.server.close(&pair._runtime).await;
+}

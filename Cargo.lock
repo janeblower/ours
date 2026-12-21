@@ -1705,6 +1705,7 @@ dependencies = [
  "ours-config",
  "ours-json",
  "ours-kernel",
+ "ours-metrics",
  "ours-mod-cache",
  "ours-mod-dial",
  "ours-mod-direct",

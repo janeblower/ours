@@ -448,9 +448,10 @@ async fn serve(stream: Stream, source: SocketAddr, shared: Arc<Shared>) -> io::R
 
 async fn serve_transport_stream(stream: Stream, peer: Peer, shared: Arc<Shared>) {
     if let Err(error) = serve_protocol(Conn::from(stream), &peer, &shared).await {
-        error!(
-            "inbound/{TYPE}[{}]: transport stream from {}: {error}",
-            shared.tag, peer.source
+        ours_runtime::listen::refused(
+            &format!("inbound/{TYPE}[{}]", shared.tag),
+            peer.source,
+            &error,
         );
     }
 }
