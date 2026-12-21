@@ -167,6 +167,12 @@ get() {
 	fetch "$1" "$2" || die "cannot download $1 (on OpenWrt https needs: opkg install ca-bundle libustream-mbedtls)"
 }
 
+# unit FILE DIR: the service file of the release, or of its tag for a release made before they
+# were assets.
+unit() {
+	fetch "$URL/$1" "$tmp/$1" 2>/dev/null || get "$RAW/$REF/dist/$2/$1" "$tmp/$1"
+}
+
 echo "Downloading $ASSET"
 get "$URL/$ASSET" "$tmp/$ASSET"
 get "$URL/SHA256SUMS" "$tmp/SHA256SUMS"
@@ -205,13 +211,13 @@ fi
 
 if [ "$SERVICE" = y ]; then
 	if [ "$INIT" = procd ]; then
-		get "$RAW/$REF/dist/openwrt/ours.init" "$tmp/ours.init"
+		unit ours.init openwrt
 		sed -e "s|^PROG=.*|PROG=$BIN|" -e "s|^CONF=.*|CONF=$CONF|" "$tmp/ours.init" >/etc/init.d/ours
 		chmod 755 /etc/init.d/ours
 		/etc/init.d/ours enable
 		/etc/init.d/ours restart
 	else
-		get "$RAW/$REF/dist/systemd/ours.service" "$tmp/ours.service"
+		unit ours.service systemd
 		sed -e "s|/usr/local/bin/ours|$BIN|g" -e "s|/etc/ours/config.yaml|$CONF|g" \
 			"$tmp/ours.service" >/etc/systemd/system/ours.service
 		systemctl daemon-reload

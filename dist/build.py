@@ -74,7 +74,7 @@ def main():
         print(joined)
         return 0
     profile = [] if any(arg.startswith("--profile") for arg in cargo) else ["--release"]
-    command = ["cargo", "build", "-p", "ours", *profile, "--no-default-features", "--features", joined, *cargo]
+    command = ["cargo", "build", "--locked", "-p", "ours", *profile, "--no-default-features", "--features", joined, *cargo]
     print(" ".join(command), file=sys.stderr, flush=True)
     return subprocess.run(command, cwd=ROOT, check=False).returncode
 
