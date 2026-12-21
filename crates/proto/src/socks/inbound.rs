@@ -419,7 +419,10 @@ async fn serve4(mut reader: Reader, source: SocketAddr, shared: &Shared) -> io::
         source,
         request.destination,
     );
-    metadata.learn().user = Some(Arc::from(request.username.as_str()));
+    // Without users the name is whatever the client sent: no user to route or count by.
+    if required(&users) {
+        metadata.learn().user = Some(Arc::from(request.username.as_str()));
+    }
     let stream = SocksStream::server(reader, socks4::VERSION);
     route_connection(stream, metadata, shared).await
 }
