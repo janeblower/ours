@@ -734,7 +734,13 @@ fn build(
                 .inbound
                 .validate_hot(blocks)
                 .map_err(|error| format!("inbound `{tag}`: {error}"))?;
-            inbounds.push((started.clone(), false));
+            inbounds.push((
+                Started {
+                    blocks: blocks.clone(),
+                    ..started.clone()
+                },
+                false,
+            ));
             continue;
         }
         let kind = blocks
