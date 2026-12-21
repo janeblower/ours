@@ -2,6 +2,7 @@
 //! open them, answers to the queries connections carry, and the domains behind fake
 //! addresses. The DNS module itself sits behind [`Dns`].
 
+use crate::{read, write};
 use std::any::Any;
 use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
@@ -142,21 +143,12 @@ impl DnsCell {
     }
 
     pub fn get(&self) -> Option<Arc<dyn Dns>> {
-        self.current
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        read(&self.current).clone()
     }
 
     pub fn set(&self, dns: Arc<dyn Dns>, default_resolver: Option<Resolver>) {
-        *self
-            .current
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(dns);
-        *self
-            .default_resolver
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = default_resolver;
+        *write(&self.current) = Some(dns);
+        *write(&self.default_resolver) = default_resolver;
     }
 
     /// Looks a domain up for an outbound by its own resolver, else the configuration's default.
@@ -166,11 +158,7 @@ impl DnsCell {
         mut lookup: Lookup<'_>,
     ) -> Result<Vec<IpAddr>, String> {
         let dns = self.get().ok_or_else(|| "DNS is not ready".to_string())?;
-        let default = self
-            .default_resolver
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let default = read(&self.default_resolver).clone();
         if lookup.resolver.is_none() {
             lookup.resolver = default.as_ref();
         }

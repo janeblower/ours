@@ -3,6 +3,7 @@
 //! socket receives with UDP GRO is opened in place and written back to the queue joined into
 //! TCP super-packets.
 
+use ours_api::lock;
 use ours_atomic64::AtomicU64;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, IoSlice};
@@ -669,9 +670,7 @@ impl Pipeline {
     }
 
     fn stages(&self) -> std::sync::MutexGuard<'_, Stages> {
-        self.stages
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.stages)
     }
 
     async fn buffer(&self) -> Vec<u8> {
@@ -835,12 +834,7 @@ pub async fn timers(shared: Arc<Shared>) {
                 .store(count > UNDER_LOAD, Ordering::Relaxed);
             shared.nat.expire(now);
         }
-        let Some((socket, v6)) = shared
-            .first
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-        else {
+        let Some((socket, v6)) = lock(&shared.first).clone() else {
             continue;
         };
         for action in shared.device.tick(now) {

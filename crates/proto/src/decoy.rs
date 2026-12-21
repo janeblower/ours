@@ -8,11 +8,12 @@
 //! This only passes for a web server to a prober that looks no further; `fallbacks` to a real
 //! site or REALITY make the server one.
 
+use ours_api::lock;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -212,7 +213,7 @@ async fn h2(stream: Stream, deadline: Instant, clock: &ours_clock::Clock) {
     })
     .await;
     drop(connection);
-    let stream = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let stream = lock(&slot).take();
     if let Some(stream) = stream {
         close(stream).await;
     }
@@ -228,12 +229,7 @@ impl Shared {
         use_stream: impl FnOnce(Pin<&mut Stream>) -> Poll<io::Result<T>>,
         closed: T,
     ) -> Poll<io::Result<T>> {
-        match self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
+        match lock(&self.0).as_mut() {
             Some(stream) => use_stream(Pin::new(stream)),
             None => Poll::Ready(Ok(closed)),
         }

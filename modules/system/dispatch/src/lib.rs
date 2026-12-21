@@ -6,6 +6,7 @@
 //! policy decides which live connections to close. A rule-set updated in place is a smaller
 //! reload: the policy decides for the connections whose rules looked at it.
 
+use ours_api::lock;
 use std::collections::{HashSet, VecDeque};
 use std::future::poll_fn;
 use std::net::{IpAddr, SocketAddr};
@@ -1681,10 +1682,7 @@ struct Seen {
 
 impl Unanswered {
     fn answered(&self, tag: &str, now: Instant) {
-        let mut seen = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut seen = lock(&self.0);
         seen.entry(tag.to_owned()).or_default().answered = Some(now);
     }
 
@@ -1707,10 +1705,7 @@ impl Unanswered {
             self.answered(member.tag(), now);
             return None;
         }
-        let mut seen = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut seen = lock(&self.0);
         let seen = seen.entry(member.tag().to_owned()).or_default();
         let lately = |at: Option<Instant>| {
             at.is_some_and(|at| now.saturating_duration_since(at) < UNANSWERED_EVERY)
@@ -2081,12 +2076,7 @@ mod fake_hold_tests {
             "far"
         }
         fn connect_stream<'a>(&'a self, _: &'a Metadata) -> BoxFuture<'a, std::io::Result<Stream>> {
-            let stream = self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-                .expect("one connection");
+            let stream = lock(&self.0).take().expect("one connection");
             Box::pin(async move { Ok(Stream::Boxed(Box::new(stream))) })
         }
         fn connect_packet<'a>(

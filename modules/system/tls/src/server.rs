@@ -1,6 +1,7 @@
 //! The TLS server of an inbound (`std_server.go` in sing-box 1.14.4). The certificate, key and
 //! client CA files it names are read again when they change.
 
+use ours_api::lock;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::pin::Pin;
@@ -295,19 +296,11 @@ impl Server {
                 Err(error) => warn!("create fsnotify watcher: {path}: {error}"),
             }
         }
-        *self
-            .watching
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = handles;
+        *lock(&self.watching) = handles;
     }
 
     pub fn stop(&self) {
-        for handle in self
-            .watching
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain(..)
-        {
+        for handle in lock(&self.watching).drain(..) {
             handle.abort();
         }
     }
@@ -723,10 +716,7 @@ impl ResolvesServerCert for SelfSigned {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let name = hello.server_name().unwrap_or_default().to_string();
         let now = self.clock.now();
-        let mut issued = self
-            .issued
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut issued = lock(&self.issued);
         if let Some((key, expires)) = issued.get(&name)
             && *expires > now + Duration::from_secs(60)
         {

@@ -1,6 +1,7 @@
 //! Memory budgets of an instance: the kernel sets them from its `runtime` section, protocols
 //! take from them.
 
+use ours_api::lock;
 use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -22,9 +23,7 @@ struct Budget {
 
 impl QuicWindowBudget {
     fn budget(&self) -> MutexGuard<'_, Budget> {
-        self.budget
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.budget)
     }
 
     /// Sets the budget, `None` for the default, and tells those that watch it.

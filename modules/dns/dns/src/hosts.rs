@@ -1,6 +1,7 @@
 //! The `hosts` server (`dns/transport/hosts` in sing-box 1.14.4): addresses from hosts files,
 //! read again when they change, and from the configuration.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -120,10 +121,7 @@ impl File {
     }
 
     pub(crate) fn lookup(&self, name: &str) -> Vec<IpAddr> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = lock(&self.state);
         self.update(&mut state);
         state.by_name.get(name).cloned().unwrap_or_default()
     }

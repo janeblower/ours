@@ -14,6 +14,7 @@
 //!
 //! The window matches sing-box's own replay filter for VMess (120 s).
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::io;
 use std::sync::Mutex;
@@ -153,10 +154,7 @@ impl ReplayFilter {
     /// Whether a random was taken within the window, without taking it.
     pub fn seen(&self, random: &[u8; 32]) -> bool {
         let now = Instant::now();
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = lock(&self.state);
         state
             .seen
             .get(random)
@@ -164,10 +162,7 @@ impl ReplayFilter {
     }
 
     fn check_at(&self, random: &[u8; 32], now: Instant) -> bool {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = lock(&self.state);
         if now.saturating_duration_since(state.last_clean) > self.window {
             state
                 .seen
@@ -255,15 +250,7 @@ mod tests {
                 "random {n} is new"
             );
         }
-        assert!(
-            filter
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .seen
-                .len()
-                <= MAX_RANDOMS
-        );
+        assert!(lock(&filter.state).seen.len() <= MAX_RANDOMS);
         assert!(
             filter.seen(&random(MAX_RANDOMS + 9)),
             "the newest random is still kept"
@@ -286,10 +273,7 @@ mod tests {
         assert!(filter.check_at(&[1u8; 32], start));
         assert!(filter.check_at(&[2u8; 32], start + Duration::from_secs(8)));
         assert!(filter.check_at(&[3u8; 32], start + Duration::from_secs(12)));
-        let state = filter
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = lock(&filter.state);
         assert!(!state.seen.contains_key(&[1u8; 32]));
         assert!(state.seen.contains_key(&[2u8; 32]));
         assert!(state.seen.contains_key(&[3u8; 32]));

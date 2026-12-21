@@ -1,6 +1,7 @@
 //! The cache file as a module: the configuration's `cache`, kept open across
 //! reloads that leave its options alone.
 
+use ours_api::lock;
 use std::sync::{Arc, Mutex};
 
 use ours_api::{Build, Module, Provide, Stage, Unit};
@@ -122,10 +123,4 @@ impl Stage for Opened {
     fn commit(self: Box<Self>) {
         *lock(&self.running) = self.cache;
     }
-}
-
-fn lock(running: &Running) -> std::sync::MutexGuard<'_, Option<Arc<CacheFile>>> {
-    running
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

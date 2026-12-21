@@ -36,9 +36,7 @@ impl Clock {
     }
 
     fn anchor(&self) -> std::sync::MutexGuard<'_, Option<(SystemTime, Instant)>> {
-        self.anchor
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.anchor)
     }
 
     /// Seconds since the Unix epoch by [`Clock::now`].
@@ -147,6 +145,13 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let day_of_year = (153 * month_index + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
+}
+
+/// Locks `mutex`, taking the data of a holder that panicked: nothing here leaves it torn.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

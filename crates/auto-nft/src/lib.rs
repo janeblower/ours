@@ -184,10 +184,7 @@ impl AutoNft {
         elements: Vec<Element>,
         forget_flows: bool,
     ) -> Result<Change, String> {
-        let mut applied = self
-            .applied
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut applied = lock(&self.applied);
         let mut change = Change::default();
         match applied.as_ref() {
             Some(previous) if previous.plan == *plan => {
@@ -224,22 +221,14 @@ impl AutoNft {
 
     /// Deletes the table and the routing, if they were written.
     pub fn remove(&self) -> Result<(), String> {
-        let Some(previous) = self
-            .applied
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        else {
+        let Some(previous) = lock(&self.applied).take() else {
             return Ok(());
         };
         clean(&previous.plan)
     }
 
     pub fn is_applied(&self) -> bool {
-        self.applied
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_some()
+        lock(&self.applied).is_some()
     }
 }
 
@@ -263,4 +252,11 @@ pub fn clean_left(plan: &Plan) -> Result<bool, String> {
         remove_routing(plan)?;
     }
     Ok(present)
+}
+
+/// Locks `mutex`, taking the data of a holder that panicked: nothing here leaves it torn.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

@@ -2,6 +2,7 @@
 //! the system's resolvers, hosts files and fake addresses.
 
 #[cfg(feature = "udp")]
+use ours_api::lock;
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
@@ -412,10 +413,7 @@ impl Tcp {
         let mut request = query.write();
         request[..2].copy_from_slice(&id.to_be_bytes());
         let idle = {
-            let mut idle = self
-                .idle
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut idle = lock(&self.idle);
             idle.retain(|(_, kept)| kept.elapsed() < MAX_IDLE_AGE);
             idle.pop()
         };
@@ -430,11 +428,7 @@ impl Tcp {
                 // Closed by the server: the others may still be good.
                 Ok(Err(_)) => {}
                 // Silent: the path is gone, and with it every connection kept on it.
-                Err(_) => self
-                    .idle
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clear(),
+                Err(_) => lock(&self.idle).clear(),
             }
         }
         let stream = self
@@ -470,10 +464,7 @@ impl Tcp {
                 break response;
             }
         };
-        let mut idle = self
-            .idle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut idle = lock(&self.idle);
         let limit = if self.tls.is_some() {
             MAX_TLS_IDLE
         } else {

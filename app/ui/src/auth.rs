@@ -1,5 +1,6 @@
 //! Who a request comes from: the random token of this run, or, once `admin.users` lists anyone,
 //! HTTP Basic credentials checked against their argon2id hashes.
+use ours_api::lock;
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -139,9 +140,7 @@ impl Auth {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Users> {
-        self.users
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.users)
     }
 
     fn mac(&self, value: &str) -> [u8; 32] {
@@ -278,7 +277,7 @@ fn refused(source: SocketAddr, reason: &str) {
     const EVERY: Duration = Duration::from_secs(60);
     static LAST: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
     tracing::debug!("admin: refused sign-in from {source}: {reason}");
-    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut last = lock(&LAST);
     let since = match *last {
         Some((logged, ref mut since)) if logged.elapsed() < EVERY => return *since += 1,
         Some((_, since)) => since,

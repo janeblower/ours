@@ -271,9 +271,7 @@ impl UdpNat {
 
     // The map only ever holds whole entries, so a panic while it is held leaves it usable.
     fn lock(&self) -> MutexGuard<'_, Flows> {
-        self.flows
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.flows)
     }
 }
 
@@ -478,10 +476,7 @@ mod tests {
             from: &Destination,
             to: SocketAddr,
         ) -> io::Result<()> {
-            self.0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push((packet.to_vec(), from.clone(), to));
+            lock(&self.0).push((packet.to_vec(), from.clone(), to));
             Ok(())
         }
     }
@@ -599,23 +594,14 @@ mod tests {
             MAX_PEERS
         );
         flow.send(packet(b"foreign"), &rejected).unwrap();
-        assert!(
-            sent.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
-        );
+        assert!(lock(&sent).is_empty());
         nat.push(source, first.clone(), packet(b"known"), replies(&sent));
         assert_eq!(
             &*poll_fn(|cx| flow.poll_recv(cx)).await.unwrap().0,
             b"known"
         );
         flow.send(packet(b"allowed"), &first).unwrap();
-        assert_eq!(
-            sent.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .len(),
-            1
-        );
+        assert_eq!(lock(&sent).len(), 1);
     }
 
     #[tokio::test]
@@ -639,12 +625,7 @@ mod tests {
         }
 
         flow.send(packet(b"answer"), &remote).unwrap();
-        assert_eq!(
-            *sent
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            [(b"answer".to_vec(), remote.clone(), client)]
-        );
+        assert_eq!(*lock(&sent), [(b"answer".to_vec(), remote.clone(), client)]);
 
         drop(flow);
         assert!(nat.is_empty());
@@ -731,9 +712,7 @@ mod tests {
         flow.send(packet(b"other port"), &same_address).unwrap();
         flow.send(packet(b"spoofed"), &foreign).unwrap();
         assert_eq!(
-            *sent
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            *lock(&sent),
             [
                 (b"answer".to_vec(), remote, client),
                 (b"other port".to_vec(), same_address, client)
@@ -758,11 +737,6 @@ mod tests {
             .expect("first packet opens a flow");
         flow.send(packet(b"answer"), &remote).unwrap();
         flow.send(packet(b"spoofed"), &foreign).unwrap();
-        assert_eq!(
-            *sent
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            [(b"answer".to_vec(), remote, client)]
-        );
+        assert_eq!(*lock(&sent), [(b"answer".to_vec(), remote, client)]);
     }
 }

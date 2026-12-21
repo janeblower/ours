@@ -264,10 +264,7 @@ const INBOX_BYTES: usize = 2 * 1024 * 1024;
 
 impl Inbox {
     fn put(&self, returned: Returned) {
-        let mut queue = self
-            .returned
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut queue = lock(&self.returned);
         let freed = if queue.bytes + returned.storage.len() <= INBOX_BYTES {
             queue.bytes += returned.storage.len();
             queue.buffers.push(returned);
@@ -289,12 +286,7 @@ impl Cache {
             self.vecs.clear();
             self.slots.iter_mut().for_each(|slot| slot.spare.clear());
             if let Some(inbox) = &self.inbox {
-                drop(std::mem::take(
-                    &mut *inbox
-                        .returned
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
-                ));
+                drop(std::mem::take(&mut *lock(&inbox.returned)));
             }
         }
         self
@@ -313,13 +305,7 @@ impl Cache {
     /// Takes in what other threads gave back.
     fn take_in(&mut self) {
         let Some(inbox) = &self.inbox else { return };
-        let returned = std::mem::take(
-            &mut *inbox
-                .returned
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        )
-        .buffers;
+        let returned = std::mem::take(&mut *lock(&inbox.returned)).buffers;
         for Returned {
             pool,
             max_cached,
@@ -584,6 +570,13 @@ impl Home {
     }
 }
 
+/// Locks `mutex`, taking the data of a holder that panicked: nothing here leaves it torn.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,7 +586,7 @@ mod tests {
     /// run alongside it.
     fn counting() -> MutexGuard<'static, ()> {
         static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&LOCK)
     }
 
     #[test]

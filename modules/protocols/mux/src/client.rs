@@ -6,6 +6,7 @@
 //! each stream; the session request is written by [`RequestStream`] ahead of the session's first
 //! byte.
 
+use ours_api::lock;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -155,10 +156,7 @@ impl Client {
             tokio::pin!(notified);
             notified.as_mut().enable();
             let chosen = {
-                let mut sessions = self
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut sessions = lock(&self.sessions);
                 sessions.retain(|entry| {
                     if entry.session.is_closed() {
                         entry.session.close();
@@ -181,10 +179,7 @@ impl Client {
             if chosen {
                 // Room for another connection, so open one outside the lock.
                 let session = self.open_session().await?;
-                let mut sessions = self
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut sessions = lock(&self.sessions);
                 sessions.push(Entry {
                     session: Arc::clone(&session),
                     streams: 1,
@@ -234,10 +229,7 @@ impl Client {
 
     /// Gives a stream's place back. With nothing kept idle, the session goes once it empties.
     fn release(&self, session: &Arc<AnySession>, keep: bool) {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut sessions = lock(&self.sessions);
         let Some(entry) = sessions
             .iter_mut()
             .find(|entry| Arc::ptr_eq(&entry.session, session))
@@ -307,10 +299,7 @@ impl Client {
     pub fn close_idle(&self) {
         let keep = self.config.keep_idle;
         let closing: Vec<Arc<AnySession>> = {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sessions = lock(&self.sessions);
             let now = Instant::now();
             let mut closing = Vec::new();
             sessions.retain(|entry| {
@@ -330,12 +319,7 @@ impl Client {
 
     /// Closes every session, as a reload of the outbound does.
     pub fn reset(&self) {
-        let sessions: Vec<Entry> = std::mem::take(
-            &mut *self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let sessions: Vec<Entry> = std::mem::take(&mut *lock(&self.sessions));
         for entry in sessions {
             entry.session.close();
         }
@@ -343,10 +327,7 @@ impl Client {
     }
 
     pub fn num_sessions(&self) -> usize {
-        self.sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
+        lock(&self.sessions).len()
     }
 
     pub fn num_streams(&self) -> usize {
@@ -445,12 +426,7 @@ impl Splice for ReleasedStream {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        for entry in self
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .drain(..)
-        {
+        for entry in lock(&self.sessions).drain(..) {
             entry.session.close();
         }
     }

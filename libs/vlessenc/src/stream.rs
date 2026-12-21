@@ -1,3 +1,4 @@
+use crate::lock;
 use crate::{
     Aead, Ctr, Io, Ticket, bad,
     crypto::{ctr, mask},
@@ -193,7 +194,7 @@ impl<S: Io> Encrypted<S> {
     fn fail(&mut self) {
         self.failed = true;
         if let Some(t) = self.resume.take() {
-            let mut t = t.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut t = lock(&t);
             if t.as_ref().is_some_and(|t| self.united.starts_with(&t.pfs)) {
                 *t = None;
             }

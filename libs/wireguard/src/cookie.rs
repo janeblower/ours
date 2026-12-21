@@ -1,6 +1,7 @@
 //! MAC1, MAC2 and cookie replies (whitepaper section 5.4.7): what makes a responder under load
 //! answer only initiators that prove they own their address.
 
+use crate::lock;
 use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -73,10 +74,7 @@ impl Checker {
     }
 
     fn cookie(&self, source: SocketAddr) -> [u8; 16] {
-        let mut secret = self
-            .secret
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut secret = lock(&self.secret);
         if secret.0.elapsed() >= COOKIE_REFRESH {
             *secret = (Instant::now(), random());
         }

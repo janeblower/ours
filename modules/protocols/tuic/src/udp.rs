@@ -1,6 +1,7 @@
 //! UDP relay (`sing-quic/tuic/packet.go`): each flow a session of the connection, each packet
 //! a QUIC datagram (`native`) or a unidirectional stream of its own (`quic`).
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -43,9 +44,7 @@ impl Default for Sessions {
 
 impl Sessions {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.0)
     }
 
     /// Takes a message in: none back when it went to its flow or waits for its other

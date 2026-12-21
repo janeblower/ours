@@ -10,6 +10,7 @@
 mod h2;
 mod options;
 
+use ours_api::lock;
 use ours_http_client::{error, http1, pool, url};
 
 use std::collections::{HashMap, HashSet};
@@ -516,10 +517,7 @@ impl Client {
             .as_ref()
             .ok_or_else(|| Error::Failed("the client has no dialer".to_string()))?;
         let authority = url.endpoint();
-        let mut pools = self
-            .pools
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pools = lock(&self.pools);
         if let Some(pool) = pools.get(&authority) {
             // A pool whose connection closed is dropped and rebuilt: the map must not hold one
             // entry per authority a redirect chain has ever visited, forever.
@@ -588,13 +586,7 @@ impl Client {
     /// Retires the HTTP/2 connections, as a reload that changed the options does: new requests
     /// open others, and the streams still open read on to their end.
     pub fn close_idle(&self) {
-        let pools: Vec<_> = self
-            .pools
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain()
-            .map(|(_, pool)| pool)
-            .collect();
+        let pools: Vec<_> = lock(&self.pools).drain().map(|(_, pool)| pool).collect();
         for pool in pools {
             pool.retire();
         }
@@ -700,17 +692,11 @@ impl Client {
 
     /// Whether a server on `url`'s authority answered in HTTP/1.1 before.
     fn is_fallback(&self, url: &Url) -> bool {
-        self.fallbacks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains(&url.endpoint())
+        lock(&self.fallbacks).contains(&url.endpoint())
     }
 
     fn mark_fallback(&self, url: &Url) {
-        self.fallbacks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(url.endpoint());
+        lock(&self.fallbacks).insert(url.endpoint());
     }
 }
 

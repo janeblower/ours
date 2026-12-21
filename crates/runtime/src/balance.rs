@@ -20,6 +20,7 @@
 //! moves. Whether a stream will be heavy is not known when it opens, so the move waits until the
 //! load is measured.
 
+use ours_api::lock;
 use ours_atomic64::AtomicU64;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -118,12 +119,7 @@ impl Balancer {
     /// handed to it, until its runtime stops.
     pub fn enter(self: &Arc<Self>, index: usize) -> impl Future<Output = ()> + 'static {
         CURRENT.with(|current| *current.borrow_mut() = Some((Arc::clone(self), index)));
-        let receiver = self
-            .receivers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_mut(index)
-            .and_then(Option::take);
+        let receiver = lock(&self.receivers).get_mut(index).and_then(Option::take);
         async move {
             let Some(mut receiver) = receiver else { return };
             while let Some(job) = receiver.recv().await {

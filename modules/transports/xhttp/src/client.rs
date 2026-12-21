@@ -1,5 +1,6 @@
 use super::*;
 use crate::split::{Ends, ReadEnd, Split, Wire, WriteEnd};
+use ours_api::lock;
 use ours_api::{BoxFuture, Stream};
 use ours_bufpool::{Buf, large_stream_pool, stream_pool};
 use ours_proto::h2::tunnel::Tunnel;
@@ -545,10 +546,7 @@ impl Posts {
         self.http.options.buffered.clamp(1, 16)
     }
     fn backlog(&self) -> bool {
-        let q = self
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let q = lock(&self.queue);
         q.full || q.len >= self.post()
     }
     fn fail(&self, q: &mut Queue, error: io::Error) {
@@ -571,11 +569,7 @@ impl Posts {
     async fn run(self: Arc<Self>) {
         let o = &self.http.options;
         loop {
-            let last = self
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .last;
+            let last = lock(&self.queue).last;
             if let Some(last) = last {
                 if o.interval_set {
                     tokio::time::sleep_until(last + o.interval).await;
@@ -595,10 +589,7 @@ impl Posts {
             loop {
                 let answered = self.answered.notified();
                 let clear = {
-                    let q = self
-                        .queue
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let q = lock(&self.queue);
                     q.closed
                         || q.unanswered == 0
                         || (q.unanswered < self.ahead() && q.unanswered_bytes < q.window)
@@ -610,10 +601,7 @@ impl Posts {
                 answered.await;
             }
             let (seq, chunks, bytes, full) = {
-                let mut q = self
-                    .queue
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut q = lock(&self.queue);
                 if q.chunks.is_empty() {
                     q.running = false;
                     q.wake();
@@ -635,12 +623,7 @@ impl Posts {
                 let gone = self.gone.notified();
                 tokio::pin!(gone);
                 gone.as_mut().enable();
-                if self
-                    .queue
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .closed
-                {
+                if lock(&self.queue).closed {
                     Err(io::ErrorKind::BrokenPipe.into())
                 } else {
                     tokio::select! {
@@ -649,10 +632,7 @@ impl Posts {
                     }
                 }
             };
-            let mut q = self
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut q = lock(&self.queue);
             q.seq += 1;
             match sent {
                 Ok(reply) => {
@@ -682,12 +662,7 @@ impl Posts {
             let gone = self.gone.notified();
             tokio::pin!(gone);
             gone.as_mut().enable();
-            if self
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .closed
-            {
+            if lock(&self.queue).closed {
                 None
             } else {
                 let answer = tokio::time::timeout(ANSWER_TIMEOUT, self.http.finish(reply));
@@ -699,10 +674,7 @@ impl Posts {
                 }
             }
         };
-        let mut q = self
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut q = lock(&self.queue);
         q.unanswered -= 1;
         q.unanswered_bytes -= bytes;
         match result {
@@ -774,11 +746,7 @@ impl Uploader {
     /// A failed upload, for the download's reader: nothing written later would say so to a
     /// connection that only reads.
     fn failure(&self, cx: &mut Context<'_>) -> Option<io::Error> {
-        let mut q = self
-            .0
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut q = lock(&self.0.queue);
         if q.failed {
             return Some(q.error.take().unwrap_or_else(|| {
                 io::Error::new(io::ErrorKind::BrokenPipe, "XHTTP upload failed")
@@ -828,11 +796,7 @@ impl ReadEnd for Packets {
 }
 impl Drop for Uploader {
     fn drop(&mut self) {
-        let mut q = self
-            .0
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut q = lock(&self.0.queue);
         q.closed = true;
         q.chunks.clear();
         q.len = 0;
@@ -842,11 +806,7 @@ impl Drop for Uploader {
 }
 impl WriteEnd for Uploader {
     fn poll_write(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
-        let mut q = self
-            .0
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut q = lock(&self.0.queue);
         q.check()?;
         if data.is_empty() {
             return Poll::Ready(Ok(0));
@@ -885,21 +845,11 @@ impl WriteEnd for Uploader {
         Poll::Ready(Ok(n))
     }
     fn poll_flush(&mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(
-            self.0
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .check(),
-        )
+        Poll::Ready(lock(&self.0.queue).check())
     }
     /// Done once everything written was sent and answered; packet-up has no end of upload on the wire.
     fn poll_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let mut q = self
-            .0
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut q = lock(&self.0.queue);
         if let Some(error) = q.error.take() {
             return Poll::Ready(Err(error));
         }
@@ -922,11 +872,7 @@ impl WriteEnd for Uploader {
         cx: &mut Context<'_>,
         buf: &mut Option<Buf>,
     ) -> Poll<io::Result<()>> {
-        let mut q = self
-            .0
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut q = lock(&self.0.queue);
         q.check()?;
         let len = buf.as_ref().map_or(0, Buf::len);
         let limit = q.window.min(self.post());

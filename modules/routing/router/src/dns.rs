@@ -5,6 +5,7 @@
 //! Which mode the rules run in depends on the rule-sets they refer to, so it is decided once
 //! those are loaded, and an update of a rule-set that would change it is turned down.
 
+use ours_api::lock;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -88,9 +89,7 @@ pub fn compile_dns(
             set.add_validator(Arc::downgrade(&validator));
         }
     }
-    *dns.validator
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(validator);
+    *lock(&dns.validator) = Some(validator);
     Ok(dns)
 }
 
@@ -844,10 +843,7 @@ impl DnsRules {
             return Ok(());
         }
         let overrides = HashMap::from([(tag, metadata)]);
-        let started = *self
-            .started
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let started = *lock(&self.started);
         let (candidate, flags) = self.resolve_mode(&overrides)?;
         match started {
             None if candidate => Ok(()),
@@ -924,10 +920,7 @@ impl Rules for DnsRules {
         } else if self.raw.iter().any(accepts_empty) {
             warnings.push(ACCEPT_EMPTY.to_string());
         }
-        *self
-            .started
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(legacy);
+        *lock(&self.started) = Some(legacy);
         let legacy_address_filter = self.rules.iter().any(|rule| rule.address_limit);
         Ok(Mode {
             legacy,

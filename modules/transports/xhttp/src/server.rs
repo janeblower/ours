@@ -1,6 +1,7 @@
 use super::*;
 use crate::split::{Ends, ReadEnd, Split, Wire, WriteEnd};
 use bytes::Bytes;
+use ours_api::lock;
 use ours_api::{BoxFuture, Stream};
 use ours_proto::h2::tunnel::Tunnel;
 use ours_proto::http1 as go;
@@ -66,10 +67,7 @@ impl Session {
     }
     /// Lets go of what was uploaded and of the requests that wait to upload.
     fn end(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock(&self.state);
         state.ended = true;
         state.packets.clear();
         state.bytes = 0;
@@ -82,10 +80,7 @@ impl Session {
     /// for a client that sends on without answers: unread bodies fill the window the
     /// connection's other sessions share. The packet the reader waits for always has a place.
     fn claim(&self, seq: u64, buffered: usize, bytes: usize) -> io::Result<bool> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock(&self.state);
         if state.ended
             || state.stream_claimed
             || seq < state.next
@@ -133,10 +128,7 @@ impl Session {
             tokio::pin!(room);
             room.as_mut().enable();
             {
-                let state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let state = lock(&self.state);
                 if state.ended || state.next > seq {
                     return;
                 }
@@ -146,10 +138,7 @@ impl Session {
     }
     /// Gives up a place whose body did not arrive.
     fn cancel(&self, seq: u64) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock(&self.state);
         if state.packets.get(&seq).is_some_and(|p| p.permit.is_none()) {
             state.packets.remove(&seq);
             drop(state);
@@ -163,10 +152,7 @@ impl Session {
         chunks: VecDeque<Bytes>,
         permit: tokio::sync::OwnedSemaphorePermit,
     ) -> io::Result<()> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = lock(&self.state);
         let state = &mut *guard;
         let packet = state
             .packets
@@ -200,9 +186,7 @@ async fn sweep(sessions: std::sync::Weak<std::sync::Mutex<Registry>>) {
         let Some(sessions) = sessions.upgrade() else {
             return;
         };
-        let mut registry = sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut registry = lock(&sessions);
         registry.map.retain(|_, s| {
             let stale = s.stale();
             if stale {
@@ -240,11 +224,7 @@ struct Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .map
-            .remove(&self.id);
+        lock(&self.sessions).map.remove(&self.id);
     }
 }
 /// The upload of a split session as its download's connection reads it: packets in order,
@@ -269,11 +249,7 @@ impl Reader {
                 }
                 self.packet = None;
             }
-            let mut state = self
-                .session
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = lock(&self.session.state);
             if let Some(stream) = state.stream.take() {
                 self.up = Some(stream);
                 return Poll::Ready(Ok(false));
@@ -427,10 +403,7 @@ struct Handler {
 impl Handler {
     /// The session `id`, made if there is none; `download` when a download request asks.
     fn session(&self, id: &str, download: bool) -> io::Result<Arc<Session>> {
-        let mut registry = self
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut registry = lock(&self.sessions);
         if let Some(session) = registry.map.get(id) {
             return Ok(Arc::clone(session));
         }
@@ -550,10 +523,7 @@ impl Handler {
                 .await
                 .map_err(|_| bad("closed inbound"))?;
         } else {
-            let mut state = session
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = lock(&session.state);
             if state.stream_claimed || state.next != 0 || !state.packets.is_empty() {
                 return Err(bad("duplicate XHTTP upload"));
             }
@@ -1098,10 +1068,7 @@ mod tests {
         );
         assert!(post(0, b"large").is_err());
         assert!(post(0, b"head").unwrap());
-        let state = session
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = lock(&session.state);
         assert_eq!(state.packets[&0].chunks, [&b"head"[..]]);
         assert_eq!(state.packets[&1].chunks, [&b"next"[..]]);
         assert_eq!(handler.budget.available_permits(), 8);

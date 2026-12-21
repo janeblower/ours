@@ -186,6 +186,7 @@ async fn race<T, F: Future<Output = io::Result<T>>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ours_api::lock;
     use std::sync::Mutex;
     use std::time::Instant;
 
@@ -196,10 +197,7 @@ mod tests {
         let started = Mutex::new(Vec::new());
         let begin = Instant::now();
         let result = race(plan.len(), DELAY, |n| {
-            started
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(n);
+            lock(&started).push(n);
             let step = plan[n];
             async move {
                 let Some((millis, ok)) = step else {

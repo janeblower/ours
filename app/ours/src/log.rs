@@ -2,6 +2,7 @@
 //!
 //! The level and the destination are swapped in place, so a reload can change them.
 
+use ours_api::{lock, read, write};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{IsTerminal, Write as _};
@@ -224,10 +225,7 @@ impl Output {
         let _ = match &self.sink {
             Sink::Stderr => std::io::stderr().lock().write_all(line.as_bytes()),
             Sink::Stdout => std::io::stdout().lock().write_all(line.as_bytes()),
-            Sink::File(file) => file
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .write_all(line.as_bytes()),
+            Sink::File(file) => lock(file).write_all(line.as_bytes()),
         };
     }
 
@@ -427,7 +425,7 @@ fn current() -> LevelFilter {
 }
 
 fn set(level: LevelFilter, output: Option<Output>) {
-    *OUTPUT.write().unwrap_or_else(|error| error.into_inner()) = output.map(Arc::new);
+    *write(&OUTPUT) = output.map(Arc::new);
     LEVEL.store(index(level), Ordering::Relaxed);
     tracing::callsite::rebuild_interest_cache();
 }
@@ -460,10 +458,7 @@ impl tracing::Subscriber for Subscriber {
     fn record_follows_from(&self, _: &Id, _: &Id) {}
 
     fn event(&self, event: &Event<'_>) {
-        let output = OUTPUT
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
+        let output = read(&OUTPUT).clone();
         if let Some(output) = output {
             let line = output.line(event);
             let events = output.events;
@@ -580,20 +575,14 @@ pub fn init_check() {
 
 impl Logger {
     pub fn apply(&self, prepared: Prepared) -> Result<(), String> {
-        let mut options = self
-            .options
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut options = lock(&self.options);
         apply_layers(prepared, &mut options);
         Ok(())
     }
 
     /// Reopens the active file after rotation, independently of the config on disk.
     pub fn reopen(&self) -> Result<(), String> {
-        let mut options = self
-            .options
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut options = lock(&self.options);
         if options.disabled || matches!(options.output.as_str(), "" | "stderr" | "stdout") {
             return Ok(());
         }
@@ -617,10 +606,7 @@ pub fn enable_events() {
     EVENTS.get_or_init(Mutex::default);
 }
 pub fn events() -> Vec<(std::time::SystemTime, String, String)> {
-    let events = EVENTS
-        .get()
-        .map(|e| e.lock().unwrap_or_else(|e| e.into_inner()).clone())
-        .unwrap_or_default();
+    let events = EVENTS.get().map(|e| lock(e).clone()).unwrap_or_default();
     events.into_iter().rev().collect()
 }
 #[expect(
@@ -644,7 +630,7 @@ fn record_event(event: &Event<'_>) {
     event.record(&mut fields);
     fields.0.truncate(fields.0.floor_char_boundary(2048));
     let time = std::time::SystemTime::now();
-    let mut events = events.lock().unwrap_or_else(|e| e.into_inner());
+    let mut events = lock(events);
     if events.len() == 256 {
         events.pop_front();
     }
@@ -664,9 +650,7 @@ mod tests {
 
     #[test]
     fn control_characters_stay_inside_their_line() {
-        let _logger = LOGGER
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _logger = lock(&LOGGER);
         let path = std::env::temp_dir().join(format!("ours-log-escape-{}", std::process::id()));
         let file = OpenOptions::new()
             .create(true)
@@ -702,9 +686,7 @@ mod tests {
 
     #[test]
     fn a_sink_that_stops_reading_costs_lines_not_the_logger() {
-        let _logger = LOGGER
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _logger = lock(&LOGGER);
         let (reader, writer) = std::io::pipe().unwrap();
         set(
             LevelFilter::INFO,

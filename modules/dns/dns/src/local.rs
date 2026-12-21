@@ -3,6 +3,7 @@
 //! the file read again when it changes. Before them, `/etc/hosts` and the `neighbor_domain`
 //! hosts answer A and AAAA, and the link-local zones go to mDNS.
 
+use ours_api::lock;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -242,10 +243,7 @@ impl Local {
 
     /// The servers by the file as it is now, looked at again at most every few seconds.
     fn servers(&self) -> Arc<Servers> {
-        let mut source = self
-            .source
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut source = lock(&self.source);
         if source.no_reload || source.checked.elapsed() < RECHECK {
             return Arc::clone(&source.servers);
         }
@@ -438,10 +436,7 @@ mod tests {
         let local = Local::with_file("local", Arc::clone(&dialer), path.clone());
         std::fs::remove_file(&path).unwrap();
         {
-            let mut source = local
-                .source
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut source = lock(&local.source);
             let config = Config {
                 servers,
                 ..source.servers.config.clone()

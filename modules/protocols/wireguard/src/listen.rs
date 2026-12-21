@@ -4,6 +4,7 @@
 //! choice is an nftables table that drops what reaches the port elsewhere. A WAN address that
 //! changes (PPPoE reconnecting) is new rules, not a new socket: sessions survive it.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::io;
 use std::net::IpAddr;
@@ -174,9 +175,7 @@ pub fn table(interface: &str, port: u16, allowed: &Allowed) -> Batch {
 static OWNERS: Mutex<Option<(u64, HashMap<String, u64>)>> = Mutex::new(None);
 
 fn owners<T>(with: impl FnOnce(&mut u64, &mut HashMap<String, u64>) -> T) -> T {
-    let mut guard = OWNERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = lock(&OWNERS);
     let (generation, owners) = guard.get_or_insert_with(Default::default);
     with(generation, owners)
 }

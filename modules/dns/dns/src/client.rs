@@ -4,6 +4,7 @@
 //! With a cache file, answers (`store_dns`) and rejected responses (`store_rdrc`) outlive a
 //! restart.
 
+use ours_api::lock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -210,11 +211,7 @@ struct Asking<'a> {
 
 impl Drop for Asking<'_> {
     fn drop(&mut self) {
-        self.client
-            .asking
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.key);
+        lock(&self.client.asking).remove(&self.key);
         self.notify.notify_waiters();
     }
 }
@@ -246,10 +243,7 @@ impl Client {
 
     pub fn clear(&self) {
         if let Some(cache) = &self.cache {
-            cache
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clear();
+            lock(cache).clear();
             if let Some(answers) = self.answers() {
                 answers.append(&persist::clear_record());
             }
@@ -257,19 +251,11 @@ impl Client {
     }
 
     fn answers(&self) -> Option<Arc<dyn Journal>> {
-        self.persist
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .answers
-            .clone()
+        lock(&self.persist).answers.clone()
     }
 
     fn rdrc(&self) -> Option<Arc<Rdrc>> {
-        self.persist
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .rdrc
-            .clone()
+        lock(&self.persist).rdrc.clone()
     }
 
     /// Has `cache` write down the answers and rejections it stores. The first time, the client
@@ -281,10 +267,7 @@ impl Client {
         servers: &HashMap<String, Server>,
         restorable: &dyn Fn(&str) -> bool,
     ) {
-        let mut persist = self
-            .persist
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut persist = lock(&self.persist);
         let first = match &persist.attached {
             None => true,
             Some(Some(bound))
@@ -326,9 +309,7 @@ impl Client {
         restorable: &dyn Fn(&str) -> bool,
     ) {
         let Some(cache) = &self.cache else { return };
-        let mut cache = cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut cache = lock(cache);
         for record in records {
             let answer = match persist::decode_answer(record) {
                 Some(AnswerRecord::Answer(answer)) => answer,
@@ -496,10 +477,7 @@ impl Client {
             loop {
                 let mut waiting = None;
                 {
-                    let mut all = self
-                        .asking
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut all = lock(&self.asking);
                     let ask_key = (current.clone(), options.timeout);
                     match all.get(&ask_key) {
                         Some(notify) => waiting = Some(Arc::clone(notify)),
@@ -670,28 +648,21 @@ impl Client {
         let record = self
             .answers()
             .map(|answers| (answers, answer_of(&key, &tag, response, expires)));
-        cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(
-                key,
-                Cached {
-                    response: response.clone(),
-                    expires,
-                    tag,
-                },
-            );
+        lock(cache).insert(
+            key,
+            Cached {
+                response: response.clone(),
+                expires,
+                tag,
+            },
+        );
         if let Some((answers, record)) = record {
             answers.append(&record);
         }
     }
 
     fn load(&self, key: &Key) -> Option<Found> {
-        let mut cache = self
-            .cache
-            .as_ref()?
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut cache = lock(self.cache.as_ref()?);
         let cached = cache.get(key)?;
         let Some(expires) = cached.expires else {
             return Some(Found::Fresh(cached.response.clone(), 0));
@@ -724,12 +695,7 @@ impl Client {
         options: QueryOptions,
         checker: Option<Checker>,
     ) {
-        if !self
-            .refreshing
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(key.clone())
-        {
+        if !lock(&self.refreshing).insert(key.clone()) {
             return;
         }
         let client = Arc::clone(self);
@@ -765,11 +731,7 @@ impl Client {
                 Ok(Err(error)) => debug!("optimistic refresh failed for {domain}: {error}"),
                 Err(_) => debug!("optimistic refresh failed for {domain}: no answer in time"),
             }
-            client
-                .refreshing
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&key);
+            lock(&client.refreshing).remove(&key);
         });
     }
 
@@ -857,9 +819,7 @@ impl Snapshot for Client {
         let Some(cache) = &self.cache else {
             return Vec::new();
         };
-        let cache = cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cache = lock(cache);
         let now = Instant::now();
         let optimistic = self.optimistic.unwrap_or_default();
         cache

@@ -5,6 +5,7 @@
 //! the connection while more than `max_receive_buffer` bytes wait unread, and starts again as the
 //! streams consume them.
 
+use ours_api::lock;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::pin::Pin;
@@ -103,12 +104,7 @@ impl StreamState {
     }
 
     fn wake(&self) {
-        let waker = self
-            .data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .waker
-            .take();
+        let waker = lock(&self.data).waker.take();
         if let Some(waker) = waker {
             waker.wake();
         }
@@ -116,10 +112,7 @@ impl StreamState {
 
     fn push(&self, payload: Bytes) {
         let waker = {
-            let mut data = self
-                .data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut data = lock(&self.data);
             data.queue.push_back(payload);
             data.waker.take()
         };
@@ -229,11 +222,7 @@ impl Session {
             }
         };
         let state = Arc::new(StreamState::new(id));
-        self.inner
-            .streams
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id, Arc::clone(&state));
+        lock(&self.inner.streams).insert(id, Arc::clone(&state));
         self.inner.num_streams.fetch_add(1, Ordering::SeqCst);
         let sent = match self.inner.outbox.push(control(SYN, id)) {
             Some(number) => self.inner.outbox.written(number).await,
@@ -241,11 +230,7 @@ impl Session {
         };
         if !sent {
             // Nothing of this stream reached the peer, so its slot goes back.
-            self.inner
-                .streams
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&id);
+            lock(&self.inner.streams).remove(&id);
             self.inner.num_streams.fetch_sub(1, Ordering::SeqCst);
             return Err(self.inner.closed_error());
         }
@@ -280,11 +265,7 @@ impl Session {
     pub fn close(&self) {
         self.inner
             .close_with(io::ErrorKind::BrokenPipe, "smux: session closed");
-        let handle = self
-            .reader
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let handle = lock(&self.reader).take();
         if let Some(handle) = handle {
             handle.abort();
         }
@@ -299,12 +280,7 @@ impl Drop for Session {
 
 impl Shared {
     fn closed_error(&self) -> io::Error {
-        match self
-            .failure
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
+        match lock(&self.failure).as_ref() {
             Some((kind, message)) => io::Error::new(*kind, message.clone()),
             None => io::Error::new(io::ErrorKind::BrokenPipe, "smux: session closed"),
         }
@@ -312,10 +288,7 @@ impl Shared {
 
     fn close_with(&self, kind: io::ErrorKind, message: &str) {
         {
-            let mut failure = self
-                .failure
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut failure = lock(&self.failure);
             if failure.is_none() {
                 *failure = Some((kind, message.to_string()));
             }
@@ -324,13 +297,7 @@ impl Shared {
             return;
         }
         tracing::debug!("{message}");
-        let streams: Vec<Arc<StreamState>> = self
-            .streams
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .cloned()
-            .collect();
+        let streams: Vec<Arc<StreamState>> = lock(&self.streams).values().cloned().collect();
         for stream in streams {
             stream.fin();
         }
@@ -359,11 +326,7 @@ async fn keepalive(shared: Arc<Shared>, interval: Duration) {
             return;
         }
         shared.send_control(NOP, 0);
-        let idle = shared
-            .last_received
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .elapsed();
+        let idle = lock(&shared.last_received).elapsed();
         if idle > shared.config.keepalive_timeout {
             shared.close_with(io::ErrorKind::TimedOut, "smux: keepalive timeout");
             return;
@@ -418,10 +381,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
             shared.close_with(error.kind(), &format!("smux: read: {error}"));
             return;
         }
-        *shared
-            .last_received
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+        *lock(&shared.last_received) = Instant::now();
         let Ok(smux::Header {
             command,
             length,
@@ -437,10 +397,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
             SYN => {
                 let state = Arc::new(StreamState::new(sid));
                 {
-                    let mut streams = shared
-                        .streams
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut streams = lock(&shared.streams);
                     // A repeated SYN for a live id is ignored, as smux does; the stream is the
                     // one that already exists.
                     if streams.contains_key(&sid) {
@@ -458,12 +415,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 }
             }
             FIN => {
-                if let Some(stream) = shared
-                    .streams
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&sid)
-                {
+                if let Some(stream) = lock(&shared.streams).get(&sid) {
                     stream.fin();
                 }
             }
@@ -479,12 +431,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     }
                 };
                 // Data for a stream already gone is dropped, not buffered.
-                if let Some(stream) = shared
-                    .streams
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&sid)
-                {
+                if let Some(stream) = lock(&shared.streams).get(&sid) {
                     shared.bucket.fetch_sub(length as i32, Ordering::SeqCst);
                     stream.push(Bytes::from(payload));
                 }
@@ -574,18 +521,10 @@ impl Stream {
         if self.state.local_closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.shared
-            .streams
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.state.id);
+        lock(&self.shared.streams).remove(&self.state.id);
         self.shared.num_streams.fetch_sub(1, Ordering::SeqCst);
         let queued: usize = {
-            let mut data = self
-                .state
-                .data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut data = lock(&self.state.data);
             let queued = data.queue.iter().map(Bytes::len).sum();
             data.queue.clear();
             queued
@@ -631,11 +570,7 @@ impl ReadPieces for Stream {
         if self.closed {
             return Some(Poll::Ready(Ok(Bytes::new())));
         }
-        let mut data = self
-            .state
-            .data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut data = lock(&self.state.data);
         if let Some(piece) = data.queue.pop_front() {
             drop(data);
             self.shared.return_tokens(piece.len());
@@ -678,11 +613,7 @@ impl AsyncRead for Stream {
             return Poll::Ready(Ok(()));
         }
         let waker = cx.waker().clone();
-        let mut data = this
-            .state
-            .data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut data = lock(&this.state.data);
         let mut taken = 0;
         while buf.remaining() > 0 {
             let Some(front) = data.queue.front_mut() else {

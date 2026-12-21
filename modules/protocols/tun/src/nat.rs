@@ -2,6 +2,7 @@
 //! packets reach the listener from the address after the device's own on that port, and the
 //! listener's replies are rewritten back to the connection's ends by it.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Mutex;
@@ -68,9 +69,7 @@ pub struct TcpNat {
 
 impl TcpNat {
     fn table(&self) -> std::sync::MutexGuard<'_, Table> {
-        self.table
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.table)
     }
 
     /// The port of the connection from `source` to `destination` a packet with `flags` belongs

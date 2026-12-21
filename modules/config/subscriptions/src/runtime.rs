@@ -5,6 +5,7 @@
 //! from. A change to them is said to whoever runs the instance, which loads its configuration
 //! again, under its `reload.connections`.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -265,12 +266,7 @@ impl Trial {
                 }
             }
             if result.is_ok() {
-                let reports = std::mem::take(
-                    &mut *self
-                        .reports
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
-                );
+                let reports = std::mem::take(&mut *lock(&self.reports));
                 for (subscription, report) in reports {
                     if let Some(held) = find(&mut store, &subscription) {
                         held.status.servers = report.servers;
@@ -303,10 +299,7 @@ impl Servers for Trial {
     }
 
     fn report(&self, subscription: &Subscription, report: Report) {
-        self.reports
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push((subscription.clone(), report));
+        lock(&self.reports).push((subscription.clone(), report));
     }
 }
 
@@ -574,16 +567,11 @@ impl Manager {
 
     /// What receives a message when the servers of a subscription change; given out once.
     pub fn changes(&self) -> Option<mpsc::Receiver<()>> {
-        self.heard
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
+        lock(&self.heard).take()
     }
 
     fn tasks(&self) -> MutexGuard<'_, Tasks> {
-        self.tasks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.tasks)
     }
 
     /// Follows `subscriptions`, those of the configuration that runs now: new ones start,

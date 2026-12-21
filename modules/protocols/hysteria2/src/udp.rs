@@ -1,6 +1,7 @@
 //! UDP over QUIC datagrams (`sing-quic/hysteria2/packet.go`): each flow a session of the
 //! connection, each packet a message or the fragments of one.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -25,9 +26,7 @@ pub(crate) struct Sessions(Arc<Mutex<HashMap<u32, mpsc::Sender<Message>>>>);
 
 impl Sessions {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u32, mpsc::Sender<Message>>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.0)
     }
 
     /// Gives `message` to its flow; false when the session has none.

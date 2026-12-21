@@ -1,6 +1,7 @@
 //! What a QUIC inbound shares: its listen options and the UDP socket of a shard, handed over
 //! across reloads.
 
+use ours_api::lock;
 use std::io;
 use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::Mutex;
@@ -90,21 +91,13 @@ pub struct Running(Mutex<Vec<(Endpoint, JoinHandle<()>)>>);
 
 impl Running {
     pub fn push(&self, endpoint: Endpoint, task: JoinHandle<()>) {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push((endpoint, task));
+        lock(&self.0).push((endpoint, task));
     }
 
     /// A QUIC connection lives on its endpoint's socket, which the inbound that replaces this
     /// one reads from now on: the connections end with the endpoint.
     pub fn close(&self) -> BoxFuture<'static, ()> {
-        let running: Vec<_> = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain(..)
-            .collect();
+        let running: Vec<_> = lock(&self.0).drain(..).collect();
         for (endpoint, task) in &running {
             task.abort();
             endpoint.close(0u32.into(), b"");

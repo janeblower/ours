@@ -2,6 +2,7 @@
 //! 1.14.4): the roots TLS clients verify servers against, unless their own options give others.
 //! Files and directories it names are read again when they change.
 
+use ours_api::lock;
 use std::fmt;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -111,19 +112,11 @@ impl Certificates {
                 Err(error) => warn!("watch certificate {path}: {error}"),
             }
         }
-        *self
-            .watching
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = handles;
+        *lock(&self.watching) = handles;
     }
 
     pub fn stop(&self) {
-        for handle in self
-            .watching
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain(..)
-        {
+        for handle in lock(&self.watching).drain(..) {
             handle.abort();
         }
     }

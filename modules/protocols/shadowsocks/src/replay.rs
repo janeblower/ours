@@ -4,6 +4,7 @@
 //! a salt older than the window is forgotten and may be accepted again. The same filter guards
 //! the UDP session ids, through the senders' packet windows, not here.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -33,14 +34,8 @@ impl ReplayFilter {
     /// arrives after it, as `replay.NewSimple` cleans on the first check past the interval.
     pub fn check(&self, salt: &[u8]) -> bool {
         let now = Instant::now();
-        let mut seen = self
-            .seen
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut last_clean = self
-            .last_clean
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut seen = lock(&self.seen);
+        let mut last_clean = lock(&self.last_clean);
         if now.duration_since(*last_clean) > REPLAY_WINDOW {
             seen.retain(|_, added| now.duration_since(*added) <= REPLAY_WINDOW);
             *last_clean = now;
@@ -57,10 +52,7 @@ impl ReplayFilter {
 
     /// How many salts are remembered, for tests.
     pub fn len(&self) -> usize {
-        self.seen
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len()
+        lock(&self.seen).len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -101,20 +93,14 @@ mod tests {
         // Age it past the window without waiting: the filter reads its own clock, so the entry is
         // stamped by hand and the next check cleans it.
         {
-            let mut seen = filter
-                .seen
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut seen = lock(&filter.seen);
             seen.insert(
                 b"salt".to_vec(),
                 Instant::now() - REPLAY_WINDOW - Duration::from_secs(1),
             );
         }
         {
-            let mut last_clean = filter
-                .last_clean
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut last_clean = lock(&filter.last_clean);
             *last_clean = Instant::now() - REPLAY_WINDOW - Duration::from_secs(1);
         }
         assert!(

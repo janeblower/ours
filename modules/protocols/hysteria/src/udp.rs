@@ -1,6 +1,7 @@
 //! UDP over QUIC datagrams (`sing-quic/hysteria/packet.go`): each flow a session the server
 //! numbered, held open by the stream that asked for it.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -34,9 +35,7 @@ pub(crate) struct Sessions(Arc<Mutex<State>>);
 
 impl Sessions {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.0)
     }
 
     /// Gives a packet to its flow; a packet of no flow is dropped.
