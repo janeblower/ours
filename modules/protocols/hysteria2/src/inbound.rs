@@ -23,6 +23,10 @@ use crate::udp::{Flow, Sessions};
 use crate::{HANDSHAKE_TIMEOUT, MBPS};
 
 const TYPE: &str = "hysteria2";
+/// How many requests of one connection the masquerade answers at a time; the others wait. A
+/// connection may open far more streams, and each answer holds a body, a file or a connection
+/// to the site.
+const MASQUERADES: usize = 16;
 
 /// Names by password; a user without a name is known by its index, which is not shown.
 type Users = ours_proto::users::Users<String, Arc<str>>;
@@ -175,6 +179,7 @@ async fn serve(
     let _control = h3::open_server_control(connection).await?;
     ours_api::task::spawn(h3::drain_uni(connection.clone()));
     let mut user: Option<Arc<str>> = None;
+    let masquerades = Arc::new(tokio::sync::Semaphore::new(MASQUERADES));
     loop {
         let (send, mut receive) = connection.accept_bi().await.map_err(io::Error::other)?;
         match varint::read(&mut receive).await {
@@ -212,6 +217,7 @@ async fn serve(
                     connection,
                     source,
                     settings,
+                    &masquerades,
                 )
                 .await?
                     && user.is_none()
@@ -233,6 +239,10 @@ async fn serve(
 
 /// Answers an HTTP/3 request: the authentication with what the two sides agreed on, anything
 /// else with the masquerade. The user when the request authenticated the connection.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the request and the state of its connection; a bundling struct would only restate them"
+)]
 async fn request(
     fields: h3::Fields,
     mut send: SendStream,
@@ -241,6 +251,7 @@ async fn request(
     connection: &Connection,
     source: SocketAddr,
     settings: &Arc<Settings>,
+    masquerades: &Arc<tokio::sync::Semaphore>,
 ) -> io::Result<Option<Arc<str>>> {
     let field = |name: &str| h3::field(&fields, name).unwrap_or_default();
     let is_auth = field(":method") == "POST"
@@ -261,13 +272,19 @@ async fn request(
         // A server with a rate that ignores the client's cannot serve a client that names none.
         || (!authenticated && settings.receive_bps > 0 && settings.ignore_client_bandwidth && client_rx == 0);
     if masquerade {
-        let settings = Arc::clone(settings);
+        let (settings, masquerades) = (Arc::clone(settings), Arc::clone(masquerades));
         ours_api::task::spawn(async move {
+            let Ok(_turn) = masquerades.acquire_owned().await else {
+                return;
+            };
             if let Err(error) = settings
                 .masquerade
                 .serve(&fields, &mut send, &mut receive, settings.clock.now())
                 .await
             {
+                // H3_REQUEST_CANCELLED: what the answer still had queued is let go of.
+                let _ = send.reset(0x10c_u32.into());
+                let _ = receive.stop(0x10c_u32.into());
                 debug!(
                     "inbound/{TYPE}[{}]: masquerade for {source}: {error}",
                     settings.tag
