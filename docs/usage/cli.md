@@ -273,7 +273,10 @@ Removes what the process installs in the kernel and did not manage to remove bec
 (SIGKILL, OOM, `panic`): the `inet ours` table and the `auto_nft` policy routing rules of the
 `tproxy` inbound, the `inet ours-tun` table, the `auto_redirect` rule and local routes, and the
 `auto_route` rules of the `tun` inbound at its priorities. The configuration is needed to learn
-the routing table, the mark and the priorities; if it cannot be read, the defaults are used. While
+the routing table, the mark and the priorities; if it cannot be read, the defaults are used. A
+configuration without a `tun` inbound with `auto_route` leaves the rules at those priorities alone,
+and without `auto_redirect` the `auto_redirect` rule is removed only with the `inet ours-tun`
+table. While
 another ours process runs in the same network namespace, the command refuses. It needs
 `CAP_NET_ADMIN`. The former name `ours auto-nft clean` works the same way.
 
