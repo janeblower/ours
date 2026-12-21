@@ -213,6 +213,14 @@ impl Inbound for VlessInbound {
         self.identity.clone()
     }
 
+    fn networks(&self) -> ours_api::Networks {
+        if self.quic.is_some() {
+            ours_api::Networks::UDP
+        } else {
+            ours_api::Networks::TCP
+        }
+    }
+
     fn start(
         &self,
         dispatcher: Arc<dyn Dispatch>,

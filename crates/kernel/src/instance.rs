@@ -786,6 +786,8 @@ fn build(
         }
     }
 
+    shared_listen(&inbounds)?;
+
     let policies = Policies {
         default: config
             .sections
@@ -952,6 +954,60 @@ fn policies(entities: &[(String, Blocks)]) -> HashMap<String, ReloadPolicy> {
 }
 
 type Closing = Vec<BoxFuture<'static, ()>>;
+
+/// Two inbounds on one address in a network both take: the shards of each share it with
+/// `SO_REUSEPORT`, so both would open and split the connections between them.
+fn shared_listen(inbounds: &[(Started, bool)]) -> Result<(), String> {
+    let listening: Vec<_> = inbounds
+        .iter()
+        .filter_map(|(started, _)| {
+            let identity = started.inbound.socket_identity()?;
+            let kind = started.name.split('/').next().unwrap_or_default();
+            Some((kind, &started.id.tag, identity, started.inbound.networks()))
+        })
+        .collect();
+    for (index, (kind, tag, identity, networks)) in listening.iter().enumerate() {
+        for (_, earlier, other, others) in &listening[..index] {
+            let network = if networks.tcp && others.tcp {
+                "tcp"
+            } else if networks.udp && others.udp {
+                "udp"
+            } else {
+                continue;
+            };
+            if collides(identity, other) {
+                return Err(format!(
+                    "{kind} `{tag}` listens on port {} ({network}) as inbound `{earlier}` does",
+                    identity.port
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the kernel would give the two sockets the same address: the same port in one
+/// namespace on addresses that overlap, `::` taking IPv4 as well.
+fn collides(one: &ours_api::SocketIdentity, another: &ours_api::SocketIdentity) -> bool {
+    use std::net::{IpAddr, Ipv6Addr};
+    let ip = |identity: &ours_api::SocketIdentity| match identity.address.as_str() {
+        "" => Some(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+        address => address.parse::<IpAddr>().ok(),
+    };
+    let overlap = match (ip(one), ip(another)) {
+        (Some(a), Some(b)) => {
+            a == b
+                || a == Ipv6Addr::UNSPECIFIED
+                || b == Ipv6Addr::UNSPECIFIED
+                || (a.is_ipv4() && b.is_ipv4() && (a.is_unspecified() || b.is_unspecified()))
+        }
+        _ => one.address == another.address,
+    };
+    let interfaces = one.bind_interface.is_empty()
+        || another.bind_interface.is_empty()
+        || one.bind_interface == another.bind_interface;
+    one.port != 0 && one.port == another.port && overlap && interfaces && one.netns == another.netns
+}
 
 /// Starts the inbounds a reload opens in place of running ones: whatever the running ones do not
 /// hand over starts as usual, and the rest start on the sockets handed to them. A failure closes

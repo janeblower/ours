@@ -104,6 +104,13 @@ impl Inbound for DirectInbound {
         self.identity.clone()
     }
 
+    fn networks(&self) -> ours_api::Networks {
+        ours_api::Networks {
+            tcp: self.tcp,
+            udp: self.udp,
+        }
+    }
+
     fn udp_listener_fragmentation(&self) -> Option<bool> {
         self.udp.then_some(self.socket.udp_fragment)
     }

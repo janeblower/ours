@@ -32,7 +32,8 @@ pub mod tls;
 pub mod udp;
 
 pub use adapter::{
-    BoxFuture, Context, Inbound, Outbound, Outbounds, RuleSet, SocketIdentity, Updated, unavailable,
+    BoxFuture, Context, Inbound, Networks, Outbound, Outbounds, RuleSet, SocketIdentity, Updated,
+    unavailable,
 };
 pub use component::{ComponentId, ComponentKind};
 pub use dial_table::DialTable;

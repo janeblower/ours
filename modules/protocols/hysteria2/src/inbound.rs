@@ -103,6 +103,10 @@ impl Inbound for Hysteria2Inbound {
         self.listen.identity.clone()
     }
 
+    fn networks(&self) -> ours_api::Networks {
+        ours_api::Networks::UDP
+    }
+
     fn udp_listener_fragmentation(&self) -> Option<bool> {
         Some(self.listen.socket.udp_fragment)
     }
