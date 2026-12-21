@@ -201,11 +201,12 @@ impl Server {
             let Some(request) = read_head(stream, &mut buffer).await? else {
                 return Ok(Handed::Closed);
             };
-            ours_runtime::listen::handshake_done();
-            // Whatever the head read past its end is the start of the tunnel.
-            let rest = std::mem::take(&mut buffer);
             let keep_alive = request.keep_alive();
             if let Some(user) = self.authenticate(&request) {
+                // A client refused with 407 stays within the handshake's time and count.
+                ours_runtime::listen::handshake_done();
+                // Whatever the head read past its end is the start of the tunnel.
+                let rest = std::mem::take(&mut buffer);
                 if request.method.eq_ignore_ascii_case("CONNECT") {
                     return self
                         .serve_connect(stream, request, rest, user, source, dispatcher)
@@ -222,13 +223,15 @@ impl Server {
                     None => return Ok(Handed::Closed),
                 }
             }
+            let body = discardable(&request).filter(|_| keep_alive);
             write(
                 stream,
-                &response::proxy_auth_required(request.major, request.minor, keep_alive),
+                &response::proxy_auth_required(request.major, request.minor, body.is_some()),
             )
             .await?;
-            if !keep_alive || !skip_body(stream, &request, &mut buffer).await? {
-                return Ok(Handed::Closed);
+            match body {
+                Some(length) if skip_body(stream, length, &mut buffer).await? => {}
+                _ => return Ok(Handed::Closed),
             }
         }
     }
@@ -250,7 +253,10 @@ impl Server {
             Ok(destination) => destination,
             Err(error) => {
                 let mut buffer = rest;
-                let keep = keep_alive && skip_body(stream, request, &mut buffer).await?;
+                let keep = match discardable(request).filter(|_| keep_alive) {
+                    Some(length) => skip_body(stream, length, &mut buffer).await?,
+                    None => false,
+                };
                 write(
                     stream,
                     &response::head(request.major, request.minor, 400, &[], keep),
@@ -664,24 +670,26 @@ async fn read_head(stream: &mut Stream, buffer: &mut Vec<u8>) -> Result<Option<R
     }
 }
 
-/// Skips the body of a refused request so the connection can carry the next one. `false` when
-/// the connection cannot be reused: no `Content-Length`, or a body larger than the reference
-/// discards.
-async fn skip_body(
-    stream: &mut Stream,
-    request: &Request,
-    buffer: &mut Vec<u8>,
-) -> Result<bool, String> {
-    let Some(length) = request.header("content-length") else {
-        // Without a length the body ends with the connection, so there is no next request.
-        return Ok(false);
-    };
-    let Ok(length) = length.trim().parse::<u64>() else {
-        return Ok(false);
-    };
-    if length > MAX_DISCARD_BODY {
-        return Ok(false);
+/// The length of the body of a refused request, when it is short enough to read past and keep
+/// the connection. A request with neither `Content-Length` nor `Transfer-Encoding` has no body
+/// (RFC 9112, section 6.3); a chunked one is not read past.
+fn discardable(request: &Request) -> Option<u64> {
+    if request.header("transfer-encoding").is_some() {
+        return None;
     }
+    match request.header("content-length") {
+        None => Some(0),
+        Some(length) => length
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&length| length <= MAX_DISCARD_BODY),
+    }
+}
+
+/// Skips the `length` bytes of body of a refused request so the connection can carry the next
+/// one. `false` when the connection ends first.
+async fn skip_body(stream: &mut Stream, length: u64, buffer: &mut Vec<u8>) -> Result<bool, String> {
     let buffered = std::mem::take(buffer);
     let take = (buffered.len() as u64).min(length);
     let mut remaining = length - take;
@@ -692,7 +700,7 @@ async fn skip_body(
     let mut chunk = [0u8; 8192];
     while remaining > 0 {
         let want = (chunk.len() as u64).min(remaining) as usize;
-        match stream.read(&mut chunk[..want]).await {
+        match ours_runtime::listen::handshake(stream.read(&mut chunk[..want])).await {
             Ok(0) => return Ok(false),
             Ok(read) => remaining -= read as u64,
             Err(_) => return Ok(false),
