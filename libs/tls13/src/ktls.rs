@@ -321,7 +321,12 @@ struct Handover {
 /// connections that are handed to the kernel. A secret is only ever used for the direction
 /// whose keys it derives, so the log needs no other association.
 #[derive(Debug, Default)]
-pub struct Secrets(Mutex<std::collections::VecDeque<Vec<u8>>>);
+pub struct Secrets(Mutex<std::collections::VecDeque<(std::time::Instant, Vec<u8>)>>);
+
+/// How long a logged secret waits for its connection. Most never get one: every handshake
+/// abandoned after the server's Finished, and every connection that stays in rustls, logs its
+/// secrets too.
+const SECRET_AGE: std::time::Duration = std::time::Duration::from_secs(120);
 
 impl Secrets {
     /// The secret, among those logged, that `keys` were made from, if any.
@@ -330,13 +335,35 @@ impl Secrets {
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let index = logged.iter().position(|secret| keys.derives(secret))?;
-        logged.remove(index)
+        // From the newest: a connection takes its secrets right after its handshake.
+        let index = logged
+            .iter()
+            .rposition(|(_, secret)| keys.derives(secret))?;
+        logged.remove(index).map(|(_, secret)| secret)
     }
 
     /// The keys of a connection, with the secret a KeyUpdate moves on from. A secret that was
     /// not kept leaves the keys without one: a KeyUpdate then fails with an error saying so,
     /// rather than the connection being refused before it starts.
+    /// Logs `secret` at `now`, forgetting those past [`SECRET_AGE`]; the cap bounds what a busy
+    /// server keeps within that age.
+    fn keep(&self, now: std::time::Instant, secret: &[u8]) {
+        let mut logged = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while logged
+            .front()
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) > SECRET_AGE)
+        {
+            logged.pop_front();
+        }
+        if logged.len() >= 1024 {
+            logged.pop_front();
+        }
+        logged.push_back((now, secret.to_vec()));
+    }
+
     fn secure(&self, mut keys: Keys) -> Keys {
         if let Some(secret) = self.matching(&keys) {
             keys.set_secret(secret);
@@ -355,16 +382,7 @@ impl rustls::KeyLog for Secrets {
         LOGGED.call_once(|| {
             debug!("tls: traffic secrets are kept in memory for kernel TLS, which rustls cannot zeroize");
         });
-        let mut logged = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // A connection that never reaches the kernel leaves its secrets behind; the cap keeps
-        // that bounded on a busy server.
-        if logged.len() >= 1024 {
-            logged.pop_front();
-        }
-        logged.push_back(secret.to_vec());
+        self.keep(std::time::Instant::now(), secret);
     }
 
     fn will_log(&self, label: &str) -> bool {
@@ -523,5 +541,33 @@ impl TlsStream<TcpStream> {
         } else {
             Poll::Ready(Ok(()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::schedule::SUITES;
+
+    #[test]
+    fn a_secret_is_kept_for_its_age_only() {
+        let suite = SUITES[0];
+        let secret = |byte: u8| vec![byte; suite.hash.len()];
+        let secrets = Secrets::default();
+        let start = Instant::now();
+        secrets.keep(start, &secret(1));
+        secrets.keep(start, &secret(2));
+        assert_eq!(
+            secrets.matching(&Keys::new(suite, secret(1))),
+            Some(secret(1))
+        );
+        secrets.keep(start + SECRET_AGE + Duration::from_secs(1), &secret(3));
+        assert_eq!(secrets.matching(&Keys::new(suite, secret(2))), None);
+        assert_eq!(
+            secrets.matching(&Keys::new(suite, secret(3))),
+            Some(secret(3))
+        );
     }
 }
