@@ -436,6 +436,53 @@ async fn server_reads_changed_certificate() {
     eventually(|| async { exchange(&client, &server).await.is_ok() }).await;
 }
 
+/// The handshake of `client` and `server` over memory, as the QUIC configurations have it.
+fn quic_handshake(client: &Client, server: &rustls::ServerConfig) -> Result<(), rustls::Error> {
+    let (config, name) = client.quic(&["h3"]).unwrap();
+    let mut server = server.clone();
+    server.max_early_data_size = 0;
+    let mut client = rustls::ClientConnection::new(Arc::new(config), name)?;
+    let mut server = rustls::ServerConnection::new(Arc::new(server))?;
+    while client.is_handshaking() || server.is_handshaking() {
+        let mut wire = Vec::new();
+        client.write_tls(&mut wire).unwrap();
+        server.read_tls(&mut wire.as_slice()).unwrap();
+        server.process_new_packets()?;
+        wire.clear();
+        server.write_tls(&mut wire).unwrap();
+        client.read_tls(&mut wire.as_slice()).unwrap();
+        client.process_new_packets()?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn quic_server_reads_changed_certificate() {
+    let dir = scratch("quic");
+    let certificate = dir.join("cert.pem");
+    let key = dir.join("cert.key");
+    std::fs::write(&certificate, text("client.pem")).unwrap();
+    std::fs::write(&key, text("client.key")).unwrap();
+    let server = Server::new(&InboundTLSOptions {
+        enabled: true,
+        certificate_path: certificate.to_string_lossy().into_owned(),
+        key_path: key.to_string_lossy().into_owned(),
+        ..Default::default()
+    })
+    .unwrap()
+    .quic(&["h3"])
+    .unwrap();
+    let client = Client::new(&client_options("example.com"), "", &store(None)).unwrap();
+    assert!(
+        quic_handshake(&client, &server).is_err(),
+        "the client certificate is not for example.com"
+    );
+
+    std::fs::write(&key, text("server.key")).unwrap();
+    std::fs::write(&certificate, text("server.pem")).unwrap();
+    eventually(|| async { quic_handshake(&client, &server).is_ok() }).await;
+}
+
 #[test]
 fn unimplemented_options_fail() {
     let utls = |fingerprint: &str| OutboundTLSOptions {
