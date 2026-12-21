@@ -18,6 +18,12 @@ pub struct Request {
     pub(crate) body: Vec<u8>,
     pub(crate) respond: oneshot::Sender<Reply>,
 }
+impl Request {
+    /// Whether the client gave up waiting, so the request is better not executed at all.
+    pub fn abandoned(&self) -> bool {
+        self.respond.is_closed()
+    }
+}
 pub(crate) struct Reply {
     pub status: u16,
     pub body: String,
@@ -62,10 +68,33 @@ fn clock(instance: &Instance) -> ours_clock::Clock {
         .unwrap_or_default()
 }
 
+/// The host's time, which the times modules report (a tunnel's handshake, an adblock list's
+/// download) are of; the page measures their age against it rather than the browser's clock.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "compared with times the modules take from the host"
+)]
+fn host_now() -> std::time::SystemTime {
+    std::time::SystemTime::now()
+}
+
 /// Milliseconds since the Unix epoch, as the browser's `Date` takes them.
 fn unix_ms(time: std::time::SystemTime) -> u64 {
     time.duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
+}
+/// A name a client sent, with what would hide or reorder it on the page escaped: control
+/// characters and bidi overrides, which can show one destination as another.
+fn visible(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            let bidi = matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            match c.is_control() || bidi {
+                true => c.escape_unicode().to_string(),
+                false => c.to_string(),
+            }
+        })
+        .collect()
 }
 fn text(s: impl ToString) -> Value {
     Value::String(s.to_string())
@@ -168,6 +197,9 @@ impl State {
         instance: &mut Instance,
         host: &dyn Host,
     ) -> bool {
+        if request.abandoned() {
+            return false;
+        }
         let Some(route) = request.path.strip_prefix(PREFIX) else {
             let _ = request.respond.send(Reply::error(
                 404,
@@ -175,7 +207,9 @@ impl State {
             ));
             return false;
         };
-        if request.method == "POST" && route == "probe" {
+        // A query string means nothing to the built-in endpoints; a module's may read one.
+        let builtin = route.split_once('?').map_or(route, |(route, _)| route);
+        if request.method == "POST" && builtin == "probe" {
             match self.prober(&request.body, instance) {
                 Ok(outbound) => {
                     ours_api::task::spawn(async move {
@@ -203,7 +237,7 @@ impl State {
             }
             return false;
         }
-        if request.method == "GET" && route == "metrics" {
+        if request.method == "GET" && builtin == "metrics" {
             let body = ours_metrics::render(tracker(instance).len() as u64);
             let _ = request.respond.send(Reply {
                 status: 200,
@@ -261,12 +295,14 @@ impl State {
                 .value;
             return endpoints.post(path, &body);
         }
+        let route = route.split_once('?').map_or(route, |(route, _)| route);
         if request.method == "GET" {
             return match route {
                 "status" => Ok(obj([
                     ("api", number(VERSION)),
                     ("version", text(host.version())),
                     ("revision", text(self.revision())),
+                    ("now_ms", number(unix_ms(host_now()))),
                     (
                         "modules",
                         strings(
@@ -618,9 +654,12 @@ impl State {
                 ("inbound", text(&m.inbound)),
                 ("network", text(m.network.name())),
                 ("source", text(m.source)),
-                ("destination", text(&m.destination)),
-                ("original", text(m.inbound_destination())),
-                ("domain", text(m.domain().unwrap_or(""))),
+                ("destination", text(visible(&m.destination.to_string()))),
+                (
+                    "original",
+                    text(visible(&m.inbound_destination().to_string())),
+                ),
+                ("domain", text(visible(m.domain().unwrap_or("")))),
                 ("protocol", text(m.protocol().unwrap_or(""))),
                 ("resolved", strings(&m.learned().resolved)),
                 ("fake", m.learned().fake.map_or(Value::Null, text)),
@@ -796,7 +835,6 @@ fn draft_append(
     path: &[ours_native_config::Segment],
     item: &str,
 ) -> Result<String, String> {
-    use ours_native_config::Segment;
     let mut items = Vec::new();
     let whole = ours_native_config::fragment(source, path)
         .unwrap_or_default()
@@ -819,16 +857,12 @@ fn draft_append(
         items.push(format!("- {item}"));
         return draft_set(source, path, &items.join("\n"));
     }
-    for index in 0.. {
-        let mut at = path.to_vec();
-        at.push(Segment::Index(index));
-        match ours_native_config::fragment(source, &at) {
-            Ok(text) => items.push(format!("- {}", text.replace('\n', "\n  "))),
-            Err(_) => break,
-        }
+    // A block list is taken as written, comments between its items too; anything else becomes
+    // a list of the one item.
+    if whole.starts_with('-') {
+        return draft_set(source, path, &format!("{whole}\n- {item}"));
     }
-    items.push(format!("- {item}"));
-    draft_set(source, path, &items.join("\n"))
+    draft_set(source, path, &format!("- {item}"))
 }
 
 /// Where the object the dashboard names `id` is written in `source`.
@@ -922,6 +956,15 @@ mod tests {
     }
 
     #[test]
+    fn a_name_cannot_hide_or_reverse_itself_on_the_page() {
+        assert_eq!(
+            visible("ctl\u{1}\u{1b}[31m\u{202e}evil.test"),
+            "ctl\\u{1}\\u{1b}[31m\\u{202e}evil.test"
+        );
+        assert_eq!(visible("пример.рф"), "пример.рф");
+    }
+
+    #[test]
     fn a_draft_gets_members_and_items_with_the_rest_kept() {
         let path = |text: &str| {
             text.split('.')
@@ -945,6 +988,16 @@ mod tests {
         assert_eq!(
             flow,
             "adblock:\n  rules:\n    - '||a.example^'\n    - '||c^'\n"
+        );
+        let commented = draft_append(
+            "adblock:\n  rules:\n    # ads\n    - '||a^'\n    # mine\n    - '||b^'\n",
+            &path("adblock.rules"),
+            "'||c^'",
+        )
+        .unwrap();
+        assert_eq!(
+            commented,
+            "adblock:\n  rules:\n    # ads\n    - '||a^'\n    # mine\n    - '||b^'\n    - '||c^'\n"
         );
         let fresh = draft_append("route: {}\n", &path("adblock.rules"), "'||c^'").unwrap();
         assert_eq!(fresh, "route: {}\nadblock:\n  rules:\n    - '||c^'\n");

@@ -138,6 +138,10 @@ class Dashboard(unittest.TestCase):
         status, live = self.call('connections'); self.assertEqual(status, 200, live)
         self.assertNotIn('source', live, 'the live resources leave the configuration to /config')
         status, r = self.call('nothing'); self.assertEqual(status, 404, r); self.assertIn('unknown endpoint', r['error'])
+        self.assertEqual(self.call('status?x=1')[0], 200, 'a query string on a built-in endpoint')
+        client = http.client.HTTPConnection('127.0.0.1', self.admin, timeout=12)
+        client.request('GET', '/api/v1/metrics?a=1', headers={'Authorization': 'Bearer '+self.token})
+        self.assertEqual(client.getresponse().status, 200, 'metrics with a query string'); client.close()
         status, r = self.call('state', prefix='/api/'); self.assertEqual(status, 404, r); self.assertIn('/api/v1/', r['error'])
 
     def test_00b_answers_follow_the_published_schema(self):
@@ -161,7 +165,7 @@ class Dashboard(unittest.TestCase):
             if 'enum' in part: self.assertIn(value, part['enum'], where)
         json_answers = lambda ops: 'application/json' in ops['get']['responses']['200'].get('content', {})
         resources = [path[1:] for path, ops in schema['paths'].items() if 'get' in ops and '{' not in path and json_answers(ops)]
-        self.assertEqual(sorted(resources), sorted(['status', 'config', 'connections', 'groups', 'events', 'subscriptions', 'clients']))
+        self.assertEqual(sorted(resources), sorted(['status', 'config', 'connections', 'groups', 'outbounds', 'events', 'subscriptions', 'clients']))
         with self.socks():
             for resource in resources:
                 status, data = self.call(resource); self.assertEqual(status, 200, (resource, data))
