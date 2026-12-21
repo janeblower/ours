@@ -1,9 +1,10 @@
-//! Every complete configuration in the usage docs and `examples/` passes `check`.
+//! Every complete configuration in the usage docs and `examples/` passes `check`, and every
+//! one of them and of the fragments made of sections passes the JSON Schema editors take.
 //!
 //! A ```` ```yaml ```` block with a top-level `inbounds:` or `outbounds:` is a complete
 //! configuration; one that shows a section on its own is marked ```` ```yaml fragment ```` and
-//! skipped, as are blocks without either key. Paths under `/etc/ours/` point to the test
-//! certificates.
+//! skipped by `check`, as are blocks without either key. Paths under `/etc/ours/` point to the
+//! test certificates.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,6 +12,7 @@ use std::process::Command;
 struct Example {
     place: String,
     yaml: String,
+    fragment: bool,
 }
 
 fn pages(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) {
@@ -55,7 +57,7 @@ fn examples(dir: &Path, root: &Path, out: &mut Vec<Example>) {
             let complete = body
                 .iter()
                 .any(|line| line.starts_with("inbounds:") || line.starts_with("outbounds:"));
-            if yaml && complete && !fragment {
+            if yaml && (complete || fragment) {
                 let place = format!(
                     "{}:{}",
                     path.strip_prefix(root).unwrap().display(),
@@ -64,6 +66,7 @@ fn examples(dir: &Path, root: &Path, out: &mut Vec<Example>) {
                 out.push(Example {
                     place,
                     yaml: body.join("\n") + "\n",
+                    fragment,
                 });
             }
         }
@@ -80,6 +83,7 @@ fn every_complete_example_passes_check() {
     for language in ["docs/usage", "docs/ru/usage"] {
         let before = found.len();
         examples(&root.join(language), &root, &mut found);
+        found.retain(|example| !example.fragment);
         assert!(
             found.len() - before >= 40,
             "found only {} complete examples in {language}",
@@ -90,7 +94,11 @@ fn every_complete_example_passes_check() {
     for name in ["client.yaml", "server.yaml", "router.yaml"] {
         let place = format!("examples/{name}");
         let yaml = std::fs::read_to_string(root.join(&place)).unwrap();
-        found.push(Example { place, yaml });
+        found.push(Example {
+            place,
+            yaml,
+            fragment: false,
+        });
     }
 
     let dir = std::env::temp_dir().join(format!("ours-docs-{}", std::process::id()));
@@ -163,4 +171,129 @@ fn both_languages_have_the_same_pages() {
         only(&english, &russian),
         only(&russian, &english)
     );
+}
+
+#[test]
+fn every_example_passes_the_schema() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let schema = std::fs::read(root.join("app/ours/tests/schema.json")).unwrap();
+    let schema = ours_json::parse(&schema).unwrap().value;
+    let defs = member(&schema, "$defs").unwrap();
+    let sections = member(&schema, "properties").unwrap();
+    let mut found = Vec::new();
+    for language in ["docs/usage", "docs/ru/usage"] {
+        examples(&root.join(language), &root, &mut found);
+    }
+    let mut checked = 0;
+    let mut failures = Vec::new();
+    for example in &found {
+        let document = match ours_yaml::parse(&example.yaml) {
+            Ok(document) => document.value,
+            Err(_) if example.fragment => continue,
+            Err(error) => panic!("{}: {error}", example.place),
+        };
+        // A fragment that shows a block on its own, not sections, has no place in the schema.
+        if example.fragment
+            && !matches!(&document, ours_json::Value::Object(members)
+                if members.iter().all(|section| member(sections, &section.key).is_some()))
+        {
+            continue;
+        }
+        checked += 1;
+        if let Err(error) = conforms(defs, &schema, &document, "") {
+            failures.push(format!("{}: {error}", example.place));
+        }
+    }
+    assert!(checked >= 100, "checked only {checked} examples");
+    assert!(
+        failures.is_empty(),
+        "{} of {checked} examples fail the schema:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+fn member<'a>(value: &'a ours_json::Value, key: &str) -> Option<&'a ours_json::Value> {
+    match value {
+        ours_json::Value::Object(members) => members
+            .iter()
+            .find(|member| member.key == key)
+            .map(|member| &member.value.value),
+        _ => None,
+    }
+}
+
+/// The part of JSON Schema the generated schema uses: `$ref`, `anyOf`/`oneOf`, `type`,
+/// `properties`, `additionalProperties` and `items`.
+fn conforms(
+    defs: &ours_json::Value,
+    schema: &ours_json::Value,
+    value: &ours_json::Value,
+    at: &str,
+) -> Result<(), String> {
+    use ours_json::Value;
+    if let Some(Value::String(target)) = member(schema, "$ref") {
+        let name = target.strip_prefix("#/$defs/").unwrap();
+        return conforms(defs, member(defs, name).unwrap(), value, at);
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(Value::Array(choices)) = member(schema, key) {
+            let errors: Vec<String> = choices
+                .iter()
+                .filter_map(|choice| conforms(defs, &choice.value, value, at).err())
+                .collect();
+            if errors.len() == choices.len() {
+                return Err(errors.join("; "));
+            }
+        }
+    }
+    if let Some(types) = member(schema, "type") {
+        let kind = match value {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Number(_) => "integer",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        };
+        let allowed = match types {
+            Value::String(one) => one == kind,
+            Value::Array(many) => many
+                .iter()
+                .any(|one| matches!(&one.value, Value::String(one) if one == kind)),
+            _ => true,
+        };
+        if !allowed {
+            return Err(format!("{at}: a {kind} is not allowed here"));
+        }
+    }
+    match value {
+        Value::Object(members) => {
+            for entry in members {
+                let path = format!("{at}/{}", entry.key);
+                match member(schema, "properties").and_then(|known| member(known, &entry.key)) {
+                    Some(part) => conforms(defs, part, &entry.value.value, &path)?,
+                    None => match member(schema, "additionalProperties") {
+                        Some(Value::Bool(false)) => {
+                            return Err(format!("{at}: `{}` is not allowed", entry.key));
+                        }
+                        Some(part) => conforms(defs, part, &entry.value.value, &path)?,
+                        None => {}
+                    },
+                }
+            }
+        }
+        Value::Array(items) => {
+            if let Some(part) = member(schema, "items") {
+                for (index, item) in items.iter().enumerate() {
+                    conforms(defs, part, &item.value, &format!("{at}/{index}"))?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }

@@ -126,11 +126,16 @@ pub const OUTBOUND: ours_api::Module = ours_api::Module {
         ours_api::Provide::Schema {
             name: "outbounds.shadowsocks",
             schema: |_| {
-                ours_config::schema::grouped(
-                    ours_config::schema::outbound::<options::ShadowsocksOutboundOptions>(),
+                use ours_config::schema::{any, object, outbound, replaced};
+                replaced(
+                    outbound::<options::ShadowsocksOutboundOptions>(),
+                    &["plugin_opts"],
                     "plugin",
-                    &[("plugin", "plugin_opts")],
-                    false,
+                    object(&[
+                        ("obfs-local", any()),
+                        #[cfg(feature = "v2ray-plugin")]
+                        ("v2ray-plugin", any()),
+                    ]),
                 )
             },
         },

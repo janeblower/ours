@@ -115,6 +115,11 @@ fn outbound_schema(_: &ours_api::config::Decoders) -> ours_json::Value {
         ("smux", mux.clone()),
         #[cfg(feature = "yamux")]
         ("yamux", mux),
+        #[cfg(feature = "cool")]
+        (
+            "xray",
+            ours_config::schema::block(fields_of::<crate::xray::XrayConfig>(&[])),
+        ),
     ])
 }
 

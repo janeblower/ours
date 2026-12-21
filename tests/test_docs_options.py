@@ -68,6 +68,7 @@ def code_words(directory, rels):
         for f in files:
             for span in re.findall(r"`([^`\n]+)`", f.read_text()):
                 words.update(re.findall(r"\w+", span))
+                words.update(re.findall(r"\w[\w-]*", span))
     return words
 
 
