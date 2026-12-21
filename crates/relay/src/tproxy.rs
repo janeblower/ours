@@ -13,7 +13,7 @@ use ours_api::{Destination, Dispatch, Metadata, Network, Stream};
 use ours_net_sys::{SocketOptions, tproxy};
 use ours_runtime::listen;
 use tokio::net::{TcpListener, UdpSocket};
-use tracing::error;
+use tracing::{debug, error};
 
 use crate::udpnat::{ReplySender, UdpNat};
 
@@ -27,9 +27,12 @@ pub async fn accept(
     options: SocketOptions,
 ) {
     let name = Arc::from(format!("inbound/{kind}[{tag}]"));
+    let port = listener.local_addr().map_or(0, |addr| addr.port());
+    let probe = options.clone();
     listen::accept(listener, name, options, move |stream, source| {
         let tag = Arc::clone(&tag);
         let dispatcher = Arc::clone(&dispatcher);
+        let probe = probe.clone();
         async move {
             let destination = match stream.local_addr() {
                 Ok(addr) => unmap(addr),
@@ -37,6 +40,9 @@ pub async fn accept(
                     return error!("inbound/{kind}[{tag}]: original destination: {error}");
                 }
             };
+            if tproxy::is_own_listener(destination, port, &probe) {
+                return debug!("inbound/{kind}[{tag}]: dropped a connection to itself");
+            }
             let metadata =
                 Metadata::new(tag, kind, Network::Tcp, unmap(source), destination.into());
             dispatcher.route_stream(Stream::Tcp(stream), metadata)
@@ -60,6 +66,7 @@ pub async fn receive(
     let mut report_at = tokio::time::Instant::now() + Duration::from_secs(1);
     let (mut reported_drops, mut reported_evictions) = (0, 0);
     let name = format!("inbound/{kind}[{tag}]");
+    let port = socket.local_addr().map_or(0, |addr| addr.port());
     loop {
         let (packet, meta) = receiver.recv_retry(&socket, &name).await;
         let Some(destination) = meta.original_destination else {
@@ -67,6 +74,9 @@ pub async fn receive(
             continue;
         };
         let (source, destination) = (unmap(meta.source), unmap(destination));
+        if tproxy::is_own_listener(destination, port, &options) {
+            continue;
+        }
         let reply = || {
             Box::new(Replies {
                 batching: false,
