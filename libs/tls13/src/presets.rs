@@ -1,7 +1,8 @@
 //! The fingerprints sing-box 1.14.4 names (`uTLSClientHelloID`), as metacubex/utls v1.8.7 spells
-//! them in `u_parrots.go`: Chrome 133 (and 131 for `randomized`), Edge 85, Safari 16.0, iOS 14
-//! and QQ 11.1. Firefox is 148, with the post-quantum key share, as Xray's uTLS has it: Firefox
-//! 120 of sing-box offers X25519 alone, which an Xray REALITY server refuses. 360 7.5 and
+//! them in `u_parrots.go`: Chrome 133 (and 131 for `randomized`), Edge 85, iOS 14 and QQ 11.1.
+//! Firefox is 148 and Safari 26.3, with the post-quantum key share, as Xray's uTLS has them:
+//! sing-box's Firefox 120 and Safari 16.0 offer X25519 alone, which an Xray REALITY server
+//! refuses, and are years out of date. 360 7.5 and
 //! Android 11 OkHttp offer TLS 1.2 alone, which this client does not speak.
 
 use super::hello::Ext::*;
@@ -40,7 +41,7 @@ const FIREFOX_AGENT: &str = if cfg!(target_arch = "aarch64") {
     "Mozilla/5.0 (X11; Linux x86_64; rv:148.0) Gecko/20100101 Firefox/148.0"
 };
 const EDGE_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/85.0.4183.83 Safari/537.36 Edg/85.0.564.41";
-const SAFARI_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15";
+const SAFARI_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.3 Safari/605.1.15";
 const IOS_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 14_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.1.2 Mobile/15E148 Safari/604.1";
 const QQ_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.71 Safari/537.36 Core/1.94.172.400 QQBrowser/11.1.5140.400";
 
@@ -162,7 +163,7 @@ pub static EDGE: Preset = Preset {
 
 pub static SAFARI: Preset = Preset {
     ciphers: &[
-        GREASE, 0x1301, 0x1302, 0x1303, 0xc02c, 0xc02b, 0xcca9, 0xc030, 0xc02f, 0xcca8, 0xc00a,
+        GREASE, 0x1302, 0x1303, 0x1301, 0xc02c, 0xc02b, 0xcca9, 0xc030, 0xc02f, 0xcca8, 0xc00a,
         0xc009, 0xc014, 0xc013, 0x009d, 0x009c, 0x0035, 0x002f, 0xc008, 0xc012, 0x000a,
     ],
     extensions: &[
@@ -170,18 +171,19 @@ pub static SAFARI: Preset = Preset {
         ServerName,
         ExtendedMasterSecret,
         RenegotiationInfo,
-        SupportedGroups(APPLE_GROUPS),
+        SupportedGroups(&[GREASE, X25519MLKEM768, X25519, SECP256R1, SECP384R1, 0x0019]),
         PointFormats,
         Alpn,
         StatusRequest,
-        SignatureAlgorithms(APPLE_SIGNATURES),
+        SignatureAlgorithms(&[
+            0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0805, 0x0501, 0x0806, 0x0601, 0x0201,
+        ]),
         SignedCertificateTimestamp,
-        KeyShare(&[GREASE, X25519]),
+        KeyShare(&[GREASE, X25519MLKEM768, X25519]),
         PskModes,
-        SupportedVersions(LEGACY_VERSIONS),
+        SupportedVersions(&[GREASE, 0x0304, 0x0303]),
         CompressCertificate(ZLIB),
         Grease,
-        Padding,
     ],
     shuffle: false,
     alpn: H2_HTTP11,
