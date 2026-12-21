@@ -18,6 +18,7 @@ ours-transport-api.workspace = true
 [dev-dependencies]
 ours-testkit.workspace = true
 ours-codec.workspace = true
+ours-h2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]

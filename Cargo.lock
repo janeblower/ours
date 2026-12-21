@@ -1627,6 +1627,7 @@ dependencies = [
  "ours-api",
  "ours-codec",
  "ours-config",
+ "ours-h2",
  "ours-proto",
  "ours-testkit",
  "ours-transport-api",

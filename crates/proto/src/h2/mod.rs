@@ -36,6 +36,10 @@ fn h2_config() -> ours_h2::Config {
     }
 }
 
+/// How many streams a client may have open on one connection to the server at once: Go's HTTP/2
+/// server, which sing-box answers through, allows as many. Each one waits for its protocol header.
+const SERVER_STREAMS: u32 = 250;
+
 /// Validated HTTP camouflage parameters.
 #[derive(Clone)]
 pub struct Options {
@@ -631,7 +635,11 @@ impl ServerTransport for Server {
                     if self.options.grpc {return Err(bad("gRPC requires HTTP/2"));}
                     return Ok(Incoming::single(self.accept_h1(stream, peer).await?));
                 }
-                let mut connection = ours_h2::server::handshake(H2Io(stream), h2_config());
+                let config = ours_h2::Config {
+                    max_concurrent_streams: SERVER_STREAMS,
+                    ..h2_config()
+                };
+                let mut connection = ours_h2::server::handshake(H2Io(stream), config);
                 let (tx, receiver) = tokio::sync::mpsc::channel(32);
                 let (guard, mut stopped) = Driver::channel();
                 let driver = Arc::downgrade(&guard);
