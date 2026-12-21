@@ -76,7 +76,9 @@ decide whether it is compatible with the GPL and to add it to `allow`; the licen
 `tests/layers.py`, `tests/tracked.py`, the Python tests in `tests/` and the dashboard tests, builds a static musl
 binary, checks the build with the oldest supported Rust version (`rust-version`) and the aarch64 cross build,
 runs the tests on big-endian 32-bit PowerPC under qemu,
-checks dependencies against `deny.toml`, fuzzes and runs E2E on `ours` and `sing-box`.
+checks dependencies against `deny.toml`, fuzzes, runs the netns scenarios (`tests/e2e/netns/*.sh`) and the
+netns tests in a user namespace, the browser tests of the dashboard and E2E on `ours` and `sing-box`. A release
+tag also runs `tests/interop` against sing-box and Xray.
 
 A pull request or a push to `master` does not fuzz: a short run finds next to nothing that a campaign of
 hours did not. It runs each target of the fuzz crates whose code or workspace dependencies the change touches

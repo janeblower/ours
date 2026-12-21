@@ -76,7 +76,9 @@ cargo deny check
 `tests/layers.py`, `tests/tracked.py`, Python-тесты из `tests/` и тесты дашборда, собирает статический
 musl-бинарь, проверяет сборку самой старой поддерживаемой версией Rust (`rust-version`) и кросс-сборку aarch64,
 гоняет тесты на big-endian 32-битном PowerPC под qemu,
-проверяет зависимости по `deny.toml`, фаззит и проходит E2E на `ours` и `sing-box`.
+проверяет зависимости по `deny.toml`, фаззит, гоняет сценарии netns (`tests/e2e/netns/*.sh`) и netns-тесты в
+user namespace, браузерные тесты дашборда и E2E на `ours` и `sing-box`. Релизный тег ещё гоняет `tests/interop`
+против sing-box и Xray.
 
 Pull request и push в `master` не фаззят: короткий прогон почти ничего не находит сверх того, что нашла
 многочасовая кампания. Каждая цель fuzz-крейтов, чей код или зависимости внутри workspace затронуты

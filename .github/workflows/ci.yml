@@ -1,7 +1,7 @@
 # Checks of the repository: build, tests, Clippy, the static musl binary, the oldest supported
 # Rust, an aarch64 cross build, tests on big-endian 32-bit PowerPC, dependencies against
-# deny.toml, a replay of the fuzz targets the change reaches and the end-to-end scenarios in
-# Docker.
+# deny.toml, a replay of the fuzz targets the change reaches, the netns scenarios, the
+# end-to-end scenarios in Docker and, for a release, interoperability with sing-box and Xray.
 #
 # The e2e job is the long one (Docker images, a musl build, about fifty scenarios twice): a pull
 # request runs it only when tests/e2e_affected.py says the change can reach the binary or the
@@ -103,6 +103,9 @@ jobs:
           OURS_EXPECT: ktls,zerocopy
       # Reads the kernel's global TLS counters, so it runs alone.
       - run: python3 tests/run.py -- cargo test -p ours-mod-http --features unstable-ktls --test inbound -- --ignored --exact the_inbound_honors_kernel_tls_options
+      - run: python3 tests/run.py -- cargo test -p ours-mod-vless --features unstable-ktls --test vless -- --ignored --exact server_ktls_key_update_under_load
+        env:
+          OURS_EXPECT: ktls
       - run: python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
@@ -117,6 +120,8 @@ jobs:
       - run: python3 tests/run.py -- cargo build -p ours
       - run: python3 tests/run.py -- python3 tests/dashboard/test_admin.py
       - run: python3 tests/run.py -- python3 tests/dashboard/test_demo.py
+      # The runner image has Chrome.
+      - run: python3 tests/run.py -- python3 tests/dashboard/test_browser.py
       - name: Keep the logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -168,6 +173,34 @@ jobs:
             cargo bloat -p ours --release --target x86_64-unknown-linux-musl -n 15
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # What runs on a live kernel and nowhere in Docker: the tun, wireguard, netns-inbound and
+  # auto-nft scenarios and the netns tests, each in network namespaces of a user namespace.
+  system:
+    name: system checks (netns)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Ubuntu's AppArmor keeps an unprivileged process out of user namespaces.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: sudo apt-get update && sudo apt-get install -y nftables socat
+      - run: sudo modprobe -a nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_fib_inet
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - run: python3 tests/run.py -- cargo build -p ours
+      - run: python3 tests/run.py -- cargo test -p ours-auto-nft -p ours-mod-tun --test netns --no-run
+      - run: >-
+          unshare -rn sh -c 'ip link set lo up &&
+          OURS_NETNS_TESTS=1 python3 tests/run.py -- cargo test --offline -p ours-auto-nft -p ours-mod-tun --test netns -- --ignored --test-threads 1'
+      - run: |
+          for scenario in tun wireguard inbound auto-nft; do
+            OURS_BIN=target/debug/ours python3 tests/run.py -- sh "tests/e2e/netns/$scenario.sh"
+          done
 
   # rust-version in Cargo.toml is a promise: the oldest Rust that builds the tree. While it is the
   # pinned toolchain, `check` keeps it and this job builds nothing; deny.yml checks the newest stable.
@@ -455,6 +488,42 @@ jobs:
         with:
           name: fuzz-artifacts-${{ matrix.shard }}
           path: '**/fuzz/artifacts/'
+
+  # A release checks itself against the references on loopback: sing-box (VLESS with its
+  # transports and multiplexing, the later protocols) and Xray (VLESS with mux.cool), at the
+  # versions e2e pins. A release build: a debug one trips debug assertions of quinn.
+  interop:
+    name: interop
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: python3 tests/run.py -- cargo build -p ours --release
+      - name: Take the references
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/bin"
+          image=$(sed -n 's|^COPY --from=\(ghcr.io/sagernet/sing-box[^ ]*\).*|\1|p' tests/e2e/Dockerfile)
+          docker create --name sing-box "$image" >/dev/null
+          docker cp sing-box:/usr/local/bin/sing-box "$RUNNER_TEMP/bin/sing-box"
+          version=$(sed -n 's/^ARG XRAY_VERSION=//p' tests/e2e/Dockerfile)
+          sum=$(sed -n 's/^ARG XRAY_SHA256=//p' tests/e2e/Dockerfile)
+          curl -fsSLo "$RUNNER_TEMP/xray.zip" "https://github.com/XTLS/Xray-core/releases/download/$version/Xray-linux-64.zip"
+          echo "$sum  $RUNNER_TEMP/xray.zip" | sha256sum -c -
+          unzip -o "$RUNNER_TEMP/xray.zip" xray -d "$RUNNER_TEMP/bin"
+      - working-directory: tests/interop
+        run: |
+          ours=$GITHUB_WORKSPACE/target/release/ours
+          python3 vless_singbox.py --ours "$ours" --sing-box "$RUNNER_TEMP/bin/sing-box"
+          python3 protocols_singbox.py --ours "$ours" --sing-box "$RUNNER_TEMP/bin/sing-box"
+          python3 vless_xray_mux.py --ours "$ours" --xray "$RUNNER_TEMP/bin/xray"
 
   # A skipped job counts as passed for branch protection, but a skipped matrix is not expanded:
   # a required check named `e2e (ours)` would stay pending, so `e2e ok` is the one to require.
