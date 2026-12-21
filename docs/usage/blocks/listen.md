@@ -83,6 +83,11 @@ limit is taken, the inbound does not accept new connections; they wait in the ke
 inbound across all shards. No limit by default. A reasonable value is several hundred to several
 thousand, depending on how many clients connect at once.
 
+On QUIC inbounds (`hysteria`, `hysteria2`, `tuic`) `limit` counts QUIC handshakes, per shard,
+and is 256 when not set. Past half of it a client whose address is not yet validated gets a Retry,
+which costs the server no state; at the limit a new connection is refused. This is quic-go's
+behaviour.
+
 `direct`, `redirect` and `tproxy` do not wait for a first request: the block has no effect on
 them. AnyTLS is additionally limited by its own 15 s, and ShadowTLS v1 by the handshake server to
 which it proxies the connection right away.
