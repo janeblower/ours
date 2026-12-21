@@ -1031,3 +1031,77 @@ async fn trailers_end_a_side_and_reach_the_peer() {
         .unwrap();
     serving.await.unwrap();
 }
+
+/// A peer that sends frames the server answers with RST_STREAM and never reads: the replies
+/// queued while the server's writes stall stay bounded, and the connection ends with
+/// ENHANCE_YOUR_CALM.
+#[tokio::test]
+async fn a_peer_that_does_not_read_its_resets_is_cut_off() {
+    type FrameFor = fn(u32) -> Vec<u8>;
+    let cases: [(&str, FrameFor); 2] = [
+        ("PRIORITY of length 0", |_| {
+            let mut out = Vec::new();
+            put_frame(&mut out, frame::PRIORITY, 0, 1, &[]);
+            out
+        }),
+        ("HEADERS that are no request", |index| {
+            let mut out = Vec::new();
+            put_frame(
+                &mut out,
+                frame::HEADERS,
+                frame::END_HEADERS | frame::END_STREAM,
+                2 * index + 1,
+                &[],
+            );
+            out
+        }),
+    ];
+    const FRAMES: u32 = 100_000;
+    for (case, frame_for) in cases {
+        let (mut c, s) = tokio::io::duplex(4096);
+        tokio::spawn(async move {
+            let mut connection = server::handshake(s, Config::default());
+            while connection.accept().await.is_some() {}
+        });
+        let mut flood = frame::PREFACE.to_vec();
+        put_frame(&mut flood, frame::SETTINGS, 0, 0, &[]);
+        for index in 0..FRAMES {
+            flood.extend_from_slice(&frame_for(index));
+        }
+        // The server stops reading once it gives up on the peer.
+        for chunk in flood.chunks(4096) {
+            let write = c.write_all(chunk);
+            if tokio::time::timeout(Duration::from_millis(500), write)
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        let mut resets = 0;
+        let goaway = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let mut head = [0; HEADER_LEN];
+                c.read_exact(&mut head).await.ok()?;
+                let head = Head::parse(&head);
+                let mut payload = vec![0; head.len as usize];
+                c.read_exact(&mut payload).await.ok()?;
+                match head.kind {
+                    frame::RST_STREAM => resets += 1,
+                    frame::GOAWAY => return frame::goaway(&payload).ok().map(|(_, r)| r),
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        assert_eq!(
+            goaway,
+            Ok(Some(Reason::ENHANCE_YOUR_CALM)),
+            "{case}: after {resets} RST_STREAM"
+        );
+        assert!(
+            resets <= 3 * 4096,
+            "{case}: {resets} RST_STREAM queued for {FRAMES} frames"
+        );
+    }
+}
