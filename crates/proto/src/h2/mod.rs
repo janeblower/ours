@@ -632,6 +632,8 @@ impl ServerTransport for Server {
                     stream.write_all(&GRPC_GO_SETTINGS).await?;
                     stream.flush().await?;
                     config.prior_settings = 1;
+                    // grpc-go announces no stream limit; streams past ours are refused unannounced.
+                    config.announce_max_concurrent_streams = false;
                     let mut preface = [0; 24];
                     stream.read_exact(&mut preface).await?;
                     preface.to_vec()

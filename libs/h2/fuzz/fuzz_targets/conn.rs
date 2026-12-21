@@ -537,6 +537,7 @@ fuzz_target!(|input: Input| {
         max_frame_size: frame::DEFAULT_MAX_FRAME_SIZE,
         max_concurrent_streams: u32::from(input.max_concurrent_streams),
         max_header_list_size: u32::from(input.max_header_list_size).max(1024),
+        ..Config::default()
     };
     let io = Pipe(Rc::clone(&peer));
     let side = if input.client {
