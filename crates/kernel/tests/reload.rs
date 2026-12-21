@@ -526,6 +526,18 @@ async fn an_inbound_that_fails_to_open_brings_back_the_ones_it_replaced() {
 }
 
 #[tokio::test]
+async fn a_preview_opens_no_cache_file() {
+    let path = std::env::temp_dir().join(format!("ours-preview-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let test = Test::start(&config("pcache", "a", "", "", "")).await;
+    let cache = format!(r#", "cache": {{"path": "{}"}}"#, path.display());
+    test.instance
+        .preview_reload(&options(&config("pcache", "a", &cache, "", "")), &REGISTRY)
+        .unwrap();
+    assert!(!path.exists(), "the preview created {}", path.display());
+}
+
+#[tokio::test]
 async fn the_cache_file_moves_with_its_options_and_keeps_its_lock() {
     let path = std::env::temp_dir().join(format!("ours-reload-cache-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);

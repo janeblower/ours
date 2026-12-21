@@ -267,7 +267,8 @@ impl Instance {
         config: &Config,
         modules: &Modules,
     ) -> Result<(Plan, ConnectionImpact), String> {
-        let built = build(config, modules, Some(self), &self.units, &self.own, false)?;
+        // Checking mode: a preview opens no files a configuration names, as `check` opens none.
+        let built = build(config, modules, Some(self), &self.units, &self.own, true)?;
         let impact = self.dispatcher.preview(&built.routing);
         Ok((built.plan, impact))
     }
@@ -386,6 +387,7 @@ impl Instance {
                 .inbounds
                 .iter()
                 .find(|previous| previous.id == started.id)
+                && Arc::ptr_eq(&previous.inbound, &started.inbound)
                 && previous.blocks != *blocks
             {
                 previous.inbound.hot_changed(blocks);
