@@ -41,6 +41,10 @@ fn h2_config() -> ours_h2::Config {
 /// server, which sing-box answers through, allows as many. Each one waits for its protocol header.
 const SERVER_STREAMS: u32 = 250;
 
+/// grpc-go's first SETTINGS with its defaults: only SETTINGS_MAX_FRAME_SIZE 16384, no
+/// connection WINDOW_UPDATE.
+const GRPC_GO_SETTINGS: [u8; 15] = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0x40, 0];
+
 /// Validated HTTP camouflage parameters.
 #[derive(Clone)]
 pub struct Options {
@@ -616,24 +620,36 @@ impl ServerTransport for Server {
     ) -> BoxFuture<'a, io::Result<Incoming>> {
         Box::pin(async move {
             tokio::time::timeout(self.setup.handshake_timeout, async move {
-                let mut first = [0u8; 3];
-                stream.read_exact(&mut first).await?;
-                let mut prefix = first.to_vec();
-                if &first == b"PRI" {
-                    let mut rest = [0; 21];
-                    stream.read_exact(&mut rest).await?;
-                    prefix.extend_from_slice(&rest);
-                }
+                let mut config = h2_config();
+                let prefix = if self.options.grpc {
+                    // grpc-go writes its settings on accepting, then reads the whole preface and
+                    // closes on anything else (`http2_server.go`, `NewServerTransport`).
+                    stream.write_all(&GRPC_GO_SETTINGS).await?;
+                    stream.flush().await?;
+                    config.prior_settings = 1;
+                    // grpc-go announces no stream limit; streams past ours are refused unannounced.
+                    config.announce_max_concurrent_streams = false;
+                    let mut preface = [0; 24];
+                    stream.read_exact(&mut preface).await?;
+                    preface.to_vec()
+                } else {
+                    let mut first = [0u8; 3];
+                    stream.read_exact(&mut first).await?;
+                    let mut prefix = first.to_vec();
+                    if &first == b"PRI" {
+                        let mut rest = [0; 21];
+                        stream.read_exact(&mut rest).await?;
+                        prefix.extend_from_slice(&rest);
+                    }
+                    prefix
+                };
                 let is_h2 = prefix == b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
                 let stream = Prefixed::wrap(stream, prefix);
                 if !is_h2 {
                     if self.options.grpc {return Err(bad("gRPC requires HTTP/2"));}
                     return Ok(Incoming::single(self.accept_h1(stream, peer).await?));
                 }
-                let config = ours_h2::Config {
-                    max_concurrent_streams: SERVER_STREAMS,
-                    ..h2_config()
-                };
+                config.max_concurrent_streams = SERVER_STREAMS;
                 let mut connection = ours_h2::server::handshake(H2Io(stream), config);
                 let (tx, receiver) = tokio::sync::mpsc::channel(32);
                 let (guard, mut stopped) = Driver::channel();

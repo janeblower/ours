@@ -55,6 +55,7 @@ pub struct VlessInbound {
     #[cfg(feature = "vlessenc")]
     encryption: Option<Arc<ours_vlessenc::Server>>,
     transport: Option<Arc<dyn ours_transport_api::ServerTransport>>,
+    enforce_alpn: bool,
     udp_timeout: Duration,
     #[cfg(feature = "mux")]
     multiplex: Option<Arc<dyn ours_api::mux::MuxServer>>,
@@ -196,6 +197,9 @@ pub fn build(
         tls,
         #[cfg(feature = "vlessenc")]
         encryption: ours_vlessenc::Server::new(&options.decryption)?.map(Arc::new),
+        enforce_alpn: tls_options.as_ref().is_some_and(|tls| {
+            ours_proto::decoy::enforces_alpn(transport.as_ref().map(|t| t.kind()), tls)
+        }),
         transport,
         udp_timeout: udp_timeout.map_or(UDP_TIMEOUT, Duration::from_nanos),
         #[cfg(feature = "mux")]
@@ -349,6 +353,7 @@ impl VlessInbound {
             #[cfg(feature = "vlessenc")]
             encryption: self.encryption.clone(),
             transport: self.transport.clone(),
+            enforce_alpn: self.enforce_alpn,
             udp_timeout: self.udp_timeout,
             #[cfg(feature = "mux")]
             multiplex: self.multiplex.clone(),
@@ -372,6 +377,8 @@ struct Shared {
     #[cfg(feature = "vlessenc")]
     encryption: Option<Arc<ours_vlessenc::Server>>,
     transport: Option<Arc<dyn ours_transport_api::ServerTransport>>,
+    /// A TLS connection that agreed on no ALPN is closed before the transport sees it.
+    enforce_alpn: bool,
     udp_timeout: Duration,
     dispatcher: Arc<dyn Dispatch>,
     options: SocketOptions,
@@ -437,6 +444,13 @@ async fn serve(stream: Stream, source: SocketAddr, shared: Arc<Shared>) -> io::R
         }
         (stream, None) => Conn::from(stream),
     };
+    if shared.enforce_alpn && peer.alpn.is_empty() {
+        ours_proto::decoy::close(conn.into_stream()).await;
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "gRPC: no ALPN agreed",
+        ));
+    }
     if let Some(transport) = &shared.transport {
         let incoming =
             listen::handshake(transport.accept_session(conn.into_stream(), source)).await?;

@@ -24,6 +24,7 @@ v1.14.4.
 | `utls.fingerprint: randomized` | **different**: one of the real Chrome versions (133 or 131), chosen once per process; in sing-box — uTLS's generator with a random set of ciphers and extensions, also once per process | `libs/tls13/src/presets.rs` | — (a random set distinguishes the client from any browser) |
 | uTLS after the ClientHello: TLS 1.2, PSK resumption | **no**: a server with TLS 1.2 gets `protocol_version`, tickets are dropped; the limitations are listed in `docs/usage/blocks/tls.md` | `libs/tls13/src/handshake.rs`, `conn.rs` | PSK — do; presets — update to the current uTLS versions |
 | `utls.fingerprint: firefox` | **different**: Firefox 148 with `X25519MLKEM768`, as in Xray's uTLS, not metacubex/utls's Firefox 120 | `libs/tls13/src/presets.rs` | — (Xray's REALITY server rejects a ClientHello without the hybrid) |
+| REALITY server: a visitor passed through to `dest` | **different**: up to 256 at once per inbound in tasks of their own, past that — within the handshake, under its deadline and `max_handshakes`; let go after 5 minutes without a byte either way and when the inbound stops or a reload replaces it (Xray has none of these limits) | `libs/tls13/src/server.rs` | — (unbounded tasks a stranger opens) |
 
 Beyond the reference: `verify_names`, `certificate_sha256` on an outbound (from Xray's `verifyPeerCertByName`,
 `pinnedPeerCertSha256`) and the REALITY ML-DSA-65 signature

@@ -840,6 +840,51 @@ async fn a_prober_offering_h2_gets_http2() {
     pair.server.close(&pair._runtime).await;
 }
 
+/// Over gRPC the server closes a connection that agreed on no ALPN without a byte, as grpc-go
+/// does; one that agreed on `h2` gets grpc-go's SETTINGS.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_closes_without_alpn_as_grpc_go_does() {
+    let transport = r#""transport": {"grpc": {"service_name": "trojan"}},"#;
+    let pair = pair_transport(
+        &REGISTRY,
+        r#"{"name":"alice","password":"password"}"#,
+        PASSWORD,
+        transport,
+    )
+    .await;
+    for version in ["1.3", "1.2"] {
+        for (offer, greeted) in [
+            (&["http/1.1"][..], false),
+            (&[][..], false),
+            (&["h2"][..], true),
+        ] {
+            let mut probe = prober_with(pair.port, offer, version).await;
+            let mut read = Vec::new();
+            let reading = async {
+                if greeted {
+                    read.resize(9, 0);
+                    probe.read_exact(&mut read).await.map(|_| ())
+                } else {
+                    probe.read_to_end(&mut read).await.map(|_| ())
+                }
+            };
+            let answer = tokio::time::timeout(Duration::from_secs(5), reading)
+                .await
+                .expect("the server neither answers nor closes");
+            let expected = if greeted {
+                read[3] == 4
+            } else {
+                read.is_empty()
+            };
+            assert!(
+                answer.is_ok() && expected,
+                "TLS {version}, offered {offer:?}: read {read:?} ({answer:?})"
+            );
+        }
+    }
+    pair.server.close(&pair._runtime).await;
+}
+
 fn context<'a>(
     dns: &'a Arc<ours_api::DnsCell>,
     services: &'a ours_api::Services,

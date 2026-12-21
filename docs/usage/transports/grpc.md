@@ -13,7 +13,8 @@ messages; the client sends `Tun` and does not compress.
 The outbound's streams go in HTTP/2 sessions with the server, laid out as `session_mode` says.
 HTTP/2 is required: with TLS by ALPN `h2`, without TLS as unencrypted HTTP/2 (prior knowledge);
 the server rejects an HTTP/1.1 request. The server allows a client 250 open streams per
-connection, as sing-box's gRPC lite server (Go's HTTP/2 server) does.
+connection, as sing-box's gRPC lite server (Go's HTTP/2 server) does, but like grpc-go does not
+announce the limit: a stream past it is refused.
 
 ## Fields
 

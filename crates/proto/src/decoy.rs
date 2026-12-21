@@ -68,6 +68,13 @@ pub fn offer_alpn(tls: &mut InboundTLSOptions, fallbacks: bool) {
     }
 }
 
+/// Whether a TLS connection that agreed on no ALPN is closed before the transport of `kind` sees
+/// it, as grpc-go closes it (`GRPC_ENFORCE_ALPN_ENABLED`, on by default). REALITY agrees on none,
+/// and Xray's gRPC under it does not check.
+pub fn enforces_alpn(kind: Option<&str>, tls: &InboundTLSOptions) -> bool {
+    kind == Some("grpc") && answers(tls, false)
+}
+
 fn answers(tls: &InboundTLSOptions, fallbacks: bool) -> bool {
     let reality = tls.reality.as_ref().is_some_and(|reality| reality.enabled);
     tls.enabled && !reality && !fallbacks
@@ -189,6 +196,7 @@ fn h2_config() -> ours_h2::Config {
         max_frame_size: 1 << 20,
         max_concurrent_streams: 250,
         max_header_list_size: (1 << 20) + 320,
+        ..ours_h2::Config::default()
     }
 }
 

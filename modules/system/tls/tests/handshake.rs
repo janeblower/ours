@@ -358,6 +358,82 @@ async fn alpn_is_agreed() {
     assert_eq!(alpn.as_deref(), Some(&b"http/1.1"[..]));
 }
 
+/// The protocol a handshake agrees on, as both ends see it, over a pipe or, for the path
+/// protocols take, over TCP; `None` if it fails.
+async fn agreed(client: &Client, server: &Server, tcp: bool) -> Option<Option<Vec<u8>>> {
+    // Each end keeps its stream until both are done, so the server's tickets are not written
+    // to a closed pipe.
+    let (served, connected) = if tcp {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let serving = async {
+            let (tcp, _) = listener.accept().await?;
+            let (stream, _) = server.accept_tcp(tcp, false).await?;
+            Ok::<_, std::io::Error>((stream.alpn_protocol().map(<[u8]>::to_vec), stream))
+        };
+        let connecting = async {
+            let tcp = tokio::net::TcpStream::connect(address).await?;
+            let stream = client.connect(tcp).await?;
+            Ok::<_, std::io::Error>((stream.alpn_protocol().map(<[u8]>::to_vec), stream))
+        };
+        let (served, connected) = tokio::join!(serving, connecting);
+        (served.ok().map(|s| s.0), connected.ok().map(|s| s.0))
+    } else {
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let serving = async {
+            let stream = server.accept(far).await?;
+            Ok::<_, std::io::Error>((stream.alpn_protocol().map(<[u8]>::to_vec), stream))
+        };
+        let connecting = async {
+            let stream = client.connect(near).await?;
+            Ok::<_, std::io::Error>((stream.alpn_protocol().map(<[u8]>::to_vec), stream))
+        };
+        let (served, connected) = tokio::join!(serving, connecting);
+        (served.ok().map(|s| s.0), connected.ok().map(|s| s.0))
+    };
+    let served = served?;
+    assert_eq!(Some(&served), connected.as_ref(), "both ends agree");
+    Some(served)
+}
+
+/// ALPN is agreed as Go's `negotiateALPN` does: a client offering `http/1.1` to a server with
+/// `h2` and nothing in common gets in without ALPN; any other client with nothing in common
+/// is refused.
+#[tokio::test]
+async fn alpn_falls_back_as_go_does() {
+    let cases = [
+        (&["h2"][..], &["http/1.1"][..], Some(None)),
+        (&["h2"][..], &["h3", "http/1.1"][..], Some(None)),
+        (&["h2"][..], &["http/1.1", "h2"][..], Some(Some("h2"))),
+        (&["h2"][..], &["h3"][..], None),
+        (&["h2"][..], &[][..], Some(None)),
+        (&["http/1.1"][..], &["h2"][..], None),
+        (
+            &["h2", "http/1.1"][..],
+            &["http/1.1"][..],
+            Some(Some("http/1.1")),
+        ),
+    ];
+    for (ours, theirs, expected) in cases {
+        let mut server_options = server_options();
+        server_options.alpn = Listable(ours.iter().map(|p| p.to_string()).collect());
+        let server = Server::new(&server_options).unwrap();
+        for version in ["1.2", "1.3"] {
+            let mut options = client_options("example.com");
+            options.max_version = version.to_string();
+            options.alpn = Listable(theirs.iter().map(|p| p.to_string()).collect());
+            let client = Client::new(&options, "", &store(None)).unwrap();
+            for tcp in [false, true] {
+                assert_eq!(
+                    agreed(&client, &server, tcp).await,
+                    expected.map(|alpn| alpn.map(|alpn| alpn.as_bytes().to_vec())),
+                    "server {ours:?}, client {theirs:?}, TLS {version}, over TCP {tcp}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn versions_limit_the_handshake() {
     let mut tls13 = server_options();

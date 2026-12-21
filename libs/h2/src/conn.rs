@@ -26,8 +26,13 @@ pub struct Config {
     pub max_frame_size: u32,
     /// Streams the peer may have open at once (SETTINGS_MAX_CONCURRENT_STREAMS).
     pub max_concurrent_streams: u32,
+    /// Whether a server announces `max_concurrent_streams` or only refuses streams past it.
+    pub announce_max_concurrent_streams: bool,
     /// The largest header list taken (SETTINGS_MAX_HEADER_LIST_SIZE).
     pub max_header_list_size: u32,
+    /// SETTINGS frames written on the connection before it was handed over: their
+    /// acknowledgements come first and do not stand for this side's own settings.
+    pub prior_settings: u32,
 }
 
 impl Default for Config {
@@ -37,7 +42,9 @@ impl Default for Config {
             connection_window: 1024 * 1024,
             max_frame_size: 64 * 1024,
             max_concurrent_streams: 256,
+            announce_max_concurrent_streams: true,
             max_header_list_size: 64 * 1024,
+            prior_settings: 0,
         }
     }
 }
@@ -1064,6 +1071,10 @@ impl State {
     }
 
     fn on_settings_ack(&mut self) {
+        if self.config.prior_settings > 0 {
+            self.config.prior_settings -= 1;
+            return;
+        }
         if std::mem::replace(&mut self.acked, true) {
             return;
         }
@@ -1406,7 +1417,9 @@ impl<T: crate::Io> Driver<T> {
         }
         Settings {
             enable_push: client.then_some(0),
-            max_concurrent_streams: (!client && config.max_concurrent_streams < u32::MAX)
+            max_concurrent_streams: (!client
+                && config.announce_max_concurrent_streams
+                && config.max_concurrent_streams < u32::MAX)
                 .then_some(config.max_concurrent_streams),
             initial_window_size: Some(state.initial_window()),
             max_frame_size: Some(config.max_frame_size),
