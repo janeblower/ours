@@ -30,9 +30,13 @@ pub struct Config {
     pub announce_max_concurrent_streams: bool,
     /// The largest header list taken (SETTINGS_MAX_HEADER_LIST_SIZE).
     pub max_header_list_size: u32,
-    /// SETTINGS frames written on the connection before it was handed over: their
-    /// acknowledgements come first and do not stand for this side's own settings.
-    pub prior_settings: u32,
+    /// This side's SETTINGS were written before the connection was handed over, saying what
+    /// this config does: the driver writes none of its own.
+    pub settings_written: bool,
+    /// Windows start at the default and grow as grpc-go's do: a PING times what arrives in a
+    /// round trip, and twice that, up to 16 MiB, becomes both the connection's window and
+    /// SETTINGS_INITIAL_WINDOW_SIZE. `connection_window` still bounds what streams are given.
+    pub estimate_window: bool,
 }
 
 impl Default for Config {
@@ -44,7 +48,8 @@ impl Default for Config {
             max_concurrent_streams: 256,
             announce_max_concurrent_streams: true,
             max_header_list_size: 64 * 1024,
-            prior_settings: 0,
+            settings_written: false,
+            estimate_window: false,
         }
     }
 }
@@ -53,8 +58,11 @@ impl Default for Config {
 /// frames this side allows.
 const CHUNK: usize = 128 * 1024;
 const CACHED_CHUNKS: usize = 64;
-/// DATA content smaller than this is copied out, so that it does not keep a batch alive.
-const COPY_BELOW: usize = 2048;
+/// DATA content, and any part of it from one batch, smaller than this is copied out, so that it
+/// does not keep a batch alive: what batches hold is then at most `CHUNK / COPY_BELOW` times
+/// the DATA held, which the windows bound. Below the 16 KiB a TLS record carries, so that DATA
+/// read through records stays where it was read.
+const COPY_BELOW: usize = CHUNK / 16;
 /// What a stream may have queued and not yet written before its writes wait.
 const SEND_BUFFER: usize = 256 * 1024;
 /// Frames queued and not written beyond which a peer provoking replies is refused.
@@ -70,16 +78,31 @@ const MAX_EMPTY_DATA: u32 = 1024;
 const MAX_IOV: usize = 64;
 /// How long a connection that is done waits for the peer to close it.
 const LINGER: Duration = Duration::from_secs(1);
+/// grpc-go's BDP estimation: its PING payload, the largest window it grows to, and how it
+/// weighs samples (`internal/transport/bdp_estimator.go`).
+const BDP_PING: [u8; 8] = [2, 4, 16, 16, 9, 14, 7, 7];
+const BDP_LIMIT: u32 = 16 << 20;
+const BDP_ALPHA: f64 = 0.9;
+const BDP_BETA: f64 = 0.66;
+
+#[derive(Default)]
+struct Bdp {
+    /// Bytes received since the PING was sent, while one is in flight.
+    sample: Option<u32>,
+    sent_at: Option<Instant>,
+    samples: u64,
+    rtt: f64,
+    bandwidth: f64,
+}
+
 /// The least window a stream is left with, however little of the connection's is free.
 const MIN_WINDOW: u32 = 16 * 1024;
 /// How long the sum of the windows of the streams in use serves before it is taken anew.
 const SURVEY: Duration = Duration::from_millis(10);
 
-fn take_chunk() -> Buf {
+fn chunks() -> &'static BufPool {
     static CHUNKS: OnceLock<BufPool> = OnceLock::new();
-    CHUNKS
-        .get_or_init(|| BufPool::new(CHUNK, 0, CACHED_CHUNKS))
-        .get()
+    CHUNKS.get_or_init(|| BufPool::new(CHUNK, 0, CACHED_CHUNKS))
 }
 
 /// A read batch shared by the slices of it handed out; back to the pool when the last goes.
@@ -272,6 +295,13 @@ pub(crate) struct State {
     waiters: VecDeque<u32>,
     recv_window: i64,
     recv_unacked: u32,
+    /// The connection's receive window as announced.
+    recv_limit: u32,
+    bdp: Option<Bdp>,
+    /// DATA held by streams and not yet read.
+    unread: usize,
+    /// Connection window received and not given back on receipt.
+    held_back: usize,
     /// The sum of the windows of the streams in use, and when the idle ones last left it.
     claimed: u64,
     surveyed: Option<Instant>,
@@ -318,6 +348,10 @@ impl State {
             waiters: VecDeque::new(),
             recv_window: i64::from(config.connection_window),
             recv_unacked: 0,
+            recv_limit: config.connection_window,
+            bdp: config.estimate_window.then(Bdp::default),
+            unread: 0,
+            held_back: 0,
             claimed: 0,
             surveyed: None,
             queue: VecDeque::new(),
@@ -580,6 +614,7 @@ impl State {
                 front.split_to(max)
             };
             slot.recv_len -= chunk.len();
+            self.unread -= chunk.len();
             self.release(id, chunk.len());
             return Poll::Ready(Ok(Some(chunk)));
         }
@@ -628,7 +663,7 @@ impl State {
             return;
         }
         slot.recv_unacked += n as u32;
-        if slot.recv_unacked < slot.recv_limit / 2 {
+        if slot.recv_unacked < slot.recv_limit / self.update_divisor() {
             return;
         }
         self.survey();
@@ -683,20 +718,125 @@ impl State {
         }
     }
 
+    /// Gives back connection window for `n` bytes consumed or dropped. With a window estimate
+    /// it was given back on receipt, unless held back while streams held too much unread.
     fn release_connection(&mut self, n: usize) {
+        if self.bdp.is_some() {
+            let n = n.min(self.held_back);
+            self.held_back -= n;
+            return self.credit_connection(n);
+        }
+        self.credit_connection(n);
+    }
+
+    fn credit_connection(&mut self, n: usize) {
         if n == 0 {
             return;
         }
         self.recv_unacked += n as u32;
         // Half the window at a time while there is plenty, and sooner once what is left of it
         // is less than what waits to be given back: unread streams may hold most of it.
-        if self.recv_unacked >= self.config.connection_window / 2
+        if self.recv_unacked >= self.recv_limit / self.update_divisor()
             || i64::from(self.recv_unacked) >= self.recv_window.max(i64::from(MIN_WINDOW))
         {
             let increment = std::mem::take(&mut self.recv_unacked);
             self.recv_window += i64::from(increment);
             self.small(|out| frame::put_window_update(out, 0, increment));
         }
+    }
+
+    /// Window is given back once this part of it is used: grpc-go waits for a quarter.
+    fn update_divisor(&self) -> u32 {
+        if self.bdp.is_some() { 4 } else { 2 }
+    }
+
+    /// Counts DATA received towards a window estimate, and starts one with a PING if none is
+    /// in flight, giving back the connection's window first as grpc-go does.
+    fn on_data_received(&mut self, n: u32) {
+        if self.bdp.is_none() {
+            return;
+        }
+        // grpc-go gives back the connection's window on receipt, so a stream nobody reads
+        // holds back no other; `connection_window` still bounds what all of them hold.
+        if self.unread < self.config.connection_window as usize {
+            self.credit_connection(n as usize);
+        } else {
+            self.held_back += n as usize;
+        }
+        let Some(bdp) = &mut self.bdp else {
+            return;
+        };
+        if self.config.stream_window >= BDP_LIMIT {
+            return;
+        }
+        if let Some(sample) = &mut bdp.sample {
+            *sample = sample.saturating_add(n);
+            return;
+        }
+        bdp.sample = Some(n);
+        bdp.sent_at = Some(Instant::now());
+        bdp.samples += 1;
+        let increment = std::mem::take(&mut self.recv_unacked);
+        if increment > 0 {
+            self.recv_window += i64::from(increment);
+            self.small(|out| frame::put_window_update(out, 0, increment));
+        }
+        self.small(|out| frame::put_ping(out, false, BDP_PING));
+    }
+
+    /// Ends a window estimate on the PING's acknowledgement and grows both windows to twice
+    /// what arrived in the round trip if it filled most of them and was the fastest yet.
+    fn on_bdp_pong(&mut self) {
+        let window = self.config.stream_window;
+        let Some(bdp) = &mut self.bdp else {
+            return;
+        };
+        let (Some(sample), Some(sent_at)) = (bdp.sample.take(), bdp.sent_at.take()) else {
+            return;
+        };
+        let rtt = sent_at.elapsed().as_secs_f64();
+        if bdp.samples < 10 {
+            bdp.rtt += (rtt - bdp.rtt) / bdp.samples as f64;
+        } else {
+            bdp.rtt += (rtt - bdp.rtt) * BDP_ALPHA;
+        }
+        let bandwidth = f64::from(sample) / (bdp.rtt * 1.5);
+        if bandwidth > bdp.bandwidth {
+            bdp.bandwidth = bandwidth;
+        }
+        if f64::from(sample) < BDP_BETA * f64::from(window)
+            || bandwidth != bdp.bandwidth
+            || window >= BDP_LIMIT
+        {
+            return;
+        }
+        let grown = sample.saturating_mul(2).min(BDP_LIMIT);
+        if grown <= window {
+            return;
+        }
+        let delta = grown - window;
+        self.config.stream_window = grown;
+        // The peer widens open streams by the change when it takes the SETTINGS (RFC 9113,
+        // section 6.9.2); before our first SETTINGS is acknowledged the ack applies it all.
+        if self.acked {
+            for slot in self.streams.values_mut() {
+                slot.recv_window += i64::from(delta);
+                slot.recv_limit += delta;
+            }
+        }
+        let increment = grown.saturating_sub(self.recv_limit);
+        self.recv_limit = self.recv_limit.max(grown);
+        if increment > 0 {
+            self.recv_window += i64::from(increment);
+            self.small(|out| frame::put_window_update(out, 0, increment));
+        }
+        self.small(|out| {
+            Settings {
+                initial_window_size: Some(grown),
+                ..Default::default()
+            }
+            .put(out)
+        });
     }
 
     /// Queues as much of `data` as the windows allow; ready once all of it is queued, and
@@ -1019,6 +1159,7 @@ impl State {
             if slot.open {
                 self.uncount(id);
             }
+            self.unread -= slot.recv_len;
             self.release_connection(slot.recv_len);
         }
         self.wake_driver();
@@ -1071,10 +1212,6 @@ impl State {
     }
 
     fn on_settings_ack(&mut self) {
-        if self.config.prior_settings > 0 {
-            self.config.prior_settings -= 1;
-            return;
-        }
         if std::mem::replace(&mut self.acked, true) {
             return;
         }
@@ -1195,6 +1332,9 @@ impl State {
     }
 
     fn on_pong(&mut self, opaque: [u8; 8]) {
+        if opaque == BDP_PING {
+            return self.on_bdp_pong();
+        }
         if let Some((sent, acked)) = &mut self.ping
             && *sent == opaque
         {
@@ -1408,30 +1548,41 @@ impl<T: crate::Io> Driver<T> {
         config.connection_window = config
             .connection_window
             .clamp(frame::DEFAULT_WINDOW, frame::MAX_WINDOW);
+        if config.estimate_window {
+            config.stream_window = frame::DEFAULT_WINDOW;
+        }
         let mut state = State::new(client, config);
+        if config.estimate_window {
+            state.recv_window = i64::from(frame::DEFAULT_WINDOW);
+            state.recv_limit = frame::DEFAULT_WINDOW;
+        }
         state.records = io.record_room();
         let records = state.records.is_some();
         let mut first = Vec::new();
         if client {
             first.extend_from_slice(frame::PREFACE);
         }
-        Settings {
-            enable_push: client.then_some(0),
-            max_concurrent_streams: (!client
-                && config.announce_max_concurrent_streams
-                && config.max_concurrent_streams < u32::MAX)
-                .then_some(config.max_concurrent_streams),
-            initial_window_size: Some(state.initial_window()),
-            max_frame_size: Some(config.max_frame_size),
-            max_header_list_size: Some(config.max_header_list_size),
-            ..Default::default()
+        if !config.settings_written {
+            Settings {
+                enable_push: client.then_some(0),
+                max_concurrent_streams: (!client
+                    && config.announce_max_concurrent_streams
+                    && config.max_concurrent_streams < u32::MAX)
+                    .then_some(config.max_concurrent_streams),
+                initial_window_size: Some(state.initial_window()),
+                max_frame_size: Some(config.max_frame_size),
+                max_header_list_size: Some(config.max_header_list_size),
+                ..Default::default()
+            }
+            .put(&mut first);
         }
-        .put(&mut first);
-        let increment = config.connection_window - frame::DEFAULT_WINDOW;
+        let increment = state.recv_limit - frame::DEFAULT_WINDOW;
         if increment > 0 {
             frame::put_window_update(&mut first, 0, increment);
         }
-        state.queue.push_back(Out::Block(first.into()));
+        if !first.is_empty() {
+            state.queue.push_back(Out::Block(first.into()));
+        }
         let vectored = io.is_write_vectored();
         Driver {
             io,
@@ -1558,7 +1709,7 @@ impl<T: crate::Io> Driver<T> {
     }
 
     fn poll_read_batch(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        let mut chunk = take_chunk();
+        let mut chunk = chunks().get();
         let data = chunk.spare_mut();
         let mut filled = 0;
         let mut failure = None;
@@ -1822,6 +1973,7 @@ impl<T: crate::Io> Driver<T> {
             return Err(Reason::FLOW_CONTROL_ERROR);
         }
         state.recv_window -= total as i64;
+        state.on_data_received(head.len);
         let (start, end) = if head.flags & frame::PADDED != 0 {
             let pad = usize::from(
                 *segments
@@ -1888,9 +2040,16 @@ impl<T: crate::Io> Driver<T> {
                 for_each_part(segments, start, end, |part| copy.extend_from_slice(part));
                 slot.recv.push_back(copy.freeze());
             } else {
-                for_each_slice(segments, start, end, |part| slot.recv.push_back(part));
+                for_each_slice(segments, start, end, |part| {
+                    slot.recv.push_back(if part.len() < COPY_BELOW {
+                        Bytes::copy_from_slice(&part)
+                    } else {
+                        part
+                    })
+                });
             }
             slot.recv_len += len;
+            state.unread += len;
             slot.fresh = true;
             if slot.counted == 0 {
                 slot.counted = slot.recv_limit;
@@ -2061,5 +2220,95 @@ fn for_each_slice(segments: &[Bytes], start: usize, end: usize, mut f: impl FnMu
             f(segment.slice(from - at..to - at));
         }
         at += segment.len();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Config, server};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn put(out: &mut Vec<u8>, kind: u8, flags: u8, stream: u32, payload: &[u8]) {
+        let len = payload.len() as u32;
+        Head {
+            len,
+            kind,
+            flags,
+            stream,
+        }
+        .put(out);
+        out.extend_from_slice(payload);
+    }
+
+    /// DATA a peer sends in reads of their own, to streams nobody reads, keeps no more batches
+    /// alive than its share of them.
+    #[tokio::test]
+    async fn unread_data_holds_batches_in_proportion() {
+        const FRAME: usize = 4096;
+        const STREAMS: u32 = 4;
+        const FRAMES: usize = 60;
+        // A pipe no bigger than one frame: each is read on its own, into a batch of its own.
+        let (c, s) = tokio::io::duplex(HEADER_LEN + FRAME);
+        let held = tokio::spawn(async move {
+            let mut connection = server::handshake(s, Config::default());
+            let mut held = Vec::new();
+            while let Some(Ok((_, stream))) = connection.accept().await {
+                held.push(stream);
+            }
+        });
+        let (mut r, mut w) = tokio::io::split(c);
+        let mut start = frame::PREFACE.to_vec();
+        put(&mut start, frame::SETTINGS, 0, 0, &[]);
+        frame::put_settings_ack(&mut start);
+        for n in 0..STREAMS {
+            let mut block = Vec::new();
+            for (name, value) in [(":method", "POST"), (":scheme", "https")]
+                .into_iter()
+                .chain([(":authority", "a"), (":path", "/")])
+            {
+                hpack::encode(name.as_bytes(), value.as_bytes(), &mut block);
+            }
+            put(
+                &mut start,
+                frame::HEADERS,
+                frame::END_HEADERS,
+                1 + 2 * n,
+                &block,
+            );
+        }
+        let drain = tokio::spawn(async move {
+            let mut sink = vec![0; 4096];
+            while r.read(&mut sink).await.is_ok_and(|n| n > 0) {}
+        });
+        for piece in start.chunks(HEADER_LEN + FRAME) {
+            w.write_all(piece).await.unwrap();
+        }
+        let before = chunks().in_use();
+        let mut data = Vec::new();
+        for i in 0..FRAMES * STREAMS as usize {
+            data.clear();
+            put(
+                &mut data,
+                frame::DATA,
+                0,
+                1 + 2 * (i as u32 % STREAMS),
+                &[7; FRAME],
+            );
+            w.write_all(&data).await.unwrap();
+        }
+        // The last frame is read once the pipe has room for another.
+        let mut ping = Vec::new();
+        put(&mut ping, frame::PING, 0, 0, &[0; 8]);
+        w.write_all(&ping).await.unwrap();
+        tokio::task::yield_now().await;
+        let kept = chunks().in_use().saturating_sub(before);
+        let sent = FRAME * FRAMES * STREAMS as usize;
+        assert!(
+            kept * CHUNK <= 16 * sent,
+            "{kept} batches of {CHUNK} bytes kept for {sent} bytes of unread DATA"
+        );
+        held.abort();
+        drain.abort();
     }
 }

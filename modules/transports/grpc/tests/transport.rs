@@ -375,6 +375,43 @@ async fn the_server_greets_and_closes_on_http1_as_grpc_go_does() {
     .unwrap();
 }
 
+/// The bytes grpc-go v1.84's server sends at the start of an HTTP/2 connection: its one
+/// SETTINGS, and the ACK of the client's, with no WINDOW_UPDATE or SETTINGS of our own.
+#[tokio::test]
+async fn the_server_starts_with_the_bytes_grpc_go_sends() {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let server = options::server(&Config::default(), &Setup::default()).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
+        let (mut c, s) = (c.unwrap(), Stream::Tcp(s.unwrap().0));
+        tokio::spawn(async move {
+            let _incoming = server
+                .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                .await;
+            std::future::pending::<()>().await;
+        });
+        let mut start = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        start.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 4, 1, 0, 0, 0, 0]);
+        c.write_all(&start).await.unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0; 64];
+        while let Ok(Ok(n @ 1..)) =
+            tokio::time::timeout(Duration::from_millis(300), c.read(&mut buf)).await
+        {
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(
+            got,
+            [
+                0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0x40, 0, //
+                0, 0, 0, 4, 1, 0, 0, 0, 0,
+            ]
+        );
+    })
+    .await
+    .unwrap();
+}
+
 /// Like grpc-go, the server announces no stream limit, yet refuses a 251st open stream.
 #[tokio::test]
 async fn the_server_refuses_streams_past_250_unannounced() {

@@ -1105,3 +1105,85 @@ async fn a_peer_that_does_not_read_its_resets_is_cut_off() {
         );
     }
 }
+
+async fn read_frame(c: &mut TcpStream) -> RawFrame {
+    let mut head = [0; HEADER_LEN];
+    c.read_exact(&mut head).await.unwrap();
+    let head = Head::parse(&head);
+    let mut payload = vec![0; head.len as usize];
+    c.read_exact(&mut payload).await.unwrap();
+    (head.kind, head.flags, head.stream, payload)
+}
+
+/// With a window estimate the server sends what grpc-go v1.84 does, frame for frame: nothing
+/// but the ACK at the start, the connection's window back on receipt with a quarter used, a
+/// BDP PING on the first DATA, and on its ACK twice the sample as both windows.
+#[tokio::test]
+async fn a_window_estimate_grows_the_windows_as_grpc_go_does() {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let (mut c, s) = tcp_pair().await;
+        tokio::spawn(async move {
+            let config = Config {
+                settings_written: true,
+                estimate_window: true,
+                max_frame_size: 16384,
+                ..Config::default()
+            };
+            let mut connection = server::handshake(s, config);
+            let mut held = Vec::new();
+            while let Some(Ok((_, stream))) = connection.accept().await {
+                held.push(stream);
+            }
+        });
+        let mut out = frame::PREFACE.to_vec();
+        put_frame(&mut out, frame::SETTINGS, 0, 0, &[]);
+        put_frame(&mut out, frame::SETTINGS, frame::ACK, 0, &[]);
+        c.write_all(&out).await.unwrap();
+        assert_eq!(
+            read_frame(&mut c).await,
+            (frame::SETTINGS, frame::ACK, 0, vec![])
+        );
+        let mut out = Vec::new();
+        put_frame(
+            &mut out,
+            frame::HEADERS,
+            frame::END_HEADERS,
+            1,
+            &request_block("/svc/Tun", &[]),
+        );
+        for _ in 0..4 {
+            put_frame(&mut out, frame::DATA, 0, 1, &[0; 15000]);
+        }
+        c.write_all(&out).await.unwrap();
+        let bdp_ping = vec![2, 4, 16, 16, 9, 14, 7, 7];
+        let update = |n: u32| (frame::WINDOW_UPDATE, 0, 0, n.to_be_bytes().to_vec());
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            got.push(read_frame(&mut c).await);
+        }
+        assert_eq!(
+            got,
+            [
+                update(15000),
+                (frame::PING, 0, 0, bdp_ping.clone()),
+                update(30000)
+            ]
+        );
+        let mut out = Vec::new();
+        put_frame(&mut out, frame::PING, frame::ACK, 0, &bdp_ping);
+        c.write_all(&out).await.unwrap();
+        let mut got = Vec::new();
+        for _ in 0..2 {
+            got.push(read_frame(&mut c).await);
+        }
+        assert_eq!(
+            got,
+            [
+                update(54465),
+                (frame::SETTINGS, 0, 0, vec![0, 4, 0, 1, 0xd4, 0xc0])
+            ]
+        );
+    })
+    .await
+    .unwrap();
+}

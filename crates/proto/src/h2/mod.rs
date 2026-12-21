@@ -41,7 +41,7 @@ fn h2_config() -> ours_h2::Config {
 /// server, which sing-box answers through, allows as many. Each one waits for its protocol header.
 const SERVER_STREAMS: u32 = 250;
 
-/// grpc-go's first SETTINGS with its defaults: only SETTINGS_MAX_FRAME_SIZE 16384, no
+/// grpc-go's only SETTINGS at the start with its defaults: SETTINGS_MAX_FRAME_SIZE 16384, no
 /// connection WINDOW_UPDATE.
 const GRPC_GO_SETTINGS: [u8; 15] = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0x40, 0];
 
@@ -626,7 +626,10 @@ impl ServerTransport for Server {
                     // closes on anything else (`http2_server.go`, `NewServerTransport`).
                     stream.write_all(&GRPC_GO_SETTINGS).await?;
                     stream.flush().await?;
-                    config.prior_settings = 1;
+                    // That SETTINGS is all grpc-go sends: windows at the default, grown by BDP.
+                    config.settings_written = true;
+                    config.estimate_window = true;
+                    config.max_frame_size = 16 * 1024;
                     // grpc-go announces no stream limit; streams past ours are refused unannounced.
                     config.announce_max_concurrent_streams = false;
                     let mut preface = [0; 24];
