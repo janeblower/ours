@@ -93,7 +93,8 @@ jobs:
         with:
           path: out
           merge-multiple: true
-      - run: cp LICENSE build.toml out/ && (cd out && sha256sum ours-* > SHA256SUMS)
+      # The service files go with the binary they were written for: install.sh takes them from here.
+      - run: cp LICENSE build.toml dist/systemd/ours.service dist/openwrt/ours.init out/ && (cd out && sha256sum ours-* ours.service ours.init > SHA256SUMS)
       - if: github.ref_type == 'tag'
         run: gh release create "$TAG" --draft --verify-tag --generate-notes out/*
       - if: github.ref_type != 'tag'

@@ -12,6 +12,8 @@ start_service() {
 	procd_open_instance
 	procd_set_param command "$PROG" run -c "$CONF"
 	procd_set_param respawn 0 2 0
+	# ours takes up to 10 s to close; procd's default 5 s would SIGKILL it halfway.
+	procd_set_param term_timeout 15
 	# procd ignores a single value: it wants "soft hard".
 	procd_set_param limits nofile="1048576 1048576"
 	procd_set_param stdout 1

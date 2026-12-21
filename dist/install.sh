@@ -1,5 +1,6 @@
 #!/bin/sh
 # Interactive installer for ours: curl -fsSL https://janeblower.github.io/ours/install.sh | sh
+# The body is a function called on the last line: a download cut short runs nothing.
 set -eu
 
 REPO=janeblower/ours
@@ -18,13 +19,15 @@ Usage: install.sh [options]
   --bin PATH        binary path
   --conf-dir DIR    configuration directory (default /etc/ours)
   --no-service      do not install the service
+  --force           install even if the new binary rejects the existing configuration
   --uninstall       remove the binary and the service (keeps the configuration)
   --purge           with --uninstall: remove the configuration directory too
   --help
 USAGE
 }
 
-YES=0 UNINSTALL=0 PURGE=0
+main() {
+YES=0 UNINSTALL=0 PURGE=0 FORCE=0
 ARCH='' BUILD='' VERSION='' BIN='' CONFDIR='' SERVICE=''
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -36,6 +39,7 @@ while [ $# -gt 0 ]; do
 	--bin) BIN=${2:?}; shift ;;
 	--conf-dir) CONFDIR=${2:?}; shift ;;
 	--no-service) SERVICE=n ;;
+	--force) FORCE=1 ;;
 	--uninstall) UNINSTALL=1 ;;
 	--purge) PURGE=1 ;;
 	--help|-h) usage; exit 0 ;;
@@ -116,6 +120,17 @@ case $ARCH in x86_64|aarch64) ;; *) die "unsupported architecture $ARCH" ;; esac
 ask VERSION "Version (latest or a tag like v0.1.0)" latest
 ask BIN "Binary path" "$DEF_BIN"
 ask CONFDIR "Configuration directory" /etc/ours
+# The paths go into the service files through sed and onto a command line.
+for path in "$BIN" "$CONFDIR"; do
+	case $path in
+	/*) ;;
+	*) die "$path: give an absolute path" ;;
+	esac
+	case $path in
+	*[!A-Za-z0-9/._-]*) die "$path: use letters, digits and / . _ - only" ;;
+	esac
+done
+CONF=$CONFDIR/config.yaml
 
 # Free space where the binary goes: a router's overlay is often a few MB.
 bindir=$(dirname "$BIN")
@@ -127,11 +142,15 @@ case $BUILD in plain|upx) ;; *) die "build must be plain or upx" ;; esac
 
 ask SERVICE "Install and enable the $INIT service at boot (y/n)" y
 case $SERVICE in y|Y|yes) SERVICE=y ;; *) SERVICE=n ;; esac
+if [ "$SERVICE" = y ] && [ "$INIT" = systemd ] && ! command -v systemctl >/dev/null 2>&1; then
+	die "no systemctl here: install with --no-service and start ours by the system's own means"
+fi
 
 ASSET=ours-$ARCH-linux
 if [ "$BUILD" = upx ]; then ASSET=$ASSET-upx; fi
 if [ "$VERSION" = latest ]; then
 	URL=$RELEASES/latest/download
+	# Only for a release that does not carry the service files yet.
 	REF=master
 else
 	URL=$RELEASES/download/$VERSION
@@ -176,12 +195,19 @@ have=$(sha256sum "$tmp/$ASSET" | awk '{print $1}')
 [ "$want" = "$have" ] || die "checksum mismatch for $ASSET"
 
 chmod 755 "$tmp/$ASSET"
+# An update is checked before it replaces anything: a binary that refuses the configuration
+# would only restart and fail, with the old one gone.
+if [ -e "$CONF" ] && ! "$tmp/$ASSET" check -c "$CONF"; then
+	[ "$FORCE" = 1 ] || die "the new binary rejects $CONF; nothing was changed (--force installs it anyway)"
+	echo "warning: installing a binary that rejects $CONF (--force)" >&2
+fi
 # A running binary cannot be overwritten in place (ETXTBSY); rename replaces it.
 mv "$tmp/$ASSET" "$BIN.new" 2>/dev/null || cp "$tmp/$ASSET" "$BIN.new"
 mv "$BIN.new" "$BIN"
 
+# The configuration will hold passwords and keys: readable by root only.
+umask 077
 mkdir -p "$CONFDIR"
-CONF=$CONFDIR/config.yaml
 if [ ! -e "$CONF" ]; then
 	cat >"$CONF" <<'CONFIG'
 inbounds:
@@ -202,17 +228,19 @@ else
 	echo "Kept existing $CONF"
 fi
 "$BIN" check -c "$CONF" || echo "warning: ours check failed for $CONF" >&2
+umask 022
 
 if [ "$SERVICE" = y ]; then
 	if [ "$INIT" = procd ]; then
-		get "$RAW/$REF/dist/openwrt/ours.init" "$tmp/ours.init"
+		service_file ours.init dist/openwrt
 		sed -e "s|^PROG=.*|PROG=$BIN|" -e "s|^CONF=.*|CONF=$CONF|" "$tmp/ours.init" >/etc/init.d/ours
 		chmod 755 /etc/init.d/ours
 		/etc/init.d/ours enable
 		/etc/init.d/ours restart
 	else
-		get "$RAW/$REF/dist/systemd/ours.service" "$tmp/ours.service"
+		service_file ours.service dist/systemd
 		sed -e "s|/usr/local/bin/ours|$BIN|g" -e "s|/etc/ours/config.yaml|$CONF|g" \
+			-e "s|^ReadWritePaths=/etc/ours\$|ReadWritePaths=$CONFDIR|" \
 			"$tmp/ours.service" >/etc/systemd/system/ours.service
 		systemctl daemon-reload
 		systemctl enable ours
@@ -221,3 +249,19 @@ if [ "$SERVICE" = y ]; then
 fi
 
 echo "Done. Installed $("$BIN" version 2>/dev/null | head -n 1)"
+}
+
+# service_file NAME DIR: the service file of the release, checked against its SHA256SUMS; from the
+# repository at that tag for a release that does not carry it yet.
+service_file() {
+	want=$(awk -v f="$1" '$2 == f || $2 == "*" f {print $1}' "$tmp/SHA256SUMS")
+	if [ -z "$want" ]; then
+		echo "warning: the release has no $1; taking it from $REF" >&2
+		get "$RAW/$REF/$2/$1" "$tmp/$1"
+		return
+	fi
+	get "$URL/$1" "$tmp/$1"
+	[ "$want" = "$(sha256sum "$tmp/$1" | awk '{print $1}')" ] || die "checksum mismatch for $1"
+}
+
+main "$@"
