@@ -8,8 +8,9 @@ use ours_proto::http1 as go;
 use ours_transport_api::{Connection, Driver, Incoming, ServerTransport};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    net::SocketAddr,
-    sync::atomic::{AtomicBool, Ordering},
+    net::{IpAddr, SocketAddr},
+    sync::Weak,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
@@ -23,11 +24,65 @@ const KEEP_ALIVE: Duration = Duration::from_secs(60);
 const UNCLAIMED: Duration = Duration::from_secs(30);
 /// How many sessions may wait for their download request at once.
 const MAX_UNCLAIMED: usize = 1024;
+/// The bytes of uploaded packets an inbound holds.
+const BUDGET: usize = 64 * 1024 * 1024;
+/// One peer address, an IPv6 /64 for IPv6, takes at most this part of the waiting sessions and
+/// of the packets the budget holds: neither is counted per connection, as a client that knows
+/// the path opens as many connections as it likes.
+const SHARES: usize = 8;
+/// What one peer address holds of an inbound's waiting sessions and packets.
+struct Share {
+    /// Its sessions that wait for their download.
+    waiting: AtomicUsize,
+    /// Places of its packets that are read, or wait for a packet before them, or for a
+    /// download: the reader takes them only once those come.
+    packets: Arc<tokio::sync::Semaphore>,
+    key: IpAddr,
+    shares: Weak<std::sync::Mutex<HashMap<IpAddr, Weak<Share>>>>,
+}
+impl Drop for Share {
+    fn drop(&mut self) {
+        if let Some(shares) = self.shares.upgrade() {
+            let mut shares = lock(&shares);
+            if shares.get(&self.key).is_some_and(|s| s.strong_count() == 0) {
+                shares.remove(&self.key);
+            }
+        }
+    }
+}
+type Shares = Arc<std::sync::Mutex<HashMap<IpAddr, Weak<Share>>>>;
+/// The share of `peer`'s address, with `packets` places.
+fn share(shares: &Shares, peer: SocketAddr, packets: usize) -> Arc<Share> {
+    let key = match peer.ip().to_canonical() {
+        IpAddr::V6(ip) => IpAddr::V6((u128::from(ip) & (u128::MAX << 64)).into()),
+        ip => ip,
+    };
+    let mut map = lock(shares);
+    if let Some(share) = map.get(&key).and_then(Weak::upgrade) {
+        return share;
+    }
+    let share = Arc::new(Share {
+        waiting: AtomicUsize::new(0),
+        packets: Arc::new(tokio::sync::Semaphore::new(packets)),
+        key,
+        shares: Arc::downgrade(shares),
+    });
+    map.insert(key, Arc::downgrade(&share));
+    share
+}
+/// A waiting session's count in its address's share.
+struct Waiting(Arc<Share>);
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.waiting.fetch_sub(1, Ordering::Release);
+    }
+}
 /// One upload request's place in its session, and its body in the pieces it arrived in
 /// once it has: a request takes its place before its body is read.
 struct Packet {
     chunks: VecDeque<Bytes>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    slot: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 struct Upload {
     next: u64,
@@ -40,6 +95,21 @@ struct Upload {
     ended: bool,
     /// Bytes of the packets held.
     bytes: usize,
+    /// Until the download comes.
+    waiting: Option<Waiting>,
+}
+impl Upload {
+    /// Lets the places of the packets the reader takes next go: what holds them now is
+    /// the reader, not the client.
+    fn settle(&mut self) {
+        let mut seq = self.next;
+        while let Some(packet) = self.packets.get_mut(&seq)
+            && packet.permit.is_some()
+        {
+            packet.slot = None;
+            seq += 1;
+        }
+    }
 }
 struct Session {
     created: Instant,
@@ -49,7 +119,7 @@ struct Session {
     room: tokio::sync::Notify,
 }
 impl Session {
-    fn new() -> Self {
+    fn new(waiting: Option<Waiting>) -> Self {
         Self {
             created: Instant::now(),
             claimed: AtomicBool::new(false),
@@ -61,6 +131,7 @@ impl Session {
                 waker: None,
                 ended: false,
                 bytes: 0,
+                waiting,
             }),
             room: tokio::sync::Notify::new(),
         }
@@ -72,6 +143,7 @@ impl Session {
         state.packets.clear();
         state.bytes = 0;
         state.stream = None;
+        state.waiting = None;
         drop(state);
         self.room.notify_waiters();
     }
@@ -100,6 +172,7 @@ impl Session {
             Packet {
                 chunks: VecDeque::new(),
                 permit: None,
+                slot: None,
             },
         );
         Ok(true)
@@ -117,6 +190,38 @@ impl Session {
                 return Err(bad("XHTTP upload ahead of its session"));
             }
             room.await;
+        }
+    }
+    /// Gives packet `seq` its place among `share`'s packets. The packet the reader waits
+    /// for goes without one when later packets of the session hold some: they wait for it.
+    async fn slot(&self, seq: u64, share: &Share) {
+        let slot = loop {
+            let room = self.room.notified();
+            tokio::pin!(room);
+            room.as_mut().enable();
+            if let Ok(slot) = Arc::clone(&share.packets).try_acquire_owned() {
+                break slot;
+            }
+            {
+                let state = lock(&self.state);
+                if state.ended
+                    || state.next == seq && state.packets.values().any(|p| p.slot.is_some())
+                {
+                    return;
+                }
+            }
+            tokio::select! {
+                slot = Arc::clone(&share.packets).acquire_owned() => {
+                    break slot.expect("a share is never closed");
+                }
+                _ = room => {}
+            }
+        };
+        let mut state = lock(&self.state);
+        if let Some(packet) = state.packets.get_mut(&seq) {
+            packet.slot = Some(slot);
+            drop(state);
+            self.room.notify_waiters();
         }
     }
     /// Waits until the reader took packet `seq`. A request is answered only then, so a
@@ -161,6 +266,9 @@ impl Session {
         state.bytes += chunks.iter().map(Bytes::len).sum::<usize>();
         packet.chunks = chunks;
         packet.permit = Some(permit);
+        if self.claimed.load(Ordering::Acquire) {
+            state.settle();
+        }
         let waker = state.waker.take();
         drop(guard);
         if let Some(waker) = waker {
@@ -178,6 +286,17 @@ struct Registry {
     /// A task is dropping sessions no download claimed.
     sweeping: bool,
 }
+impl Registry {
+    fn drop_stale(&mut self) {
+        self.map.retain(|_, s| {
+            let stale = s.stale();
+            if stale {
+                s.end();
+            }
+            !stale
+        });
+    }
+}
 type Sessions = Arc<std::sync::Mutex<Registry>>;
 /// Drops stale sessions for as long as there are unclaimed ones: one task for all of them.
 async fn sweep(sessions: std::sync::Weak<std::sync::Mutex<Registry>>) {
@@ -187,13 +306,7 @@ async fn sweep(sessions: std::sync::Weak<std::sync::Mutex<Registry>>) {
             return;
         };
         let mut registry = lock(&sessions);
-        registry.map.retain(|_, s| {
-            let stale = s.stale();
-            if stale {
-                s.end();
-            }
-            !stale
-        });
+        registry.drop_stale();
         if registry
             .map
             .values()
@@ -208,14 +321,23 @@ pub struct Server {
     options: Arc<Options>,
     sessions: Sessions,
     budget: Arc<tokio::sync::Semaphore>,
+    shares: Shares,
 }
 impl Server {
     pub fn new(o: &crate::Config, s: &Setup) -> Result<Self, String> {
         Ok(Self {
             options: Options::new(o, s)?,
             sessions: Sessions::default(),
-            budget: Arc::new(tokio::sync::Semaphore::new(64 * 1024 * 1024)),
+            budget: Arc::new(tokio::sync::Semaphore::new(BUDGET)),
+            shares: Shares::default(),
         })
+    }
+    fn share(&self, peer: SocketAddr) -> Arc<Share> {
+        share(
+            &self.shares,
+            peer,
+            (BUDGET / self.options.post / SHARES).max(1),
+        )
     }
 }
 struct Lease {
@@ -399,6 +521,7 @@ struct Handler {
     tx: mpsc::Sender<io::Result<Connection>>,
     peer: SocketAddr,
     budget: Arc<tokio::sync::Semaphore>,
+    share: Arc<Share>,
 }
 impl Handler {
     /// The session `id`, made if there is none; `download` when a download request asks.
@@ -409,18 +532,30 @@ impl Handler {
         }
         // Only sessions that wait for their download are counted: a download is a connection
         // the protocol serves, bounded as the streams and connections that carry it are.
-        if !download && registry.map.len() >= MAX_UNCLAIMED {
-            registry.map.retain(|_, s| !s.stale());
-            let waiting = registry
-                .map
-                .values()
-                .filter(|s| !s.claimed.load(Ordering::Acquire))
-                .count();
-            if waiting >= MAX_UNCLAIMED {
-                return Err(bad("XHTTP session limit"));
+        let mut waiting = None;
+        if !download {
+            if self.share.waiting.load(Ordering::Acquire) >= MAX_UNCLAIMED / SHARES {
+                registry.drop_stale();
+                if self.share.waiting.load(Ordering::Acquire) >= MAX_UNCLAIMED / SHARES {
+                    return Err(bad("XHTTP session limit of the address"));
+                }
             }
+            if registry.map.len() >= MAX_UNCLAIMED {
+                registry.drop_stale();
+                let waiting = registry
+                    .map
+                    .values()
+                    .filter(|s| !s.claimed.load(Ordering::Acquire))
+                    .count();
+                if waiting >= MAX_UNCLAIMED {
+                    return Err(bad("XHTTP session limit"));
+                }
+            }
+            // Counted under the registry's lock, which every count is taken under.
+            self.share.waiting.fetch_add(1, Ordering::AcqRel);
+            waiting = Some(Waiting(Arc::clone(&self.share)));
         }
-        let session = Arc::new(Session::new());
+        let session = Arc::new(Session::new(waiting));
         registry.map.insert(id.into(), Arc::clone(&session));
         if !registry.sweeping {
             registry.sweeping = true;
@@ -502,6 +637,11 @@ impl Handler {
         if call == Call::Down {
             if session.claimed.swap(true, Ordering::AcqRel) {
                 return Err(bad("duplicate XHTTP download"));
+            }
+            {
+                let mut state = lock(&session.state);
+                state.waiting = None;
+                state.settle();
             }
             // The download defines the session's lifetime, including packet mode, where
             // Xray has no wire signal for an upload half-close.
@@ -642,6 +782,7 @@ async fn exchange(
     let mut reservation = handler.reservation();
     let body = handler.options.shape.body();
     let read = async {
+        session.slot(seq, &handler.share).await;
         let mut chunks = VecDeque::new();
         let mut len = placed.len();
         if len > handler.options.post {
@@ -719,6 +860,7 @@ impl ServerTransport for Server {
                 tx,
                 peer,
                 budget: Arc::clone(&self.budget),
+                share: self.share(peer),
             });
             let (guard, mut stop) = Driver::channel();
             let timeout = self.options.setup.handshake_timeout;
@@ -798,6 +940,7 @@ impl ServerTransport for Server {
                 tx,
                 peer,
                 budget: Arc::clone(&self.budget),
+                share: self.share(peer),
             });
             let (guard, mut stop) = Driver::channel();
             let keep = Arc::downgrade(&guard);
@@ -942,6 +1085,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
             let mut chunks = VecDeque::new();
             let mut wire = http1::server(io, framing);
             let read = async {
+                session.slot(seq, &handler.share).await;
                 let mut len = placed.len();
                 if len > handler.options.post {
                     return Err(bad("HTTP body exceeds limit"));
@@ -1045,6 +1189,7 @@ mod tests {
             tx,
             peer: "127.0.0.1:1".parse().unwrap(),
             budget: Arc::new(tokio::sync::Semaphore::new(16)),
+            share: share(&Shares::default(), "127.0.0.1:1".parse().unwrap(), 4),
         };
         let session = handler.session("id", false).unwrap();
         let post = |seq: u64, data: &'static [u8]| -> io::Result<bool> {
@@ -1086,19 +1231,118 @@ mod tests {
                 .claimed
                 .store(true, Ordering::Release);
         }
-        handler
-            .session("upload", false)
-            .expect("sessions with downloads left no room for one without");
-        for i in 1..MAX_UNCLAIMED {
-            handler.session(&format!("idle{i}"), false).unwrap();
+        let shares = Shares::default();
+        for a in 0..SHARES {
+            let from = at(&handler, &shares, &format!("10.0.0.{a}:1"));
+            for i in 0..MAX_UNCLAIMED / SHARES {
+                from.session(&format!("idle{a}/{i}"), false)
+                    .expect("sessions with downloads left no room for one without");
+            }
         }
         assert!(
-            handler.session("one more", false).is_err(),
+            at(&handler, &shares, "10.0.1.0:1")
+                .session("one more", false)
+                .is_err(),
             "more than {MAX_UNCLAIMED} sessions waited for their downloads"
         );
         handler
             .session("download", true)
             .expect("sessions without downloads left no room for a download");
+    }
+
+    #[tokio::test]
+    async fn one_address_takes_only_its_share_of_waiting_sessions() {
+        let handler = budgeted(POST);
+        let shares = Shares::default();
+        let first = at(&handler, &shares, "[2001:db8::1]:1");
+        for i in 0..MAX_UNCLAIMED / SHARES {
+            first.session(&format!("{i}"), false).unwrap();
+        }
+        let same = at(&handler, &shares, "[2001:db8::2]:2");
+        assert!(
+            same.session("one more", false).is_err(),
+            "an address took more than its share of waiting sessions"
+        );
+        at(&handler, &shares, "[2001:db8:0:1::1]:1")
+            .session("another address", false)
+            .expect("one address left no room for another");
+        handler.sessions.lock().unwrap().map["0"].end();
+        same.session("one more", false)
+            .expect("a session that ended kept its place in the share");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_address_takes_only_its_share_of_packets() {
+        let handler = budgeted(64 * POST);
+        let budget = || handler.budget.available_permits();
+        let _first = post(&handler, "first", POST, &[1; 100]).await;
+        let _second = post(&handler, "second", POST, &[2; 100]).await;
+        assert_eq!(budget(), 64 * POST - 200);
+        let _third = post(&handler, "third", POST, &[3; 100]).await;
+        assert_eq!(
+            budget(),
+            64 * POST - 200,
+            "a packet past the share of its address was read"
+        );
+        let shares = Shares::default();
+        let _other = post(
+            &at(&handler, &shares, "10.0.0.1:1"),
+            "other",
+            POST,
+            &[4; 100],
+        )
+        .await;
+        assert_eq!(
+            budget(),
+            64 * POST - 300,
+            "one address held back another's packet"
+        );
+        let first = Arc::clone(&handler.sessions.lock().unwrap().map["first"]);
+        first.end();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            budget(),
+            64 * POST - 400,
+            "a packet waiting for its place was not read once there was one"
+        );
+    }
+
+    #[tokio::test]
+    async fn packets_the_reader_takes_next_let_their_places_go() {
+        let handler = budgeted(64 * POST);
+        let session = handler.session("id", false).unwrap();
+        let fill = |seq: u64| {
+            let permit = Arc::clone(&handler.budget)
+                .try_acquire_many_owned(1)
+                .unwrap();
+            session
+                .fill(seq, VecDeque::from([Bytes::from_static(b"x")]), permit)
+                .unwrap();
+        };
+        let free = || handler.share.packets.available_permits();
+        for seq in [1, 2] {
+            session.admit(seq, 8, POST).await.unwrap();
+            session.slot(seq, &handler.share).await;
+            fill(seq);
+        }
+        assert_eq!(
+            free(),
+            0,
+            "packets ahead of a missing one let their places go"
+        );
+        session.admit(0, 8, POST).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), session.slot(0, &handler.share))
+            .await
+            .expect("the packet the reader waits for waited for later ones");
+        fill(0);
+        assert_eq!(
+            free(),
+            0,
+            "packets let their places go before a download came"
+        );
+        session.claimed.store(true, Ordering::Release);
+        lock(&session.state).settle();
+        assert_eq!(free(), 2, "packets the reader takes next held their places");
     }
 
     const POST: usize = 1000;
@@ -1124,6 +1368,20 @@ mod tests {
             tx,
             peer: "127.0.0.1:1".parse().unwrap(),
             budget: Arc::new(tokio::sync::Semaphore::new(budget)),
+            share: share(&Shares::default(), "127.0.0.1:1".parse().unwrap(), 2),
+        })
+    }
+
+    /// A connection of `handler`'s inbound from `peer`.
+    fn at(handler: &Handler, shares: &Shares, peer: &str) -> Arc<Handler> {
+        let peer = peer.parse().unwrap();
+        Arc::new(Handler {
+            options: Arc::clone(&handler.options),
+            sessions: Arc::clone(&handler.sessions),
+            tx: handler.tx.clone(),
+            peer,
+            budget: Arc::clone(&handler.budget),
+            share: share(shares, peer, 2),
         })
     }
 
