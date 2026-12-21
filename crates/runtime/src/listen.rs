@@ -168,7 +168,7 @@ tokio::task_local! {
 /// Runs a step of reading the first request of the connection being served: the steps share
 /// the time the listener allows from accept, and a peer that takes longer fails with
 /// `TimedOut`, to be closed without an answer as Xray and nginx close it. Outside a task
-/// [`accept`] started, or after [`handshake_done`], the step runs as it is.
+/// [`accept`] started or [`timed`] runs, or after [`handshake_done`], the step runs as it is.
 pub async fn handshake<T>(step: impl Future<Output = io::Result<T>>) -> io::Result<T> {
     match HANDSHAKE
         .try_with(|handshake| handshake.deadline.get())
@@ -185,6 +185,30 @@ pub async fn handshake<T>(step: impl Future<Output = io::Result<T>>) -> io::Resu
             }),
         None => step.await,
     }
+}
+
+/// The time `options` give a connection from accept to its first request.
+pub fn handshake_timeout(options: &SocketOptions) -> Duration {
+    options.handshake_timeout.unwrap_or(HANDSHAKE_TIMEOUT)
+}
+
+/// Runs `task`, which serves a connection [`accept`] did not take, such as a stream of a
+/// transport, with `timeout` from now for the steps of its first request. It counts against no
+/// `max_handshakes`: a transport's own limit is the streams a connection may open.
+pub fn timed<F: Future>(timeout: Duration, task: F) -> impl Future<Output = F::Output> {
+    HANDSHAKE.scope(
+        Handshake {
+            deadline: Cell::new(Some(tokio::time::Instant::now() + timeout)),
+            permit: Cell::new(None),
+        },
+        task,
+    )
+}
+
+/// Serves a connection another inbound hands over (`detour`) as [`accept`] serves its own: its
+/// first request timed by `options`, a panic in it ending only it.
+pub fn serve_injected(options: &SocketOptions, task: impl Future<Output = ()> + Send + 'static) {
+    ours_api::task::spawn_isolated(timed(handshake_timeout(options), task));
 }
 
 /// Says the connection being served sent its first request: it is no longer timed, nor
@@ -227,7 +251,7 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let serve = Arc::new(serve);
-    let timeout = options.handshake_timeout.unwrap_or(HANDSHAKE_TIMEOUT);
+    let timeout = handshake_timeout(&options);
     let limit = options
         .max_handshakes
         .map(|max| handshake_limit(&name, max));
@@ -514,6 +538,30 @@ mod tests {
             "kept for the next successor"
         );
         successor.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_injected_connection_is_timed_and_isolated() {
+        let options = SocketOptions {
+            handshake_timeout: Some(Duration::from_secs(3)),
+            ..SocketOptions::default()
+        };
+        let (done, outcome) = tokio::sync::oneshot::channel();
+        let started = tokio::time::Instant::now();
+        serve_injected(&options, async move {
+            let read = handshake(std::future::pending::<io::Result<()>>()).await;
+            let _ = done.send((
+                read.map_err(|error| error.kind()),
+                ours_api::panic::isolated(),
+            ));
+        });
+        let (read, isolated) = tokio::time::timeout(Duration::from_secs(60), outcome)
+            .await
+            .expect("still read after a minute")
+            .unwrap();
+        assert_eq!(read, Err(io::ErrorKind::TimedOut));
+        assert_eq!(started.elapsed(), Duration::from_secs(3));
+        assert!(isolated, "a panic in it ends only it");
     }
 
     #[tokio::test]

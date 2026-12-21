@@ -40,7 +40,7 @@ pub(crate) async fn serve(server: SessionServer, conn: Stream, router: Router) -
     loop {
         let stream = session.accept().await?;
         let router = Arc::clone(&router);
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             if let Err(error) = serve_stream(stream, &router).await {
                 error!(
                     "inbound/{TYPE}[{}]: process trojan-go multiplex connection: {error}",

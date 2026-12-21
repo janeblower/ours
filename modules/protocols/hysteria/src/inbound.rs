@@ -224,7 +224,7 @@ impl Session {
             );
         }
         let session = Arc::new(self);
-        ours_api::task::spawn(Arc::clone(&session).datagrams());
+        ours_api::task::spawn_isolated(Arc::clone(&session).datagrams());
         loop {
             let (send, receive) = session
                 .connection
@@ -232,7 +232,7 @@ impl Session {
                 .await
                 .map_err(io::Error::other)?;
             let (session, user) = (Arc::clone(&session), Arc::clone(&user));
-            ours_api::task::spawn(async move {
+            ours_api::task::spawn_isolated(async move {
                 if let Err(error) = session.stream(send, receive, &user).await {
                     error!(
                         "inbound/{TYPE}[{}]: handle stream request: {error}",

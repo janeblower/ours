@@ -191,14 +191,14 @@ struct Session {
 impl Session {
     async fn serve(self: Arc<Self>) {
         let tag = &self.settings.tag;
-        ours_api::task::spawn(crate::outbound::heartbeat(
+        ours_api::task::spawn_isolated(crate::outbound::heartbeat(
             self.connection.clone(),
             self.settings.heartbeat,
         ));
-        ours_api::task::spawn(Arc::clone(&self).datagrams());
-        ours_api::task::spawn(Arc::clone(&self).uni_streams());
+        ours_api::task::spawn_isolated(Arc::clone(&self).datagrams());
+        ours_api::task::spawn_isolated(Arc::clone(&self).uni_streams());
         let deadline = Arc::clone(&self);
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             if tokio::time::timeout(deadline.settings.auth_timeout, deadline.user())
                 .await
                 .is_err()
@@ -217,7 +217,7 @@ impl Session {
                 }
             };
             let session = Arc::clone(&self);
-            ours_api::task::spawn(async move {
+            ours_api::task::spawn_isolated(async move {
                 if let Err(error) = session.stream(send, receive).await {
                     error!(
                         "inbound/{TYPE}[{}]: handle stream request: {error}",
@@ -314,7 +314,7 @@ impl Session {
     async fn uni_streams(self: Arc<Self>) {
         while let Ok(stream) = self.connection.accept_uni().await {
             let session = Arc::clone(&self);
-            ours_api::task::spawn(async move {
+            ours_api::task::spawn_isolated(async move {
                 if let Err(error) = session.uni_stream(stream).await {
                     session.fail(&error);
                 }

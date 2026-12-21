@@ -153,7 +153,7 @@ impl Inbound for DirectInbound {
     ) -> io::Result<()> {
         let target = self.target(Arc::clone(dispatcher));
         let timeout = self.udp_timeout;
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             let conn = Injected::new(conn);
             let nat = UdpNat::new(UdpNatConfig::default());
             conn.serve(&nat, timeout, |packet, local| {

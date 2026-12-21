@@ -278,7 +278,7 @@ impl Inbound for VlessInbound {
             ));
         }
         let shared = Arc::new(self.shared(Arc::clone(dispatcher)));
-        ours_api::task::spawn(async move {
+        listen::serve_injected(&self.socket, async move {
             if let Err(error) = serve(stream, source, Arc::clone(&shared)).await {
                 ours_runtime::listen::refused(
                     &format!("inbound/{TYPE}[{}]", shared.tag),
@@ -433,7 +433,7 @@ async fn serve(stream: Stream, source: SocketAddr, shared: Arc<Shared>) -> io::R
             listen::handshake(transport.accept_session(conn.into_stream(), source)).await?;
         listen::handshake_done();
         incoming
-            .serve(|connection| {
+            .serve(listen::handshake_timeout(&shared.options), |connection| {
                 let peer = Peer {
                     source: connection.remote.unwrap_or(source),
                     ..peer.clone()

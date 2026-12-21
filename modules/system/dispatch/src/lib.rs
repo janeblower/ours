@@ -1022,7 +1022,7 @@ async fn hijack_packet(
         };
         deadline = Instant::now() + idle;
         let (dns, metadata, answer) = (Arc::clone(&dns), metadata.clone(), answer.clone());
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             let result = dns
                 .exchange(&packet, &metadata, true)
                 .await

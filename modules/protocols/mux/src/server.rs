@@ -59,7 +59,7 @@ async fn serve_with(
         let stream = session.accept().await?;
         let handler = Arc::clone(&handler);
         let socket = socket.clone();
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             if let Err(error) = serve_stream(stream, handler, brutal, socket).await {
                 tracing::debug!("multiplex stream failed: {error}");
             }
@@ -134,7 +134,7 @@ impl StreamHandler for Route {
         let dispatcher = Arc::clone(&self.dispatcher);
         let timeout = self.udp_timeout;
         let (kind, tag) = (self.kind, Arc::clone(&self.tag));
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             let mut conn = MuxPacketConn::new(stream, addressed, metadata.destination.clone());
             if addressed {
                 match tokio::time::timeout(timeout, conn.first_destination()).await {

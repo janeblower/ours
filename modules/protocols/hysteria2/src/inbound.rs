@@ -173,7 +173,7 @@ async fn serve(
     dispatcher: &Arc<dyn Dispatch>,
 ) -> io::Result<()> {
     let _control = h3::open_server_control(connection).await?;
-    ours_api::task::spawn(h3::drain_uni(connection.clone()));
+    ours_api::task::spawn_isolated(h3::drain_uni(connection.clone()));
     let mut user: Option<Arc<str>> = None;
     loop {
         let (send, mut receive) = connection.accept_bi().await.map_err(io::Error::other)?;
@@ -184,7 +184,7 @@ async fn serve(
                     Arc::clone(dispatcher),
                     user.clone().unwrap_or_default(),
                 );
-                ours_api::task::spawn(async move {
+                ours_api::task::spawn_isolated(async move {
                     if let Err(error) =
                         stream(send, receive, user, source, &settings, &dispatcher).await
                     {
@@ -217,7 +217,7 @@ async fn serve(
                     && user.is_none()
                 {
                     user = Some(authenticated);
-                    ours_api::task::spawn(datagrams(
+                    ours_api::task::spawn_isolated(datagrams(
                         connection.clone(),
                         user.clone().unwrap_or_default(),
                         source,
@@ -262,7 +262,7 @@ async fn request(
         || (!authenticated && settings.receive_bps > 0 && settings.ignore_client_bandwidth && client_rx == 0);
     if masquerade {
         let settings = Arc::clone(settings);
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             if let Err(error) = settings
                 .masquerade
                 .serve(&fields, &mut send, &mut receive, settings.clock.now())
