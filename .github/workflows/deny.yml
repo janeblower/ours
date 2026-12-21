@@ -23,3 +23,5 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny check advisories licenses bans sources
+      # cargo deny passes the quinn fork, a git source, unchecked.
+      - run: python3 tests/git_advisories.py

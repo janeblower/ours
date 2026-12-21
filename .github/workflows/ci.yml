@@ -249,6 +249,8 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny check advisories licenses bans sources
+      # cargo deny passes the quinn fork, a git source, unchecked.
+      - run: python3 tests/git_advisories.py
 
   # Short runs find little that a campaign of hours did not: a change replays the inputs that
   # matter (past failures and the campaigns' minimized corpora) and keeps the targets building.
