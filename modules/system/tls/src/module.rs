@@ -28,6 +28,14 @@ pub const MODULE: Module = Module {
             key: "outbound",
             decode: ours_tls_options::block::decode_outbound,
         },
+        Provide::Schema {
+            name: "certificate",
+            schema: |_| {
+                ours_config::schema::block(ours_config::schema::fields_of::<
+                    crate::CertificateOptions,
+                >(&[]))
+            },
+        },
         Provide::Section {
             key: "certificate",
             kind: Some(ours_api::ComponentKind::Certificate),

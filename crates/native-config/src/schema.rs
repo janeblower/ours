@@ -7,7 +7,8 @@
 
 use ours_config::options::{LogOptions, RouteOptions};
 use ours_config::schema::{
-    any, block, fields_of, list_of, map_of, object, one_of, reference, string, with,
+    any, block, fields_of, list_of, map_of, object, object_or_null, one_of, reference, schema,
+    string, with,
 };
 use ours_json::{Member, Node, Value};
 
@@ -35,13 +36,13 @@ pub fn json_schema(decoders: &ours_api::config::Decoders) -> String {
         ("log", block(fields_of::<LogOptions>(&[]))),
         ("certificate", any()),
         ("network_namespaces", map_of(any())),
-        ("http_clients", map_of(any())),
+        ("http_clients", map_of(http_client())),
         ("transport", object(&[])),
         ("mux.inbound", any()),
         ("mux.outbound", any()),
         ("listener", ours_config::schema::listener_block()),
         ("inbounds", map_of(inbound(&kinds("inbounds")))),
-        ("outbounds", map_of(outbound(&kinds("outbounds")))),
+        ("outbounds", outbounds(&kinds("outbounds"))),
         ("endpoints", map_of(endpoint(&kinds("endpoints")))),
         ("groups", map_of(group())),
         ("subscriptions", map_of(subscription(&kinds("outbounds")))),
@@ -145,6 +146,33 @@ fn inbound(kinds: &[(&'static str, Value)]) -> Value {
     properties.push(("listener", reference("listener")));
     properties.push(("reload", any()));
     object(&properties)
+}
+
+/// The outbounds by name, and `defaults`, which takes the blocks of any of them.
+fn outbounds(kinds: &[(&'static str, Value)]) -> Value {
+    schema(vec![
+        ("type", object_or_null()),
+        (
+            "properties",
+            Value::Object(vec![Member::new("defaults", patch(kinds))]),
+        ),
+        ("additionalProperties", outbound(kinds)),
+    ])
+}
+
+/// An entry of `http_clients`: of the dial fields only `detour`; the options of HTTP/2 and
+/// HTTP/3 are left out, as requests go over HTTP/1.1.
+fn http_client() -> Value {
+    with(
+        vec![
+            "detour".into(),
+            "headers".into(),
+            "version".into(),
+            "disable_version_fallback".into(),
+            "engine".into(),
+        ],
+        &[("tls", reference("tls"))],
+    )
 }
 
 fn outbound(kinds: &[(&'static str, Value)]) -> Value {
