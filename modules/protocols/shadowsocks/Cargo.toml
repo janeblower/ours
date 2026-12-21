@@ -45,7 +45,8 @@ ours-mod-dispatch.workspace = true
 ours-mod-cache = { workspace = true, features = ["persistence"] }
 ours-kernel.workspace = true
 ours-mod-direct.workspace = true
-ours-mod-router = { workspace = true, features = ["sniff"] }
+ours-mod-router.workspace = true
+ours-sniff = { workspace = true, features = ["all"] }
 ours-mod-tls.workspace = true
 ours-mod-transport-ws.workspace = true
 ours-tls-options.workspace = true

@@ -23,11 +23,11 @@ tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
+ours-sniff = { workspace = true, features = ["all"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]
 workspace = true
 
 [features]
-default = ["sniff"]
-sniff = ["ours-sniff/all"]
+default = []

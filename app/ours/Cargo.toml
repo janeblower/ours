@@ -182,7 +182,7 @@ mux-padding = ["dep:ours-mod-mux", "ours-mod-mux/padding", "ours-mod-vless?/mux"
 ss-v2ray-plugin = ["mux-xray", "tls", "transport-ws", "ours-mod-shadowsocks?/v2ray-plugin"]
 vlessenc = ["ours-mod-vless?/vlessenc"]
 
-sniff = ["ours-sniff/all", "ours-mod-dispatch/sniff"]
+sniff = ["ours-sniff/all"]
 sniff-dns = ["ours-sniff/dns"]
 sniff-tls = ["ours-sniff/tls"]
 sniff-http = ["ours-sniff/http"]

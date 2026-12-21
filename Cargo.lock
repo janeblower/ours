@@ -1467,6 +1467,7 @@ dependencies = [
  "ours-net-sys",
  "ours-relay",
  "ours-runtime",
+ "ours-sniff",
  "ours-testkit",
  "ours-tls-options",
  "ours-transport-api",
