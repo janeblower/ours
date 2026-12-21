@@ -36,6 +36,15 @@ const MAX_REDIRECTS: usize = 10;
 /// server that took the request and went silent must not hold a periodic download forever.
 const STALL: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// `scheme://host/…` of `url`: the path, query and user info of a subscription or a list URL
+/// often carry the account token, and errors end up in logs and the Admin API.
+pub fn redact(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    format!("{scheme}://{host}/…")
+}
+
 fn stalled() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::TimedOut,
@@ -412,8 +421,8 @@ impl Client {
     ) -> Result<FullResponse, String> {
         let mut location = url.to_string();
         for _ in 0..=MAX_REDIRECTS {
-            let target =
-                Url::parse(&location).map_err(|error| format!("Get \"{location}\": {error}"))?;
+            let target = Url::parse(&location)
+                .map_err(|error| format!("Get \"{}\": {error}", redact(&location)))?;
             let mut request = RequestHead::new(http::Method::GET, target.clone());
             for (name, value) in headers {
                 request.headers.push((name.to_string(), value.to_string()));
@@ -422,7 +431,7 @@ impl Client {
                 Ok(response) => response,
                 Err(_) => Err(stalled().into()),
             }
-            .map_err(|error| format!("Get \"{location}\": {error}"))?;
+            .map_err(|error| format!("Get \"{}\": {error}", redact(&location)))?;
             match (
                 response.status,
                 response.header("Location").map(str::to_string),
@@ -432,12 +441,13 @@ impl Client {
                     return response
                         .read_all_stalling(max_bytes)
                         .await
-                        .map_err(|error| format!("Get \"{location}\": {error}"));
+                        .map_err(|error| format!("Get \"{}\": {error}", redact(&location)));
                 }
             }
         }
         Err(format!(
-            "Get \"{location}\": stopped after {MAX_REDIRECTS} redirects"
+            "Get \"{}\": stopped after {MAX_REDIRECTS} redirects",
+            redact(&location)
         ))
     }
 

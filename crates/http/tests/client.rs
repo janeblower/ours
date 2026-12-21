@@ -217,7 +217,7 @@ async fn redirects_are_followed_but_not_forever() {
         .unwrap_err();
     assert_eq!(
         error,
-        format!("Get \"http://{address}/loop\": stopped after 10 redirects")
+        format!("Get \"http://{address}/…\": stopped after 10 redirects")
     );
 }
 
@@ -229,17 +229,14 @@ async fn broken_responses_fail() {
         .get(direct().as_ref(), &format!("http://{address}/short"), &[])
         .await
         .unwrap_err();
-    assert_eq!(
-        error,
-        format!("Get \"http://{address}/short\": unexpected EOF")
-    );
+    assert_eq!(error, format!("Get \"http://{address}/…\": unexpected EOF"));
     let error = client
         .get(direct().as_ref(), &format!("http://{address}/other"), &[])
         .await
         .unwrap_err();
     assert_eq!(
         error,
-        format!("Get \"http://{address}/other\": malformed HTTP response \"garbage\"")
+        format!("Get \"http://{address}/…\": malformed HTTP response \"garbage\"")
     );
 }
 
