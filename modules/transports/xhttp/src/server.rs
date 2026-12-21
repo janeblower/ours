@@ -20,6 +20,8 @@ use tokio::{
 const KEEP_ALIVE: Duration = Duration::from_secs(60);
 /// How long a session may stay without its download request.
 const UNCLAIMED: Duration = Duration::from_secs(30);
+/// How many sessions may wait for their download request at once.
+const MAX_UNCLAIMED: usize = 1024;
 /// One upload request's place in its session, and its body in the pieces it arrived in
 /// once it has: a request takes its place before its body is read.
 struct Packet {
@@ -423,7 +425,8 @@ struct Handler {
     budget: Arc<tokio::sync::Semaphore>,
 }
 impl Handler {
-    fn session(&self, id: &str) -> io::Result<Arc<Session>> {
+    /// The session `id`, made if there is none; `download` when a download request asks.
+    fn session(&self, id: &str, download: bool) -> io::Result<Arc<Session>> {
         let mut registry = self
             .sessions
             .lock()
@@ -431,9 +434,16 @@ impl Handler {
         if let Some(session) = registry.map.get(id) {
             return Ok(Arc::clone(session));
         }
-        if registry.map.len() >= 1024 {
+        // Only sessions that wait for their download are counted: a download is a connection
+        // the protocol serves, bounded as the streams and connections that carry it are.
+        if !download && registry.map.len() >= MAX_UNCLAIMED {
             registry.map.retain(|_, s| !s.stale());
-            if registry.map.len() >= 1024 {
+            let waiting = registry
+                .map
+                .values()
+                .filter(|s| !s.claimed.load(Ordering::Acquire))
+                .count();
+            if waiting >= MAX_UNCLAIMED {
                 return Err(bad("XHTTP session limit"));
             }
         }
@@ -489,9 +499,24 @@ impl Handler {
         }
         result
     }
-    /// Takes a request that opens a stream: `call` and `id` are what `Options::classify` found.
-    async fn handle(&self, call: Call, id: &str, wire: Wire) -> io::Result<()> {
-        if call == Call::One {
+    /// The session a request that opens a stream joins, none for stream-one; found before the
+    /// request is answered, so a refusal is a status rather than a reset after `200`.
+    fn open(&self, call: Call, id: &str) -> io::Result<Option<Arc<Session>>> {
+        match call {
+            Call::One => Ok(None),
+            _ => self.session(id, call == Call::Down).map(Some),
+        }
+    }
+    /// Takes a request that opens a stream: `call` and `id` are what `Options::classify` found,
+    /// `session` what `open` gave.
+    async fn handle(
+        &self,
+        call: Call,
+        session: Option<Arc<Session>>,
+        id: &str,
+        wire: Wire,
+    ) -> io::Result<()> {
+        let Some(session) = session else {
             self.tx
                 .send(Ok(Connection::with_remote(
                     Split::stream(wire, ()),
@@ -500,8 +525,7 @@ impl Handler {
                 .await
                 .map_err(|_| bad("closed inbound"))?;
             return Ok(());
-        }
-        let session = self.session(id)?;
+        };
         if call == Call::Down {
             if session.claimed.swap(true, Ordering::AcqRel) {
                 return Err(bad("duplicate XHTTP download"));
@@ -613,6 +637,10 @@ async fn exchange(
         }
     };
     let Call::Packet(seq) = call else {
+        let Ok(session) = handler.open(call, &id) else {
+            let _ = stream.respond(&status(409, &extra, &clock), true).await;
+            return;
+        };
         if stream
             .respond(&stream_response(&handler.options, &extra), false)
             .await
@@ -620,14 +648,14 @@ async fn exchange(
         {
             return;
         }
-        let _ = handler.handle(call, &id, stream.into_wire()).await;
+        let _ = handler.handle(call, session, &id, stream.into_wire()).await;
         return;
     };
     let Some(placed) = handler.options.shape.packet_data(view) else {
         let _ = stream.respond(&status(400, &extra, &clock), true).await;
         return;
     };
-    let Ok(session) = handler.session(&id) else {
+    let Ok(session) = handler.session(&id, false) else {
         let _ = stream.respond(&status(409, &extra, &clock), true).await;
         return;
     };
@@ -931,7 +959,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 }
                 continue;
             };
-            let session = handler.session(&id)?;
+            let session = handler.session(&id, false)?;
             // Until the session has a place for it, the body stays unread in the socket.
             if let Err(error) = session
                 .admit(seq, handler.options.buffered, handler.held())
@@ -995,6 +1023,13 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 return result;
             }
         } else {
+            let session = match handler.open(call, &id) {
+                Ok(session) => session,
+                Err(error) => {
+                    go::refuse(io, &head, 409, &extra, &clock).await?;
+                    return Err(error);
+                }
+            };
             let mut extra = extra;
             extra.extend([
                 ("cache-control".into(), "no-store".into()),
@@ -1009,7 +1044,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
             .await?;
             io.flush().await?;
             return handler
-                .handle(call, &id, Wire::H1(http1::server(io, framing)))
+                .handle(call, session, &id, Wire::H1(http1::server(io, framing)))
                 .await;
         }
     }
@@ -1038,7 +1073,7 @@ mod tests {
             peer: "127.0.0.1:1".parse().unwrap(),
             budget: Arc::new(tokio::sync::Semaphore::new(16)),
         };
-        let session = handler.session("id").unwrap();
+        let session = handler.session("id", false).unwrap();
         let post = |seq: u64, data: &'static [u8]| -> io::Result<bool> {
             if !session.claim(seq, options.buffered, 16)? {
                 return Ok(false);
@@ -1070,6 +1105,30 @@ mod tests {
         assert_eq!(state.packets[&0].chunks, [&b"head"[..]]);
         assert_eq!(state.packets[&1].chunks, [&b"next"[..]]);
         assert_eq!(handler.budget.available_permits(), 8);
+    }
+
+    #[tokio::test]
+    async fn only_sessions_waiting_for_their_download_are_limited() {
+        let handler = budgeted(POST);
+        for i in 0..MAX_UNCLAIMED {
+            handler.session(&format!("busy{i}"), true).unwrap();
+            handler.sessions.lock().unwrap().map[&format!("busy{i}")]
+                .claimed
+                .store(true, Ordering::Release);
+        }
+        handler
+            .session("upload", false)
+            .expect("sessions with downloads left no room for one without");
+        for i in 1..MAX_UNCLAIMED {
+            handler.session(&format!("idle{i}"), false).unwrap();
+        }
+        assert!(
+            handler.session("one more", false).is_err(),
+            "more than {MAX_UNCLAIMED} sessions waited for their downloads"
+        );
+        handler
+            .session("download", true)
+            .expect("sessions without downloads left no room for a download");
     }
 
     const POST: usize = 1000;
