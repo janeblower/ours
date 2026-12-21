@@ -206,7 +206,8 @@ fn check_refuses_what_an_entity_cannot_do_without() {
     );
 }
 
-/// A `uuid` that is not one loads, as a name-based UUID, and says so.
+/// A `uuid` that is not one loads, as a name-based UUID, and says so without the secret: the
+/// text and the UUID made of it both sign in.
 #[test]
 fn check_warns_of_a_uuid_that_is_not_one() {
     let (ok, error) = check(
@@ -214,8 +215,18 @@ fn check_warns_of_a_uuid_that_is_not_one() {
         "outbounds:\n  o:\n    vless:\n      server: de.example.com:443\n      uuid: not-a-uuid\nroute:\n  final:\n    outbound: o\n",
     );
     assert!(
-        ok && error.contains("uuid `not-a-uuid` is not a UUID"),
+        ok && error.contains("outbound/vless[o]: uuid is not a UUID")
+            && !error.contains("not-a-uuid"),
         "ok={ok}: {error}"
+    );
+    let (ok, error) = check(
+        &["-c", "{}"],
+        "inbounds:\n  i:\n    vless:\n      listen: 127.0.0.1:1\n      users:\n        - uuid: not-a-uuid\nroute:\n  final:\n    outbound: direct\noutbounds:\n  direct:\n    direct:\n",
+    );
+    assert!(
+        ok && error.contains("inbound/vless[i]: users[0]: uuid is not a UUID")
+            && !error.contains("not-a-uuid"),
+        "inbound, ok={ok}: {error}"
     );
 }
 

@@ -20,7 +20,7 @@ use tracing::info;
 use crate::conn::{Conn, VlessStream};
 use crate::packet::{Encoding, PacketStream};
 use crate::protocol::{
-    COMMAND_MUX, COMMAND_TCP, COMMAND_UDP, FLOW_VISION, Request, parse_uuid, read_request,
+    COMMAND_MUX, COMMAND_TCP, COMMAND_UDP, FLOW_VISION, Request, configured_uuid, read_request,
 };
 use crate::vision::Vision;
 use ours_proto::fallback::Fallbacks;
@@ -57,7 +57,7 @@ pub struct VlessInbound {
 }
 
 /// The users by UUID, as a later user with the same UUID taking it over does in sing-vmess.
-fn users_of(options: &VLESSInboundOptions) -> Table {
+fn users_of(options: &VLESSInboundOptions, what: &str) -> Table {
     options
         .users
         .iter()
@@ -70,7 +70,7 @@ fn users_of(options: &VLESSInboundOptions) -> Table {
                 Arc::from(index.to_string())
             };
             (
-                parse_uuid(&user.uuid),
+                configured_uuid(&user.uuid, &format!("{what}: users[{index}]")),
                 Arc::new(User {
                     label,
                     named,
@@ -131,7 +131,7 @@ pub fn build(
         Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
         None => Ipv6Addr::UNSPECIFIED.into(),
     };
-    let users = users_of(options);
+    let users = users_of(options, &format!("inbound/vless[{tag}]"));
     if transport.is_some()
         && (options.decryption.is_empty() || options.decryption == "none")
         && options.users.iter().any(|u| !u.flow.is_empty())
@@ -282,7 +282,10 @@ impl Inbound for VlessInbound {
             tracing::error!("vlessenc reload: {error}");
             return;
         }
-        self.users.replace(users_of(options));
+        self.users.replace(users_of(
+            options,
+            &format!("inbound/vless[{}]", self.front.tag),
+        ));
     }
 
     fn close(&self) -> BoxFuture<'static, ()> {
