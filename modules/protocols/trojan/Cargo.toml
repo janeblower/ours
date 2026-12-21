@@ -28,6 +28,7 @@ tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
+ours-metrics.workspace = true
 ours-mod-transport.workspace = true
 ours-mod-tls.workspace = true
 ours-mod-dial.workspace = true

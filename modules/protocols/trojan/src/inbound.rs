@@ -20,7 +20,7 @@ use ours_api::{
 use ours_net_sys::SocketOptions;
 use ours_runtime::listen::{self, Binding, Tasks};
 use tokio::net::{TcpListener, TcpStream};
-use tracing::{error, info};
+use tracing::info;
 
 use crate::conn::{Conn, read_request_after, read_some};
 use crate::protocol::{COMMAND_TCP, COMMAND_UDP, KEY_LENGTH, Key, Request};
@@ -416,9 +416,10 @@ async fn serve(stream: Stream, source: SocketAddr, shared: Arc<Shared>) -> io::R
                     if let Err(error) =
                         serve_protocol(Conn::from(connection.stream), &peer, &shared).await
                     {
-                        error!(
-                            "inbound/{TYPE}[{}]: transport stream from {}: {error}",
-                            shared.tag, peer.source
+                        ours_runtime::listen::refused(
+                            &format!("inbound/{TYPE}[{}]", shared.tag),
+                            peer.source,
+                            &error,
                         );
                     }
                 }
