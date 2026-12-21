@@ -644,6 +644,18 @@ fn a_dns_upstream_dials_as_an_outbound() {
         error.contains("`bind_interface` is `interface` here"),
         "{error}"
     );
+    let beside = |member: &str| {
+        format!(
+            "outbounds:\n  direct:\n    direct:\ndns:\n  upstreams:\n    router:\n      udp: 192.168.1.1\n      {member}\n  final:\n    upstream: router\nroute:\n  final:\n    outbound: direct\n"
+        )
+    };
+    for (member, hint) in [
+        ("detour: direct", "`detour` is `via`"),
+        ("interface: eth0", "`interface` belongs in the `dial` block"),
+    ] {
+        let error = load_text(&beside(member)).unwrap_err();
+        assert!(error.contains(hint), "{member}: {error}");
+    }
 }
 
 

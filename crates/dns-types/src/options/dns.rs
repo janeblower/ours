@@ -195,7 +195,7 @@ pub struct HostsDNSServerOptions {
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct RawLocalDNSServerOptions {
-    #[config(flatten)]
+    #[config(rename = "dial")]
     pub dialer: DialerOptions,
 }
 

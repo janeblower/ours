@@ -47,7 +47,7 @@ const CONFIG: &str = r#"{
   "dns": {
     "servers": [
       {"type": "local", "tag": "dns-local"},
-      {"type": "tls", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"}
+      {"type": "tls", "tag": "dns-remote", "server": "1.1.1.1", "dial": {"detour": "proxy"}}
     ],
     "rules": [{"rule_set": "geo", "action": "route", "server": "dns-local"}],
     "final": "dns-remote"

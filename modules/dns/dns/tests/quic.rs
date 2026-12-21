@@ -214,10 +214,10 @@ async fn doq_redials_once_after_a_graceful_close() {
 #[tokio::test]
 async fn doq_through_a_detour_outbound() {
     let (address, connections) = doq_server(None);
-    let dns = build(
-        &doq_config(address, "example.com")
-            .replace(r#""tag":"remote","#, r#""tag":"remote","detour":"out","#),
-    );
+    let dns = build(&doq_config(address, "example.com").replace(
+        r#""tag":"remote","#,
+        r#""tag":"remote","dial":{"detour":"out"},"#,
+    ));
     for id in [21, 22] {
         let response = ask(&dns, id).await.unwrap();
         assert_eq!(

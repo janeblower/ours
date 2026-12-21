@@ -25,7 +25,7 @@ const BASE: &str = r#"{
   "dns": {
     "servers": [
       {"type": "local", "tag": "local"},
-      {"type": "tls", "tag": "remote", "server": "1.1.1.1", "detour": "proxy"}
+      {"type": "tls", "tag": "remote", "server": "1.1.1.1", "dial": {"detour": "proxy"}}
     ],
     "final": "remote"
   },
