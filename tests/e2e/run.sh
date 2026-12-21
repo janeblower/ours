@@ -93,14 +93,28 @@ expect_udp_start() {
 	fi
 }
 
-# Checks that a service has logged a line containing the text: expect_log <name> <service> <text>
+# The number of lines a service has logged so far, for expect_log --since: log_mark <service>
+log_mark() {
+	docker compose -p "$project" logs --no-log-prefix "$1" 2>&1 | wc -l
+}
+
+# Checks that a service logs a line containing the text within 5 s; with --since, a line after
+# the first <mark> ones: expect_log [--since <mark>] <name> <service> <text>
 expect_log() {
-	if docker compose -p "$project" logs --no-log-prefix "$2" 2>&1 | grep -qF -- "$3"; then
-		echo "  ok   $1"
-	else
-		echo "  FAIL $1: no '$3' in $2 log"
-		failed=1
+	skip=0
+	if [ "$1" = --since ]; then
+		skip=$2
+		shift 2
 	fi
+	for _ in $(seq 50); do
+		if docker compose -p "$project" logs --no-log-prefix "$2" 2>&1 | tail -n +"$((skip + 1))" | grep -qF -- "$3"; then
+			echo "  ok   $1"
+			return
+		fi
+		sleep 0.1
+	done
+	echo "  FAIL $1: no '$3' in $2 log"
+	failed=1
 }
 
 # Waits until a command that makes the proxy reload has its success or its error logged:
