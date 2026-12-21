@@ -8,6 +8,7 @@ use ours_json::{Member, Node, Value};
 pub struct GroupOptions {
     #[config(always)]
     #[config(reference = "outbound")]
+    #[config(rename = "members")]
     pub outbounds: Vec<String>,
     pub interrupt_exist_connections: bool,
     pub rank: Rank,

@@ -86,7 +86,7 @@ groups:
 {ROUTE}"
     ));
     assert!(
-        json.contains("\"outbounds\":[\"proxy-de-1\",\"proxy-de-2\"]"),
+        json.contains("\"members\":[\"proxy-de-1\",\"proxy-de-2\"]"),
         "{json}"
     );
 }
