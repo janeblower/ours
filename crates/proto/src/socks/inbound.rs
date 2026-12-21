@@ -607,6 +607,8 @@ pub struct SocksStream {
     pending: Vec<u8>,
     pending_at: usize,
     wrote_reply: bool,
+    /// How much of the reply went out, across writes that took only part of it.
+    reply_at: usize,
     /// The local address the reply names: the inbound's, since the outbound's local address is
     /// not visible from here.
     bind: SocketAddr,
@@ -625,6 +627,7 @@ impl SocksStream {
             pending: reader.buffer,
             pending_at: 0,
             wrote_reply: false,
+            reply_at: 0,
             bind,
         }
     }
@@ -643,11 +646,10 @@ impl SocksStream {
             return Poll::Ready(Ok(()));
         }
         let reply = self.reply();
-        let mut at = 0;
-        while at < reply.len() {
-            match Pin::new(&mut self.stream).poll_write(cx, &reply[at..]) {
+        while self.reply_at < reply.len() {
+            match Pin::new(&mut self.stream).poll_write(cx, &reply[self.reply_at..]) {
                 Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
-                Poll::Ready(Ok(written)) => at += written,
+                Poll::Ready(Ok(written)) => self.reply_at += written,
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
                 Poll::Pending => return Poll::Pending,
             }
@@ -761,5 +763,70 @@ impl Splice for SocksStream {
         data.extend_from_slice(&self.pending[self.pending_at..]);
         self.pending = data;
         self.pending_at = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::AsyncWriteExt;
+
+    /// Takes one byte, then makes the next write wait, and so on.
+    struct Halting {
+        written: Arc<Mutex<Vec<u8>>>,
+        wait: bool,
+    }
+
+    impl AsyncRead for Halting {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for Halting {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.wait = !self.wait;
+            if self.wait {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            self.written.lock().unwrap().push(buf[0]);
+            Poll::Ready(Ok(1))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_written_in_parts_goes_out_once() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let stream = Stream::Boxed(Box::new(Halting {
+            written: Arc::clone(&written),
+            wait: false,
+        }));
+        let reader = Reader {
+            stream,
+            buffer: Vec::new(),
+        };
+        let mut socks = SocksStream::server(reader, socks5::VERSION);
+        let reply = socks.reply();
+        socks.write_all(b"x").await.unwrap();
+        let expected = [reply, b"x".to_vec()].concat();
+        assert_eq!(*written.lock().unwrap(), expected);
     }
 }
