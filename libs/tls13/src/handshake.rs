@@ -880,7 +880,9 @@ impl Certificate {
     }
 }
 
-const MAX_CERTIFICATE: usize = 1 << 24;
+/// What a compressed certificate may claim to inflate to, before the server has proved anything:
+/// as large as an uncompressed Certificate message may be.
+const MAX_CERTIFICATE: usize = 1 << 18;
 
 /// Each parser a server's handshake message reaches on the client, against hellos that offer
 /// every certificate compression between them.
@@ -1074,6 +1076,19 @@ mod tests {
                 "declared {length}"
             );
         }
+    }
+
+    #[test]
+    fn a_certificate_larger_than_a_message_is_refused_before_inflating() {
+        let hello = Hello::new(&presets::FIREFOX, None, &[]);
+        let large = vec![0; 1 << 20];
+        assert!(matches!(
+            alert(decompress(
+                &compressed(3, large.len(), &zstd(&large)),
+                &hello
+            )),
+            Some(Alert::BadCertificate)
+        ));
     }
 
     #[test]
