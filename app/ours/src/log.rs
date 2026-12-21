@@ -659,8 +659,14 @@ fn record_event(event: &Event<'_>) {
 mod tests {
     use super::*;
 
+    /// The tests that set the logger, which is one for the process.
+    static LOGGER: Mutex<()> = Mutex::new(());
+
     #[test]
     fn control_characters_stay_inside_their_line() {
+        let _logger = LOGGER
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let path = std::env::temp_dir().join(format!("ours-log-escape-{}", std::process::id()));
         let file = OpenOptions::new()
             .create(true)
@@ -696,6 +702,9 @@ mod tests {
 
     #[test]
     fn a_sink_that_stops_reading_costs_lines_not_the_logger() {
+        let _logger = LOGGER
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (reader, writer) = std::io::pipe().unwrap();
         set(
             LevelFilter::INFO,
