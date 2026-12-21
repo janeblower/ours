@@ -119,10 +119,15 @@ impl Cx {
 
     /// `target` is the type as Go names it: `string`, `uint16`, `slice`, `struct`.
     pub fn type_error(&self, node: &Node, target: &str) -> Error {
+        // `secret: 0011…` is a number to YAML; the fix is quotes, not another value.
+        let hint = match (&node.value, target) {
+            (ours_json::Value::Number(_), "string") => " (quote it to keep it text: \"…\")",
+            _ => "",
+        };
         self.error(
             node,
             format_args!(
-                "expected {}, found {}",
+                "expected {}, found {}{hint}",
                 type_word(target),
                 value_word(&node.value)
             ),
