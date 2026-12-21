@@ -1096,6 +1096,170 @@ mod tests {
         }
     }
 
+    /// Tees what the client writes.
+    struct Tap<S> {
+        io: S,
+        sent: Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    impl<S: AsyncRead + Unpin> AsyncRead for Tap<S> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.io).poll_read(cx, buf)
+        }
+    }
+
+    impl<S: AsyncWrite + Unpin> AsyncWrite for Tap<S> {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            let written = std::task::ready!(std::pin::Pin::new(&mut self.io).poll_write(cx, buf))?;
+            self.sent.lock().unwrap().extend_from_slice(&buf[..written]);
+            std::task::Poll::Ready(Ok(written))
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.io).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
+        }
+    }
+
+    /// What the client sends in a handshake with a rustls server of only `group`.
+    async fn sent(preset: &'static Preset, group: u16) -> Vec<u8> {
+        use rustls::pki_types::PrivateKeyDer;
+        use rustls::pki_types::pem::PemObject;
+        let data = quic::tests::data;
+        let mut provider = crate::ring_provider();
+        provider
+            .kx_groups
+            .retain(|kx| u16::from(kx.name()) == group);
+        let mut server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(&data("server.pem")).unwrap()],
+                PrivateKeyDer::from_pem_slice(&data("server.key")).unwrap(),
+            )
+            .unwrap();
+        server.alpn_protocols = vec![b"h2".to_vec()];
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        let accept = tokio::spawn(async move {
+            let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(server))
+                .accept(server_io)
+                .await?;
+            stream.write_all(b"ok").await?;
+            stream.flush().await?;
+            io::Result::Ok(stream)
+        });
+        let config = quic::tests::preset_config(preset, &[b"h2", b"http/1.1"]);
+        let tapped = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let io = Tap {
+            io: client_io,
+            sent: Arc::clone(&tapped),
+        };
+        let name = ServerName::try_from("example.com").unwrap();
+        let mut stream = connect(&config, io, Some("example.com"), &name)
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", preset.client));
+        let mut reply = [0; 2];
+        stream.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"ok", "{}", preset.client);
+        let _server = accept.await.unwrap().unwrap();
+        tapped.lock().unwrap().clone()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// A hello as `fixtures::normalize` masks it; extensions sorted where the preset shuffles.
+    fn masked(preset: &Preset, hello: &[u8]) -> String {
+        let (suites, mut extensions) = crate::fixtures::normalize(hello);
+        if preset.shuffle {
+            extensions.sort();
+        }
+        let suites = suites.iter().map(|suite| format!("{suite:04x}"));
+        let extensions =
+            (extensions.iter()).map(|(kind, body)| format!("{kind:04x}:{}", hex(body)));
+        suites.chain(extensions).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The records a client sends, the lengths of those with random content left out, and its
+    /// hellos masked.
+    fn wire(preset: &Preset, mut sent: &[u8]) -> String {
+        let mut out = Vec::new();
+        while sent.len() >= 5 {
+            let length = usize::from(u16::from_be_bytes([sent[3], sent[4]]));
+            let (record, rest) = sent.split_at(5 + length);
+            out.push(match record[0] {
+                HANDSHAKE => format!("{}[{}]", hex(&record[..3]), masked(preset, &record[5..])),
+                _ => hex(&record[..5]),
+            });
+            sent = rest;
+        }
+        assert!(sent.is_empty());
+        out.join(" ")
+    }
+
+    /// The ClientHello of each preset and the records around it, as they were before the TCP
+    /// handshake was driven by the one QUIC uses: a fingerprint must not change with it.
+    #[tokio::test]
+    async fn presets_send_what_they_sent() {
+        let presets: [(&str, &'static Preset); 8] = [
+            ("chrome", &presets::CHROME),
+            ("chrome_131", &presets::CHROME_131),
+            ("firefox", &presets::FIREFOX),
+            ("edge", &presets::EDGE),
+            ("safari", &presets::SAFARI),
+            ("ios", &presets::IOS),
+            ("qq", &presets::QQ),
+            ("quic_chrome", &quic::CHROME),
+        ];
+        let mut lines = Vec::new();
+        for (name, preset) in presets {
+            for (case, group) in [("", X25519), ("_retry", kx::SECP384R1)] {
+                let sent = sent(preset, group).await;
+                lines.push(format!("{name}{case} {}", wire(preset, &sent)));
+            }
+        }
+        let mut client = quic::Client::new(
+            quic::tests::config(&[b"h3"]),
+            Some("example.com"),
+            ServerName::try_from("example.com").unwrap(),
+            vec![1, 1, 0],
+        );
+        let mut hello = Vec::new();
+        client.write(&mut hello);
+        // QUIC sends no session ID; normalize wants the 32 bytes of TCP.
+        let mut padded = hello[..38].to_vec();
+        padded.push(32);
+        padded.extend_from_slice(&[0; 32]);
+        padded.extend_from_slice(&hello[39..]);
+        let length = (padded.len() - 4) as u32;
+        padded[1..4].copy_from_slice(&length.to_be_bytes()[1..]);
+        lines.push(format!("quic {}", masked(&quic::CHROME, &padded)));
+        let expected: Vec<&str> = include_str!("testdata/client-hellos.txt").lines().collect();
+        for (ours, theirs) in lines.iter().zip(&expected) {
+            assert_eq!(ours, theirs);
+        }
+        assert_eq!(lines.len(), expected.len(), "{lines:#?}");
+    }
+
     #[test]
     fn zstd_is_refused_where_the_hello_did_not_offer_it() {
         let hello = Hello::new(&presets::CHROME, None, &[]);

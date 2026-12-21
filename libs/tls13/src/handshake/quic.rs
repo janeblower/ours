@@ -490,7 +490,7 @@ impl Client {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::Path;
 
     use rustls::client::WebPkiServerVerifier;
@@ -502,7 +502,7 @@ mod tests {
     use crate::codec::Reader;
     use crate::verify::{Roots, ServerVerifier};
 
-    fn data(name: &str) -> Vec<u8> {
+    pub(crate) fn data(name: &str) -> Vec<u8> {
         std::fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../modules/system/tls/tests/data")
@@ -511,7 +511,11 @@ mod tests {
         .unwrap()
     }
 
-    fn config(alpn: &[&[u8]]) -> Arc<Config> {
+    pub(crate) fn config(alpn: &[&[u8]]) -> Arc<Config> {
+        preset_config(&CHROME, alpn)
+    }
+
+    pub(crate) fn preset_config(preset: &'static Preset, alpn: &[&[u8]]) -> Arc<Config> {
         let provider = Arc::new(crate::ring_provider());
         let mut roots = rustls::RootCertStore::empty();
         roots
@@ -531,7 +535,7 @@ mod tests {
             clock: Default::default(),
         });
         Arc::new(Config {
-            preset: &CHROME,
+            preset,
             alpn: alpn.iter().map(|protocol| protocol.to_vec()).collect(),
             verifier,
             identity: None,
