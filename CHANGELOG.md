@@ -19,7 +19,19 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
+### Added
+
+- `trusted_proxies` in the `ws`, `httpupgrade`, `http`, `grpc` and `xhttp` transport blocks: the
+  addresses and prefixes of the reverse proxies or CDN in front of a server whose
+  `X-Forwarded-For` names the client (see
+  [docs/usage/transports/README.md](docs/usage/transports/README.md#client-address-behind-a-proxy)).
+
 ### Changed
+
+- A transport server takes the client's address from `X-Forwarded-For` only when the peer is
+  trusted: listed in `trusted_proxies`, or on loopback when the list is empty. Behind a CDN, list
+  its networks, or the source is the CDN's address. Of several addresses the rightmost untrusted
+  one is taken, not the leftmost the client may forge. `ws` and `xhttp` now read the header too.
 
 - `http_clients.<name>.tls` (and an `http_client` written in place in a rule-set) is the outbound
   `tls` block and is checked as one: `sni`, `utls`, `ktls` and `fragment` now take effect, and

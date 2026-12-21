@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use ours_codec::types::{HttpHeader, Listable};
+use ours_codec::types::{HttpHeader, Listable, Prefixable};
 use ours_transport_api::Setup;
 
 /// The `transport.ws` block as configured.
@@ -12,6 +12,7 @@ pub struct Config {
     pub headers: HttpHeader,
     pub max_early_data: u32,
     pub early_data_header_name: String,
+    pub trusted_proxies: Listable<Prefixable>,
 }
 
 /// The options one WebSocket transport is built from, with the configuration-time checks
@@ -29,6 +30,8 @@ pub struct Options {
     pub max_early_data: u32,
     /// The header early data rides in, when it does not ride in the path.
     pub early_data_header_name: String,
+    /// The peers whose `X-Forwarded-For` names the client; loopback when empty.
+    pub trusted_proxies: Vec<Prefixable>,
 }
 
 impl Options {
@@ -64,6 +67,7 @@ impl Options {
             headers: options.headers.clone(),
             max_early_data: options.max_early_data,
             early_data_header_name: options.early_data_header_name.clone(),
+            trusted_proxies: options.trusted_proxies.to_vec(),
         })
     }
 
@@ -140,6 +144,7 @@ mod tests {
             headers: BTreeMap::new(),
             max_early_data: 0,
             early_data_header_name: String::new(),
+            trusted_proxies: Vec::new(),
         };
         assert!(!options.early_data_in_path());
         options.max_early_data = 16;

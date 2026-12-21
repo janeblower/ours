@@ -21,6 +21,7 @@ HTTP/2 connection, as Go's HTTP/2 server does.
 | `session_mode` | string | `per_shard` | As in [grpc](grpc.md#fields) |
 | `session_per_shard` | bool | `false` | Deprecated: the same as `session_mode: per_shard` |
 | `share_session` | bool | `false` | Deprecated: the same as `session_mode: shared` |
+| `trusted_proxies` | list of addresses and prefixes | loopback | Server: the peers whose `X-Forwarded-For` names the client, see [the source address](README.md#client-address-behind-a-proxy) |
 
 The server accepts both HTTP/1.1 and HTTP/2 (prior knowledge or ALPN `h2`), checks the path, and,
 with `host` set, the host name. A request that does not fit is refused with an error code.

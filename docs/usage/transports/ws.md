@@ -15,6 +15,7 @@ not negotiated.
 | `headers` | mapping | — | Additional client headers; `Host` is taken from here |
 | `max_early_data` | number | `0` | How many first bytes of the protocol to send right in the request (0-RTT) |
 | `early_data_header_name` | string | — | The header for early data; without it, in the path |
+| `trusted_proxies` | list of addresses and prefixes | loopback | Server: the peers whose `X-Forwarded-For` names the client, see [the source address](README.md#client-address-behind-a-proxy) |
 
 ### Client
 

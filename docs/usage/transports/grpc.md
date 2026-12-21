@@ -27,6 +27,7 @@ announce the limit: a stream past it is refused.
 | `session_mode` | string | `per_shard` | How the client lays out streams across HTTP/2 sessions (an ours extension, see below) |
 | `session_per_shard` | bool | `false` | Deprecated: the same as `session_mode: per_shard` |
 | `share_session` | bool | `false` | Deprecated: the same as `session_mode: shared` |
+| `trusted_proxies` | list of addresses and prefixes | loopback | Server: the peers whose `X-Forwarded-For` names the client, see [the source address](README.md#client-address-behind-a-proxy) |
 
 The values of `session_mode`:
 

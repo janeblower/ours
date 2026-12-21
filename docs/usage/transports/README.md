@@ -48,3 +48,39 @@ transport, on inbound and outbound. The sing-box `quic` transport is not support
   transport; the [`mux`](../blocks/mux.md) block works on top of it independently.
 - Durations are strings like `15s`, `1m`; headers (`headers`) are a mapping "name → string or list
   of strings".
+
+## Client address behind a proxy
+
+The `ws`, `httpupgrade`, `http`, `grpc` and `xhttp` servers report the client's address to the
+inbound: the log, the [`source_ip_cidr`](../config/route/conditions.md) rules and the statistics see it. A
+reverse proxy or a CDN in front of ours connects from its own address and names the client in
+`X-Forwarded-For`; the server believes that header only from the peers listed in
+`trusted_proxies` (addresses and prefixes), and from loopback when the list is empty. A list
+replaces loopback: add `127.0.0.1` and `::1` to it if a local proxy is in front as well.
+
+Each proxy appends the address it got the request from, so the server walks the header from the
+right past trusted addresses and takes the first one that is not trusted; the leftmost address is
+whatever the client sent and is not taken. An address that does not parse stops the walk at the
+last one that did. Other headers (`Forwarded`, `X-Real-IP`, `CF-Connecting-IP`) are not read.
+
+```yaml
+inbounds:
+  vless-cdn:
+    vless:
+      listen: 127.0.0.1:10002
+      users:
+        - uuid: b831381d-6324-4d53-ad4f-8cda48b30811
+      transport:
+        ws:
+          path: /ws
+          trusted_proxies:
+            - 173.245.48.0/20
+            - 2400:cb00::/32
+            - 127.0.0.1
+outbounds:
+  direct:
+    direct:
+route:
+  final:
+    outbound: direct
+```

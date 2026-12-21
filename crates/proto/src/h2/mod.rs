@@ -58,6 +58,7 @@ pub struct Options {
     path: String,
     method: String,
     headers: http::HeaderMap,
+    trusted: Vec<ours_codec::types::Prefixable>,
 }
 /// The `transport.http` block as configured.
 #[derive(ours_codec::Options, Clone, Debug, Default, PartialEq)]
@@ -75,6 +76,7 @@ pub struct Config {
     pub session_per_shard: bool,
     /// Deprecated: `session_mode: shared`.
     pub share_session: bool,
+    pub trusted_proxies: ours_codec::types::Listable<ours_codec::types::Prefixable>,
 }
 
 /// How a client spreads its streams over HTTP/2 sessions.
@@ -144,6 +146,7 @@ pub struct Grpc<'a> {
     pub session_mode: &'a str,
     pub session_per_shard: bool,
     pub share_session: bool,
+    pub trusted_proxies: &'a [ours_codec::types::Prefixable],
 }
 
 impl Options {
@@ -157,6 +160,7 @@ impl Options {
             session_mode: options.session_mode.into(),
             session_per_shard: options.session_per_shard,
             share_session: options.share_session,
+            trusted_proxies: ours_codec::types::Listable(options.trusted_proxies.to_vec()),
             ..Default::default()
         };
         for (name, value) in [
@@ -226,6 +230,7 @@ impl Options {
             path,
             method: options.method.clone(),
             headers: http1::headers(&options.headers)?,
+            trusted: options.trusted_proxies.to_vec(),
         })
     }
     fn host(&self, fallback: String) -> String {
@@ -722,6 +727,7 @@ impl ServerTransport for Server {
                         let remote = forwarded_source(
                             request.get_all("x-forwarded-for").filter_map(|v| std::str::from_utf8(v).ok()),
                             peer,
+                            &options.trusted,
                         );
                         let mut response = ours_h2::Fields::new().with(":status", "200");
                         if options.grpc {
@@ -822,6 +828,7 @@ impl Server {
                     .iter()
                     .filter_map(|v| v.to_str().ok()),
                 peer,
+                &self.options.trusted,
             ),
         ))
     }

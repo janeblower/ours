@@ -14,6 +14,7 @@ Upgrade. Compatible with sing-box and Xray `httpupgrade`.
 | `host` | string | `tls.sni`, otherwise the server address | The request's `Host`; a server with `host` set accepts only that one (otherwise `400`) |
 | `path` | string | `/` | The path; the server answers `404` to another path or method |
 | `headers` | mapping | — | Additional client headers; without `User-Agent`, a browser one is sent under [`utls`](../blocks/tls.md#utls), otherwise `Go-http-client/1.1`, as in sing-box |
+| `trusted_proxies` | list of addresses and prefixes | loopback | Server: the peers whose `X-Forwarded-For` names the client, see [the source address](README.md#client-address-behind-a-proxy) |
 
 As with `ws`, after `101` the server serves the stream without frames; given a
 `Sec-WebSocket-Key` from the client, it answers with a valid `Sec-WebSocket-Accept`.

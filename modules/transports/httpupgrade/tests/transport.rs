@@ -319,3 +319,36 @@ async fn the_request_carries_a_user_agent() {
         "{head}"
     );
 }
+
+#[tokio::test]
+async fn forwarded_source_only_from_trusted_proxies() {
+    let mut config = Config {
+        path: "/x".into(),
+        ..Default::default()
+    };
+    config.headers.insert(
+        "X-Forwarded-For".into(),
+        ours_codec::types::Listable(vec!["6.6.6.6, 203.0.113.9".into()]),
+    );
+    let client = Client::new(Options::new(&config).unwrap(), Setup::default());
+    let cdn = ours_codec::types::IpPrefix::parse("173.245.48.0/20").unwrap();
+    config.trusted_proxies = ours_codec::types::Listable(vec![ours_codec::types::Prefixable(cdn)]);
+    let server = Arc::new(Server::new(
+        Options::new(&config).unwrap(),
+        Setup::default(),
+    ));
+    for (peer, source) in [
+        ("173.245.49.1:443", "203.0.113.9:443"),
+        ("198.51.100.1:443", "198.51.100.1:443"),
+        ("127.0.0.1:443", "127.0.0.1:443"),
+    ] {
+        let (c, s) = pair().await;
+        let server = Arc::clone(&server);
+        let task = tokio::spawn(async move {
+            let conn = server.accept(s, peer.parse().unwrap()).await.unwrap();
+            assert_eq!(conn.remote.unwrap(), source.parse().unwrap(), "peer {peer}");
+        });
+        client.connect(c, request()).await.unwrap();
+        task.await.unwrap();
+    }
+}
