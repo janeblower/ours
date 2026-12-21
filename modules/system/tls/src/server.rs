@@ -166,8 +166,9 @@ impl Server {
 
     /// The rustls configuration for a QUIC endpoint, which carries TLS itself: `alpn` unless
     /// the options name protocols, early data allowed. REALITY and kTLS shape TLS over TCP and
-    /// are refused. The endpoint keeps the certificate it was built with.
-    pub fn quic(&self, alpn: &[&str]) -> Result<ServerConfig, String> {
+    /// are refused. A certificate read from files follows them as [`Server::watch`] rebuilds it;
+    /// the rest of the configuration, the client certificates' CA among it, stays as built.
+    pub fn quic(self: &Arc<Self>, alpn: &[&str]) -> Result<ServerConfig, String> {
         let Mode::Rustls(config) = &self.mode else {
             return Err("REALITY is not supported over QUIC".to_string());
         };
@@ -183,6 +184,14 @@ impl Server {
         }
         config.max_early_data_size = u32::MAX;
         config.key_log = Arc::new(rustls::NoKeyLog);
+        if !self.options.certificate_path.is_empty() || !self.options.key_path.is_empty() {
+            let live = Live {
+                server: Arc::clone(self),
+                watching: std::sync::atomic::AtomicBool::new(false),
+            };
+            live.watch();
+            config.cert_resolver = Arc::new(live);
+        }
         Ok(config)
     }
 
@@ -305,6 +314,42 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// The certificate of a [`Server`] as it is now, for a QUIC endpoint, which holds its rustls
+/// configuration for good. It watches the files while the endpoint lives, from the first moment
+/// a runtime is there to watch them in.
+struct Live {
+    server: Arc<Server>,
+    watching: std::sync::atomic::AtomicBool,
+}
+
+impl Live {
+    fn watch(&self) {
+        if tokio::runtime::Handle::try_current().is_ok()
+            && !self
+                .watching
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            self.server.watch();
+        }
+    }
+}
+
+impl std::fmt::Debug for Live {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Live")
+    }
+}
+
+impl ResolvesServerCert for Live {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.watch();
+        let Mode::Rustls(config) = &self.server.mode else {
+            return None;
+        };
+        config.load().cert_resolver.resolve(hello)
     }
 }
 
