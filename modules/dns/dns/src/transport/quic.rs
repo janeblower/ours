@@ -249,8 +249,7 @@ pub(super) fn build_quic(
         namespaces,
         &context.services,
     )?);
-    let mut tls = options.tls.tls.clone().unwrap_or_default();
-    tls.enabled = true;
+    let tls = options.tls.clone().unwrap_or_default();
     let server = options
         .remote
         .address
@@ -379,8 +378,7 @@ pub(super) fn build_h3(
         namespaces,
         &context.services,
     )?);
-    let mut tls = options.remote.tls.tls.clone().unwrap_or_default();
-    tls.enabled = true;
+    let tls = options.remote.tls.clone().unwrap_or_default();
     let server = remote
         .address
         .server

@@ -83,17 +83,15 @@ impl Options {
     /// The options of a configured `http_client`, with the defaults sing-box gives them: TLS is
     /// on, and an empty version is HTTP/2.
     pub fn from_client(client: &ours_http_config::HTTPClient) -> Result<Options, String> {
-        let mut options = Options {
+        Ok(Options {
             version: Version::from_client(client.version)?,
             disable_version_fallback: client.disable_version_fallback,
             headers: client.headers.clone(),
             http2: client.http2_options.clone(),
-            tls: client.tls.tls.clone().unwrap_or_default(),
+            tls: client.tls.clone().unwrap_or_default(),
             dialer: client.dialer.clone(),
             ..Options::default()
-        };
-        options.tls.enabled = true;
-        Ok(options)
+        })
     }
 
     /// The `Host` header of the client, which names the server in place of the URL's host.
@@ -216,7 +214,6 @@ mod tests {
         let client = ours_http_config::HTTPClient::default();
         let options = Options::from_client(&client).unwrap();
         assert_eq!(options.version, Version::Http2);
-        assert!(options.tls.enabled);
         let mut explicit = client;
         explicit.version = 1;
         assert_eq!(

@@ -150,7 +150,6 @@ async fn echo<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S) {
 
 fn tls_server() -> Arc<ours_mod_tls::Server> {
     ours_mod_tls::Server::new(&InboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text("server.pem")]),
         key: Listable(vec![text("server.key")]),
         ..Default::default()
@@ -819,7 +818,6 @@ async fn tls_inside_goes_direct() {
     let certificates = ours_mod_tls::Certificates::new(Some(&store)).unwrap();
     let inner = ours_mod_tls::Client::new(
         &OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".to_string(),
             min_version: "1.3".to_string(),
             ..Default::default()
@@ -1265,7 +1263,6 @@ async fn prober(
     alpn: &[&str],
 ) -> ours_mod_tls::ClientStream<TcpStream> {
     let options = OutboundTLSOptions {
-        enabled: true,
         server_name: server_name.to_string(),
         insecure: true,
         alpn: Listable(alpn.iter().map(|protocol| protocol.to_string()).collect()),

@@ -26,19 +26,16 @@ pub fn build_inbound(
     blocks: &ours_api::config::Blocks,
     services: &Services,
 ) -> Result<Arc<dyn Inbound>, String> {
-    ours_proto::http::build(tag, options, || tls(options, blocks, services), services)
+    ours_proto::http::build(tag, options, || tls(blocks, services), services)
 }
 
 /// The TLS server of an `http` or `mixed` inbound: the one its `tls` block configures, if any.
 pub fn tls(
-    options: &HTTPMixedInboundOptions,
     blocks: &ours_api::config::Blocks,
     services: &Services,
 ) -> Result<Option<Arc<dyn TlsServer>>, String> {
-    match ours_tls_options::block::inbound(blocks, &options.tls)? {
-        Some(tls) => Ok(Some(
-            ours_tls_options::Tls::of(services)?.server(&ours_proto::http::enabled(tls))?,
-        )),
+    match blocks.get::<ours_tls_options::InboundTLSOptions>("tls") {
+        Some(tls) => Ok(Some(ours_tls_options::Tls::of(services)?.server(tls)?)),
         None => Ok(None),
     }
 }

@@ -238,7 +238,7 @@ async fn doq_checks_the_certificate_name() {
 
 #[test]
 fn quic_refuses_what_only_tls_over_tcp_has() {
-    let utls = r#"{"dns":{"servers":[{"type":"quic","tag":"q","server":"127.0.0.1","tls":{"server_name":"a","utls":{"enabled":true,"fingerprint":"chrome"}}}]}}"#;
+    let utls = r#"{"dns":{"servers":[{"type":"quic","tag":"q","server":"127.0.0.1","tls":{"server_name":"a","utls":{"fingerprint":"chrome"}}}]}}"#;
     let options: ours_dns_types::options::DNSOptions =
         ours_codec::section(utls.as_bytes(), "dns").unwrap();
     let cell = ours_api::DnsCell::new();

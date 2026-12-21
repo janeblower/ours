@@ -65,7 +65,6 @@ fn text(name: &str) -> String {
 /// 2026-11-02.
 async fn handshake(instance: &Instance) -> std::io::Result<()> {
     let server = ours_mod_tls::Server::new(&InboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text("server.pem")]),
         key: Listable(vec![text("server.key")]),
         ..Default::default()
@@ -76,7 +75,6 @@ async fn handshake(instance: &Instance) -> std::io::Result<()> {
         .unwrap()
         .client(
             &OutboundTLSOptions {
-                enabled: true,
                 server_name: "example.com".to_string(),
                 certificate: Listable(vec![text("ca.pem")]),
                 ..Default::default()

@@ -54,7 +54,6 @@ async fn endpoint_with_barrier(
     let accepted = Arc::clone(&count);
     let kind = kind.to_owned();
     let tls = ours_mod_tls::Server::new(&ours_tls_options::InboundTLSOptions {
-        enabled: true,
         certificate_path: data("server.pem"),
         key_path: data("server.key"),
         alpn: ours_codec::types::Listable(vec![
@@ -378,7 +377,7 @@ async fn wrong_tls_name_is_rejected() {
     if let ours_dns_types::options::DNSTransportOptions::TLS(tls) =
         options.raw.servers[0].options.as_mut().unwrap()
     {
-        tls.tls.tls.as_mut().unwrap().server_name = "wrong.invalid".into();
+        tls.tls.as_mut().unwrap().server_name = "wrong.invalid".into();
     }
     let (dns, _cell) = build(&options);
     let meta = ours_api::Metadata::new(

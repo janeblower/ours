@@ -318,8 +318,7 @@ fn http_client(client: &HTTPClient, cx: &Context<'_>) -> Result<Client, String> 
         "apple" => return Err("apple HTTP engine is not supported on this platform".to_string()),
         engine => return Err(format!("unknown HTTP engine: {engine}")),
     }
-    let mut tls = client.tls.tls.clone().unwrap_or_default();
-    tls.enabled = true;
+    let tls = client.tls.clone().unwrap_or_default();
     let tls = Tls::of(cx.services)?.http(&tls)?;
     let mut headers: Vec<_> = client
         .headers

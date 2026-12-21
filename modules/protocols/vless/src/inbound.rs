@@ -127,14 +127,12 @@ pub fn build(
         .get::<ours_api::mux::Server>("mux")
         .map(|server| server.0.clone())
         .transpose()?;
-    let tls_block = ours_tls_options::block::inbound(blocks, &options.tls)?;
+    let tls_block = blocks.get::<ours_tls_options::InboundTLSOptions>("tls");
     let clock = ours_config::options::clock(services);
     let setup = ours_transport_api::Setup {
-        tls: tls_block.is_some_and(|tls| tls.enabled),
+        tls: tls_block.is_some(),
         server_name: tls_block.map_or_else(String::new, |tls| tls.server_name.clone()),
-        alpn: tls_block
-            .filter(|tls| tls.enabled)
-            .map_or_else(Vec::new, |tls| tls.alpn.0.clone()),
+        alpn: tls_block.map_or_else(Vec::new, |tls| tls.alpn.0.clone()),
         clock: Some(clock.clone()),
         ..Default::default()
     };
@@ -151,7 +149,7 @@ pub fn build(
     {
         return Err("flow: Vision over transports is not supported".into());
     }
-    let tls_options = tls_block.filter(|tls| tls.enabled).map(|tls| {
+    let tls_options = tls_block.map(|tls| {
         let mut tls = tls.clone();
         if tls.alpn.is_empty()
             && let Some(transport) = &transport

@@ -916,11 +916,10 @@ impl DownloadLeg {
         if upload.mode == Mode::One {
             return Err("XHTTP download cannot be used with mode stream-one".into());
         }
-        let tls = download.tls.as_ref().filter(|tls| tls.enabled);
+        let tls = download.tls.as_ref();
         let setup = Setup {
             tls: tls.is_some(),
-            reality: tls
-                .is_some_and(|tls| tls.reality.as_ref().is_some_and(|reality| reality.enabled)),
+            reality: tls.is_some_and(|tls| tls.reality.is_some()),
             server_name: tls.map_or_else(String::new, |tls| tls.server_name.clone()),
             handshake_timeout: s.handshake_timeout,
             alpn: tls.map_or_else(Vec::new, |tls| tls.alpn.0.clone()),

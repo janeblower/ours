@@ -3,7 +3,6 @@ use ours_json::{Node, Value};
 use ours_codec::types::TypedMap;
 use ours_codec::{Cx, Decode, Encode, Options, Result};
 use ours_config::options::{DialerOptions, ListenOptions, ServerOptions};
-use ours_tls_options::OutboundTLSOptionsContainer;
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct ShadowTLSInboundOptions {
@@ -83,8 +82,6 @@ pub struct ShadowTLSOutboundOptions {
     pub server: ServerOptions,
     pub version: i64,
     pub password: String,
-    #[config(flatten)]
-    pub tls: OutboundTLSOptionsContainer,
 }
 
 impl ours_codec::References for WildcardSNI {}

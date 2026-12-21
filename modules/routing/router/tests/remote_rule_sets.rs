@@ -359,7 +359,7 @@ async fn failures_name_the_rule_set() {
     );
     assert_eq!(
         error(&format!(
-            r#""s": {{"remote": {{{url}, "http_client": {{"tls": {{"reality": {{"enabled": true}}}}}}}}}}"#
+            r#""s": {{"remote": {{{url}, "http_client": {{"tls": {{"reality": {{"public_key": "k"}}}}}}}}}}"#
         )),
         "rule-set `s`: reality needs `utls`, as `utls: {fingerprint: chrome}`"
     );
@@ -368,7 +368,7 @@ async fn failures_name_the_rule_set() {
         r#"{"detour": "direct", "version": 1}"#,
         r#"{"version": 3}"#,
         r#"{"headers": {"Host": "example.com"}, "tls": {"server_name": "example.com"}}"#,
-        r#"{"tls": {"utls": {"enabled": true, "fingerprint": "firefox"}}}"#,
+        r#"{"tls": {"utls": {"fingerprint": "firefox"}}}"#,
     ];
     for client in clients {
         assert!(

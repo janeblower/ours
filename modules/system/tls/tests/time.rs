@@ -43,7 +43,6 @@ async fn exchange(client: &Client, server: &Server) -> std::io::Result<()> {
 #[tokio::test]
 async fn certificates_are_checked_at_the_ntp_time() {
     let server = Server::new(&InboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text("server.pem")]),
         key: Listable(vec![text("server.key")]),
         ..Default::default()
@@ -54,14 +53,12 @@ async fn certificates_are_checked_at_the_ntp_time() {
     // Another instance, whose time stays the system's.
     let other = Certificates::new(None).unwrap();
     let plain = OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         certificate: Listable(vec![text("ca.pem")]),
         ..Default::default()
     };
     let utls = OutboundTLSOptions {
         utls: Some(OutboundUTLSOptions {
-            enabled: true,
             fingerprint: "chrome".to_string(),
         }),
         ..plain.clone()

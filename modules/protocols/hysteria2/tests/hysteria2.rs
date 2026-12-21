@@ -402,7 +402,6 @@ async fn browse(
 ) -> (String, ours_quinn_ext::h3::Fields, Vec<u8>) {
     let certificates = ours_mod_tls::Certificates::new(None).unwrap();
     let options = ours_tls_options::OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         insecure: true,
         ..Default::default()
@@ -548,7 +547,6 @@ async fn a_peer_that_reads_no_answers_holds_few_files() {
 
     let certificates = ours_mod_tls::Certificates::new(None).unwrap();
     let options = ours_tls_options::OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         insecure: true,
         ..Default::default()
@@ -693,7 +691,6 @@ async fn a_proxy_masquerade_passes_the_request_to_the_site() {
 async fn probe(port: u16, method: &str) -> (Vec<u8>, ours_quinn_ext::h3::Fields, Vec<u8>) {
     let certificates = ours_mod_tls::Certificates::new(None).unwrap();
     let options = ours_tls_options::OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         insecure: true,
         ..Default::default()
@@ -849,7 +846,6 @@ async fn a_silent_stream_does_not_hold_the_next_ones() {
     let (runtime, instance, port) = server("").await;
     let certificates = ours_mod_tls::Certificates::new(None).unwrap();
     let options = ours_tls_options::OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         insecure: true,
         ..Default::default()

@@ -26,7 +26,7 @@ fn registry_inbound(
             ours_proto::http::build_mixed(
                 tag,
                 options,
-                || ours_mod_http::tls(options, blocks, services),
+                || ours_mod_http::tls(blocks, services),
                 None,
                 services,
             )
@@ -787,7 +787,6 @@ async fn the_inbound_works_over_tls() {
     let certificates = ours_mod_tls::Certificates::new(Some(&store)).unwrap();
     let client = ours_mod_tls::Client::new(
         &ours_tls_options::OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".to_string(),
             ..Default::default()
         },

@@ -24,7 +24,6 @@ fn text(name: &str) -> String {
 
 fn server_options() -> InboundTLSOptions {
     InboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text("server.pem")]),
         key: Listable(vec![text("server.key")]),
         ..Default::default()
@@ -33,7 +32,6 @@ fn server_options() -> InboundTLSOptions {
 
 fn client_options(server_name: &str) -> OutboundTLSOptions {
     OutboundTLSOptions {
-        enabled: true,
         server_name: server_name.to_string(),
         certificate: Listable(vec![text("ca.pem")]),
         ..Default::default()
@@ -109,7 +107,6 @@ async fn server_address_names_the_server() {
     assert_eq!(
         Client::new(
             &OutboundTLSOptions {
-                enabled: true,
                 ..Default::default()
             },
             "",
@@ -313,13 +310,11 @@ async fn disable_sni_still_checks_the_name() {
 #[tokio::test]
 async fn insecure_server_makes_its_own_certificate() {
     let server = Server::new(&InboundTLSOptions {
-        enabled: true,
         insecure: true,
         ..Default::default()
     })
     .unwrap();
     let options = OutboundTLSOptions {
-        enabled: true,
         insecure: true,
         server_name: "example.com".to_string(),
         ..Default::default()
@@ -328,7 +323,6 @@ async fn insecure_server_makes_its_own_certificate() {
     exchange(&client, &server).await.unwrap();
 
     let anonymous = OutboundTLSOptions {
-        enabled: true,
         insecure: true,
         ..Default::default()
     };
@@ -337,7 +331,6 @@ async fn insecure_server_makes_its_own_certificate() {
 
     assert_eq!(
         Server::new(&InboundTLSOptions {
-            enabled: true,
             ..Default::default()
         })
         .err()
@@ -418,7 +411,6 @@ async fn server_reads_changed_certificate() {
     std::fs::write(&certificate, text("client.pem")).unwrap();
     std::fs::write(&key, text("client.key")).unwrap();
     let server = Server::new(&InboundTLSOptions {
-        enabled: true,
         certificate_path: certificate.to_string_lossy().into_owned(),
         key_path: key.to_string_lossy().into_owned(),
         ..Default::default()
@@ -464,7 +456,6 @@ async fn quic_server_reads_changed_certificate() {
     std::fs::write(&certificate, text("client.pem")).unwrap();
     std::fs::write(&key, text("client.key")).unwrap();
     let server = Server::new(&InboundTLSOptions {
-        enabled: true,
         certificate_path: certificate.to_string_lossy().into_owned(),
         key_path: key.to_string_lossy().into_owned(),
         ..Default::default()
@@ -487,7 +478,6 @@ async fn quic_server_reads_changed_certificate() {
 fn unimplemented_options_fail() {
     let utls = |fingerprint: &str| OutboundTLSOptions {
         utls: Some(OutboundUTLSOptions {
-            enabled: true,
             fingerprint: fingerprint.to_string(),
         }),
         ..client_options("example.com")
@@ -558,7 +548,6 @@ const FINGERPRINTS: &[&str] = &[
 fn utls_options(fingerprint: &str, server_name: &str) -> OutboundTLSOptions {
     OutboundTLSOptions {
         utls: Some(OutboundUTLSOptions {
-            enabled: true,
             fingerprint: fingerprint.to_string(),
         }),
         ..client_options(server_name)
@@ -830,7 +819,6 @@ async fn fragmentation_preserves_verification_alpn_and_tls12() {
                     fragment_fallback_delay: ours_codec::types::Duration(1_000_000),
                     alpn: Listable(vec!["http/1.1".to_string()]),
                     utls: fingerprint.map(|name| OutboundUTLSOptions {
-                        enabled: true,
                         fingerprint: name.to_string(),
                     }),
                     ..client_options(name)
@@ -871,7 +859,6 @@ async fn fragmentation_delay_is_covered_by_handshake_timeout() {
             fragment_fallback_delay: ours_codec::types::Duration::from_secs(2),
             handshake_timeout: ours_codec::types::Duration(10_000_000),
             utls: fingerprint.map(|name| OutboundUTLSOptions {
-                enabled: true,
                 fingerprint: name.to_string(),
             }),
             ..client_options("example.com")
@@ -917,7 +904,6 @@ async fn fragment_with_disabled_sni_preserves_identity_check() {
             record_fragment: true,
             disable_sni: true,
             utls: fingerprint.map(|name| OutboundUTLSOptions {
-                enabled: true,
                 fingerprint: name.to_string(),
             }),
             ..client_options("example.com")

@@ -220,19 +220,7 @@ fn tls_is_decoded_by_its_module() {
         .1
         .get::<ours_tls_options::OutboundTLSOptions>("tls")
         .unwrap();
-    assert!(
-        tls.enabled
-            && tls.server_name == "example.com"
-            && tls.utls.as_ref().is_some_and(|utls| utls.enabled)
-    );
-    let view = common::view::sing_box(&options);
-    let Some(common::view::OutboundOptions::VLESS(vless)) = &view.outbounds[0].options else {
-        panic!("a vless outbound")
-    };
-    assert_eq!(
-        vless.tls.tls.as_ref().map(|tls| tls.server_name.as_str()),
-        Some("example.com")
-    );
+    assert!(tls.server_name == "example.com" && tls.utls.is_some());
 
     let error = load_text(&source.replace("sni:", "server_name:")).unwrap_err();
     assert!(error.contains("tls: the server name is `sni`"), "{error}");

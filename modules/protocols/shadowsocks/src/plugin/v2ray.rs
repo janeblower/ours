@@ -61,10 +61,8 @@ impl V2Ray {
         server: &Destination,
         cx: &Context<'_>,
     ) -> Result<V2Ray, String> {
-        let mut tls_options = OutboundTLSOptions {
-            enabled: options.get("tls").is_some(),
-            ..Default::default()
-        };
+        let tls_on = options.get("tls").is_some();
+        let mut tls_options = OutboundTLSOptions::default();
         if let Some(path) = options.get("cert") {
             tls_options.certificate_path = path.to_string();
         }
@@ -94,12 +92,12 @@ impl V2Ray {
             mode => return Err(format!("v2ray-plugin: unknown mode: {mode}")),
         };
         let setup = Setup {
-            tls: tls_options.enabled,
+            tls: tls_on,
             server_name: tls_options.server_name.clone(),
             ..Default::default()
         };
         let websocket = websocket(cx, options.get("path").unwrap_or("/"), host, &setup)?;
-        let tls = if tls_options.enabled {
+        let tls = if tls_on {
             tls_options.alpn = Listable(
                 websocket
                     .alpn()

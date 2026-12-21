@@ -22,21 +22,16 @@ pub(crate) fn schema(_: &ours_api::config::Decoders) -> Value {
         "client_key",
         "client_key_path",
     ];
-    let mut names = fields_of::<OutboundTLSOptions>(&["enabled", "reality", "utls", "ech"]);
-    names.extend(fields_of::<InboundTLSOptions>(&[
-        "enabled", "reality", "ech",
-    ]));
+    let mut names = fields_of::<OutboundTLSOptions>(&["reality", "utls", "ech"]);
+    names.extend(fields_of::<InboundTLSOptions>(&["reality", "ech"]));
     names.retain(|name| !grouped.contains(&name.as_str()));
-    let mut reality = fields_of::<OutboundRealityOptions>(&["enabled"]);
-    reality.extend(fields_of::<InboundRealityOptions>(&["enabled"]));
+    let mut reality = fields_of::<OutboundRealityOptions>(&[]);
+    reality.extend(fields_of::<InboundRealityOptions>(&[]));
     with(
         renamed(names, &[("server_name", "sni")]),
         &[
             ("reality", block(renamed(reality, &[]))),
-            (
-                "utls",
-                block(fields_of::<OutboundUTLSOptions>(&["enabled"])),
-            ),
+            ("utls", block(fields_of::<OutboundUTLSOptions>(&[]))),
             (
                 "fragment",
                 block(

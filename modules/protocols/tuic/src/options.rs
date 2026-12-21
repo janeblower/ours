@@ -1,7 +1,6 @@
 use ours_codec::Options;
 use ours_codec::types::Duration;
 use ours_config::options::{DialerOptions, ListenOptions, NetworkList, QUICOptions, ServerOptions};
-use ours_tls_options::{InboundTLSOptionsContainer, OutboundTLSOptionsContainer};
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct TUICInboundOptions {
@@ -12,8 +11,6 @@ pub struct TUICInboundOptions {
     pub auth_timeout: Duration,
     pub zero_rtt_handshake: bool,
     pub heartbeat: Duration,
-    #[config(flatten)]
-    pub tls: InboundTLSOptionsContainer,
     #[config(flatten)]
     pub quic: QUICOptions,
 }
@@ -39,8 +36,6 @@ pub struct TUICOutboundOptions {
     pub zero_rtt_handshake: bool,
     pub heartbeat: Duration,
     pub network: NetworkList,
-    #[config(flatten)]
-    pub tls: OutboundTLSOptionsContainer,
     #[config(flatten)]
     pub quic: QUICOptions,
 }

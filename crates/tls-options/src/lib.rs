@@ -11,7 +11,6 @@ use ours_config::options::{DialerOptions, ServerOptions};
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct InboundTLSOptions {
-    pub enabled: bool,
     pub server_name: String,
     pub insecure: bool,
     pub alpn: Listable<String>,
@@ -89,13 +88,7 @@ impl Encode for ClientAuthType {
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
-pub struct InboundTLSOptionsContainer {
-    pub tls: Option<InboundTLSOptions>,
-}
-
-#[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct OutboundTLSOptions {
-    pub enabled: bool,
     pub engine: String,
     pub disable_sni: bool,
     pub server_name: String,
@@ -130,11 +123,6 @@ pub struct OutboundTLSOptions {
     pub ech: Option<OutboundECHOptions>,
     pub utls: Option<OutboundUTLSOptions>,
     pub reality: Option<OutboundRealityOptions>,
-}
-
-#[derive(Options, Clone, Debug, Default, PartialEq)]
-pub struct OutboundTLSOptionsContainer {
-    pub tls: Option<OutboundTLSOptions>,
 }
 
 /// `CurvePreference`, Go's `tls.CurveID` for the curves sing-box accepts.
@@ -195,7 +183,6 @@ impl Encode for CurvePreference {
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct InboundRealityOptions {
-    pub enabled: bool,
     pub handshake: InboundRealityHandshakeOptions,
     pub private_key: String,
     pub short_id: Listable<String>,
@@ -215,7 +202,6 @@ pub struct InboundRealityHandshakeOptions {
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct InboundECHOptions {
-    pub enabled: bool,
     pub key: Listable<String>,
     pub key_path: String,
     /// Deprecated: not supported by stdlib.
@@ -226,7 +212,6 @@ pub struct InboundECHOptions {
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct OutboundECHOptions {
-    pub enabled: bool,
     pub config: Listable<String>,
     pub config_path: String,
     pub query_server_name: String,
@@ -238,13 +223,11 @@ pub struct OutboundECHOptions {
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct OutboundUTLSOptions {
-    pub enabled: bool,
     pub fingerprint: String,
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct OutboundRealityOptions {
-    pub enabled: bool,
     pub public_key: String,
     pub short_id: String,
     /// The server's ML-DSA-65 public key, base64url: the server must then sign the handshake

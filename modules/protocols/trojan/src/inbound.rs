@@ -141,10 +141,8 @@ pub fn build_with(
     let users = users_of(options)?;
     // Trojan is TLS by definition; a configuration without it is refused here rather than opened
     // as a plain TCP port that no client can speak to.
-    let tls_block = ours_tls_options::block::inbound(blocks, &options.tls)?;
-    let tls_options = tls_block
-        .filter(|tls| tls.enabled)
-        .ok_or("a `tls` block is required")?;
+    let tls_block = blocks.get::<ours_tls_options::InboundTLSOptions>("tls");
+    let tls_options = tls_block.ok_or("a `tls` block is required")?;
     let clock = ours_config::options::clock(services);
     let setup = ours_transport_api::Setup {
         tls: true,

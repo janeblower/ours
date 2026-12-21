@@ -9,7 +9,7 @@ use ours_codec::{
     Cx, Decode, Encode, Options, Result, decode_struct, encode_struct, goany, typed, typed_options,
 };
 use ours_config::options::DialerOptions;
-use ours_tls_options::OutboundTLSOptionsContainer;
+use ours_tls_options::OutboundTLSOptions;
 
 const LEGACY_DNS_FAKEIP_REMOVED_MESSAGE: &str =
     "legacy DNS fakeip options are no longer supported, use a DNS server of type `fakeip`";
@@ -219,8 +219,7 @@ pub struct RemoteDNSServerOptions {
 pub struct RemoteTLSDNSServerOptions {
     #[config(flatten)]
     pub remote: RemoteDNSServerOptions,
-    #[config(flatten)]
-    pub tls: OutboundTLSOptionsContainer,
+    pub tls: Option<OutboundTLSOptions>,
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]

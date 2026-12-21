@@ -8,7 +8,7 @@ use ours_codec::types::HttpHeader;
 use ours_codec::{Cx, Decode, Encode, Options, Result, decode_struct, encode_struct, goany, typed};
 use ours_codec::{RefKind, Reference, References};
 use ours_config::options::{DialerOptions, HTTP2Options, QUICOptions};
-use ours_tls_options::OutboundTLSOptionsContainer;
+use ours_tls_options::OutboundTLSOptions;
 
 /// An entry of `http_clients`: the client options with the options of its HTTP version in the
 /// same object.
@@ -24,8 +24,7 @@ pub struct HTTPClient {
     pub http2_options: HTTP2Options,
     #[config(skip)]
     pub http3_options: QUICOptions,
-    #[config(flatten)]
-    pub tls: OutboundTLSOptionsContainer,
+    pub tls: Option<OutboundTLSOptions>,
     #[config(flatten)]
     pub dialer: DialerOptions,
 }

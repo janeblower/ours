@@ -71,14 +71,14 @@ pub fn build(
     services: &ours_api::Services,
 ) -> Result<Arc<dyn Inbound>, String> {
     let listen = &options.listen;
-    let tls_block = ours_tls_options::block::inbound(blocks, &options.tls)?;
+    let tls_block = blocks.get::<ours_tls_options::InboundTLSOptions>("tls");
     let address = match &listen.listen {
         Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
         None => Ipv6Addr::UNSPECIFIED.into(),
     };
     let listen_at = SocketAddr::new(address, listen.listen_port);
     let exposed = tls_block.is_some_and(|tls| ours_proto::decoy::exposed(listen_at, tls, false));
-    let tls = match tls_block.filter(|tls| tls.enabled) {
+    let tls = match tls_block {
         Some(tls) => {
             let mut tls = tls.clone();
             ours_proto::decoy::offer_alpn(&mut tls, false);

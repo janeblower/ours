@@ -1,7 +1,6 @@
 use ours_codec::Options;
 use ours_codec::types::{ByteSlice, Duration, Listable, NetworkBytesCompat};
 use ours_config::options::{DialerOptions, ListenOptions, NetworkList, QUICOptions, ServerOptions};
-use ours_tls_options::{InboundTLSOptionsContainer, OutboundTLSOptionsContainer};
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct HysteriaInboundOptions {
@@ -23,8 +22,6 @@ pub struct HysteriaInboundOptions {
     pub max_conn_client: i64,
     /// Deprecated: use QUIC fields instead.
     pub disable_mtu_discovery: bool,
-    #[config(flatten)]
-    pub tls: InboundTLSOptionsContainer,
     #[config(flatten)]
     pub quic: QUICOptions,
 }
@@ -62,8 +59,6 @@ pub struct HysteriaOutboundOptions {
     /// Deprecated: use QUIC fields instead.
     pub disable_mtu_discovery: bool,
     pub network: NetworkList,
-    #[config(flatten)]
-    pub tls: OutboundTLSOptionsContainer,
     #[config(flatten)]
     pub quic: QUICOptions,
 }

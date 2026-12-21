@@ -127,7 +127,6 @@ fn direct() -> Arc<dyn Outbound> {
 
 fn trusting(certificate: &[u8]) -> Client {
     let options = ours_tls_options::OutboundTLSOptions {
-        enabled: true,
         certificate: ours_codec::types::Listable(vec![
             String::from_utf8(certificate.to_vec()).unwrap(),
         ]),

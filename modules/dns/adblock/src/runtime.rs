@@ -455,7 +455,6 @@ async fn fetch(source: &Source, reach: Option<&Reach>) -> Result<Vec<u8>, String
                 ))),
             };
             let tls = reach.tls.http(&OutboundTLSOptions {
-                enabled: true,
                 ..Default::default()
             })?;
             let client = ours_http::Client::new(tls, Vec::new());

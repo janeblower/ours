@@ -342,7 +342,6 @@ async fn path_and_headers_reach_the_proxy() {
 async fn tls_between_the_outbound_and_the_proxy() {
     let target = echo_server().await;
     let server = ours_mod_tls::Server::new(&ours_tls_options::InboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text("server.pem")]),
         key: Listable(vec![text("server.key")]),
         ..Default::default()

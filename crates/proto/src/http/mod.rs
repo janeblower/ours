@@ -29,7 +29,7 @@ pub use auth::{Authenticator, basic, parse_basic};
 pub use destination::{Authority, connect_destination, forward_destination};
 pub use forward::{Framing, Replay, request_framing};
 pub use head::{HeadError, MAX_HEADER_BYTES, Read, Request};
-pub use inbound::{HttpInbound, build, build_mixed, enabled};
+pub use inbound::{HttpInbound, build, build_mixed};
 pub use response::REALM;
 pub use server::{Kind, SOCKS4_VERSION, SOCKS5_VERSION, Server, Socks, TYPE_HTTP, TYPE_MIXED};
 pub use tunnel::Buffered;

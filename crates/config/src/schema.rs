@@ -29,7 +29,7 @@ pub fn table_names(table: &FieldTable, without: &[&str]) -> Vec<String> {
 /// block and the shared blocks.
 pub fn listener(table: &FieldTable) -> Vec<String> {
     let options = fields_of::<crate::options::ListenOptions>(&["listen", "detour"]);
-    let mut without: Vec<&str> = vec!["listen_port", "tls", "transport", "multiplex"];
+    let mut without: Vec<&str> = vec!["listen_port", "transport", "multiplex"];
     without.extend(options.iter().map(String::as_str));
     table_names(table, &without)
 }
@@ -178,7 +178,7 @@ pub fn tcp() -> Value {
 /// and the blocks beside the protocol's carry.
 pub fn outbound<T: Fields>() -> Value {
     let dialer = fields_of::<crate::options::DialerOptions>(&[]);
-    let mut without: Vec<&str> = vec!["server_port", "tls", "transport", "multiplex"];
+    let mut without: Vec<&str> = vec!["server_port", "transport", "multiplex"];
     without.extend(dialer.iter().map(String::as_str));
     let names = table_names(T::field_table(), &without);
     let blocks = if names.iter().any(|name| name == "udp_over_tcp") {

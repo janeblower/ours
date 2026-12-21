@@ -6,7 +6,6 @@ use ours_config::options::{
     DialerOptions, DomainResolveOptions, ListenOptions, NetworkList, QUICOptions, ServerOptions,
 };
 use ours_http_config::HTTPClientOptions;
-use ours_tls_options::{InboundTLSOptionsContainer, OutboundTLSOptionsContainer};
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct Hysteria2InboundOptions {
@@ -17,8 +16,6 @@ pub struct Hysteria2InboundOptions {
     pub obfs: Option<Hysteria2Obfs>,
     pub users: Vec<Hysteria2User>,
     pub ignore_client_bandwidth: bool,
-    #[config(flatten)]
-    pub tls: InboundTLSOptionsContainer,
     #[config(flatten)]
     pub quic: QUICOptions,
     pub masquerade: Option<Hysteria2Masquerade>,
@@ -200,8 +197,6 @@ pub struct Hysteria2OutboundOptions {
     pub obfs: Option<Hysteria2Obfs>,
     pub password: String,
     pub network: NetworkList,
-    #[config(flatten)]
-    pub tls: OutboundTLSOptionsContainer,
     #[config(flatten)]
     pub quic: QUICOptions,
     pub bbr_profile: String,

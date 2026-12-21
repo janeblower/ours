@@ -63,16 +63,11 @@ pub fn build(
     // Trojan always runs over TLS: an outbound without it cannot speak to a server sing-box would
     // accept, and plain TCP is not Trojan. sing-box's own outbound silently skips TLS here, which
     // reaches nobody; refusing says so instead.
-    let tls_block = ours_tls_options::block::outbound(blocks, &options.tls)?;
-    let tls_options = tls_block
-        .filter(|tls| tls.enabled)
-        .ok_or("a `tls` block is required")?;
+    let tls_block = blocks.get::<ours_tls_options::OutboundTLSOptions>("tls");
+    let tls_options = tls_block.ok_or("a `tls` block is required")?;
     let setup = ours_transport_api::Setup {
         tls: true,
-        reality: tls_options
-            .reality
-            .as_ref()
-            .is_some_and(|reality| reality.enabled),
+        reality: tls_options.reality.is_some(),
         server_name: tls_options.server_name.clone(),
         browser: ours_tls_options::Tls::of(cx.services)
             .ok()

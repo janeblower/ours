@@ -356,7 +356,7 @@ impl Client {
         };
         let handshake_timeout = crate::handshake_timeout(options.handshake_timeout);
 
-        let reality = match options.reality.as_ref().filter(|reality| reality.enabled) {
+        let reality = match options.reality.as_ref() {
             Some(reality) => Some(reality_options(options, reality, certificates.clock())?),
             None => None,
         };
@@ -385,7 +385,7 @@ impl Client {
             }
             None => None,
         };
-        if let Some(utls) = options.utls.as_ref().filter(|utls| utls.enabled) {
+        if let Some(utls) = options.utls.as_ref() {
             let preset = tls13::preset(&utls.fingerprint)?;
             if !options.max_version.is_empty()
                 && crate::parse_version(&options.max_version)? < 0x0304
@@ -771,7 +771,7 @@ fn reality_options(
     reality: &OutboundRealityOptions,
     clock: &ours_clock::Clock,
 ) -> Result<tls13::RealityClient, String> {
-    if !options.utls.as_ref().is_some_and(|utls| utls.enabled) {
+    if options.utls.is_none() {
         return Err("reality needs `utls`, as `utls: {fingerprint: chrome}`".to_string());
     }
     if !options.spoof.is_empty() || !options.spoof_method.is_empty() {
@@ -825,7 +825,7 @@ fn reject_unimplemented(options: &OutboundTLSOptions) -> Result<(), String> {
         engine => return Err(format!("unknown tls engine: {engine}")),
     }
     let unimplemented = [
-        (options.ech.as_ref().is_some_and(|ech| ech.enabled), "ech"),
+        (options.ech.is_some(), "ech"),
         (
             !options.spoof.is_empty() || !options.spoof_method.is_empty(),
             "spoof",

@@ -79,7 +79,7 @@ impl Server {
         }
         crate::ktls_warnings(options.kernel_tx, options.kernel_rx, ktls_compatible);
         let secrets = Arc::new(crate::ktls::Secrets::default());
-        let mode = match options.reality.as_ref().filter(|reality| reality.enabled) {
+        let mode = match options.reality.as_ref() {
             Some(reality) => {
                 Mode::Reality(Box::new(reality_server(options, reality, dial, &clock)?))
             }
@@ -513,7 +513,7 @@ fn reality_server(
     if !options.key.is_empty() || !options.key_path.is_empty() {
         return Err("key is unavailable in reality".to_string());
     }
-    if options.ech.as_ref().is_some_and(|ech| ech.enabled) {
+    if options.ech.is_some() {
         return Err("Reality is conflict with ECH".to_string());
     }
     if reality.handshake.dialer != Default::default() {
@@ -694,7 +694,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for ServerStream<S> {
 }
 
 fn reject_unimplemented(options: &InboundTLSOptions) -> Result<(), String> {
-    let unimplemented = [(options.ech.as_ref().is_some_and(|ech| ech.enabled), "ech")];
+    let unimplemented = [(options.ech.is_some(), "ech")];
     match unimplemented.iter().find(|(set, _)| *set) {
         Some((_, name)) => Err(format!("tls.{name}: not implemented yet")),
         None => Ok(()),

@@ -12,8 +12,7 @@ pub(super) fn build(
     context: &DnsContext,
 ) -> Result<Tcp, String> {
     let address = Address::new(&options.remote, 853, context)?;
-    let mut tls = options.tls.tls.clone().unwrap_or_default();
-    tls.enabled = true;
+    let tls = options.tls.clone().unwrap_or_default();
     let client = ours_tls_options::Tls::of(&context.services)?.client(
         &tls,
         options

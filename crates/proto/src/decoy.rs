@@ -69,8 +69,7 @@ pub fn offer_alpn(tls: &mut InboundTLSOptions, fallbacks: bool) {
 }
 
 fn answers(tls: &InboundTLSOptions, fallbacks: bool) -> bool {
-    let reality = tls.reality.as_ref().is_some_and(|reality| reality.enabled);
-    tls.enabled && !reality && !fallbacks
+    tls.reality.is_none() && !fallbacks
 }
 
 /// The warning an [`exposed`] inbound starts with.

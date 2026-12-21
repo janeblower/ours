@@ -72,10 +72,8 @@ pub fn build(
     services: &ours_api::Services,
 ) -> Result<Arc<dyn Inbound>, String> {
     let listen = Listen::new(&options.listen, services)?;
-    let tls_block = ours_tls_options::block::inbound(blocks, &options.tls)?;
-    let tls_options = tls_block
-        .filter(|tls| tls.enabled)
-        .ok_or("a `tls` block is required")?;
+    let tls_block = blocks.get::<ours_tls_options::InboundTLSOptions>("tls");
+    let tls_options = tls_block.ok_or("a `tls` block is required")?;
     let mut tls = ours_quic::tls::Factory::of(services)?.server(tls_options, &[])?;
     if !options.zero_rtt_handshake {
         tls = tls.without_early_data();

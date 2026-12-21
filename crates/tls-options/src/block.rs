@@ -1,38 +1,10 @@
 //! The `tls` block of an inbound or outbound: its presence turns TLS on, the server name is `sni`,
 //! and `reality`, `utls` and `ech` are blocks of their own.
 
-use crate::{
-    InboundTLSOptions, InboundTLSOptionsContainer, OutboundTLSOptions, OutboundTLSOptionsContainer,
-};
-use ours_api::config::{Blocks, Decoded};
+use crate::{InboundTLSOptions, OutboundTLSOptions};
+use ours_api::config::Decoded;
 use ours_codec::{Error, Result};
 use ours_json::{Member, Node, Value};
-
-/// The TLS of an outbound: its `tls` block, if any.
-pub fn outbound<'a>(
-    blocks: &'a Blocks,
-    legacy: &OutboundTLSOptionsContainer,
-) -> std::result::Result<Option<&'a OutboundTLSOptions>, String> {
-    refuse_legacy(legacy.tls.is_some())?;
-    Ok(blocks.get::<OutboundTLSOptions>("tls"))
-}
-
-/// The TLS of an inbound: its `tls` block, if any.
-pub fn inbound<'a>(
-    blocks: &'a Blocks,
-    legacy: &InboundTLSOptionsContainer,
-) -> std::result::Result<Option<&'a InboundTLSOptions>, String> {
-    refuse_legacy(legacy.tls.is_some())?;
-    Ok(blocks.get::<InboundTLSOptions>("tls"))
-}
-
-fn refuse_legacy(present: bool) -> std::result::Result<(), String> {
-    if present {
-        Err("tls: set it in the native configuration's `tls` block".to_string())
-    } else {
-        Ok(())
-    }
-}
 
 pub fn decode_inbound(node: &Node) -> Result<Decoded> {
     Decoded::of::<InboundTLSOptions>(&lowered(node, true)?)
@@ -96,7 +68,7 @@ const GROUPED: &[Grouped] = &[
 /// The block in the shape of sing-box's options, which the TLS types still decode; `server` for
 /// an inbound's.
 pub fn lowered(node: &Node, server: bool) -> Result<Node> {
-    let mut members = vec![Member::new("enabled", Value::Bool(true))];
+    let mut members = Vec::new();
     for field in fields(node, "tls")? {
         if let Some(grouped) = GROUPED.iter().find(|grouped| {
             grouped.block == field.key && grouped.side.is_none_or(|side| side == server)
@@ -151,7 +123,7 @@ pub fn lowered(node: &Node, server: bool) -> Result<Node> {
             },
             "server_name" => return Err(at(field.key_span.start, "tls: the server name is `sni`")),
             "reality" | "utls" | "ech" => {
-                let mut inner = vec![Member::new("enabled", Value::Bool(true))];
+                let mut inner = Vec::new();
                 for member in fields(&field.value, &field.key)? {
                     inner.push(match member.key.as_str() {
                         "handshake" if field.key == "reality" => Member {
@@ -234,11 +206,11 @@ mod tests {
     #[test]
     fn the_block_turns_tls_on_and_names_the_server_sni() {
         let tls = decode(r#"{"sni": "example.com", "utls": {"fingerprint": "chrome"}}"#).unwrap();
-        assert!(tls.enabled && tls.server_name == "example.com");
+        assert_eq!(tls.server_name, "example.com");
         assert!(
             tls.utls
                 .as_ref()
-                .is_some_and(|utls| utls.enabled && utls.fingerprint == "chrome")
+                .is_some_and(|utls| utls.fingerprint == "chrome")
         );
         assert_eq!(
             decode(r#"{"server_name": "x"}"#).unwrap_err().message,
@@ -250,7 +222,7 @@ mod tests {
                 .message
                 .contains("no `enabled` here")
         );
-        assert!(decode("null").unwrap().enabled);
+        assert_eq!(decode("null").unwrap(), OutboundTLSOptions::default());
     }
 
     fn handshake(written: &str) -> Result<(String, u16)> {

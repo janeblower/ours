@@ -253,7 +253,7 @@ async fn downloads_come_from_the_download_server() {
     let server = Arc::new(Server::new(&h3, &setup(true, "127.0.0.1:1".parse().unwrap())).unwrap());
     let own = quic_server(server);
     let leg = format!(
-        r#"{{"server": "127.0.0.1", "server_port": {}, "path": "/h3", "tls": {{"enabled": true, "server_name": "example.com"}}, "http_version": "3"}}"#,
+        r#"{{"server": "127.0.0.1", "server_port": {}, "path": "/h3", "tls": {{"server_name": "example.com"}}, "http_version": "3"}}"#,
         own.port()
     );
     let options = Config {

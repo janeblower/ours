@@ -3,7 +3,6 @@ use ours_config::options::{
     DialerOptions, InboundMultiplexOptions, ListenOptions, NetworkList, OutboundMultiplexOptions,
     ServerOptions,
 };
-use ours_tls_options::{InboundTLSOptionsContainer, OutboundTLSOptionsContainer};
 use ours_transport_api::options::V2RayTransportOptions;
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
@@ -12,8 +11,6 @@ pub struct VLESSInboundOptions {
     #[config(flatten)]
     pub listen: ListenOptions,
     pub users: Vec<VLESSUser>,
-    #[config(flatten)]
-    pub tls: InboundTLSOptionsContainer,
     pub multiplex: Option<InboundMultiplexOptions>,
     pub transport: Option<V2RayTransportOptions>,
     /// Ours: Xray's `fallbacks`, by server name, ALPN and path.
@@ -40,8 +37,6 @@ pub struct VLESSOutboundOptions {
     pub uuid: String,
     pub flow: String,
     pub network: NetworkList,
-    #[config(flatten)]
-    pub tls: OutboundTLSOptionsContainer,
     pub multiplex: Option<OutboundMultiplexOptions>,
     pub transport: Option<V2RayTransportOptions>,
     pub packet_encoding: Option<String>,

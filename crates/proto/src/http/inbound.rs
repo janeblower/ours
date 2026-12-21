@@ -101,16 +101,6 @@ fn build_with(
     }))
 }
 
-/// The inbound TLS options as TLS actually in use: `enabled` is not what the reference reads.
-///
-/// As the reference: a `tls` object configures TLS whether or not it says `enabled`, which the
-/// reference never reads here (`common/tls.NewServerWithOptions`).
-pub fn enabled(tls: &ours_tls_options::InboundTLSOptions) -> ours_tls_options::InboundTLSOptions {
-    let mut tls = tls.clone();
-    tls.enabled = true;
-    tls
-}
-
 impl HttpInbound {
     fn warn_if_open(&self, requires_auth: bool) {
         if !requires_auth && !self.listen.ip().is_loopback() {
