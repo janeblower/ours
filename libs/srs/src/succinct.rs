@@ -5,6 +5,7 @@
 //! Lookups on a set read from a file only touch what its header check vouches for; past that
 //! they fail to match instead of panicking.
 
+use std::collections::HashMap;
 #[cfg(feature = "binary")]
 use std::io::BufRead;
 
@@ -563,13 +564,13 @@ impl AdGuardMatcher {
         let mut key = Vec::with_capacity(1 + domain.len());
         key.push(SUFFIX_LABEL);
         push_reversed(&mut key, domain);
-        if self.has(&key[1..], 0, 0, 0) {
+        if self.has(&key[1..], 0, 0, 0, &mut HashMap::new()) {
             return true;
         }
         let mut start = 0;
         loop {
             key[start] = SUFFIX_LABEL;
-            if self.has(&key[start..], 0, 0, 0) {
+            if self.has(&key[start..], 0, 0, 0, &mut HashMap::new()) {
                 return true;
             }
             match key[start + 1..].iter().position(|&byte| byte == b'.') {
@@ -579,11 +580,41 @@ impl AdGuardMatcher {
         }
     }
 
-    fn has(&self, key: &[u8], node: usize, index: usize, depth: usize) -> bool {
-        depth <= MAX_DEPTH && self.walk(key, node, index, depth).unwrap_or(false)
+    /// `failed` holds the walks of one lookup that found nothing, by what was left of the key and
+    /// where they began, with the least depth each was tried at: wildcards reach the same walk
+    /// by many splits of the name, and trying each again is exponential in their number. One
+    /// that failed at some depth fails at every greater one, with less left to follow.
+    fn has(
+        &self,
+        key: &[u8],
+        node: usize,
+        index: usize,
+        depth: usize,
+        failed: &mut HashMap<(usize, usize, usize), usize>,
+    ) -> bool {
+        if depth > MAX_DEPTH {
+            return false;
+        }
+        let walk = (key.len(), node, index);
+        if failed.get(&walk).is_some_and(|&at| at <= depth) {
+            return false;
+        }
+        let found = self.walk(key, node, index, depth, failed).unwrap_or(false);
+        if !found {
+            let at = failed.entry(walk).or_insert(depth);
+            *at = (*at).min(depth);
+        }
+        found
     }
 
-    fn walk(&self, key: &[u8], mut node: usize, mut index: usize, depth: usize) -> Option<bool> {
+    fn walk(
+        &self,
+        key: &[u8],
+        mut node: usize,
+        mut index: usize,
+        depth: usize,
+        failed: &mut HashMap<(usize, usize, usize), usize>,
+    ) -> Option<bool> {
         let set = &self.set;
         for (at, &current) in key.iter().enumerate() {
             loop {
@@ -603,7 +634,8 @@ impl AdGuardMatcher {
                 if label == ANY_LABEL || label == SUFFIX_LABEL {
                     let child = set.zeros(index + 1)?;
                     let first = set.first_label(child)?;
-                    if (at..=key.len()).any(|from| self.has(&key[from..], child, first, depth + 1))
+                    if (at..=key.len())
+                        .any(|from| self.has(&key[from..], child, first, depth + 1, failed))
                     {
                         return Some(true);
                     }
@@ -627,7 +659,7 @@ impl AdGuardMatcher {
             if label == ANY_LABEL {
                 let child = set.zeros(index + 1)?;
                 let first = set.first_label(child)?;
-                return Some(self.has(&[], child, first, depth + 1));
+                return Some(self.has(&[], child, first, depth + 1, failed));
             }
             index += 1;
         }
@@ -671,6 +703,22 @@ impl AdGuardMatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rule_of_many_wildcards_fails_fast() {
+        let rule = format!("|x{}b^", "*a".repeat(12) + "*");
+        let matcher = AdGuardMatcher::new(&[rule]);
+        assert!(matcher.matches(&format!("x{}b", "a".repeat(12))));
+        assert!(matcher.matches(&format!("xa{}b", "ca".repeat(30))));
+        let (done, waited) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(matcher.matches(&format!("{}b", "a".repeat(48))));
+        });
+        let matched = waited
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("one lookup of a 49-byte name took over 10 s");
+        assert!(!matched);
+    }
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(ToString::to_string).collect()
