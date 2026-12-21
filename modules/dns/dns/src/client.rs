@@ -118,10 +118,13 @@ struct Cached {
     tag: Arc<str>,
 }
 
-/// A least recently used map.
+/// A least recently used map. A hit only stamps its entry: `order` keeps each key under the
+/// stamp it was queued with, and a key whose stamp moved on is queued again when it comes up
+/// for eviction, so a hit neither clones its key nor reorders the queue.
 struct Lru {
     capacity: usize,
-    entries: HashMap<Key, (Cached, u64)>,
+    /// The entry, when it was last used and the stamp it is queued under in `order`.
+    entries: HashMap<Key, (Cached, u64, u64)>,
     order: BTreeMap<u64, Key>,
     clock: u64,
 }
@@ -138,35 +141,56 @@ impl Lru {
 
     fn get(&mut self, key: &Key) -> Option<&Cached> {
         self.clock += 1;
-        let (_, used) = self.entries.get_mut(key)?;
-        self.order.remove(used);
+        let (cached, used, _) = self.entries.get_mut(key)?;
         *used = self.clock;
-        self.order.insert(self.clock, key.clone());
-        self.entries.get(key).map(|(cached, _)| cached)
+        Some(cached)
     }
 
     fn insert(&mut self, key: Key, cached: Cached) {
         self.clock += 1;
-        if let Some((_, used)) = self.entries.remove(&key) {
-            self.order.remove(&used);
-        } else if self.entries.len() >= self.capacity
-            && let Some((_, oldest)) = self.order.pop_first()
-        {
-            self.entries.remove(&oldest);
+        if let Some((_, _, queued)) = self.entries.remove(&key) {
+            self.order.remove(&queued);
+        } else if self.entries.len() >= self.capacity {
+            self.evict();
         }
         self.order.insert(self.clock, key.clone());
-        self.entries.insert(key, (cached, self.clock));
+        self.entries.insert(key, (cached, self.clock, self.clock));
+    }
+
+    /// Drops the least recently used entry.
+    fn evict(&mut self) {
+        while let Some((_, key)) = self.order.pop_first() {
+            let Some((_, used, queued)) = self.entries.get_mut(&key) else {
+                continue;
+            };
+            if *used == *queued {
+                self.entries.remove(&key);
+                return;
+            }
+            *queued = *used;
+            self.order.insert(*used, key);
+        }
     }
 
     fn remove(&mut self, key: &Key) {
-        if let Some((_, used)) = self.entries.remove(key) {
-            self.order.remove(&used);
+        if let Some((_, _, queued)) = self.entries.remove(key) {
+            self.order.remove(&queued);
         }
     }
 
     fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
+    }
+
+    /// The entries, least recently used first.
+    fn by_use(&self) -> Vec<(&Key, &Cached)> {
+        let mut entries: Vec<_> = self.entries.iter().collect();
+        entries.sort_unstable_by_key(|(_, (_, used, _))| *used);
+        entries
+            .into_iter()
+            .map(|(key, (cached, _, _))| (key, cached))
+            .collect()
     }
 }
 
@@ -823,9 +847,8 @@ impl Snapshot for Client {
         let now = Instant::now();
         let optimistic = self.optimistic.unwrap_or_default();
         cache
-            .order
-            .values()
-            .filter_map(|key| cache.entries.get(key).map(|(cached, _)| (key, cached)))
+            .by_use()
+            .into_iter()
             .filter(|(_, cached)| {
                 cached
                     .expires
@@ -1267,5 +1290,10 @@ mod tests {
         lru.insert(key(3), cached());
         assert!(lru.get(&key(2)).is_none(), "the oldest unused went");
         assert!(lru.get(&key(1)).is_some() && lru.get(&key(3)).is_some());
+        // 1 is used after 3 now: 3 goes, though 1 was queued before it.
+        assert!(lru.get(&key(1)).is_some());
+        lru.insert(key(4), cached());
+        assert!(lru.get(&key(3)).is_none(), "the least recently used went");
+        assert!(lru.get(&key(1)).is_some() && lru.get(&key(4)).is_some());
     }
 }
