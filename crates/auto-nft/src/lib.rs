@@ -150,8 +150,9 @@ fn send(batch: &nft::Batch) -> Result<(), String> {
 }
 
 /// Whether a flow outside the process that `elements` captures and `previous` did not is
-/// forgotten, so that its next packet is classified again: never one the table lets by, from an
-/// excluded source or, without `router`, from the host itself (`local`).
+/// forgotten, so that its next packet is classified again: never one the table lets by, to the
+/// host itself (`local`; an admin's SSH session, say), from an excluded source or, without
+/// `router`, from the host.
 fn forgettable(
     plan: &Plan,
     local: &[IpAddr],
@@ -170,6 +171,7 @@ fn forgettable(
             .exclude
             .iter()
             .any(|(first, last)| (*first..=*last).contains(&source))
+        && !local.contains(&destination)
         && !(!plan.router && local.contains(&source))
         && captured(elements)
         && !captured(previous)
@@ -177,11 +179,8 @@ fn forgettable(
 
 /// Deletes the entries of the flows [`forgettable`] picks.
 fn forget(plan: &Plan, previous: &[Element], elements: &[Element]) -> Result<usize, String> {
-    let local = match plan.router {
-        true => Vec::new(),
-        false => ours_net_info::netlink::all_addresses()
-            .map_err(|error| format!("read the local addresses: {error}"))?,
-    };
+    let local = ours_net_info::netlink::all_addresses()
+        .map_err(|error| format!("read the local addresses: {error}"))?;
     let flows = conntrack::flows().map_err(|error| match error.raw_os_error() {
         // nfnetlink answers EINVAL for a subsystem nobody registered.
         Some(22) => format!(
@@ -423,6 +422,11 @@ mod tests {
         assert!(
             !forgettable(&lan, &local, &elements, &elements, flow("192.168.1.20", 0)),
             "captured before"
+        );
+        let to_host = ("192.168.1.20".parse().unwrap(), local[0], 6, 22, 0);
+        assert!(
+            !forgettable(&plan(true), &local, &[], &elements, to_host),
+            "to the host"
         );
     }
 }
