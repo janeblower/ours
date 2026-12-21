@@ -40,6 +40,7 @@ elif [ "$SCENARIO" = trojan ]; then
 fi
 
 expect "UDP burst boundaries, 1/8 clients" verified client python3 /e2e/bin/udp_batch.py client 203.0.113.10 9001
+expect_udp_start "UDP flow start, 8 clients"
 
 # What ours says: the build it is, that probes of the inbound open to other hosts get no real
 # site, nothing else to warn of at a plain start, and the proxy server named apart from the

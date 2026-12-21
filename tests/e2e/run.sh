@@ -75,6 +75,16 @@ expect() {
 	fi
 }
 
+# Checks that a burst on new UDP flows all comes back: expect_udp_start <name>. ours queues what
+# reaches a flow while its session opens; sing-box may drop it (docs/architecture/differences/protocols.md).
+expect_udp_start() {
+	if [ "$PROXY" = ours ]; then
+		expect "$1" "first=8/8 burst=64/64" client python3 /e2e/bin/udp_batch.py start 203.0.113.10 9001
+	else
+		echo "  skip ($1: $PROXY may drop what reaches a new flow before its session opens)"
+	fi
+}
+
 # Checks that a service has logged a line containing the text: expect_log <name> <service> <text>
 expect_log() {
 	if docker compose -p "$project" logs --no-log-prefix "$2" 2>&1 | grep -qF -- "$3"; then
