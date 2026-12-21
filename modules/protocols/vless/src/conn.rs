@@ -540,7 +540,9 @@ impl VlessStream {
                 continue;
             }
             if n == 0 {
-                if this.response.is_some() {
+                // Xray and sing-box send no response for a target that ended without data: an
+                // end before its first byte is the end of the stream.
+                if this.response.as_ref().is_some_and(ResponseReader::started) {
                     return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
                 }
                 return Poll::Ready(Ok(()));
@@ -622,9 +624,7 @@ impl AsyncWrite for VlessStream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        if this.eager_head {
-            this.queue_head();
-        }
+        this.queue_head();
         ready!(this.poll_send(cx))?;
         if this.direct_write() {
             ready!(Pin::new(&mut this.conn).poll_flush(cx))?;
@@ -800,5 +800,21 @@ mod tests {
         client.read_exact(&mut read).await.unwrap();
         assert_eq!(read, hello);
         drop(serving.await.unwrap());
+    }
+
+    /// Xray and sing-box servers end without a response when the target ended without data:
+    /// that is the end of the stream, but an end inside the response is not.
+    #[tokio::test]
+    async fn an_end_before_the_response_is_the_end() {
+        for (sent, ends) in [(&[][..], true), (&crate::protocol::RESPONSE[..1], false)] {
+            let (near, mut far) = tokio::io::duplex(64);
+            let mut client =
+                VlessStream::client(Conn::from(Stream::Boxed(Box::new(near))), Vec::new(), None);
+            far.write_all(sent).await.unwrap();
+            far.shutdown().await.unwrap();
+            let mut rest = Vec::new();
+            let read = client.read_to_end(&mut rest).await;
+            assert_eq!(read.is_ok(), ends, "after {sent:?}: {read:?}");
+        }
     }
 }

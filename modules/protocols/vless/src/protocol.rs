@@ -195,6 +195,11 @@ impl ResponseReader {
     pub fn is_done(&self) -> bool {
         self.addons.is_some_and(|addons| self.have == addons + 2)
     }
+
+    /// Whether any of the response came.
+    pub fn started(&self) -> bool {
+        self.have > 0
+    }
 }
 
 #[cfg(test)]
