@@ -98,6 +98,8 @@ struct Upload {
     bytes: usize,
     /// Until the download comes.
     waiting: Option<Waiting>,
+    /// The inbound knows the client: its packets take no places in its address's share.
+    authenticated: bool,
 }
 impl Upload {
     /// Lets the places of the packets the reader takes next go: what holds them now is
@@ -133,6 +135,7 @@ impl Session {
                 ended: false,
                 bytes: 0,
                 waiting,
+                authenticated: false,
             }),
             room: tokio::sync::Notify::new(),
         }
@@ -145,6 +148,17 @@ impl Session {
         state.bytes = 0;
         state.stream = None;
         state.waiting = None;
+        drop(state);
+        self.room.notify_waiters();
+    }
+    /// Lets the packets go of their places: the client authenticated, and a share is for
+    /// clients nobody knows, so that many clients behind one address are not held to it.
+    fn authenticate(&self) {
+        let mut state = lock(&self.state);
+        state.authenticated = true;
+        for packet in state.packets.values_mut() {
+            packet.slot = None;
+        }
         drop(state);
         self.room.notify_waiters();
     }
@@ -206,6 +220,7 @@ impl Session {
             {
                 let state = lock(&self.state);
                 if state.ended
+                    || state.authenticated
                     || state.next == seq && state.packets.values().any(|p| p.slot.is_some())
                 {
                     return;
@@ -219,7 +234,9 @@ impl Session {
             }
         };
         let mut state = lock(&self.state);
-        if let Some(packet) = state.packets.get_mut(&seq) {
+        if !state.authenticated
+            && let Some(packet) = state.packets.get_mut(&seq)
+        {
             packet.slot = Some((Arc::clone(share), slot));
             drop(state);
             self.room.notify_waiters();
@@ -663,6 +680,7 @@ impl Handler {
                 state.waiting = None;
                 state.settle();
             }
+            let promoted = Arc::downgrade(&session);
             // The download defines the session's lifetime, including packet mode, where
             // Xray has no wire signal for an upload half-close.
             let reader = Reader {
@@ -675,11 +693,15 @@ impl Handler {
                     id: id.into(),
                 },
             };
+            let mut connection =
+                Connection::with_remote(Split::stream(Download { reader, wire }, ()), remote);
+            connection.authenticated = Some(Box::new(move || {
+                if let Some(session) = promoted.upgrade() {
+                    session.authenticate();
+                }
+            }));
             self.tx
-                .send(Ok(Connection::with_remote(
-                    Split::stream(Download { reader, wire }, ()),
-                    remote,
-                )))
+                .send(Ok(connection))
                 .await
                 .map_err(|_| bad("closed inbound"))?;
         } else {
@@ -1381,6 +1403,49 @@ mod tests {
         session.claimed.store(true, Ordering::Release);
         lock(&session.state).settle();
         assert_eq!(free(), 2, "packets the reader takes next held their places");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_clients_nobody_knows_are_held_to_their_share() {
+        let handler = budgeted(64 * POST);
+        let budget = || handler.budget.available_permits();
+        let free = || handler.share.packets.available_permits();
+        let session = |id: &str| {
+            let session = handler.session(id, Some(&handler.share)).unwrap();
+            session.claimed.store(true, Ordering::Release);
+            lock(&session.state).waiting = None;
+            session
+        };
+        let first = session("first");
+        let _first = post(&handler, "first", POST, &[1; 100]).await;
+        let _second = post(&handler, "second", POST, &[2; 100]).await;
+        assert_eq!(free(), 0);
+        session("third");
+        let _third = post(&handler, "third", POST, &[3; 100]).await;
+        assert_eq!(
+            budget(),
+            64 * POST - 200,
+            "a packet of a client nobody knows was read past its address's share"
+        );
+        first.authenticate();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            budget(),
+            64 * POST - 300,
+            "an authenticated client kept its place in its address's share"
+        );
+        assert_eq!(free(), 0);
+        let mut known = Vec::new();
+        for i in 0..4 {
+            let id = format!("known{i}");
+            session(&id).authenticate();
+            known.push(post(&handler, &id, POST, &[4; 100]).await);
+        }
+        assert_eq!(
+            budget(),
+            64 * POST - 700,
+            "authenticated clients were held to their address's share"
+        );
     }
 
     const POST: usize = 1000;

@@ -557,7 +557,9 @@ async fn read_head<'a>(
     let read = listen::handshake(read_request_from(conn, &mut data, &users)).await;
     let (request, read) = read.map_err(|error| (error, data))?;
     listen::handshake_done();
-    authorize(conn, request, read, shared).map_err(|error| (error, Vec::new()))
+    let head = authorize(conn, request, read, shared).map_err(|error| (error, Vec::new()))?;
+    listen::authenticated();
+    Ok(head)
 }
 
 /// The user a request names and whether it goes through Vision.

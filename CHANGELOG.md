@@ -34,6 +34,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   one is taken, not the leftmost the client may forge. `ws` and `xhttp` now read the header too.
 - An XHTTP server gives one client address (an IPv6 /64) at most an eighth of its waiting sessions
   and of its upload budget. Behind a trusted proxy the address is the client's, not the proxy's.
+  The upload share holds only until the inbound authenticates the client, so users behind one
+  NAT are not held to it.
 
 - `http_clients.<name>.tls` (and an `http_client` written in place in a rule-set) is the outbound
   `tls` block and is checked as one: `sni`, `utls`, `ktls` and `fragment` now take effect, and
