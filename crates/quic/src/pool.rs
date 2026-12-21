@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use ours_api::lock;
 use quinn::Connection;
 
 use crate::{CONNECTIONS_PER_THREAD, Held, Load};
@@ -18,11 +19,27 @@ pub trait Pooled: Send + Sync + 'static {
     fn load(&self) -> &Load;
 }
 
-/// Connections by runtime thread, when there are some for each, and slot.
-type Slots<S> = HashMap<(Option<ThreadId>, usize), Arc<S>>;
+struct Slot<S> {
+    session: Option<Arc<S>>,
+    /// When the last dial ended in failure, and how: those who waited for it share it.
+    failed: Option<(Instant, io::ErrorKind, String)>,
+}
+
+impl<S> Default for Slot<S> {
+    fn default() -> Self {
+        Slot {
+            session: None,
+            failed: None,
+        }
+    }
+}
+
+/// A slot's connection is dialed under the slot's own lock, so a dial holds back only those
+/// who wait for that connection, and they get its outcome rather than dialing in turn.
+type Slots<S> = Mutex<HashMap<(Option<ThreadId>, usize), Arc<tokio::sync::Mutex<Slot<S>>>>>;
 
 pub struct Pool<S> {
-    sessions: tokio::sync::Mutex<Slots<S>>,
+    slots: Slots<S>,
     per_thread: bool,
     timeout: Duration,
 }
@@ -32,7 +49,7 @@ impl<S: Pooled> Pool<S> {
     /// the thread that opened it, so a single shared one caps every stream at one core.
     pub fn per_thread(timeout: Duration) -> Pool<S> {
         Pool {
-            sessions: tokio::sync::Mutex::default(),
+            slots: Mutex::default(),
             per_thread: true,
             timeout,
         }
@@ -41,7 +58,7 @@ impl<S: Pooled> Pool<S> {
     /// One connection every stream shares.
     pub fn shared(timeout: Duration) -> Pool<S> {
         Pool {
-            sessions: tokio::sync::Mutex::default(),
+            slots: Mutex::default(),
             per_thread: false,
             timeout,
         }
@@ -53,35 +70,109 @@ impl<S: Pooled> Pool<S> {
         &self,
         connect: impl Future<Output = io::Result<S>>,
     ) -> io::Result<(Arc<S>, Held)> {
+        let slot = self.pick();
+        let asked = Instant::now();
+        let mut slot = slot.lock().await;
+        if let Some(session) = slot.session.as_ref().filter(|session| alive(session)) {
+            return Ok((Arc::clone(session), session.load().hold()));
+        }
+        if let Some((at, kind, error)) = &slot.failed
+            && *at >= asked
+        {
+            return Err(io::Error::new(*kind, error.clone()));
+        }
+        slot.session = None;
+        let dialed = match tokio::time::timeout(self.timeout, connect).await {
+            Ok(dialed) => dialed,
+            Err(_) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "QUIC handshake: timed out",
+            )),
+        };
+        match dialed {
+            Ok(session) => {
+                let session = Arc::new(session);
+                slot.session = Some(Arc::clone(&session));
+                slot.failed = None;
+                let held = session.load().hold();
+                Ok((session, held))
+            }
+            Err(error) => {
+                slot.failed = Some((Instant::now(), error.kind(), error.to_string()));
+                Err(error)
+            }
+        }
+    }
+
+    /// An idle connection that is alive comes first: one to dial costs a handshake.
+    fn pick(&self) -> Arc<tokio::sync::Mutex<Slot<S>>> {
         let (thread, count) = match self.per_thread {
             true => (Some(std::thread::current().id()), CONNECTIONS_PER_THREAD),
             false => (None, 1),
         };
-        let mut sessions = self.sessions.lock().await;
-        let alive = |slot: usize| {
-            sessions
-                .get(&(thread, slot))
-                .filter(|session| session.connection().close_reason().is_none())
-        };
-        // A connection to dial costs a handshake, so an idle one that is alive comes first.
-        let slot = (0..count)
-            .min_by_key(|&slot| {
-                alive(slot).map_or((0, true), |session| (session.load().streams(), false))
+        let mut slots = lock(&self.slots);
+        let index = (0..count)
+            .min_by_key(|&index| {
+                // A slot being dialed counts as one to dial.
+                let alive = slots
+                    .get(&(thread, index))
+                    .and_then(|slot| slot.try_lock().ok())
+                    .and_then(|slot| slot.session.clone())
+                    .filter(|session| alive(session));
+                alive.map_or((0, true), |session| (session.load().streams(), false))
             })
             .unwrap_or(0);
-        if let Some(session) = alive(slot) {
-            return Ok((Arc::clone(session), session.load().hold()));
+        Arc::clone(slots.entry((thread, index)).or_default())
+    }
+}
+
+fn alive<S: Pooled>(session: &Arc<S>) -> bool {
+    session.connection().close_reason().is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// A connection no dial gives.
+    struct Never;
+
+    impl Pooled for Never {
+        fn connection(&self) -> &Connection {
+            unreachable!()
         }
-        sessions.remove(&(thread, slot));
-        let session = Arc::new(
-            tokio::time::timeout(self.timeout, connect)
-                .await
-                .map_err(|_| {
-                    io::Error::new(io::ErrorKind::TimedOut, "QUIC handshake: timed out")
-                })??,
+
+        fn load(&self) -> &Load {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn those_who_wait_for_a_dial_share_its_failure() {
+        let pool = Pool::<Never>::shared(Duration::from_secs(5));
+        let dials = AtomicUsize::new(0);
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let refused = || io::Error::new(io::ErrorKind::ConnectionRefused, "refused");
+        let (first, second, ()) = tokio::join!(
+            pool.get(async {
+                dials.fetch_add(1, Ordering::Relaxed);
+                let _ = released.await;
+                Err(refused())
+            }),
+            pool.get(async {
+                dials.fetch_add(1, Ordering::Relaxed);
+                Err(refused())
+            }),
+            async {
+                tokio::task::yield_now().await;
+                let _ = release.send(());
+            }
         );
-        sessions.insert((thread, slot), Arc::clone(&session));
-        let held = session.load().hold();
-        Ok((session, held))
+        let kind = |result: io::Result<_>| result.err().map(|error| error.kind());
+        assert_eq!(kind(first), Some(io::ErrorKind::ConnectionRefused));
+        assert_eq!(kind(second), Some(io::ErrorKind::ConnectionRefused));
+        assert_eq!(dials.load(Ordering::Relaxed), 1, "the waiter dialed again");
     }
 }
