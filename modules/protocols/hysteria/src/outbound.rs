@@ -72,7 +72,7 @@ pub fn build(
         bps if bps < protocol::MIN_SPEED => return Err("invalid download speed".to_string()),
         _ => {}
     }
-    let ports = protocol::parse_ports(&options.server_ports.0)?;
+    let ports = protocol::parse_ports(&options.hop.ports.0)?;
     let port = match (server.server_port, ports.first()) {
         (0, None) => return Err("server_port is required".to_string()),
         (0, Some(&port)) => port,
@@ -104,7 +104,7 @@ pub fn build(
         )?,
         obfs: crate::obfs(&options.obfs),
         ports,
-        hop_interval: u64::try_from(options.hop_interval.as_nanos())
+        hop_interval: u64::try_from(options.hop.interval.as_nanos())
             .map(Duration::from_nanos)
             .unwrap_or_default(),
         auth: if options.auth_string.is_empty() {

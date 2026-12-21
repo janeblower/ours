@@ -46,7 +46,7 @@ pub fn build(
         );
     }
     #[cfg(not(feature = "vlessenc"))]
-    crate::check_encryption(&options.encryption)?;
+    crate::check_encryption(&options.encryption.key)?;
     if options
         .multiplex
         .as_ref()
@@ -102,7 +102,7 @@ pub fn build(
         Some(other) => return Err(format!("unknown packet encoding: {other}")),
     };
     if transport.is_some()
-        && (options.encryption.is_empty() || options.encryption == "none")
+        && (options.encryption.key.is_empty() || options.encryption.key == "none")
         && !options.flow.is_empty()
     {
         return Err("flow: Vision over transports is not supported".into());
@@ -135,11 +135,11 @@ pub fn build(
         tls,
         #[cfg(feature = "vlessenc")]
         encryption: ours_vlessenc::Client::with_cipher(
-            &options.encryption,
-            match options.encryption_cipher.as_str() {
+            &options.encryption.key,
+            match options.encryption.cipher.as_str() {
                 "" | "auto" | "aes-256-gcm" => true,
                 "chacha20-poly1305" => false,
-                _ => return Err("unsupported encryption_cipher".into()),
+                _ => return Err("unsupported encryption.cipher".into()),
             },
         )?,
         transport,

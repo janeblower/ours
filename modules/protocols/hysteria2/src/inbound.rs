@@ -84,7 +84,7 @@ pub fn build(
                 .as_deref(),
             &ours_quic::window_budget(services),
         )?)?,
-        obfs: crate::obfs(options.obfs.as_ref())?,
+        obfs: crate::obfs(&options.obfs)?,
         settings: Arc::new(Settings {
             tag: tag.into(),
             users: Users::new(users_of(options)),

@@ -123,11 +123,8 @@ pub const INBOUND: ours_api::Module = ours_api::Module {
         ours_api::Provide::Schema {
             name: "inbounds.tuic",
             schema: |_| {
-                ours_config::schema::grouped(
+                ours_config::schema::quic(
                     ours_config::schema::inbound::<options::TUICInboundOptions>(),
-                    "quic",
-                    ours_config::QUIC,
-                    false,
                 )
             },
         },
@@ -152,12 +149,9 @@ pub const OUTBOUND: ours_api::Module = ours_api::Module {
             name: "outbounds.tuic",
             schema: |_| {
                 ours_config::schema::replaced(
-                    ours_config::schema::grouped(
-                        ours_config::schema::outbound::<options::TUICOutboundOptions>(),
-                        "quic",
-                        ours_config::QUIC,
-                        false,
-                    ),
+                    ours_config::schema::quic(ours_config::schema::outbound::<
+                        options::TUICOutboundOptions,
+                    >()),
                     &["udp_relay_mode", "udp_over_stream"],
                     "relay",
                     ours_config::schema::strings(&["native", "quic", "stream"]),

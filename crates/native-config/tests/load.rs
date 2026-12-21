@@ -647,6 +647,7 @@ fn a_dns_upstream_dials_as_an_outbound() {
     );
 }
 
+
 /// What only one protocol has stays in its block under its own name, without sing-box's or
 /// Xray's prefixes; the shared `quic` block is the same for every protocol over QUIC.
 #[test]
@@ -689,6 +690,10 @@ fn protocol_settings_lose_their_prefixes() {
         ),
         (
             socks,
+            "    hysteria2:\n      server: a.example\n      password: p\n      hop:\n        ports: ['1000:2000']\n        interval: 30s\n      obfs:\n        salamander:\n          password: o\n",
+        ),
+        (
+            socks,
             "    vless:\n      server: a.example:443\n      uuid: bf000d23-0752-40b4-affe-68f7707a9661\n      transport:\n        xhttp:\n          padding: 100\n          posts:\n            max_bytes: 1000000\n            min_interval: 30ms\n          xmux:\n            max_connections: 2\n            max_reusable: 30m\n",
         ),
     ];
@@ -727,6 +732,16 @@ fn protocol_settings_lose_their_prefixes() {
             socks,
             "    anytls:\n      server: a.example:443\n      password: p\n      idle_session_timeout: 30s\n",
             "`idle_session_timeout` is `idle_session.timeout`",
+        ),
+        (
+            socks,
+            "    hysteria2:\n      server: a.example:443\n      password: p\n      server_ports: ['1000:2000']\n",
+            "`server_ports` is `hop.ports`",
+        ),
+        (
+            socks,
+            "    hysteria2:\n      server: a.example:443\n      password: p\n      obfs:\n        type: salamander\n        password: o\n",
+            "obfs: the kind is the key, no `type`",
         ),
         (
             socks,

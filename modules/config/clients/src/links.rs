@@ -204,9 +204,15 @@ fn hysteria2(
     host: &str,
 ) -> Result<String, String> {
     let mut pairs = tls_pairs(inbound);
-    if let Some(obfs) = get(protocol, "obfs") {
-        pairs.push(("obfs", text(obfs, "type").to_string()));
-        pairs.push(("obfs-password", text(obfs, "password").to_string()));
+    // The kind is the key: `obfs: {salamander: {password}}`.
+    if let Some(Value::Object(kinds)) = get(protocol, "obfs")
+        && let Some(kind) = kinds.first()
+    {
+        pairs.push(("obfs", kind.key.clone()));
+        pairs.push((
+            "obfs-password",
+            text(&kind.value.value, "password").to_string(),
+        ));
     }
     Ok(format!(
         "hysteria2://{}@{}/?{}",

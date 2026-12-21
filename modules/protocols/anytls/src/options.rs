@@ -23,8 +23,15 @@ pub struct AnyTLSOutboundOptions {
     #[config(flatten)]
     pub server: ServerOptions,
     pub password: String,
-    pub idle_session_check_interval: Duration,
-    pub idle_session_timeout: Duration,
-    pub min_idle_session: i64,
+    pub idle_session: IdleSession,
     pub client_metadata: String,
+}
+
+/// How idle sessions are checked, closed and kept.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct IdleSession {
+    pub check_interval: Duration,
+    pub timeout: Duration,
+    pub min: i64,
 }

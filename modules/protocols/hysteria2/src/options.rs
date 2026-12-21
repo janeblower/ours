@@ -1,4 +1,4 @@
-use ours_json::{Node, Value};
+use ours_json::{Member, Node, Value};
 
 use ours_codec::types::{Duration, HttpHeader, IpAddr, Listable};
 use ours_codec::{Cx, Decode, Encode, Options, Result, decode_struct, encode_struct, goany, typed};
@@ -13,7 +13,7 @@ pub struct Hysteria2InboundOptions {
     pub listen: ListenOptions,
     pub up_mbps: i64,
     pub down_mbps: i64,
-    pub obfs: Option<Hysteria2Obfs>,
+    pub obfs: Hysteria2Obfs,
     pub users: Vec<Hysteria2User>,
     pub ignore_client_bandwidth: bool,
     pub quic: QUICOptions,
@@ -69,6 +69,7 @@ pub struct Hysteria2Obfs {
 
 impl Decode for Hysteria2Obfs {
     fn decode(&mut self, node: &Node, cx: &mut Cx) -> Result<()> {
+        let node = &typed_by_key(node)?;
         cx.with_disallow(false, |cx| decode_struct(self, node, cx))?;
         match self.type_name.as_str() {
             // Nothing else is decoded, so unknown keys pass unnoticed.
@@ -81,12 +82,57 @@ impl Decode for Hysteria2Obfs {
     }
 }
 
+/// `{<kind>: {…}}`, the kind written as the key as everywhere else, as `{type: <kind>, …}`.
+fn typed_by_key(node: &Node) -> Result<Node> {
+    use ours_config::{error, members};
+    let no_type = |fields: &[Member]| match fields.iter().find(|field| field.key == "type") {
+        Some(field) => Err(error(
+            field.key_span,
+            "obfs: the kind is the key, no `type`",
+        )),
+        None => Ok(()),
+    };
+    let written = members(node, "obfs")?;
+    no_type(&written)?;
+    let [kind] = written
+        .try_into()
+        .map_err(|_| error(node.span, "obfs: one kind expected, as `obfs: {<kind>: …}`"))?;
+    let mut fields = members(&kind.value, &kind.key)?;
+    no_type(&fields)?;
+    fields.insert(
+        0,
+        Member {
+            key: "type".to_string(),
+            key_span: kind.key_span,
+            value: Node {
+                value: Value::String(kind.key.clone()),
+                span: kind.key_span,
+            },
+        },
+    );
+    Ok(Node {
+        value: Value::Object(fields),
+        span: node.span,
+    })
+}
+
 impl Encode for Hysteria2Obfs {
     fn encode(&self) -> Value {
-        match self.type_name.as_str() {
-            "gecko" => goany::merge([encode_struct(self), self.gecko_options.encode()]),
-            _ => encode_struct(self),
+        let mut fields = match encode_struct(self) {
+            Value::Object(fields) => fields,
+            _ => Vec::new(),
+        };
+        fields.retain(|field| field.key != "type");
+        if self.type_name == "gecko"
+            && let Value::Object(gecko) = self.gecko_options.encode()
+        {
+            fields.extend(gecko);
         }
+        Value::Object(vec![Member::new(&self.type_name, Value::Object(fields))])
+    }
+
+    fn is_empty_value(&self) -> bool {
+        self.type_name.is_empty()
     }
 }
 
@@ -188,12 +234,10 @@ pub struct Hysteria2OutboundOptions {
     pub dialer: DialerOptions,
     #[config(flatten)]
     pub server: ServerOptions,
-    pub server_ports: Listable<String>,
-    pub hop_interval: Duration,
-    pub hop_interval_max: Duration,
+    pub hop: Hop,
     pub up_mbps: i64,
     pub down_mbps: i64,
-    pub obfs: Option<Hysteria2Obfs>,
+    pub obfs: Hysteria2Obfs,
     pub password: String,
     pub network: NetworkList,
     pub quic: QUICOptions,
@@ -426,4 +470,13 @@ fn quote(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// Port hopping: the ports to hop over and how often, between `interval` and `interval_max`.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct Hop {
+    pub ports: Listable<String>,
+    pub interval: Duration,
+    pub interval_max: Duration,
 }

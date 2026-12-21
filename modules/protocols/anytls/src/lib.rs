@@ -17,7 +17,7 @@ pub use outbound::build as build_outbound;
 /// `C.TCPTimeout`: how long a client has to authenticate.
 const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// How idle sessions are checked, closed and kept.
+/// The `idle_session` block's members and sing-box's flat names of them.
 const IDLE_SESSION: &[(&str, &str)] = &[
     ("check_interval", "idle_session_check_interval"),
     ("timeout", "idle_session_timeout"),
@@ -34,8 +34,8 @@ pub fn decode_inbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::co
 
 /// `idle_session: {check_interval, timeout, min}`.
 pub fn decode_outbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {
-    let mut members = ours_config::server_members(node, "outbound")?;
-    ours_config::ungroup(&mut members, "idle_session", IDLE_SESSION, None)?;
+    let members = ours_config::server_members(node, "outbound")?;
+    ours_config::nested(&members, "idle_session", IDLE_SESSION)?;
     ours_config::decode_members::<options::AnyTLSOutboundOptions>(members, node.span)
 }
 
@@ -72,11 +72,13 @@ pub const OUTBOUND: ours_api::Module = ours_api::Module {
         ours_api::Provide::Schema {
             name: "outbounds.anytls",
             schema: |_| {
-                ours_config::schema::grouped(
+                ours_config::schema::replaced(
                     ours_config::schema::outbound::<options::AnyTLSOutboundOptions>(),
+                    &[],
                     "idle_session",
-                    IDLE_SESSION,
-                    false,
+                    ours_config::schema::block(ours_config::schema::fields_of::<
+                        options::IdleSession,
+                    >(&[])),
                 )
             },
         },

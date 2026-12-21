@@ -128,6 +128,12 @@ pub fn outbound<T: Fields>() -> Value {
     with(names, &blocks)
 }
 
+/// `part` with the shared `quic` block of the protocols over QUIC.
+pub fn quic(part: Value) -> Value {
+    let fields = crate::QUIC.iter().map(|(key, _)| key.to_string()).collect();
+    replaced(part, &[], "quic", block(fields))
+}
+
 /// `part` with the flat members `fields` names (block's name, type's name) replaced by `block`,
 /// as `config::ungroup` reads it; `shorthand` lets a string stand for the block.
 pub fn grouped(mut part: Value, block: &str, fields: &[(&str, &str)], shorthand: bool) -> Value {

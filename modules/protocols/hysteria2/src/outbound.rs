@@ -84,7 +84,7 @@ pub fn build(
     if server.server.is_empty() {
         return Err("server is required".to_string());
     }
-    let ports = ours_quic::parse_ports(&options.server_ports.0)?;
+    let ports = ours_quic::parse_ports(&options.hop.ports.0)?;
     let port = match (server.server_port, ports.first()) {
         (0, None) => return Err("server_port is required".to_string()),
         (0, Some(&port)) => port,
@@ -137,10 +137,10 @@ pub fn build(
         server: destination,
         tls,
         server_name,
-        obfs: crate::obfs(options.obfs.as_ref())?,
+        obfs: crate::obfs(&options.obfs)?,
         ports,
-        hop_interval: duration(&options.hop_interval),
-        hop_interval_max: duration(&options.hop_interval_max),
+        hop_interval: duration(&options.hop.interval),
+        hop_interval_max: duration(&options.hop.interval_max),
         password: options.password.clone(),
         send_bps: u64::try_from(options.up_mbps).unwrap_or(0) * MBPS,
         receive_bps: u64::try_from(options.down_mbps).unwrap_or(0) * MBPS,

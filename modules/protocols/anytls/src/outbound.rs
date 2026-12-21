@@ -165,9 +165,9 @@ pub fn build(
         pool: Arc::new(Pool {
             sessions: Mutex::default(),
             padding: Arc::new(ArcSwap::from_pointee(Padding::default_scheme())),
-            idle_timeout: duration(&options.idle_session_timeout),
-            min_idle: usize::try_from(options.min_idle_session).unwrap_or(0),
-            check_interval: duration(&options.idle_session_check_interval),
+            idle_timeout: duration(&options.idle_session.timeout),
+            min_idle: usize::try_from(options.idle_session.min).unwrap_or(0),
+            check_interval: duration(&options.idle_session.check_interval),
             cleaning: AtomicBool::new(false),
         }),
     }))
