@@ -164,7 +164,7 @@ export function App() {
           <Show when={snap.get()}><Nav items={tabs()} /></Show>
           <div class="foot">
             <Live />
-            <span id="revision" class="rev">{snap.get() ? T('ревизия ') + snap.get().revision : ''}</span>
+            <span id="revision" class="rev">{snap.get() ? T('ревизия ') + String(snap.get().revision).split('-')[0] : ''}</span>
             <Prefs />
           </div>
         </aside>

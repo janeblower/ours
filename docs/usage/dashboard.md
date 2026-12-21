@@ -159,7 +159,7 @@ URL or enter the new token in the existing tab.
   file. Available only if the process was started with a single `-c` (not `stdin`, not `-C`). The
   file is replaced atomically and keeps its mode and, where allowed, its owner; if the file
   changed on disk since it was read, or it is a symbolic link, the write is refused. With
-  `--watch` saving causes an ordinary reload.
+  `--watch` the saved file is not loaded again.
 - Download — gets the text of the configuration.
 
 Applying and saving are separate steps: a configuration applied from the dashboard does not reach
@@ -279,8 +279,8 @@ Requests of the `adblock` module (without `revision`):
 - Every `POST` except updating subscriptions, `clients/*` and module requests carries the string
   `revision` from `/api/v1/status` or `/api/v1/config`. If the configuration has changed since,
   the answer is 409: refresh the state and retry.
-- Applying, rolling back and external reloads increase the revision; a choice in a group and
-  probes do not.
+- Applying, rolling back and external reloads change the revision; a choice in a group and
+  probes do not. The revisions of a restarted process differ from those of the one before.
 - Errors are returned as `{"error": "…"}`: 404 is an unknown request, 409 a revision conflict,
   400 everything else; 401 means the token or the name and password are missing or did not match;
   403 is `Host`, `Origin`, or the `metrics` role outside metrics; 413 a body larger than 2 MiB;

@@ -560,8 +560,13 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
                             }
                         },
                         _ = hangup.recv() => { if let Some((options, loaded)) = reload(args, &mut instance, &runtime, &logger, &capture).await { active = String::from_utf8_lossy(&loaded[0].source).into_owned(); admin_reloaded(args, &mut admin_requests, &mut listening, &options).await; if let Some(state) = &mut dashboard { state.external_reload(options, &sources(&loaded)); } } },
-                        // Never resolves without `--watch`.
-                        Some(()) = received(&mut changed) => { if let Some((options, loaded)) = reload(args, &mut instance, &runtime, &logger, &capture).await { active = String::from_utf8_lossy(&loaded[0].source).into_owned(); admin_reloaded(args, &mut admin_requests, &mut listening, &options).await; if let Some(state) = &mut dashboard { state.external_reload(options, &sources(&loaded)); } } },
+                        // Never resolves without `--watch`. A file the dashboard saved already runs:
+                        // reading it again would only move the revision.
+                        Some(()) = received(&mut changed) => {
+                            if dashboard.as_ref().is_some_and(ui::State::on_disk) {
+                                continue;
+                            }
+                            if let Some((options, loaded)) = reload(args, &mut instance, &runtime, &logger, &capture).await { active = String::from_utf8_lossy(&loaded[0].source).into_owned(); admin_reloaded(args, &mut admin_requests, &mut listening, &options).await; if let Some(state) = &mut dashboard { state.external_reload(options, &sources(&loaded)); } } },
                         Some(()) = subscription_changes.recv() => {
                             if let Some(options) = reload_subscriptions(&active, &mut instance, &runtime).await {
                                 if let Err(error) = capture.sync(&options, &instance) {

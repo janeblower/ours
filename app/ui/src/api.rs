@@ -103,10 +103,12 @@ pub struct State {
     options: Config,
     source: String,
     revision: u64,
+    /// Tells this run's revisions from another's, so a page left open across a restart, or a
+    /// request it sends, is not taken as current.
+    launch: u32,
     previous: VecDeque<(Config, String)>,
     monitor: Arc<ours_tracker::observe::Monitor>,
     disk: Option<(std::path::PathBuf, Vec<u8>)>,
-    saved: bool,
 }
 impl State {
     /// `sources` are the files the configuration was read from; `disk` is the one file `save`
@@ -126,10 +128,10 @@ impl State {
             options: options.clone(),
             source,
             revision: 1,
+            launch: std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0) as u32,
             previous: VecDeque::new(),
             monitor: tracker(instance).enable_monitor(),
             disk,
-            saved: true,
         })
     }
     pub fn external_reload(&mut self, options: Config, sources: &[Vec<u8>]) {
@@ -147,7 +149,6 @@ impl State {
             *bytes = sources[0].clone();
         }
         self.revision += 1;
-        self.saved = true;
     }
     /// Takes the options the same configuration loads to now that its subscriptions changed:
     /// the text stays, so there is nothing to roll back to or save.
@@ -158,6 +159,22 @@ impl State {
     /// The YAML text of the configuration that runs.
     pub fn source(&self) -> &str {
         &self.source
+    }
+    /// Whether the file `save` writes holds what runs, so reading it again changes nothing.
+    pub fn on_disk(&self) -> bool {
+        self.disk.as_ref().is_some_and(|(path, expected)| {
+            *expected == self.source.as_bytes()
+                && std::fs::read(path).is_ok_and(|bytes| bytes == *expected)
+        })
+    }
+    fn revision(&self) -> String {
+        format!("{}-{:08x}", self.revision, self.launch)
+    }
+    /// Whether what runs is what the file holds; with no file to save to there is nothing to lose.
+    fn saved(&self) -> bool {
+        self.disk
+            .as_ref()
+            .is_none_or(|(_, expected)| *expected == self.source.as_bytes())
     }
     pub fn options(&self) -> &Config {
         &self.options
@@ -231,7 +248,7 @@ impl State {
         instance: &Instance,
     ) -> Result<Arc<dyn ours_api::Outbound>, String> {
         let body = ours_json::parse(body).map_err(|e| e.to_string())?.value;
-        if string(&body, "revision")? != self.revision.to_string() {
+        if string(&body, "revision")? != self.revision() {
             return Err("conflict: running configuration changed; refresh before applying".into());
         }
         instance
@@ -266,7 +283,7 @@ impl State {
                 "status" => Ok(obj([
                     ("api", number(VERSION)),
                     ("version", text(host.version())),
-                    ("revision", text(self.revision)),
+                    ("revision", text(self.revision())),
                     (
                         "modules",
                         strings(
@@ -284,13 +301,13 @@ impl State {
                     ),
                     ("can_rollback", Value::Bool(!self.previous.is_empty())),
                     ("can_save", Value::Bool(self.disk.is_some())),
-                    ("saved", Value::Bool(self.saved)),
+                    ("saved", Value::Bool(self.saved())),
                     ("summary", self.summary(instance, host)),
                     ("groups", self.groups(instance)),
                     ("outbounds", self.outbounds(instance)),
                 ])),
                 "config" => Ok(obj([
-                    ("revision", text(self.revision)),
+                    ("revision", text(self.revision())),
                     ("source", text(&self.source)),
                     ("config", ours_native_config::runtime(&self.options)),
                     ("objects", objects(&self.source, host)),
@@ -338,7 +355,7 @@ impl State {
         if let Some(action) = route.strip_prefix("clients/") {
             return self.clients(action, &body, instance, runtime, host).await;
         }
-        if string(&body, "revision")? != self.revision.to_string() {
+        if string(&body, "revision")? != self.revision() {
             return Err("conflict: running configuration changed; refresh before applying".into());
         }
         match route {
@@ -544,17 +561,17 @@ impl State {
         let reply = host.clients(action, body, &self.options, &self.source)?;
         let mut warnings = reply.warnings;
         if reply.source.is_some() || reply.reload {
-            let was_saved = self.saved;
+            let was_saved = self.saved();
             let source = reply.source.clone().unwrap_or_else(|| self.source.clone());
             let next = host.load(&source)?;
             self.apply(next, source, instance, runtime, host).await?;
-            match &reply.source {
-                None => self.saved = was_saved,
-                Some(_) if !was_saved => warnings.push("not saved: the running configuration has changes that are not saved; save it from the configuration page".into()),
-                Some(_) => {
-                    if let Err(error) = self.save() {
-                        warnings.push(format!("not saved: {error}; the change lasts until the process restarts"));
-                    }
+            if reply.source.is_some() {
+                if !was_saved {
+                    warnings.push("not saved: the running configuration has changes that are not saved; save it from the configuration page".into());
+                } else if let Err(error) = self.save() {
+                    warnings.push(format!(
+                        "not saved: {error}; the change lasts until the process restarts"
+                    ));
                 }
             }
         }
@@ -562,7 +579,7 @@ impl State {
             return Ok(reply.value);
         };
         members.push(Member::new("warnings", strings(warnings)));
-        members.push(Member::new("revision", text(self.revision)));
+        members.push(Member::new("revision", text(self.revision())));
         Ok(Value::Object(members))
     }
     async fn apply(
@@ -585,7 +602,6 @@ impl State {
             std::mem::replace(&mut self.source, source),
         ));
         self.revision += 1;
-        self.saved = false;
         tracing::info!(
             "dashboard: applied revision {} ({} closed, {} kept)",
             self.revision,
@@ -593,7 +609,7 @@ impl State {
             reloaded.kept
         );
         Ok(obj([
-            ("revision", text(self.revision)),
+            ("revision", text(self.revision())),
             ("closed", number(reloaded.closed as u64)),
             ("kept", number(reloaded.kept as u64)),
         ]))
@@ -612,7 +628,6 @@ impl State {
         }
         ours_journal::journal::replace(path, self.source.as_bytes()).map_err(|e| e.to_string())?;
         *expected = self.source.as_bytes().to_vec();
-        self.saved = true;
         Ok(())
     }
     fn connections(&self, clock: &ours_clock::Clock) -> Value {
