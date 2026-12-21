@@ -616,6 +616,16 @@ proxies:
     }
 
     #[test]
+    fn host_settings_are_not_taken_from_a_subscription() {
+        let text = "proxies:\n  - {name: a, type: trojan, server: a.test, port: 443, password: p, interface-name: eth9, routing-mark: 4660, ca: /etc/ca.pem, certificate: /etc/c.pem, private-key: /etc/k.pem}\n";
+        let parsed = parse(text.as_bytes()).unwrap();
+        let server = server(&parsed, "a");
+        for local in ["eth9", "4660", "/etc/"] {
+            assert!(!server.contains(local), "{local} in {server}");
+        }
+    }
+
+    #[test]
     fn address_that_is_no_host_is_left_out() {
         let text = "proxies:\n  - {name: a, type: ss, server: 'a.test:b', port: 443, cipher: aes-256-gcm, password: p}\n  - {name: b, type: ss, server: '::1', port: 443, cipher: aes-256-gcm, password: p}\n";
         let parsed = parse(text.as_bytes()).unwrap();
