@@ -193,6 +193,9 @@ impl Hysteria2Outbound {
         )
         .await?;
 
+        // Until the server let this client in, any way out closes the connection: `drain_uni`
+        // holds a copy of it that would keep it open on the server's keep-alive.
+        let mut unfinished = Unfinished(Some(connection.clone()));
         let control = h3::open_control(&connection).await?;
         ours_api::task::spawn(h3::drain_uni(connection.clone()));
         let (receive, padding) = (self.receive_bps.to_string(), protocol::auth_padding());
@@ -211,7 +214,6 @@ impl Hysteria2Outbound {
         .await?;
         let status = h3::field(&response, ":status").unwrap_or_default();
         if status != protocol::STATUS_OK {
-            connection.close(0u32.into(), b"");
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!("authentication failed, status code: {status}"),
@@ -231,6 +233,7 @@ impl Hysteria2Outbound {
             Some("1" | "t" | "T" | "true" | "TRUE" | "True")
         );
 
+        unfinished.0 = None;
         let flows = Sessions::new(false);
         if self.udp {
             let (connection, flows) = (connection.clone(), flows.clone());
@@ -250,6 +253,17 @@ impl Hysteria2Outbound {
             next_flow: AtomicU32::new(0),
             load: ours_quic::Load::default(),
         })
+    }
+}
+
+/// A connection whose session setup has not finished; closed if it never does.
+struct Unfinished(Option<Connection>);
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if let Some(connection) = self.0.take() {
+            connection.close(0u32.into(), b"");
+        }
     }
 }
 
