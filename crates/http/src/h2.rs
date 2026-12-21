@@ -134,7 +134,6 @@ pub(crate) fn alpn(options: &Options) -> Vec<Vec<u8>> {
             }
             protocols
         }
-        Version::Http3 => vec![b"h3".to_vec()],
     }
 }
 
@@ -167,8 +166,6 @@ mod tests {
         assert_eq!(alpn(&options), vec![b"h2".to_vec()]);
         options.version = Version::Http1;
         assert_eq!(alpn(&options), vec![b"http/1.1".to_vec()]);
-        options.version = Version::Http3;
-        assert_eq!(alpn(&options), vec![b"h3".to_vec()]);
     }
 
     #[test]

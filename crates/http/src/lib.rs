@@ -499,9 +499,6 @@ impl Client {
         }
         match self.options.version {
             Version::Http1 => self.send_http1(request).await,
-            Version::Http3 => Err(Error::VersionRefused(
-                "HTTP/3 is not implemented".to_string(),
-            )),
             Version::Http2 => {
                 if self.is_fallback(&request.url) {
                     return self.send_http1(request).await;

@@ -52,7 +52,7 @@ rule-set'ы — `rule_set.rs`, `remote.rs`; процессные условия 
 | Условия внутри набора: `package_name*`, `wifi_*`, `network_is_*`, `network_interface_address`, `default_interface_address` | **нет** (inline и binary) | `router/src/rule_set.rs` (`unsupported`, `binary_default`) | см. условия правил `route` |
 | Правила AdGuard в `.srs` | есть (`ITEM_ADGUARD_DOMAIN`) | `libs/srs/src/binary.rs`, `router/src/rule_set.rs` | — |
 | `http_client` с dial-опциями кроме `detour` | **нет** | `router/src/remote.rs` (`download_client`) | не доделано |
-| `http_client` HTTP/2, HTTP/3 без отката | **нет**: всегда HTTP/1.1 | там же | не доделано |
+| `http_client` `version: 3` (HTTP/3) | **нет**: отказ при загрузке конфигурации; HTTP/1.1 и HTTP/2 с откатом и без есть | там же | не доделано |
 | `http_client.engine: apple` | **нет** | там же (`http_client`) | платформа |
 | `download_detour` (старое имя) | **иначе**: в YAML это `via` | `router/src/syntax.rs` (`remote_rule_set`) | — |
 | Формат `source` с версиями правил | есть | `router/src/options` (`parse_rule_set`) | — |
