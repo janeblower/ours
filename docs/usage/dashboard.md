@@ -30,8 +30,9 @@ Open it in a browser. The token is random and valid until the process restarts; 
 it from the address bar and remembers it until the tab is closed or **Sign out** in the side
 panel forgets it. Without the token the page shows only a login form, where you can paste the
 token. If systemd sends stderr to its journal,
-ours prints the address without the token. Configure `admin.users` to sign in with a name and
-password. See [Login](#login).
+ours prints the address without the token. Anywhere else the line is part of stderr, and a log
+collected from it (a file, `docker logs`) holds the token of the run: where logs are shared,
+configure `admin.users` to sign in with a name and password instead. See [Login](#login).
 
 - The address is loopback only (`127.0.0.1`, `[::1]`): an external address is a startup error.
   The Admin API has no TLS, and both the token and the password travel in clear text. To reach it
