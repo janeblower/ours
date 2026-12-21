@@ -36,5 +36,5 @@ Beyond the reference: `verify_names`, `certificate_sha256` on an outbound (from 
 |---|---|---|---|
 | REALITY, uTLS, `fragment`, kTLS over QUIC | **no** (Hysteria, TUIC, DoQ) | `modules/system/tls/src/client.rs`, `server.rs` | — (the reference has no REALITY or uTLS over QUIC either) |
 | REALITY + `spoof`, `verify_names`, `certificate_sha256`, `disable_sni` | **no** | `modules/system/tls/src/client.rs` | — |
-| REALITY server: `handshake` dial parameters other than the address | **no**: ``reality.handshake: dialer options are not implemented yet`` | `modules/system/tls/src/server.rs` | missing |
+| REALITY server: `handshake` dial parameters other than the address | present, in the `handshake.dial` block; the name is resolved through the `dns` section | `crates/tls-options/src/factory.rs`, `modules/system/tls/src/server.rs` | — |
 | kTLS (`ktls: {tx, rx}`; in sing-box `kernel_tx`, `kernel_rx`) | present under the `unstable-ktls` feature; only suites the kernel supports | `libs/tls13/src/ktls.rs` | — |

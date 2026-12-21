@@ -538,6 +538,11 @@ fn build(
         };
         stages.push(unit.build(&mut build)?);
     }
+    services.insert(Arc::new(ours_api::Dialing {
+        default_mark,
+        dns: Arc::clone(dns_cell),
+        host: Arc::clone(&host),
+    }));
     let cx = Context {
         default_mark,
         dns: dns_cell,

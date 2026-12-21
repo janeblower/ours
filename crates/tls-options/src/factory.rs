@@ -3,8 +3,10 @@
 
 use std::sync::Arc;
 
-use ours_api::Services;
+use ours_api::dial::Dialer;
 use ours_api::tls::{TlsClient, TlsServer};
+use ours_api::{Dialing, Services};
+use ours_config::dial::DialerContext;
 
 use crate::{InboundTLSOptions, OutboundTLSOptions};
 
@@ -33,8 +35,13 @@ pub trait TlsFactory: Send + Sync {
         seal: SessionIdSeal,
     ) -> Result<Arc<dyn TlsClient>, String>;
 
-    /// A server with the certificate and keys of `options`.
-    fn server(&self, options: &InboundTLSOptions) -> Result<Arc<dyn TlsServer>, String>;
+    /// A server with the certificate and keys of `options`; a REALITY server reaches its
+    /// handshake server through `site`, else over plain TCP.
+    fn server(
+        &self,
+        options: &InboundTLSOptions,
+        site: Option<Arc<dyn Dialer>>,
+    ) -> Result<Arc<dyn TlsServer>, String>;
 
     /// The `User-Agent` of the browser whose hello a client with `options` sends, under uTLS.
     fn browser(&self, options: &OutboundTLSOptions) -> Option<&'static str>;
@@ -92,9 +99,22 @@ impl Tls {
         Arc::clone(&self.0).client_sealed(options, server_name, seal)
     }
 
-    /// See [`TlsFactory::server`].
-    pub fn server(&self, options: &InboundTLSOptions) -> Result<Arc<dyn TlsServer>, String> {
-        self.0.server(options)
+    /// See [`TlsFactory::server`]: a REALITY server dials its handshake server as the
+    /// instance in `services` dials, with its `handshake` dial options.
+    pub fn server(
+        &self,
+        services: &Services,
+        options: &InboundTLSOptions,
+    ) -> Result<Arc<dyn TlsServer>, String> {
+        let site = match (&options.reality, services.get::<Dialing>()) {
+            (Some(reality), Some(dialing)) => Some(
+                dialing
+                    .context(services)
+                    .dialer_of("reality", &reality.handshake.dialer)?,
+            ),
+            _ => None,
+        };
+        self.0.server(options, site)
     }
 
     /// See [`TlsFactory::browser`].

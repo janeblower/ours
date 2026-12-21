@@ -63,7 +63,9 @@ fn tls(
     services: &Services,
 ) -> Result<Option<Arc<dyn TlsServer>>, String> {
     match blocks.get::<ours_tls_options::InboundTLSOptions>("tls") {
-        Some(tls) => Ok(Some(ours_tls_options::Tls::of(services)?.server(tls)?)),
+        Some(tls) => Ok(Some(
+            ours_tls_options::Tls::of(services)?.server(services, tls)?,
+        )),
         None => Ok(None),
     }
 }

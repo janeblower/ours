@@ -1,6 +1,7 @@
 //! The TLS server of an inbound (`std_server.go` in sing-box 1.14.4). The certificate, key and
 //! client CA files it names are read again when they change.
 
+use ours_api::dial::Dialer;
 use ours_api::lock;
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -48,12 +49,18 @@ enum Mode {
 impl Server {
     /// A server whose REALITY handshake server, if any, is reached over plain TCP.
     pub fn new(options: &InboundTLSOptions) -> Result<Arc<Server>, String> {
-        Server::timed(options, Clock::default())
+        Server::timed(options, Clock::default(), None)
     }
 
-    /// As `new`, reading the time from `clock`.
-    pub fn timed(options: &InboundTLSOptions, clock: Clock) -> Result<Arc<Server>, String> {
-        Server::build(options, direct_dial(), true, clock)
+    /// As `new`, reading the time from `clock`, and reaching a REALITY handshake server
+    /// through `site` if given.
+    pub fn timed(
+        options: &InboundTLSOptions,
+        clock: Clock,
+        site: Option<Arc<dyn Dialer>>,
+    ) -> Result<Arc<Server>, String> {
+        let dial = site.map_or_else(direct_dial, dial_through);
+        Server::build(options, dial, true, clock)
     }
 
     /// As `new`, for a protocol that says whether its connections are ones kTLS helps.
@@ -557,9 +564,6 @@ fn reality_server(
     if options.ech.is_some() {
         return Err("Reality is conflict with ECH".to_string());
     }
-    if reality.handshake.dialer != Default::default() {
-        return Err("reality.handshake: dialer options are not implemented yet".to_string());
-    }
     let private_key = crate::base64_url_decode(&reality.private_key)
         .ok_or("decode private key: illegal base64 data")?;
     let private_key: [u8; 32] = private_key
@@ -619,6 +623,25 @@ fn direct_dial() -> Dial {
             })
         },
     )
+}
+
+/// The REALITY handshake server through the instance's dialer: its DNS, `detour` and socket
+/// options.
+fn dial_through(dialer: Arc<dyn Dialer>) -> Dial {
+    Arc::new(move |host: String, port: u16| {
+        let dialer = Arc::clone(&dialer);
+        Box::pin(async move {
+            let metadata = ours_api::Metadata::new(
+                Arc::from("reality"),
+                "tls",
+                ours_api::Network::Tcp,
+                std::net::SocketAddr::from(([0, 0, 0, 0], 0)),
+                ours_api::Destination::from_host(&host, port),
+            );
+            let stream = dialer.stream(&metadata).await?;
+            Ok(Box::new(stream) as Box<dyn tls13::Site>)
+        }) as crate::BoxFuture<io::Result<Box<dyn tls13::Site>>>
+    })
 }
 
 /// A connection after a handshake by either engine.

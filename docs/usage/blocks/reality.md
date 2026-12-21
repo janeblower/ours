@@ -24,9 +24,10 @@ address without a port is ``reality.handshake: `server` is `host:port` ``.
 
 The server's `tls.sni` is the name accepted from the client.
 
-Server restrictions: `certificate*`, `key*`, `curve_preferences`, `ech` cannot be set in `tls`;
-`handshake` has no dial fields (`detour`, `interface` and the like give `reality.handshake: dialer
-options are not implemented yet`).
+Server restrictions: `certificate*`, `key*`, `curve_preferences`, `ech` cannot be set in `tls`.
+
+The server dials `handshake.server` as outbounds dial: the name through the `dns` section, with an
+optional [`dial`](dial.md) block (`interface`, `fwmark`, `detour`…) inside `handshake`.
 
 ## Outbound
 

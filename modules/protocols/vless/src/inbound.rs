@@ -151,7 +151,7 @@ pub fn build(
         tls
     });
     let tls = match &tls_options {
-        Some(tls) => Some(ours_tls_options::Tls::of(services)?.server(tls)?),
+        Some(tls) => Some(ours_tls_options::Tls::of(services)?.server(services, tls)?),
         None => None,
     };
     let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
