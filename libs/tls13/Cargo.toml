@@ -30,7 +30,7 @@ webpki = { workspace = true, optional = true }
 x25519-dalek = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 ruzstd.workspace = true
 
 [lints]

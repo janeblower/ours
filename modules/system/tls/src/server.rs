@@ -41,7 +41,7 @@ pub struct Server {
 
 enum Mode {
     Rustls(ArcSwap<ServerConfig>),
-    Reality(RealityServer),
+    Reality(Box<RealityServer>),
 }
 
 impl Server {
@@ -79,7 +79,9 @@ impl Server {
         crate::ktls_warnings(options.kernel_tx, options.kernel_rx, ktls_compatible);
         let secrets = Arc::new(crate::ktls::Secrets::default());
         let mode = match options.reality.as_ref().filter(|reality| reality.enabled) {
-            Some(reality) => Mode::Reality(reality_server(options, reality, dial, &clock)?),
+            Some(reality) => {
+                Mode::Reality(Box::new(reality_server(options, reality, dial, &clock)?))
+            }
             None => Mode::Rustls(ArcSwap::from_pointee(build(
                 options,
                 Arc::clone(&secrets),
@@ -267,7 +269,7 @@ impl Server {
     /// Builds the configuration again whenever one of its files changes; called inside a
     /// runtime, until [`Server::stop`].
     pub fn watch(self: &Arc<Self>) {
-        self.stop();
+        self.unwatch();
         let options = &self.options;
         let mut paths: Vec<&String> = [&options.certificate_path, &options.key_path]
             .into_iter()
@@ -289,7 +291,15 @@ impl Server {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = handles;
     }
 
+    /// Stops watching the files and ends the visitors a REALITY server passed to the site.
     pub fn stop(&self) {
+        if let Mode::Reality(reality) = &self.mode {
+            reality.stop();
+        }
+        self.unwatch();
+    }
+
+    fn unwatch(&self) {
         for handle in self
             .watching
             .lock()
@@ -523,6 +533,7 @@ fn reality_server(
         dest: (server.server.clone(), server.server_port),
         dial,
         mldsa65,
+        forwards: Default::default(),
     })
 }
 

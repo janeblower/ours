@@ -93,6 +93,7 @@ fn server(
         dest: (NAME.into(), 443),
         dial: Arc::new(|_, _| Box::pin(async { Ok(site()) })),
         mldsa65: None,
+        forwards: Default::default(),
     }
 }
 

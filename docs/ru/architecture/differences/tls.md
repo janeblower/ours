@@ -24,6 +24,7 @@ v1.14.4.
 | `utls.fingerprint: randomized` | **иначе**: одна из реальных версий Chrome (133 или 131), выбранная раз на процесс; в sing-box — генератор uTLS со случайным составом шифров и расширений, тоже раз на процесс | `libs/tls13/src/presets.rs` | — (случайный состав отличает клиента от любого браузера) |
 | uTLS после ClientHello: TLS 1.2, PSK-возобновление | **нет**: сервер с TLS 1.2 получает `protocol_version`, тикеты отбрасываются; ограничения перечислены в `docs/usage/blocks/tls.md` | `libs/tls13/src/handshake.rs`, `conn.rs` | PSK — сделать; пресеты — обновить до актуальных версий uTLS |
 | `utls.fingerprint: firefox` | **иначе**: Firefox 148 с `X25519MLKEM768`, как в uTLS Xray, а не Firefox 120 metacubex/utls | `libs/tls13/src/presets.rs` | — (сервер REALITY Xray отвергает ClientHello без гибрида) |
+| REALITY-сервер: посетитель, пропущенный к `dest` | **иначе**: до 256 одновременно на вход отдельными задачами, сверх того — внутри рукопожатия, под его сроком и `max_handshakes`; отпускается после 5 минут без байта в обе стороны и при остановке входа или замене его перезагрузкой (у Xray этих пределов нет) | `libs/tls13/src/server.rs` | — (неограниченные задачи от чужих) |
 
 Сверх эталона: `verify_names`, `certificate_sha256` у выхода (из Xray `verifyPeerCertByName`,
 `pinnedPeerCertSha256`) и подпись REALITY ML-DSA-65
