@@ -95,7 +95,7 @@ server (`vless`) with XHTTP over HTTP/3 listens on UDP instead of TCP, and TLS i
 | `max_reuse_times` | How many times a connection may be reused (`0` means no limit) |
 | `max_request_times` | How many requests per connection |
 | `max_reusable` | How long a connection is fit for new sessions, a duration (e.g. `30m`) |
-| `keep_alive_period` | The HTTP/2 keep-alive period, a duration (e.g. `30s`) |
+| `keep_alive_period` | The HTTP/2 keep-alive period, a duration (e.g. `30s`); by default 45 s, as in Xray |
 
 If `xmux` is not set at all: `max_connections: 3`, `max_request_times: 600`, `max_reusable: 30m`.
 If at least one field is set, the others are `0` (no limit).

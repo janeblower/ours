@@ -58,6 +58,14 @@ pub struct Client {
     /// Connections to the server over QUIC, for HTTP/3.
     quic: Option<QuicDial>,
 }
+/// Xray's: without one set, Chrome's 45 s, or a connection that died silently keeps taking
+/// sessions until TCP gives up.
+fn keep_alive_period(xmux: &MuxConfig) -> std::time::Duration {
+    match xmux.h_keep_alive_period {
+        0 => std::time::Duration::from_secs(45),
+        seconds => std::time::Duration::from_secs(u64::from(seconds)),
+    }
+}
 /// Counts a connection against its slot while it lives.
 struct Lease(Arc<AtomicU32>);
 impl Drop for Lease {
@@ -71,14 +79,9 @@ impl HttpClient {
         let (sender, mut conn) = ours_h2::client::handshake(activity.wrap(io), h2_config());
         let (guard, mut stopped) = Driver::channel();
         let ping = sender.clone();
-        let period = o.xmux.h_keep_alive_period;
+        let period = keep_alive_period(&o.xmux);
         ours_runtime::balance::spawn_movable(async move {
-            let probe = activity.probe(
-                ping,
-                std::time::Duration::from_secs(period as u64),
-                std::time::Duration::from_secs(15),
-                true,
-            );
+            let probe = activity.probe(ping, period, std::time::Duration::from_secs(15), true);
             tokio::pin!(probe);
             tokio::select! {_=&mut conn=>return,_=&mut stopped=>{},_=&mut probe=>return}
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), conn).await;
@@ -1240,6 +1243,14 @@ fn h1_head(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn http2_is_pinged_unless_a_period_is_set() {
+        let mut xmux = MuxConfig::default();
+        assert_eq!(keep_alive_period(&xmux), Duration::from_secs(45));
+        xmux.h_keep_alive_period = 10;
+        assert_eq!(keep_alive_period(&xmux), Duration::from_secs(10));
+    }
 
     #[test]
     fn the_window_grows_while_answers_come_on_time_and_shrinks_when_they_are_late() {
