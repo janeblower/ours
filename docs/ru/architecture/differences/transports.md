@@ -10,7 +10,7 @@
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
 | `quic` (V2Ray QUIC transport) | **нет** | вида `transport.quic` нет; расширение `quic` в `modules/transports/transport` — диалер XHTTP поверх HTTP/3, а не V2Ray QUIC transport; в подписках — `unsupported QUIC transport` (`modules/config/subscriptions/src/links.rs`) | редко нужно: в Xray удалён, в подписках редок |
-| `grpc` | есть: поверх своего h2, с `grpc-status` в трейлерах и ответами grpc-go на чужие запросы; свой предел длины сообщения (16 МиБ); клиент шлёт `User-Agent: grpc-go/1.48.0` | `modules/transports/grpc`, `crates/proto/src/h2/grpc.rs` | — |
+| `grpc` | есть: поверх своего h2, с `grpc-status` в трейлерах и ответами grpc-go на чужие запросы; при приёме — SETTINGS grpc-go (`MAX_FRAME_SIZE` 16384) до чтения чего-либо, на приветствие не HTTP/2 — закрытие, свои настройки окон идут вторым SETTINGS; под TLS (не REALITY) у `trojan` и `vless` соединение, не согласовавшее ALPN, закрывается без единого байта, как у grpc-go; свой предел длины сообщения (16 МиБ); клиент шлёт `User-Agent: grpc-go/1.48.0` | `modules/transports/grpc`, `crates/proto/src/h2/grpc.rs` | — |
 | `grpc` клиент: сжатие своих сообщений, `multiMode` | **нет**: принимаем сжатые gzip и `TunMulti`, сами шлём несжатые в `Tun` | `crates/proto/src/h2/grpc.rs` | редко нужно |
 | `http` | есть (h2 с TLS, h1 без) | `modules/transports/http` | — |
 | `ws` (с early data), `httpupgrade` | есть | `modules/transports/ws`, `httpupgrade` | — |

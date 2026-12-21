@@ -51,6 +51,7 @@ pub struct TrojanInbound {
     users: Users,
     tls: Arc<dyn TlsServer>,
     transport: Option<Arc<dyn ours_transport_api::ServerTransport>>,
+    enforce_alpn: bool,
     replay: Arc<ReplayFilter>,
     anti_replay: bool,
     handshake_timeout: Duration,
@@ -184,6 +185,10 @@ pub fn build_with(
         tls,
         exposed: ours_proto::decoy::exposed(listen_at, &tls_options, fallbacks.is_some()),
         clock,
+        enforce_alpn: ours_proto::decoy::enforces_alpn(
+            transport.as_ref().map(|transport| transport.kind()),
+            &tls_options,
+        ),
         transport,
         handshake_timeout: crate::handshake_timeout(&tls_options),
         replay: Arc::new(ReplayFilter::new()),
@@ -300,6 +305,7 @@ impl TrojanInbound {
             users: self.users.clone(),
             tls: Arc::clone(&self.tls),
             transport: self.transport.clone(),
+            enforce_alpn: self.enforce_alpn,
             replay: Arc::clone(&self.replay),
             anti_replay: self.anti_replay,
             udp_timeout: self.udp_timeout,
@@ -324,6 +330,8 @@ struct Shared {
     users: Users,
     tls: Arc<dyn TlsServer>,
     transport: Option<Arc<dyn ours_transport_api::ServerTransport>>,
+    /// A connection that agreed on no ALPN is closed before the transport sees it.
+    enforce_alpn: bool,
     replay: Arc<ReplayFilter>,
     anti_replay: bool,
     udp_timeout: Duration,
@@ -400,6 +408,13 @@ async fn serve(stream: Stream, source: SocketAddr, shared: Arc<Shared>) -> io::R
         server_name,
         alpn,
     };
+    if shared.enforce_alpn && peer.alpn.is_empty() {
+        ours_proto::decoy::close(conn.into_stream(Vec::new())).await;
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "gRPC: no ALPN agreed",
+        ));
+    }
     if let Some(transport) = &shared.transport {
         let incoming =
             listen::handshake(transport.accept_session(conn.into_stream(Vec::new()), source))
