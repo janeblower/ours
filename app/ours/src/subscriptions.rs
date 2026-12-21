@@ -52,15 +52,23 @@ pub fn of(config: &ours_api::config::Config) -> Vec<Subscription> {
 /// Loads a configuration with the servers its subscriptions hold, reading those not yet in the
 /// store from their file or from the cache file; nothing goes to the network.
 pub fn load(text: &str) -> Result<Loaded, ours_native_config::Error> {
+    #[cfg(feature = "subscriptions")]
+    return load_reading(text, held().reads());
+    #[cfg(not(feature = "subscriptions"))]
+    load_reading(text)
+}
+
+fn load_reading(
+    text: &str,
+    #[cfg(feature = "subscriptions")] reads: ours_mod_subscriptions::config::Reads,
+) -> Result<Loaded, ours_native_config::Error> {
     let decoders = crate::modules::get().decoders();
     #[cfg(feature = "subscriptions")]
-    let held = held();
-    #[cfg(feature = "subscriptions")]
-    let decoders = decoders.with_held("subscriptions", std::sync::Arc::new(held.reads()));
+    let decoders = decoders.with_held("subscriptions", std::sync::Arc::new(reads));
     let mut loaded = ours_native_config::load_with(text, &decoders)?;
     // What was just read into the store is in the configuration only on a second pass.
     #[cfg(feature = "subscriptions")]
-    if held.prime(&loaded.config.sections) {
+    if held().prime(&loaded.config.sections) {
         loaded = ours_native_config::load_with(text, &decoders)?;
     }
     let subscriptions = of(&loaded.config);
@@ -72,6 +80,28 @@ pub fn load(text: &str) -> Result<Loaded, ours_native_config::Error> {
         warnings,
         origins: loaded.origins,
     })
+}
+
+/// Loads `text` with the servers the subscriptions took in since the configuration that runs
+/// was loaded, and `apply`s it; the servers before them stay in use unless that succeeds.
+pub async fn reload<T>(
+    text: &str,
+    apply: impl AsyncFnOnce(&Loaded) -> Result<T, String>,
+) -> Result<(T, Loaded), String> {
+    #[cfg(feature = "subscriptions")]
+    let trial = held().trial();
+    let result = async {
+        #[cfg(feature = "subscriptions")]
+        let loaded = load_reading(text, trial.reads());
+        #[cfg(not(feature = "subscriptions"))]
+        let loaded = load_reading(text);
+        let loaded = loaded.map_err(|error| error.located(text.as_bytes()))?;
+        Ok((apply(&loaded).await?, loaded))
+    }
+    .await;
+    #[cfg(feature = "subscriptions")]
+    trial.settle(result.as_ref().map(drop).map_err(String::as_str));
+    result
 }
 
 /// What the subscriptions say about themselves, for the log.

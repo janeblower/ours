@@ -16,6 +16,7 @@ pub struct Held {
     pub servers: Vec<Imported>,
     pub groups: Vec<crate::Group>,
     pub status: Status,
+    pub pending: Option<crate::runtime::Pending>,
 }
 
 /// What the dashboard and `check` show of a subscription.
