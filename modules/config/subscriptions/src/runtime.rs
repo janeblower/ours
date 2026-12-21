@@ -183,7 +183,7 @@ fn take_in(
     saved: Option<(CacheFileOptions, SavedSubscription)>,
     update: impl FnOnce(&mut Status),
 ) -> Result<bool, String> {
-    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static GENERATION: ours_atomic64::AtomicU64 = ours_atomic64::AtomicU64::new(0);
     let parsed = parse(content);
     let mut store = store.lock();
     let Some(held) = find(&mut store, subscription) else {

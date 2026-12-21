@@ -6,10 +6,11 @@
 //! site untouched, so the server looks like the site to whoever probes it.
 
 use crate::lock;
+use ours_atomic64::AtomicU64;
 use std::collections::HashSet;
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, UNIX_EPOCH};

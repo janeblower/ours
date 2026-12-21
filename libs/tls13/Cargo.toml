@@ -19,6 +19,7 @@ getrandom = { workspace = true, optional = true }
 ring = { workspace = true, optional = true }
 ruzstd = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
+ours-atomic64 = { workspace = true, optional = true }
 ours-bufpool.workspace = true
 ours-ktls-sys = { workspace = true, optional = true }
 ours-net-sys.workspace = true
@@ -38,7 +39,7 @@ workspace = true
 
 [features]
 default = ["implementation"]
-implementation = ["dep:brotli-decompressor", "dep:ours-clock", "dep:flate2", "dep:ml-dsa", "dep:ml-kem", "dep:getrandom", "dep:rand_core", "dep:ring", "dep:rustls", "dep:ruzstd", "dep:tokio-rustls", "dep:tracing", "dep:webpki", "dep:x25519-dalek"]
+implementation = ["dep:ours-atomic64", "dep:brotli-decompressor", "dep:ours-clock", "dep:flate2", "dep:ml-dsa", "dep:ml-kem", "dep:getrandom", "dep:rand_core", "dep:ring", "dep:rustls", "dep:ruzstd", "dep:tokio-rustls", "dep:tracing", "dep:webpki", "dep:x25519-dalek"]
 unstable-ktls = ["implementation", "dep:ours-ktls-sys", "ours-net-sys/unstable-ktls"]
 # uTLS's hellos and their comparison, for the tests of crates that send hellos.
 fixtures = ["implementation"]
