@@ -41,6 +41,8 @@ impl Listen {
                 own_mark: ours_config::options::own_mark(services),
                 reuse_addr: listen.reuse_addr,
                 udp_fragment: listen.udp_fragment.unwrap_or(false),
+                max_handshakes: (listen.max_handshakes > 0)
+                    .then_some(listen.max_handshakes as usize),
                 netns: ours_config::dial::namespaces(services).listen_path(&listen.netns)?,
                 ..SocketOptions::default()
             },

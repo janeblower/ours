@@ -134,6 +134,7 @@ impl Inbound for HysteriaInbound {
         let endpoint = ours_quic::listen(udp, self.config.clone(), self.obfs.clone())?;
         let task = ours_api::task::spawn(accept(
             endpoint.clone(),
+            self.listen.socket.max_handshakes,
             Arc::clone(&self.settings),
             ours_api::detour::detour(dispatcher, &self.listen.detour),
         ));
@@ -154,12 +155,18 @@ impl Inbound for HysteriaInbound {
     }
 }
 
-async fn accept(endpoint: Endpoint, settings: Arc<Settings>, dispatcher: Arc<dyn Dispatch>) {
+async fn accept(
+    endpoint: Endpoint,
+    max_handshakes: Option<usize>,
+    settings: Arc<Settings>,
+    dispatcher: Arc<dyn Dispatch>,
+) {
     let name = format!("inbound/{TYPE}[{}]", settings.tag);
     ours_quic::accept(
         endpoint,
         name,
         HANDSHAKE_TIMEOUT,
+        max_handshakes,
         move |connection, source| {
             let (settings, dispatcher) = (Arc::clone(&settings), Arc::clone(&dispatcher));
             async move {
