@@ -246,7 +246,9 @@ What differs from upstream:
 - Chrome mimicry: the number of the first Initial packet (`initial_packet_number`), the packet number
   size in long headers chosen by window (`packet_number_window`), scrambling of the client's Initial CRYPTO
   data (`chaos_protection`), separate Handshake ACKs (`handshake_acks_alone`), packets
-  not coalesced into one datagram (`coalesce_packets`).
+  not coalesced into one datagram (`coalesce_packets`);
+- fixes taken from upstream `main` ahead of a release: a GSO batch whose first datagram is too
+  small ends there (`2c575013`, a debug assertion Hysteria 2 tripped).
 
 `ours-quic` calls this API directly, so the project does not build without the fork.
 

@@ -247,7 +247,9 @@ QUIC (Hysteria, Hysteria 2, TUIC, VLESS и XHTTP поверх QUIC, DNS over QUI
 - маскировка под Chrome: номер первого Initial-пакета (`initial_packet_number`), размер номера
   пакета в длинных заголовках по окну (`packet_number_window`), скремблирование CRYPTO-данных
   Initial клиента (`chaos_protection`), отдельные Handshake ACK (`handshake_acks_alone`), пакеты
-  без склейки в одну датаграмму (`coalesce_packets`).
+  без склейки в одну датаграмму (`coalesce_packets`);
+- исправления из `main` upstream раньше релиза: пакет GSO, первая датаграмма которого слишком мала,
+  на ней заканчивается (`2c575013`, debug-проверка, на которой падал Hysteria 2).
 
 `ours-quic` вызывает это API напрямую, поэтому без форка проект не собирается.
 
