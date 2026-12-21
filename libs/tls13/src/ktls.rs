@@ -104,7 +104,14 @@ impl TlsStream<TcpStream> {
         }
         let (tcp, _, read, write, _) = self.parts_for_kernel();
         if !has_tx && !has_rx {
-            ours_ktls_sys::attach(tcp.as_fd()).map_err(kernel_error)?;
+            match ours_ktls_sys::attach(tcp.as_fd()) {
+                // The kernel takes only an established connection: once the peer has ended
+                // its side, the connection stays with the process.
+                Err(error) if error.kind() == io::ErrorKind::NotConnected => {
+                    return Poll::Ready(Ok(()));
+                }
+                attached => attached.map_err(kernel_error)?,
+            }
         }
         if tx {
             install(tcp, true, write).map_err(kernel_error)?;
