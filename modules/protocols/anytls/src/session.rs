@@ -27,6 +27,11 @@ use ours_wire::anytls::{
 use crate::padding::{Padding, Size, string_map};
 /// Bytes waiting for the connection before a stream's writes wait too.
 const WRITE_LIMIT: usize = 256 * 1024;
+/// Bytes waiting for the connection past which the session closes: answers the peer asks for,
+/// a heartbeat's or a stream's, do not wait, so a peer that never reads must not grow them.
+const QUEUE_LIMIT: usize = 4 * WRITE_LIMIT;
+/// Streams a peer may keep open on one session; a SYN past them is answered with FIN.
+const MAX_STREAMS: usize = 1024;
 /// Bytes a stream holds unread before the session stops reading the connection.
 const READ_LIMIT: usize = 256 * 1024;
 /// How long a version 2 server has to acknowledge a stream on a session used before.
@@ -112,6 +117,11 @@ impl Shared {
 
     fn enqueue(&self, packet: Vec<u8>) {
         let mut queue = lock(&self.queue);
+        if queue.bytes + packet.len() > QUEUE_LIMIT {
+            drop(queue);
+            self.close();
+            return;
+        }
         queue.bytes += packet.len();
         queue.packets.push_back(packet.into());
         drop(queue);
@@ -465,6 +475,10 @@ async fn read_frames(
                     // The alert is the last thing this session says; give the writer time for it.
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     return Ok(());
+                }
+                if lock(&shared.streams).len() >= MAX_STREAMS {
+                    shared.enqueue(frame(FIN, id, &[]));
+                    continue;
                 }
                 let half = Half::new(id);
                 let known = lock(&shared.streams).insert(id, Arc::clone(&half));
@@ -870,6 +884,57 @@ mod tests {
         ]
         .concat();
         ours_testkit::hostile_inputs(&from_server, |bytes| read(bytes, true));
+    }
+
+    fn settings() -> Vec<u8> {
+        let md5 = Padding::default_scheme().md5;
+        frame(
+            SETTINGS,
+            0,
+            format!("v=2\nclient=test\npadding-md5={md5}").as_bytes(),
+        )
+    }
+
+    /// Reads `frames` as a server session whose writer never runs, as when the peer never reads.
+    async fn read_unanswered(frames: Vec<u8>) -> (Arc<Shared>, Arc<AtomicU32>) {
+        let (near, mut far) = tokio::io::duplex(1 << 20);
+        let writing = tokio::spawn(async move {
+            far.write_all(&frames).await.unwrap();
+            far
+        });
+        let (mut conn, _) = tokio::io::split(Box::new(near) as Conn);
+        let shared = shared(false);
+        let accepted = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&accepted);
+        let accept: Accept = Box::new(move |stream| {
+            count.fetch_add(1, Ordering::SeqCst);
+            std::mem::forget(stream);
+        });
+        let reading = read_frames(&mut conn, &shared, Some(accept));
+        let _ = tokio::time::timeout(Duration::from_secs(10), reading).await;
+        drop(writing);
+        (shared, accepted)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn heartbeats_a_peer_never_reads_the_answers_to_close_the_session() {
+        let heartbeats = frame(HEART_REQUEST, 0, &[]).repeat(QUEUE_LIMIT / HEADER + 1);
+        let (shared, _) = read_unanswered([settings(), heartbeats].concat()).await;
+        assert!(shared.is_closed(), "the session outlived its write queue");
+        let queued = lock(&shared.queue).bytes;
+        assert!(queued <= QUEUE_LIMIT, "{queued} bytes queued");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_past_the_limit_is_finished_at_once() {
+        let syns: Vec<u8> = (1..=MAX_STREAMS as u32 + 1)
+            .flat_map(|id| frame(SYN, id, &[]))
+            .collect();
+        let (shared, accepted) = read_unanswered([settings(), syns].concat()).await;
+        assert_eq!(accepted.load(Ordering::SeqCst) as usize, MAX_STREAMS);
+        assert!(!lock(&shared.streams).contains_key(&(MAX_STREAMS as u32 + 1)));
+        let last = lock(&shared.queue).packets.back().cloned().unwrap();
+        assert_eq!(&last[..], &frame(FIN, MAX_STREAMS as u32 + 1, &[])[..]);
     }
 
     /// A server's scheme may name a record larger than a WASTE frame's length holds: written as
