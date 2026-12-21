@@ -286,13 +286,9 @@ async fn start_remote(rule_set: Arc<RuleSet>, updated: Updated) -> Result<(), St
         Ok((content, downloaded)) => {
             rule_set.replace(content)?;
             // As sing-box: rules from `initial_path` are downloaded again right away.
-            let first = downloaded
-                .and_then(|downloaded| {
-                    (downloaded + remote.interval)
-                        .duration_since(remote.clock.now())
-                        .ok()
-                })
-                .unwrap_or(Duration::ZERO);
+            let first = downloaded.map_or(Duration::ZERO, |downloaded| {
+                ours_clock::until_next(downloaded, remote.interval, remote.clock.now())
+            });
             (first, 0)
         }
         Err(error) => {

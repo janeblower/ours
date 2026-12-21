@@ -347,7 +347,15 @@ impl Client {
                     Some(expires)
                         if Instant::now() <= expires + self.optimistic.unwrap_or_default() =>
                     {
-                        Some(expires)
+                        // A clock behind the last run's must not stretch an answer past its TTL.
+                        let ttl = answer
+                            .response
+                            .records()
+                            .filter(|record| record.rtype != TYPE_OPT)
+                            .map(|record| record.ttl)
+                            .max()
+                            .unwrap_or(0);
+                        Some(expires.min(Instant::now() + Duration::from_secs(u64::from(ttl))))
                     }
                     _ => continue,
                 },
@@ -1220,6 +1228,63 @@ mod tests {
         assert_eq!(time_to_live(&response), 300);
         response.authorities[0].ttl = 60;
         assert_eq!(time_to_live(&response), 60);
+    }
+
+    struct Silent;
+
+    impl Transport for Silent {
+        fn kind(&self) -> &'static str {
+            "test"
+        }
+
+        fn tag(&self) -> &str {
+            "test"
+        }
+
+        fn exchange<'a>(
+            &'a self,
+            _: &'a Message,
+        ) -> ours_api::BoxFuture<'a, Result<Message, String>> {
+            Box::pin(async { Err("silent".to_string()) })
+        }
+    }
+
+    #[test]
+    fn a_restored_answer_lives_no_longer_than_its_ttl() {
+        let client = Client::new(ClientOptions {
+            timeout: None,
+            disable_cache: false,
+            disable_expire: false,
+            optimistic: None,
+            cache_capacity: 0,
+            client_subnet: None,
+        });
+        let server = Server::new(Arc::new(Silent));
+        let question = Question::new(crate::message::Name::parse("a.example").unwrap(), TYPE_A);
+        let response = response::addresses(1, &question, &[IpAddr::from([192, 0, 2, 1])], 60);
+        let key = Key {
+            question: question.clone(),
+            server: server.id,
+            subnet: None,
+            environment: 0,
+        };
+        // As written by a run whose clock was a day ahead of this one's.
+        #[expect(clippy::disallowed_methods, reason = "the record is by the wall clock")]
+        let expires = std::time::SystemTime::now() + Duration::from_secs(86_400 + 60);
+        let record = persist::answer_record(&Answer {
+            tag: "test".to_string(),
+            subnet: None,
+            environment: 0,
+            question,
+            expires: Some(expires),
+            response,
+        });
+        let servers = HashMap::from([("test".to_string(), server)]);
+        client.restore(&[record], &servers, &|_| true);
+        let Some(Found::Fresh(_, ttl)) = client.load(&key) else {
+            panic!("the answer was not restored")
+        };
+        assert!(ttl <= 60, "restored with a TTL of {ttl} s");
     }
 
     #[test]

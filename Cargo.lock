@@ -990,6 +990,7 @@ dependencies = [
  "arc-swap",
  "ours-api",
  "ours-atomic64",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-dns-types",
