@@ -451,28 +451,37 @@ impl Handler {
             .post
             .saturating_mul(self.options.buffered.min(4))
     }
-    /// The budget for a packet about to be read, of the largest size it may have.
-    fn reserve(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    /// An empty share of the budget, for a packet about to be read.
+    fn reservation(&self) -> tokio::sync::OwnedSemaphorePermit {
         Arc::clone(&self.budget)
-            .try_acquire_many_owned(self.options.post as u32)
-            .ok()
+            .try_acquire_many_owned(0)
+            .expect("the upload budget is never closed")
     }
-    /// Puts a packet's body in the place it took, keeping the budget for its bytes only.
+    /// Adds `len` bytes that arrived to `permit`. The budget is taken as the body arrives, so a
+    /// request that announces a packet and sends nothing holds none of it; while other uploads
+    /// hold it all, the rest of the body stays unread and flow control holds the sender back.
+    async fn reserve(&self, permit: &mut tokio::sync::OwnedSemaphorePermit, len: usize) {
+        if len > 0 {
+            permit.merge(
+                Arc::clone(&self.budget)
+                    .acquire_many_owned(len as u32)
+                    .await
+                    .expect("the upload budget is never closed"),
+            );
+        }
+    }
+    /// Puts a packet's body, which `permit` holds the budget for, in the place it took.
     fn put(
         &self,
         session: &Session,
         seq: u64,
         chunks: VecDeque<Bytes>,
-        mut permit: tokio::sync::OwnedSemaphorePermit,
+        permit: tokio::sync::OwnedSemaphorePermit,
     ) -> io::Result<()> {
         let len: usize = chunks.iter().map(Bytes::len).sum();
         let result = if len > self.options.post {
             Err(bad("XHTTP packet exceeds limit"))
         } else {
-            if permit.num_permits() > len {
-                let excess = permit.num_permits() - len;
-                drop(permit.split(excess));
-            }
             session.fill(seq, chunks, permit)
         };
         if result.is_err() {
@@ -632,16 +641,16 @@ async fn exchange(
         let _ = stream.respond(&status(409, &extra, &clock), true).await;
         return;
     }
-    let Some(reservation) = handler.reserve() else {
-        session.cancel(seq);
-        let _ = stream.respond(&status(503, &extra, &clock), true).await;
-        return;
-    };
+    let mut reservation = handler.reservation();
     let body = handler.options.shape.body();
     let read = async {
         let mut chunks = VecDeque::new();
         let mut len = placed.len();
+        if len > handler.options.post {
+            return Err(413);
+        }
         if !placed.is_empty() {
+            handler.reserve(&mut reservation, len).await;
             chunks.push_back(Bytes::from(placed));
         }
         while body && let Some(chunk) = stream.chunk().await.map_err(|_| 400u16)? {
@@ -649,6 +658,7 @@ async fn exchange(
             if len > handler.options.post {
                 return Err(413);
             }
+            handler.reserve(&mut reservation, chunk.len()).await;
             chunks.push_back(chunk);
         }
         if len > handler.options.post {
@@ -930,13 +940,37 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 go::refuse(io, &head, 409, &extra, &clock).await?;
                 return Err(error);
             }
-            let Some(reservation) = handler.reserve() else {
-                session.cancel(seq);
-                return Err(bad("XHTTP global upload budget"));
+            let mut reservation = handler.reservation();
+            let mut chunks = VecDeque::new();
+            let mut wire = http1::server(io, framing);
+            let read = async {
+                let mut len = placed.len();
+                if len > handler.options.post {
+                    return Err(bad("HTTP body exceeds limit"));
+                }
+                let placed_len = len;
+                handler.reserve(&mut reservation, len).await;
+                chunks.push_back(Bytes::from(placed));
+                // Chunks share the buffer they were read into, so a body that trickles in does
+                // not hold a buffer per read.
+                let mut buf = bytes::BytesMut::new();
+                loop {
+                    if buf.capacity() == 0 {
+                        buf.reserve(16 * 1024);
+                    }
+                    let read = wire.read_buf(&mut buf).await?;
+                    if read == 0 {
+                        return Ok(len > placed_len);
+                    }
+                    len += read;
+                    if len > handler.options.post {
+                        return Err(bad("HTTP body exceeds limit"));
+                    }
+                    handler.reserve(&mut reservation, read).await;
+                    chunks.push_back(buf.split().freeze());
+                }
             };
-            let limit = (handler.options.post - placed.len().min(handler.options.post)) as u64;
-            let body = tokio::time::timeout(timeout, http1::read_body(io, framing, limit)).await;
-            let (data, rest) = match body {
+            let body = match tokio::time::timeout(timeout, read).await {
                 Ok(Ok(body)) => body,
                 failed => {
                     session.cancel(seq);
@@ -944,12 +978,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                     unreachable!("a body that was read")
                 }
             };
-            io = rest;
-            let body = !data.is_empty();
-            let mut chunks = VecDeque::from([Bytes::from(placed)]);
-            if body {
-                chunks.push_back(Bytes::from(data));
-            }
+            io = wire.into_io();
             let result = handler.put(&session, seq, chunks, reservation);
             if result.is_ok() {
                 session.taken(seq).await;
@@ -1041,5 +1070,86 @@ mod tests {
         assert_eq!(state.packets[&0].chunks, [&b"head"[..]]);
         assert_eq!(state.packets[&1].chunks, [&b"next"[..]]);
         assert_eq!(handler.budget.available_permits(), 8);
+    }
+
+    const POST: usize = 1000;
+
+    fn budgeted(budget: usize) -> Arc<Handler> {
+        let options = Options::new(
+            &crate::Config {
+                path: "/x".into(),
+                sc_max_each_post_bytes: POST as u32,
+                x_padding_bytes: 10,
+                ..Default::default()
+            },
+            &Setup::default(),
+        )
+        .unwrap();
+        let (tx, _) = mpsc::channel(1);
+        Arc::new(Handler {
+            options,
+            sessions: Sessions::default(),
+            tx,
+            peer: "127.0.0.1:1".parse().unwrap(),
+            budget: Arc::new(tokio::sync::Semaphore::new(budget)),
+        })
+    }
+
+    /// A connection that announced packet 0 of session `id`, `length` bytes long, and sent
+    /// `body` of it.
+    async fn post(
+        handler: &Arc<Handler>,
+        id: &str,
+        length: usize,
+        body: &[u8],
+    ) -> tokio::io::DuplexStream {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        ours_api::task::spawn(h1_loop(
+            Stream::Boxed(Box::new(server)),
+            Arc::clone(handler),
+            Duration::from_secs(60),
+        ));
+        let head = format!(
+            "POST /x/{id}/0?x_padding=XXXXXXXXXXXXXXXX HTTP/1.1\r\nHost: a\r\nContent-Length: {length}\r\n\r\n"
+        );
+        client.write_all(head.as_bytes()).await.unwrap();
+        client.write_all(body).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        client
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_packet_holds_the_budget_only_for_what_arrived() {
+        let handler = budgeted(4 * POST);
+        let _silent = post(&handler, "silent", POST, b"").await;
+        assert_eq!(
+            handler.budget.available_permits(),
+            4 * POST,
+            "a packet announced and not sent took the budget"
+        );
+        let _slow = post(&handler, "slow", POST, &[0; 600]).await;
+        assert_eq!(handler.budget.available_permits(), 4 * POST - 600);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_packet_waits_for_the_budget_instead_of_failing() {
+        let handler = budgeted(POST);
+        let _first = post(&handler, "first", POST, &[1; POST]).await;
+        assert_eq!(handler.budget.available_permits(), 0);
+        let mut second = post(&handler, "second", POST, &[2; POST]).await;
+        let mut answer = [0u8; 1];
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), second.read(&mut answer))
+                .await
+                .is_err(),
+            "a packet past the budget was answered or cut off rather than held back"
+        );
+        let first = Arc::clone(&handler.sessions.lock().unwrap().map["first"]);
+        first.end();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let second = Arc::clone(&handler.sessions.lock().unwrap().map["second"]);
+        let state = second.state.lock().unwrap();
+        let held: usize = state.packets[&0].chunks.iter().map(Bytes::len).sum();
+        assert_eq!(held, POST, "the held back packet once the budget was free");
     }
 }
