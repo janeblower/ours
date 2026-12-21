@@ -287,11 +287,11 @@ impl Pool {
 
     /// The connection and a stream slot on it, opening a connection if there is none.
     pub async fn acquire(&self) -> Result<(Arc<Conn>, Slot), Error> {
-        if let Some(pair) = self.take_existing() {
+        if let Some(pair) = self.limited_existing().await {
             return Ok(pair);
         }
         let _dialing = self.dialing.lock().await;
-        if let Some(pair) = self.take_existing() {
+        if let Some(pair) = self.limited_existing().await {
             return Ok(pair);
         }
         let conn = self.connect().await?;
@@ -319,6 +319,14 @@ impl Pool {
         };
         conn.limit(&mut slot).await?;
         Ok((conn, slot))
+    }
+
+    /// A slot on the current connection under its `max_concurrent_streams`; none when there is
+    /// no connection or it closes while the slot waits.
+    async fn limited_existing(&self) -> Option<(Arc<Conn>, Slot)> {
+        let (conn, mut slot) = self.take_existing()?;
+        conn.limit(&mut slot).await.ok()?;
+        Some((conn, slot))
     }
 
     fn take_existing(&self) -> Option<(Arc<Conn>, Slot)> {
