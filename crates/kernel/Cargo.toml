@@ -25,7 +25,7 @@ tracing = { workspace = true, default-features = false, features = ["std"] }
 ours-http-config.workspace = true
 ours-runtime.workspace = true
 ours-mod-router.workspace = true
-ours-dns-types = { workspace = true, features = ["records"] }
+ours-dns-types.workspace = true
 ours-mod-cache = { workspace = true, features = ["persistence"] }
 ours-mod-ntp.workspace = true
 ours-mod-dial.workspace = true

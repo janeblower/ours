@@ -1,30 +1,23 @@
 use std::ops::{Deref, DerefMut};
 
 use ours_api::options::DomainStrategy;
-use ours_codec::types::{Duration, Listable, Prefixable};
+use ours_codec::types::{Duration, Prefixable};
 use ours_codec::{
     Cx, Decode, Encode, Options, Reference, References, Result, decode_struct, encode_struct,
     goany, typed,
 };
 use ours_json::{Node, Value};
 
-use super::{DNSRCode, DNSRecordOptions};
-
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 #[config(no_decode, no_encode)]
 pub struct DNSRuleAction {
     pub action: String,
-    pub race: bool,
     #[config(skip)]
     pub route_options: DNSRouteActionOptions,
-    #[config(skip)]
-    pub evaluate_options: DNSEvaluateActionOptions,
     #[config(skip)]
     pub route_options_options: DNSRouteOptionsActionOptions,
     #[config(skip)]
     pub reject_options: RejectActionOptions,
-    #[config(skip)]
-    pub predefined_options: DNSRouteActionPredefined,
     #[config(skip)]
     pub fakeip_options: DNSFakeIPActionOptions,
 }
@@ -37,12 +30,6 @@ impl Decode for DNSRuleAction {
                 self.action = "route".to_string();
                 typed::decode_excluded::<DNSRuleAction, _>(&mut self.route_options, node, cx)
             }
-            "evaluate" => {
-                typed::decode_excluded::<DNSRuleAction, _>(&mut self.evaluate_options, node, cx)
-            }
-            "respond" => cx.with_disallow(true, |cx| {
-                decode_struct(&mut DNSRuleAction::default(), node, cx)
-            }),
             "route-options" => typed::decode_excluded::<DNSRuleAction, _>(
                 &mut self.route_options_options,
                 node,
@@ -50,9 +37,6 @@ impl Decode for DNSRuleAction {
             ),
             "reject" => {
                 typed::decode_excluded::<DNSRuleAction, _>(&mut self.reject_options, node, cx)
-            }
-            "predefined" => {
-                typed::decode_excluded::<DNSRuleAction, _>(&mut self.predefined_options, node, cx)
             }
             "fakeip" => {
                 typed::decode_excluded::<DNSRuleAction, _>(&mut self.fakeip_options, node, cx)
@@ -70,16 +54,13 @@ impl Encode for DNSRuleAction {
         let base = |action: &str| {
             encode_struct(&DNSRuleAction {
                 action: action.to_string(),
-                race: self.race,
                 ..Default::default()
             })
         };
         let (base, options) = match self.action.as_str() {
             "route" => (base(""), self.route_options.encode()),
-            "evaluate" => (base("evaluate"), self.evaluate_options.encode()),
             "route-options" => (base("route-options"), self.route_options_options.encode()),
             "reject" => (base("reject"), self.reject_options.encode()),
-            "predefined" => (base("predefined"), self.predefined_options.encode()),
             "fakeip" => (base("fakeip"), self.fakeip_options.encode()),
             action => return base(action),
         };
@@ -102,16 +83,6 @@ pub struct DNSRouteActionOptions {
 pub struct DNSFakeIPActionOptions {
     #[config(reference = "dns_server")]
     pub server: String,
-}
-
-#[derive(Options, Clone, Debug, Default, PartialEq)]
-pub struct DNSEvaluateActionOptions {
-    #[config(reference = "dns_server")]
-    pub server: String,
-    pub tag: String,
-    pub speculative: bool,
-    #[config(flatten)]
-    pub options: AbstractDNSRouteActionOptions,
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
@@ -195,14 +166,6 @@ impl Encode for RejectActionOptions {
             no_drop: self.no_drop,
         })
     }
-}
-
-#[derive(Options, Clone, Debug, Default, PartialEq)]
-pub struct DNSRouteActionPredefined {
-    pub rcode: Option<DNSRCode>,
-    pub answer: Listable<DNSRecordOptions>,
-    pub ns: Listable<DNSRecordOptions>,
-    pub extra: Listable<DNSRecordOptions>,
 }
 
 impl References for DNSRouteOptionsActionOptions {

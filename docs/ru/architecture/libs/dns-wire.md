@@ -22,8 +22,8 @@
 ## Особенности
 
 - Зависимостей нет.
-- Разбор записей по типам для конфигурации (`DNSRecordOptions`, формат zone-файла) живёт не
-  здесь, а в `crates/dns-types/src/options/record.rs`.
+- Текст записи по её типу, как его печатает журнал DNS, живёт не здесь, а в
+  `crates/dns-types/src/options/record.rs`.
 
 ## Тесты
 

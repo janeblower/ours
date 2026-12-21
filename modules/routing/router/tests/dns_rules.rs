@@ -475,14 +475,14 @@ fn the_mode_follows_the_rules() {
 #[test]
 fn rules_that_cannot_compile() {
     let error = |rules: &str| compile("[]", rules).err().unwrap();
-    assert_eq!(
-        error(r#"[{"domain": "a", "server": "s", "race": true}]"#),
-        "parse dns rule[0]: `race` is not supported"
+    assert!(
+        error(r#"[{"domain": "a", "server": "s", "race": true}]"#)
+            .starts_with("rules[0].race: unknown field `race`")
     );
     for action in ["evaluate", "respond", "predefined"] {
         assert_eq!(
             error(&format!(r#"[{{"domain": "a", "action": "{action}"}}]"#)),
-            format!("parse dns rule[0]: unknown DNS rule action: {action}")
+            format!("rules[0]: unknown DNS rule action: {action}")
         );
     }
     assert_eq!(

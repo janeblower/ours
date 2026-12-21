@@ -50,7 +50,7 @@ fuzzing = ["dashboard"]
 [dev-dependencies]
 argon2.workspace = true
 base64.workspace = true
-ours-dns-types = { workspace = true, features = ["records"] }
+ours-dns-types.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [lints]
