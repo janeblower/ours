@@ -15,7 +15,7 @@ use ours_api::{BoxFuture, Dispatch, Inbound, Network, ShardInfo, SocketIdentity,
 use ours_proto::carrier::{Front, Peer};
 use ours_runtime::listen;
 use tokio::io::AsyncReadExt;
-use tracing::{error, info};
+use tracing::info;
 
 use crate::conn::{Conn, VlessStream};
 use crate::packet::{Encoding, PacketStream};
@@ -279,7 +279,7 @@ impl Inbound for VlessInbound {
         if let Some(encryption) = &self.encryption
             && let Err(error) = encryption.reload(&options.decryption)
         {
-            error!("vlessenc reload: {error}");
+            tracing::error!("vlessenc reload: {error}");
             return;
         }
         self.users.replace(users_of(options));
