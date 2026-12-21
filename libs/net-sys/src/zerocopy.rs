@@ -116,6 +116,9 @@ fn parse_env(value: Option<&std::ffi::OsStr>) -> Env {
     }
 }
 static ENV: OnceLock<Env> = OnceLock::new();
+/// `OURS_UDP_ZEROCOPY=0` keeps UDP sends copying.
+static UDP_OFF: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("OURS_UDP_ZEROCOPY").is_some_and(|v| v == "0"));
 fn env() -> Env {
     *ENV.get_or_init(|| parse_env(std::env::var_os("OURS_ZEROCOPY").as_deref()))
 }
@@ -449,7 +452,7 @@ impl Cache {
         destination: SocketAddr,
         segment_size: u16,
     ) -> io::Result<()> {
-        if std::env::var_os("OURS_UDP_ZEROCOPY").is_some_and(|v| v == "0") {
+        if *UDP_OFF {
             return Err(io::ErrorKind::Unsupported.into());
         }
         let owner = Arc::new(

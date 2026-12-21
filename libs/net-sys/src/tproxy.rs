@@ -48,26 +48,8 @@ fn receive_original_destination(socket: &Socket, addr: SocketAddr) -> io::Result
     Ok(())
 }
 
-pub fn tcp_listener(addr: SocketAddr, options: &SocketOptions) -> io::Result<TcpListener> {
-    let socket = new_tcp_socket(addr, options, TcpRole::Listen)?;
-    set_transparent(&socket, addr)?;
-    socket.set_reuse_address(true)?;
-    bind_listener(&socket, addr)?;
-    socket.listen(1024)?;
-    TcpListener::from_std(socket.into())
-}
-
-pub fn udp_socket(addr: SocketAddr, options: &SocketOptions) -> io::Result<UdpSocket> {
-    let socket = new_socket(addr, Type::DGRAM, Protocol::UDP, options, None)?;
-    set_transparent(&socket, addr)?;
-    socket.set_reuse_address(true)?;
-    receive_original_destination(&socket, addr)?;
-    bind_listener(&socket, addr)?;
-    UdpSocket::from_std(socket.into())
-}
-
-/// The same, keeping the socket's handle, so a reload can start the successor inbound on it
-/// before this one lets go.
+/// A transparent TCP listener, with the socket's handle kept, so a reload can start the
+/// successor inbound on it before this one lets go.
 pub fn tcp_listener_handed(
     addr: SocketAddr,
     options: &SocketOptions,
