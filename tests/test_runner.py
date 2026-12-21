@@ -64,6 +64,11 @@ sys.exit(101)
         self.assertIn("E2E: 1 passed, 1 failed, 1 skipped", output)
         self.assertIn("FAIL second", output)
 
+    def test_e2e_counts_name_the_checks_passed_on_a_second_try(self):
+        source = "print('  ok   first\\n  ok   udp (second try: sing-box lost the first packet)')"
+        output, _ = self.run_check(source)
+        self.assertIn("E2E: 2 passed (1 on a second try), 0 failed, 0 skipped", output)
+
     def test_verbose_streams_output_and_still_retains_log(self):
         output, log = self.run_check("print('verbose payload')", "--verbose")
         self.assertIn("verbose payload", output)

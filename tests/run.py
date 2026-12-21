@@ -31,6 +31,7 @@ def summarize(path):
     """Read a log incrementally; keep counts and at most 40 diagnostic lines."""
     rust = [0, 0, 0]
     e2e = [0, 0, 0]
+    retried = 0
     suites = 0
     e2e_seen = False
     failures = []
@@ -50,6 +51,7 @@ def summarize(path):
             if match:
                 e2e_seen = True
                 e2e[{"ok": 0, "FAIL": 1, "skip": 2}[match[1]]] += 1
+                retried += "(second try:" in line
             if (line.startswith("test ") and line.endswith(" ... FAILED")) or line.startswith("  FAIL"):
                 if len(failures) < 10:
                     failures.append(line[:500])
@@ -62,7 +64,8 @@ def summarize(path):
     if suites:
         counts.append(f"tests: {rust[0]} passed, {rust[1]} failed, {rust[2]} ignored ({suites} suites)")
     if e2e_seen:
-        counts.append(f"E2E: {e2e[0]} passed, {e2e[1]} failed, {e2e[2]} skipped")
+        counts.append(f"E2E: {e2e[0]} passed ({retried} on a second try), {e2e[1]} failed, {e2e[2]} skipped"
+                      if retried else f"E2E: {e2e[0]} passed, {e2e[1]} failed, {e2e[2]} skipped")
     return counts, failures + (detail or list(tail)), rust[1] + e2e[1]
 
 
