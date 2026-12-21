@@ -57,8 +57,6 @@ macro_rules! typed_options {
         }
 
         impl $name {
-            pub const TYPES: &'static [&'static str] = &[$($tag),*];
-
             /// The empty options for a type, `None` when the type is unknown.
             pub fn create(type_name: &str) -> Option<Self> {
                 match type_name {

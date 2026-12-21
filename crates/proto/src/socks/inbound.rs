@@ -350,16 +350,7 @@ async fn route_connection(
     shared: &Shared,
 ) -> io::Result<()> {
     listen::handshake_done();
-    let version = match &metadata.destination {
-        ours_api::Destination::Domain(name, _) if name.as_ref() == "sp.udp-over-tcp.arpa" => {
-            Some(1)
-        }
-        ours_api::Destination::Domain(name, _) if name.as_ref() == "sp.v2.udp-over-tcp.arpa" => {
-            Some(2)
-        }
-        _ => None,
-    };
-    let Some(version) = version else {
+    let Some(version) = ours_uot::version_of(&metadata.destination) else {
         shared
             .dispatcher
             .route_stream(Stream::Spliced(Box::new(stream)), metadata);

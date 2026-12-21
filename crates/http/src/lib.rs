@@ -623,7 +623,8 @@ impl Client {
         })
     }
 
-    /// The `Host` a request carries: the request's own, else the client's, else the URL's.
+    /// The `Host` (the `:authority` of HTTP/2) a request carries: the request's own, else the
+    /// client's, else the URL's.
     fn authority(&self, request: &RequestHead) -> String {
         request
             .host
