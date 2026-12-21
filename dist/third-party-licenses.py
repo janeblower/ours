@@ -36,6 +36,15 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 # Crates published without a license file whose text another crate of the same repository ships.
 SIBLINGS = {"alloc-stdlib": "alloc-no-stdlib"}
 
+# License files below a crate's root that cover code it builds into the binary: jemalloc itself,
+# and the parts of ring that ring's LICENSE points to. A missing one fails the run, so an update
+# that moves it is noticed.
+NESTED = {
+    "tikv-jemalloc-sys": ["jemalloc/COPYING"],
+    "ring": ["third_party/fiat/LICENSE", "src/polyfill/once_cell/LICENSE-MIT",
+             "src/polyfill/once_cell/LICENSE-APACHE"],
+}
+
 # Linked into every static build but not crates of Cargo.lock.
 TOOLCHAIN = [
     ("Rust standard library", "https://github.com/rust-lang/rust",
@@ -78,6 +87,11 @@ def license_files(package):
         declared = directory / package["license_file"]
         if declared.is_file():
             files.add(declared)
+    for name in NESTED.get(package["name"], []):
+        path = directory / name
+        if not path.is_file():
+            raise SystemExit(f"{package['name']} {package['version']}: no {name} (see NESTED)")
+        files.add(path)
     return sorted(files)
 
 
@@ -130,9 +144,10 @@ def main():
         if package.get("repository"):
             head.append(f"Source: {package['repository']}")
         body = "\n".join(head) + "\n"
+        directory = Path(package["manifest_path"]).parent
         for path in files:
             text = path.read_text(errors="replace")
-            body += f"\n--- {path.name} ---\n\n{text.rstrip()}\n"
+            body += f"\n--- {path.relative_to(directory)} ---\n\n{text.rstrip()}\n"
         notice = None if files else header_notice(package)
         sibling = SIBLINGS.get(package["name"])
         if notice:

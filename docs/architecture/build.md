@@ -189,7 +189,8 @@ python3 dist/third-party-licenses.py --target x86_64-unknown-linux-musl -o THIRD
 
 Without arguments after `--` the default features are used. The script walks the normal and build dependencies
 of `ours` for the target via `cargo metadata --locked` and writes the project's `NOTICE` and `LICENSES/`, then for every
-crate: the license expression, the source and the `LICENSE*`/`COPYING*`/`NOTICE*` files from its package.
+crate: the license expression, the source and the `LICENSE*`/`COPYING*`/`NOTICE*` files from its package, plus the
+nested ones the script's `NESTED` lists (jemalloc's own license, the parts of ring).
 A crate with no license at all is an error (exit code 1). The `musl` CI job builds the file and puts it in the
 artifact next to the binary. GPL-3.0 §6 additionally requires providing the source: the release tag, and for the quinn
 fork — its pinned commit (or `cargo vendor` in the source archive).
