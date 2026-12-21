@@ -224,7 +224,8 @@ patterns. RustCrypto is one generation (`x25519-dalek` 3, `ml-kem` 0.3, `rand_co
 QUIC (Hysteria, Hysteria 2, TUIC, VLESS and XHTTP over QUIC, DNS over QUIC) goes through `quinn`
 0.11 from the fork `github.com/janeblower/quinn`: `[patch.crates-io]` in the root `Cargo.toml`, branch
 `ours/0.11.12`, the commit pinned with `rev`. The base is the release commit of quinn-proto 0.11.19 / quinn-udp
-0.5.16 (quinn 0.11.12), with a set of our own commits on top.
+0.5.16 (quinn 0.11.12) with upstream's later, not yet released `0.11.x` commits merged in, and a set of
+our own commits on top. The fork's README says what it changes.
 The fork keeps those upstream package versions. Identify the exact source by the Git revision
 in `Cargo.toml` and `Cargo.lock`. The fork includes Quinn's `LICENSE-MIT` and `LICENSE-APACHE`.
 
@@ -238,15 +239,17 @@ What differs from upstream:
   and up to 64 per pass (was 20) — on veth and virtual NICs every call costs an interrupt on a neighbouring
   core; the endpoint receives up to 8 datagrams (each up to a GRO batch) per call rather than 32 — the receive
   buffer holds on to every page ever written to, and 32 GRO batches held ~3 MiB per
-  endpoint; the search for data in the send buffer starts from the last segment; in-order stream
-  acknowledgements bypass the range set;
+  endpoint;
 - receive windows grow from a smaller initial value within a shared per-endpoint budget
   (`WindowBudget`, `receive_window_budget`);
 - BBR: the gain coefficients and the number of startup rounds are configurable;
 - Chrome mimicry: the number of the first Initial packet (`initial_packet_number`), the packet number
   size in long headers chosen by window (`packet_number_window`), scrambling of the client's Initial CRYPTO
   data (`chaos_protection`), separate Handshake ACKs (`handshake_acks_alone`), packets
-  not coalesced into one datagram (`coalesce_packets`).
+  not coalesced into one datagram (`coalesce_packets`);
+- fixes: a port-only change of an IPv4 peer seen as `::ffff:a.b.c.d` keeps the path's congestion and
+  RTT state, as for plain IPv4; a GSO batch whose first datagram is too small for another packet ends
+  there.
 
 `ours-quic` calls this API directly, so the project does not build without the fork.
 
@@ -256,7 +259,8 @@ Consequences:
   building from git. An offline build needs a prior `cargo fetch` (or `cargo vendor`);
 - quinn security fixes are carried over to the fork by hand: some of the changes touch
   `connection` and `streams`;
-- the fork is rebased on each 0.11.x release.
+- upstream's `0.11.x` is merged into the fork, not rebased onto, so every revision pinned before stays
+  reachable from the branch.
 
 Only `ours-quic` and `ours-quinn-ext` depend on `quinn` (`tests/layers.py`, no exceptions): the modules name its types through `ours-quic`, and the fork's
 own API (`WindowBudget`, the Chrome mimicry) is called by `ours-quic` alone.

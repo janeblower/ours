@@ -13,9 +13,9 @@ ours-quinn-ext = { path = ".." }
 arbitrary = { version = "1", features = ["derive"] }
 
 [patch.crates-io]
-quinn = { git = "https://github.com/janeblower/quinn", rev = "83291a19edc21c905a1284ee873fead4f12f1a3d" }
-quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "83291a19edc21c905a1284ee873fead4f12f1a3d" }
-quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "83291a19edc21c905a1284ee873fead4f12f1a3d" }
+quinn = { git = "https://github.com/janeblower/quinn", rev = "2fa13f44b38f940f6cfdf83e2d1b798f3b732463" }
+quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "2fa13f44b38f940f6cfdf83e2d1b798f3b732463" }
+quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "2fa13f44b38f940f6cfdf83e2d1b798f3b732463" }
 
 [workspace]
 members = ["."]
