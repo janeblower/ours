@@ -27,7 +27,7 @@ WebSocket, HTTP Upgrade, HTTP, gRPC, XHTTP): транспорт превраща
   одного соединения (HTTP/2) и `Driver`, который дренирует кадры, когда отпущен последний
   владелец; `connect_client` — как протокол открывает поток.
 - `HANDSHAKE_TIMEOUT` (15 с, `C.TCPTimeout`), `GRPC_MAX_MESSAGE_LEN` (16 МиБ — наш предел, у
-  эталона его нет), `forwarded_source` (адрес из `X-Forwarded-For`, как `badhttp.SourceAddress`).
+  эталона его нет), `forwarded_source` (адрес из `X-Forwarded-For` от пира на loopback, в отличие от `badhttp.SourceAddress`).
 - `variant.rs`: `Kind<T>` — как модуль транспорта строит обе стороны из своих опций;
   `decode(node, &KIND)` — общий декодер блока, кладёт в блоки сущности `Configured`;
   `client(blocks, setup, needs)` / `server(...)` — что вызывает протокол. `Caps::STREAM` — поток
