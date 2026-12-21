@@ -11,7 +11,7 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use ours_wire::sing_mux::{self, Request};
@@ -469,21 +469,23 @@ impl<C: AsyncWrite + Unpin> AsyncWrite for RequestStream<C> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if this.head.is_empty() {
-            return Pin::new(&mut this.inner).poll_write(cx, buf);
-        }
-        let head = this.head.len();
-        let mut framed = Vec::with_capacity(head + buf.len());
-        framed.extend_from_slice(&this.head);
-        framed.extend_from_slice(buf);
-        match Pin::new(&mut this.inner).poll_write(cx, &framed) {
-            Poll::Ready(Ok(written)) if written >= head => {
-                this.head = Vec::new();
-                Poll::Ready(Ok(written - head))
+        // A connection that takes less than the request keeps the rest for its next write.
+        while !this.head.is_empty() {
+            let head = this.head.len();
+            let mut framed = Vec::with_capacity(head + buf.len());
+            framed.extend_from_slice(&this.head);
+            framed.extend_from_slice(buf);
+            match ready!(Pin::new(&mut this.inner).poll_write(cx, &framed))? {
+                0 => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
+                written if written > head || (written == head && buf.is_empty()) => {
+                    this.head = Vec::new();
+                    return Poll::Ready(Ok(written - head));
+                }
+                written if written == head => this.head = Vec::new(),
+                written => drop(this.head.drain(..written)),
             }
-            Poll::Ready(Ok(_)) => Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
-            other => other,
         }
+        Pin::new(&mut this.inner).poll_write(cx, buf)
     }
 
     fn poll_write_vectored(

@@ -562,6 +562,18 @@ async fn streams_carry_a_frame_a_connection_does_not_take_at_once() {
 }
 
 #[tokio::test]
+async fn a_request_a_connection_does_not_take_at_once_goes_out_whole() {
+    let (client_conn, mut server_conn) = duplex(1 << 16);
+    let request = Request::unpadded(protocol::PROTOCOL_SMUX);
+    let mut stream = RequestStream::new(Trickle { inner: client_conn }, Some(request.clone()));
+    stream.write_all(b"data").await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut wire = Vec::new();
+    server_conn.read_to_end(&mut wire).await.unwrap();
+    assert_eq!(wire, [request.encode(b""), b"data".to_vec()].concat());
+}
+
+#[tokio::test]
 async fn a_padded_session_carries_streams() {
     let (client_conn, server_conn) = duplex(1 << 20);
     let server_config = ServerConfig {
@@ -1072,4 +1084,18 @@ async fn yamux_refuses_streams_past_its_limit() {
     drop(open.pop());
     client.close();
     server.close();
+}
+
+#[tokio::test]
+async fn a_stream_closed_before_any_write_still_sends_its_request() {
+    let (raw, mut peer) = duplex(4096);
+    let destination = Destination::Domain("example.com".into(), 443);
+    let mut stream = ClientStream::new(raw, destination.clone());
+    stream.shutdown().await.unwrap();
+    let mut wire = Vec::new();
+    peer.read_to_end(&mut wire).await.unwrap();
+    let (_, request) = ServerStream::accept(std::io::Cursor::new(wire))
+        .await
+        .unwrap();
+    assert_eq!(request.destination, destination);
 }
