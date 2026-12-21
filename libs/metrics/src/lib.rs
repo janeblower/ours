@@ -37,6 +37,20 @@ const METRICS: &[Metric] = &[
         help: "Connections an inbound closed before dispatching them: failed handshakes and authentication, probes.",
     },
     Metric {
+        key: "inbound_rejected",
+        name: "ours_inbound_rejected_total",
+        label: "inbound",
+        extra: "",
+        help: "Connections an inbound dispatched that a rule, the route's final or a veto refused.",
+    },
+    Metric {
+        key: "inbound_failed",
+        name: "ours_inbound_errors_total",
+        label: "inbound",
+        extra: "",
+        help: "Connections an inbound dispatched that failed before an outbound: a name that did not resolve, a sniff that failed, an outbound that is gone.",
+    },
+    Metric {
         key: "inbound_up",
         name: "ours_inbound_bytes_total",
         label: "inbound",
@@ -104,7 +118,11 @@ const METRICS: &[Metric] = &[
 type Table = HashMap<&'static str, HashMap<Box<str>, u64>>;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+/// The build and when counting started, for `ours_build_info` and `ours_start_time_seconds`: a
+/// scrape tells a restart, after which the counters begin again, and the version that runs.
+static STARTED: std::sync::OnceLock<(String, String, u64)> = std::sync::OnceLock::new();
 static PANICS: AtomicU64 = AtomicU64::new(0);
+static LOG_LOST: AtomicU64 = AtomicU64::new(0);
 /// The tables of the threads that count, and what the threads that ended counted.
 type Tables = (Vec<Arc<Mutex<Table>>>, Table);
 static TABLES: LazyLock<Mutex<Tables>> = LazyLock::new(Default::default);
@@ -133,8 +151,16 @@ thread_local! {
     };
 }
 
-/// Starts counting.
-pub fn enable() {
+/// Starts counting, for the build of `version` and `commit`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the start of the process on the host's clock, as Prometheus' process_start_time_seconds"
+)]
+pub fn enable(version: &str, commit: &str) {
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let _ = STARTED.set((version.to_string(), commit.to_string(), started));
     ENABLED.store(true, Ordering::Relaxed);
 }
 
@@ -145,6 +171,11 @@ pub fn enabled() -> bool {
 /// Counts a panic; from the panic hook, which must not wait on a lock the panicking code held.
 pub fn panicked() {
     PANICS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Counts log lines that never reached the log: its output refused them or did not keep up.
+pub fn log_lost(lines: u64) {
+    LOG_LOST.fetch_add(lines, Ordering::Relaxed);
 }
 
 /// Adds `value` to what `key` (one of [`METRICS`]) counted for `name`.
@@ -186,10 +217,23 @@ pub fn render(live: u64) -> String {
         text,
         "# HELP ours_connections Connections open now.\n# TYPE ours_connections gauge\nours_connections {live}"
     );
+    if let Some((version, commit, started)) = STARTED.get() {
+        let _ = writeln!(
+            text,
+            "# HELP ours_build_info The build that runs.\n# TYPE ours_build_info gauge\nours_build_info{{version=\"{}\",commit=\"{}\"}} 1\n# HELP ours_start_time_seconds When the process started, Unix seconds.\n# TYPE ours_start_time_seconds gauge\nours_start_time_seconds {started}",
+            escape(version),
+            escape(commit)
+        );
+    }
     let panics = PANICS.load(Ordering::Relaxed);
     let _ = writeln!(
         text,
         "# HELP ours_panics_total Panics, each a bug; one in a connection closes only that connection.\n# TYPE ours_panics_total counter\nours_panics_total {panics}"
+    );
+    let lost = LOG_LOST.load(Ordering::Relaxed);
+    let _ = writeln!(
+        text,
+        "# HELP ours_log_lost_total Log lines that never reached the log: its output refused them or did not keep up.\n# TYPE ours_log_lost_total counter\nours_log_lost_total {lost}"
     );
     for metric in METRICS {
         if !metric.help.is_empty() {
@@ -240,7 +284,7 @@ mod tests {
 
     #[test]
     fn counts_of_every_thread_are_summed_and_kept_when_it_ends() {
-        enable();
+        enable("1.0", "abc");
         add("outbound", "a\"b", 2);
         std::thread::spawn(|| add("outbound", "a\"b", 3))
             .join()
@@ -253,6 +297,7 @@ mod tests {
             "ours_outbound_connections_total{outbound=\"a\\\"b\"} 5",
             "ours_outbound_bytes_total{outbound=\"a\\\"b\",direction=\"up\"} 10",
             "ours_panics_total 1",
+            "ours_build_info{version=\"1.0\",commit=\"abc\"} 1",
             "# TYPE ours_outbound_bytes_total counter",
         ] {
             assert!(text.lines().any(|l| l == line), "no `{line}` in:\n{text}");

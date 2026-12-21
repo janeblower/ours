@@ -14,6 +14,7 @@
 | `certificate_providers` (ACME, Tailscale, Cloudflare Origin CA) | **нет** | `TOP_LEVEL` | см. [tls.md](tls.md) |
 | `experimental.clash_api`, `experimental.v2ray_api` | **нет**: ``experimental: `clash_api` is not supported`` | `crates/native-config/src/version.rs` (`experimental`) | `clash_api` — сделать, если нужны сторонние панели (yacd/metacubexd); `v2ray_api` (статистика по gRPC) — редко нужно. Своё управление — Admin API (`app/ui`) |
 | `log` | **есть** | `app/ours/src/log.rs` | — |
+| Уровень неудавшегося соединения | **иначе**: отказ или недоступность адресата клиента через `direct` и несуществующее имя — `info`; у эталона любая неудача — `error`. Неудача выхода дойти до своего сервера остаётся `error` | `modules/system/dispatch/src/lib.rs` (`destination_failed`) | — (`error` значит сбой прокси, а не то, о чём попросил клиент) |
 | `subscriptions`, `groups`, `rule_sets`, `reload` | **сверх эталона** | — | — |
 
 ## NTP и часы

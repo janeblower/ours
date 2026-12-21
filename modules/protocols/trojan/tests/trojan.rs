@@ -1301,7 +1301,7 @@ transport_test!("xhttp", shared_xhttp_transport);
 /// info at most once a minute, not as an error on each stream.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_through_a_transport_is_counted() {
-    ours_metrics::enable();
+    ours_metrics::enable("test", "test");
     let port = ours_testkit::free_port();
     let transport = r#""transport": {"ws": {"path": "/trojan"}},"#;
     let server = format!(
