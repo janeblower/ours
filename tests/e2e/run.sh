@@ -24,10 +24,10 @@ cd "$(dirname "$0")"
 export PROXY=${PROXY:-ours}
 
 # Containers share the host kernel, so the modules have to be loaded here; sudo is asked for
-# only when one is missing.
+# only when one is missing. OURS_SYS_MODULE stands in for /sys/module in the runner's tests.
 missing=
 for module in nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_fib_inet; do
-	[ -d /sys/module/$module ] || missing="$missing $module"
+	[ -d "${OURS_SYS_MODULE:-/sys/module}/$module" ] || missing="$missing $module"
 done
 if [ -n "$missing" ]; then
 	sudo modprobe -a $missing || {
