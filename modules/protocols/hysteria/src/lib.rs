@@ -104,9 +104,9 @@ pub fn decode_outbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::c
 
 /// The shared `quic` block, and `obfs: {xplus: {password}}` with the kind as the key, as
 /// hysteria2 writes its own.
-fn native(members: &mut Vec<ours_json::Member>) -> ours_codec::Result<()> {
+fn native(members: &mut [ours_json::Member]) -> ours_codec::Result<()> {
     use ours_json::Node;
-    ours_config::ungroup(members, "quic", ours_config::QUIC, None)?;
+    ours_config::nested(members, "quic", ours_config::QUIC)?;
     if let Some(member) = members.iter_mut().find(|member| member.key == "obfs") {
         let span = member.value.span;
         let [kind]: [ours_json::Member; 1] = ours_config::members(&member.value, "obfs")?

@@ -11,7 +11,6 @@ pub struct TUICInboundOptions {
     pub auth_timeout: Duration,
     pub zero_rtt_handshake: bool,
     pub heartbeat: Duration,
-    #[config(flatten)]
     pub quic: QUICOptions,
 }
 
@@ -36,6 +35,5 @@ pub struct TUICOutboundOptions {
     pub zero_rtt_handshake: bool,
     pub heartbeat: Duration,
     pub network: NetworkList,
-    #[config(flatten)]
     pub quic: QUICOptions,
 }

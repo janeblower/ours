@@ -22,7 +22,6 @@ pub struct HysteriaInboundOptions {
     pub max_conn_client: i64,
     /// Deprecated: use QUIC fields instead.
     pub disable_mtu_discovery: bool,
-    #[config(flatten)]
     pub quic: QUICOptions,
 }
 
@@ -59,6 +58,5 @@ pub struct HysteriaOutboundOptions {
     /// Deprecated: use QUIC fields instead.
     pub disable_mtu_discovery: bool,
     pub network: NetworkList,
-    #[config(flatten)]
     pub quic: QUICOptions,
 }

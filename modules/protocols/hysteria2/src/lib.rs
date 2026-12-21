@@ -113,7 +113,7 @@ fn obfs_schema() -> [(&'static str, ours_json::Value); 2] {
 /// `obfs: {salamander: {password}}`: the kind is the key.
 pub fn decode_inbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {
     let mut members = ours_config::listener_members(node, "inbound")?;
-    ours_config::ungroup(&mut members, "quic", ours_config::QUIC, None)?;
+    ours_config::nested(&members, "quic", ours_config::QUIC)?;
     ours_config::unkind(&mut members, "obfs")?;
     Ok(ours_config::hot_users(ours_config::decode_members::<
         options::Hysteria2InboundOptions,
@@ -124,7 +124,7 @@ pub fn decode_inbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::co
 pub fn decode_outbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {
     let mut members = ours_config::server_members(node, "outbound")?;
     ours_config::ungroup(&mut members, "hop", HOP, None)?;
-    ours_config::ungroup(&mut members, "quic", ours_config::QUIC, None)?;
+    ours_config::nested(&members, "quic", ours_config::QUIC)?;
     ours_config::unkind(&mut members, "obfs")?;
     ours_config::decode_members::<options::Hysteria2OutboundOptions>(members, node.span)
 }

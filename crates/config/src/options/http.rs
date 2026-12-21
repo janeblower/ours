@@ -11,6 +11,7 @@ pub struct HTTP2Options {
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
 pub struct QUICOptions {
     #[config(flatten)]
     pub http2: HTTP2Options,

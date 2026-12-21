@@ -16,7 +16,6 @@ pub struct Hysteria2InboundOptions {
     pub obfs: Option<Hysteria2Obfs>,
     pub users: Vec<Hysteria2User>,
     pub ignore_client_bandwidth: bool,
-    #[config(flatten)]
     pub quic: QUICOptions,
     pub masquerade: Option<Hysteria2Masquerade>,
     pub bbr_profile: String,
@@ -197,7 +196,6 @@ pub struct Hysteria2OutboundOptions {
     pub obfs: Option<Hysteria2Obfs>,
     pub password: String,
     pub network: NetworkList,
-    #[config(flatten)]
     pub quic: QUICOptions,
     pub bbr_profile: String,
     pub brutal_debug: bool,

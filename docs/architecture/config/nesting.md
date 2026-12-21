@@ -52,8 +52,9 @@ in `trojan`, `handshake` in `shadowtls`.
 ## Where shared blocks live
 
 - Inside the protocol block — blocks that not every protocol takes: `tls`, `transport`, `mux`,
-  `quic`. The loader takes out the first three (`PROTOCOL_BLOCKS` in `entity.rs`); `quic` is expanded by
-  the protocol's decoder (`ungroup(…, "quic", QUIC)`).
+  `quic`. The loader takes out the first three (`PROTOCOL_BLOCKS` in `entity.rs`); `quic` is a member of
+  the protocol's options type (`QUICOptions`), whose decoder refuses its flat names beside it
+  (`nested(…, "quic", QUIC)`).
 - Next to the protocol, at the entity level — socket and lifecycle blocks: `dial` on an outbound,
   `listener` on an inbound, `reload`. The address stays in the protocol: `server` on an outbound,
   `listen` on an inbound.

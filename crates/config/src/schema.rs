@@ -147,7 +147,9 @@ pub fn grouped(mut part: Value, block: &str, fields: &[(&str, &str)], shorthand:
             ..
         }) = members.iter_mut().find(|member| member.key == "properties")
     {
-        properties.retain(|member| !fields.iter().any(|(_, name)| *name == member.key));
+        properties.retain(|member| {
+            member.key != block && !fields.iter().any(|(_, name)| *name == member.key)
+        });
         properties.push(Member::new(block, value));
     }
     part

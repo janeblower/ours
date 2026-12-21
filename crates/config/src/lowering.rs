@@ -98,16 +98,7 @@ pub fn ungroup(
     fields: &[(&str, &str)],
     shorthand: Option<&str>,
 ) -> Result<()> {
-    if let Some((member, (key, _))) = members
-        .iter()
-        .filter(|member| member.key != block)
-        .find_map(|member| Some((member, fields.iter().find(|(_, name)| *name == member.key)?)))
-    {
-        return Err(error(
-            member.key_span,
-            format!("`{}` is `{block}.{key}`", member.key),
-        ));
-    }
+    nested(members, block, fields)?;
     let Some(index) = members.iter().position(|member| member.key == block) else {
         return Ok(());
     };
@@ -146,6 +137,22 @@ pub fn ungroup(
                 ..field
             },
         );
+    }
+    Ok(())
+}
+
+/// Refuses the flat names of the members of `block` written beside it: `fields` pairs the
+/// block's names with sing-box's.
+pub fn nested(members: &[Member], block: &str, fields: &[(&str, &str)]) -> Result<()> {
+    if let Some((member, (key, _))) = members
+        .iter()
+        .filter(|member| member.key != block)
+        .find_map(|member| Some((member, fields.iter().find(|(_, name)| *name == member.key)?)))
+    {
+        return Err(error(
+            member.key_span,
+            format!("`{}` is `{block}.{key}`", member.key),
+        ));
     }
     Ok(())
 }
