@@ -418,6 +418,10 @@ fn settings_are_checked() {
     assert!(bad("    remote: ftp://a/\n").contains("http:// or https://"));
     assert!(bad("    remote:\n      update: 1h\n").contains("remote: expected `url`"));
     assert!(
+        bad("    remote:\n      url: https://a/\n      update: 1ns\n")
+            .contains("update: at least 1m")
+    );
+    assert!(
         bad("    remote: https://a/\n    via: direct\n")
             .contains("`via` belongs inside the `remote` block")
     );

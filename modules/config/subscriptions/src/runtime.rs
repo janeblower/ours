@@ -68,6 +68,24 @@ fn warnings(store: &Store, subscriptions: &[Subscription]) -> Vec<String> {
     warnings
 }
 
+/// What a subscription may be at most, from a provider or a file.
+const MAX_SUBSCRIPTION_BYTES: u64 = 4 << 20;
+
+/// A subscription file, held to what a provider may send.
+fn read_limited(path: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut content = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_SUBSCRIPTION_BYTES + 1)
+        .read_to_end(&mut content)?;
+    match content.len() as u64 > MAX_SUBSCRIPTION_BYTES {
+        true => Err(std::io::Error::other(format!(
+            "larger than {MAX_SUBSCRIPTION_BYTES} bytes"
+        ))),
+        false => Ok(content),
+    }
+}
+
 /// What a subscription holds before anything is downloaded: its file, or what the cache file
 /// saved of its URL.
 #[expect(
@@ -80,7 +98,7 @@ fn initial(subscription: &Subscription, cache: Option<&CacheFileOptions>) -> Hel
         ..Held::default()
     };
     let content = match &subscription.source {
-        Source::File(path) => match std::fs::read(path) {
+        Source::File(path) => match read_limited(path) {
             Ok(content) => content,
             Err(error) => {
                 held.status.error = Some(format!("read {path}: {error}"));
@@ -719,18 +737,23 @@ async fn follow(
                         None => wake.notified().await,
                     }
                 }
-                match std::fs::read(path)
-                    .map_err(|error| format!("read {path}: {error}"))
-                    .and_then(|content| {
-                        take_in(
-                            &store,
-                            &subscription,
-                            &content,
-                            reach.clock.now(),
-                            None,
-                            |_| {},
-                        )
-                    }) {
+                match tokio::task::spawn_blocking({
+                    let path = path.clone();
+                    move || read_limited(&path)
+                })
+                .await
+                .unwrap_or_else(|error| Err(std::io::Error::other(error)))
+                .map_err(|error| format!("read {path}: {error}"))
+                .and_then(|content| {
+                    take_in(
+                        &store,
+                        &subscription,
+                        &content,
+                        reach.clock.now(),
+                        None,
+                        |_| {},
+                    )
+                }) {
                     Ok(true) => {
                         info!("subscription `{name}`: servers changed");
                         let _ = changed.try_send(());
@@ -820,7 +843,6 @@ pub async fn get(
     if !last_modified.is_empty() {
         headers.push(("If-Modified-Since", last_modified));
     }
-    const MAX_SUBSCRIPTION_BYTES: u64 = 4 << 20;
     let response = client
         .get_limited(outbound.as_ref(), url, &headers, MAX_SUBSCRIPTION_BYTES)
         .await?;
@@ -906,6 +928,20 @@ async fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_past_the_limit_is_not_read() {
+        let path = std::env::temp_dir().join(format!("ours-sub-limit-{}", std::process::id()));
+        std::fs::write(&path, vec![b'a'; MAX_SUBSCRIPTION_BYTES as usize + 1]).unwrap();
+        let read = read_limited(path.to_str().unwrap());
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            read.is_err(),
+            "{} bytes were read",
+            read.map_or(0, |read| read.len())
+        );
+        assert_eq!(read_limited("/dev/null").unwrap(), b"");
+    }
 
     #[test]
     fn a_device_is_the_same_to_one_subscription_and_another_to_the_next() {
