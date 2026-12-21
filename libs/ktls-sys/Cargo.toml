@@ -12,6 +12,7 @@ publish.workspace = true
 [dependencies]
 libc.workspace = true
 rustix.workspace = true
+zeroize = "1"
 
 # The workspace forbids unsafe code; this crate holds the one call that cannot do without it.
 [lints.rust]
