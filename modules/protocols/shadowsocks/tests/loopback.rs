@@ -272,85 +272,14 @@ async fn tcp_gets_through_for_every_method() {
     }
 }
 
-/// Longer than the relay lets one direction finish after the other has failed.
-const LATE: Duration = Duration::from_millis(400);
-
-/// Reads a connection to its end, then, later, writes back what it read and closes.
-async fn tcp_late_echo() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
-                let mut request = Vec::new();
-                stream.read_to_end(&mut request).await.unwrap();
-                tokio::time::sleep(LATE).await;
-                stream.write_all(&request).await.unwrap();
-                stream.shutdown().await.unwrap();
-            });
-        }
-    });
-    address
-}
-
-/// Greets and closes its side at once, then sends on what it reads until the client's end.
-async fn tcp_greeter() -> (SocketAddr, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let (sent, received) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let sent = sent.clone();
-            tokio::spawn(async move {
-                stream.write_all(b"hello").await.unwrap();
-                stream.shutdown().await.unwrap();
-                let mut rest = Vec::new();
-                let _ = stream.read_to_end(&mut rest).await;
-                let _ = sent.send(rest);
-            });
-        }
-    });
-    (address, received)
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_half_closed_connection_carries_on_for_every_method() {
-    let late_echo = tcp_late_echo().await;
-    let (greeter, mut greeted) = tcp_greeter().await;
     for (method, password) in cases() {
         let pair = pair(method, &password, "").await;
-        for request in [&b"ping"[..], b""] {
-            let case = format!("{method}, request {request:?}");
-            let mut stream = pair.connect_stream(late_echo).await;
-            stream.write_all(request).await.unwrap();
-            stream.shutdown().await.unwrap();
-            let mut reply = Vec::new();
-            tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut reply))
-                .await
-                .unwrap_or_else(|_| panic!("{case}: no end"))
-                .unwrap_or_else(|error| panic!("{case}: {error}"));
-            assert_eq!(reply, request, "{case}");
-        }
-
-        let mut stream = pair.connect_stream(greeter).await;
-        // The request goes out with the first write or flush; the target speaks first.
-        stream.flush().await.unwrap();
-        let mut greeting = Vec::new();
-        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut greeting))
-            .await
-            .unwrap_or_else(|_| panic!("{method}: no greeting"))
-            .unwrap_or_else(|error| panic!("{method}: greeting: {error}"));
-        assert_eq!(greeting, b"hello", "{method}");
-        tokio::time::sleep(LATE).await;
-        stream.write_all(b"late").await.unwrap();
-        stream.shutdown().await.unwrap();
-        let rest = tokio::time::timeout(Duration::from_secs(5), greeted.recv())
-            .await
-            .unwrap_or_else(|_| panic!("{method}: the target saw no end"))
-            .unwrap();
-        assert_eq!(rest, b"late", "{method}");
+        ours_testkit::transport::half_close(method, true, async |target| {
+            pair.connect_stream(target).await
+        })
+        .await;
         pair.server.close(&pair._runtime).await;
     }
 }
