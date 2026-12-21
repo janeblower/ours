@@ -925,3 +925,97 @@ async fn mux_reserves_pending_dials() {
         "max_connections=1 must include in-progress dials"
     );
 }
+
+/// A dialer that hands out the given connections in turn, then dials forever.
+fn queued_dialer(
+    conns: Vec<tokio::io::DuplexStream>,
+) -> (ours_mod_mux::client::Dialer, Arc<AtomicUsize>) {
+    let dialed = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&dialed);
+    let conns = Arc::new(std::sync::Mutex::new(conns.into_iter()));
+    let dialer: ours_mod_mux::client::Dialer = Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        let next = conns.lock().unwrap().next();
+        Box::pin(async move {
+            match next {
+                Some(conn) => Ok(ours_api::Stream::Boxed(Box::new(conn))),
+                None => std::future::pending().await,
+            }
+        })
+    });
+    (dialer, dialed)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dial_that_hangs_holds_up_no_stream_with_room() {
+    let (client_conn, _server_conn) = duplex(1 << 20);
+    let (dialer, dialed) = queued_dialer(vec![client_conn]);
+    let options = Options {
+        enabled: true,
+        protocol: "smux".into(),
+        max_streams: 1,
+        ..Options::default()
+    };
+    let client = Client::new(ClientConfig::new(options).unwrap(), dialer);
+    let destination = Destination::Domain("example.com".into(), 443);
+    let first = client
+        .connect_keeping(destination.clone(), true)
+        .await
+        .unwrap();
+    let hanging = tokio::spawn({
+        let client = Arc::clone(&client);
+        let destination = destination.clone();
+        async move { client.connect(destination).await.map(drop) }
+    });
+    while dialed.load(Ordering::SeqCst) < 2 {
+        tokio::task::yield_now().await;
+    }
+    drop(first);
+    tokio::time::timeout(Duration::from_secs(1), client.connect(destination))
+        .await
+        .expect("a stream with room on a session waits for no dial")
+        .unwrap();
+    let error = hanging.await.unwrap().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
+    client.reset();
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_idle_sessions_wakes_a_stream_waiting_for_room() {
+    let (first_conn, mut first_server) = duplex(1 << 20);
+    let (second_conn, _second_server) = duplex(1 << 20);
+    let (dialer, dialed) = queued_dialer(vec![first_conn, second_conn]);
+    let options = Options {
+        enabled: true,
+        protocol: "yamux".into(),
+        max_connections: 1,
+        ..Options::default()
+    };
+    let client = Client::new(ClientConfig::new(options).unwrap(), dialer);
+    let destination = Destination::Domain("example.com".into(), 443);
+    let first = client
+        .connect_keeping(destination.clone(), true)
+        .await
+        .unwrap();
+    // yamux GoAway, normal termination: the session takes no new stream.
+    first_server
+        .write_all(&[0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let waiting = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move { client.connect(destination).await.map(drop) }
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    drop(first);
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    client.close_idle();
+    tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .expect("the waiting stream opens a session in place of the closed one")
+        .unwrap()
+        .unwrap();
+    assert_eq!(dialed.load(Ordering::SeqCst), 2);
+    client.reset();
+}
