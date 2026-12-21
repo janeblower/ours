@@ -180,8 +180,8 @@ cargo build -p ours --release --no-default-features --features direct-outbound,s
 ## Лицензии для бинарного релиза
 
 Бинарь статически включает сторонние крейты, стандартную библиотеку Rust и (для `*-linux-musl`)
-musl; их лицензии (MIT, BSD, ISC, Apache-2.0 и др.) требуют прикладывать тексты к бинарю. Рядом с
-бинарём в архив релиза кладутся `LICENSE` и `THIRD-PARTY-LICENSES.txt`:
+musl; их лицензии (MIT, BSD, ISC, Apache-2.0 и др.) требуют прикладывать тексты к бинарю. Релиз несёт
+`LICENSE` и `THIRD-PARTY-LICENSES-<arch>.txt` рядом с бинарями, а `dist/install.sh` в конце называет оба:
 
 ```sh
 python3 dist/third-party-licenses.py --target x86_64-unknown-linux-musl -o THIRD-PARTY-LICENSES.txt \
@@ -189,7 +189,8 @@ python3 dist/third-party-licenses.py --target x86_64-unknown-linux-musl -o THIRD
 ```
 
 Без аргументов после `--` берутся features по умолчанию. Скрипт обходит обычные и build-зависимости
-`ours` для цели по `cargo metadata --locked` и пишет `NOTICE` и `LICENSES/` проекта, затем каждый
+`ours` для цели так, как их разрешает для этой сборки `cargo tree --locked` (`cargo metadata` добавил бы то,
+что включают dev-зависимости), и пишет `NOTICE` и `LICENSES/` проекта, затем каждый
 крейт: выражение лицензии, источник и файлы `LICENSE*`/`COPYING*`/`NOTICE*` из его пакета, а также
 вложенные из списка `NESTED` скрипта (лицензия самого jemalloc, части ring).
 Крейт вовсе без лицензии — ошибка (код 1). Задание `musl` в CI собирает файл и кладёт его в

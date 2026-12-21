@@ -221,3 +221,4 @@ if [ "$SERVICE" = y ]; then
 fi
 
 echo "Done. Installed $("$BIN" version 2>/dev/null | head -n 1)"
+echo "License: GPL-3.0-or-later, $URL/LICENSE; the third-party code in it: $URL/THIRD-PARTY-LICENSES-$ARCH.txt"
