@@ -11,7 +11,7 @@ use ours_api::{Destination, PacketConn};
 use ours_bufpool::{Buf, packet_buf};
 use ours_quic::{Connection, SendDatagramError};
 use tokio::io::AsyncReadExt;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::protocol::{self, Defragger, Message};
 
@@ -19,6 +19,8 @@ use crate::protocol::{self, Defragger, Message};
 const UDP_MTU: usize = 1200 - 3;
 /// Packets a flow holds unread before more are dropped.
 const QUEUE: usize = 64;
+/// Packets a connection has on their way over streams (`quic` mode) before more are dropped.
+const STREAMS: usize = 256;
 
 type Packet = (Vec<u8>, Destination);
 
@@ -28,9 +30,16 @@ struct State {
     defragger: Defragger,
 }
 
-/// The flows of a connection by session, and the fragments of packets still arriving.
-#[derive(Clone, Default)]
-pub(crate) struct Sessions(Arc<Mutex<State>>);
+/// The flows of a connection by session, the fragments of packets still arriving, and the
+/// packets still being sent over streams.
+#[derive(Clone)]
+pub(crate) struct Sessions(Arc<Mutex<State>>, Arc<Semaphore>);
+
+impl Default for Sessions {
+    fn default() -> Sessions {
+        Sessions(Arc::default(), Arc::new(Semaphore::new(STREAMS)))
+    }
+}
 
 impl Sessions {
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -150,9 +159,10 @@ impl Flow {
     }
 }
 
-/// Sends `bytes` on a unidirectional stream of its own.
-fn send_stream(connection: Connection, bytes: Vec<u8>) {
+/// Sends `bytes` on a unidirectional stream of its own, holding `permit` until it is sent.
+fn send_stream(connection: Connection, bytes: Vec<u8>, permit: Option<OwnedSemaphorePermit>) {
     ours_api::task::spawn(async move {
+        let _permit = permit;
         let Ok(mut stream) = connection.open_uni().await else {
             return;
         };
@@ -166,7 +176,11 @@ impl Drop for Flow {
     fn drop(&mut self) {
         self.sessions.lock().flows.remove(&self.session);
         if self.client && tokio::runtime::Handle::try_current().is_ok() {
-            send_stream(self.connection.clone(), protocol::dissociate(self.session));
+            send_stream(
+                self.connection.clone(),
+                protocol::dissociate(self.session),
+                None,
+            );
         }
     }
 }
@@ -200,7 +214,11 @@ impl PacketConn for Flow {
             data: packet.to_vec(),
         };
         if self.over_stream {
-            send_stream(self.connection.clone(), message.encode()?);
+            // A peer that takes no streams would otherwise hold a task per packet: drop it, as UDP.
+            let Ok(permit) = Arc::clone(&self.sessions.1).try_acquire_owned() else {
+                return Ok(());
+            };
+            send_stream(self.connection.clone(), message.encode()?, Some(permit));
             return Ok(());
         }
         match self.send_messages(&message, self.mtu)? {
@@ -216,5 +234,81 @@ impl PacketConn for Flow {
             },
             Err(error) => Err(io::Error::other(error)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use ours_quic::{Endpoint, TransportConfig, VarInt};
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    use super::*;
+
+    fn data(name: &str) -> Vec<u8> {
+        std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../system/tls/tests/data")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    /// A client's connection to a server that grants it no unidirectional streams.
+    async fn stingy() -> (Connection, Connection) {
+        let provider = Arc::new(ours_tls13::ring_provider());
+        let tls = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(&data("server.pem")).unwrap()],
+                PrivateKeyDer::from_pem_slice(&data("server.key")).unwrap(),
+            )
+            .unwrap();
+        let mut transport = TransportConfig::default();
+        transport.max_concurrent_uni_streams(VarInt::from_u32(0));
+        let server = Endpoint::server(
+            ours_quic::server_config(tls, Arc::new(transport)).unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_slice(&data("ca.pem")).unwrap())
+            .unwrap();
+        let tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let mut client = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(
+            ours_quic::client_config(tls, Arc::new(TransportConfig::default())).unwrap(),
+        );
+        let address = server.local_addr().unwrap();
+        let (connection, accepted) = tokio::join!(
+            async { client.connect(address, "example.com").unwrap().await },
+            async { server.accept().await.unwrap().await }
+        );
+        (connection.unwrap(), accepted.unwrap())
+    }
+
+    #[tokio::test]
+    async fn packets_over_streams_a_peer_does_not_take_are_dropped() {
+        let (connection, _server) = stingy().await;
+        let metrics = tokio::runtime::Handle::current().metrics();
+        let before = metrics.num_alive_tasks();
+        let mut flow = Flow::new(connection, Sessions::default(), 1, true, false);
+        let destination = Destination::Socket("127.0.0.1:53".parse().unwrap());
+        for _ in 0..STREAMS * 4 {
+            let mut packet = packet_buf(100);
+            packet.extend_from_slice(&[1; 100]).unwrap();
+            flow.send(packet, &destination).unwrap();
+        }
+        let waiting = metrics.num_alive_tasks() - before;
+        assert!(waiting <= STREAMS, "{waiting} tasks wait for a stream");
     }
 }
