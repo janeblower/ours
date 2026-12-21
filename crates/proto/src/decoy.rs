@@ -186,6 +186,7 @@ fn h2_config() -> ours_h2::Config {
         max_frame_size: 1 << 20,
         max_concurrent_streams: 250,
         max_header_list_size: (1 << 20) + 320,
+        ..ours_h2::Config::default()
     }
 }
 

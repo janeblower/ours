@@ -345,6 +345,36 @@ async fn the_server_answers_as_grpc_go_does() {
     .unwrap();
 }
 
+/// grpc-go writes its SETTINGS before reading anything and closes on a greeting that is not
+/// the HTTP/2 preface, with nothing more.
+#[tokio::test]
+async fn the_server_greets_and_closes_on_http1_as_grpc_go_does() {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let server = options::server(&Config::default(), &Setup::default()).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
+        let (mut c, s) = (c.unwrap(), Stream::Tcp(s.unwrap().0));
+        let accepted = tokio::spawn(async move {
+            server
+                .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                .await
+                .err()
+        });
+        let mut greeting = [0; 15];
+        c.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(greeting, [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0x40, 0]);
+        c.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(accepted.await.unwrap().is_some(), "HTTP/1 accepted");
+        let mut rest = Vec::new();
+        let _ = c.read_to_end(&mut rest).await;
+        assert!(rest.is_empty(), "after the greeting: {rest:?}");
+    })
+    .await
+    .unwrap();
+}
+
 /// A status other than OK in the server's trailers fails our client's read.
 #[tokio::test]
 async fn a_failed_status_fails_the_client() {
