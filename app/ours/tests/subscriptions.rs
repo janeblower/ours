@@ -370,3 +370,82 @@ route:
     drop(running);
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// A server that does not build fails the reload, not the servers before it: they stay in use,
+/// and in the cache file the next start reads.
+#[cfg(feature = "tuic-outbound")]
+#[test]
+fn servers_that_would_not_load_leave_the_ones_in_use() {
+    let target = echo();
+    let first = connect_proxy();
+    let content = Arc::new(Mutex::new(format!("http://{}#A\n", first.address)));
+    let mut panel = Some(panel(Arc::clone(&content)));
+    let directory =
+        std::env::temp_dir().join(format!("ours-subscriptions-bad-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let inbound: SocketAddr = format!("127.0.0.1:{}", ours_testkit::free_port())
+        .parse()
+        .unwrap();
+    let config = directory.join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "inbounds:
+  in:
+    mixed:
+      listen: {inbound}
+outbounds:
+  direct:
+    direct:
+subscriptions:
+  panel:
+    remote: http://{}/sub
+groups:
+  main:
+    members:
+      match: \"panel/*\"
+route:
+  final:
+    group: main
+cache:
+  path: {}
+",
+            panel.as_ref().unwrap().address,
+            directory.join("cache").display()
+        ),
+    )
+    .unwrap();
+    let api: SocketAddr = format!("127.0.0.1:{}", ours_testkit::free_port())
+        .parse()
+        .unwrap();
+    let running = Running::start(&config, api);
+    running.wait("the first download", |listed| {
+        listed.contains("\"panel/A\"")
+    });
+
+    content
+        .lock()
+        .unwrap()
+        .push_str("tuic://b831a48b30811:p@t.example:443#T\n");
+    running.request("POST", "/api/v1/subscriptions/update", "{}");
+    let listed = running.wait("the failed reload", |listed| {
+        listed.contains("invalid uuid")
+    });
+    assert!(
+        listed.contains("\"panel/A\"") && !listed.contains("\"panel/T\""),
+        "{listed}"
+    );
+    assert_alive(&mut tunnel(inbound, target.address));
+    drop(running);
+
+    panel.take();
+    std::thread::sleep(Duration::from_millis(50));
+    let running = Running::start(&config, api);
+    running.wait("the servers from the cache", |listed| {
+        listed.contains("\"panel/A\"")
+    });
+    assert_alive(&mut tunnel(inbound, target.address));
+    drop(running);
+    let _ = std::fs::remove_dir_all(&directory);
+}

@@ -818,14 +818,11 @@ async fn reload_subscriptions(
     runtime: &Runtime,
 ) -> Option<Config> {
     let started = Instant::now();
-    let result = async {
-        let loaded =
-            subscriptions::load(active).map_err(|error| error.located(active.as_bytes()))?;
-        let reloaded = instance
+    let result = subscriptions::reload(active, async |loaded| {
+        instance
             .reload(&loaded.config, modules::get(), runtime)
-            .await?;
-        Ok::<_, String>((reloaded, loaded))
-    }
+            .await
+    })
     .await;
     match result {
         Ok((reloaded, loaded)) => {

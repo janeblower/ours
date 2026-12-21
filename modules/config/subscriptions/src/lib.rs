@@ -14,6 +14,7 @@ mod json;
 pub mod runtime;
 #[cfg(feature = "runtime")]
 mod saved;
+#[cfg(feature = "runtime")]
 pub mod store;
 
 #[cfg(feature = "clash")]

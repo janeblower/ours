@@ -19,7 +19,7 @@ use ours_tls_options::{OutboundTLSOptions, Tls};
 use tokio::sync::{Notify, mpsc};
 use tracing::{info, warn};
 
-use crate::config::{Hwid, Imported, Reads, Source, Subscription, Subscriptions};
+use crate::config::{Hwid, Imported, Reads, Report, Servers, Source, Subscription, Subscriptions};
 use crate::saved::{SavedSubscription, load_subscription, save_subscription};
 use crate::store::{Held, Status, Store, find};
 
@@ -150,15 +150,39 @@ pub fn read(content: &[u8], supported: &dyn Fn(&str) -> bool) -> Result<Parsed, 
     Ok((servers, parsed.groups, parsed.format.to_string(), skipped))
 }
 
+/// Servers taken in that no configuration has loaded with yet: those before them stay, in the
+/// store and in the cache file, until a reload with these succeeds, so that a subscription which
+/// would not load can neither stop the reloads that follow nor the next start.
+#[derive(Clone, Debug)]
+pub struct Pending {
+    generation: u64,
+    servers: Vec<Imported>,
+    groups: Vec<crate::Group>,
+    format: String,
+    skipped: Vec<(String, String)>,
+    saved: Option<(CacheFileOptions, SavedSubscription)>,
+}
+
+fn save(name: &str, saved: Option<(CacheFileOptions, SavedSubscription)>) {
+    if let Some((cache, saved)) = saved
+        && let Err(error) = save_subscription(&cache, name, &saved)
+    {
+        warn!("subscription `{name}`: {error}");
+    }
+}
+
 /// Takes in content read or downloaded now, and with it what `update` sets. Says whether the
-/// servers changed; content that fails to read leaves the servers as they were.
+/// servers changed: then they wait, with `saved`, for a reload to take them; content that fails
+/// to read leaves the servers as they were.
 fn take_in(
     store: &Store,
     subscription: &Subscription,
     content: &[u8],
     now: SystemTime,
+    saved: Option<(CacheFileOptions, SavedSubscription)>,
     update: impl FnOnce(&mut Status),
 ) -> Result<bool, String> {
+    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let parsed = parse(content);
     let mut store = store.lock();
     let Some(held) = find(&mut store, subscription) else {
@@ -169,17 +193,120 @@ fn take_in(
             update(&mut held.status);
             held.status.updated = Some(now);
             held.status.error = None;
-            held.status.format = format;
-            held.status.skipped = skipped;
-            let changed = held.servers != servers || held.groups != groups;
-            held.servers = servers;
-            held.groups = groups;
-            Ok(changed)
+            if held.servers == servers && held.groups == groups {
+                held.pending = None;
+                held.status.format = format;
+                held.status.skipped = skipped;
+                drop(store);
+                save(&subscription.name, saved);
+                return Ok(false);
+            }
+            held.pending = Some(Pending {
+                generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                servers,
+                groups,
+                format,
+                skipped,
+                saved,
+            });
+            Ok(true)
         }
         Err(error) => {
             held.status.error = Some(error.clone());
             Err(error)
         }
+    }
+}
+
+/// What a reload for the subscriptions loads: the servers pending when it began, and the ones
+/// in use where none are.
+pub struct Trial {
+    store: Store,
+    tried: Vec<u64>,
+    reports: Mutex<Vec<(Subscription, Report)>>,
+}
+
+impl Trial {
+    fn tried<'a>(&self, held: &'a Held) -> Option<&'a Pending> {
+        held.pending
+            .as_ref()
+            .filter(|pending| self.tried.contains(&pending.generation))
+    }
+
+    /// What a load of the configuration reads the servers from, for `Decoders::with_held`.
+    pub fn reads(self: &Arc<Self>) -> Reads {
+        Reads(Arc::clone(self) as Arc<dyn Servers>)
+    }
+
+    /// Puts the tried servers in use, and in the cache file, if the configuration with them
+    /// loaded and runs; otherwise leaves them out, with `result`'s error.
+    pub fn settle(&self, result: Result<(), &str>) {
+        let mut saves = Vec::new();
+        {
+            let mut store = self.store.lock();
+            for (name, held) in store.iter_mut() {
+                for held in held {
+                    if self.tried(held).is_none() {
+                        continue;
+                    }
+                    let Some(pending) = held.pending.take() else {
+                        continue;
+                    };
+                    match result {
+                        Ok(()) => {
+                            held.servers = pending.servers;
+                            held.groups = pending.groups;
+                            held.status.format = pending.format;
+                            held.status.skipped = pending.skipped;
+                            saves.push((name.clone(), pending.saved));
+                        }
+                        Err(error) => held.status.error = Some(error.to_string()),
+                    }
+                }
+            }
+            if result.is_ok() {
+                let reports = std::mem::take(
+                    &mut *self
+                        .reports
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                );
+                for (subscription, report) in reports {
+                    if let Some(held) = find(&mut store, &subscription) {
+                        held.status.servers = report.servers;
+                        held.status.dropped = report.dropped;
+                    }
+                }
+            }
+        }
+        for (name, saved) in saves {
+            save(&name, saved);
+        }
+    }
+}
+
+impl Servers for Trial {
+    fn servers(&self, subscription: &Subscription) -> Option<Vec<Imported>> {
+        find(&mut self.store.lock(), subscription).map(|held| match self.tried(held) {
+            Some(pending) => pending.servers.clone(),
+            None => held.servers.clone(),
+        })
+    }
+
+    fn groups(&self, subscription: &Subscription) -> Vec<crate::Group> {
+        find(&mut self.store.lock(), subscription)
+            .map(|held| match self.tried(held) {
+                Some(pending) => pending.groups.clone(),
+                None => held.groups.clone(),
+            })
+            .unwrap_or_default()
+    }
+
+    fn report(&self, subscription: &Subscription, report: Report) {
+        self.reports
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((subscription.clone(), report));
     }
 }
 
@@ -421,6 +548,23 @@ impl Manager {
         Reads(Arc::new(self.store.clone()))
     }
 
+    /// What a reload for the subscriptions tries: the servers pending now.
+    pub fn trial(&self) -> Arc<Trial> {
+        let tried = self
+            .store
+            .lock()
+            .values()
+            .flatten()
+            .filter_map(|held| held.pending.as_ref())
+            .map(|pending| pending.generation)
+            .collect();
+        Arc::new(Trial {
+            store: self.store.clone(),
+            tried,
+            reports: Mutex::default(),
+        })
+    }
+
     /// What the subscriptions say about the loaded configuration, for the log.
     pub fn warnings(&self, subscriptions: &[Subscription]) -> Vec<String> {
         warnings(&self.store, subscriptions)
@@ -599,7 +743,14 @@ async fn follow(
                 match std::fs::read(path)
                     .map_err(|error| format!("read {path}: {error}"))
                     .and_then(|content| {
-                        take_in(&store, &subscription, &content, reach.clock.now(), |_| {})
+                        take_in(
+                            &store,
+                            &subscription,
+                            &content,
+                            reach.clock.now(),
+                            None,
+                            |_| {},
+                        )
                     }) {
                     Ok(true) => {
                         info!("subscription `{name}`: servers changed");
@@ -714,8 +865,8 @@ pub async fn get(
     })
 }
 
-/// Downloads a subscription and takes it in, saving it in the cache file. Says whether the
-/// servers changed.
+/// Downloads a subscription and takes it in, to be saved in the cache file once a configuration
+/// loads with it. Says whether the servers changed.
 async fn download(
     store: &Store,
     subscription: &Subscription,
@@ -757,24 +908,22 @@ async fn download(
         }
         return Ok(false);
     };
-    let changed = take_in(store, subscription, &content, now, |status| {
-        status.etag = downloaded.etag.clone();
-        status.last_modified = downloaded.last_modified.clone();
-        status.userinfo = downloaded.userinfo.clone();
-    })?;
-    if let Some(cache) = &reach.cache {
+    let saved = reach.cache.clone().map(|cache| {
         let saved = SavedSubscription {
-            content,
+            content: content.clone(),
             updated: now,
-            etag: downloaded.etag,
-            last_modified: downloaded.last_modified,
-            userinfo: downloaded.userinfo,
+            etag: downloaded.etag.clone(),
+            last_modified: downloaded.last_modified.clone(),
+            userinfo: downloaded.userinfo.clone(),
             url: url.clone(),
         };
-        if let Err(error) = save_subscription(cache, name, &saved) {
-            warn!("subscription `{name}`: {error}");
-        }
-    }
+        (cache, saved)
+    });
+    let changed = take_in(store, subscription, &content, now, saved, |status| {
+        status.etag = downloaded.etag;
+        status.last_modified = downloaded.last_modified;
+        status.userinfo = downloaded.userinfo;
+    })?;
     Ok(changed)
 }
 
@@ -847,5 +996,82 @@ mod tests {
             None,
             "adopted servers stay with the first manager"
         );
+    }
+
+    #[cfg(all(feature = "cache", feature = "links"))]
+    #[test]
+    fn servers_wait_for_a_configuration_that_loads_with_them() {
+        let directory =
+            std::env::temp_dir().join(format!("ours-pending-servers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("servers.txt");
+        std::fs::write(&path, "trojan://a@one.example:443#one\n").unwrap();
+        let subscription = Subscription {
+            name: "sub".to_string(),
+            source: Source::File(path.to_string_lossy().into_owned()),
+            update: Duration::from_secs(3600),
+            via: None,
+            headers: Vec::new(),
+            hwid: Hwid::None,
+        };
+        let cache = CacheFileOptions {
+            enabled: true,
+            path: directory.display().to_string(),
+            ..Default::default()
+        };
+        let manager = Manager::default();
+        assert!(manager.prime(&sections(&subscription)));
+        let names = |reads: Reads| -> Vec<String> {
+            let servers = reads.0.servers(&subscription).unwrap_or_default();
+            servers.into_iter().map(|server| server.name).collect()
+        };
+        let next = b"trojan://a@one.example:443#one\ntrojan://b@two.example:443#two\n";
+        let take = || {
+            let saved = SavedSubscription {
+                content: next.to_vec(),
+                updated: SystemTime::UNIX_EPOCH,
+                etag: String::new(),
+                last_modified: String::new(),
+                userinfo: String::new(),
+                url: "https://panel.example/sub".to_string(),
+            };
+            let now = SystemTime::UNIX_EPOCH;
+            take_in(
+                &manager.store,
+                &subscription,
+                next,
+                now,
+                Some((cache.clone(), saved)),
+                |_| {},
+            )
+        };
+
+        assert_eq!(take(), Ok(true));
+        assert_eq!(names(manager.reads()), ["one"], "taken in before a reload");
+        let trial = manager.trial();
+        assert_eq!(names(trial.reads()), ["one", "two"]);
+        trial.settle(Err("outbound `sub/two`: invalid"));
+        assert_eq!(
+            names(manager.reads()),
+            ["one"],
+            "kept after a failed reload"
+        );
+        assert_eq!(names(manager.trial().reads()), ["one"], "tried again");
+        assert!(
+            load_subscription(&cache, "sub").is_none(),
+            "saved before a reload succeeded"
+        );
+        let error = find(&mut manager.store.lock(), &subscription)
+            .and_then(|held| held.status.error.clone());
+        assert_eq!(error.as_deref(), Some("outbound `sub/two`: invalid"));
+
+        assert_eq!(take(), Ok(true));
+        let trial = manager.trial();
+        trial.settle(Ok(()));
+        assert_eq!(names(manager.reads()), ["one", "two"]);
+        assert_eq!(load_subscription(&cache, "sub").unwrap().content, next);
+        assert_eq!(take(), Ok(false), "the same servers again");
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }
