@@ -40,9 +40,15 @@ fi
 if [ "$PROXY" = ours ] && [ -z "${OURS_BIN:-}" ]; then
 	target=x86_64-unknown-linux-musl
 	cargo build -q -p ours --target $target
-	# cargo may be building into a shared CARGO_TARGET_DIR, so take the binary from there
-	# instead of assuming the checkout's own target/.
-	export OURS_BIN=${CARGO_TARGET_DIR:-$(cd ../.. && pwd)/target}/$target/debug/ours
+	# The target directory may come from Cargo's configuration, not only CARGO_TARGET_DIR.
+	target_dir=$(cargo metadata --format-version 1 --no-deps |
+		python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+	export OURS_BIN=$target_dir/$target/debug/ours
+fi
+# Docker would mount a missing file as an empty directory owned by root.
+if [ "$PROXY" = ours ] && [ ! -f "$OURS_BIN" ]; then
+	echo "FAIL no binary at $OURS_BIN" >&2
+	exit 1
 fi
 
 # Runs a command in a service: on <service> <command...>

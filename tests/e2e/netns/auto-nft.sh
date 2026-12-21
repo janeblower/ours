@@ -17,7 +17,8 @@ root=$(cd "$here/../../.." && pwd)
 if [ "${OURS_AUTO_NFT_INSIDE:-}" != 1 ]; then
 	if [ -z "${OURS_BIN:-}" ]; then
 		cargo build -q -p ours
-		OURS_BIN=${CARGO_TARGET_DIR:-$root/target}/debug/ours
+		OURS_BIN=$(cargo metadata --format-version 1 --no-deps |
+			python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')/debug/ours
 	fi
 	export OURS_BIN OURS_AUTO_NFT_INSIDE=1
 	exec unshare --user --map-root-user --net --mount --pid --fork --kill-child --mount-proc sh ${OURS_TRACE:+-x} "$0" "$@"
