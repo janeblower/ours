@@ -1278,7 +1278,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
         let direct = !self.kernel.as_ref().is_some_and(|kernel| kernel.rx)
             && self.pending_at == self.pending.len()
             && self.plain.is_empty()
-            && buf.len() >= 2 * (HEADER + MAX_CIPHERTEXT);
+            && buf.len() >= 2 * (HEADER + MAX_CIPHERTEXT)
+            // A plain read may have left more than `buf` holds: its own buffer is larger.
+            && self.incoming.end - self.incoming.start <= buf.len();
         if !direct {
             let mut read = ReadBuf::new(buf);
             ready!(Pin::new(&mut *self).poll_read(cx, &mut read))?;
@@ -1648,6 +1650,39 @@ mod tests {
         assert_eq!(got.len(), expected.len());
         assert!(got == expected, "plaintext differs");
         drop(writer.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn ranges_after_a_plain_read_that_left_more_than_the_buffer_holds() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let suite = SUITES[0];
+        let mut keys = Keys::new(suite, vec![1; suite.hash.len()]);
+        let mut wire = Vec::new();
+        keys.seal(APPLICATION_DATA, b"x", &mut wire);
+        let full = vec![9u8; MAX_PLAINTEXT];
+        for _ in 0..4 {
+            keys.seal(APPLICATION_DATA, &full, &mut wire);
+        }
+        let (io, mut peer) = tokio::io::duplex(1 << 20);
+        peer.write_all(&wire).await.unwrap();
+        let mut stream = TlsStream::new(io, Incoming::default(), done(false, MAX_PLAINTEXT));
+        let mut first = [0u8; 16];
+        assert_eq!(stream.read(&mut first).await.unwrap(), 1);
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut got = 0;
+        while got < 4 * MAX_PLAINTEXT {
+            let mut ranges = Vec::new();
+            let used =
+                std::future::poll_fn(|cx| stream.poll_read_ranges(cx, &mut buf, &mut ranges))
+                    .await
+                    .unwrap();
+            assert!(used > 0, "ended after {got} bytes");
+            for range in ranges {
+                assert!(buf[range.clone()].iter().all(|&b| b == 9));
+                got += range.len();
+            }
+        }
+        assert_eq!(got, 4 * MAX_PLAINTEXT);
     }
 
     #[tokio::test]
