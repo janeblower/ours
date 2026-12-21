@@ -476,7 +476,7 @@ impl<S> TlsStream<S> {
             plain: 0..0,
             pending: Vec::new(),
             pending_at: 0,
-            messages: done.pending,
+            messages: Vec::new(),
             outgoing: Vec::new(),
             batch: Batch::default(),
             zerocopy: None,
@@ -508,7 +508,6 @@ impl<S> TlsStream<S> {
             alpn,
             max_plaintext: MAX_PLAINTEXT,
             peer_limit: false,
-            pending: Vec::new(),
             verified: true,
         };
         let end = unfinished.len();
@@ -1484,7 +1483,6 @@ mod tests {
             alpn: None,
             max_plaintext,
             peer_limit,
-            pending: Vec::new(),
             verified: true,
         }
     }
