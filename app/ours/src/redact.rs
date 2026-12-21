@@ -28,6 +28,9 @@ fn secret(key: &str) -> bool {
             | "encryption"
             | "headers"
             | "hwid"
+            // A transport's path finds the server for a prober; a file's names its owner.
+            | "path"
+            | "service_name"
     ) || key.ends_with("_seed")
         || key.ends_with("_password")
 }
@@ -197,6 +200,7 @@ a:
   remote: https://panel.example.com/sub/LEAK10
   headers: {Authorization: Bearer LEAK11}
   hwid: LEAK12
+  transport: {xhttp: {path: /LEAK15}, grpc: {service_name: LEAK16}}
   sub:
     remote:
       url: https://panel.example.com/sub/LEAK13

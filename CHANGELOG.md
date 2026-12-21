@@ -41,6 +41,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   and blocks: `tls`, `dial`, an inbound's `listener`, `route.dial`, `quic`, `hop`, `obfs`,
   `encryption`, `idle_session`, the `xhttp` blocks, a rule's `options`, a group's `members` and a
   DNS server's `dial`.
+- `ours check --view` hides every `path` (of a transport or a file) and gRPC `service_name` unless
+  `--secrets` is given: a transport's path lets a prober find the server.
 
 ### Fixed
 
