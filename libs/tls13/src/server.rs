@@ -18,7 +18,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::codec::{Reader, Truncated, handshake};
 use super::conn::{Incoming, TlsStream};
-use super::handshake::Done;
+use super::handshake::{Done, application_secrets, handshake_secrets};
 use super::kx::{self, MLKEM768_CIPHERTEXT, MLKEM768_ENCAPSULATION_KEY, X25519, X25519MLKEM768};
 use super::reality;
 use super::record::{
@@ -520,14 +520,8 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
     transcript.add(message);
     transcript.add(&server_hello);
     let hash = suite.hash;
-    let zeros = vec![0; hash.len()];
-    let early = hash.extract(&[], &zeros);
-    let derived = hash.derive_secret(&early, "derived", &hash.hash(&[]));
-    let handshake_secret = hash.extract(&derived, &shared);
-    let client_secret =
-        hash.derive_secret(&handshake_secret, "c hs traffic", &transcript.current());
-    let server_secret =
-        hash.derive_secret(&handshake_secret, "s hs traffic", &transcript.current());
+    let (handshake_secret, client_secret, server_secret) =
+        handshake_secrets(hash, &shared, &transcript.current());
     let mut handshake_write = Keys::new(suite, server_secret.clone());
     let mut read = Keys::new(suite, client_secret.clone());
 
@@ -586,10 +580,8 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
         handshake_write.seal_padded(HANDSHAKE, plaintext, padding, &mut out);
     }
     let server_finished = transcript.current();
-    let derived = hash.derive_secret(&handshake_secret, "derived", &hash.hash(&[]));
-    let master = hash.extract(&derived, &zeros);
-    let client_application = hash.derive_secret(&master, "c ap traffic", &server_finished);
-    let server_application = hash.derive_secret(&master, "s ap traffic", &server_finished);
+    let (_, client_application, server_application) =
+        application_secrets(hash, &handshake_secret, &server_finished);
     let mut write = Keys::new(suite, server_application);
     if let Some(length) = site.ticket {
         // Go's stand-in for the site's ticket, sent once its keys are the application ones: an
