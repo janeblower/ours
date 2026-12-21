@@ -69,10 +69,12 @@ impl Masquerade {
             "string" => {
                 let options = &masquerade.string_options;
                 Ok(Masquerade::Fixed {
-                    status: if options.status_code == 0 {
-                        "200".to_string()
-                    } else {
-                        options.status_code.to_string()
+                    status: match options.status_code {
+                        0 => "200".to_string(),
+                        code @ 100..=599 => code.to_string(),
+                        code => {
+                            return Err(format!("masquerade: status_code {code} is not 100–599"));
+                        }
                     },
                     headers: options
                         .headers

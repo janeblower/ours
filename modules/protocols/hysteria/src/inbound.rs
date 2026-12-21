@@ -67,8 +67,8 @@ pub fn build(
     let tls_block = blocks.get::<ours_tls_options::InboundTLSOptions>("tls");
     let tls_options = tls_block.ok_or("a `tls` block is required")?;
     let tls = ours_quic::tls::Factory::of(services)?.server(tls_options, &[crate::ALPN])?;
-    let send_bps = crate::rate(options.up.as_ref(), options.up_mbps);
-    let receive_bps = crate::rate(options.down.as_ref(), options.down_mbps);
+    let send_bps = crate::rate(options.up.as_ref(), "up_mbps", options.up_mbps)?;
+    let receive_bps = crate::rate(options.down.as_ref(), "down_mbps", options.down_mbps)?;
     if send_bps == 0 {
         return Err("missing upload speed configuration".to_string());
     }

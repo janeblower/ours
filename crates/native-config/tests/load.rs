@@ -404,6 +404,11 @@ fn protocol_fields_that_go_together_are_blocks() {
         error.contains("obfs: the kind is the key, no `type`"),
         "{error}"
     );
+    let error = load_text(&with(&format!(
+        "{hysteria2}      obfs:\n        salamander:\n          password: o\n          pasword: o\n"
+    )))
+    .unwrap_err();
+    assert!(error.contains("pasword"), "{error}");
 
     let shadowsocks = "    shadowsocks:\n      server: a.example:8388\n      method: aes-128-gcm\n      password: p\n";
     load_text(&with(&format!(

@@ -57,6 +57,10 @@ pub struct Hysteria2ObfsGecko {
     pub max_packet_size: i64,
 }
 
+/// What salamander has beside its password: nothing, so any other key is a typo.
+#[derive(Options, Default)]
+struct NoOptions {}
+
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 #[config(no_decode, no_encode)]
 pub struct Hysteria2Obfs {
@@ -72,8 +76,7 @@ impl Decode for Hysteria2Obfs {
         let node = &typed_by_key(node)?;
         cx.with_disallow(false, |cx| decode_struct(self, node, cx))?;
         match self.type_name.as_str() {
-            // Nothing else is decoded, so unknown keys pass unnoticed.
-            "salamander" => Ok(()),
+            "salamander" => typed::decode_excluded::<Hysteria2Obfs, _>(&mut NoOptions {}, node, cx),
             "gecko" => {
                 typed::decode_excluded::<Hysteria2Obfs, _>(&mut self.gecko_options, node, cx)
             }

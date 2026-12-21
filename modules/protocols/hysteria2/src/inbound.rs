@@ -18,9 +18,9 @@ use ours_quic::{Connection, RecvStream, SendStream};
 use ours_quinn_ext::{BiStream, h3, varint};
 use tracing::{debug, error, info};
 
+use crate::HANDSHAKE_TIMEOUT;
 use crate::masquerade::Masquerade;
 use crate::protocol::{self, Codec};
-use crate::{HANDSHAKE_TIMEOUT, MBPS};
 
 const TYPE: &str = "hysteria2";
 /// How many requests of one connection the masquerade answers at a time; the others wait. A
@@ -90,8 +90,8 @@ pub fn build(
         settings: Arc::new(Settings {
             tag: tag.into(),
             users: Users::new(users_of(options)),
-            send_bps: u64::try_from(options.up_mbps).unwrap_or(0) * MBPS,
-            receive_bps: u64::try_from(options.down_mbps).unwrap_or(0) * MBPS,
+            send_bps: crate::bps("up_mbps", options.up_mbps)?,
+            receive_bps: crate::bps("down_mbps", options.down_mbps)?,
             ignore_client_bandwidth: options.ignore_client_bandwidth,
             masquerade: Masquerade::new(options, services)?,
             clock: ours_config::options::clock(services),
