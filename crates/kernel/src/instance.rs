@@ -861,6 +861,14 @@ fn check_outbound_dependencies(graph: &Graph) -> Result<(), String> {
                         component.id.tag, reference.tag
                     ));
                 }
+                // A tag does not resolve to its own inbound, so a `detour` to itself lands here.
+                RefKind::Inbound
+                    if component.id.kind == ComponentKind::Inbound
+                        && reference.tag == component.id.tag =>
+                {
+                    let tag = &component.id.tag;
+                    return Err(format!("circular inbound detour: {tag} -> {tag}"));
+                }
                 // An inbound named in a rule or a `detour` that is not there would never match:
                 // a typo, not a rule that is off.
                 RefKind::Inbound => {
