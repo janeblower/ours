@@ -294,7 +294,7 @@ async fn the_client_opens_a_session_and_frames_the_request() {
         request.destination
     });
     let shared_conn = Arc::new(tokio::sync::Mutex::new(Some(client_conn)));
-    let dialer: ours_mod_mux::client::Dialer = Arc::new(move || {
+    let dialer: ours_mod_mux::client::Dialer = Arc::new(move |_| {
         counter.fetch_add(1, Ordering::SeqCst);
         let shared_conn = Arc::clone(&shared_conn);
         Box::pin(async move {
@@ -309,7 +309,7 @@ async fn the_client_opens_a_session_and_frames_the_request() {
     };
     let client = Client::new(ClientConfig::new(options).unwrap(), dialer);
     let destination = Destination::Domain("example.com".into(), 443);
-    let mut stream = client.connect(destination.clone()).await.unwrap();
+    let mut stream = client.connect(&to(destination.clone())).await.unwrap();
     stream.write_all(b"through the pool").await.unwrap();
     let mut echoed = vec![0u8; 16];
     stream.read_exact(&mut echoed).await.unwrap();
@@ -651,7 +651,7 @@ fn dialer_over(
     let shared = Arc::new(tokio::sync::Mutex::new(conns));
     let dialed = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&dialed);
-    let dialer: ours_mod_mux::client::Dialer = Arc::new(move || {
+    let dialer: ours_mod_mux::client::Dialer = Arc::new(move |_| {
         counter.fetch_add(1, Ordering::SeqCst);
         let shared = Arc::clone(&shared);
         Box::pin(async move {
@@ -728,7 +728,7 @@ async fn a_closed_stream_returns_its_place_in_the_pool() {
     let destination = Destination::Domain("example.com".into(), 443);
     let mut streams = Vec::new();
     for _ in 0..3 {
-        streams.push(client.connect(destination.clone()).await.unwrap());
+        streams.push(client.connect(&to(destination.clone())).await.unwrap());
     }
     assert_eq!(client.num_streams(), 3);
     assert_eq!(
@@ -758,7 +758,7 @@ async fn close_idle_closes_a_session_that_emptied() {
     };
     let client = Client::new(config, dialer);
     let stream = client
-        .connect(Destination::Domain("example.com".into(), 443))
+        .connect(&to(Destination::Domain("example.com".into(), 443)))
         .await
         .unwrap();
     drop(stream);
@@ -890,7 +890,7 @@ async fn mux_reserves_pending_dials() {
     let dial = {
         let calls = Arc::clone(&calls);
         let peers = Arc::clone(&peers);
-        Arc::new(move || {
+        Arc::new(move |_: &ours_api::Metadata| {
             let calls = Arc::clone(&calls);
             let peers = Arc::clone(&peers);
             Box::pin(async move {
@@ -917,11 +917,23 @@ async fn mux_reserves_pending_dials() {
         .parse::<std::net::SocketAddr>()
         .unwrap()
         .into();
-    let (a, b) = tokio::join!(client.connect(dst.clone()), client.connect(dst));
+    let dst = to(dst);
+    let (a, b) = tokio::join!(client.connect(&dst), client.connect(&dst));
     assert!(a.is_ok() && b.is_ok());
     assert_eq!(
         calls.load(std::sync::atomic::Ordering::SeqCst),
         1,
         "max_connections=1 must include in-progress dials"
     );
+}
+
+/// A connection to `destination`, as the outbound hands it to the client.
+fn to(destination: Destination) -> ours_api::Metadata {
+    ours_api::Metadata::new(
+        "test".into(),
+        "test",
+        ours_api::Network::Tcp,
+        "127.0.0.1:1".parse().unwrap(),
+        destination,
+    )
 }

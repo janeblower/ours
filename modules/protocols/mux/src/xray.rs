@@ -185,20 +185,21 @@ impl Pool {
         })
     }
 
-    pub async fn connect(&self, destination: Destination) -> io::Result<Session> {
-        self.open(NETWORK_TCP, destination).await
+    pub async fn connect(&self, metadata: &ours_api::Metadata) -> io::Result<Session> {
+        self.open(NETWORK_TCP, metadata).await
     }
 
-    pub async fn connect_packet(&self, destination: Destination) -> io::Result<PacketSession> {
-        let session = self.open(NETWORK_UDP, destination.clone()).await?;
+    pub async fn connect_packet(&self, metadata: &ours_api::Metadata) -> io::Result<PacketSession> {
+        let session = self.open(NETWORK_UDP, metadata).await?;
         Ok(PacketSession {
             session,
             queued: Arc::new(AtomicUsize::new(0)),
-            destination,
+            destination: metadata.destination.clone(),
         })
     }
 
-    async fn open(&self, network: u8, destination: Destination) -> io::Result<Session> {
+    async fn open(&self, network: u8, metadata: &ours_api::Metadata) -> io::Result<Session> {
+        let destination = metadata.destination.clone();
         let _opening = self.opening.lock().await;
         let worker = {
             let mut workers = lock(&self.workers);
@@ -211,7 +212,7 @@ impl Pool {
         let worker = match worker {
             Some(worker) => worker,
             None => {
-                let worker = start(Box::new((self.dial)().await?));
+                let worker = start(Box::new((self.dial)(metadata).await?));
                 lock(&self.workers).push(Arc::clone(&worker));
                 worker
             }
@@ -569,8 +570,6 @@ impl PacketConn for PacketSession {
     }
 }
 
-tokio::task_local! { static DIAL_METADATA: ours_api::Metadata; }
-
 /// Puts `base` behind Xray's mux; `tcp` and `udp` say what the outbound carries.
 pub fn wrap(
     base: Arc<dyn ours_api::Outbound>,
@@ -580,12 +579,10 @@ pub fn wrap(
 ) -> Result<Arc<dyn ours_api::Outbound>, String> {
     let options = config.options()?;
     let dial_base = Arc::clone(&base);
-    let dial: Dialer = Arc::new(move || {
+    let dial: Dialer = Arc::new(move |metadata| {
         let base = Arc::clone(&dial_base);
+        let mut metadata = metadata.clone();
         Box::pin(async move {
-            let mut metadata = DIAL_METADATA
-                .try_with(Clone::clone)
-                .map_err(io::Error::other)?;
             metadata.network = ours_api::Network::Tcp;
             metadata.destination = Destination::Domain(crate::cool::DESTINATION.into(), PORT);
             metadata.learn().resolved.clear();
@@ -650,9 +647,7 @@ impl ours_api::Outbound for XrayMux {
             let Some(pool) = &self.tcp_pool else {
                 return self.base.connect_stream(metadata).await;
             };
-            let session = DIAL_METADATA
-                .scope(metadata.clone(), pool.connect(metadata.destination.clone()))
-                .await?;
+            let session = pool.connect(metadata).await?;
             Ok(ours_api::Stream::Boxed(Box::new(session)))
         })
     }
@@ -679,12 +674,7 @@ impl ours_api::Outbound for XrayMux {
                 (Some(pool), false, _) | (Some(pool), true, Udp443::Allow) => pool,
                 _ => return self.base.connect_packet(metadata).await,
             };
-            let flow = DIAL_METADATA
-                .scope(
-                    metadata.clone(),
-                    pool.connect_packet(metadata.destination.clone()),
-                )
-                .await?;
+            let flow = pool.connect_packet(metadata).await?;
             Ok(Box::new(flow) as Box<dyn PacketConn>)
         })
     }
@@ -697,6 +687,16 @@ impl ours_api::Outbound for XrayMux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn to(destination: Destination) -> ours_api::Metadata {
+        ours_api::Metadata::new(
+            "test".into(),
+            "test",
+            ours_api::Network::Tcp,
+            "127.0.0.1:1".parse().unwrap(),
+            destination,
+        )
+    }
 
     #[test]
     fn options_follow_xray() {
@@ -771,7 +771,7 @@ mod tests {
     }
 
     fn pool(concurrency: usize, dials: Arc<AtomicUsize>) -> Arc<Pool> {
-        let dial: Dialer = Arc::new(move || {
+        let dial: Dialer = Arc::new(move |_| {
             dials.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 let (client, server) = tokio::io::duplex(1 << 16);
@@ -787,13 +787,13 @@ mod tests {
         for send_end in [true, false] {
             let (client, mut peer) = tokio::io::duplex(64);
             let client = Mutex::new(Some(client));
-            let dial: Dialer = Arc::new(move || {
+            let dial: Dialer = Arc::new(move |_| {
                 let client = client.lock().unwrap().take().unwrap();
                 Box::pin(async { Ok(ours_api::Stream::Boxed(Box::new(client))) })
             });
             let pool = Pool::new(dial, 1);
             let mut session = pool
-                .connect(Destination::Socket("127.0.0.1:80".parse().unwrap()))
+                .connect(&to(Destination::Socket("127.0.0.1:80".parse().unwrap())))
                 .await
                 .unwrap();
             session.write_all(b"request").await.unwrap();
@@ -825,7 +825,7 @@ mod tests {
         let destination = Destination::Socket("127.0.0.1:80".parse().unwrap());
         let mut sessions = Vec::new();
         for index in 0..3u8 {
-            let mut session = pool.connect(destination.clone()).await.unwrap();
+            let mut session = pool.connect(&to(destination.clone())).await.unwrap();
             let data = vec![index; 20_000];
             session.write_all(&data).await.unwrap();
             let mut back = vec![0u8; data.len()];
@@ -835,7 +835,7 @@ mod tests {
         }
         assert_eq!(dials.load(Ordering::SeqCst), 2);
         drop(sessions);
-        let mut session = pool.connect(destination).await.unwrap();
+        let mut session = pool.connect(&to(destination)).await.unwrap();
         session.write_all(b"again").await.unwrap();
         let mut back = [0u8; 5];
         session.read_exact(&mut back).await.unwrap();
@@ -851,7 +851,7 @@ mod tests {
         let pool = pool(4, Arc::new(AtomicUsize::new(0)));
         let first = Destination::Socket("127.0.0.1:53".parse().unwrap());
         let other = Destination::Socket("10.0.0.1:5353".parse().unwrap());
-        let mut flow = pool.connect_packet(first.clone()).await.unwrap();
+        let mut flow = pool.connect_packet(&to(first.clone())).await.unwrap();
         for to in [&first, &other, &first] {
             let mut packet = packet_buf(3);
             packet.extend_from_slice(b"abc").unwrap();
