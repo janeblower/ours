@@ -57,12 +57,13 @@ pub struct RealityServer {
 /// What an accepted connection turned out to be.
 pub enum Accepted<S> {
     Authenticated(Box<TlsStream<S>>, String),
-    /// Passed through to the site, now over; why the client was not taken for one of this server.
+    /// Passed through to the site in a task of its own; why the client was not taken for one of
+    /// this server.
     Forwarded(String),
 }
 
 impl RealityServer {
-    pub async fn accept<S: AsyncRead + AsyncWrite + Unpin + Send>(
+    pub async fn accept<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         &self,
         mut client: S,
         timeout: Duration,
@@ -80,11 +81,16 @@ impl RealityServer {
             .await
             .unwrap_or(Ok(None))?;
         let Some((message, hello)) = hello else {
-            return forward(client, site, &[], "no TLS ClientHello".into()).await;
+            return Ok(forward(
+                client,
+                site,
+                Vec::new(),
+                "no TLS ClientHello".into(),
+            ));
         };
         let auth = match self.authenticate(&message, &hello) {
             Ok(auth) => auth,
-            Err(why) => return forward(client, site, &[], why).await,
+            Err(why) => return Ok(forward(client, site, Vec::new(), why)),
         };
 
         let mut saved = Vec::new();
@@ -92,13 +98,12 @@ impl RealityServer {
             .await
             .unwrap_or(Ok(None))?;
         let Some(site_answer) = learned else {
-            return forward(
+            return Ok(forward(
                 client,
                 site,
-                &saved,
+                saved,
                 "the site did not answer with TLS 1.3".into(),
-            )
-            .await;
+            ));
         };
         let server_name = hello.server_name.clone();
         let stream = tokio::time::timeout(
@@ -188,18 +193,20 @@ impl RealityServer {
 }
 
 /// Passes the connection through to the site, after what the site already sent, until either
-/// side is done.
-async fn forward<S: AsyncRead + AsyncWrite + Unpin>(
+/// side is done: in a task of its own, as Xray does, so that the caller's handshake deadline
+/// does not cut a visitor of the site short.
+fn forward<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     mut client: S,
     mut site: Box<dyn Site>,
-    saved: &[u8],
+    saved: Vec<u8>,
     why: String,
-) -> io::Result<Accepted<S>> {
-    if !saved.is_empty() {
-        client.write_all(saved).await?;
-    }
-    let _ = tokio::io::copy_bidirectional(&mut client, &mut site).await;
-    Ok(Accepted::Forwarded(why))
+) -> Accepted<S> {
+    tokio::spawn(async move {
+        if client.write_all(&saved).await.is_ok() {
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut site).await;
+        }
+    });
+    Accepted::Forwarded(why)
 }
 
 pub(crate) struct ClientHello {
@@ -697,6 +704,45 @@ mod tests {
         crate::hostile::hostile_inputs(&records, |records| {
             parse_records(records);
         });
+    }
+
+    /// A visitor that is not a client of this server stays with the site past the handshake:
+    /// `accept` hands it over and returns.
+    #[tokio::test]
+    async fn a_forwarded_visitor_outlives_accept() {
+        let server = RealityServer {
+            private_key: StaticSecret::from([7; 32]),
+            short_ids: HashSet::new(),
+            max_time_difference: Duration::ZERO,
+            clock: crate::verify::Clock::default(),
+            server_names: HashSet::new(),
+            dest: ("example.com".into(), 443),
+            dial: Arc::new(|_, _| {
+                Box::pin(async {
+                    let (site, mut echo) = tokio::io::duplex(1024);
+                    tokio::spawn(async move {
+                        let (mut read, mut write) = tokio::io::split(&mut echo);
+                        let _ = tokio::io::copy(&mut read, &mut write).await;
+                    });
+                    Ok(Box::new(site) as Box<dyn Site>)
+                })
+            }),
+            mldsa65: None,
+        };
+        let (mut visitor, theirs) = tokio::io::duplex(1024);
+        visitor.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        let accepted = tokio::time::timeout(
+            Duration::from_secs(5),
+            server.accept(theirs, Duration::from_millis(10)),
+        )
+        .await
+        .expect("accept returns while the visitor is with the site");
+        assert!(matches!(accepted, Ok(Accepted::Forwarded(_))));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        visitor.write_all(b"later").await.unwrap();
+        let mut echoed = vec![0; 23];
+        visitor.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(echoed, b"GET / HTTP/1.1\r\n\r\nlater");
     }
 
     #[tokio::test]
