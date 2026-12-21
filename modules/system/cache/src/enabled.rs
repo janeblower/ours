@@ -20,8 +20,10 @@ use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, Weak};
+use std::thread::JoinHandle;
 use std::time::{Duration, UNIX_EPOCH};
 
 use ours_api::cache::{Cache, Journal, SavedRuleSet, Snapshot, Store};
@@ -90,6 +92,22 @@ fn decode_rule_set(bytes: &[u8]) -> Option<SavedRuleSet> {
     })
 }
 
+impl Drop for CacheFile {
+    fn drop(&mut self) {
+        if !(self.created && *self.discarded.get_mut()) {
+            return;
+        }
+        // The writer renames journals into the directory: it stops before the directory goes.
+        self.flusher = mpsc::channel().0;
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+        if let Err(error) = fs::remove_dir_all(&self.root) {
+            warn!("remove cache directory {}: {error}", self.root.display());
+        }
+    }
+}
+
 /// The directory's lock: one process at a time writes there.
 struct Lock {
     root: PathBuf,
@@ -106,7 +124,12 @@ pub struct CacheFile {
     journals: Arc<Mutex<Vec<Weak<Written>>>>,
     preferences: Arc<preferences::Preferences>,
     /// Dropping it stops the thread that writes the journals out.
-    _flusher: mpsc::Sender<()>,
+    flusher: mpsc::Sender<()>,
+    writer: Option<JoinHandle<()>>,
+    /// The directory did not exist before this cache file: a configuration that never ran
+    /// takes it away again.
+    created: bool,
+    discarded: AtomicBool,
 }
 
 /// `name` as one file name: letters, digits, `-`, `_` and `.` (but not first) stay, the rest
@@ -131,7 +154,9 @@ fn file_name(name: &str) -> String {
     }
 }
 
-fn lock(root: &Path) -> Result<Lock, String> {
+/// Locks `root`, and says whether it had to be created.
+fn lock(root: &Path) -> Result<(Lock, bool), String> {
+    let mut created = false;
     match fs::metadata(root) {
         Ok(metadata) if !metadata.is_dir() => {
             return Err(format!(
@@ -140,17 +165,23 @@ fn lock(root: &Path) -> Result<Lock, String> {
             ));
         }
         Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir_all(root)
-            .map_err(|error| format!("create cache directory {}: {error}", root.display()))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(root)
+                .map_err(|error| format!("create cache directory {}: {error}", root.display()))?;
+            created = true;
+        }
         Err(error) => return Err(format!("cache file {}: {error}", root.display())),
     }
     let path = root.join("lock");
     let file = File::create(&path).map_err(|error| format!("open {}: {error}", path.display()))?;
     match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(Lock {
-            root: root.to_path_buf(),
-            _file: file,
-        }),
+        Ok(()) => Ok((
+            Lock {
+                root: root.to_path_buf(),
+                _file: file,
+            },
+            created,
+        )),
         Err(rustix::io::Errno::WOULDBLOCK) => Err(format!(
             "cache file {}: used by another process",
             root.display()
@@ -173,9 +204,12 @@ impl CacheFile {
         };
         let root =
             std::path::absolute(path).map_err(|error| format!("cache file {path}: {error}"))?;
-        let lock = match previous.filter(|previous| previous.lock.root == root) {
-            Some(previous) => Arc::clone(&previous.lock),
-            None => Arc::new(lock(&root)?),
+        let (lock, created) = match previous.filter(|previous| previous.lock.root == root) {
+            Some(previous) => (Arc::clone(&previous.lock), false),
+            None => {
+                let (lock, created) = lock(&root)?;
+                (Arc::new(lock), created)
+            }
         };
         let scope = root.join(if options.cache_id.is_empty() {
             "default".to_string()
@@ -210,7 +244,7 @@ impl CacheFile {
         } else {
             interval
         };
-        std::thread::Builder::new()
+        let writer = std::thread::Builder::new()
             .name("cache-file".to_string())
             .spawn(move || {
                 loop {
@@ -234,7 +268,10 @@ impl CacheFile {
             immediate: interval.is_zero(),
             journals,
             preferences,
-            _flusher: flusher,
+            flusher,
+            writer: Some(writer),
+            created,
+            discarded: AtomicBool::new(false),
         });
         if let Some(journal) = built.preferences.journal.get() {
             ours_api::lock(&built.journals).push(Arc::downgrade(journal));
@@ -250,6 +287,11 @@ impl CacheFile {
             }
         }
         Ok(built)
+    }
+
+    /// The configuration that opened it will not run: what it created goes once it is dropped.
+    pub fn discard(&self) {
+        self.discarded.store(true, Ordering::Relaxed);
     }
 
     pub fn options(&self) -> &CacheFileOptions {
