@@ -70,8 +70,10 @@ struct Half {
     received: Mutex<Received>,
     /// The session's read loop waits here for the stream to be read.
     room: Notify,
-    /// The stream is no longer the session's: it ended at either side.
+    /// The stream is no longer the session's: it ended at both sides, failed or was dropped.
     released: AtomicBool,
+    /// This side shut the stream down and sent its FIN.
+    shut: AtomicBool,
 }
 
 impl Half {
@@ -81,6 +83,7 @@ impl Half {
             received: Mutex::default(),
             room: Notify::new(),
             released: AtomicBool::new(false),
+            shut: AtomicBool::new(false),
         })
     }
 }
@@ -482,7 +485,9 @@ async fn read_frames(
                 let half = lock(&shared.streams).get(&id).cloned();
                 if let Some(half) = half {
                     finish(&half, End::Finished);
-                    shared.release(&half, false);
+                    if half.shut.load(Ordering::Acquire) {
+                        shared.release(&half, false);
+                    }
                 }
             }
             WASTE => drop(payload(conn, length).await?),
@@ -582,8 +587,9 @@ async fn deliver(half: &Half, data: Bytes) {
     }
 }
 
-/// A stream of a session. It has no half-close: a shutdown ends both directions, as sing-box
-/// closes a destination that cannot close its write side alone.
+/// A stream of a session. AnyTLS has no half-close: the reference takes a FIN for the end of
+/// both ways. A shutdown still sends FIN at once and reads on, and data goes out after the
+/// peer's FIN, so between two ours ends the other way goes on.
 pub struct Stream {
     half: Arc<Half>,
     session: Arc<Shared>,
@@ -611,7 +617,8 @@ impl Drop for Stream {
             received.bytes = 0;
         }
         self.half.room.notify_one();
-        self.session.release(&self.half, true);
+        let told = self.half.shut.load(Ordering::Acquire);
+        self.session.release(&self.half, !told);
     }
 }
 
@@ -649,7 +656,10 @@ impl Stream {
         cx: &mut Context<'_>,
         packet: impl FnOnce() -> Bytes,
     ) -> Poll<io::Result<()>> {
-        if self.half.released.load(Ordering::Acquire) || self.session.is_closed() {
+        if self.half.released.load(Ordering::Acquire)
+            || self.half.shut.load(Ordering::Acquire)
+            || self.session.is_closed()
+        {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
         let mut queue = lock(&self.session.queue);
@@ -696,8 +706,15 @@ impl AsyncWrite for Stream {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        finish(&self.half, End::Finished);
-        self.session.release(&self.half, true);
+        if self.half.shut.swap(true, Ordering::AcqRel) {
+            return Poll::Ready(Ok(()));
+        }
+        let ended = lock(&self.half.received).end.is_some();
+        if ended {
+            self.session.release(&self.half, true);
+        } else if !self.half.released.load(Ordering::Acquire) && !self.session.is_closed() {
+            self.session.enqueue(frame(FIN, self.half.id, &[]));
+        }
         Poll::Ready(Ok(()))
     }
 }

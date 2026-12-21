@@ -49,4 +49,5 @@ The fields of `ws`, `grpc`, `http`, `httpupgrade` match the reference's `option/
 | What | Status | Where | Verdict |
 |---|---|---|---|
 | `smux`, `yamux`, `h2mux` | present | `modules/protocols/mux` | — |
+| Half-close in `smux` and `anytls` | **beyond the reference**: the protocols have none, the reference takes a FIN for the end of both ways. Ours sends FIN at a shutdown and reads on, and writes after the peer's FIN: between two ours ends each way goes on after the other ended; with the reference the other way ends as before | `modules/protocols/mux/src/smux.rs`, `modules/protocols/anytls/src/session.rs` | — |
 | `mux` for vmess | **no** | see [protocols.md](protocols.md) | missing: together with vmess |
