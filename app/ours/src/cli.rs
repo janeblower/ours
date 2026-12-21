@@ -22,7 +22,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
       --secrets       with --view: keep them
       --fetch         download the subscriptions and print what they hold"),
     ("explain", "Show where a connection or a DNS query would go", "ours explain --inbound <tag> --destination <host:port> [--network tcp|udp] [--source <ip:port>]
-             [--protocol <name>] [--domain <name>] [--client <name>]
+             [--protocol <name>] [--domain <name>] [--client <name>] [--user <name>]
+             [--resolved <ip>[,<ip>...]]
 ours explain --dns <domain> [--type A|AAAA|<type>] [--inbound <tag>] [--source <ip:port>]"),
     ("format", "Check the configuration and tidy its whitespace", "ours format [config.yaml | -c config.yaml] [-w]
 

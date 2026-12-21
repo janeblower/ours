@@ -126,6 +126,8 @@ ours explain -c config.yaml --inbound local --destination example.com:443 --prot
 | `--protocol <имя>` | Что нашёл бы сниффинг: `tls`, `http`, `quic`, `dns`, `stun`, `bittorrent`, `dtls`, `ssh`, `rdp`, `ntp` |
 | `--domain <имя>` | Домен, который нашёл бы сниффинг |
 | `--client <имя>` | Клиент, который нашёл бы сниффинг |
+| `--user <имя>` | Пользователь, которого аутентифицировал вход, для `auth_user` |
+| `--resolved <ip>[,<ip>…]` | Адреса, которые нашло бы действие `resolve`: explain к серверам не обращается, и без флага условия по адресу после `resolve` адресов не видят — вывод об этом сообщает |
 
 Вывод — каждое проверенное правило с итогом (`matched`, `no match`) и пояснением по условиям,
 затем решение: `=> outbound <имя> (rule[N])`, `=> outbound <имя> (route.final: …)`,

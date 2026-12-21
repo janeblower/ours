@@ -3,22 +3,23 @@
 //!
 //! The rules are walked as for a live connection, through the same matching code and the same
 //! rule-sets, but on a connection described by flags. What sniffing would find is given as flags
-//! too. No server is asked: DNS rules that match on an answer are shown undecided.
+//! too, and so are the addresses a `resolve` action would find. No server is asked: DNS rules
+//! that match on an answer are shown undecided.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use ours_api::config::Config;
 #[cfg(feature = "dns")]
 use ours_api::options::DNSQueryType;
-use ours_api::route::RejectMethod;
+use ours_api::route::{Evaluation, RejectMethod};
 use ours_api::{Destination, Metadata, Network};
 use ours_kernel::graph::effective_tag;
 use ours_kernel::{Instance, Runtime};
 #[cfg(feature = "dns")]
 use ours_mod_dns::rules::Query;
-use ours_route_api::walk::{Decision, walk};
+use ours_route_api::walk::{Decision, Step, step};
 
 /// The protocols sniffing reports, which `--protocol` takes.
 const PROTOCOLS: &[&str] = &[
@@ -90,6 +91,9 @@ pub(crate) fn connection(
     if let Some(client) = flag("client") {
         metadata.learn().client = Some(Arc::from(client));
     }
+    if let Some(user) = flag("user") {
+        metadata.learn().user = Some(Arc::from(user));
+    }
     Ok(metadata)
 }
 
@@ -98,11 +102,49 @@ pub fn run(options: &Config, flags: &HashMap<String, String>) -> Result<(), Stri
         return run_dns(options, flags, domain);
     }
     let metadata = connection(options, flags)?;
+    let resolved = flags
+        .get("resolved")
+        .map(|list| {
+            list.split(',')
+                .map(|ip| ip.trim().parse::<IpAddr>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| "--resolved takes IP addresses, separated by commas".to_string())
+        })
+        .transpose()?;
     let instance = started(options)?;
     let rules = instance.rules();
     let mut trace = Vec::new();
-    let (decision, evaluation, routed) = walk(rules.as_ref(), &metadata, Some(&mut trace));
-    for traced in &trace {
+    let mut evaluation = Evaluation::default();
+    let mut routed = metadata.clone();
+    routed.restore_destination();
+    let mut notes = Vec::new();
+    let decision = loop {
+        match step(
+            &mut evaluation,
+            rules.as_ref(),
+            &mut routed,
+            Some(&mut trace),
+        ) {
+            Step::Done(decision) => break decision,
+            Step::Sniff(_) => {}
+            Step::Resolve(_) => {
+                let note = match (&resolved, &routed.destination) {
+                    (_, Destination::Socket(_)) => {
+                        "    nothing to resolve: the destination is an address"
+                    }
+                    (Some(addresses), _) => {
+                        routed.learn().resolved = addresses.clone();
+                        "    resolved to the addresses of --resolved"
+                    }
+                    (None, _) => {
+                        "    not resolved: explain asks no server; give the addresses with --resolved"
+                    }
+                };
+                notes.push((trace.len(), note));
+            }
+        }
+    };
+    for (at, traced) in trace.iter().enumerate() {
         let rule = if traced.rule.is_empty() {
             "(any connection)"
         } else {
@@ -119,6 +161,9 @@ pub fn run(options: &Config, flags: &HashMap<String, String>) -> Result<(), Stri
         );
         if !traced.why.is_empty() {
             println!("    {}", traced.why);
+        }
+        for (_, note) in notes.iter().filter(|(after, _)| *after == at + 1) {
+            println!("{note}");
         }
     }
     let rule = evaluation

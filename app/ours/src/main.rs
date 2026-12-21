@@ -88,6 +88,8 @@ fn flags_of(command: &str) -> Table {
                 ("", "--protocol"),
                 ("", "--domain"),
                 ("", "--client"),
+                ("", "--user"),
+                ("", "--resolved"),
                 ("", "--dns"),
                 ("", "--type"),
             ],

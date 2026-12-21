@@ -452,3 +452,54 @@ fn tools_reach_servers_through_an_outbound() {
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn explain_takes_the_user_and_what_resolve_would_find() {
+    let dir = dir("explain");
+    std::fs::write(
+        dir.join("config.yaml"),
+        "version: 1
+inbounds:
+  local:
+    mixed:
+      listen: 127.0.0.1:0
+outbounds:
+  direct:
+    direct: {}
+route:
+  rules:
+    - match:
+        auth_user: alice
+      to: block
+    - do: resolve
+    - match:
+        ip_cidr: 127.0.0.0/8
+      to: block
+  final:
+    outbound: direct
+",
+    )
+    .unwrap();
+    let explain = |extra: &[&str]| {
+        let mut args = vec![
+            "explain",
+            "-c",
+            "config.yaml",
+            "--inbound",
+            "local",
+            "--destination",
+            "localhost:80",
+        ];
+        args.extend_from_slice(extra);
+        ok(&args, &dir)
+    };
+    let alice = explain(&["--user", "alice"]);
+    assert!(alice.ends_with("=> reject (rule[0])\n"), "{alice}");
+    let unresolved = explain(&[]);
+    assert!(
+        unresolved.contains("not resolved: explain asks no server"),
+        "{unresolved}"
+    );
+    let resolved = explain(&["--resolved", "127.0.0.1"]);
+    assert!(resolved.ends_with("=> reject (rule[2])\n"), "{resolved}");
+}

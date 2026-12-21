@@ -128,6 +128,8 @@ ours explain -c config.yaml --inbound local --destination example.com:443 --prot
 | `--protocol <name>` | What sniffing would find: `tls`, `http`, `quic`, `dns`, `stun`, `bittorrent`, `dtls`, `ssh`, `rdp`, `ntp` |
 | `--domain <name>` | The domain sniffing would find |
 | `--client <name>` | The client sniffing would find |
+| `--user <name>` | The user the inbound authenticated, for `auth_user` |
+| `--resolved <ip>[,<ip>…]` | The addresses a `resolve` action would find: explain does not query servers, and without the flag address conditions after `resolve` see no addresses — the output says so |
 
 The output is every rule checked, with its result (`matched`, `no match`) and an explanation by
 condition, then the decision: `=> outbound <name> (rule[N])`, `=> outbound <name> (route.final:
