@@ -220,7 +220,7 @@ fn status(store: &Store) -> Value {
         .map(|(name, held)| {
             let status = &held.status;
             let (kind, location) = match &held.source {
-                Some(Source::Remote(url)) => ("remote", redact(url)),
+                Some(Source::Remote(url)) => ("remote", ours_http::redact(url)),
                 Some(Source::File(path)) => ("file", path.clone()),
                 None => ("", String::new()),
             };
@@ -257,15 +257,6 @@ fn status(store: &Store) -> Value {
         })
         .collect();
     Value::Array(items)
-}
-
-/// A URL without what a panel puts in it to name the account: the path and the query.
-fn redact(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-    let scheme = url.split_once("://").map_or("", |(scheme, _)| scheme);
-    format!("{scheme}://{host}/…")
 }
 
 /// `upload=1; download=2; total=3; expire=4` as numbers by name.
