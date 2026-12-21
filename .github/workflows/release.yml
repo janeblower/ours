@@ -45,8 +45,8 @@ jobs:
           mkdir out
           cp "target/$TARGET/dist/ours" "out/$name"
           upx --best --lzma -o "out/$name-upx" "out/$name"
-          "out/$name" version
-          "out/$name-upx" version
+          tests/release_smoke.sh "out/$name"
+          tests/release_smoke.sh "out/$name-upx"
       - run: python3 dist/third-party-licenses.py --target "$TARGET" -o "out/THIRD-PARTY-LICENSES-${{ matrix.arch }}.txt" -- --no-default-features --features "$(python3 dist/build.py --print)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

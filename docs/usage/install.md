@@ -55,9 +55,10 @@ To read the script before running it, download `install.sh` and run `sh install.
 | Platform | How it is checked |
 |---|---|
 | Linux x86_64, glibc | the full test suite and Clippy |
-| Linux x86_64, musl (static) | end-to-end scenarios in Docker, against sing-box as well |
+| Linux x86_64, musl (static) | end-to-end scenarios in Docker, against sing-box as well; a release runs them on the binary it publishes |
 | Linux aarch64, glibc | cross build, `ours version` under qemu; the tests are not run there |
-| Other Linux architectures (aarch64 musl, MIPS, ARMv7) | not checked: they may build, nothing is promised |
+| Linux aarch64, musl (static): the release binary | a request through it on an aarch64 runner; the tests are not run there |
+| Other Linux architectures (MIPS, ARMv7) | not checked: they may build, nothing is promised |
 
 Rust: 1.100.1 or newer (`rust-version` in `Cargo.toml`, checked with that toolchain); the version
 the repository is developed with is pinned in `rust-toolchain.toml`.
