@@ -371,7 +371,7 @@ impl Client {
         self.suite = Some(suite);
 
         let (handshake_secret, client, server) =
-            handshake_secrets(suite.hash, &shared, &self.transcript.current());
+            handshake_secrets(suite.hash, None, &shared, &self.transcript.current());
         self.output.push_back(Output::Keys(Secrets {
             suite,
             client: client.clone(),
@@ -538,6 +538,7 @@ mod tests {
             reality: None,
             session_id: None,
             fragment: Default::default(),
+            sessions: None,
         })
     }
 

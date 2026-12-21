@@ -1017,3 +1017,64 @@ async fn fragment_with_disabled_sni_preserves_identity_check() {
         );
     }
 }
+
+/// Whether the server took the client's next connection as a resumed one.
+async fn resumes(client: &Client, server: &Server) -> std::io::Result<bool> {
+    let (near, far) = tokio::io::duplex(64 * 1024);
+    let serving = async {
+        let mut stream = server.accept(far).await?;
+        let mut buf = [0u8; 5];
+        stream.read_exact(&mut buf).await?;
+        stream.write_all(&buf).await?;
+        stream.flush().await?;
+        let ours_mod_tls::ServerStream::Rustls(stream) = &stream else {
+            panic!("a REALITY server");
+        };
+        Ok::<_, std::io::Error>(stream.get_ref().1.handshake_kind())
+    };
+    let connecting = async {
+        let mut stream = client.connect(near).await?;
+        stream.write_all(b"hello").await?;
+        stream.flush().await?;
+        let mut buf = [0u8; 5];
+        stream.read_exact(&mut buf).await?;
+        Ok::<_, std::io::Error>(())
+    };
+    let (served, connected) = tokio::join!(serving, connecting);
+    connected?;
+    Ok(served? == Some(rustls::HandshakeKind::Resumed))
+}
+
+/// As a browser, the client resumes with a ticket the server gave, a ticket once.
+#[tokio::test]
+async fn utls_resumes_with_the_server_s_ticket() {
+    let mut options = server_options();
+    options.alpn = Listable(vec!["h2".to_string()]);
+    let server = Server::new(&options).unwrap();
+    for fingerprint in FINGERPRINTS {
+        let options = utls_options(fingerprint, "example.com");
+        let client = Client::new(&options, "", &store(None)).unwrap();
+        let mut kinds = Vec::new();
+        for _ in 0..4 {
+            kinds.push(
+                resumes(&client, &server)
+                    .await
+                    .unwrap_or_else(|error| panic!("{fingerprint}: {error}")),
+            );
+        }
+        // uTLS's Firefox, which `random` may be, offers no psk_key_exchange_modes, so no server
+        // resumes it.
+        let resumed =
+            !ours_mod_tls::browser(&options).is_some_and(|agent| agent.contains("Firefox"));
+        assert_eq!(kinds, [false, resumed, resumed, resumed], "{fingerprint}");
+    }
+    let mut retrying = server_options();
+    retrying.curve_preferences = Listable(vec![ours_tls_options::CurvePreference::P384]);
+    let server = Server::new(&retrying).unwrap();
+    let client = Client::new(&utls_options("chrome", "example.com"), "", &store(None)).unwrap();
+    assert!(!resumes(&client, &server).await.unwrap());
+    assert!(
+        resumes(&client, &server).await.unwrap(),
+        "resumed after a HelloRetryRequest"
+    );
+}

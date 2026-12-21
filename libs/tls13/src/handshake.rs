@@ -1,6 +1,7 @@
-//! The client side of a full TLS 1.3 handshake (RFC 8446), with a HelloRetryRequest when the
-//! server asks for one; no PSK, no early data. Only TLS 1.3: a server that picks an older
-//! version is an error.
+//! The client side of a TLS 1.3 handshake (RFC 8446), with a HelloRetryRequest when the server
+//! asks for one, resuming with a ticket the server gave when there is one (PSK with (EC)DHE, as
+//! browsers resume); no early data. Only TLS 1.3: a server that picks an older version is an
+//! error.
 
 use std::io::{self, Read};
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use super::kx::{self, X25519};
 use super::reality;
 use super::record::{self, ALERT, APPLICATION_DATA, CHANGE_CIPHER_SPEC, HANDSHAKE, Keys};
 use super::schedule::{Hash, Suite, Transcript};
+use super::session::{Resumption, Sessions, Ticket};
 use crate::verify::ServerVerifier;
 
 pub mod quic;
@@ -88,6 +90,9 @@ pub struct Config {
     pub reality: Option<RealityClient>,
     pub session_id: Option<SessionId>,
     pub fragment: crate::fragment::Options,
+    /// The tickets to resume with and to keep; none for REALITY and a hello whose session ID
+    /// the protocol fills, which a resumed handshake would not prove.
+    pub sessions: Option<Arc<Sessions>>,
 }
 
 /// Fills the session ID of a ClientHello, given the hello as a handshake message with a
@@ -152,6 +157,7 @@ pub struct Done {
     pub pending: Vec<u8>,
     /// False when REALITY was asked for and the server is not one.
     pub verified: bool,
+    pub(crate) resumption: Option<Resumption>,
 }
 
 struct State {
@@ -223,6 +229,14 @@ impl State {
             let unsealed = self.hello.encode();
             seal(&unsealed, &mut self.hello.session_id);
         }
+        let key = server_name.to_str().into_owned();
+        let mut ticket =
+            (config.reality.is_none() && config.session_id.is_none() && self.hello.resumes())
+                .then(|| config.sessions.as_ref()?.take(&key))
+                .flatten();
+        if let Some(ticket) = &ticket {
+            self.offer(ticket, None);
+        }
         let first = self.hello.encode();
         self.transcript.add(&first);
         self.sent_hello.clone_from(&first);
@@ -235,7 +249,7 @@ impl State {
         io.flush().await?;
 
         let mut retried: Option<Suite> = None;
-        let (suite, shared) = loop {
+        let (suite, shared, psk) = loop {
             let message = self.plain_message(io, incoming).await?;
             let server_hello = ServerHello::parse(&message)?;
             let suite = chosen_suite(&server_hello, &self.hello)?;
@@ -259,6 +273,15 @@ impl State {
                 self.hello
                     .retry(server_hello.selected_group, server_hello.cookie)
                     .map_err(|error| fail(Alert::IllegalParameter, error))?;
+                // RFC 8446, section 4.1.4: a ticket of another hash is left out.
+                match ticket.take() {
+                    Some(kept) if kept.suite.hash == suite.hash => {
+                        let before = self.transcript.clone();
+                        self.offer(&kept, Some(&before));
+                        ticket = Some(kept);
+                    }
+                    _ => self.hello.psk = None,
+                }
                 let second = self.hello.encode();
                 self.transcript.add(&second);
                 self.sent_hello.clone_from(&second);
@@ -275,17 +298,31 @@ impl State {
                     "server changed cipher suite after a HelloRetryRequest",
                 ));
             }
+            let resumed = match (server_hello.psk, &ticket) {
+                (None, _) => None,
+                (Some(0), Some(ticket)) if ticket.suite.hash == suite.hash => Some(ticket),
+                _ => {
+                    return Err(fail(
+                        Alert::IllegalParameter,
+                        "server selected a PSK it was not offered",
+                    ));
+                }
+            };
             let shared = agree(&mut self.hello, server_hello.share)?;
             if retried.is_none() {
                 self.transcript.start(suite.hash);
             }
             self.transcript.add(&message);
             self.server_hello = message;
-            break (suite, shared);
+            break (suite, shared, resumed.map(|ticket| ticket.psk.clone()));
         };
 
-        let (handshake_secret, client_secret, server_secret) =
-            handshake_secrets(suite.hash, &shared, &self.transcript.current());
+        let (handshake_secret, client_secret, server_secret) = handshake_secrets(
+            suite.hash,
+            psk.as_deref(),
+            &shared,
+            &self.transcript.current(),
+        );
         let mut read = Keys::new(suite, server_secret.clone());
         *write_keys = Some(Keys::new(suite, client_secret.clone()));
 
@@ -293,52 +330,55 @@ impl State {
         let extensions = EncryptedExtensions::parse(&message, &self.hello)?;
         self.transcript.add(&message);
 
-        let mut message = self.encrypted_message(io, incoming, &mut read).await?;
+        // A resumed handshake proves the server by the ticket: no certificate follows.
         let mut requested = None;
-        if message[0] == CERTIFICATE_REQUEST {
-            requested = Some(CertificateRequest::parse(&message)?);
+        let mut verified = true;
+        if psk.is_none() {
+            let mut message = self.encrypted_message(io, incoming, &mut read).await?;
+            if message[0] == CERTIFICATE_REQUEST {
+                requested = Some(CertificateRequest::parse(&message)?);
+                self.transcript.add(&message);
+                message = self.encrypted_message(io, incoming, &mut read).await?;
+            }
+            let chain = server_certificate(&message, &self.hello)?;
             self.transcript.add(&message);
-            message = self.encrypted_message(io, incoming, &mut read).await?;
-        }
-        let chain = server_certificate(&message, &self.hello)?;
-        self.transcript.add(&message);
-        let (end_entity, intermediates) = chain
-            .chain
-            .split_first()
-            .ok_or_else(|| fail(Alert::DecodeError, "server sent no certificate"))?;
-        // A REALITY server proves itself by the HMAC; anything else must be a real certificate
-        // of the name, and then this is not the REALITY server.
-        let mldsa65 = config
-            .reality
-            .as_ref()
-            .and_then(|reality| reality.mldsa65_verify.as_deref());
-        let verified = self.reality_auth.is_none_or(|auth| {
-            reality::verify_certificate(
-                &auth,
-                end_entity,
-                mldsa65.map(|key| (key, &self.sent_hello[..], &self.server_hello[..])),
-            )
-        });
-        if self.reality_auth.is_none() || !verified {
-            config.verifier.verify(end_entity, intermediates, server_name, &chain.ocsp).map_err(|error| {
-                let why = crate::verify::describe(&error);
-                match self.reality_auth {
-                    Some(_) => fail(Alert::BadCertificate, format!("{REALITY_UNAUTHENTICATED}; it answered with a certificate that does not verify ({why})")),
-                    None => fail(Alert::BadCertificate, why),
-                }
-            })?;
-        }
+            let (end_entity, intermediates) = chain
+                .chain
+                .split_first()
+                .ok_or_else(|| fail(Alert::DecodeError, "server sent no certificate"))?;
+            // A REALITY server proves itself by the HMAC; anything else must be a real certificate
+            // of the name, and then this is not the REALITY server.
+            let mldsa65 = config
+                .reality
+                .as_ref()
+                .and_then(|reality| reality.mldsa65_verify.as_deref());
+            verified = self.reality_auth.is_none_or(|auth| {
+                reality::verify_certificate(
+                    &auth,
+                    end_entity,
+                    mldsa65.map(|key| (key, &self.sent_hello[..], &self.server_hello[..])),
+                )
+            });
+            if self.reality_auth.is_none() || !verified {
+                config.verifier.verify(end_entity, intermediates, server_name, &chain.ocsp).map_err(|error| {
+                    let why = crate::verify::describe(&error);
+                    match self.reality_auth {
+                        Some(_) => fail(Alert::BadCertificate, format!("{REALITY_UNAUTHENTICATED}; it answered with a certificate that does not verify ({why})")),
+                        None => fail(Alert::BadCertificate, why),
+                    }
+                })?;
+            }
 
-        let message = self.encrypted_message(io, incoming, &mut read).await?;
-        let transcript = self.transcript.current();
-        check_certificate_verify(&config.verifier, end_entity, &message, &transcript)?;
-        self.transcript.add(&message);
-
+            let message = self.encrypted_message(io, incoming, &mut read).await?;
+            let transcript = self.transcript.current();
+            check_certificate_verify(&config.verifier, end_entity, &message, &transcript)?;
+            self.transcript.add(&message);
+        }
         let message = self.encrypted_message(io, incoming, &mut read).await?;
         check_finished(suite, &server_secret, &self.transcript.current(), &message)?;
         self.transcript.add(&message);
 
-        let (_, client_application, server_application) =
+        let (master, client_application, server_application) =
             application_secrets(suite.hash, &handshake_secret, &self.transcript.current());
 
         let mut out = Vec::new();
@@ -346,15 +386,34 @@ impl State {
             out = record::plain(CHANGE_CIPHER_SPEC, 0x0303, &[1]);
         }
         let keys = write_keys.as_mut().expect("handshake keys");
-        for message in client_flight(
+        let flight = client_flight(
             config,
             &mut self.transcript,
             extensions.application_settings,
             requested.as_ref(),
             suite,
             &client_secret,
-        )? {
-            keys.seal(HANDSHAKE, &message, &mut out);
+        )?;
+        let resumption = config
+            .sessions
+            .as_ref()
+            .filter(|_| {
+                config.reality.is_none() && config.session_id.is_none() && self.hello.resumes()
+            })
+            .map(|sessions| {
+                let mut through = self.transcript.clone();
+                through.add(flight.last().expect("the client's Finished"));
+                Resumption {
+                    sessions: Arc::clone(sessions),
+                    server: key,
+                    suite,
+                    secret: suite
+                        .hash
+                        .derive_secret(&master, "res master", &through.current()),
+                }
+            });
+        for message in &flight {
+            keys.seal(HANDSHAKE, message, &mut out);
         }
         io.write_all(&out).await?;
         io.flush().await?;
@@ -367,7 +426,35 @@ impl State {
             peer_limit: extensions.record_size_limit.is_some(),
             pending: std::mem::take(&mut self.messages),
             verified,
+            resumption,
         })
+    }
+
+    /// Offers `ticket` in the hello, its binder over the hello so far after `before`, the
+    /// transcript of a HelloRetryRequest.
+    fn offer(&mut self, ticket: &Ticket, before: Option<&Transcript>) {
+        let hash = ticket.suite.hash;
+        self.hello.psk = Some((
+            ticket.identity.clone(),
+            ticket.obfuscated_age(),
+            vec![0; hash.len()],
+        ));
+        let encoded = self.hello.encode();
+        let truncated = &encoded[..encoded.len() - self.hello.binders_len()];
+        let transcript = match before {
+            Some(before) => {
+                let mut through = before.clone();
+                through.add(truncated);
+                through.current()
+            }
+            None => hash.hash(truncated),
+        };
+        let early = hash.extract(&[], &ticket.psk);
+        let binder_key = hash.derive_secret(&early, "res binder", &hash.hash(&[]));
+        let key = hash.expand_label(&binder_key, "finished", &[], hash.len());
+        if let Some((_, _, binder)) = &mut self.hello.psk {
+            *binder = hash.hmac_sign(&key, &transcript);
+        }
     }
 
     /// The next handshake message before encryption starts.
@@ -561,10 +648,12 @@ fn agree(hello: &mut Hello, share: Option<(u16, Vec<u8>)>) -> Result<Vec<u8>, Fa
 /// The handshake secret and the client's and server's handshake traffic secrets.
 pub(crate) fn handshake_secrets(
     hash: Hash,
+    psk: Option<&[u8]>,
     shared: &[u8],
     transcript: &[u8],
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    let early = hash.extract(&[], &vec![0; hash.len()]);
+    let zeros = vec![0; hash.len()];
+    let early = hash.extract(&[], psk.unwrap_or(&zeros));
     let derived = hash.derive_secret(&early, "derived", &hash.hash(&[]));
     let handshake_secret = hash.extract(&derived, shared);
     let client = hash.derive_secret(&handshake_secret, "c hs traffic", transcript);
@@ -706,6 +795,8 @@ struct ServerHello {
     share: Option<(u16, Vec<u8>)>,
     selected_group: Option<u16>,
     cookie: Option<Vec<u8>>,
+    /// The index of the PSK the server took.
+    psk: Option<u16>,
 }
 
 impl ServerHello {
@@ -733,6 +824,7 @@ impl ServerHello {
             share: None,
             selected_group: None,
             cookie: None,
+            psk: None,
         };
         if r.is_empty() {
             hello.version = Some(legacy);
@@ -750,6 +842,7 @@ impl ServerHello {
                     hello.share = Some((group, body.u16_prefixed()?.to_vec()));
                 }
                 0x002c => hello.cookie = Some(body.u16_prefixed()?.to_vec()),
+                0x0029 if !retry => hello.psk = Some(body.u16()?),
                 _ => {}
             }
         }

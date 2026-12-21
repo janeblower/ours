@@ -392,6 +392,7 @@ impl Client {
             {
                 return Err("uTLS speaks TLS 1.3 only, but max_version is older".to_string());
             }
+            let sessions = reality.is_none().then(Arc::default);
             let config = tls13::Config {
                 preset,
                 alpn,
@@ -400,6 +401,7 @@ impl Client {
                 reality,
                 session_id: None,
                 fragment,
+                sessions,
             };
             let kernel = (options.ktls.tx, options.ktls.rx);
             return Ok(Client {
@@ -509,6 +511,7 @@ impl Client {
             reality: None,
             session_id: None,
             fragment: self.fragment,
+            sessions: None,
         };
         Ok((Arc::new(config), !self.disable_sni, server_name))
     }
@@ -659,6 +662,7 @@ impl Client {
             reality: config.reality.clone(),
             session_id: Some(seal),
             fragment: config.fragment,
+            sessions: None,
         }));
         Ok(self)
     }

@@ -612,7 +612,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
     transcript.add(&server_hello);
     let hash = suite.hash;
     let (handshake_secret, client_secret, server_secret) =
-        handshake_secrets(hash, &shared, &transcript.current());
+        handshake_secrets(hash, None, &shared, &transcript.current());
     let mut handshake_write = Keys::new(suite, server_secret.clone());
     let mut read = Keys::new(suite, client_secret.clone());
 
@@ -704,6 +704,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
         peer_limit: false,
         pending: Vec::new(),
         verified: true,
+        resumption: None,
     };
     Ok(TlsStream::new(client, incoming, done))
 }

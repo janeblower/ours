@@ -65,8 +65,11 @@ only TLS 1.2 and are rejected. With `utls` the client speaks only TLS 1.3: a `ma
 indistinguishable from a browser: after the ClientHello the behavior is ours, not the browser's.
 
 - TLS 1.3 only. If the server picks 1.2, the client answers with a `protocol_version` alert.
-- No session resumption: every connection is a full handshake. `chrome_psk` and the other `psk`
-  variants are aliases of `chrome`.
+- Sessions are resumed as a browser resumes them: a ticket the server gave (each used once) goes
+  into the next hello to the same name as `pre_shared_key`, still with the key shares, and the
+  server then sends no certificate. No early data. `firefox` does not resume: uTLS's Firefox
+  offers no `psk_key_exchange_modes`; neither do REALITY and ShadowTLS v3. `chrome_psk` and the
+  other `psk` variants are aliases of `chrome`.
 - The browser versions are Chrome 133, Edge 85, Safari 26.3, iOS 14, QQ 11.1 and Firefox 148;
   most of them are already rare in traffic.
 - The `ws` and `httpupgrade` transports under `utls` send the `User-Agent` of the same browser and

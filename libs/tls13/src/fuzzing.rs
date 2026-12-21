@@ -120,6 +120,7 @@ fn client(short_id: [u8; 8]) -> Config {
         }),
         session_id: None,
         fragment: Default::default(),
+        sessions: None,
     }
 }
 
@@ -543,6 +544,7 @@ async fn read_stream(
         peer_limit: false,
         pending: Vec::new(),
         verified: true,
+        resumption: None,
     };
     let io = Chunked {
         data: wire.to_vec(),
