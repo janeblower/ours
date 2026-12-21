@@ -430,7 +430,7 @@ jobs:
           path: '**/fuzz/artifacts/'
 
   # A skipped job counts as passed for branch protection, but a skipped matrix is not expanded:
-  # a required check named `e2e (ours)` would stay pending, so require none of them.
+  # a required check named `e2e (ours)` would stay pending, so `e2e ok` is the one to require.
   changes:
     name: e2e needed
     runs-on: ubuntu-24.04
@@ -495,3 +495,17 @@ jobs:
         with:
           name: e2e-logs-${{ matrix.proxy }}
           path: /tmp/ours-check-*.log
+
+  e2e-ok:
+    name: e2e ok
+    needs: [changes, e2e]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          E2E: ${{ needs.e2e.result }}
+        run: |
+          echo "e2e needed: $CHANGES, e2e: $E2E"
+          [ "$CHANGES" = success ] && { [ "$E2E" = success ] || [ "$E2E" = skipped ]; }
