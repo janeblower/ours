@@ -149,6 +149,11 @@ pub fn panicked() {
 
 /// Adds `value` to what `key` (one of [`METRICS`]) counted for `name`.
 pub fn add(key: &'static str, name: &str, value: u64) {
+    // A key no metric shows would be counted and never rendered: a typo fails the tests instead.
+    debug_assert!(
+        METRICS.iter().any(|metric| metric.key == key),
+        "no metric counts `{key}`"
+    );
     if !enabled() || value == 0 {
         return;
     }
@@ -237,6 +242,13 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "no metric counts `inboud`")]
+    fn a_key_no_metric_shows_is_refused() {
+        add("inboud", "in", 1);
+    }
 
     #[test]
     fn counts_of_every_thread_are_summed_and_kept_when_it_ends() {
