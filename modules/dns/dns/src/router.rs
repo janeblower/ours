@@ -653,7 +653,8 @@ impl Router {
             checked: Mutex::new(None),
         });
         let answered = if self.legacy() {
-            self.exchange_legacy(id, &query, message).await
+            self.exchange_legacy(id, &query, message, gate.as_ref())
+                .await
         } else {
             match self
                 .exchange_past(
@@ -798,6 +799,7 @@ impl Router {
         id: usize,
         query: &Query<'_>,
         message: &Message,
+        gate: Option<&Gate<'_>>,
     ) -> Result<Option<(Message, Option<Server>)>, String> {
         let mut after = None;
         loop {
@@ -819,6 +821,10 @@ impl Router {
                 }
             }
             let server = server.expect("a rule without an answer of its own has a server");
+            // Blocked before the upstream hears the name, as outside the legacy mode.
+            if let Some(answer) = gate.and_then(|gate| gate.check(self, Some(&server), rule)) {
+                return Ok(Some((answer, None)));
+            }
             let checker = self.address_checker(query, rule);
             let limited = checker.is_some();
             let question = format_question(&message.questions[0]);

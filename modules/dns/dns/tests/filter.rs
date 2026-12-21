@@ -71,7 +71,56 @@ impl Filter for Toggle {
     }
 }
 
+/// No rules, walked in the legacy mode.
+struct Legacy(Arc<dyn ours_dns_types::rules::Rules>);
+
+impl ours_dns_types::rules::Rules for Legacy {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn rule(&self, index: usize) -> &ours_dns_types::rules::Rule {
+        self.0.rule(index)
+    }
+    fn matches(
+        &self,
+        index: usize,
+        query: &ours_dns_types::rules::Query<'_>,
+        why: Option<&mut String>,
+    ) -> bool {
+        self.0.matches(index, query, why)
+    }
+    fn pre_match(
+        &self,
+        index: usize,
+        query: &ours_dns_types::rules::Query<'_>,
+        why: Option<&mut String>,
+    ) -> bool {
+        self.0.pre_match(index, query, why)
+    }
+    fn with_address_limit(&self, index: usize) -> bool {
+        self.0.with_address_limit(index)
+    }
+    fn match_address_limit(
+        &self,
+        index: usize,
+        query: &ours_dns_types::rules::Query<'_>,
+        response: &Message,
+    ) -> bool {
+        self.0.match_address_limit(index, query, response)
+    }
+    fn mode(&self) -> Result<ours_dns_types::rules::Mode, String> {
+        Ok(ours_dns_types::rules::Mode {
+            legacy: true,
+            ..self.0.mode()?
+        })
+    }
+}
+
 fn router(skip: SkipFilter) -> (Router, Arc<Upstream>, Arc<Toggle>) {
+    router_in(skip, false)
+}
+
+fn router_in(skip: SkipFilter, legacy: bool) -> (Router, Arc<Upstream>, Arc<Toggle>) {
     let upstream = Arc::new(Upstream {
         asked: AtomicUsize::new(0),
     });
@@ -84,7 +133,10 @@ fn router(skip: SkipFilter) -> (Router, Arc<Upstream>, Arc<Toggle>) {
         cache_capacity: 0,
         client_subnet: None,
     });
-    let rules = ours_dns_types::rules::no_rules(&[], &HashMap::new()).unwrap();
+    let mut rules = ours_dns_types::rules::no_rules(&[], &HashMap::new()).unwrap();
+    if legacy {
+        rules = Arc::new(Legacy(rules));
+    }
     let router = Router::new(
         HashMap::from([("up".to_string(), server.clone())]),
         server,
@@ -174,5 +226,17 @@ async fn an_upstream_that_skips_the_filter_is_asked_unchecked() {
     assert_eq!(
         toggle.seen.lock().unwrap().as_slice(),
         [("up".to_string(), true, false)]
+    );
+}
+
+#[tokio::test]
+async fn the_legacy_mode_blocks_before_the_upstream_too() {
+    let (router, upstream, toggle) = router_in(SkipFilter::default(), true);
+    toggle.block.store(true, Ordering::SeqCst);
+    assert_eq!(ask(&router, 1).await, IpAddr::from([0, 0, 0, 0]));
+    assert_eq!(
+        upstream.asked.load(Ordering::SeqCst),
+        0,
+        "a blocked name never reaches the upstream"
     );
 }
