@@ -34,7 +34,7 @@ Method: [docs/architecture/testing/benchmarks.md](docs/architecture/testing/benc
 
 - **Live reload.** `SIGHUP`, `--watch`, dashboard or subscription update. Per inbound, outbound or rule you pick what survives. `ours check --diff` previews the rebuild.
 - **Route traces.** Every connection keeps the inbound, domain, group chain and rule steps that decided it.
-- **Own TLS 1.3 stack** with browser fingerprints for uTLS and REALITY. kTLS and `splice` on the data path.
+- **Own TLS 1.3 stack** with browser fingerprints for uTLS and REALITY. `splice` on the data path; kTLS in a [separate, unstable build](docs/usage/blocks/tls.md#ktls-unstable).
 - **Transparent proxy:** TPROXY, redirect, TUN. nftables set up by the process.
 - **Protocols:** VLESS (Vision, REALITY, XUDP, mux.cool, VLESS Encryption), Trojan, Shadowsocks, Hysteria 2, TUIC v5, AnyTLS, ShadowTLS v1-v3, WireGuard, MTProxy.
 - **Transports:** WebSocket, gRPC, HTTP, HTTPUpgrade, XHTTP.

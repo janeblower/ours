@@ -4,8 +4,8 @@
 
 ## Supported versions
 
-There are no releases yet. Fixes go to the `master` branch, and only its latest state is
-supported; once releases begin, only the latest release will be.
+Only the latest release is supported. A fix comes out as a new patch release; the `master`
+branch gets it at the same time.
 
 ## Reporting a vulnerability
 
@@ -37,8 +37,8 @@ it, with credit to the reporter unless they ask otherwise.
 
 ### Поддерживаемые версии
 
-Релизов пока нет. Исправления попадают в ветку `master`, поддерживается только её последнее
-состояние; после начала релизов — только последний релиз.
+Поддерживается только последний релиз. Исправление выходит новым патч-релизом; в ветку
+`master` оно попадает одновременно с ним.
 
 ### Как сообщить об уязвимости
 

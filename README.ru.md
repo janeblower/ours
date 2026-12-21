@@ -34,7 +34,7 @@
 
 - **Перезагрузка на ходу.** `SIGHUP`, `--watch`, дашборд или обновление подписки. Для inbound, outbound или правила выбираете, что переживёт перезагрузку. `ours check --diff` показывает, что пересоберётся.
 - **Трассы маршрутизации.** Каждое соединение хранит inbound, домен, цепочку групп и шаги правил, которые его направили.
-- **Свой стек TLS 1.3** с отпечатками браузеров для uTLS и REALITY. kTLS и `splice` на пути данных.
+- **Свой стек TLS 1.3** с отпечатками браузеров для uTLS и REALITY. `splice` на пути данных; kTLS — в [отдельной нестабильной сборке](docs/ru/usage/blocks/tls.md#ktls-нестабильно).
 - **Прозрачный прокси:** TPROXY, redirect, TUN. nftables настраивает сам процесс.
 - **Протоколы:** VLESS (Vision, REALITY, XUDP, mux.cool, VLESS Encryption), Trojan, Shadowsocks, Hysteria 2, TUIC v5, AnyTLS, ShadowTLS v1-v3, WireGuard, MTProxy.
 - **Транспорты:** WebSocket, gRPC, HTTP, HTTPUpgrade, XHTTP.
