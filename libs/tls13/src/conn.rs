@@ -1216,6 +1216,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
                 scratch.0[..length].to_vec()
             };
             self.record(kind, &plaintext)?;
+            // The answer to a KeyUpdate goes now: a connection that only receives writes nothing
+            // else that would carry it.
+            if self.has_unsent()
+                && let Poll::Ready(Err(error)) = self.poll_send_from_read(cx)
+            {
+                return Poll::Ready(Err(error));
+            }
         }
     }
 }
