@@ -150,63 +150,12 @@ pub fn ungroup(
     Ok(())
 }
 
-/// The choice of interface by network type: the strategy, the types and the types to fall back
-/// to. `fallback_delay` stays beside it: it also delays the second address family.
+/// The `interfaces` block of a rule's route options as sing-box's members.
 pub const INTERFACES: &[(&str, &str)] = &[
     ("strategy", "network_strategy"),
     ("type", "network_type"),
     ("fallback", "fallback_network_type"),
 ];
-
-/// The source addresses a dialer binds to, and whether the port waits for `connect`.
-pub const DIAL_BIND: &[(&str, &str)] = &[
-    ("inet4", "inet4_bind_address"),
-    ("inet6", "inet6_bind_address"),
-    ("no_port", "bind_address_no_port"),
-];
-
-/// The shared `tcp` block, the same on both sides; `keep_alive` is `false` or `{idle, interval}`.
-pub const TCP: &[(&str, &str)] = &[
-    ("fast_open", "tcp_fast_open"),
-    ("multi_path", "tcp_multi_path"),
-    ("congestion", "tcp_congestion"),
-];
-
-/// TCP keep-alive inside `tcp`: `keep_alive: false`, or `keep_alive: {idle, interval}`.
-pub const KEEP_ALIVE: &[(&str, &str)] = &[
-    ("idle", "tcp_keep_alive"),
-    ("interval", "tcp_keep_alive_interval"),
-];
-
-/// The shared `udp` block of a dialer.
-pub const DIAL_UDP: &[(&str, &str)] = &[("fragment", "udp_fragment")];
-
-/// The shared `udp` block of a listener.
-pub const LISTEN_UDP: &[(&str, &str)] = &[("timeout", "udp_timeout"), ("fragment", "udp_fragment")];
-
-/// The `first_request` block of a listener: what an accepted connection is allowed before its first
-/// request.
-pub const LISTEN_FIRST_REQUEST: &[(&str, &str)] = &[
-    ("timeout", "handshake_timeout"),
-    ("limit", "max_handshakes"),
-];
-
-/// `route.dial`: what the sockets the core opens dial with unless their own `dial` says otherwise.
-pub const ROUTE_DIAL: &[(&str, &str)] = &[
-    ("interface", "default_interface"),
-    ("fwmark", "default_mark"),
-    ("fallback_delay", "default_fallback_delay"),
-];
-
-/// `route.dial.interfaces`.
-pub const ROUTE_INTERFACES: &[(&str, &str)] = &[
-    ("strategy", "default_network_strategy"),
-    ("type", "default_network_type"),
-    ("fallback", "default_fallback_network_type"),
-];
-
-/// `route.dial.tcp`.
-pub const ROUTE_TCP: &[(&str, &str)] = &[("congestion", "default_tcp_congestion")];
 
 /// The shared `quic` block of the protocols over QUIC, the same for each; its members keep
 /// sing-box's names.
@@ -333,6 +282,20 @@ pub fn unkind(members: &mut [Member], key: &str) -> Result<()> {
         value: Value::Object(fields),
         span,
     };
+    Ok(())
+}
+
+/// Refuses sing-box's flat names of members the native configuration writes elsewhere: each
+/// with the native spelling, as `` `name` is `block.member` ``.
+pub fn flat(members: &[Member], names: &[(&str, &str)]) -> Result<()> {
+    for member in members {
+        if let Some((_, instead)) = names.iter().find(|(name, _)| member.key == *name) {
+            return Err(error(
+                member.key_span,
+                format!("`{}` is {instead}", member.key),
+            ));
+        }
+    }
     Ok(())
 }
 

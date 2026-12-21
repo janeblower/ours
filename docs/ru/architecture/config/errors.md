@@ -72,8 +72,8 @@ FATAL dup.yaml: 5:3: `d` is already the name of an outbound (first at 2:3)
   `` the kind is the key, no `type` ``;
 - `finish`/`Map::finish` и кодек — `` unknown field `x`, did you mean `y`? expected one of: ... ``
   (`ours_codec::suggest`: ближайшее имя по расстоянию правки, список — до 20 имён). Ошибка
-  кодека стоит на ключе. Кодек знает имена полей в форме среды выполнения (`server_name`,
-  `routing_mark`), поэтому `load_with` пересказывает его «unknown field» с именами, которые
+  кодека стоит на ключе. Кодек знает имена полей в форме среды выполнения, которые
+  собственные блоки протокола ещё пишут как sing-box, поэтому `load_with` пересказывает его «unknown field» с именами, которые
   схема (`ours schema`) разрешает в этом месте файла; где схема места не
   описывает — без списка. Неизвестное имя выхода или группы — тоже с ближайшим (`Names`);
 - не собранное в бинарник — `` ... is not built in (feature `m`) ``, неизвестное —

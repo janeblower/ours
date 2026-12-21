@@ -537,9 +537,9 @@ fn congestion_control_is_a_tcp_block_member() {
     .split_whitespace()
     .collect();
     for expected in [
-        r#""tcp_congestion":"cubic""#,
-        r#""tcp_congestion":"reno""#,
-        r#""default_tcp_congestion":"bbr""#,
+        r#""listener":{"tcp":{"congestion":"cubic"}}"#,
+        r#""tcp":{"congestion":"reno"}"#,
+        r#""dial":{"tcp":{"congestion":"bbr"}}"#,
     ] {
         assert!(json.contains(expected), "{expected}: {json}");
     }

@@ -507,13 +507,13 @@ fn build(
     let route = config.sections.get::<RouteOptions>("route");
     reject_unimplemented(route)?;
     if let Some(route) = route {
-        ours_config::options::tcp_congestion(&route.default_tcp_congestion)
+        ours_config::options::tcp_congestion(&route.dial.tcp.congestion)
             .map_err(|error| format!("route: {error}"))?;
     }
     if config.sections.sets("ntp") {
         modules.section("ntp")?;
     }
-    let default_mark = route.map_or(0, |route| route.default_mark.0);
+    let default_mark = route.map_or(0, |route| route.dial.fwmark.0);
     let host: Arc<dyn ours_api::Host> = Arc::new(ours_runtime::host::SystemHost::detect(
         ours_config::options::host_options(route),
     ));
@@ -1111,10 +1111,12 @@ fn reject_unimplemented(route: Option<&RouteOptions>) -> Result<(), String> {
     // monitor to detect interfaces with has nothing to choose from, so it is refused here.
     if let Some(route) = route
         && route
-            .default_network_strategy
+            .dial
+            .interfaces
+            .strategy
             .is_some_and(|strategy| strategy != NetworkStrategy::Default)
         && !route.auto_detect_interface
-        && route.default_interface.is_empty()
+        && route.dial.interface.is_empty()
     {
         return Err(
             "`auto_detect_interface` is required by `route.dial.interfaces.strategy`".to_string(),

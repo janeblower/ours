@@ -52,14 +52,14 @@ block` / `one protocol block expected, found ...`. Полей `type` и `tag`
   присутствием (`enable`: вписывает `enabled: true`, явный `enabled` — ошибка), поля
   `DialerOptions` — ошибка «belongs in the `dial` block».
 
-Оба декодируют в тип опций sing-box (`T`) с точными именами полей (`Decoded::of`).
+Оба декодируют в тип опций протокола (`T`) с точными именами полей (`Decoded::of`).
 
 Сокетные настройки входа — блок `listener` на уровне сущности. Загрузчик (`listener` в
 `entity.rs`) отвергает сокетные поля в блоке протокола (`` `interface` belongs in the inbound's
-`listener` block ``), раскрывает блок (`config::listener_block`: `interface`/`fwmark` →
-`bind_interface`/`routing_mark`, `tcp`, `udp`) и дописывает результат к членам протокола до
-декодирования: тип опций каждого протокола и так несёт `ListenOptions` sing-box, так что
-декодеры протоколов о блоке не знают. Правила формы — [Вложенность и общие блоки](nesting.md).
+`listener` block ``), проверяет блок (`config::listener_block`: плоские имена sing-box — ошибка
+«`bind_interface` is `interface` here») и кладёт его к членам протокола как `listener` до
+декодирования: тип опций каждого протокола несёт `ListenOptions`, член `listener` которого и есть
+этот блок, так что декодеры протоколов о нём не знают. Правила формы — [Вложенность и общие блоки](nesting.md).
 
 Протокол, у которого есть поля, имеющие смысл только вместе, пишет свой декодер из частей:
 `listener_members`/`dialer_members`, затем `ungroup(members, block, fields, shorthand)` —

@@ -165,7 +165,7 @@ pub fn build(
         Some(tls) => Some(ours_tls_options::Tls::of(services)?.server(tls)?),
         None => None,
     };
-    let udp_timeout = u64::try_from(listen.udp_timeout.0.as_nanos())
+    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
         .ok()
         .filter(|&nanos| nanos > 0);
     let listen_at = SocketAddr::new(address, listen.listen_port);

@@ -27,8 +27,9 @@ The dashboard shows the configuration in two ways: **as the modules understood i
   This is the view after all transformations: groups with resolved members, subscription servers,
   the synthetic `block`, the `dns.listen` listeners, the `domain_resolver` blocks, the
   `hijack-dns` rule first in `route.rules`.
-- Field names are those of the sing-box option types (`routing_mark: "0x1"`, `outbound`,
-  `listen_port`), not the native ones: this is the view of the decoded value.
+- Field names are those of the option types (`fwmark: "0x1"`, `outbound`, `listen_port`): this is
+  the view of the decoded value. The shared blocks (`tls`, `dial`, an inbound's `listener`,
+  `route.dial`) are as written; a protocol's own blocks may still be sing-box's flat names.
 - The rules are those the router walks; their indices match the indices in the trace and in the
   component graph. Module conditions are lifted to the others (`flat`).
 
@@ -79,7 +80,7 @@ is given.
 
 Example: a group `members: [direct-out, {match: "direct-*"}]` gives in the runtime view
 `"group": {"outbounds": ["direct-out"]}` — the duplicate is dropped, the pattern is resolved; `dial: {fwmark: 1}`
-from `defaults` — `"dial": {"routing_mark": "0x1"}` on every outbound.
+from `defaults` — `"dial": {"fwmark": "0x1"}` on every outbound.
 
 ## Other commands
 

@@ -19,7 +19,9 @@ If a field makes sense only together with a neighbour, it is written inside it, 
 | `sc_max_each_post_bytes`, … | `posts: {max_bytes, …}` |
 
 The reference's flat name is not accepted: the error says where the field has moved
-(`` `kernel_tx` is `ktls.tx` ``). This way every field has one spelling.
+(`` `kernel_tx` is `ktls.tx` ``). This way every field has one spelling. The option types of the shared
+blocks (`tls`, `dial`, `listener`, `route.dial`) have the native names and nesting themselves, so these
+blocks are decoded as written; the hints are tables of the flat names alone.
 
 ## The kind is a key
 
@@ -69,11 +71,14 @@ The merge rules of `outbounds.defaults` — [entities](entities.md#outboundsdefa
 
 ## Code
 
-- `ours_config` (`crates/config`): `ungroup` (a block → flat option names, refusing flat names),
-  `unkind`, `dial_members`, `listener_block`, `tcp`, `route_dial`, `override_address`, `cache`,
-  the tables `INTERFACES`, `DIAL_BIND`, `TCP`, `KEEP_ALIVE`, `DIAL_UDP`, `LISTEN_UDP`,
-  `ROUTE_DIAL`, `ROUTE_INTERFACES`, `QUIC`.
+- `ours_config` (`crates/config`): `ungroup` (a protocol's block → flat option names, refusing flat
+  names), `unkind`, `override_address`, `cache`, the tables `INTERFACES` (rule options) and `QUIC`;
+  `dial_members`, `listener_block`, `route_dial` and `flat` refuse sing-box's flat names of the shared
+  blocks (`DIAL_FLAT` and the like in `blocks.rs`).
+- `ours_config::options`: the shared blocks' types — `Tcp`, `KeepAlive`, `Interfaces`, `Bind`,
+  `Listener`, `RouteDial`; `ours_tls_options`: `Fragment`, `Ktls`, `Spoof`, `ClientCertificate`,
+  `ClientAuth`.
 - `ours_config::schema`: `grouped`, `kinded`, `replaced`, `dial`, `listener_block`, `tcp`,
-  `route_dial`, `cache` — the same form in JSON Schema.
+  `route_dial`, `cache` — the same form in JSON Schema, from those types.
 - `crates/native-config/src/entity.rs`: `split_entity` (blocks inside the protocol), `listener`
   (an inbound's `listener` block).

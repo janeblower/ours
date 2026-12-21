@@ -703,7 +703,7 @@ async fn a_preview_leaves_the_running_outbounds_host_alone() {
     assert_eq!(host_of("preview-out"), None);
     test.instance
         .preview_reload(
-            &options(&host_config("preview", r#""default_interface": "wg0""#)),
+            &options(&host_config("preview", r#""dial": {"interface": "wg0"}"#)),
             &REGISTRY,
         )
         .unwrap();
@@ -717,7 +717,7 @@ async fn a_preview_leaves_the_running_outbounds_host_alone() {
 #[tokio::test]
 async fn a_failed_reload_leaves_the_running_outbounds_host_alone() {
     let mut test = Test::start(&host_config("failhost", "")).await;
-    let failing = host_config("failhost", r#""default_interface": "wg0""#)
+    let failing = host_config("failhost", r#""dial": {"interface": "wg0"}"#)
         .replace("failhost-in", "failhost-in-broken");
     assert!(test.reload(&failing).await.is_err());
     assert_eq!(
@@ -725,7 +725,7 @@ async fn a_failed_reload_leaves_the_running_outbounds_host_alone() {
         None,
         "a failed reload must not move the running outbound to another interface"
     );
-    test.reload(&host_config("failhost", r#""default_interface": "wg0""#))
+    test.reload(&host_config("failhost", r#""dial": {"interface": "wg0"}"#))
         .await
         .unwrap();
     assert_eq!(

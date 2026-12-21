@@ -317,7 +317,7 @@ pub fn check(
         let mark = seen
             .blocks
             .canonical_of("dial")
-            .and_then(|dial| field(dial, "routing_mark"))
+            .and_then(|dial| field(dial, "fwmark"))
             .and_then(unsigned);
         if mark.is_some_and(|value| value & mask != 0) {
             let at = view

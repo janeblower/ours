@@ -310,7 +310,8 @@ route:
     let json = json(&loaded);
     assert!(json.contains("\"fingerprint\":\"firefox\""), "{json}");
     assert!(
-        json.contains("\"connect_timeout\":\"1s\"") && json.contains("\"tcp_fast_open\":true"),
+        json.contains("\"connect_timeout\":\"1s\"")
+            && json.contains("\"tcp\":{\"fast_open\":true}"),
         "{json}"
     );
 }

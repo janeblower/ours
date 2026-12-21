@@ -19,7 +19,9 @@
 | `sc_max_each_post_bytes`, … | `posts: {max_bytes, …}` |
 
 Плоское имя эталона не принимается: ошибка называет, куда поле переехало
-(`` `kernel_tx` is `ktls.tx` ``). Так у каждого поля одно написание.
+(`` `kernel_tx` is `ktls.tx` ``). Так у каждого поля одно написание. Типы опций общих блоков
+(`tls`, `dial`, `listener`, `route.dial`) сами имеют родные имена и вложенность, так что эти блоки
+декодируются как написаны; подсказки — таблицы одних плоских имён.
 
 ## Вид — ключ
 
@@ -69,11 +71,14 @@
 
 ## Код
 
-- `ours_config` (`crates/config`): `ungroup` (блок → плоские имена опций, отказ на плоские имена),
-  `unkind`, `dial_members`, `listener_block`, `tcp`, `route_dial`, `override_address`, `cache`,
-  таблицы `INTERFACES`, `DIAL_BIND`, `TCP`, `KEEP_ALIVE`, `DIAL_UDP`, `LISTEN_UDP`,
-  `ROUTE_DIAL`, `ROUTE_INTERFACES`, `QUIC`.
+- `ours_config` (`crates/config`): `ungroup` (блок протокола → плоские имена опций, отказ на
+  плоские имена), `unkind`, `override_address`, `cache`, таблицы `INTERFACES` (опции правила) и
+  `QUIC`; `dial_members`, `listener_block`, `route_dial` и `flat` отвергают плоские имена sing-box
+  общих блоков (`DIAL_FLAT` и подобные в `blocks.rs`).
+- `ours_config::options`: типы общих блоков — `Tcp`, `KeepAlive`, `Interfaces`, `Bind`,
+  `Listener`, `RouteDial`; `ours_tls_options`: `Fragment`, `Ktls`, `Spoof`, `ClientCertificate`,
+  `ClientAuth`.
 - `ours_config::schema`: `grouped`, `kinded`, `replaced`, `dial`, `listener_block`, `tcp`,
-  `route_dial`, `cache` — та же форма в JSON Schema.
+  `route_dial`, `cache` — та же форма в JSON Schema, по этим типам.
 - `crates/native-config/src/entity.rs`: `split_entity` (блоки внутри протокола), `listener`
   (блок `listener` входа).

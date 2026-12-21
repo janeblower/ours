@@ -650,8 +650,8 @@ fn split_entity(entry: &Member, mut map: Map, what: &str) -> Result<(Member, Map
     }
 }
 
-/// Socket options of an inbound, the same for every protocol, are its `listener` block; they
-/// reach the protocol's option type, which carries sing-box's listen options, as its members.
+/// Socket options of an inbound, the same for every protocol, are its `listener` block; it
+/// reaches the protocol's option type, which carries the listen options, as its member.
 fn listener(protocol: &mut Member, block: Option<Member>) -> Result<()> {
     const SING_BOX: &[&str] = &[
         "bind_interface",
@@ -672,6 +672,7 @@ fn listener(protocol: &mut Member, block: Option<Member>) -> Result<()> {
         && let Some(member) = members.iter().find(|member| {
             ours_config::LISTENER.contains(&member.key.as_str())
                 || SING_BOX.contains(&member.key.as_str())
+                || member.key == "listener"
         })
     {
         return Err(Error::at_span(
@@ -682,9 +683,16 @@ fn listener(protocol: &mut Member, block: Option<Member>) -> Result<()> {
     let Some(block) = block else { return Ok(()) };
     let options = ours_config::listener_block(&block.value)
         .map_err(|error| located(error, block.key_span.start))?;
+    let member = Member {
+        value: Node {
+            value: Value::Object(options),
+            span: block.value.span,
+        },
+        ..block
+    };
     match &mut protocol.value.value {
-        Value::Object(members) => members.extend(options),
-        Value::Null => protocol.value.value = Value::Object(options),
+        Value::Object(members) => members.push(member),
+        Value::Null => protocol.value.value = Value::Object(vec![member]),
         _ => {}
     }
     Ok(())

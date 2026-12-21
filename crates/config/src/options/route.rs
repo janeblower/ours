@@ -1,8 +1,6 @@
 //! The `route` section apart from its rules and rule-sets: what the kernel and every dialer read.
 
-use ours_api::options::{InterfaceType, NetworkStrategy};
-
-use super::{DomainResolveOptions, FwMark};
+use super::{DomainResolveOptions, FwMark, Interfaces};
 use ours_codec::Options;
 use ours_codec::types::{Duration, Listable};
 
@@ -15,16 +13,28 @@ pub struct RouteOptions {
     pub dhcp_lease_files: Listable<String>,
     pub auto_detect_interface: bool,
     pub override_android_vpn: bool,
-    pub default_interface: String,
-    pub default_mark: FwMark,
     pub default_domain_resolver: Option<DomainResolveOptions>,
-    pub default_network_strategy: Option<NetworkStrategy>,
-    pub default_network_type: Listable<InterfaceType>,
-    pub default_fallback_network_type: Listable<InterfaceType>,
-    pub default_fallback_delay: Duration,
-    /// Ours: the `tcp_congestion` of dialers that set none.
-    pub default_tcp_congestion: String,
+    pub dial: RouteDial,
     /// Ours: how long a half-closed TCP connection waits for the other way to move.
     pub tcp_half_close_timeout: Duration,
     pub default_http_client: String,
+}
+
+/// `route.dial`: what the sockets the core opens dial with unless their own `dial` says otherwise.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct RouteDial {
+    pub interface: String,
+    pub fwmark: FwMark,
+    pub interfaces: Interfaces,
+    pub tcp: RouteTcp,
+    pub fallback_delay: Duration,
+}
+
+/// `route.dial.tcp`.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct RouteTcp {
+    /// Ours: the congestion control of dialers that set none.
+    pub congestion: String,
 }

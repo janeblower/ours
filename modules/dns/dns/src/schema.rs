@@ -63,8 +63,19 @@ fn upstream(skips: &[(&str, Value)]) -> Value {
     }
     for kind in BLOCK_UPSTREAMS {
         if let Some(table) = DNSTransportOptions::field_table(kind) {
+            let own: Vec<&str> = table
+                .list
+                .iter()
+                .filter(|entry| entry.depth == 0)
+                .map(|entry| entry.name)
+                .collect();
             let mut without: Vec<&str> = vec!["domain_resolver"];
-            without.extend(dialer.iter().map(String::as_str));
+            without.extend(
+                dialer
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|name| !own.contains(name)),
+            );
             kinds.push((kind, block(table_names(table, &without))));
         }
     }

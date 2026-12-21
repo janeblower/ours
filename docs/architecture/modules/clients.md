@@ -59,7 +59,7 @@ key from the private one), `base64`, `qrcodegen` (QR, without dependencies).
   `type` `tcp`/`ws`/`httpupgrade`/`grpc`/`http`/`xhttp` with `path`, `host`, `serviceName`, `mode`;
   `flow`), `hysteria2://password@host:port/?sni&obfs&obfs-password`,
   `tuic://uuid:password@host:port?congestion_control&udp_relay_mode&sni&alpn`; the name is the fragment
-  `#user`. The host: from the request, otherwise `tls.server_name` (except REALITY), otherwise the WAN address.
+  `#user`. The host: from the request, otherwise `tls.sni` (except REALITY), otherwise the WAN address.
   The subscription is the links line by line in base64 (as v2rayN serves and reads it). VLESS Encryption is not
   handed out as a link (the client's string cannot be derived from the server's `decryption`).
 - `src/qr.rs` — an SVG as one `path`, a 4-module border, error correction level L (long AWG configurations

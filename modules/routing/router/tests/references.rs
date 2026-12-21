@@ -25,7 +25,7 @@ fn tags(items: &[(RefKind, &str)]) -> Vec<(RefKind, String)> {
 const CONFIG: &str = r#"{
   "http_clients": [{"tag": "hc", "detour": "proxy"}],
   "inbounds": [
-    {"netns": "ns1", "detour": "in2"},
+    {"listener": {"netns": "ns1"}, "detour": "in2"},
     {"listen_port": 443}
   ],
   "outbounds": [

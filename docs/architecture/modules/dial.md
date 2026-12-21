@@ -48,10 +48,10 @@ User syntax: [the `dial` block](../../usage/blocks/dial.md),
   `publish`/`dialers`, and `DialerContext` (`dialer`, `dialer_of`) for building a component's dialers
   from the `Context`.
 - `src/block.rs` — the `dial` block: parsing shared with DNS upstreams — `ours_config::dial_members`:
-  `interface` and `fwmark` are sing-box's `bind_interface` and `routing_mark` (the sing-box name is
-  the error "`bind_interface` is `interface` here"), the blocks `interfaces` (`INTERFACES`), `bind`
-  (`DIAL_BIND`), the shared `tcp` (`config::tcp`, with `keep_alive: false | {idle, interval}`) and `udp`
-  (`DIAL_UDP`) — the same `tcp` and `udp` as in an inbound's `listener`; `domain_resolver`,
+  `DialerOptions` has the native names and blocks — `interface`, `fwmark`, `interfaces`, `bind`, the
+  shared `tcp` (`Tcp`, with `keep_alive: false | {idle, interval}`) and `udp` — the same `tcp` as in an
+  inbound's `listener`; sing-box's flat names are the error "`bind_interface` is `interface` here"
+  (`DIAL_FLAT`); `domain_resolver`,
   `domain_strategy` and `protect_path` are rejected, a non-block
   value is an error. The block the loader adds to an outbound from `dns.rules` is
   `ours_config::dial::RESOLVER` (`domain_resolver`); `ours_config::dial::options(blocks)` gives the

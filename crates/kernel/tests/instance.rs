@@ -165,13 +165,13 @@ fn route_options_the_host_cannot_honor_fail_with_their_reason() {
         r#"{"route": {"find_neighbor": true}}"#,
         r#"{"route": {"dhcp_lease_files": ["/tmp/leases"]}}"#,
         r#"{"route": {"auto_detect_interface": true}}"#,
-        r#"{"route": {"default_interface": "eth0"}}"#,
-        r#"{"route": {"default_network_strategy": "default"}}"#,
+        r#"{"route": {"dial": {"interface": "eth0"}}}"#,
+        r#"{"route": {"dial": {"interfaces": {"strategy": "default"}}}}"#,
     ] {
         assert!(instance(accepted).is_ok(), "{accepted}");
     }
     assert_eq!(
-        instance(r#"{"route": {"default_network_strategy": "fallback"}}"#)
+        instance(r#"{"route": {"dial": {"interfaces": {"strategy": "fallback"}}}}"#)
             .err()
             .unwrap(),
         "`auto_detect_interface` is required by `route.dial.interfaces.strategy`"
@@ -182,18 +182,22 @@ fn route_options_the_host_cannot_honor_fail_with_their_reason() {
 fn dialer_options_reach_the_dialer() {
     // The network strategy and its lists reach the dialer, which resolves them against the host.
     assert!(
-        instance(r#"{"outbounds": [{"type": "direct", "network_strategy": "default"}]}"#).is_ok()
+        instance(r#"{"outbounds": [{"type": "direct", "interfaces": {"strategy": "default"}}]}"#)
+            .is_ok()
     );
-    assert!(instance(r#"{"outbounds": [{"type": "direct", "network_type": "wifi"}]}"#).is_ok());
     assert!(
-        instance(r#"{"outbounds": [{"type": "direct", "network_strategy": "fallback"}]}"#).is_ok()
+        instance(r#"{"outbounds": [{"type": "direct", "interfaces": {"type": "wifi"}}]}"#).is_ok()
+    );
+    assert!(
+        instance(r#"{"outbounds": [{"type": "direct", "interfaces": {"strategy": "fallback"}}]}"#)
+            .is_ok()
     );
 }
 
 #[test]
 fn a_congestion_control_the_kernel_lacks_fails_the_build() {
-    assert!(instance(r#"{"route": {"default_tcp_congestion": "reno"}}"#).is_ok());
-    let route = instance(r#"{"route": {"default_tcp_congestion": "nosuchcc"}}"#)
+    assert!(instance(r#"{"route": {"dial": {"tcp": {"congestion": "reno"}}}}"#).is_ok());
+    let route = instance(r#"{"route": {"dial": {"tcp": {"congestion": "nosuchcc"}}}}"#)
         .err()
         .unwrap();
     assert!(
@@ -206,10 +210,10 @@ fn a_congestion_control_the_kernel_lacks_fails_the_build() {
 #[test]
 fn route_defaults_that_match_the_runtime_are_accepted() {
     // `default_mark` is on its way in, and the other defaults hold for a runtime without them.
-    assert!(instance(r#"{"route": {"default_mark": 255}}"#).is_ok());
+    assert!(instance(r#"{"route": {"dial": {"fwmark": 255}}}"#).is_ok());
     assert!(
         instance(
-            r#"{"route": {"default_network_strategy": "default", "default_fallback_delay": "0s"}}"#
+            r#"{"route": {"dial": {"interfaces": {"strategy": "default"}, "fallback_delay": "0s"}}}"#
         )
         .is_ok()
     );

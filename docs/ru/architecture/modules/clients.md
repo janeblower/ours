@@ -59,7 +59,7 @@
   `type` `tcp`/`ws`/`httpupgrade`/`grpc`/`http`/`xhttp` с `path`, `host`, `serviceName`, `mode`;
   `flow`), `hysteria2://password@host:port/?sni&obfs&obfs-password`,
   `tuic://uuid:password@host:port?congestion_control&udp_relay_mode&sni&alpn`; имя — фрагмент
-  `#user`. Хост: из запроса, иначе `tls.server_name` (кроме REALITY), иначе адрес WAN.
+  `#user`. Хост: из запроса, иначе `tls.sni` (кроме REALITY), иначе адрес WAN.
   Подписка — ссылки построчно в base64 (как отдаёт и читает v2rayN). VLESS Encryption ссылкой
   не выдаётся (строку клиента из `decryption` сервера не получить).
 - `src/qr.rs` — SVG одним `path`, рамка 4 модуля, уровень коррекции L (длинные конфигурации AWG

@@ -43,15 +43,14 @@ fn error(span: Span, message: impl Into<String>) -> Error {
 
 pub fn decode(node: &ours_json::Node) -> Result<Decoded> {
     use ours_codec::Fields;
+    const ONLY: &str = "listener: only `udp.timeout` applies to a tun inbound";
     let mut members = config::members(node, "tun")?;
+    // The loader puts the entity's `listener` block here; of it the tun takes its own members.
+    let listener = config::take(&mut members, "listener");
     let socket = ours_config::options::ListenOptions::field_table();
     for member in &members {
-        let own = ["udp_timeout", "netns"].contains(&member.key.as_str());
-        if !own && socket.names().any(|name| name == member.key) {
-            return Err(error(
-                member.key_span,
-                "listener: only `udp.timeout` applies to a tun inbound",
-            ));
+        if socket.names().any(|name| name == member.key) {
+            return Err(error(member.key_span, ONLY));
         }
         if let Some((_, instead)) = REMOVED.iter().find(|(key, _)| member.key == *key) {
             return Err(error(
@@ -70,6 +69,25 @@ pub fn decode(node: &ours_json::Node) -> Result<Decoded> {
                 member.key_span,
                 format!("`{}` belongs in the `nat` block", member.key),
             ));
+        }
+    }
+    if let Some(listener) = listener {
+        for field in config::members(&listener.value, "listener")? {
+            match field.key.as_str() {
+                "netns" => members.push(field),
+                "udp" => {
+                    for udp in config::members(&field.value, "udp")? {
+                        if udp.key != "timeout" {
+                            return Err(error(udp.key_span, ONLY));
+                        }
+                        members.push(Member {
+                            key: "udp_timeout".to_string(),
+                            ..udp
+                        });
+                    }
+                }
+                _ => return Err(error(field.key_span, ONLY)),
+            }
         }
     }
     if let Some(nat) = config::take(&mut members, "nat") {
@@ -179,7 +197,7 @@ pub fn check(
         let mark = seen
             .blocks
             .canonical_of("dial")
-            .and_then(|dial| field(dial, "routing_mark"));
+            .and_then(|dial| field(dial, "fwmark"));
         if mark.is_some_and(|mark| {
             !matches!(mark, Value::Null)
                 && *mark != Value::Number(0u64.into())
@@ -234,11 +252,13 @@ mod tests {
             "`include_package` is for Android only"
         );
         assert_eq!(
-            message(r#"{"bind_interface": "eth0"}"#),
+            message(r#"{"listener": {"interface": "eth0"}}"#),
             "listener: only `udp.timeout` applies to a tun inbound"
         );
         assert_eq!(
-            message(r#"{"udp_timeout": "1m", "auto_redirect_input_mark": "0x10"}"#),
+            message(
+                r#"{"listener": {"udp": {"timeout": "1m"}}, "auto_redirect_input_mark": "0x10"}"#
+            ),
             ""
         );
     }

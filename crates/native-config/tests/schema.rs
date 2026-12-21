@@ -56,7 +56,7 @@ fn defaults_reach_outbounds_field_by_field() {
     ));
     let direct = outbound(&json, "direct");
     assert!(
-        direct.contains("\"bind_interface\":\"eth0\"") && !direct.contains("\"sni\""),
+        direct.contains("\"interface\":\"eth0\"") && !direct.contains("\"sni\""),
         "{direct}"
     );
     assert!(

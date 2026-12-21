@@ -33,9 +33,9 @@ pub fn resolver(options: &DomainResolveOptions) -> Resolver {
 /// `NetworkOptions` of a dialer, where an empty list and no strategy means "as usual".
 pub fn network_options(dialer: &AbstractDialerOptions) -> NetworkOptions {
     NetworkOptions {
-        strategy: dialer.network_strategy,
-        network_type: dialer.network_type.to_vec(),
-        fallback_network_type: dialer.fallback_network_type.to_vec(),
+        strategy: dialer.interfaces.strategy,
+        network_type: dialer.interfaces.types.to_vec(),
+        fallback_network_type: dialer.interfaces.fallback.to_vec(),
         fallback_delay: nanos(dialer.fallback_delay),
     }
 }
@@ -50,15 +50,14 @@ pub fn host_options(route: Option<&RouteOptions>) -> HostOptions {
         find_neighbor: route.find_neighbor,
         lease_files: route.dhcp_lease_files.to_vec(),
         auto_detect_interface: route.auto_detect_interface,
-        default_interface: (!route.default_interface.is_empty())
-            .then(|| route.default_interface.clone()),
+        default_interface: (!route.dial.interface.is_empty()).then(|| route.dial.interface.clone()),
         network: NetworkOptions {
-            strategy: route.default_network_strategy,
-            network_type: route.default_network_type.to_vec(),
-            fallback_network_type: route.default_fallback_network_type.to_vec(),
-            fallback_delay: nanos(route.default_fallback_delay),
+            strategy: route.dial.interfaces.strategy,
+            network_type: route.dial.interfaces.types.to_vec(),
+            fallback_network_type: route.dial.interfaces.fallback.to_vec(),
+            fallback_delay: nanos(route.dial.fallback_delay),
         },
-        tcp_congestion: (!route.default_tcp_congestion.is_empty())
-            .then(|| route.default_tcp_congestion.clone()),
+        tcp_congestion: (!route.dial.tcp.congestion.is_empty())
+            .then(|| route.dial.tcp.congestion.clone()),
     }
 }

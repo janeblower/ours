@@ -50,7 +50,7 @@ pub fn build(
     if !listen.detour.is_empty() {
         return Err("detour: not implemented yet".to_string());
     }
-    if !listen.netns.is_empty() {
+    if !listen.listener.netns.is_empty() {
         return Err("netns: listening in a namespace is not implemented yet".to_string());
     }
     let address = match &listen.listen {

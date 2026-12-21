@@ -132,14 +132,10 @@ fn section(
         ours_json::Value::Bool(true),
     )];
     if let Some(dial) = config::take(&mut fields, "dial") {
-        let mut dial = config::members(&dial.value, "dial")?;
+        let dial = config::dial_members(&dial.value)?;
         if let Some(detour) = dial.iter().find(|field| field.key == "detour") {
             scope.any(&detour.value, "detour")?;
         }
-        config::rename(
-            &mut dial,
-            &[("interface", "bind_interface"), ("fwmark", "routing_mark")],
-        )?;
         fields.extend(dial);
     }
     members.extend(fields);

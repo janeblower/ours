@@ -149,7 +149,7 @@ pub fn build(
         None => Ipv6Addr::UNSPECIFIED.into(),
     };
     let networks = options.network.build();
-    let udp_timeout = u64::try_from(listen.udp_timeout.0.as_nanos())
+    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
         .ok()
         .filter(|&nanos| nanos > 0);
     Ok(Arc::new(ShadowsocksInbound {

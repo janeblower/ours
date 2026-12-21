@@ -106,7 +106,7 @@ pub fn build(
         users: Users::new(users_of(options)),
         tls,
         padding: Arc::new(ArcSwap::from_pointee(padding)),
-        udp_timeout: duration(&listen.udp_timeout.0).unwrap_or(UDP_TIMEOUT),
+        udp_timeout: duration(&listen.listener.udp.timeout.0).unwrap_or(UDP_TIMEOUT),
         detour: listen.detour.clone(),
         exposed,
         clock: ours_config::options::clock(services),

@@ -135,7 +135,7 @@ pub fn build(
     let tls_options = tls_block.ok_or("a `tls` block is required")?;
     // The reference refuses it because its lazy connection has no address yet; here the
     // password would ride in the SYN, which the padding of the first packet is there to hide.
-    if ours_config::dial::options(blocks).dialer.tcp_fast_open {
+    if ours_config::dial::options(blocks).dialer.tcp.fast_open {
         return Err("tcp_fast_open is not supported with anytls outbound".to_string());
     }
     let server = &options.server;

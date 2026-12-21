@@ -39,98 +39,47 @@ pub fn inbound<T: Fields>() -> Value {
     block(listener(T::field_table()))
 }
 
-/// The `listener` block of an inbound, as `config::listener_block` reads it.
+/// The `listener` block of an inbound.
 pub fn listener_block() -> Value {
-    object(&[
-        ("interface", any()),
-        ("fwmark", any()),
-        ("reuse_addr", any()),
-        ("netns", any()),
-        ("tcp", tcp()),
-        (
-            "udp",
-            with(
-                crate::LISTEN_UDP
-                    .iter()
-                    .map(|(key, _)| key.to_string())
-                    .collect(),
-                &[],
-            ),
-        ),
-        (
-            "first_request",
-            with(
-                crate::LISTEN_FIRST_REQUEST
-                    .iter()
-                    .map(|(key, _)| key.to_string())
-                    .collect(),
-                &[],
-            ),
-        ),
-    ])
+    use crate::options::{FirstRequest, ListenUdp, Listener};
+    with(
+        fields_of::<Listener>(&["tcp", "udp", "first_request"]),
+        &[
+            ("tcp", tcp()),
+            ("udp", block(fields_of::<ListenUdp>(&[]))),
+            ("first_request", block(fields_of::<FirstRequest>(&[]))),
+        ],
+    )
 }
 
-/// A `dial` block: `DialerOptions` without `without`, as `config::dial_members` reads it, and
-/// without `protect_path`, which the `dial` module refuses.
+/// A `dial` block: `DialerOptions` without `without`, and without `protect_path`, which the
+/// `dial` module refuses.
 pub fn dial(without: &[&str]) -> Value {
-    let mut names = fields_of::<crate::options::DialerOptions>(without);
-    names.retain(|name| name != "protect_path");
-    let part = block(renamed(
-        names,
-        &[("bind_interface", "interface"), ("routing_mark", "fwmark")],
-    ));
-    let part = grouped(part, "interfaces", crate::INTERFACES, false);
-    let part = grouped(part, "bind", crate::DIAL_BIND, false);
-    let part = grouped(part, "udp", crate::DIAL_UDP, false);
-    let mut part = grouped(part, "tcp", crate::TCP, false);
-    if let Value::Object(members) = &mut part
-        && let Some(Member {
-            value:
-                ours_json::Node {
-                    value: Value::Object(properties),
-                    ..
-                },
-            ..
-        }) = members.iter_mut().find(|member| member.key == "properties")
-    {
-        properties.retain(|member| {
-            ![
-                "disable_tcp_keep_alive",
-                "tcp_keep_alive",
-                "tcp_keep_alive_interval",
-            ]
-            .contains(&member.key.as_str())
-        });
-        if let Some(member) = properties.iter_mut().find(|member| member.key == "tcp") {
-            member.value.value = tcp();
-        }
-    }
-    part
+    use crate::options::{Bind, DialUdp, Interfaces};
+    let blocks = ["interfaces", "bind", "udp", "tcp"];
+    let mut left: Vec<&str> = without.to_vec();
+    left.extend(blocks);
+    left.push("protect_path");
+    with(
+        renamed(fields_of::<crate::options::DialerOptions>(&left), &[]),
+        &[
+            ("interfaces", block(fields_of::<Interfaces>(&[]))),
+            ("bind", block(fields_of::<Bind>(&[]))),
+            ("udp", block(fields_of::<DialUdp>(&[]))),
+            ("tcp", tcp()),
+        ],
+    )
 }
 
-/// `part`, the `route` section, with its dial defaults as `route.dial`, as
-/// `config::route_dial` reads them.
+/// `part`, the `route` section, with its dial defaults as the block `route.dial`.
 pub fn route_dial(mut part: Value) -> Value {
-    let interfaces = with(
-        crate::ROUTE_INTERFACES
-            .iter()
-            .map(|(key, _)| key.to_string())
-            .collect(),
-        &[],
-    );
-    let tcp = with(
-        crate::ROUTE_TCP
-            .iter()
-            .map(|(key, _)| key.to_string())
-            .collect(),
-        &[],
-    );
+    use crate::options::{Interfaces, RouteDial, RouteTcp};
     let dial = with(
-        crate::ROUTE_DIAL
-            .iter()
-            .map(|(key, _)| key.to_string())
-            .collect(),
-        &[("interfaces", interfaces), ("tcp", tcp)],
+        fields_of::<RouteDial>(&["interfaces", "tcp"]),
+        &[
+            ("interfaces", block(fields_of::<Interfaces>(&[]))),
+            ("tcp", block(fields_of::<RouteTcp>(&[]))),
+        ],
     );
     if let Value::Object(members) = &mut part
         && let Some(Member {
@@ -142,13 +91,7 @@ pub fn route_dial(mut part: Value) -> Value {
             ..
         }) = members.iter_mut().find(|member| member.key == "properties")
     {
-        properties.retain(|member| {
-            !crate::ROUTE_DIAL
-                .iter()
-                .chain(crate::ROUTE_INTERFACES)
-                .chain(crate::ROUTE_TCP)
-                .any(|(_, name)| *name == member.key)
-        });
+        properties.retain(|member| member.key != "dial");
         properties.push(Member::new("dial", dial));
     }
     part
@@ -156,22 +99,15 @@ pub fn route_dial(mut part: Value) -> Value {
 
 /// The shared `tcp` block: `fast_open`, `multi_path`, `keep_alive: false | {idle, interval}`.
 pub fn tcp() -> Value {
+    use crate::options::{KeepAlive, Tcp};
     let keep_alive = one_of(vec![
         schema(vec![("const", Value::Bool(false))]),
-        with(
-            crate::KEEP_ALIVE
-                .iter()
-                .map(|(key, _)| key.to_string())
-                .collect(),
-            &[],
-        ),
+        block(fields_of::<KeepAlive>(&[])),
     ]);
-    object(&[
-        ("fast_open", any()),
-        ("multi_path", any()),
-        ("congestion", any()),
-        ("keep_alive", keep_alive),
-    ])
+    with(
+        fields_of::<Tcp>(&["keep_alive"]),
+        &[("keep_alive", keep_alive)],
+    )
 }
 
 /// The protocol block of an outbound whose option type is `T`: without what the `dial` block

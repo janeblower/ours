@@ -353,7 +353,7 @@ async fn failures_name_the_rule_set() {
     );
     assert_eq!(
         error(&format!(
-            r#""s": {{"remote": {{{url}, "http_client": {{"routing_mark": 1}}}}}}"#
+            r#""s": {{"remote": {{{url}, "http_client": {{"fwmark": 1}}}}}}"#
         )),
         "rule-set `s`: http_client: dialer options other than detour are not implemented yet"
     );

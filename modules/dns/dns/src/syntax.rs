@@ -591,7 +591,12 @@ fn upstream(scope: &dyn Scope, entry: &Member) -> Result<(Node, Host, Option<Mem
         });
     }
     if let Some(dial) = config::take(&mut map, "dial") {
-        members.extend(config::dial_members(&dial.value)?);
+        // mDNS dials nothing, and its own `interface` would take the dialer's in the flat options.
+        members.extend(
+            config::dial_members(&dial.value)?
+                .into_iter()
+                .filter(|member| kind != "mdns" || member.key != "interface"),
+        );
     }
     let bootstrap = config::take(&mut map, "bootstrap");
     if let Some(member) = config::take(&mut map, "domain_resolver") {

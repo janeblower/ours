@@ -52,14 +52,14 @@ Protocol modules usually use the `ours_config` helpers (`crates/config`):
   presence (`enable`: writes in `enabled: true`, an explicit `enabled` is an error), the
   `DialerOptions` fields are the error "belongs in the `dial` block".
 
-Both decode into the sing-box options type (`T`) with the exact field names (`Decoded::of`).
+Both decode into the protocol's options type (`T`) with the exact field names (`Decoded::of`).
 
 An inbound's socket settings are the `listener` block at the entity level. The loader (`listener` in
 `entity.rs`) rejects socket fields in the protocol block (`` `interface` belongs in the inbound's
-`listener` block ``), expands the block (`config::listener_block`: `interface`/`fwmark` →
-`bind_interface`/`routing_mark`, `tcp`, `udp`) and appends the result to the protocol's members before
-decoding: every protocol's options type carries sing-box's `ListenOptions` anyway, so the
-protocol decoders know nothing about the block. The rules of form — [Nesting and shared blocks](nesting.md).
+`listener` block ``), checks the block (`config::listener_block`: sing-box's flat names are the
+error "`bind_interface` is `interface` here") and puts it among the protocol's members as `listener` before
+decoding: every protocol's options type carries `ListenOptions`, whose `listener` member is the block, so the
+protocol decoders know nothing about it. The rules of form — [Nesting and shared blocks](nesting.md).
 
 A protocol that has fields that make sense only together writes its own decoder from parts:
 `listener_members`/`dialer_members`, then `ungroup(members, block, fields, shorthand)` —

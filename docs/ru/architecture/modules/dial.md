@@ -47,10 +47,9 @@
   `namespaces(services)`, `options(blocks)` и `RESOLVER`, трейт `Dialers` с `publish`/`dialers` и
   `DialerContext` (`dialer`, `dialer_of`) для построения диалеров компонента из `Context`.
 - `src/block.rs` — блок `dial`: разбор общий с DNS-upstream'ами — `ours_config::dial_members`:
-  `interface` и `fwmark` — это `bind_interface` и `routing_mark` sing-box (sing-box-имя —
-  ошибка «`bind_interface` is `interface` here»), блоки `interfaces` (`INTERFACES`), `bind`
-  (`DIAL_BIND`), общие `tcp` (`config::tcp`, с `keep_alive: false | {idle, interval}`) и `udp`
-  (`DIAL_UDP`) — те же `tcp` и `udp`, что в `listener` входа; `domain_resolver`,
+  у `DialerOptions` родные имена и блоки — `interface`, `fwmark`, `interfaces`, `bind`, общие `tcp`
+  (`Tcp`, с `keep_alive: false | {idle, interval}`) и `udp` — тот же `tcp`, что в `listener` входа;
+  плоские имена sing-box — ошибка «`bind_interface` is `interface` here» (`DIAL_FLAT`); `domain_resolver`,
   `domain_strategy` и `protect_path` отклоняются, значение
   не-блок — ошибка. Блок, который загрузчик добавляет outbound'у по `dns.rules`, —
   `ours_config::dial::RESOLVER` (`domain_resolver`); `ours_config::dial::options(blocks)` даёт

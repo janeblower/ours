@@ -42,7 +42,7 @@ pub fn build(
     services: &ours_api::Services,
 ) -> Result<Arc<dyn Inbound>, String> {
     let listen = &options.listen;
-    if !listen.netns.is_empty() && options.auto_nft.is_some() {
+    if !listen.listener.netns.is_empty() && options.auto_nft.is_some() {
         return Err(
             "netns: auto_nft sets up the process's own namespace, not the listener's".to_string(),
         );
@@ -53,7 +53,7 @@ pub fn build(
         None => Ipv6Addr::UNSPECIFIED.into(),
     };
     let networks = options.network.build();
-    let udp_timeout = u64::try_from(listen.udp_timeout.0.as_nanos())
+    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
         .ok()
         .filter(|&nanos| nanos > 0);
     Ok(Arc::new(TProxyInbound {
