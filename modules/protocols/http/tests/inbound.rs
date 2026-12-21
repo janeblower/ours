@@ -834,7 +834,6 @@ async fn a_malformed_head_is_answered_with_400() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[cfg(feature = "tls")]
 async fn the_inbound_works_over_tls() {
     let target = echo_server().await;
     let pair = pair("http", "", true).await;
