@@ -391,7 +391,6 @@ async fn tcp_gets_through() {
     let source: SocketAddr = "192.0.2.1:1234".parse().unwrap();
     let tls = ours_mod_tls::Client::new(
         &ours_tls_options::OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".to_string(),
             insecure: true,
             ..Default::default()
@@ -425,6 +424,15 @@ async fn tcp_gets_through() {
         .unwrap()
         .unwrap();
     assert!(rest.is_empty());
+}
+
+/// Each way goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on() {
+    let pair = pair().await;
+    ours_testkit::transport::half_close("trojan", true, async |target| pair.connect(target).await)
+        .await;
+    pair.server.close(&pair._runtime).await;
 }
 
 async fn echo_stream(stream: Stream) {
@@ -564,7 +572,6 @@ mod replay_tests {
     fn client() -> ours_mod_tls::Client {
         ours_mod_tls::Client::new(
             &ours_tls_options::OutboundTLSOptions {
-                enabled: true,
                 server_name: "example.com".into(),
                 insecure: true,
                 ..Default::default()
@@ -703,7 +710,6 @@ async fn a_silent_client_is_closed_after_the_first_request_timeout() {
 
     let tls = ours_mod_tls::Client::new(
         &ours_tls_options::OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".into(),
             insecure: true,
             ..Default::default()
@@ -805,6 +811,86 @@ async fn a_prober_gets_what_caddy_answers() {
     pair.server.close(&pair._runtime).await;
 }
 
+/// Without fallbacks the server agrees on ALPN as Caddy does, so a prober offering `h2` gets
+/// HTTP/2, its SETTINGS first, over TLS 1.3 and 1.2 alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prober_offering_h2_gets_http2() {
+    let pair = pair().await;
+    for version in ["1.3", "1.2"] {
+        for (offer, agreed) in [
+            (&["h2", "http/1.1"][..], "h2"),
+            (&["http/1.1"][..], "http/1.1"),
+        ] {
+            let probe = prober_with(pair.port, offer, version).await;
+            assert_eq!(
+                probe.alpn_protocol(),
+                Some(agreed.as_bytes()),
+                "TLS {version}, offered {offer:?}"
+            );
+        }
+        let mut probe = prober_with(pair.port, &["h2"], version).await;
+        probe
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0")
+            .await
+            .unwrap();
+        let mut head = [0u8; 9];
+        tokio::time::timeout(Duration::from_secs(5), probe.read_exact(&mut head))
+            .await
+            .expect("no answer")
+            .unwrap();
+        assert_eq!(
+            head[3], 4,
+            "TLS {version}: the first frame is SETTINGS: {head:?}"
+        );
+    }
+    pair.server.close(&pair._runtime).await;
+}
+
+/// Over gRPC the server closes a connection that agreed on no ALPN without a byte, as grpc-go
+/// does; one that agreed on `h2` gets grpc-go's SETTINGS.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_closes_without_alpn_as_grpc_go_does() {
+    let transport = r#""transport": {"grpc": {"service_name": "trojan"}},"#;
+    let pair = pair_transport(
+        &REGISTRY,
+        r#"{"name":"alice","password":"password"}"#,
+        PASSWORD,
+        transport,
+    )
+    .await;
+    for version in ["1.3", "1.2"] {
+        for (offer, greeted) in [
+            (&["http/1.1"][..], false),
+            (&[][..], false),
+            (&["h2"][..], true),
+        ] {
+            let mut probe = prober_with(pair.port, offer, version).await;
+            let mut read = Vec::new();
+            let reading = async {
+                if greeted {
+                    read.resize(9, 0);
+                    probe.read_exact(&mut read).await.map(|_| ())
+                } else {
+                    probe.read_to_end(&mut read).await.map(|_| ())
+                }
+            };
+            let answer = tokio::time::timeout(Duration::from_secs(5), reading)
+                .await
+                .expect("the server neither answers nor closes");
+            let expected = if greeted {
+                read[3] == 4
+            } else {
+                read.is_empty()
+            };
+            assert!(
+                answer.is_ok() && expected,
+                "TLS {version}, offered {offer:?}: read {read:?} ({answer:?})"
+            );
+        }
+    }
+    pair.server.close(&pair._runtime).await;
+}
+
 fn context<'a>(
     dns: &'a Arc<ours_api::DnsCell>,
     services: &'a ours_api::Services,
@@ -839,7 +925,6 @@ async fn prober_with(
     max_version: &str,
 ) -> ours_mod_tls::ClientStream<TcpStream> {
     let options = ours_tls_options::OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         insecure: true,
         alpn: ours_codec::types::Listable(
@@ -1131,7 +1216,6 @@ async fn trojan_go_multiplexing_gets_through() {
     let target = echo_server().await;
     let tls = ours_mod_tls::Client::new(
         &ours_tls_options::OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".into(),
             insecure: true,
             ..Default::default()
@@ -1212,3 +1296,48 @@ transport_test!("httpupgrade", shared_httpupgrade_transport);
 transport_test!("http", shared_http_transport);
 transport_test!("grpc", shared_grpc_transport);
 transport_test!("xhttp", shared_xhttp_transport);
+
+/// A wrong password through a transport is refused as one without it is: counted, and logged at
+/// info at most once a minute, not as an error on each stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_through_a_transport_is_counted() {
+    ours_metrics::enable();
+    let port = ours_testkit::free_port();
+    let transport = r#""transport": {"ws": {"path": "/trojan"}},"#;
+    let server = format!(
+        r#"{{"inbounds": {{"viaws": {{"trojan": {{"listen": "127.0.0.1:{port}", "users": [{{"name": "alice", "password": "password"}}], {transport}
+            "tls": {{"certificate": {cert:?}, "key": {key:?}}}}}}}}},
+            "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#,
+        cert = text("server.pem"),
+        key = text("server.key"),
+    );
+    let client = format!(
+        r#"{{"outbounds": {{"proxy": {{"trojan": {{"server": "127.0.0.1:{port}", "password": "wrong", {transport}
+            "tls": {{"sni": "example.com", "insecure": true}}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#
+    );
+    let server = Instance::new(&native(&server, &REGISTRY), &REGISTRY).unwrap();
+    let runtime = Runtime::new(&[]).unwrap();
+    server.start(&runtime).await.unwrap();
+    let pair = Pair {
+        _runtime: runtime,
+        server,
+        client: Instance::new(&native(&client, &REGISTRY), &REGISTRY).unwrap(),
+        port,
+    };
+    let target = echo_server().await;
+    let mut stream = pair.connect(target).await;
+    let _ = stream.write_all(b"hello").await;
+    let mut rest = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest)).await;
+    let counted = r#"ours_inbound_refused_total{inbound="viaws"} 1"#;
+    let mut metrics = String::new();
+    for _ in 0..100 {
+        metrics = ours_metrics::render(0);
+        if metrics.contains(counted) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(metrics.contains(counted), "no `{counted}` in:\n{metrics}");
+    pair.server.close(&pair._runtime).await;
+}

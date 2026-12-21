@@ -14,6 +14,7 @@ pub struct Config {
     pub host: String,
     pub path: String,
     pub headers: ours_codec::types::HttpHeader,
+    pub trusted_proxies: ours_codec::types::Listable<ours_codec::types::Prefixable>,
 }
 
 /// Validated options shared by each connection of one transport.
@@ -23,6 +24,7 @@ pub struct Options {
     target: String,
     path: String,
     headers: http::HeaderMap,
+    trusted: Vec<ours_codec::types::Prefixable>,
 }
 impl Options {
     pub fn new(options: &Config) -> Result<Self, String> {
@@ -42,6 +44,7 @@ impl Options {
             target: http1::escape_path(&path),
             path,
             headers: http1::headers(&options.headers)?,
+            trusted: options.trusted_proxies.to_vec(),
         })
     }
 }
@@ -124,7 +127,7 @@ impl ServerTransport for Server {
             // key, writes the response itself.
             let accept = if key.is_empty() { format!("Date: {}\r\n", http1::date(&clock)) } else { format!("Sec-WebSocket-Accept: {}\r\n", accept_key(key)) };
             stream.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n{accept}\r\n").as_bytes()).await?; stream.flush().await?;
-            let remote = forwarded_source(head.headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()),peer);
+            let remote = forwarded_source(head.headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()),peer,&self.options.trusted);
             Ok(Connection::with_remote(stream,remote))
         }).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut,"HTTPUpgrade handshake timed out"))?
         })

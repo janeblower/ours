@@ -1,6 +1,6 @@
 use ours_json::{Node, Value};
 
-use ours_codec::types::{Duration, HttpHeader, Listable};
+use ours_codec::types::{Duration, HttpHeader, Listable, Prefixable};
 use ours_codec::{Cx, Decode, Encode, Options, Result, decode_struct, encode_struct, goany, typed};
 
 /// `V2RayTransportOptions`: the options of the transport its `type` names, in the same object.
@@ -70,6 +70,8 @@ pub struct V2RayHTTPOptions {
     pub session_per_shard: bool,
     /// Deprecated: `session_mode: shared`.
     pub share_session: bool,
+    /// The peers whose `X-Forwarded-For` names the client; loopback when empty.
+    pub trusted_proxies: Listable<Prefixable>,
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
@@ -78,6 +80,8 @@ pub struct V2RayWebsocketOptions {
     pub headers: HttpHeader,
     pub max_early_data: u32,
     pub early_data_header_name: String,
+    /// The peers whose `X-Forwarded-For` names the client; loopback when empty.
+    pub trusted_proxies: Listable<Prefixable>,
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
@@ -95,6 +99,8 @@ pub struct V2RayGRPCOptions {
     pub session_per_shard: bool,
     /// Deprecated: `session_mode: shared`.
     pub share_session: bool,
+    /// The peers whose `X-Forwarded-For` names the client; loopback when empty.
+    pub trusted_proxies: Listable<Prefixable>,
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
@@ -102,6 +108,8 @@ pub struct V2RayHTTPUpgradeOptions {
     pub host: String,
     pub path: String,
     pub headers: HttpHeader,
+    /// The peers whose `X-Forwarded-For` names the client; loopback when empty.
+    pub trusted_proxies: Listable<Prefixable>,
 }
 
 /// XHTTP is an extension to the sing-box schema. Limits are scalar values.

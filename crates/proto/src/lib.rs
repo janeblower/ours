@@ -1,5 +1,7 @@
 //! What the proxy protocol modules share.
 
+#[cfg(feature = "carrier")]
+pub mod carrier;
 #[cfg(feature = "decoy")]
 pub mod decoy;
 #[cfg(feature = "fallback")]

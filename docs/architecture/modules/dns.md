@@ -40,10 +40,10 @@ FakeIP and the `dns.listen` listeners. A port of sing-box 1.14.4's `dns/`.
 
 `ours_dns_types::filter` (`crates/dns-types/src/filter.rs`): `trait Filter { check, answered }`.
 `Router::exchange` (only client queries, not the proxy's own `lookup`) sets up a `Gate` per query:
-`check` is called once — in `Router::finish` before `Client::exchange_noting`, that
+`check` is called once — in `Router::exchange_past` before `Client::exchange_noting`, that
 is, after the rules have chosen the upstream and before the cache; `check`'s answer is given to the client instead of the
-upstream's, and the fakeip label is not applied to it. If the answer was obtained otherwise (`evaluate`/`respond`,
-a race, legacy mode), `check` is called after it and may replace it. `answered` sees the
+upstream's, and the fakeip label is not applied to it. If the answer was obtained otherwise (legacy
+mode), `check` is called after it and may replace it. `answered` sees the
 final answer (it may rewrite it — the CNAME check), the time, a cache hit (`exchange_noting`
 sets a flag), an error. Queries to upstreams and by rules from `DNSOptions::skip_filter` do not reach
 `check`, but come to `answered` with `skipped`. The filter is taken from the services in
@@ -63,9 +63,8 @@ Syntax: [`dns`](../../usage/config/dns/README.md).
   check (a server cannot be resolved through itself or through a missing server). Without servers
   an implicit `local` is added. Reload keeps unchanged servers with their sockets, the FakeIP
   table and the cache contents.
-- `src/router.rs` — the DNS router (`dns/router.go`). The current mode: `evaluate` asks a server and
-  keeps the answer for `match_response`/`respond`; a `race` rule waits for answers while the walk
-  continues, and the first resolved final rule wins. The deprecated legacy mode: a rule is
+- `src/router.rs` — the DNS router (`dns/router.go`). The current mode: the rules are walked in
+  order, `route-options` and `fakeip` add to the query, the first `route` or `reject` decides. The deprecated legacy mode: a rule is
   matched without address conditions, and the answer is checked afterwards. The mode is chosen by the rules and their
   rule-sets.
 - `src/client.rs` — the cache (`dns/client.go`): TTL, one query per identical question at a time,

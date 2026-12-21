@@ -295,11 +295,20 @@ impl Server {
         stream.write_all(&handshake::server_response(key)).await?;
         stream.flush().await?;
 
+        let remote = ours_transport_api::forwarded_source(
+            request
+                .headers
+                .get_all("x-forwarded-for")
+                .iter()
+                .filter_map(|v| v.to_str().ok()),
+            peer,
+            &self.options.trusted_proxies,
+        );
         let mut conn = Conn::new(stream, Vec::new(), Side::Server);
         conn.put_back(early);
         Ok(Connection::with_remote(
             Stream::Spliced(Box::new(conn)),
-            peer,
+            remote,
         ))
     }
 }

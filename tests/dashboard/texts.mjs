@@ -45,7 +45,7 @@ await check('preview names changes in Russian','(t=>/изменён|добавл
 await capture('texts-preview');
 await evaluate('setSource(state.source);invalidate();clearPreview()');
 
-await evaluate('tab("connections");renderConnections()');
+await evaluate('tab("connections")');await until('state.connections.length>0');await evaluate('renderConnections()');
 const row=`[...$('connection-rows').rows].find(r=>r.textContent.includes(DEST))`;
 const blocked=row.replace('DEST','"blocked.test"'),open=`[...$('connection-rows').rows].find(r=>!r.textContent.includes("blocked.test")&&!r.classList.contains("closed"))`;
 await check('a rejected connection says so instead of «Выбор маршрута…»',`(r=>r&&!r.cells[1].textContent.includes("Выбор маршрута")&&/отклон/i.test(r.cells[1].textContent+r.cells[3].textContent)&&!__leaks(r.textContent)||r?.textContent)(${blocked})`);
@@ -57,6 +57,7 @@ await evaluate(`(${open}).click()`);
 await check('connection detail shows when it started','(t=>/Начало/.test(t)&&/\\d{1,2}:\\d{2}:\\d{2}/.test(t)||t)($("connection-detail").textContent)');
 await capture('texts-connections');
 await evaluate(`(${blocked}).click();ours.flush();$("connection-detail").querySelector('[data-events]')?.click()`);
+await until('$("event-rows").querySelectorAll(".event").length>0');
 await check('a rejected connection links to its events','(()=>{const id=state.connections.find(c=>c.destination.startsWith("blocked.test")).id;return !$("events").hidden&&$("event-filter").value==="["+id+"]"&&$("event-rows").querySelectorAll(".event").length>0||{events:!$("events").hidden,filter:$("event-filter").value};})()');
 
 await evaluate('$("event-filter").value="";$("event-filter").dispatchEvent(new Event("input",{bubbles:true}));tab("events");renderEvents()');

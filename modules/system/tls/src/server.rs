@@ -1,6 +1,7 @@
 //! The TLS server of an inbound (`std_server.go` in sing-box 1.14.4). The certificate, key and
 //! client CA files it names are read again when they change.
 
+use ours_api::lock;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::pin::Pin;
@@ -19,7 +20,7 @@ use rustls::sign::CertifiedKey;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::task::AbortHandle;
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::LazyConfigAcceptor;
 use tracing::{error, info, warn};
 
 use crate::TcpTls;
@@ -41,7 +42,7 @@ pub struct Server {
 
 enum Mode {
     Rustls(ArcSwap<ServerConfig>),
-    Reality(RealityServer),
+    Reality(Box<RealityServer>),
 }
 
 impl Server {
@@ -70,16 +71,18 @@ impl Server {
         clock: Clock,
     ) -> Result<Arc<Server>, String> {
         #[cfg(not(feature = "unstable-ktls"))]
-        if options.kernel_tx || options.kernel_rx {
+        if options.ktls.tx || options.ktls.rx {
             return Err(
                 "kTLS is not built in: it is unstable; build with `--features unstable-ktls`"
                     .into(),
             );
         }
-        crate::ktls_warnings(options.kernel_tx, options.kernel_rx, ktls_compatible);
+        crate::ktls_warnings(options.ktls.tx, options.ktls.rx, ktls_compatible);
         let secrets = Arc::new(crate::ktls::Secrets::default());
-        let mode = match options.reality.as_ref().filter(|reality| reality.enabled) {
-            Some(reality) => Mode::Reality(reality_server(options, reality, dial, &clock)?),
+        let mode = match options.reality.as_ref() {
+            Some(reality) => {
+                Mode::Reality(Box::new(reality_server(options, reality, dial, &clock)?))
+            }
             None => Mode::Rustls(ArcSwap::from_pointee(build(
                 options,
                 Arc::clone(&secrets),
@@ -102,15 +105,15 @@ impl Server {
         &self,
         stream: S,
     ) -> io::Result<ServerStream<S>> {
-        let (tx, rx) = (self.options.kernel_tx, self.options.kernel_rx);
+        let (tx, rx) = (self.options.ktls.tx, self.options.ktls.rx);
         if tx || rx {
             let tcp = crate::ktls::as_tcp(stream)?;
             return Ok(crate::ktls::same(self.kernel_accept(tcp, tx, rx).await?));
         }
         match &self.mode {
             Mode::Rustls(config) => {
-                let acceptor = TlsAcceptor::from(config.load_full());
-                match tokio::time::timeout(self.handshake_timeout, acceptor.accept(stream)).await {
+                let accepting = rustls_accept(config.load_full(), stream);
+                match tokio::time::timeout(self.handshake_timeout, accepting).await {
                     Ok(result) => result
                         .map(|stream| ServerStream::Rustls(Box::new(stream)))
                         .map_err(crate::handshake_error),
@@ -160,18 +163,19 @@ impl Server {
     ) -> io::Result<ServerStream<TcpStream>> {
         match self.own_accept(tcp, (tx, rx)).await? {
             (TcpTls::Own(stream), server_name) => Ok(ServerStream::Own(stream, server_name)),
-            (TcpTls::Other(_), _) => unreachable!("kernel TLS is TLS 1.3"),
+            (TcpTls::Other(..), _) => unreachable!("kernel TLS is TLS 1.3"),
         }
     }
 
     /// The rustls configuration for a QUIC endpoint, which carries TLS itself: `alpn` unless
     /// the options name protocols, early data allowed. REALITY and kTLS shape TLS over TCP and
-    /// are refused. The endpoint keeps the certificate it was built with.
-    pub fn quic(&self, alpn: &[&str]) -> Result<ServerConfig, String> {
+    /// are refused. A certificate read from files follows them as [`Server::watch`] rebuilds it;
+    /// the rest of the configuration, the client certificates' CA among it, stays as built.
+    pub fn quic(self: &Arc<Self>, alpn: &[&str]) -> Result<ServerConfig, String> {
         let Mode::Rustls(config) = &self.mode else {
             return Err("REALITY is not supported over QUIC".to_string());
         };
-        if self.options.kernel_tx || self.options.kernel_rx {
+        if self.options.ktls.tx || self.options.ktls.rx {
             return Err("kTLS is not supported over QUIC".to_string());
         }
         let mut config = ServerConfig::clone(&config.load());
@@ -183,12 +187,20 @@ impl Server {
         }
         config.max_early_data_size = u32::MAX;
         config.key_log = Arc::new(rustls::NoKeyLog);
+        if !self.options.certificate_path.is_empty() || !self.options.key_path.is_empty() {
+            let live = Live {
+                server: Arc::clone(self),
+                watching: std::sync::atomic::AtomicBool::new(false),
+            };
+            live.watch();
+            config.cert_resolver = Arc::new(live);
+        }
         Ok(config)
     }
 
     /// The directions `kernel_tx` and `kernel_rx` hand to the kernel.
     pub fn kernel(&self) -> (bool, bool) {
-        (self.options.kernel_tx, self.options.kernel_rx)
+        (self.options.ktls.tx, self.options.ktls.rx)
     }
 
     /// Runs the handshake over a TCP connection, as `accept`; gives the name the client asked
@@ -215,8 +227,10 @@ impl Server {
     ) -> io::Result<(TcpTls, String)> {
         let (stream, server_name) = match &self.mode {
             Mode::Rustls(config) => {
-                let acceptor = TlsAcceptor::from(config.load_full());
-                let accepting = acceptor.accept(crate::ktls::Boundary::new(tcp).keeping());
+                let accepting = rustls_accept(
+                    config.load_full(),
+                    crate::ktls::Boundary::new(tcp).keeping(),
+                );
                 let mut stream = match tokio::time::timeout(self.handshake_timeout, accepting).await
                 {
                     Ok(result) => result.map_err(crate::handshake_error)?,
@@ -240,7 +254,8 @@ impl Server {
                         .server_name()
                         .unwrap_or_default()
                         .to_string();
-                    return Ok((TcpTls::Other(Box::new(stream)), server_name));
+                    let alpn = stream.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+                    return Ok((TcpTls::Other(Box::new(stream), alpn), server_name));
                 }
                 crate::ktls::server_own(stream, &self.secrets).await?
             }
@@ -267,13 +282,13 @@ impl Server {
     /// Builds the configuration again whenever one of its files changes; called inside a
     /// runtime, until [`Server::stop`].
     pub fn watch(self: &Arc<Self>) {
-        self.stop();
+        self.unwatch();
         let options = &self.options;
         let mut paths: Vec<&String> = [&options.certificate_path, &options.key_path]
             .into_iter()
             .filter(|path| !path.is_empty())
             .collect();
-        paths.extend(options.client_certificate_path.iter());
+        paths.extend(options.client_auth.certificate_path.iter());
         let mut handles = Vec::new();
         for path in paths {
             match crate::absolute(path).and_then(|path| Watcher::new(&path)) {
@@ -283,19 +298,19 @@ impl Server {
                 Err(error) => warn!("create fsnotify watcher: {path}: {error}"),
             }
         }
-        *self
-            .watching
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = handles;
+        *lock(&self.watching) = handles;
     }
 
+    /// Stops watching the files and ends the visitors a REALITY server passed to the site.
     pub fn stop(&self) {
-        for handle in self
-            .watching
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain(..)
-        {
+        if let Mode::Reality(reality) = &self.mode {
+            reality.stop();
+        }
+        self.unwatch();
+    }
+
+    fn unwatch(&self) {
+        for handle in lock(&self.watching).drain(..) {
             handle.abort();
         }
     }
@@ -304,6 +319,42 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// The certificate of a [`Server`] as it is now, for a QUIC endpoint, which holds its rustls
+/// configuration for good. It watches the files while the endpoint lives, from the first moment
+/// a runtime is there to watch them in.
+struct Live {
+    server: Arc<Server>,
+    watching: std::sync::atomic::AtomicBool,
+}
+
+impl Live {
+    fn watch(&self) {
+        if tokio::runtime::Handle::try_current().is_ok()
+            && !self
+                .watching
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            self.server.watch();
+        }
+    }
+}
+
+impl std::fmt::Debug for Live {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Live")
+    }
+}
+
+impl ResolvesServerCert for Live {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.watch();
+        let Mode::Rustls(config) = &self.server.mode else {
+            return None;
+        };
+        config.load().cert_resolver.resolve(hello)
     }
 }
 
@@ -327,6 +378,35 @@ async fn rebuild(server: Weak<Server>, mut watcher: Watcher) {
             Err(error) => error!("reload certificate: {error}"),
         }
     }
+}
+
+/// rustls refuses a client with no protocol in common. Go lets one that offers `http/1.1` to a
+/// server with `h2` in without ALPN (golang/go#46310), and so does this.
+async fn rustls_accept<S: AsyncRead + AsyncWrite + Unpin>(
+    config: Arc<ServerConfig>,
+    stream: S,
+) -> io::Result<tokio_rustls::server::TlsStream<S>> {
+    let start = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream).await?;
+    let fallback = start.client_hello().alpn().is_some_and(|offered| {
+        http11_fallback(&config.alpn_protocols, &offered.collect::<Vec<_>>())
+    });
+    let config = if fallback {
+        let mut config = ServerConfig::clone(&config);
+        config.alpn_protocols.clear();
+        Arc::new(config)
+    } else {
+        config
+    };
+    start.into_stream(config).await
+}
+
+/// Go's `negotiateALPN`: no protocol in common, `h2` ours and `http/1.1` theirs.
+fn http11_fallback(ours: &[Vec<u8>], offered: &[&[u8]]) -> bool {
+    !ours
+        .iter()
+        .any(|protocol| offered.contains(&protocol.as_slice()))
+        && ours.iter().any(|protocol| protocol == b"h2")
+        && offered.contains(&&b"http/1.1"[..])
 }
 
 fn build(
@@ -395,9 +475,10 @@ fn client_verifier(
             algorithms: provider.signature_verification_algorithms,
         })
     };
-    let mut auth = options.client_authentication;
+    let mut auth = options.client_auth.mode;
     if auth == ClientAuthType::NoClientCert
-        && (!options.client_certificate.is_empty() || !options.client_certificate_path.is_empty())
+        && (!options.client_auth.certificate.is_empty()
+            || !options.client_auth.certificate_path.is_empty())
     {
         auth = ClientAuthType::RequireAndVerifyClientCert;
     }
@@ -409,15 +490,15 @@ fn client_verifier(
         ClientAuthType::RequireAndVerifyClientCert => true,
     };
     let mut roots = rustls::RootCertStore::empty();
-    if !options.client_certificate.is_empty() {
+    if !options.client_auth.certificate.is_empty() {
         let (added, _) = roots.add_parsable_certificates(crate::certificates(
-            options.client_certificate.join("\n").as_bytes(),
+            options.client_auth.certificate.join("\n").as_bytes(),
         ));
         if added == 0 {
             return Err("invalid client certificate strings".to_string());
         }
-    } else if !options.client_certificate_path.is_empty() {
-        for path in options.client_certificate_path.iter() {
+    } else if !options.client_auth.certificate_path.is_empty() {
+        for path in options.client_auth.certificate_path.iter() {
             let pem = crate::read(path)
                 .map_err(|error| format!("read client certificate from {path}: {error}"))?;
             let (added, _) = roots.add_parsable_certificates(crate::certificates(&pem));
@@ -425,9 +506,10 @@ fn client_verifier(
                 return Err(format!("invalid client certificate file: {path}"));
             }
         }
-    } else if !options.client_certificate_public_key_sha256.is_empty() {
+    } else if !options.client_auth.public_key_sha256.is_empty() {
         let pins = options
-            .client_certificate_public_key_sha256
+            .client_auth
+            .public_key_sha256
             .iter()
             .filter_map(|pin| pin.0.clone())
             .collect();
@@ -465,14 +547,14 @@ fn reality_server(
     }
     if !options.certificate.is_empty()
         || !options.certificate_path.is_empty()
-        || !options.client_certificate_public_key_sha256.is_empty()
+        || !options.client_auth.public_key_sha256.is_empty()
     {
         return Err("certificate is unavailable in reality".to_string());
     }
     if !options.key.is_empty() || !options.key_path.is_empty() {
         return Err("key is unavailable in reality".to_string());
     }
-    if options.ech.as_ref().is_some_and(|ech| ech.enabled) {
+    if options.ech.is_some() {
         return Err("Reality is conflict with ECH".to_string());
     }
     if reality.handshake.dialer != Default::default() {
@@ -523,6 +605,7 @@ fn reality_server(
         dest: (server.server.clone(), server.server_port),
         dial,
         mldsa65,
+        forwards: Default::default(),
     })
 }
 
@@ -653,7 +736,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for ServerStream<S> {
 }
 
 fn reject_unimplemented(options: &InboundTLSOptions) -> Result<(), String> {
-    let unimplemented = [(options.ech.as_ref().is_some_and(|ech| ech.enabled), "ech")];
+    let unimplemented = [(options.ech.is_some(), "ech")];
     match unimplemented.iter().find(|(set, _)| *set) {
         Some((_, name)) => Err(format!("tls.{name}: not implemented yet")),
         None => Ok(()),
@@ -675,10 +758,7 @@ impl ResolvesServerCert for SelfSigned {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let name = hello.server_name().unwrap_or_default().to_string();
         let now = self.clock.now();
-        let mut issued = self
-            .issued
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut issued = lock(&self.issued);
         if let Some((key, expires)) = issued.get(&name)
             && *expires > now + Duration::from_secs(60)
         {

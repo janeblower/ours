@@ -316,18 +316,15 @@ impl Family {
 fn route_dials_differently(route: Option<&RouteOptions>) -> Option<&'static str> {
     let route = route?;
     [
-        (
-            !route.default_interface.is_empty(),
-            "route.default_interface",
-        ),
+        (!route.dial.interface.is_empty(), "route.default_interface"),
         (route.auto_detect_interface, "route.auto_detect_interface"),
-        (route.default_mark.0 != 0, "route.default_mark"),
+        (route.dial.fwmark.0 != 0, "route.default_mark"),
         (
-            route.default_network_strategy.is_some(),
+            route.dial.interfaces.strategy.is_some(),
             "route.default_network_strategy",
         ),
         (
-            !route.default_tcp_congestion.is_empty(),
+            !route.dial.tcp.congestion.is_empty(),
             "route.default_tcp_congestion",
         ),
     ]

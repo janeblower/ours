@@ -1,6 +1,7 @@
 //! The module's Admin API, under `/api/v1/adblock/`: state, statistics, the query log, and the
 //! controls that change no configuration — pause, stop, update lists, check a name.
 
+use ours_api::lock;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -262,12 +263,7 @@ impl Endpoints {
     }
 
     fn stats(&self, period: u64) -> Value {
-        let summary = self
-            .0
-            .stats
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .summary(period, now());
+        let summary = lock(&self.0.stats).summary(period, now());
         let pairs = |items: Vec<(String, u64)>| {
             array(
                 items
@@ -329,11 +325,7 @@ impl Endpoints {
         let search = get("search").to_lowercase();
         let result = get("result");
         let client = get("client");
-        let log = self
-            .0
-            .log
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let log = lock(&self.0.log);
         let wanted = |outcome: Outcome| match result {
             "" | "all" => true,
             "blocked" => outcome.blocked(),
@@ -478,16 +470,8 @@ impl ours_api::admin::Endpoints for Endpoints {
                 Ok(object(vec![("started", number(started as u64))]))
             }
             "clear_stats" => {
-                shared
-                    .stats
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clear();
-                shared
-                    .log
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clear();
+                lock(&shared.stats).clear();
+                lock(&shared.log).clear();
                 Ok(object(vec![("cleared", Value::Bool(true))]))
             }
             "check" => self.check(body),

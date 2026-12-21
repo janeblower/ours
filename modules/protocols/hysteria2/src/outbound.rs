@@ -4,21 +4,20 @@
 //! each dialed again once it is gone.
 
 use ours_config::dial::DialerContext;
-use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::thread::ThreadId;
 use std::time::Duration;
 
 use crate::options::Hysteria2OutboundOptions;
 use ours_api::{BoxFuture, Context, Destination, Metadata, Network, Outbound, PacketConn, Stream};
+use ours_quic::pool::{Pool, Pooled};
+use ours_quic::udp::{self, Flow, Sessions};
 use ours_quic::{Connection, Endpoint, SendStream};
 use ours_quinn_ext::{BiStream, Obfs, h3};
 use tracing::debug;
 
-use crate::protocol::{self, Message};
-use crate::udp::{Flow, Sessions};
+use crate::protocol::{self, Codec};
 use crate::{HANDSHAKE_TIMEOUT, MBPS};
 
 /// An authenticated connection.
@@ -39,6 +38,16 @@ impl Drop for Session {
     }
 }
 
+impl Pooled for Session {
+    fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    fn load(&self) -> &ours_quic::Load {
+        &self.load
+    }
+}
+
 pub struct Hysteria2Outbound {
     tag: String,
     dialer: Arc<dyn ours_api::dial::Dialer>,
@@ -54,9 +63,7 @@ pub struct Hysteria2Outbound {
     receive_bps: u64,
     tcp: bool,
     udp: bool,
-    /// One connection per runtime thread: quinn drives a connection on the thread that opened it,
-    /// so a single shared one caps every stream at one core.
-    sessions: tokio::sync::Mutex<HashMap<(ThreadId, usize), Arc<Session>>>,
+    sessions: Pool<Session>,
 }
 
 enum Tls {
@@ -75,10 +82,8 @@ pub fn build(
     blocks: &ours_api::config::Blocks,
     cx: &Context<'_>,
 ) -> Result<Arc<dyn Outbound>, String> {
-    let tls_block = ours_tls_options::block::outbound(blocks, &options.tls)?;
-    let tls_options = tls_block
-        .filter(|tls| tls.enabled)
-        .ok_or("a `tls` block is required")?;
+    let tls_block = blocks.get::<ours_tls_options::OutboundTLSOptions>("tls");
+    let tls_options = tls_block.ok_or("a `tls` block is required")?;
     if options.realm.is_some() {
         return Err("realm: not implemented".to_string());
     }
@@ -86,7 +91,7 @@ pub fn build(
     if server.server.is_empty() {
         return Err("server is required".to_string());
     }
-    let ports = ours_quic::parse_ports(&options.server_ports.0)?;
+    let ports = ours_quic::parse_ports(&options.hop.ports.0)?;
     let port = match (server.server_port, ports.first()) {
         (0, None) => return Err("server_port is required".to_string()),
         (0, Some(&port)) => port,
@@ -139,52 +144,20 @@ pub fn build(
         server: destination,
         tls,
         server_name,
-        obfs: crate::obfs(options.obfs.as_ref())?,
+        obfs: crate::obfs(&options.obfs)?,
         ports,
-        hop_interval: duration(&options.hop_interval),
-        hop_interval_max: duration(&options.hop_interval_max),
+        hop_interval: duration(&options.hop.interval),
+        hop_interval_max: duration(&options.hop.interval_max),
         password: options.password.clone(),
         send_bps: u64::try_from(options.up_mbps).unwrap_or(0) * MBPS,
         receive_bps: u64::try_from(options.down_mbps).unwrap_or(0) * MBPS,
         tcp: networks.contains(&"tcp"),
         udp: networks.contains(&"udp"),
-        sessions: tokio::sync::Mutex::new(HashMap::new()),
+        sessions: Pool::per_thread(HANDSHAKE_TIMEOUT),
     }))
 }
 
 impl Hysteria2Outbound {
-    /// The one of this thread's connections with the fewest streams, dialed and authenticated if
-    /// it is not alive, with a stream counted on it.
-    async fn session(&self, metadata: &Metadata) -> io::Result<(Arc<Session>, ours_quic::Held)> {
-        let thread = std::thread::current().id();
-        let mut sessions = self.sessions.lock().await;
-        let alive = |slot: usize| {
-            sessions
-                .get(&(thread, slot))
-                .filter(|session| session.connection.close_reason().is_none())
-        };
-        // A connection to dial costs a handshake, so an idle one that is alive comes first.
-        let slot = (0..ours_quic::CONNECTIONS_PER_THREAD)
-            .min_by_key(|&slot| {
-                alive(slot).map_or((0, true), |session| (session.load.streams(), false))
-            })
-            .unwrap_or(0);
-        if let Some(session) = alive(slot) {
-            return Ok((Arc::clone(session), session.load.hold()));
-        }
-        sessions.remove(&(thread, slot));
-        let session = Arc::new(
-            tokio::time::timeout(HANDSHAKE_TIMEOUT, self.connect(metadata))
-                .await
-                .map_err(|_| {
-                    io::Error::new(io::ErrorKind::TimedOut, "QUIC handshake: timed out")
-                })??,
-        );
-        sessions.insert((thread, slot), Arc::clone(&session));
-        let held = session.load.hold();
-        Ok((session, held))
-    }
-
     async fn connect(&self, metadata: &Metadata) -> io::Result<Session> {
         let to_server = metadata.to_server(Network::Udp, &self.server);
         let dialed = ours_quic::dial(&*self.dialer, &to_server, self.obfs.clone()).await?;
@@ -258,9 +231,15 @@ impl Hysteria2Outbound {
             Some("1" | "t" | "T" | "true" | "TRUE" | "True")
         );
 
-        let flows = Sessions::default();
+        let flows = Sessions::new(false);
         if self.udp {
-            ours_api::task::spawn(receive_datagrams(connection.clone(), flows.clone()));
+            let (connection, flows) = (connection.clone(), flows.clone());
+            ours_api::task::spawn(async move {
+                let delivered = |message| drop(flows.deliver(message));
+                if let Err(error) = udp::receive::<Codec>(&connection, &flows, delivered).await {
+                    debug!("hysteria2: decode UDP message: {error}");
+                }
+            });
         }
         Ok(Session {
             _endpoint: endpoint,
@@ -272,21 +251,6 @@ impl Hysteria2Outbound {
             load: ours_quic::Load::default(),
         })
     }
-}
-
-/// Gives each datagram to its flow until the connection ends, then ends the flows.
-async fn receive_datagrams(connection: Connection, flows: Sessions) {
-    while let Ok(datagram) = connection.read_datagram().await {
-        match Message::decode(&datagram) {
-            Ok(message) => drop(flows.deliver(message)),
-            Err(error) => {
-                debug!("hysteria2: decode UDP message: {error}");
-                connection.close(0u32.into(), b"");
-                break;
-            }
-        }
-    }
-    flows.clear();
 }
 
 impl Outbound for Hysteria2Outbound {
@@ -319,7 +283,7 @@ impl Outbound for Hysteria2Outbound {
             if !self.tcp {
                 return Err(ours_api::Network::Tcp.unsupported());
             }
-            let (session, held) = self.session(metadata).await?;
+            let (session, held) = self.sessions.get(self.connect(metadata)).await?;
             let (mut send, mut receive) = session
                 .connection
                 .open_bi()
@@ -345,15 +309,16 @@ impl Outbound for Hysteria2Outbound {
             if !self.udp {
                 return Err(ours_api::Network::Udp.unsupported());
             }
-            let (session, _) = self.session(metadata).await?;
+            let (session, _) = self.sessions.get(self.connect(metadata)).await?;
             if !session.udp_enabled {
                 return Err(io::Error::other("UDP disabled by server"));
             }
             let flow = session.next_flow.fetch_add(1, Ordering::Relaxed);
-            Ok(Box::new(Flow::new(
+            Ok(Box::new(Flow::<Codec>::new(
                 session.connection.clone(),
                 session.flows.clone(),
                 flow,
+                false,
             )) as Box<dyn PacketConn>)
         })
     }

@@ -1,5 +1,6 @@
 //! How the connections of a group are shared among the members it picked.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -117,7 +118,7 @@ impl Spreader {
             Kind::Sticky { ttl, remembered } => {
                 let key = hash((metadata.source.ip(), site(metadata)));
                 let now = Instant::now();
-                let mut remembered = remembered.lock().unwrap_or_else(|e| e.into_inner());
+                let mut remembered = lock(remembered);
                 if let Some((member, since)) = remembered.get(&key)
                     && now.duration_since(*since) < *ttl
                     && let Some(member) = chosen.iter().find(|candidate| *candidate == member)

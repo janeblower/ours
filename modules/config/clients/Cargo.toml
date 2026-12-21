@@ -12,6 +12,7 @@ publish.workspace = true
 [dependencies]
 ours-api.workspace = true
 ours-codec.workspace = true
+ours-journal.workspace = true
 ours-json.workspace = true
 ours-native-config.workspace = true
 ours-net-info.workspace = true

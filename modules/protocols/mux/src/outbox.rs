@@ -1,9 +1,10 @@
 //! The frames a smux or yamux session sends: its streams queue them, one task writes them out
 //! in batches, so a stream does not wait for the connection between frames.
 
+use ours_api::lock;
 use std::collections::VecDeque;
 use std::io::{self, IoSlice};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
 use bytes::Bytes;
@@ -14,6 +15,10 @@ use tokio::sync::Notify;
 const LIMIT: usize = 256 * 1024;
 /// The most frames one write takes.
 const BATCH: usize = 32;
+/// Answers to the peer's own frames waiting for the connection before the peer is cut off: one
+/// that sends and never reads would otherwise grow the queue without end.
+#[cfg(feature = "yamux")]
+pub(crate) const MAX_REPLIES: usize = 4096;
 
 /// A header and the data that follows it.
 pub(crate) struct Frame {
@@ -50,11 +55,21 @@ struct Queue {
     /// frames queued with it.
     queued: u64,
     written: u64,
+    /// Numbers of the replies not yet written.
+    #[cfg(feature = "yamux")]
+    replies: VecDeque<u64>,
     waiting: Vec<Waker>,
     closed: bool,
 }
 
 impl Queue {
+    fn enqueue(&mut self, frame: Frame) -> u64 {
+        self.bytes += frame.len();
+        self.frames.push_back(frame);
+        self.queued += 1;
+        self.queued
+    }
+
     /// A relay polls both directions of a stream on every wake, so the same waker comes back
     /// many times while the connection stalls.
     fn wait(&mut self, cx: &Context<'_>) {
@@ -72,7 +87,7 @@ pub(crate) struct Outbox {
 
 impl Outbox {
     fn lock(&self) -> MutexGuard<'_, Queue> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.queue)
     }
 
     /// Queues `frame` however much waits already, as control frames go; its number, `None`
@@ -82,13 +97,36 @@ impl Outbox {
         if queue.closed {
             return None;
         }
-        queue.bytes += frame.len();
-        queue.frames.push_back(frame);
-        queue.queued += 1;
-        let number = queue.queued;
+        let number = queue.enqueue(frame);
         drop(queue);
         self.writer.notify_one();
         Some(number)
+    }
+
+    /// Queues `frame`, an answer the peer asked for, unless `MAX_REPLIES` of those wait already;
+    /// false when refused.
+    #[cfg(feature = "yamux")]
+    pub(crate) fn push_reply(&self, frame: Frame) -> bool {
+        let mut queue = self.lock();
+        let written = queue.written;
+        while queue
+            .replies
+            .front()
+            .is_some_and(|&number| number <= written)
+        {
+            queue.replies.pop_front();
+        }
+        if queue.replies.len() >= MAX_REPLIES {
+            return false;
+        }
+        if queue.closed {
+            return true;
+        }
+        let number = queue.enqueue(frame);
+        queue.replies.push_back(number);
+        drop(queue);
+        self.writer.notify_one();
+        true
     }
 
     /// Queues the frames `frames` makes unless the connection holds enough already; ready with
@@ -107,9 +145,7 @@ impl Outbox {
             return Poll::Pending;
         }
         for frame in frames() {
-            queue.bytes += frame.len();
-            queue.frames.push_back(frame);
-            queue.queued += 1;
+            queue.enqueue(frame);
         }
         let number = queue.queued;
         drop(queue);
@@ -133,6 +169,11 @@ impl Outbox {
 
     pub(crate) async fn written(&self, number: u64) -> bool {
         std::future::poll_fn(|cx| self.poll_written(cx, number)).await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> usize {
+        self.lock().frames.len()
     }
 
     /// Takes no more frames; those queued still go out unless the writer failed.

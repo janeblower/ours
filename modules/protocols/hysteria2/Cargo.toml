@@ -23,7 +23,7 @@ ours-bufpool.workspace = true
 ours-quic.workspace = true
 ours-proto = { workspace = true, features = ["users"] }
 ours-quinn-ext.workspace = true
-ours-wire = { workspace = true, features = ["addr", "frag", "varint"] }
+ours-wire = { workspace = true, features = ["addr", "varint"] }
 ours-tls-options.workspace = true
 ours-http.workspace = true
 http.workspace = true

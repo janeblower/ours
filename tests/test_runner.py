@@ -134,6 +134,8 @@ sys.exit(101)
             env = os.environ.copy()
             env.pop("OURS_TEST_REPORT_ACTIVE", None)
             env["PATH"] = directory + os.pathsep + env["PATH"]
+            # No module looks loaded, so the script stops at sudo whatever this machine has.
+            env["OURS_SYS_MODULE"] = directory
             result = subprocess.run([str(E2E), "socks"], env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 37, result.stdout + result.stderr)
             self.assertIn("FAIL exit=37", result.stdout)
@@ -143,6 +145,23 @@ sys.exit(101)
             log = Path(paths[0])
             self.assertIn("mock setup failed", log.read_text())
             log.unlink()
+
+    def test_e2e_rejects_an_unknown_scenario_before_any_setup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for tool in ("sudo", "cargo", "docker"):
+                (Path(directory) / tool).write_text(f"#!/bin/sh\necho 'ran {tool}' >&2\nexit 37\n")
+                (Path(directory) / tool).chmod(0o755)
+            env = os.environ.copy()
+            env.pop("OURS_TEST_REPORT_ACTIVE", None)
+            env["PATH"] = directory + os.pathsep + env["PATH"]
+            env["OURS_SYS_MODULE"] = directory
+            result = subprocess.run([str(E2E), "socks", "no-such-scenario"], env=env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("no scenario no-such-scenario", result.stdout)
+            self.assertNotIn("ran ", result.stdout)
+            for path in re.findall(r"^log: (.+)$", result.stdout, re.MULTILINE):
+                Path(path).unlink(missing_ok=True)
 
     def test_sigterm_reaches_child_and_returns_143(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,6 +1,6 @@
 use std::ops::{Deref, DerefMut};
 
-use ours_api::options::{DomainStrategy, InterfaceType, NetworkStrategy, ReloadPolicy};
+use ours_api::options::{DomainStrategy, ReloadPolicy};
 use ours_codec::types::{Duration, Listable, Prefixable};
 use ours_codec::{
     Cx, Decode, Encode, Options, Reference, References, Result, decode_struct, encode_struct,
@@ -88,21 +88,45 @@ pub struct RouteActionOptions {
 pub struct RawRouteOptionsActionOptions {
     pub override_address: String,
     pub override_port: u16,
-    pub network_strategy: Option<NetworkStrategy>,
-    pub network_type: Listable<InterfaceType>,
-    pub fallback_network_type: Listable<InterfaceType>,
+    pub interfaces: ours_config::options::Interfaces,
     pub fallback_delay: u32,
-    pub udp_disable_domain_unmapping: bool,
-    pub udp_connect: bool,
-    pub udp_timeout: Duration,
-    pub tls_fragment: bool,
-    pub tls_fragment_fallback_delay: Duration,
-    pub tls_record_fragment: bool,
-    pub tls_spoof: String,
-    pub tls_spoof_method: String,
+    pub udp: RouteUdp,
+    pub tls: RouteTls,
     /// What a reload does to the connections this rule routes; an extension of this
     /// implementation.
     pub reload: Option<ReloadPolicy>,
+}
+
+/// The UDP of a connection a rule routes.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct RouteUdp {
+    pub disable_domain_unmapping: bool,
+    pub connect: bool,
+    pub timeout: Duration,
+}
+
+/// What a rule changes of the TLS of the connections it routes.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct RouteTls {
+    pub fragment: RouteFragment,
+    pub spoof: RouteSpoof,
+}
+
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct RouteFragment {
+    pub packet: bool,
+    pub fallback_delay: Duration,
+    pub record: bool,
+}
+
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct RouteSpoof {
+    pub sni: String,
+    pub method: String,
 }
 
 /// The options of the `route-options` action; unknown fields are ignored, as Go decodes them
@@ -130,7 +154,7 @@ impl RouteOptionsActionOptions {
         if self.0 == RawRouteOptionsActionOptions::default() {
             return Err("empty route option action");
         }
-        if self.tls_fragment && self.tls_record_fragment {
+        if self.tls.fragment.packet && self.tls.fragment.record {
             return Err("`tls.fragment.packet` and `tls.fragment.record` are mutually exclusive");
         }
         Ok(())

@@ -23,3 +23,4 @@ expect "garbage is dropped" closed client python3 /e2e/bin/probe.py stream 10.20
 expect "a whole header of garbage is dropped" closed client python3 /e2e/bin/probe.py stream 10.200.1.254 8388 "$(printf '5a%.0s' $(seq 64))"
 
 expect "UDP burst boundaries, 1/8 clients" verified client python3 /e2e/bin/udp_batch.py client 203.0.113.10 9001
+expect_udp_start "UDP flow start, 8 clients"

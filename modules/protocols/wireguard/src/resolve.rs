@@ -1,6 +1,7 @@
 //! Peers given by domain: the configuration is read once, but the domain's address may move, so
 //! it is looked up again whenever a handshake starts.
 
+use ours_api::lock;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -47,10 +48,7 @@ impl Name {
                 }
             };
             let moved = {
-                let mut last = name
-                    .last
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut last = lock(&name.last);
                 let moved = pick(*last, &found);
                 if let Some(next) = moved {
                     *last = next;

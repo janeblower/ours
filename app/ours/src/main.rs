@@ -88,6 +88,8 @@ fn flags_of(command: &str) -> Table {
                 ("", "--protocol"),
                 ("", "--domain"),
                 ("", "--client"),
+                ("", "--user"),
+                ("", "--resolved"),
                 ("", "--dns"),
                 ("", "--type"),
             ],
@@ -399,16 +401,18 @@ fn run() -> Result<(), String> {
                 // The runtime's options as the dashboard draws them, and where each is written.
                 let options = native_options(&loaded)?;
                 let source = String::from_utf8_lossy(&loaded[0].source);
-                let objects = ours_native_config::objects(&source, &modules::get().decoders())
+                let mut objects = ours_native_config::objects(&source, &modules::get().decoders())
                     .map_err(|error| error.located(source.as_bytes()))?;
-                let mut view = ours_json::Value::Object(vec![
-                    ours_json::Member::new("config", ours_native_config::runtime(&options)),
-                    ours_json::Member::new("objects", objects),
-                ]);
+                let mut config = ours_native_config::runtime(&options);
                 // An issue asks for the configuration; what is printed can go there as it is.
                 if !args.secrets {
-                    redact::json(&mut view);
+                    redact::json(&mut config);
+                    redact::objects(&mut objects);
                 }
+                let view = ours_json::Value::Object(vec![
+                    ours_json::Member::new("config", config),
+                    ours_json::Member::new("objects", objects),
+                ]);
                 std::io::stdout()
                     .write_all(ours_json::to_string_pretty(&view).as_bytes())
                     .map_err(|error| error.to_string())
@@ -558,8 +562,13 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
                             }
                         },
                         _ = hangup.recv() => { if let Some((options, loaded)) = reload(args, &mut instance, &runtime, &logger, &capture).await { active = String::from_utf8_lossy(&loaded[0].source).into_owned(); admin_reloaded(args, &mut admin_requests, &mut listening, &options).await; if let Some(state) = &mut dashboard { state.external_reload(options, &sources(&loaded)); } } },
-                        // Never resolves without `--watch`.
-                        Some(()) = received(&mut changed) => { if let Some((options, loaded)) = reload(args, &mut instance, &runtime, &logger, &capture).await { active = String::from_utf8_lossy(&loaded[0].source).into_owned(); admin_reloaded(args, &mut admin_requests, &mut listening, &options).await; if let Some(state) = &mut dashboard { state.external_reload(options, &sources(&loaded)); } } },
+                        // Never resolves without `--watch`. A file the dashboard saved already runs:
+                        // reading it again would only move the revision.
+                        Some(()) = received(&mut changed) => {
+                            if dashboard.as_ref().is_some_and(ui::State::on_disk) {
+                                continue;
+                            }
+                            if let Some((options, loaded)) = reload(args, &mut instance, &runtime, &logger, &capture).await { active = String::from_utf8_lossy(&loaded[0].source).into_owned(); admin_reloaded(args, &mut admin_requests, &mut listening, &options).await; if let Some(state) = &mut dashboard { state.external_reload(options, &sources(&loaded)); } } },
                         Some(()) = subscription_changes.recv() => {
                             if let Some(options) = reload_subscriptions(&active, &mut instance, &runtime).await {
                                 if let Err(error) = capture.sync(&options, &instance) {
@@ -604,6 +613,7 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
             };
             if let Some(reason) = forced {
                 // Dropping Runtime joins its threads, which may be the reason close stalled.
+                log::flush(log::FLUSH);
                 eprintln!("FATAL {reason}");
                 #[expect(clippy::exit, reason = "returning drops the runtime, which joins the threads that stalled")]
                 std::process::exit(1);
@@ -816,14 +826,11 @@ async fn reload_subscriptions(
     runtime: &Runtime,
 ) -> Option<Config> {
     let started = Instant::now();
-    let result = async {
-        let loaded =
-            subscriptions::load(active).map_err(|error| error.located(active.as_bytes()))?;
-        let reloaded = instance
+    let result = subscriptions::reload(active, async |loaded| {
+        instance
             .reload(&loaded.config, modules::get(), runtime)
-            .await?;
-        Ok::<_, String>((reloaded, loaded))
-    }
+            .await
+    })
     .await;
     match result {
         Ok((reloaded, loaded)) => {
@@ -985,7 +992,9 @@ impl ui::Host for Admin<'_> {
 fn main() -> ExitCode {
     log::hook_panics();
     ours_api::memory::set_purge(ours_alloc::purge);
-    match run() {
+    let ran = run();
+    log::flush(log::FLUSH);
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         // Run without a command: the usage is the answer, not a failure of something.
         Err(message) if message.starts_with("usage: ") => {

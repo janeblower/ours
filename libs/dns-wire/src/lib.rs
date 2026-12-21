@@ -555,29 +555,26 @@ impl Message {
             .position(|record| record.rtype == TYPE_OPT);
         let opt = opt_at.map(|at| self.additionals.swap_remove(at));
         let budget = size.saturating_sub(opt.as_ref().map_or(0, |opt| opt.pack().len()));
-        let sections = [
-            std::mem::take(&mut self.answers),
-            std::mem::take(&mut self.authorities),
-            std::mem::take(&mut self.additionals),
-        ];
-        let mut dropped = false;
-        let mut full = false;
-        for (index, records) in sections.into_iter().enumerate() {
-            let total = records.len();
-            let mut kept = 0;
+        // One pass over a single writer: rewriting the message per record is quadratic.
+        let mut writer = self.head();
+        let mut kept = [0; 3];
+        'sections: for (index, records) in [&self.answers, &self.authorities, &self.additionals]
+            .into_iter()
+            .enumerate()
+        {
             for record in records {
-                if full {
-                    break;
+                writer.record(record);
+                if writer.out.len() > budget {
+                    break 'sections;
                 }
-                self.section(index).push(record);
-                if self.write().len() > budget {
-                    self.section(index).truncate(kept);
-                    full = true;
-                    break;
-                }
-                kept += 1;
+                kept[index] += 1;
             }
-            dropped |= kept < total;
+        }
+        let mut dropped = false;
+        for (index, kept) in kept.into_iter().enumerate() {
+            let section = self.section(index);
+            dropped |= kept < section.len();
+            section.truncate(kept);
         }
         if dropped {
             self.set_truncated(true);
@@ -597,6 +594,20 @@ impl Message {
 
     /// The message in wire format, names compressed.
     pub fn write(&self) -> Vec<u8> {
+        let mut writer = self.head();
+        for record in self
+            .answers
+            .iter()
+            .chain(&self.authorities)
+            .chain(&self.additionals)
+        {
+            writer.record(record);
+        }
+        writer.out
+    }
+
+    /// The header and the questions.
+    fn head(&self) -> Writer {
         let mut writer = Writer::new(Vec::with_capacity(512));
         writer.u16(self.id);
         writer.u16(self.flags);
@@ -613,15 +624,7 @@ impl Message {
             writer.u16(question.qtype);
             writer.u16(question.qclass);
         }
-        for record in self
-            .answers
-            .iter()
-            .chain(&self.authorities)
-            .chain(&self.additionals)
-        {
-            writer.record(record);
-        }
-        writer.out
+        writer
     }
 }
 
@@ -1126,6 +1129,31 @@ mod tests {
         let mut small = Message::query(Question::new(Name::parse("a.example").unwrap(), TYPE_A));
         small.truncate(100);
         assert!(!small.truncated(), "a message that fits is left alone");
+    }
+
+    #[test]
+    fn truncating_keeps_the_longest_prefix_that_fits() {
+        let mut message = Message::query(Question::new(Name::parse("a.example").unwrap(), TYPE_A));
+        for index in 0..8000u16 {
+            message.answers.push(Record {
+                name: Name::parse(&format!("n{index}.a.example")).unwrap(),
+                rtype: TYPE_A,
+                class: CLASS_INET,
+                ttl: 1,
+                data: index.to_be_bytes().repeat(2),
+            });
+        }
+        let all = message.answers.clone();
+        message.additionals.push(Record::opt(60000));
+        message.truncate(60000);
+        let kept = message.answers.len();
+        assert!(message.truncated() && kept < all.len());
+        assert!(message.write().len() <= 60000, "{}", message.write().len());
+        message.answers.push(all[kept].clone());
+        assert!(
+            message.write().len() > 60000,
+            "record {kept} would still fit"
+        );
     }
 
     #[test]

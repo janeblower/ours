@@ -316,6 +316,11 @@ fn format_tidies_whitespace_and_keeps_comments() {
     let written = "outbounds:   \r\n  direct:\r\n    direct:  # here\r\n\r\n\r\n# then\r\nroute:\r\n  final:\r\n    outbound: direct\r\n";
     let tidied = "outbounds:\n  direct:\n    direct:  # here\n\n# then\nroute:\n  final:\n    outbound: direct\n";
     std::fs::write(dir.join("config.yaml"), written).unwrap();
+    std::fs::set_permissions(
+        dir.join("config.yaml"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o640),
+    )
+    .unwrap();
     assert_eq!(ok(&["format"], &dir), tidied);
     assert_eq!(
         std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
@@ -326,6 +331,18 @@ fn format_tidies_whitespace_and_keeps_comments() {
     assert_eq!(
         std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
         tidied
+    );
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(dir.join("config.yaml"))
+            .unwrap()
+            .permissions(),
+    );
+    assert_eq!(mode & 0o7777, 0o640, "mode after format -w: {mode:o}");
+    let output = ours(&["format", "-w", "-"], &dir, written.as_bytes());
+    assert!(!output.status.success(), "format -w - wrote somewhere");
+    assert!(
+        !dir.join("-").exists(),
+        "format -w - created a file named -"
     );
     std::fs::write(
         dir.join("config.yaml"),
@@ -434,4 +451,55 @@ fn tools_reach_servers_through_an_outbound() {
     assert_eq!(output.stdout, b"OVER UDP");
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn explain_takes_the_user_and_what_resolve_would_find() {
+    let dir = dir("explain");
+    std::fs::write(
+        dir.join("config.yaml"),
+        "version: 1
+inbounds:
+  local:
+    mixed:
+      listen: 127.0.0.1:0
+outbounds:
+  direct:
+    direct: {}
+route:
+  rules:
+    - match:
+        auth_user: alice
+      to: block
+    - do: resolve
+    - match:
+        ip_cidr: 127.0.0.0/8
+      to: block
+  final:
+    outbound: direct
+",
+    )
+    .unwrap();
+    let explain = |extra: &[&str]| {
+        let mut args = vec![
+            "explain",
+            "-c",
+            "config.yaml",
+            "--inbound",
+            "local",
+            "--destination",
+            "localhost:80",
+        ];
+        args.extend_from_slice(extra);
+        ok(&args, &dir)
+    };
+    let alice = explain(&["--user", "alice"]);
+    assert!(alice.ends_with("=> reject (rule[0])\n"), "{alice}");
+    let unresolved = explain(&[]);
+    assert!(
+        unresolved.contains("not resolved: explain asks no server"),
+        "{unresolved}"
+    );
+    let resolved = explain(&["--resolved", "127.0.0.1"]);
+    assert!(resolved.ends_with("=> reject (rule[2])\n"), "{resolved}");
 }

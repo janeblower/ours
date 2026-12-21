@@ -5,13 +5,9 @@ use ours_api::config::Decoded;
 use ours_codec::{Decode, Encode, References, Result};
 use ours_json::{Member, Node, Value};
 
-use crate::{
-    DIAL_BIND, DIAL_UDP, INTERFACES, KEEP_ALIVE, LISTEN_FIRST_REQUEST, LISTEN_UDP, ROUTE_DIAL,
-    ROUTE_INTERFACES, ROUTE_TCP, TCP, address, enable, error, members, refuse, rename,
-    split_address, ungroup,
-};
+use crate::{address, error, flat, members, refuse, split_address};
 
-/// The members of an inbound's `listener` block, by their native names.
+/// The members of an inbound's `listener` block.
 pub const LISTENER: &[&str] = &[
     "interface",
     "fwmark",
@@ -22,49 +18,79 @@ pub const LISTENER: &[&str] = &[
     "first_request",
 ];
 
-/// What a `listener` block becomes, by sing-box's names.
-const LISTENER_OPTIONS: &[&str] = &[
-    "bind_interface",
-    "routing_mark",
-    "reuse_addr",
-    "netns",
-    "tcp_fast_open",
-    "tcp_multi_path",
-    "tcp_congestion",
-    "disable_tcp_keep_alive",
-    "tcp_keep_alive",
-    "tcp_keep_alive_interval",
-    "udp_timeout",
-    "udp_fragment",
-    "handshake_timeout",
-    "max_handshakes",
+/// sing-box's names of the members of the shared `tcp` block.
+const TCP_FLAT: &[(&str, &str)] = &[
+    ("tcp_fast_open", "`tcp.fast_open`"),
+    ("tcp_multi_path", "`tcp.multi_path`"),
+    ("tcp_congestion", "`tcp.congestion`"),
+    ("tcp_keep_alive", "`tcp.keep_alive.idle`"),
+    ("tcp_keep_alive_interval", "`tcp.keep_alive.interval`"),
+    ("disable_tcp_keep_alive", "`tcp.keep_alive: false`"),
+    ("keep_alive", "`tcp.keep_alive`"),
 ];
 
-/// The members of a `dial` block, an outbound's or a DNS upstream's, as `DialerOptions` names
-/// them: `interface` and `fwmark`, and the blocks `interfaces`, `bind`, `tcp` and `udp`.
+/// sing-box's names of the members of a `dial` block.
+pub const DIAL_FLAT: &[(&str, &str)] = &[
+    ("bind_interface", "`interface` here"),
+    ("routing_mark", "`fwmark` here"),
+    ("network_strategy", "`interfaces.strategy`"),
+    ("network_type", "`interfaces.type`"),
+    ("fallback_network_type", "`interfaces.fallback`"),
+    ("inet4_bind_address", "`bind.inet4`"),
+    ("inet6_bind_address", "`bind.inet6`"),
+    ("bind_address_no_port", "`bind.no_port`"),
+    ("udp_fragment", "`udp.fragment`"),
+];
+
+/// sing-box's names of the members of a `listener` block.
+const LISTEN_FLAT: &[(&str, &str)] = &[
+    ("bind_interface", "`interface` here"),
+    ("routing_mark", "`fwmark` here"),
+    ("udp_timeout", "`udp.timeout`"),
+    ("udp_fragment", "`udp.fragment`"),
+    ("handshake_timeout", "`first_request.timeout`"),
+    ("max_handshakes", "`first_request.limit`"),
+];
+
+/// sing-box's names of the members of `route.dial`.
+const ROUTE_FLAT: &[(&str, &str)] = &[
+    ("default_interface", "`dial.interface`"),
+    ("default_mark", "`dial.fwmark`"),
+    ("default_fallback_delay", "`dial.fallback_delay`"),
+    ("default_network_strategy", "`dial.interfaces.strategy`"),
+    ("default_network_type", "`dial.interfaces.type`"),
+    (
+        "default_fallback_network_type",
+        "`dial.interfaces.fallback`",
+    ),
+    ("default_tcp_congestion", "`dial.tcp.congestion`"),
+];
+
+/// The members of a `dial` block, an outbound's or a DNS upstream's.
 pub fn dial_members(node: &Node) -> Result<Vec<Member>> {
-    let mut members = members(node, "dial")?;
-    rename(
-        &mut members,
-        &[("interface", "bind_interface"), ("fwmark", "routing_mark")],
-    )?;
-    ungroup(&mut members, "interfaces", INTERFACES, None)?;
-    ungroup(&mut members, "bind", DIAL_BIND, None)?;
-    tcp(&mut members)?;
-    ungroup(&mut members, "udp", DIAL_UDP, None)?;
+    let members = members(node, "dial")?;
+    flat(&members, DIAL_FLAT)?;
+    flat(&members, TCP_FLAT)?;
     Ok(members)
 }
 
-/// The members of an inbound's `listener` block as `ListenOptions` names them.
+/// Whether `key` is a member of an inbound's `listener` block, by its name or sing-box's.
+pub fn in_listener(key: &str) -> bool {
+    LISTENER.contains(&key)
+        || LISTEN_FLAT
+            .iter()
+            .chain(TCP_FLAT)
+            .any(|(name, _)| *name == key)
+}
+
+/// The members of an inbound's `listener` block.
 pub fn listener_block(node: &Node) -> Result<Vec<Member>> {
-    let mut members = members(node, "listener")?;
-    rename(&mut members, LISTEN_NAMES)?;
-    tcp(&mut members)?;
-    ungroup(&mut members, "udp", LISTEN_UDP, None)?;
-    ungroup(&mut members, "first_request", LISTEN_FIRST_REQUEST, None)?;
+    let members = members(node, "listener")?;
+    flat(&members, LISTEN_FLAT)?;
+    flat(&members, TCP_FLAT)?;
     if let Some(member) = members
         .iter()
-        .find(|member| !LISTENER_OPTIONS.contains(&member.key.as_str()))
+        .find(|member| !LISTENER.contains(&member.key.as_str()))
     {
         return Err(error(
             member.key_span,
@@ -74,133 +100,9 @@ pub fn listener_block(node: &Node) -> Result<Vec<Member>> {
     Ok(members)
 }
 
-/// The shared `tcp` block as sing-box's flat members.
-pub fn tcp(members: &mut Vec<Member>) -> Result<()> {
-    const FLAT: &[(&str, &str)] = &[
-        ("tcp_fast_open", "tcp.fast_open"),
-        ("tcp_multi_path", "tcp.multi_path"),
-        ("tcp_congestion", "tcp.congestion"),
-        ("tcp_keep_alive", "tcp.keep_alive.idle"),
-        ("tcp_keep_alive_interval", "tcp.keep_alive.interval"),
-        ("disable_tcp_keep_alive", "tcp.keep_alive: false"),
-        ("keep_alive", "tcp.keep_alive"),
-    ];
-    if let Some((member, (_, instead))) = members
-        .iter()
-        .find_map(|member| Some((member, FLAT.iter().find(|(name, _)| *name == member.key)?)))
-    {
-        return Err(error(
-            member.key_span,
-            format!("`{}` is `{instead}`", member.key),
-        ));
-    }
-    let Some(index) = members.iter().position(|member| member.key == "tcp") else {
-        return Ok(());
-    };
-    let block = members.remove(index);
-    let mut fields = self::members(&block.value, "tcp")?;
-    keep_alive(&mut fields)?;
-    for (offset, field) in fields.into_iter().enumerate() {
-        let key = match TCP.iter().find(|(key, _)| *key == field.key) {
-            Some((_, name)) => name.to_string(),
-            None if [
-                "disable_tcp_keep_alive",
-                "tcp_keep_alive",
-                "tcp_keep_alive_interval",
-            ]
-            .contains(&field.key.as_str()) =>
-            {
-                field.key.clone()
-            }
-            None => {
-                return Err(error(
-                    field.key_span,
-                    ours_codec::suggest::unknown_field(
-                        "tcp",
-                        &field.key,
-                        &["fast_open", "multi_path", "congestion", "keep_alive"],
-                    ),
-                ));
-            }
-        };
-        members.insert(index + offset, Member { key, ..field });
-    }
-    Ok(())
-}
-
-/// `keep_alive` inside `tcp` as sing-box's three keep-alive members.
-fn keep_alive(members: &mut Vec<Member>) -> Result<()> {
-    if let Some(member) = members.iter_mut().find(|member| member.key == "keep_alive") {
-        match member.value.value {
-            Value::Bool(false) => {
-                member.key = "disable_tcp_keep_alive".to_string();
-                member.value.value = Value::Bool(true);
-                return Ok(());
-            }
-            Value::Bool(true) => {
-                return Err(error(
-                    member.value.span,
-                    "keep_alive: `false`, or the block `{idle, interval}`",
-                ));
-            }
-            _ => {}
-        }
-    }
-    ungroup(members, "keep_alive", KEEP_ALIVE, None)
-}
-
-/// `route.dial` as `RouteOptions` names its members: `default_interface`, `default_mark`,
-/// `default_fallback_delay` and the `default_network_*` of `interfaces`.
-pub fn route_dial(members: &mut Vec<Member>) -> Result<()> {
-    const FLAT: &[(&str, &str)] = &[
-        ("default_interface", "dial.interface"),
-        ("default_mark", "dial.fwmark"),
-        ("default_fallback_delay", "dial.fallback_delay"),
-        ("default_network_strategy", "dial.interfaces.strategy"),
-        ("default_network_type", "dial.interfaces.type"),
-        ("default_fallback_network_type", "dial.interfaces.fallback"),
-        ("default_tcp_congestion", "dial.tcp.congestion"),
-    ];
-    if let Some((member, (_, instead))) = members
-        .iter()
-        .find_map(|member| Some((member, FLAT.iter().find(|(name, _)| *name == member.key)?)))
-    {
-        return Err(error(
-            member.key_span,
-            format!("`{}` is `{instead}`", member.key),
-        ));
-    }
-    let Some(index) = members.iter().position(|member| member.key == "dial") else {
-        return Ok(());
-    };
-    let block = members.remove(index);
-    let mut fields = self::members(&block.value, "dial")?;
-    ungroup(&mut fields, "interfaces", ROUTE_INTERFACES, None)?;
-    ungroup(&mut fields, "tcp", ROUTE_TCP, None)?;
-    for (offset, field) in fields.into_iter().enumerate() {
-        let key = match ROUTE_DIAL.iter().find(|(key, _)| *key == field.key) {
-            Some((_, name)) => name.to_string(),
-            None if ROUTE_INTERFACES
-                .iter()
-                .chain(ROUTE_TCP)
-                .any(|(_, name)| *name == field.key) =>
-            {
-                field.key.clone()
-            }
-            None => {
-                return Err(error(
-                    field.key_span,
-                    ours_codec::suggest::unknown_field(
-                        "route.dial",
-                        &field.key,
-                        &["interface", "fwmark", "interfaces", "tcp", "fallback_delay"],
-                    ),
-                ));
-            }
-        };
-        members.insert(index + offset, Member { key, ..field });
-    }
-    Ok(())
+/// The `route` section's members: sing-box's dial defaults are `route.dial`.
+pub fn route_dial(members: &[Member]) -> Result<()> {
+    flat(members, ROUTE_FLAT)
 }
 
 pub fn decode_members<T: Default + Decode + Encode + References + Send + Sync + 'static>(
@@ -213,8 +115,6 @@ pub fn decode_members<T: Default + Decode + Encode + References + Send + Sync + 
     })
 }
 
-const LISTEN_NAMES: &[(&str, &str)] =
-    &[("interface", "bind_interface"), ("fwmark", "routing_mark")];
 /// Inbound fields of sing-box that rule actions replaced, and what to write instead.
 const LISTEN_REMOVED: &[(&str, &str)] = &[
     ("sniff", "sniffing is the `sniff` rule action"),
@@ -410,16 +310,19 @@ pub fn hot_users(mut decoded: Decoded) -> Decoded {
 }
 
 /// The members of an outbound's protocol block as its option type has them: `server: host:port`
-/// apart, `udp_over_tcp` on by its presence, nothing of the `dial` block.
+/// apart, nothing of the `dial` block.
 pub fn dialer_members(node: &Node, what: &str) -> Result<Vec<Member>> {
     use ours_codec::Fields;
     let mut members = members(node, what)?;
     split_address(&mut members, "server", "server_port", true)?;
-    enable(&mut members, "udp_over_tcp")?;
     refuse(&members, SHARED_BLOCKS)?;
     let dial = crate::options::DialerOptions::field_table();
     for member in &members {
-        if dial.names().any(|name| name == member.key) {
+        if dial
+            .names()
+            .chain(DIAL_FLAT.iter().chain(TCP_FLAT).map(|(name, _)| *name))
+            .any(|name| name == member.key)
+        {
             return Err(error(
                 member.key_span,
                 format!("`{}` belongs in the `dial` block", member.key),

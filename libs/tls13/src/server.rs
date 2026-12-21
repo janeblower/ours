@@ -5,26 +5,39 @@
 //! padded so that every record is as long as the site's; anyone else is passed through to the
 //! site untouched, so the server looks like the site to whoever probes it.
 
+use crate::lock;
+use ours_atomic64::AtomicU64;
 use std::collections::HashSet;
 use std::io;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, UNIX_EPOCH};
 
 use getrandom::SysRng;
 use ml_kem::{Encapsulate, EncapsulationKey768};
 use rand_core::UnwrapErr;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::task::JoinSet;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::codec::{Reader, Truncated, handshake};
 use super::conn::{Incoming, TlsStream};
-use super::handshake::Done;
+use super::handshake::{Done, application_secrets, handshake_secrets};
 use super::kx::{self, MLKEM768_CIPHERTEXT, MLKEM768_ENCAPSULATION_KEY, X25519, X25519MLKEM768};
 use super::reality;
 use super::record::{
     self, APPLICATION_DATA, CHANGE_CIPHER_SPEC, HANDSHAKE, HEADER, Keys, MAX_PLAINTEXT,
 };
 use super::schedule::{Hash, Suite, Transcript};
+
+/// Visitors passed through to the site at once in tasks of their own; past it a visitor is
+/// passed through within `accept`, under the caller's handshake deadline and limit.
+const FORWARDS: usize = 256;
+/// A visitor with the site that moved nothing either way for this long is let go. Xray has no
+/// such limit; sites close idle connections much sooner, so this only ends what the site keeps.
+const FORWARD_IDLE: Duration = Duration::from_secs(5 * 60);
 
 /// How much of the site's answer is looked at: `realitySize`.
 const SITE_BYTES: usize = 16384;
@@ -52,17 +65,20 @@ pub struct RealityServer {
     pub dial: Dial,
     /// `mldsa65_seed`: the certificate then carries an ML-DSA-65 signature of the handshake.
     pub mldsa65: Option<Arc<reality::Mldsa65Key>>,
+    /// Visitors with the site; dropped or [stopped](RealityServer::stop) with the server.
+    pub forwards: Mutex<JoinSet<()>>,
 }
 
 /// What an accepted connection turned out to be.
 pub enum Accepted<S> {
     Authenticated(Box<TlsStream<S>>, String),
-    /// Passed through to the site, now over; why the client was not taken for one of this server.
+    /// Passed through to the site in a task of its own; why the client was not taken for one of
+    /// this server.
     Forwarded(String),
 }
 
 impl RealityServer {
-    pub async fn accept<S: AsyncRead + AsyncWrite + Unpin + Send>(
+    pub async fn accept<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         &self,
         mut client: S,
         timeout: Duration,
@@ -80,11 +96,13 @@ impl RealityServer {
             .await
             .unwrap_or(Ok(None))?;
         let Some((message, hello)) = hello else {
-            return forward(client, site, &[], "no TLS ClientHello".into()).await;
+            return Ok(self
+                .forward(client, site, Vec::new(), "no TLS ClientHello".into())
+                .await);
         };
         let auth = match self.authenticate(&message, &hello) {
             Ok(auth) => auth,
-            Err(why) => return forward(client, site, &[], why).await,
+            Err(why) => return Ok(self.forward(client, site, Vec::new(), why).await),
         };
 
         let mut saved = Vec::new();
@@ -92,13 +110,14 @@ impl RealityServer {
             .await
             .unwrap_or(Ok(None))?;
         let Some(site_answer) = learned else {
-            return forward(
-                client,
-                site,
-                &saved,
-                "the site did not answer with TLS 1.3".into(),
-            )
-            .await;
+            return Ok(self
+                .forward(
+                    client,
+                    site,
+                    saved,
+                    "the site did not answer with TLS 1.3".into(),
+                )
+                .await);
         };
         let server_name = hello.server_name.clone();
         let stream = tokio::time::timeout(
@@ -187,19 +206,91 @@ impl RealityServer {
     }
 }
 
-/// Passes the connection through to the site, after what the site already sent, until either
-/// side is done.
-async fn forward<S: AsyncRead + AsyncWrite + Unpin>(
-    mut client: S,
-    mut site: Box<dyn Site>,
-    saved: &[u8],
-    why: String,
-) -> io::Result<Accepted<S>> {
-    if !saved.is_empty() {
-        client.write_all(saved).await?;
+impl RealityServer {
+    /// Ends the visitors passed through to the site.
+    pub fn stop(&self) {
+        lock(&self.forwards).abort_all();
     }
-    let _ = tokio::io::copy_bidirectional(&mut client, &mut site).await;
-    Ok(Accepted::Forwarded(why))
+
+    /// Passes the connection through to the site, after what the site already sent, until
+    /// either side is done or [`FORWARD_IDLE`] passes without a byte: in a task of its own, as
+    /// Xray does, so that the caller's handshake deadline does not cut a visitor short.
+    async fn forward<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+        &self,
+        client: S,
+        site: Box<dyn Site>,
+        saved: Vec<u8>,
+        why: String,
+    ) -> Accepted<S> {
+        let relay = relay(client, site, saved);
+        {
+            let mut forwards = lock(&self.forwards);
+            while forwards.try_join_next().is_some() {}
+            if forwards.len() < FORWARDS {
+                forwards.spawn(relay);
+                return Accepted::Forwarded(why);
+            }
+        }
+        relay.await;
+        Accepted::Forwarded(why)
+    }
+}
+
+async fn relay<S: AsyncRead + AsyncWrite + Unpin>(client: S, site: Box<dyn Site>, saved: Vec<u8>) {
+    let moved = Arc::new(AtomicU64::new(0));
+    let mut client = Counted(client, Arc::clone(&moved));
+    let mut site = Counted(site, Arc::clone(&moved));
+    if client.write_all(&saved).await.is_err() {
+        return;
+    }
+    let copy = tokio::io::copy_bidirectional(&mut client, &mut site);
+    tokio::pin!(copy);
+    let mut seen = 0;
+    loop {
+        tokio::select! {
+            _ = &mut copy => return,
+            _ = tokio::time::sleep(FORWARD_IDLE) => {
+                let now = moved.load(Ordering::Relaxed);
+                if now == seen {
+                    return;
+                }
+                seen = now;
+            }
+        }
+    }
+}
+
+/// A stream that adds what it reads to a count shared with the other side of a relay.
+struct Counted<S>(S, Arc<AtomicU64>);
+
+impl<S: AsyncRead + Unpin> AsyncRead for Counted<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.0).poll_read(cx, buf);
+        let read = (buf.filled().len() - before) as u64;
+        self.1.fetch_add(read, Ordering::Relaxed);
+        polled
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Counted<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
 }
 
 pub(crate) struct ClientHello {
@@ -373,7 +464,9 @@ async fn learn_site(
             let index = lengths.len();
             let done = index >= 3 && (lengths[2] > COALESCED || index == 6);
             if done {
-                let ticket = (rest.len() >= HEADER && rest[0] == APPLICATION_DATA)
+                // Xray looks for a ticket only after a split handshake; `rest` still points at
+                // the coalesced record itself.
+                let ticket = (index == 6 && rest.len() >= HEADER && rest[0] == APPLICATION_DATA)
                     .then(|| HEADER + usize::from(u16::from_be_bytes([rest[3], rest[4]])));
                 let mut answer = answer.take().expect("server hello read");
                 answer.records = lengths[2..].to_vec();
@@ -518,14 +611,8 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
     transcript.add(message);
     transcript.add(&server_hello);
     let hash = suite.hash;
-    let zeros = vec![0; hash.len()];
-    let early = hash.extract(&[], &zeros);
-    let derived = hash.derive_secret(&early, "derived", &hash.hash(&[]));
-    let handshake_secret = hash.extract(&derived, &shared);
-    let client_secret =
-        hash.derive_secret(&handshake_secret, "c hs traffic", &transcript.current());
-    let server_secret =
-        hash.derive_secret(&handshake_secret, "s hs traffic", &transcript.current());
+    let (handshake_secret, client_secret, server_secret) =
+        handshake_secrets(hash, &shared, &transcript.current());
     let mut handshake_write = Keys::new(suite, server_secret.clone());
     let mut read = Keys::new(suite, client_secret.clone());
 
@@ -584,10 +671,8 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
         handshake_write.seal_padded(HANDSHAKE, plaintext, padding, &mut out);
     }
     let server_finished = transcript.current();
-    let derived = hash.derive_secret(&handshake_secret, "derived", &hash.hash(&[]));
-    let master = hash.extract(&derived, &zeros);
-    let client_application = hash.derive_secret(&master, "c ap traffic", &server_finished);
-    let server_application = hash.derive_secret(&master, "s ap traffic", &server_finished);
+    let (_, client_application, server_application) =
+        application_secrets(hash, &handshake_secret, &server_finished);
     let mut write = Keys::new(suite, server_application);
     if let Some(length) = site.ticket {
         // Go's stand-in for the site's ticket, sent once its keys are the application ones: an
@@ -697,6 +782,143 @@ mod tests {
         crate::hostile::hostile_inputs(&records, |records| {
             parse_records(records);
         });
+    }
+
+    fn passing(dial: Dial) -> RealityServer {
+        RealityServer {
+            private_key: StaticSecret::from([7; 32]),
+            short_ids: HashSet::new(),
+            max_time_difference: Duration::ZERO,
+            clock: crate::verify::Clock::default(),
+            server_names: HashSet::new(),
+            dest: ("example.com".into(), 443),
+            dial,
+            mldsa65: None,
+            forwards: Default::default(),
+        }
+    }
+
+    fn echo_site() -> Dial {
+        Arc::new(|_, _| {
+            Box::pin(async {
+                let (site, mut echo) = tokio::io::duplex(1024);
+                tokio::spawn(async move {
+                    let (mut read, mut write) = tokio::io::split(&mut echo);
+                    let _ = tokio::io::copy(&mut read, &mut write).await;
+                });
+                Ok(Box::new(site) as Box<dyn Site>)
+            })
+        })
+    }
+
+    /// A visitor of the site, once `accept` passed it through.
+    async fn visit(server: &RealityServer) -> tokio::io::DuplexStream {
+        let (mut visitor, theirs) = tokio::io::duplex(1024);
+        visitor.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        let accepted = tokio::time::timeout(
+            Duration::from_secs(5),
+            server.accept(theirs, Duration::from_millis(10)),
+        )
+        .await
+        .expect("accept returns while the visitor is with the site");
+        assert!(matches!(accepted, Ok(Accepted::Forwarded(_))));
+        visitor
+    }
+
+    /// A visitor that is not a client of this server stays with the site past the handshake:
+    /// `accept` hands it over and returns.
+    #[tokio::test]
+    async fn a_forwarded_visitor_outlives_accept() {
+        let server = passing(echo_site());
+        let mut visitor = visit(&server).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        visitor.write_all(b"later").await.unwrap();
+        let mut echoed = vec![0; 23];
+        visitor.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(echoed, b"GET / HTTP/1.1\r\n\r\nlater");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_visitor_with_the_site_is_let_go_once_idle() {
+        let server = passing(echo_site());
+        let mut visitor = visit(&server).await;
+        let mut echoed = vec![0; 18];
+        visitor.read_exact(&mut echoed).await.unwrap();
+        for round in 0..4 {
+            tokio::time::sleep(FORWARD_IDLE / 2).await;
+            visitor.write_all(b"x").await.unwrap();
+            let mut byte = [0];
+            visitor
+                .read_exact(&mut byte)
+                .await
+                .unwrap_or_else(|error| panic!("round {round}: {error}"));
+        }
+        let start = tokio::time::Instant::now();
+        let mut rest = Vec::new();
+        tokio::time::timeout(3 * FORWARD_IDLE, visitor.read_to_end(&mut rest))
+            .await
+            .expect("a quiet visitor is let go")
+            .unwrap();
+        assert!(rest.is_empty(), "{rest:?}");
+        let quiet = start.elapsed();
+        assert!(
+            (FORWARD_IDLE..=2 * FORWARD_IDLE).contains(&quiet),
+            "let go after {quiet:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn visitors_past_the_limit_stay_in_accept_and_stop_ends_them() {
+        let sites = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&sites);
+        let server = passing(Arc::new(move |_, _| {
+            let (site, silent) = tokio::io::duplex(1024);
+            kept.lock().unwrap().push(silent);
+            Box::pin(async { Ok(Box::new(site) as Box<dyn Site>) })
+        }));
+        let mut visitors = Vec::new();
+        for _ in 0..FORWARDS {
+            visitors.push(visit(&server).await);
+        }
+        let (mut visitor, theirs) = tokio::io::duplex(1024);
+        visitor.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        let held = tokio::time::timeout(
+            Duration::from_secs(60),
+            server.accept(theirs, Duration::from_millis(10)),
+        )
+        .await;
+        assert!(held.is_err(), "accept returned past {FORWARDS} forwards");
+        server.stop();
+        let mut rest = Vec::new();
+        tokio::time::timeout(Duration::from_secs(1), visitors[0].read_to_end(&mut rest))
+            .await
+            .expect("stop ends the visitors")
+            .unwrap();
+        assert!(rest.is_empty(), "{rest:?}");
+        visit(&server).await;
+    }
+
+    #[tokio::test]
+    async fn a_coalesced_handshake_has_no_ticket() {
+        let mut hello = vec![2, 0, 0, 118, 3, 3];
+        hello.extend_from_slice(&[1; 32]);
+        hello.push(32);
+        hello.extend_from_slice(&[2; 32]);
+        hello.extend_from_slice(&[0x13, 1, 0, 0, 46, 0, 0x2b, 0, 2, 3, 4]);
+        hello.extend_from_slice(&[0, 0x33, 0, 36, 0, 0x1d, 0, 32]);
+        hello.extend_from_slice(&[3; 32]);
+        let mut answer = record::plain(HANDSHAKE, 0x0303, &hello);
+        answer.extend(record::plain(CHANGE_CIPHER_SPEC, 0x0303, &[1]));
+        answer.extend(record::plain(APPLICATION_DATA, 0x0303, &[9; 2995]));
+        let (ours, mut theirs) = tokio::io::duplex(1 << 16);
+        theirs.write_all(&answer).await.unwrap();
+        let mut site: Box<dyn Site> = Box::new(ours);
+        let learned = learn_site(&mut site, &mut Vec::new())
+            .await
+            .unwrap()
+            .expect("a TLS 1.3 answer");
+        assert_eq!(learned.records, [3000]);
+        assert_eq!(learned.ticket, None);
     }
 
     #[tokio::test]

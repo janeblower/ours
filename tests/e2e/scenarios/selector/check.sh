@@ -20,14 +20,12 @@ if [ "$PROXY" = ours ]; then
         sleep 0.1
     done
     expect "held TCP is established" open client tail -n1 /tmp/group-held
-    on proxy /e2e/bin/ours-reload.sh changed.yaml
-    sleep 0.5
+    reloading on proxy /e2e/bin/ours-reload.sh changed.yaml
     expect_log "group reload committed" proxy "reloaded ("
     expect "held TCP survives selector replacement" open client tail -n1 /tmp/group-held
     expect "new TCP takes changed selection" failed client sh -c \
         'curl -fsS --max-time 3 http://203.0.113.10:8080/ 2>/dev/null || echo failed'
-    on proxy /e2e/bin/ours-reload.sh ours.yaml
-    sleep 0.5
+    reloading on proxy /e2e/bin/ours-reload.sh ours.yaml
     expect "TCP after restoring selection" ok client curl -fsS --max-time 5 http://203.0.113.10:8080/
     expect "UDP after restoring selection" ping client sh -c 'printf ping | socat -T2 - UDP4:203.0.113.10:9000'
 fi

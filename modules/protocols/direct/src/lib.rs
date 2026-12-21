@@ -86,7 +86,7 @@ pub fn build_with(
     }
     let mut dial =
         ours_config::dial::DialOptions::from_options_with(dialer, default_mark, namespaces)?;
-    dial.socket.udp_fragment = dialer.dialer.udp_fragment.unwrap_or(true);
+    dial.socket.udp_fragment = dialer.dialer.udp.fragment.unwrap_or(true);
     if !options.override_address.is_empty() || options.override_port != 0 {
         // The config layer already refuses them: sing-box 1.13 removed them.
         return Err("override_address, override_port: deprecated, use route options".to_string());

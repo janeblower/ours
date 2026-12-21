@@ -11,8 +11,6 @@ mod links;
 mod qr;
 mod wg;
 
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use ours_api::config::Config;
@@ -128,32 +126,9 @@ pub fn check_writable(path: &Path) -> Result<(), String> {
 
 /// Writes `text` to `path` by a temporary file renamed over it, keeping its permissions.
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    let directory = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("config");
-    let temp = directory.join(format!(".{name}.ours-{}.tmp", std::process::id()));
-    let mode = std::fs::metadata(path)
-        .map(|metadata| std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()))
-        .unwrap_or(0o600);
-    let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode & 0o7777)
-            .open(&temp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&temp, path)
-    })();
-    result.map_err(|error| {
-        let _ = std::fs::remove_file(&temp);
-        format!("write {}: {error}", path.display())
-    })
+    ours_journal::journal::replace(path, text.as_bytes())
+        .map(drop)
+        .map_err(|error| format!("write {}: {error}", path.display()))
 }
 
 /// Writes a change that is a file; a `Source` is written to `config`, the YAML file, if given.
@@ -195,18 +170,10 @@ fn peer_yaml(peer: &WireGuardPeer) -> String {
     text
 }
 
-/// A name as a YAML scalar: quoted unless it is plain letters, digits, `-`, `_` and `.`.
+/// A name as a YAML scalar, always quoted: plain, `true`, `null` or `0x1F` would not read
+/// back as a string.
 fn yaml_scalar(text: &str) -> String {
-    if !text.is_empty()
-        && text
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        && text.parse::<f64>().is_err()
-    {
-        text.to_string()
-    } else {
-        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
-    }
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 fn edit_error(tag: &str) -> impl Fn(ours_native_config::Error) -> String + '_ {

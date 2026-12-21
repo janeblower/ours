@@ -13,9 +13,12 @@ async fn modes_versions_and_pool() {
                 path: "/test".into(),
                 http_version: version.into(),
                 mode: mode.into(),
-                sc_min_posts_interval_ms: 1,
                 xmux: ours_mod_transport_xhttp::MuxConfig {
                     max_connections: 1,
+                    ..Default::default()
+                },
+                posts: ours_mod_transport_xhttp::Posts {
+                    min_interval: 1,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -218,10 +221,13 @@ async fn xmux_rotates_requests_and_bounds_concurrency() {
     let options = Config {
         http_version: "2".into(),
         mode: "packet-up".into(),
-        sc_min_posts_interval_ms: 1,
         xmux: ours_mod_transport_xhttp::MuxConfig {
             max_concurrency: 1,
             h_max_request_times: 2,
+            ..Default::default()
+        },
+        posts: ours_mod_transport_xhttp::Posts {
+            min_interval: 1,
             ..Default::default()
         },
         ..Default::default()
@@ -309,7 +315,10 @@ async fn relays_move_whole_buffers_in_every_mode() {
                 path: "/test".into(),
                 http_version: version.into(),
                 mode: mode.into(),
-                sc_min_posts_interval_ms: 1,
+                posts: ours_mod_transport_xhttp::Posts {
+                    min_interval: 1,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             let server = Arc::new(
@@ -402,7 +411,10 @@ async fn packet_session_with(
         path: "/test".into(),
         http_version: version.into(),
         mode: "packet-up".into(),
-        sc_min_posts_interval_ms: interval_ms,
+        posts: ours_mod_transport_xhttp::Posts {
+            min_interval: interval_ms,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let server = Arc::new(ours_mod_transport_xhttp::Server::new(&options, server_setup).unwrap());
@@ -574,42 +586,87 @@ async fn placements_methods_and_padding_modes_carry_a_connection() {
     let shaped = |mode: &str| Config {
         path: "/shaped?ed=1".into(),
         mode: mode.into(),
-        sc_min_posts_interval_ms: 1,
-        x_padding_obfs_mode: true,
-        x_padding_method: "tokenish".into(),
         no_grpc_header: true,
         no_sse_header: true,
+        posts: ours_mod_transport_xhttp::Posts {
+            min_interval: 1,
+            ..Default::default()
+        },
+        padding_obfs: ours_mod_transport_xhttp::PaddingObfs {
+            on: true,
+            method: "tokenish".into(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let cases = [
         Config {
-            uplink_http_method: "GET".into(),
-            uplink_data_placement: "header".into(),
-            session_id_placement: "query".into(),
-            seq_placement: "cookie".into(),
-            x_padding_placement: "cookie".into(),
-            sc_max_each_post_bytes: 6000,
+            uplink: ours_mod_transport_xhttp::Uplink {
+                method: "GET".into(),
+                data_placement: "header".into(),
+                ..shaped("packet-up").uplink
+            },
+            session: ours_mod_transport_xhttp::Session {
+                placement: "query".into(),
+                ..shaped("packet-up").session
+            },
+            seq: ours_mod_transport_xhttp::Seq {
+                placement: "cookie".into(),
+                ..shaped("packet-up").seq
+            },
+            padding_obfs: ours_mod_transport_xhttp::PaddingObfs {
+                placement: "cookie".into(),
+                ..shaped("packet-up").padding_obfs
+            },
+            posts: ours_mod_transport_xhttp::Posts {
+                max_bytes: 6000,
+                ..shaped("packet-up").posts
+            },
             ..shaped("packet-up")
         },
         Config {
-            uplink_http_method: "OPTIONS".into(),
-            uplink_data_placement: "cookie".into(),
-            uplink_chunk_size: 1000,
-            session_id_placement: "header".into(),
-            session_id_table: "hex".into(),
-            session_id_length: 20,
-            x_padding_placement: "query".into(),
-            sc_max_each_post_bytes: 3000,
+            uplink: ours_mod_transport_xhttp::Uplink {
+                method: "OPTIONS".into(),
+                data_placement: "cookie".into(),
+                chunk_size: 1000,
+                ..shaped("packet-up").uplink
+            },
+            session: ours_mod_transport_xhttp::Session {
+                placement: "header".into(),
+                table: "hex".into(),
+                length: 20,
+                ..shaped("packet-up").session
+            },
+            padding_obfs: ours_mod_transport_xhttp::PaddingObfs {
+                placement: "query".into(),
+                ..shaped("packet-up").padding_obfs
+            },
+            posts: ours_mod_transport_xhttp::Posts {
+                max_bytes: 3000,
+                ..shaped("packet-up").posts
+            },
             ..shaped("packet-up")
         },
         Config {
-            uplink_http_method: "PUT".into(),
-            session_id_placement: "cookie".into(),
-            x_padding_placement: "header".into(),
+            uplink: ours_mod_transport_xhttp::Uplink {
+                method: "PUT".into(),
+                ..shaped("stream-up").uplink
+            },
+            session: ours_mod_transport_xhttp::Session {
+                placement: "cookie".into(),
+                ..shaped("stream-up").session
+            },
+            padding_obfs: ours_mod_transport_xhttp::PaddingObfs {
+                placement: "header".into(),
+                ..shaped("stream-up").padding_obfs
+            },
             ..shaped("stream-up")
         },
         Config {
-            uplink_http_method: "PATCH".into(),
+            uplink: ours_mod_transport_xhttp::Uplink {
+                method: "PATCH".into(),
+                ..shaped("stream-one").uplink
+            },
             ..shaped("stream-one")
         },
     ];
@@ -656,7 +713,7 @@ async fn placements_methods_and_padding_modes_carry_a_connection() {
                 )
             });
             let request = Request::new(ours_api::Destination::Socket(addr)).with_early(vec![7; 10]);
-            let case = format!("{version} {} {}", options.mode, options.uplink_http_method);
+            let case = format!("{version} {} {}", options.mode, options.uplink.method);
             let c = client
                 .connect_dial(dial().await.unwrap(), request, Arc::clone(&dial))
                 .await
@@ -731,4 +788,73 @@ async fn h1_refusals_answer_as_go_does() {
          HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Origin: *\r\nX-Padding: <>\r\nDate: <> GMT\r\nContent-Length: 0\r\n\r\n\
          HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request"
     );
+}
+
+#[tokio::test]
+async fn forwarded_source_only_from_trusted_proxies() {
+    use ours_codec::types::{IpPrefix, Listable, Prefixable};
+    for version in ["1.1", "2"] {
+        for mode in ["stream-one", "packet-up"] {
+            for (peer, source) in [
+                ("173.245.49.1:443", "203.0.113.9:443"),
+                ("198.51.100.1:443", "198.51.100.1:443"),
+                ("127.0.0.1:443", "127.0.0.1:443"),
+            ] {
+                let peer: std::net::SocketAddr = peer.parse().unwrap();
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let mut options = Config {
+                    path: "/x".into(),
+                    http_version: version.into(),
+                    mode: mode.into(),
+                    ..Default::default()
+                };
+                options.headers.insert(
+                    "X-Forwarded-For".into(),
+                    Listable(vec!["6.6.6.6, 203.0.113.9".into()]),
+                );
+                let client =
+                    ours_mod_transport_xhttp::Client::new(&options, &Setup::default()).unwrap();
+                options.http_version = String::new();
+                let cdn = IpPrefix::parse("173.245.48.0/20").unwrap();
+                options.trusted_proxies = Listable(vec![Prefixable(cdn)]);
+                let server = Arc::new(
+                    ours_mod_transport_xhttp::Server::new(&options, &Setup::default()).unwrap(),
+                );
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let accept = tokio::spawn(async move {
+                    loop {
+                        let (io, _) = listener.accept().await.unwrap();
+                        let (server, tx) = (Arc::clone(&server), tx.clone());
+                        tokio::spawn(async move {
+                            let mut incoming =
+                                server.accept_session(Stream::Tcp(io), peer).await.unwrap();
+                            while let Some(Ok(c)) = incoming.receiver.recv().await {
+                                let _ = tx.send(c.remote);
+                            }
+                        });
+                    }
+                });
+                let dial: ours_transport_api::Dial = Arc::new(move || {
+                    Box::pin(
+                        async move { Ok(Stream::Tcp(tokio::net::TcpStream::connect(addr).await?)) },
+                    )
+                });
+                let request = Request::new(ours_api::Destination::Socket(addr)).with_early(vec![1]);
+                let _connection = client
+                    .connect_dial(dial().await.unwrap(), request, Arc::clone(&dial))
+                    .await
+                    .unwrap();
+                let remote = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                    .await
+                    .unwrap_or_else(|_| panic!("no stream: {version} {mode} {peer}"));
+                assert_eq!(
+                    remote.flatten(),
+                    Some(source.parse().unwrap()),
+                    "{version} {mode} {peer}"
+                );
+                accept.abort();
+            }
+        }
+    }
 }

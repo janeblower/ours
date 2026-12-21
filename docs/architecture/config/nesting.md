@@ -19,13 +19,16 @@ If a field makes sense only together with a neighbour, it is written inside it, 
 | `sc_max_each_post_bytes`, … | `posts: {max_bytes, …}` |
 
 The reference's flat name is not accepted: the error says where the field has moved
-(`` `kernel_tx` is `ktls.tx` ``). This way every field has one spelling.
+(`` `kernel_tx` is `ktls.tx` ``). This way every field has one spelling. The option types of the shared
+blocks (`tls`, `dial`, `listener`, `route.dial`) have the native names and nesting themselves, so these
+blocks are decoded as written; the hints are tables of the flat names alone.
 
 ## The kind is a key
 
 Where a block selects a variant, the variant is the block's key, without a `type` field: `transport: {ws: …}`,
 `obfs: {salamander: {password}}`, `mux: {smux: …}`. A `type` field inside is an error
-(`` the kind is the key, no `type` ``). Parsing — `config::unkind`, `variant_block`.
+(`` the kind is the key, no `type` ``). Parsing — the decoder of the block's type
+(`Hysteria2Obfs`), `variant_block`.
 
 ## Shared blocks depend on the side, but not on the protocol
 
@@ -50,8 +53,9 @@ in `trojan`, `handshake` in `shadowtls`.
 ## Where shared blocks live
 
 - Inside the protocol block — blocks that not every protocol takes: `tls`, `transport`, `mux`,
-  `quic`. The loader takes out the first three (`PROTOCOL_BLOCKS` in `entity.rs`); `quic` is expanded by
-  the protocol's decoder (`ungroup(…, "quic", QUIC)`).
+  `quic`. The loader takes out the first three (`PROTOCOL_BLOCKS` in `entity.rs`); `quic` is a member of
+  the protocol's options type (`QUICOptions`), whose decoder refuses its flat names beside it
+  (`nested(…, "quic", QUIC)`).
 - Next to the protocol, at the entity level — socket and lifecycle blocks: `dial` on an outbound,
   `listener` on an inbound, `reload`. The address stays in the protocol: `server` on an outbound,
   `listen` on an inbound.
@@ -69,11 +73,14 @@ The merge rules of `outbounds.defaults` — [entities](entities.md#outboundsdefa
 
 ## Code
 
-- `ours_config` (`crates/config`): `ungroup` (a block → flat option names, refusing flat names),
-  `unkind`, `dial_members`, `listener_block`, `tcp`, `route_dial`, `override_address`, `cache`,
-  the tables `INTERFACES`, `DIAL_BIND`, `TCP`, `KEEP_ALIVE`, `DIAL_UDP`, `LISTEN_UDP`,
-  `ROUTE_DIAL`, `ROUTE_INTERFACES`, `QUIC`.
-- `ours_config::schema`: `grouped`, `kinded`, `replaced`, `dial`, `listener_block`, `tcp`,
-  `route_dial`, `cache` — the same form in JSON Schema.
+- `ours_config` (`crates/config`): `nested` (refuses a block's flat names beside it),
+  `override_address`, `cache`, the tables `INTERFACES` (rule options) and `QUIC`;
+  `dial_members`, `listener_block`, `route_dial` and `flat` refuse sing-box's flat names of the shared
+  blocks (`DIAL_FLAT` and the like in `blocks.rs`).
+- `ours_config::options`: the shared blocks' types — `Tcp`, `KeepAlive`, `Interfaces`, `Bind`,
+  `Listener`, `RouteDial`; `ours_tls_options`: `Fragment`, `Ktls`, `Spoof`, `ClientCertificate`,
+  `ClientAuth`.
+- `ours_config::schema`: `replaced`, `quic`, `dial`, `listener_block`, `tcp`,
+  `route_dial`, `cache` — the same form in JSON Schema, from those types.
 - `crates/native-config/src/entity.rs`: `split_entity` (blocks inside the protocol), `listener`
   (an inbound's `listener` block).

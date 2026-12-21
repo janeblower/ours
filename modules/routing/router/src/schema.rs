@@ -2,8 +2,8 @@
 
 use ours_config::options::RouteOptions;
 use ours_config::schema::{
-    block, condition, conditions, fields_of, list_of, map_of, object, one_of, renamed, rule,
-    string, strings, with,
+    block, condition, conditions, fields_of, list_of, map_of, object, one_of, rule, sorted, string,
+    strings, with,
 };
 use ours_json::Value;
 
@@ -38,13 +38,8 @@ fn rule_set() -> Value {
 /// A rule's `options`, as `syntax::route_options` reads them.
 fn route_options() -> Value {
     let names = |names: &[&str]| block(names.iter().map(|name| name.to_string()).collect());
-    let mut flat = fields_of::<RawRouteOptionsActionOptions>(&[]);
-    flat.retain(|name| {
-        !(name.starts_with("override_")
-            || name.starts_with("udp_")
-            || name.starts_with("tls_")
-            || name.contains("network_"))
-    });
+    let mut flat =
+        fields_of::<RawRouteOptionsActionOptions>(&["override_address", "override_port"]);
     flat.push("override".into());
     with(
         flat,
@@ -83,9 +78,12 @@ pub fn route(decoders: &ours_api::config::Decoders) -> Value {
         object(&[
             (
                 "sniff",
-                block(renamed(
-                    fields_of::<RouteActionSniff>(&[]),
-                    &[("sniffer", "protocols")],
+                // `protocols` is written for the type's `sniffer` (`syntax.rs`).
+                block(sorted(
+                    fields_of::<RouteActionSniff>(&["sniffer"])
+                        .into_iter()
+                        .chain(["protocols".to_string()])
+                        .collect(),
                 )),
             ),
             (

@@ -14,20 +14,25 @@ seconds=${3:-0}
 toolchain=${FUZZ_TOOLCHAIN:-nightly}
 root=$(git rev-parse --show-toplevel)
 empty=$(mktemp -d)
+# libFuzzer's default allows an input 20 minutes: a slow one would only end the run, not fail it.
+limits=(-timeout=10 -rss_limit_mb=2048)
 
 for fuzz in $(cat "$crates"); do
 	cd "$root/$(dirname "$fuzz")"
+	# A fuzz crate is outside the workspace: started from the workspace's lock, it resolves the
+	# dependencies they share to the versions the binary is built with, not to the newest.
+	cp "$root/Cargo.lock" fuzz/Cargo.lock
 	for target in $(cargo +"$toolchain" fuzz list); do
 		inputs=()
 		if [ -d "fuzz/regressions/$target" ]; then inputs+=("fuzz/regressions/$target"); fi
 		if [ -d "fuzz/seeds/$target" ]; then inputs+=("fuzz/seeds/$target"); fi
 		# A target without saved inputs still starts once, on an empty one.
 		if [ ${#inputs[@]} -eq 0 ]; then inputs=("$empty"); fi
-		cargo +"$toolchain" fuzz run --target-dir "$target_dir" "$target" "${inputs[@]}" -- -runs=0
+		cargo +"$toolchain" fuzz run --target-dir "$target_dir" "$target" "${inputs[@]}" -- -runs=0 "${limits[@]}"
 		if [ "$seconds" -gt 0 ]; then
 			mkdir -p "fuzz/corpus/$target"
 			dirs=("fuzz/corpus/$target")
-			opts=(-max_total_time="$seconds")
+			opts=(-max_total_time="$seconds" "${limits[@]}")
 			if [ -d "fuzz/seeds/$target" ]; then dirs+=("fuzz/seeds/$target"); fi
 			if [ -f "fuzz/$target.dict" ]; then opts+=("-dict=fuzz/$target.dict"); fi
 			cargo +"$toolchain" fuzz run --target-dir "$target_dir" "$target" "${dirs[@]}" -- "${opts[@]}"

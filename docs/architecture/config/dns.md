@@ -26,12 +26,13 @@ router — see [rules](rules.md#dnsrules).
 `syntax::section` translates the native form into sing-box's `DNSOptions`:
 
 - `upstreams` — a map by name → `servers` with `tag`; `servers` in native form is an error;
-- `bootstrap` (per upstream or shared) → the server's `domain_resolver`; the bootstrap's target must
+- `via` and the `dial` block → the server's `dial` (`via` is `dial.detour`); `bootstrap` (per
+  upstream or shared) → `dial.domain_resolver`; the bootstrap's target must
   be given as an IP address or be `local`; an upstream with a host name and no bootstrap is an error;
 - `fakeip` → a server of type `fakeip` with the tag `fakeip` (or a free one);
 - `rules` — DNS rules (with `fuse_options`, as for the route), positions — in `Decoded::written`;
-  response conditions (`match_response`, `response_*`) in `match` are an error: without `evaluate`, which
-  YAML does not have, they would never match;
+  response conditions (`match_response`, `response_*`) in `match` are an error: the router does not
+  match an evaluated answer;
 - sing-box cache fields at the section level (`cache_capacity`, `disable_cache`, `disable_expire`,
   `optimistic`, `independent_cache`) are an error pointing to `cache.*`;
 - `listen` — checked (a port is needed), but read by the source, not by the section.

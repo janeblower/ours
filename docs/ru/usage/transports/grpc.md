@@ -12,7 +12,8 @@ sing-box и gRPC (gun) Xray/V2Ray. Проходит через CDN с подде
 
 Потоки outbound'а идут в HTTP/2-сессиях с сервером, как их раскладывает `session_mode`. Нужен
 HTTP/2: с TLS — по ALPN `h2`, без TLS — HTTP/2 без шифрования (prior knowledge); HTTP/1.1-запрос
-сервер отвергает.
+сервер отвергает. Сервер разрешает клиенту 250 открытых потоков на соединение, как сервер gRPC lite
+sing-box (HTTP/2-сервер Go), но, как grpc-go, предел не объявляет: поток сверх него отвергается.
 
 ## Поля
 
@@ -25,6 +26,7 @@ HTTP/2: с TLS — по ALPN `h2`, без TLS — HTTP/2 без шифрован
 | `session_mode` | строка | `per_shard` | Как клиент раскладывает потоки по HTTP/2-сессиям (расширение ours, см. ниже) |
 | `session_per_shard` | bool | `false` | Устарело: то же, что `session_mode: per_shard` |
 | `share_session` | bool | `false` | Устарело: то же, что `session_mode: shared` |
+| `trusted_proxies` | список адресов и префиксов | loopback | Сервер: от каких пиров `X-Forwarded-For` называет клиента, см. [адрес клиента](README.md#адрес-клиента-за-прокси) |
 
 Значения `session_mode`:
 

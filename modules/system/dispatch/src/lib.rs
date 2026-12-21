@@ -6,6 +6,7 @@
 //! policy decides which live connections to close. A rule-set updated in place is a smaller
 //! reload: the policy decides for the connections whose rules looked at it.
 
+use ours_api::lock;
 use std::collections::{HashSet, VecDeque};
 use std::future::poll_fn;
 use std::net::{IpAddr, SocketAddr};
@@ -537,7 +538,7 @@ impl Dispatcher {
                     debug!("[{id}] connection closed: {error}");
                 }
             }
-            let closed = ended.outbound_first || ended.error.is_some();
+            let closed = ended.outbound_hung_up || ended.error.is_some();
             if let Some(hint) = server_hint(
                 &metadata,
                 outbound.as_ref(),
@@ -1022,7 +1023,7 @@ async fn hijack_packet(
         };
         deadline = Instant::now() + idle;
         let (dns, metadata, answer) = (Arc::clone(&dns), metadata.clone(), answer.clone());
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             let result = dns
                 .exchange(&packet, &metadata, true)
                 .await
@@ -1681,10 +1682,7 @@ struct Seen {
 
 impl Unanswered {
     fn answered(&self, tag: &str, now: Instant) {
-        let mut seen = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut seen = lock(&self.0);
         seen.entry(tag.to_owned()).or_default().answered = Some(now);
     }
 
@@ -1707,10 +1705,7 @@ impl Unanswered {
             self.answered(member.tag(), now);
             return None;
         }
-        let mut seen = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut seen = lock(&self.0);
         let seen = seen.entry(member.tag().to_owned()).or_default();
         let lately = |at: Option<Instant>| {
             at.is_some_and(|at| now.saturating_duration_since(at) < UNANSWERED_EVERY)
@@ -2081,12 +2076,7 @@ mod fake_hold_tests {
             "far"
         }
         fn connect_stream<'a>(&'a self, _: &'a Metadata) -> BoxFuture<'a, std::io::Result<Stream>> {
-            let stream = self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-                .expect("one connection");
+            let stream = lock(&self.0).take().expect("one connection");
             Box::pin(async move { Ok(Stream::Boxed(Box::new(stream))) })
         }
         fn connect_packet<'a>(

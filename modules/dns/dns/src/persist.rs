@@ -2,6 +2,7 @@
 //! `store_rdrc` the responses legacy address limits rejected (sing-box's RDRC), so a restart
 //! does not ask again what was turned down.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, Weak};
@@ -209,28 +210,16 @@ impl Rdrc {
             journal: Mutex::new(None),
         });
         let owner: Weak<dyn Snapshot> = Arc::downgrade(&rdrc) as Weak<Rdrc>;
-        *rdrc
-            .journal
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            cache.journal(Store::Rdrc, &rdrc.snapshot(), owner);
+        *lock(&rdrc.journal) = cache.journal(Store::Rdrc, &rdrc.snapshot(), owner);
         rdrc
     }
 
     pub fn entries(&self) -> HashMap<RdrcKey, SystemTime> {
-        self.entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        lock(&self.entries).clone()
     }
 
     fn append(&self, record: &[u8]) {
-        if let Some(journal) = self
-            .journal
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-        {
+        if let Some(journal) = lock(&self.journal).as_ref() {
             journal.append(record);
         }
     }
@@ -241,10 +230,7 @@ impl Rdrc {
     )]
     pub fn rejected(&self, tag: &str, question: &Question) -> bool {
         let key = key(tag, question);
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut entries = lock(&self.entries);
         match entries.get(&key) {
             Some(expires) if *expires > SystemTime::now() => true,
             Some(_) => {
@@ -263,19 +249,13 @@ impl Rdrc {
         let expires = SystemTime::now() + self.timeout;
         let key = key(tag, question);
         let record = rejected_record(&key, expires);
-        self.entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(key, expires);
+        lock(&self.entries).insert(key, expires);
         self.append(&record);
     }
 
     /// Forgets what the server `tag` was: a reload replaced it.
     pub fn forget(&self, tag: &str) {
-        self.entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .retain(|(known, _, _), _| known != tag);
+        lock(&self.entries).retain(|(known, _, _), _| known != tag);
         self.append(&Encoder::new().u8(FORGET).str(tag).finish());
     }
 }
@@ -297,10 +277,7 @@ impl Snapshot for Rdrc {
     )]
     fn snapshot(&self) -> Vec<Vec<u8>> {
         let now = SystemTime::now();
-        let entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entries = lock(&self.entries);
         entries
             .iter()
             .filter(|(_, expires)| **expires > now)

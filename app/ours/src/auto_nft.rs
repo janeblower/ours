@@ -1,6 +1,7 @@
 //! `auto_nft` of the running configuration: the capture set its rules ask for, written to the
 //! kernel at start, after a reload and after a rule-set update, and removed at the end.
 
+use ours_api::lock;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
@@ -181,10 +182,7 @@ impl AutoNft {
 
     /// Brings the table in line with `options`, which `instance` now runs.
     pub fn sync(&self, options: &Config, instance: &Instance) -> Result<(), String> {
-        *self
-            .options
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(options.clone());
+        *lock(&self.options) = Some(options.clone());
         let Some(wanted) = wanted(options)? else {
             instance.dns().set_real_answers(None);
             if self.nft.is_applied() {
@@ -256,11 +254,7 @@ impl AutoNft {
 
     /// Follows a rule-set update with the configuration last synced.
     pub fn resync(&self, instance: &Instance) -> Result<(), String> {
-        let options = self
-            .options
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let options = lock(&self.options).clone();
         match options {
             Some(options) => self.sync(&options, instance),
             None => Ok(()),

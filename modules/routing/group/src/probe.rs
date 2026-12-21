@@ -1,6 +1,7 @@
 //! One process-wide scheduler and I/O runtime. It survives group reloads so warmed mux
 //! sessions remain driven while connections elsewhere in the process still use them.
 use super::{Delays, Health, Inner, Ranking};
+use ours_api::{lock, read, write};
 use std::{
     sync::{Arc, OnceLock, Weak, atomic::Ordering},
     time::{Duration, Instant},
@@ -96,23 +97,15 @@ struct Checked {
 impl Checked {
     fn finish(&mut self, result: Result<Delays, String>) {
         let replies = {
-            let mut replies = self.inner.waiters.lock().unwrap_or_else(|e| e.into_inner());
+            let mut replies = lock(&self.inner.waiters);
             let mut interval = self.inner.test.as_ref().map_or(
                 Duration::from_secs(ours_config::defaults::GROUP_TEST_INTERVAL_SECS),
                 |t| t.interval,
             );
-            if self.inner.is_ordered()
-                && self
-                    .inner
-                    .selected
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tcp
-                    .is_empty()
-            {
+            if self.inner.is_ordered() && read(&self.inner.selected).tcp.is_empty() {
                 interval = interval.min(EMPTY_RETRY);
             }
-            *self.inner.next.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now() + interval;
+            *lock(&self.inner.next) = Instant::now() + interval;
             self.inner.probing.store(false, Ordering::Release);
             self.finished = true;
             std::mem::take(&mut *replies)
@@ -145,16 +138,10 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>) {
                 continue;
             }
             let Some(test) = &group.test else { continue };
-            if group
-                .last_active
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .elapsed()
-                > test.idle
-            {
+            if lock(&group.last_active).elapsed() > test.idle {
                 continue;
             }
-            next = next.min(*group.next.lock().unwrap_or_else(|e| e.into_inner()));
+            next = next.min(*lock(&group.next));
         }
         tokio::select! {
             command=commands.recv()=>match command {
@@ -162,7 +149,7 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>) {
                 Some(Command::Check(group,reply))=>{
                     let Some(group)=group.upgrade().filter(|g|g.active.load(Ordering::Acquire)) else {let _=reply.send(Err("URL-test group is closed".into()));continue};
                     group.touch();
-                    {group.waiters.lock().unwrap_or_else(|e|e.into_inner()).push(reply);}
+                    {lock(&group.waiters).push(reply);}
                     launch(group,&mut jobs,&slots);
                 }
                 Some(Command::Wake)=>{},None=>break,
@@ -171,8 +158,8 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>) {
                 for group in groups.iter().filter_map(Weak::upgrade) {
                     if !group.active.load(Ordering::Acquire) {continue;}
                     let Some(test)=&group.test else {continue};
-                    if group.last_active.lock().unwrap_or_else(|e|e.into_inner()).elapsed()>test.idle {continue;}
-                    if *group.next.lock().unwrap_or_else(|e|e.into_inner())<=Instant::now() {launch(group,&mut jobs,&slots);}
+                    if lock(&group.last_active).elapsed()>test.idle {continue;}
+                    if *lock(&group.next)<=Instant::now() {launch(group,&mut jobs,&slots);}
                 }
             },
             Some(result)=jobs.join_next(),if !jobs.is_empty()=>{if let Err(error)=result {tracing::warn!("URL test worker: {error}");}},
@@ -248,11 +235,11 @@ async fn check(inner: &Arc<Inner>, slots: Arc<Semaphore>) -> Result<Delays, Stri
         results
     };
     let results = tokio::select! {results=work=>results,_=stopped.changed()=>return Err("URL-test group closed".into())};
-    let mut selected = inner.selected.write().unwrap_or_else(|e| e.into_inner());
+    let mut selected = write(&inner.selected);
     if !inner.active.load(Ordering::Acquire) {
         return Err("URL-test group closed".into());
     }
-    let mut health = inner.health.lock().unwrap_or_else(|e| e.into_inner());
+    let mut health = lock(&inner.health);
     let kept = match test.ranking {
         Ranking::Stable { samples, .. } => samples,
         _ => 1,
@@ -333,7 +320,7 @@ async fn check(inner: &Arc<Inner>, slots: Arc<Semaphore>) -> Result<Delays, Stri
     if changed && inner.interrupt {
         inner.epoch.switch();
     }
-    *inner.delays.lock().unwrap_or_else(|e| e.into_inner()) = results.clone();
+    *lock(&inner.delays) = results.clone();
     Ok(results)
 }
 

@@ -2,6 +2,7 @@
 //! sing-box 1.14.4: one QUIC connection kept per server, a query per stream, and one retry on a
 //! fresh connection when the kept one turns out closed.
 
+use ours_api::lock;
 use std::fmt;
 use std::io::{self, IoSliceMut};
 use std::net::{Ipv4Addr, SocketAddr};
@@ -248,8 +249,7 @@ pub(super) fn build_quic(
         namespaces,
         &context.services,
     )?);
-    let mut tls = options.tls.tls.clone().unwrap_or_default();
-    tls.enabled = true;
+    let tls = options.tls.clone().unwrap_or_default();
     let server = options
         .remote
         .address
@@ -378,8 +378,7 @@ pub(super) fn build_h3(
         namespaces,
         &context.services,
     )?);
-    let mut tls = options.remote.tls.tls.clone().unwrap_or_default();
-    tls.enabled = true;
+    let tls = options.remote.tls.clone().unwrap_or_default();
     let server = remote
         .address
         .server
@@ -596,9 +595,7 @@ impl fmt::Debug for Tunnel {
 
 impl Tunnel {
     fn conn(&self) -> std::sync::MutexGuard<'_, Box<dyn PacketConn>> {
-        self.conn
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.conn)
     }
 }
 

@@ -149,7 +149,7 @@ pub fn build(
         None => Ipv6Addr::UNSPECIFIED.into(),
     };
     let networks = options.network.build();
-    let udp_timeout = u64::try_from(listen.udp_timeout.0.as_nanos())
+    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
         .ok()
         .filter(|&nanos| nanos > 0);
     Ok(Arc::new(ShadowsocksInbound {
@@ -176,6 +176,13 @@ pub fn build(
 impl Inbound for ShadowsocksInbound {
     fn socket_identity(&self) -> Option<SocketIdentity> {
         self.identity.clone()
+    }
+
+    fn networks(&self) -> ours_api::Networks {
+        ours_api::Networks {
+            tcp: self.tcp,
+            udp: self.udp,
+        }
     }
 
     fn udp_listener_fragmentation(&self) -> Option<bool> {
@@ -225,7 +232,7 @@ impl Inbound for ShadowsocksInbound {
         source: SocketAddr,
     ) -> io::Result<()> {
         let shared = self.shared(Arc::clone(dispatcher));
-        ours_api::task::spawn(async move {
+        listen::serve_injected(&self.socket, async move {
             if let Err(error) = serve(stream, source, &shared).await {
                 ours_runtime::listen::refused(
                     &format!("inbound/{TYPE}[{}]", shared.tag),
@@ -245,7 +252,7 @@ impl Inbound for ShadowsocksInbound {
     ) -> io::Result<()> {
         let shared = self.shared(Arc::clone(dispatcher));
         let sessions = Arc::clone(&self.injected);
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             let conn = Injected::new(conn);
             let nat = UdpNat::new(UdpNatConfig::default());
             let name = format!("inbound/{TYPE}[{}]", shared.tag);

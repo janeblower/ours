@@ -415,12 +415,8 @@ pub fn own(decoders: ours_api::config::Decoders) -> ours_api::config::Decoders {
                     "route: `default_http_client` is not built in (feature `router`)",
                 ));
             }
-            let mut members = ours_config::members(node, "route")?;
-            ours_config::route_dial(&mut members)?;
-            Decoded::of::<RouteOptions>(&ours_json::Node {
-                value: ours_json::Value::Object(members),
-                span: node.span,
-            })
+            ours_config::route_dial(&ours_config::members(node, "route")?)?;
+            Decoded::of::<RouteOptions>(node)
         })
         .and_block("reload", "inbound", policy)
         .and_block("reload", "outbound", policy)

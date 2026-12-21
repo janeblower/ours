@@ -718,6 +718,14 @@ impl AsyncRead for Stream {
             };
             let chunk = this.poll_chunk(cx, &cipher);
             this.read_cipher = Some(cipher);
+            // The stream has no end marker of its own: the conn ending between chunks is its end.
+            if let Poll::Ready(Err(error)) = &chunk
+                && error.kind() == io::ErrorKind::UnexpectedEof
+                && this.chunk_len.is_none()
+                && this.buffered() == 0
+            {
+                return Poll::Ready(Ok(()));
+            }
             // A read hands out every chunk already received, not one: a legacy chunk is a
             // quarter of a 2022 one, and the copy would otherwise write each on its own. What
             // was handed out goes before an error, which the next read meets again.
@@ -767,6 +775,11 @@ impl AsyncWrite for Stream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        // A server that wrote nothing still owes its response, or the client could not tell its
+        // end from a conn cut before the handshake.
+        if this.response != Response::None && this.out.is_empty() {
+            this.seal(&[])?;
+        }
         ready!(Pin::new(&mut *this).poll_flush(cx))?;
         this.closed = true;
         Pin::new(&mut this.inner).poll_shutdown(cx)
@@ -1045,7 +1058,10 @@ impl Stream {
             let mut spare = ReadBuf::new(&mut buf[filled..]);
             match Pin::new(&mut self.inner).poll_read(cx, &mut spare) {
                 Poll::Ready(Ok(())) if spare.filled().is_empty() => {
-                    end = Some(Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into())));
+                    end = Some(match self.chunk_len.is_none() && filled == at {
+                        true => Poll::Ready(Ok(0)),
+                        false => Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into())),
+                    });
                 }
                 Poll::Ready(Ok(())) => filled += spare.filled().len(),
                 Poll::Ready(Err(error)) => end = Some(Poll::Ready(Err(error))),
@@ -1444,7 +1460,7 @@ mod tests {
     }
 
     /// One read takes every legacy chunk that has arrived, and the end that follows them comes
-    /// with the next read rather than in place of their plaintext.
+    /// with the next read as the end of the stream.
     #[tokio::test]
     async fn a_read_takes_every_chunk_received() {
         let method = method("aes-128-gcm", "password");
@@ -1470,13 +1486,11 @@ mod tests {
         let mut seen = vec![0u8; 64 * 1024];
         let count = stream.read(&mut seen).await.unwrap();
         assert_eq!(&seen[..count], &plain[..]);
-        let end = stream.read(&mut seen).await.unwrap_err();
-        assert_eq!(end.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(stream.read(&mut seen).await.unwrap(), 0);
     }
 
     /// A server holding the key can seal any response header or chunk length: each prefix of a
     /// valid one, and each with a byte garbled, ends the read or is read, for every kind of method.
-    /// The end of the conn is an error here too, so what was read before it is compared.
     #[test]
     fn hostile_responses_are_errors() {
         let runtime = tokio::runtime::Builder::new_current_thread()

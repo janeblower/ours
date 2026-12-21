@@ -14,7 +14,7 @@ in different HTTP requests. The `transport.xhttp` block is an extension of the s
 ## `requires`
 
 - `transport` — extends its point.
-- `tls` — the `tls` block of the `download` leg (`ours_tls_options::block::lowered`).
+- `tls` — the `tls` block of the `download` leg (`ours_tls_options::block::checked`).
 - The crate calls `ours_proto::h2` (the HTTP/2 layer, not a module). Its HTTP/3 legs dial through
   the outbound's `Connector`, which `vless` serves with the variant `quic` of the point; the binary
   enables `ours-mod-transport/quic` with `transport-xhttp`.
@@ -29,7 +29,7 @@ Syntax: [XHTTP](../../usage/transports/xhttp.md); Xray's settings (`xhttpSetting
 
 ## Dependencies
 
-`ours-transport-api` (`quic`), `ours-proto` (`h2`, `http1`), `ours-tls-options` (the second leg's TLS options, `block::lowered`), `ours-h2`, `ours-bufpool`, `ours-api`, `ours-codec`,
+`ours-transport-api` (`quic`), `ours-proto` (`h2`, `http1`), `ours-tls-options` (the second leg's TLS options, `block::checked`), `ours-h2`, `ours-bufpool`, `ours-api`, `ours-codec`,
 `http`, `bytes`, `rand_core` + `getrandom`, `tokio`.
 
 ## Design

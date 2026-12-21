@@ -13,7 +13,7 @@ use ours_wire::addr::Variant;
 use tokio::io::AsyncReadExt;
 use tracing::{error, info};
 
-use crate::conn::Conn;
+use crate::conn::{Conn, into_stream};
 use crate::protocol::{COMMAND_TCP, COMMAND_UDP, address_error};
 
 const TYPE: &str = "trojan";
@@ -40,7 +40,7 @@ pub(crate) async fn serve(server: SessionServer, conn: Stream, router: Router) -
     loop {
         let stream = session.accept().await?;
         let router = Arc::clone(&router);
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             if let Err(error) = serve_stream(stream, &router).await {
                 error!(
                     "inbound/{TYPE}[{}]: process trojan-go multiplex connection: {error}",
@@ -100,7 +100,7 @@ async fn serve_stream(mut stream: Stream, router: &Router) -> io::Result<()> {
         );
         router
             .dispatcher
-            .route_stream(conn.into_stream(pending), metadata);
+            .route_stream(into_stream(conn, pending), metadata);
     } else {
         info!(
             "inbound/{TYPE}[{}]: inbound multiplex packet connection to {destination}",

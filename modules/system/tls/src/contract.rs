@@ -16,7 +16,7 @@ use ours_tls_options::{InboundTLSOptions, OutboundTLSOptions, SessionIdSeal, Tls
 fn tcp_stream(tls: TcpTls) -> Stream {
     match tls {
         TcpTls::Own(stream) => Stream::Spliced(stream),
-        TcpTls::Other(stream) => Stream::Boxed(stream),
+        TcpTls::Other(stream, _) => Stream::Boxed(stream),
     }
 }
 

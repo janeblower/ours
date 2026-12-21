@@ -6,6 +6,7 @@
 //! changes, a remote one downloaded again on its interval; rules that fail to load leave the
 //! ones before in place.
 
+use ours_api::lock;
 use std::any::Any;
 use std::collections::HashMap;
 #[cfg(feature = "rule-set-local")]
@@ -240,11 +241,7 @@ impl ours_api::RuleSet for RuleSet {
     }
 
     fn close(&self) {
-        let task = self
-            .task
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let task = lock(&self.task).take();
         if let Some(task) = task {
             task.abort();
         }
@@ -286,13 +283,9 @@ async fn start_remote(rule_set: Arc<RuleSet>, updated: Updated) -> Result<(), St
         Ok((content, downloaded)) => {
             rule_set.replace(content)?;
             // As sing-box: rules from `initial_path` are downloaded again right away.
-            let first = downloaded
-                .and_then(|downloaded| {
-                    (downloaded + remote.interval)
-                        .duration_since(remote.clock.now())
-                        .ok()
-                })
-                .unwrap_or(Duration::ZERO);
+            let first = downloaded.map_or(Duration::ZERO, |downloaded| {
+                ours_clock::until_next(downloaded, remote.interval, remote.clock.now())
+            });
             (first, 0)
         }
         Err(error) => {
@@ -399,10 +392,7 @@ impl RuleSet {
 
     #[cfg(any(feature = "rule-set-local", feature = "rule-set-remote"))]
     fn keep(&self, task: AbortHandle) {
-        *self
-            .task
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(task);
+        *lock(&self.task) = Some(task);
     }
 
     #[cfg(any(
@@ -425,20 +415,14 @@ impl RuleSet {
     }
 
     pub(crate) fn add_validator(&self, validator: Weak<Validator>) {
-        self.validators
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(validator);
+        lock(&self.validators).push(validator);
     }
 
     /// Takes new rules unless the rules referring to the rule-set cannot run with them.
     #[cfg(any(feature = "rule-set-local", feature = "rule-set-remote"))]
     fn replace(&self, content: Content) -> Result<(), String> {
         let validators: Vec<Arc<Validator>> = {
-            let mut validators = self
-                .validators
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut validators = lock(&self.validators);
             validators.retain(|validator| validator.strong_count() > 0);
             validators.iter().filter_map(Weak::upgrade).collect()
         };

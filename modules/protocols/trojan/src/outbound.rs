@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::options::TrojanOutboundOptions;
 use ours_api::tls::TlsClient;
 use ours_api::{
-    BoxFuture, Context, Destination, Metadata, Network, Outbound, PacketConn as PacketFlow, Stream,
+    BoxFuture, Context, Destination, Metadata, Outbound, PacketConn as PacketFlow, Stream,
 };
 
 use crate::conn::Conn;
@@ -63,16 +63,11 @@ pub fn build(
     // Trojan always runs over TLS: an outbound without it cannot speak to a server sing-box would
     // accept, and plain TCP is not Trojan. sing-box's own outbound silently skips TLS here, which
     // reaches nobody; refusing says so instead.
-    let tls_block = ours_tls_options::block::outbound(blocks, &options.tls)?;
-    let tls_options = tls_block
-        .filter(|tls| tls.enabled)
-        .ok_or("a `tls` block is required")?;
+    let tls_block = blocks.get::<ours_tls_options::OutboundTLSOptions>("tls");
+    let tls_options = tls_block.ok_or("a `tls` block is required")?;
     let setup = ours_transport_api::Setup {
         tls: true,
-        reality: tls_options
-            .reality
-            .as_ref()
-            .is_some_and(|reality| reality.enabled),
+        reality: tls_options.reality.is_some(),
         server_name: tls_options.server_name.clone(),
         browser: ours_tls_options::Tls::of(cx.services)
             .ok()
@@ -125,47 +120,16 @@ pub fn build(
 impl TrojanOutbound {
     /// A TLS connection to the server. The kernel takes the TLS over at once, both directions.
     async fn connect(&self, metadata: &Metadata) -> io::Result<Conn> {
-        let to_server = || metadata.to_server(Network::Tcp, &self.server);
-        let Some(transport) = &self.transport else {
-            return self.connect_server(&to_server()).await;
-        };
-        let stream = ours_transport_api::connect_client(
-            transport.as_ref(),
-            ours_transport_api::Request::new(self.server.clone()),
-            async || {
-                Ok(self
-                    .connect_server(&to_server())
-                    .await?
-                    .into_stream(Vec::new()))
-            },
-            || {
-                let dialer = Arc::clone(&self.dialer);
-                let tls = Arc::clone(&self.tls);
-                let metadata = to_server();
-                Arc::new(move || {
-                    let dialer = Arc::clone(&dialer);
-                    let tls = Arc::clone(&tls);
-                    let metadata = metadata.clone();
-                    Box::pin(async move {
-                        match dialer.stream(&metadata).await? {
-                            Stream::Tcp(tcp) => tls.connect_tcp(tcp, true).await,
-                            stream => tls.connect(stream).await,
-                        }
-                    })
-                })
-            },
+        let stream = ours_proto::carrier::connect(
+            &self.dialer,
+            Some(&self.tls),
+            self.transport.as_ref(),
+            &self.server,
+            metadata,
+            true,
         )
         .await?;
         Ok(Conn::from(stream))
-    }
-
-    // A detour can return an arbitrary stream. Only our own TLS takes a plain TCP socket.
-    async fn connect_server(&self, metadata: &Metadata) -> io::Result<Conn> {
-        let stream = self.dialer.stream(metadata).await?;
-        Ok(match stream {
-            Stream::Tcp(tcp) => Conn::from(self.tls.connect_tcp(tcp, true).await?),
-            other => Conn::from(self.tls.connect(other).await?),
-        })
     }
 
     fn request(&self, command: u8, destination: Destination) -> Request {
@@ -205,7 +169,7 @@ impl Outbound for TrojanOutbound {
             let mut conn = self.connect(metadata).await?;
             let request = self.request(COMMAND_TCP, metadata.destination.clone());
             tokio::io::AsyncWriteExt::write_all(&mut conn, &request.encode()).await?;
-            Ok(conn.into_stream(Vec::new()))
+            Ok(conn.into_stream())
         })
     }
 
@@ -300,7 +264,7 @@ mod tests {
         let mut meta = Metadata::new(
             "test".into(),
             "test",
-            Network::Tcp,
+            ours_api::Network::Tcp,
             "127.0.0.1:1".parse().unwrap(),
             Destination::Domain("target.example".into(), 80),
         );
@@ -314,7 +278,7 @@ mod tests {
                 .to_string(),
             "inspected proxy metadata"
         );
-        meta.network = Network::Udp;
+        meta.network = ours_api::Network::Udp;
         assert_eq!(
             outbound
                 .connect_packet(&meta)

@@ -2,9 +2,9 @@
 //! last, as sing's `ntp.TimeFuncFromContext`. Whatever checks a peer's time or certificate reads
 //! it, so a router without a battery-backed clock still agrees with the world.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ours_atomic64::AtomicU64;
 
@@ -13,13 +13,30 @@ use ours_atomic64::AtomicU64;
 pub struct Clock {
     /// The offset in nanoseconds, as the bits of an `i64`.
     offset: Arc<AtomicU64>,
+    /// While an offset is set, the time it gave when set and the monotonic instant then: time
+    /// goes on from there, so that the system clock stepped later (by another NTP client, say)
+    /// does not move it.
+    anchor: Arc<Mutex<Option<(SystemTime, Instant)>>>,
 }
 
 impl Clock {
     /// The system time moved by the current offset.
     #[expect(clippy::disallowed_methods, reason = "the clock itself")]
     pub fn now(&self) -> SystemTime {
-        self.offset().apply(SystemTime::now())
+        self.at(SystemTime::now(), Instant::now())
+    }
+
+    /// [`Clock::now`] when the system clock reads `system` at the monotonic `instant`.
+    fn at(&self, system: SystemTime, instant: Instant) -> SystemTime {
+        let anchor = *self.anchor();
+        match anchor {
+            Some((time, set)) => time + instant.saturating_duration_since(set),
+            None => system,
+        }
+    }
+
+    fn anchor(&self) -> std::sync::MutexGuard<'_, Option<(SystemTime, Instant)>> {
+        lock(&self.anchor)
     }
 
     /// Seconds since the Unix epoch by [`Clock::now`].
@@ -34,11 +51,17 @@ impl Clock {
     }
 
     /// Makes `offset` the one [`Clock::now`] applies; beyond ±292 years it is clamped.
+    #[expect(clippy::disallowed_methods, reason = "the clock itself")]
     pub fn set_offset(&self, offset: ClockOffset) {
         let nanos = offset
             .as_nanos()
             .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+        let mut anchor = self.anchor();
         self.offset.store(nanos as u64, Ordering::Relaxed);
+        *anchor = (nanos != 0).then(|| {
+            let offset = ClockOffset::from_nanos(i128::from(nanos));
+            (offset.apply(SystemTime::now()), Instant::now())
+        });
     }
 }
 
@@ -84,6 +107,14 @@ impl ClockOffset {
     }
 }
 
+/// How long from `now` until `every` after `last`, never more than `every`: a clock behind the
+/// one that read `last` (a router without a battery before ntp) must not put it off by the lag.
+pub fn until_next(last: SystemTime, every: Duration, now: SystemTime) -> Duration {
+    (last + every)
+        .duration_since(now)
+        .map_or(Duration::ZERO, |wait| wait.min(every))
+}
+
 /// The date `days` after 1970-01-01 in the proleptic Gregorian calendar: the year, the month
 /// (1–12) and the day (1–31). Howard Hinnant's `civil_from_days`.
 pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
@@ -116,9 +147,30 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
+/// Locks `mutex`, taking the data of a holder that panicked: nothing here leaves it torn.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_time_is_at_most_an_interval_away() {
+        let last = UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+        let hour = Duration::from_secs(3600);
+        let at = |seconds| last + Duration::from_secs(seconds);
+        assert_eq!(until_next(last, hour, at(600)), Duration::from_secs(3000));
+        assert_eq!(until_next(last, hour, at(7200)), Duration::ZERO);
+        assert_eq!(
+            until_next(last, hour, UNIX_EPOCH),
+            hour,
+            "the clock is behind"
+        );
+    }
 
     #[test]
     #[expect(clippy::disallowed_methods, reason = "the clock itself")]
@@ -136,6 +188,18 @@ mod tests {
         assert_eq!(clock.offset().as_nanos(), i128::from(i64::MAX));
         clock.set_offset(ClockOffset::default());
         assert_eq!(clock.offset(), ClockOffset::default());
+    }
+
+    #[test]
+    fn a_step_of_the_system_clock_does_not_move_the_time() {
+        let clock = Clock::default();
+        clock.set_offset(ClockOffset::from_nanos(-3_600_000_000_000));
+        let (time, set) = clock.anchor().expect("an offset is set");
+        let later = set + Duration::from_secs(10);
+        let stepped = time + Duration::from_secs(86_400);
+        assert_eq!(clock.at(stepped, later), time + Duration::from_secs(10));
+        clock.set_offset(ClockOffset::default());
+        assert_eq!(clock.at(stepped, later), stepped);
     }
 
     #[test]

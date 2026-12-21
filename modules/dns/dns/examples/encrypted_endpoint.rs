@@ -18,7 +18,6 @@ async fn main() {
     let args: Vec<_> = std::env::args().collect();
     let dot = args[1] == "dot";
     let tls = ours_mod_tls::Server::new(&ours_tls_options::InboundTLSOptions {
-        enabled: true,
         certificate_path: args[3].clone(),
         key_path: args[4].clone(),
         alpn: ours_codec::types::Listable(if dot { vec![] } else { vec!["h2".into()] }),

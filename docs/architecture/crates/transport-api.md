@@ -27,7 +27,7 @@ module, which only owns the point and the transport over QUIC
   `Incoming` — the logical streams of one connection (HTTP/2) and a `Driver` that
   drains frames when the last owner has let go; `connect_client` — how a protocol opens a stream.
 - `HANDSHAKE_TIMEOUT` (15 s, `C.TCPTimeout`), `GRPC_MAX_MESSAGE_LEN` (16 MiB — our limit, the
-  reference has none), `forwarded_source` (the address from `X-Forwarded-For`, like `badhttp.SourceAddress`).
+  reference has none), `forwarded_source` (the client from `X-Forwarded-For` of a trusted peer — `trusted_proxies`, loopback by default — walked from the right, unlike `badhttp.SourceAddress`).
 - `variant.rs`: `Kind<T>` — how a transport module builds both sides from its options;
   `decode(node, &KIND)` — the shared block decoder, puts a `Configured` into the entity's blocks;
   `client(blocks, setup, needs)` / `server(...)` — what the protocol calls. `Caps::STREAM` — a stream

@@ -56,17 +56,14 @@ fn defaults_reach_outbounds_field_by_field() {
     ));
     let direct = outbound(&json, "direct");
     assert!(
-        direct.contains("\"bind_interface\":\"eth0\"") && !direct.contains("server_name"),
+        direct.contains("\"interface\":\"eth0\"") && !direct.contains("\"sni\""),
         "{direct}"
     );
     assert!(
         json.contains("\"connect_timeout\":\"1s\""),
         "own value wins: {json}"
     );
-    assert!(
-        json.contains("\"server_name\":\"default.example\""),
-        "{json}"
-    );
+    assert!(json.contains("\"sni\":\"default.example\""), "{json}");
 }
 
 #[test]
@@ -89,7 +86,7 @@ groups:
 {ROUTE}"
     ));
     assert!(
-        json.contains("\"outbounds\":[\"proxy-de-1\",\"proxy-de-2\"]"),
+        json.contains("\"members\":[\"proxy-de-1\",\"proxy-de-2\"]"),
         "{json}"
     );
 }
@@ -418,4 +415,11 @@ fn dns_refuses_what_it_writes_otherwise_or_never_matches() {
         "5:3: dns: `cache_capacity` is `cache.capacity`"
     );
     assert!(error(&dns("  rules:\n    - match:\n        any:\n          - response_rcode: NXDOMAIN\n      to: block\n")).contains("`response_rcode` looks at an answer"));
+    let race = |on: &str| {
+        dns(&format!(
+            "  rules:\n    - match: {{domain: a.example}}\n      do: {{options: {{cache: false, race: {on}}}}}\n"
+        ))
+    };
+    assert_eq!(error(&race("true")), "7:36: `race` is not supported");
+    loaded(&race("false"));
 }

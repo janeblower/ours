@@ -21,6 +21,99 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ### Added
 
+- `trusted_proxies` in the `ws`, `httpupgrade`, `http`, `grpc` and `xhttp` transport blocks: the
+  addresses and prefixes of the reverse proxies or CDN in front of a server whose
+  `X-Forwarded-For` names the client (see
+  [docs/usage/transports/README.md](docs/usage/transports/README.md#client-address-behind-a-proxy)).
+
+### Changed
+
+- A transport server takes the client's address from `X-Forwarded-For` only when the peer is
+  trusted: listed in `trusted_proxies`, or on loopback when the list is empty. Behind a CDN, list
+  its networks, or the source is the CDN's address. Of several addresses the rightmost untrusted
+  one is taken, not the leftmost the client may forge. `ws` and `xhttp` now read the header too.
+- An XHTTP server gives one client address (an IPv6 /64) at most an eighth of its waiting sessions
+  and of its upload budget. Behind a trusted proxy the address is the client's, not the proxy's.
+
+- `http_clients.<name>.tls` (and an `http_client` written in place in a rule-set) is the outbound
+  `tls` block and is checked as one: `sni`, `utls`, `ktls` and `fragment` now take effect, and
+  sing-box's flat names, which were ignored, are an error. Write `sni` for `server_name`,
+  `ktls: {tx: true}` for `kernel_tx`, and so on, as the error says.
+- `ntp.dial` reads the outbound `dial` block: the blocks `tcp`, `bind`, `interfaces` work, and
+  sing-box's flat names (`tcp_fast_open`, `bind_interface`, `routing_mark` …) are an error. Write
+  `tcp: {fast_open: true}`, `interface`, `fwmark` and so on.
+- In the `tcp` block of `dial` and `listener`, `disable_tcp_keep_alive`, `tcp_keep_alive` and
+  `tcp_keep_alive_interval` are an error. Write `keep_alive: false`, or
+  `keep_alive: {idle: 30s, interval: 10s}`.
+- `http_clients` take only `detour` of the dial options: `interface`, `tcp` and the others, which
+  loaded and then failed the rule-set's download, are an error when the configuration loads.
+  Remove them, or set `detour` to an outbound whose `dial` has them.
+- A DNS upstream with `detour` or a dial option (`interface`, `fwmark` …) beside its kind is an
+  error; they were taken as sing-box's flat names. Write `via: <outbound>`, and the others in the
+  upstream's `dial` block.
+- The configuration as decoded (`ours check --view`, `GET /api/v1/config`) uses the native names
+  and blocks: `tls`, `dial`, an inbound's `listener`, `route.dial`, `quic`, `hop`, `obfs`,
+  `encryption`, `idle_session`, the `xhttp` blocks, a rule's `options`, a group's `members` and a
+  DNS server's `dial`.
+- `ours check --view` hides every `path` (of a transport or a file) and gRPC `service_name` unless
+  `--secrets` is given: a transport's path lets a prober find the server.
+
+### Fixed
+
+- `ours` ends quietly instead of panicking when the reader of its output leaves early
+  (`ours version | head -1`).
+
+## [0.1.3] - 2026-12-20
+
+### Added
+
+- Dashboard: a Filters menu on the connections list (network, protocol, inbound, outbound, failed
+  only); DNS queries are hidden by default.
+
+### Changed
+
+- The rules added for a DNS listener sniff first: only what is recognized as a DNS query goes to
+  `hijack-dns`, anything else is blocked.
+- Fake-ip answers take the `rewrite_ttl` of the rules' `options`, as real answers do.
+
+### Fixed
+
+- OpenWrt: stopping the service waits for the instance to exit before cleaning up after it.
+
+## [0.1.2] - 2026-12-19
+
+### Added
+
+- Dashboard: the state of WireGuard peers (last handshake, traffic); endpoints are drawn as
+  exits in the graph.
+
+### Changed
+
+- The oldest supported Rust (`rust-version`) is 1.100.1.
+- `domain_keyword` rules are matched with Aho-Corasick: one pass however many keywords there are.
+- Dashboard: each list is fetched only on the page that shows it.
+
+### Fixed
+
+- WireGuard: padding goes no further than the MTU.
+- OpenWrt: procd gets both `nofile` limits; auto-nft names the conntrack module it needs.
+
+### Removed
+
+- `allocator.kind: mimalloc` in `build.toml` and `dist/build.py`: use `jemalloc` or `system`.
+
+## [0.1.1] - 2026-12-09
+
+### Changed
+
+- WireGuard: a peer given by domain is looked up again whenever a handshake starts, so an
+  address change (DDNS) is picked up without a reload.
+- yamux grows the windows of busy streams within a memory budget.
+
+## [0.1.0] - 2026-12-02
+
+### Added
+
 - Linux proxy platform speaking the protocols of sing-box and Xray: VLESS (Vision, REALITY,
   XUDP, mux.cool, VLESS Encryption), Trojan, Shadowsocks (AEAD and 2022), Hysteria and
   Hysteria 2, TUIC v5, AnyTLS, ShadowTLS v1–v3, WireGuard, SOCKS, HTTP, mixed, direct; TPROXY,
@@ -39,10 +132,6 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - Oldest supported Rust: 1.99.
 - Release binaries for x86_64 and aarch64 (static musl, plain and UPX-packed) built from
   `build.toml` by a GitHub Actions workflow that a fork can run for its own feature set.
-
-### Changed
-
-- The oldest supported Rust (`rust-version`) is 1.100.1.
 
 ### Removed
 

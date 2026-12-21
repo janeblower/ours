@@ -1,5 +1,6 @@
 //! HTTP/2 read-idle probes; the connection keeps polling while waiting for a pong.
 use ours_api::Stream;
+use ours_api::lock;
 use ours_api::stream::{ReadForm, WriteForm};
 use std::{
     io,
@@ -37,7 +38,7 @@ impl Activity {
     }
 
     fn touch(&self) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
+        *lock(&self.0) = tokio::time::Instant::now();
     }
     pub async fn probe(
         self,
@@ -50,13 +51,13 @@ impl Activity {
             return std::future::pending().await;
         }
         loop {
-            let last = *self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let last = *lock(&self.0);
             tokio::time::sleep_until(last + idle).await;
             if !permit_without_stream && self.1.load(std::sync::atomic::Ordering::Relaxed) == 0 {
                 self.touch();
                 continue;
             }
-            if self.0.lock().unwrap_or_else(|e| e.into_inner()).elapsed() < idle {
+            if lock(&self.0).elapsed() < idle {
                 continue;
             }
             tokio::time::timeout(

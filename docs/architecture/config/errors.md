@@ -72,8 +72,8 @@ Where possible, the texts say how to fix things:
   `` the kind is the key, no `type` ``;
 - `finish`/`Map::finish` and the codec — `` unknown field `x`, did you mean `y`? expected one of: ... ``
   (`ours_codec::suggest`: the closest name by edit distance, a list of up to 20 names). The codec's error
-  is on the key. The codec knows field names in the runtime form (`server_name`,
-  `routing_mark`), so `load_with` restates its "unknown field" with the names the
+  is on the key. The codec knows field names in the runtime form, which a
+  protocol's own blocks still spell as sing-box does, so `load_with` restates its "unknown field" with the names the
   schema (`ours schema`) allows at that place in the file; where the schema does not describe the
   place — without a list. An unknown outbound or group name — also with the closest one (`Names`);
 - something not built into the binary — `` ... is not built in (feature `m`) ``, something unknown —

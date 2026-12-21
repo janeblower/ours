@@ -81,6 +81,9 @@ function FilterChips() {
 
 function Filters(props) {
   const [open, setOpen] = createSignal(false);
+  let wrap, button;
+  const close = () => { setOpen(false); button.focus(); };
+  createEffect(open, o => { if (o) wrap.querySelector('.fmenu input, .fmenu button')?.focus(); });
   // Counts are of what the state switch and the search leave, so a value is counted while hidden.
   const groups = createMemo(() => {
     const base = props.base();
@@ -92,14 +95,16 @@ function Filters(props) {
     });
   });
   return (
-    <div class="fwrap">
-      <button type="button" id="connection-filters" class="tbtn" aria-haspopup="dialog" aria-expanded={String(open())} aria-pressed={String(!!chips().length)} onClick={() => setOpen(!open())}>
+    <div class="fwrap" ref={el => wrap = el}
+      onKeyDown={e => { if (e.key === 'Escape' && open()) { e.preventDefault(); close(); } }}
+      onFocusOut={e => { if (open() && e.relatedTarget && !wrap.contains(e.relatedTarget)) setOpen(false); }}>
+      <button type="button" id="connection-filters" ref={el => button = el} class="tbtn" aria-haspopup="dialog" aria-expanded={String(open())} aria-pressed={String(!!chips().length)} onClick={() => setOpen(!open())}>
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4" /></svg>{T('Фильтры')}
         <Show when={chips().length}><span class="badge">{chips().length}</span></Show>
       </button>
       <Show when={open()}>
-        <div class="fbackdrop" onClick={() => setOpen(false)} />
-        <div class="card fmenu" id="filter-menu" role="dialog" aria-label={T('Фильтры соединений')} onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }}>
+        <div class="fbackdrop" onClick={close} />
+        <div class="card fmenu" id="filter-menu" role="dialog" aria-label={T('Фильтры соединений')}>
           <For each={groups()}>{g => (
             <fieldset data-group={g.k}>
               <legend>{g.title}</legend>
@@ -113,7 +118,7 @@ function Filters(props) {
           )}</For>
           <div class="actions">
             <button type="button" onClick={resetFilters}>{T('Сбросить')}</button>
-            <button type="button" class="primary" onClick={() => setOpen(false)}>{T('Готово')}</button>
+            <button type="button" class="primary" onClick={close}>{T('Готово')}</button>
           </div>
         </div>
       </Show>
@@ -246,6 +251,7 @@ export function Connections() {
   });
   const shown = createMemo(() => rows().slice(0, limit()));
   const selected = createMemo(() => selectedConn.get() && snap.get().connections.find(c => c.id === selectedConn.get()));
+  createEffect(() => snap.get(), reveal);
   const by = key => () => setSort(s => ({ key, dir: s.key === key ? -s.dir : key === 'destination' || key === 'route' ? 1 : -1 }));
   const aria = key => sort().key === key ? (sort().dir > 0 ? 'ascending' : 'descending') : undefined;
   const Th = props => <th scope="col" class={props.class} aria-sort={aria(props.k)}><button type="button" class="sort" data-sort={props.k} onClick={by(props.k)}>{props.children}</button></th>;
@@ -293,10 +299,20 @@ export function Connections() {
   );
 }
 
+// The list may come only after the page opens, so the filters are checked once it has the
+// connection.
+let revealing = null;
+function reveal() {
+  if (revealing !== selectedConn.v) revealing = null;
+  const c = revealing && snap.get()?.connections.find(c => c.id === revealing);
+  if (!c) return;
+  revealing = null;
+  if (hiddenBy(filters(), c)) setFilters({ off: [], failed: false });
+}
 export function showConnection(id) {
   setConnFilter(''); setConnMode('all');
-  const c = snap.get()?.connections.find(c => c.id === id);
-  if (c && hiddenBy(filters(), c)) setFilters({ off: [], failed: false });
   selectedConn.set(id);
+  revealing = id;
+  reveal();
   tab('connections');
 }

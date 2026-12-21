@@ -25,8 +25,9 @@
 - `do` — промежуточное: `sniff` (`protocols` → `sniffer`), `resolve` (без `server`: upstream
   выбирают `dns.rules`), `options` (→ `route-options`). Опции читает `route_options` в
   `router/src/syntax.rs`: `override: host:port` (`split_address`), блоки `interfaces`
-  (`INTERFACES`, как у `dial`), `udp` и `tls: {fragment, spoof}` раскрываются `ungroup` в
-  плоские имена sing-box, `fallback_delay` — длительность, переводится в миллисекунды.
+  (`INTERFACES`, как у `dial`), `udp` и `tls: {fragment, spoof}` — члены типа опций действия
+  (их плоские имена sing-box отвергаются), `fallback_delay` — длительность, переводится в
+  миллисекунды.
 - `do: options` + следующее правило с тем же `match` и `to` — одно правило: опции маршрута
   прикладываются к `to` (`fuse_options`, сравнение `match` без позиций — `same`). Такое
   правило занимает два элемента списка; `Decoded::written` хранит спан первого.

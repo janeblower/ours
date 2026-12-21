@@ -24,6 +24,7 @@ pub mod options;
 mod resolve;
 mod tun;
 
+use ours_api::lock;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
@@ -560,9 +561,7 @@ pub fn build(
 
 impl WireGuard {
     fn running(&self) -> std::sync::MutexGuard<'_, Running> {
-        self.running
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.running)
     }
 
     /// The device's queue for this shard, creating the device on the first.
@@ -884,6 +883,10 @@ impl Inbound for WireGuard {
         self.identity.clone()
     }
 
+    fn networks(&self) -> ours_api::Networks {
+        ours_api::Networks::UDP
+    }
+
     fn start(
         &self,
         dispatcher: Arc<dyn Dispatch>,
@@ -903,11 +906,7 @@ impl Inbound for WireGuard {
         let socket = Arc::new(socket);
         let mut tasks = Vec::new();
         if running.tasks.is_empty() {
-            *self
-                .shared
-                .first
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((Arc::clone(&socket), v6));
+            *lock(&self.shared.first) = Some((Arc::clone(&socket), v6));
             self.listeners(&dispatcher, &mut tasks)?;
             tasks.push(ours_api::task::spawn(io::timers(Arc::clone(&self.shared))));
             match &self.detour {

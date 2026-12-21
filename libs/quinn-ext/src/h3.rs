@@ -403,10 +403,18 @@ pub async fn read_body(stream: &mut RecvStream, limit: usize) -> io::Result<Vec<
         if kind != FRAME_DATA && length as u64 > MAX_BLOCK {
             return Err(invalid("frame too large"));
         }
-        let mut payload = vec![0; length];
-        stream.read_exact(&mut payload).await.map_err(quic)?;
-        if kind == FRAME_DATA {
-            body.extend_from_slice(&payload);
+        // Taken as it arrives: a length alone, with nothing after it, holds no memory.
+        let mut left = length;
+        while left > 0 {
+            let chunk = stream
+                .read_chunk(left, true)
+                .await
+                .map_err(quic)?
+                .ok_or_else(|| invalid("truncated frame"))?;
+            left -= chunk.bytes.len();
+            if kind == FRAME_DATA {
+                body.extend_from_slice(&chunk.bytes);
+            }
         }
     }
 }

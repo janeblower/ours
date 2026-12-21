@@ -1,6 +1,8 @@
 //! The servers queries go to (`dns/transport` in sing-box 1.14.4): plain DNS over UDP and TCP,
 //! the system's resolvers, hosts files and fake addresses.
 
+#[cfg(feature = "tcp")]
+use ours_api::lock;
 #[cfg(feature = "udp")]
 use std::collections::HashMap;
 use std::io;
@@ -266,11 +268,21 @@ impl Transport for Udp {
 #[cfg(feature = "udp")]
 const MAX_WAITING: usize = 4096;
 
+/// How long a query waits for its answer before it is sent again, and how many times it is: a
+/// lost datagram must not cost the caller its whole timeout.
+#[cfg(feature = "udp")]
+const RESEND: std::time::Duration = std::time::Duration::from_secs(1);
+#[cfg(feature = "udp")]
+const RESENDS: u8 = 3;
+
 /// A query sent, and where its answer goes.
 #[cfg(feature = "udp")]
 struct Waiting {
+    query: Vec<u8>,
     question: Option<crate::Question>,
     answer: oneshot::Sender<Result<Message, String>>,
+    sent: tokio::time::Instant,
+    resent: u8,
 }
 
 /// Whether `response` answers the question asked: an ID alone is 16 bits to guess.
@@ -292,7 +304,9 @@ fn answers(question: Option<&crate::Question>, response: &Message) -> bool {
 #[cfg(feature = "udp")]
 async fn serve(mut socket: PacketSocket, mut queue: mpsc::UnboundedReceiver<Pending>) {
     let mut waiting: HashMap<u16, Waiting> = HashMap::new();
-    let failure = loop {
+    let mut resend = tokio::time::interval(RESEND / 2);
+    resend.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let failure = 'serve: loop {
         tokio::select! {
             pending = queue.recv() => {
                 let Some(Pending { mut query, question, answer }) = pending else { return };
@@ -311,7 +325,25 @@ async fn serve(mut socket: PacketSocket, mut queue: mpsc::UnboundedReceiver<Pend
                     let _ = answer.send(Err(format!("write request: {error}")));
                     break format!("write request: {error}");
                 }
-                waiting.insert(id, Waiting { question, answer });
+                waiting.insert(id, Waiting {
+                    query,
+                    question,
+                    answer,
+                    sent: tokio::time::Instant::now(),
+                    resent: 0,
+                });
+            }
+            now = resend.tick(), if !waiting.is_empty() => {
+                waiting.retain(|_, waiting| !waiting.answer.is_closed());
+                for waiting in waiting
+                    .values_mut()
+                    .filter(|waiting| waiting.resent < RESENDS && now >= waiting.sent + RESEND)
+                {
+                    if let Err(error) = socket.send(&waiting.query).await {
+                        break 'serve format!("write request: {error}");
+                    }
+                    (waiting.sent, waiting.resent) = (now, waiting.resent + 1);
+                }
             }
             received = socket.recv() => {
                 let data = match received {
@@ -382,10 +414,7 @@ impl Tcp {
         let mut request = query.write();
         request[..2].copy_from_slice(&id.to_be_bytes());
         let idle = {
-            let mut idle = self
-                .idle
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut idle = lock(&self.idle);
             idle.retain(|(_, kept)| kept.elapsed() < MAX_IDLE_AGE);
             idle.pop()
         };
@@ -400,11 +429,7 @@ impl Tcp {
                 // Closed by the server: the others may still be good.
                 Ok(Err(_)) => {}
                 // Silent: the path is gone, and with it every connection kept on it.
-                Err(_) => self
-                    .idle
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clear(),
+                Err(_) => lock(&self.idle).clear(),
             }
         }
         let stream = self
@@ -440,10 +465,7 @@ impl Tcp {
                 break response;
             }
         };
-        let mut idle = self
-            .idle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut idle = lock(&self.idle);
         let limit = if self.tls.is_some() {
             MAX_TLS_IDLE
         } else {

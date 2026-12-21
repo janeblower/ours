@@ -4,6 +4,7 @@
 //! listener reads the original addresses back from the table, and the replies are rewritten back
 //! on their way to the peer. Nothing in the kernel is configured for it.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::net::{IpAddr, SocketAddr};
@@ -308,9 +309,7 @@ impl Nat {
     }
 
     fn table(&self) -> std::sync::MutexGuard<'_, Table> {
-        self.table
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.table)
     }
 
     /// Rewrites a packet a peer sent to a foreign address to the listener. False drops it: a

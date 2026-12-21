@@ -30,11 +30,8 @@ pub fn build(
     blocks: &ours_api::config::Blocks,
     cx: &Context<'_>,
 ) -> Result<Arc<dyn Outbound>, String> {
-    let tls_block = ours_tls_options::block::outbound(blocks, &options.tls)?;
-    let mut tls = tls_block
-        .filter(|tls| tls.enabled)
-        .ok_or("a `tls` block is required")?
-        .clone();
+    let tls_block = blocks.get::<ours_tls_options::OutboundTLSOptions>("tls");
+    let mut tls = tls_block.ok_or("a `tls` block is required")?.clone();
     let version = if options.version == 0 {
         1
     } else {
@@ -49,9 +46,8 @@ pub fn build(
         2 => {}
         3 => {
             // Only the uTLS engine writes a ClientHello this crate can sign.
-            if !tls.utls.as_ref().is_some_and(|utls| utls.enabled) {
+            if !tls.utls.is_some() {
                 tls.utls = Some(OutboundUTLSOptions {
-                    enabled: true,
                     fingerprint: "chrome".to_string(),
                 });
             }

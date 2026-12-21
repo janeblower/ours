@@ -27,10 +27,20 @@ XHTTP; HTTP/3 and `download` are `vless` only.
 | `download` | block | none | Download from another server (Xray `downloadSettings`), see below |
 | `posts` | block | see below | The `POST`s of the `packet-up` mode: `max_bytes` — the largest size of one (`1000000`), `max_buffered` — how many the server buffers per session (`30`), `min_interval` — the smallest interval between the client's `POST`s (`30ms`) |
 | `xmux` | block | see below | How the client shares HTTP connections between sessions |
+| `trusted_proxies` | list of addresses and prefixes | loopback | Server: the peers whose `X-Forwarded-For` names the client, see [the source address](README.md#client-address-behind-a-proxy) |
 
 Limits: `posts.max_bytes` ≤ 16 MiB, `posts.max_buffered` ≤ 1024, their product ≤ 64 MiB,
 `padding` ≤ 8192; going over any of them gives `XHTTP buffering/header limits exceeded`. Xray
 names with prefixes (`sc_*`, `x_padding_bytes`, `c_*`, `h_*`) are an error with a hint.
+
+The server holds up to 64 MiB of uploaded packets per inbound, counting only bytes that arrived;
+when they are all taken, new packets wait unread. Up to 1024 sessions per inbound may wait for
+their download request at once; sessions with a download are not limited in number. One peer
+address (one /64 for IPv6) takes at most an eighth of either: up to 128 waiting sessions, and as
+many packets being read or waiting for an earlier packet or for the download as an eighth of the
+64 MiB holds (8 with `posts.max_bytes` at its default); further packets from it wait unread.
+Behind a peer in `trusted_proxies` the address is the client's from `X-Forwarded-For`, so the
+clients of one CDN take separate shares.
 
 ### Modes
 
@@ -91,7 +101,7 @@ server (`vless`) with XHTTP over HTTP/3 listens on UDP instead of TCP, and TLS i
 | `max_reuse_times` | How many times a connection may be reused (`0` means no limit) |
 | `max_request_times` | How many requests per connection |
 | `max_reusable` | How long a connection is fit for new sessions, a duration (e.g. `30m`) |
-| `keep_alive_period` | The HTTP/2 keep-alive period, a duration (e.g. `30s`) |
+| `keep_alive_period` | The HTTP/2 keep-alive period, a duration (e.g. `30s`); by default 45 s, as in Xray |
 
 If `xmux` is not set at all: `max_connections: 3`, `max_request_times: 600`, `max_reusable: 30m`.
 If at least one field is set, the others are `0` (no limit).

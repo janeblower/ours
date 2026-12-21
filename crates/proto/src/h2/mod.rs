@@ -4,6 +4,7 @@ pub mod keepalive;
 pub mod tunnel;
 use crate::http1::{self, Prefixed, bad};
 use getrandom::SysRng;
+use ours_api::lock;
 use ours_api::{BoxFuture, Stream};
 use ours_transport_api::{
     ClientTransport, Connection, Driver, Incoming, Request, ServerTransport, Setup,
@@ -36,6 +37,14 @@ fn h2_config() -> ours_h2::Config {
     }
 }
 
+/// How many streams a client may have open on one connection to the server at once: Go's HTTP/2
+/// server, which sing-box answers through, allows as many. Each one waits for its protocol header.
+const SERVER_STREAMS: u32 = 250;
+
+/// grpc-go's only SETTINGS at the start with its defaults: SETTINGS_MAX_FRAME_SIZE 16384, no
+/// connection WINDOW_UPDATE.
+const GRPC_GO_SETTINGS: [u8; 15] = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0x40, 0];
+
 /// Validated HTTP camouflage parameters.
 #[derive(Clone)]
 pub struct Options {
@@ -49,6 +58,7 @@ pub struct Options {
     path: String,
     method: String,
     headers: http::HeaderMap,
+    trusted: Vec<ours_codec::types::Prefixable>,
 }
 /// The `transport.http` block as configured.
 #[derive(ours_codec::Options, Clone, Debug, Default, PartialEq)]
@@ -66,6 +76,7 @@ pub struct Config {
     pub session_per_shard: bool,
     /// Deprecated: `session_mode: shared`.
     pub share_session: bool,
+    pub trusted_proxies: ours_codec::types::Listable<ours_codec::types::Prefixable>,
 }
 
 /// How a client spreads its streams over HTTP/2 sessions.
@@ -135,6 +146,7 @@ pub struct Grpc<'a> {
     pub session_mode: &'a str,
     pub session_per_shard: bool,
     pub share_session: bool,
+    pub trusted_proxies: &'a [ours_codec::types::Prefixable],
 }
 
 impl Options {
@@ -148,6 +160,7 @@ impl Options {
             session_mode: options.session_mode.into(),
             session_per_shard: options.session_per_shard,
             share_session: options.share_session,
+            trusted_proxies: ours_codec::types::Listable(options.trusted_proxies.to_vec()),
             ..Default::default()
         };
         for (name, value) in [
@@ -217,6 +230,7 @@ impl Options {
             path,
             method: options.method.clone(),
             headers: http1::headers(&options.headers)?,
+            trusted: options.trusted_proxies.to_vec(),
         })
     }
     fn host(&self, fallback: String) -> String {
@@ -466,13 +480,7 @@ impl Client {
     ) -> io::Result<Option<Connection>> {
         let mode = self.options.session_mode;
         let key = (mode == SessionMode::PerShard).then(|| std::thread::current().id());
-        let slot = Arc::clone(
-            self.sessions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entry(key)
-                .or_default(),
-        );
+        let slot = Arc::clone(lock(&self.sessions).entry(key).or_default());
         let mut pooled = slot.lock().await;
         let most = if mode == SessionMode::PerStream {
             1
@@ -617,21 +625,40 @@ impl ServerTransport for Server {
     ) -> BoxFuture<'a, io::Result<Incoming>> {
         Box::pin(async move {
             tokio::time::timeout(self.setup.handshake_timeout, async move {
-                let mut first = [0u8; 3];
-                stream.read_exact(&mut first).await?;
-                let mut prefix = first.to_vec();
-                if &first == b"PRI" {
-                    let mut rest = [0; 21];
-                    stream.read_exact(&mut rest).await?;
-                    prefix.extend_from_slice(&rest);
-                }
+                let mut config = h2_config();
+                let prefix = if self.options.grpc {
+                    // grpc-go writes its settings on accepting, then reads the whole preface and
+                    // closes on anything else (`http2_server.go`, `NewServerTransport`).
+                    stream.write_all(&GRPC_GO_SETTINGS).await?;
+                    stream.flush().await?;
+                    // That SETTINGS is all grpc-go sends: windows at the default, grown by BDP.
+                    config.settings_written = true;
+                    config.estimate_window = true;
+                    config.max_frame_size = 16 * 1024;
+                    // grpc-go announces no stream limit; streams past ours are refused unannounced.
+                    config.announce_max_concurrent_streams = false;
+                    let mut preface = [0; 24];
+                    stream.read_exact(&mut preface).await?;
+                    preface.to_vec()
+                } else {
+                    let mut first = [0u8; 3];
+                    stream.read_exact(&mut first).await?;
+                    let mut prefix = first.to_vec();
+                    if &first == b"PRI" {
+                        let mut rest = [0; 21];
+                        stream.read_exact(&mut rest).await?;
+                        prefix.extend_from_slice(&rest);
+                    }
+                    prefix
+                };
                 let is_h2 = prefix == b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
                 let stream = Prefixed::wrap(stream, prefix);
                 if !is_h2 {
                     if self.options.grpc {return Err(bad("gRPC requires HTTP/2"));}
                     return Ok(Incoming::single(self.accept_h1(stream, peer).await?));
                 }
-                let mut connection = ours_h2::server::handshake(H2Io(stream), h2_config());
+                config.max_concurrent_streams = SERVER_STREAMS;
+                let mut connection = ours_h2::server::handshake(H2Io(stream), config);
                 let (tx, receiver) = tokio::sync::mpsc::channel(32);
                 let (guard, mut stopped) = Driver::channel();
                 let driver = Arc::downgrade(&guard);
@@ -642,15 +669,16 @@ impl ServerTransport for Server {
                     tokio::select! {
                         _=&mut stopped=>{},
                         _=async {
+                    // Refused streams neither end the wait for the first tunnel nor restart it.
                     let mut first = true;
+                    let mut timer = Box::pin(tokio::time::sleep(if timeout.is_zero() {
+                        std::time::Duration::from_secs(86400)
+                    } else {
+                        timeout
+                    }));
+                    let mut waiting = true;
                     loop {
                         let idle = if first { timeout } else { options.idle };
-                        let mut timer = Box::pin(tokio::time::sleep(if idle.is_zero() {
-                            std::time::Duration::from_secs(86400)
-                        } else {
-                            idle
-                        }));
-                        let mut waiting = first;
                         let accepted = std::future::poll_fn(|cx| {
                             use std::{future::Future, task::Poll};
                             let polled = connection.poll_accept(cx);
@@ -672,7 +700,6 @@ impl ServerTransport for Server {
                         })
                         .await;
                         let Some(accepted) = accepted else { break };
-                        first = false;
                         let (request, mut send) = match accepted {
                             Ok(v) => v,
                             Err(_) => break,
@@ -700,6 +727,7 @@ impl ServerTransport for Server {
                         let remote = forwarded_source(
                             request.get_all("x-forwarded-for").filter_map(|v| std::str::from_utf8(v).ok()),
                             peer,
+                            &options.trusted,
                         );
                         let mut response = ours_h2::Fields::new().with(":status", "200");
                         if options.grpc {
@@ -723,6 +751,9 @@ impl ServerTransport for Server {
                         };
                         if send.send_response(&response, false).is_err() {
                             continue;
+                        }
+                        if std::mem::replace(&mut first, false) {
+                            waiting = false;
                         }
                         let Some(guard) = driver.upgrade() else { break };
                         let mut stream = tunnel::Tunnel::new(send, guard);
@@ -797,6 +828,7 @@ impl Server {
                     .iter()
                     .filter_map(|v| v.to_str().ok()),
                 peer,
+                &self.options.trusted,
             ),
         ))
     }

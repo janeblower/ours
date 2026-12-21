@@ -30,8 +30,11 @@ pub fn warn(config: &Config) {
         };
         // Capabilities and the port threshold in a different namespace can differ.
         if fields.iter().any(|field| {
-            field.key == "netns"
-                && matches!(&field.value.value, Value::String(name) if !name.is_empty())
+            field.key == "listener"
+                && matches!(&field.value.value, Value::Object(listener) if listener.iter().any(|field| {
+                    field.key == "netns"
+                        && matches!(&field.value.value, Value::String(name) if !name.is_empty())
+                }))
         }) {
             continue;
         }

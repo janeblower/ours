@@ -5,7 +5,7 @@ use ours_codec::types::{Addr, Duration};
 use ours_codec::{Cx, Decode, Encode, Options, Result};
 use ours_json::{Node, Value};
 
-use crate::options::FwMark;
+use crate::options::{FwMark, Tcp};
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct ServerOptions {
@@ -35,26 +35,44 @@ pub struct StubOptions {}
 pub struct ListenOptions {
     pub listen: Option<Addr>,
     pub listen_port: u16,
+    /// The entity's `listener` block, which the loader puts here.
+    pub listener: Listener,
+    #[config(reference = "inbound")]
+    pub detour: String,
+}
+
+/// The socket options of an inbound, the same for every protocol.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct Listener {
+    #[config(rename = "interface")]
     pub bind_interface: String,
+    #[config(rename = "fwmark")]
     pub routing_mark: FwMark,
     pub reuse_addr: bool,
     #[config(reference = "network_namespace")]
     pub netns: String,
-    pub disable_tcp_keep_alive: bool,
-    pub tcp_keep_alive: Duration,
-    pub tcp_keep_alive_interval: Duration,
-    pub tcp_fast_open: bool,
-    pub tcp_multi_path: bool,
-    /// Ours: `TCP_CONGESTION` of the accepted connections.
-    pub tcp_congestion: String,
-    pub udp_fragment: Option<bool>,
-    pub udp_timeout: UDPTimeout,
+    pub tcp: Tcp,
+    pub udp: ListenUdp,
+    pub first_request: FirstRequest,
+}
+
+/// The shared `udp` block of a listener.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct ListenUdp {
+    pub timeout: UDPTimeout,
+    pub fragment: Option<bool>,
+}
+
+/// What an accepted connection is allowed before its first request.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct FirstRequest {
     /// Ours: how long an accepted connection has to send its first request.
-    pub handshake_timeout: Duration,
+    pub timeout: Duration,
     /// Ours: how many accepted connections may be short of their first request at once.
-    pub max_handshakes: u32,
-    #[config(reference = "inbound")]
-    pub detour: String,
+    pub limit: u32,
 }
 
 /// A `tcp_congestion` member: none when empty, refused when the kernel lacks the algorithm.
@@ -79,10 +97,10 @@ impl ListenOptions {
                 .map(|addr| addr.0.to_string())
                 .unwrap_or_default(),
             port: self.listen_port,
-            bind_interface: self.bind_interface.clone(),
-            routing_mark: self.routing_mark.0,
-            reuse_addr: self.reuse_addr,
-            netns: self.netns.clone(),
+            bind_interface: self.listener.bind_interface.clone(),
+            routing_mark: self.listener.routing_mark.0,
+            reuse_addr: self.listener.reuse_addr,
+            netns: self.listener.netns.clone(),
         })
     }
 
@@ -98,21 +116,23 @@ impl ListenOptions {
                 .filter(|&nanos| nanos > 0)
                 .map(std::time::Duration::from_nanos)
         };
+        let listener = &self.listener;
         Ok(ours_net_sys::SocketOptions {
-            bind_interface: Some(self.bind_interface.clone()).filter(|name| !name.is_empty()),
-            routing_mark: self.routing_mark.0,
+            bind_interface: Some(listener.bind_interface.clone()).filter(|name| !name.is_empty()),
+            routing_mark: listener.routing_mark.0,
             own_mark: super::own_mark(services),
-            reuse_addr: self.reuse_addr,
-            tcp_keep_alive: duration(&self.tcp_keep_alive),
-            tcp_keep_alive_interval: duration(&self.tcp_keep_alive_interval),
-            disable_keep_alive: self.disable_tcp_keep_alive,
-            tcp_fast_open: self.tcp_fast_open,
-            tcp_multi_path: self.tcp_multi_path,
-            tcp_congestion: tcp_congestion(&self.tcp_congestion)?,
-            udp_fragment: self.udp_fragment.unwrap_or(false),
-            netns: crate::dial::namespaces(services).listen_path(&self.netns)?,
-            handshake_timeout: duration(&self.handshake_timeout),
-            max_handshakes: (self.max_handshakes > 0).then_some(self.max_handshakes as usize),
+            reuse_addr: listener.reuse_addr,
+            tcp_keep_alive: duration(&listener.tcp.keep_alive.idle),
+            tcp_keep_alive_interval: duration(&listener.tcp.keep_alive.interval),
+            disable_keep_alive: listener.tcp.keep_alive.off,
+            tcp_fast_open: listener.tcp.fast_open,
+            tcp_multi_path: listener.tcp.multi_path,
+            tcp_congestion: tcp_congestion(&listener.tcp.congestion)?,
+            udp_fragment: listener.udp.fragment.unwrap_or(false),
+            netns: crate::dial::namespaces(services).listen_path(&listener.netns)?,
+            handshake_timeout: duration(&listener.first_request.timeout),
+            max_handshakes: (listener.first_request.limit > 0)
+                .then_some(listener.first_request.limit as usize),
             ..ours_net_sys::SocketOptions::default()
         })
     }

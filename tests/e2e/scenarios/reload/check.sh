@@ -6,10 +6,9 @@ if [ "$PROXY" != ours ]; then
 	return 0
 fi
 
-# Replaces the config and signals a reload: reload <name>
+# Replaces the config and waits for the reload: reload <name>
 reload() {
-	on proxy /e2e/bin/ours-reload.sh "$1"
-	sleep 0.5
+	reloading on proxy /e2e/bin/ours-reload.sh "$1"
 }
 
 # Holds one connection to the target, recording "open" and later "closed": watch <name>
@@ -33,8 +32,7 @@ reload blocked-keep.yaml
 expect "keep leaves the rerouted connection" open client tail -n1 /tmp/held
 expect "new connections take the new route" failed client sh -c "$curl_ok"
 
-on proxy sh -c 'echo "{" > /run/proxy/config.yaml && pkill -HUP -x ours'
-sleep 0.5
+reloading on proxy sh -c 'echo "{" > /run/proxy/config.yaml && pkill -HUP -x ours'
 expect_log "a broken config is reported" proxy "reload: /run/proxy/config.yaml: "
 expect "a broken config changes nothing" open client tail -n1 /tmp/held
 

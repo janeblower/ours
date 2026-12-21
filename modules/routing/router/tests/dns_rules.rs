@@ -11,7 +11,7 @@ use ours_api::{
     BoxFuture, Destination, Metadata, Network, Outbound, Outbounds, PacketConn, Stream,
 };
 use ours_mod_dns::message::{CLASS_INET, TYPE_A, TYPE_AAAA};
-use ours_mod_dns::rules::{Query, Responses, Rules};
+use ours_mod_dns::rules::{Query, Rules};
 use ours_mod_dns::{Message, Name, Record};
 
 struct Unused;
@@ -123,7 +123,7 @@ fn response(addresses: &[&str]) -> Message {
 
 fn matches(rules: &dyn Rules, domain: &str) -> bool {
     let metadata = connection();
-    rules.matches(0, &query(&metadata, domain), Responses::default(), None)
+    rules.matches(0, &query(&metadata, domain), None)
 }
 
 fn pre_match(rules: &dyn Rules, domain: &str) -> bool {
@@ -270,57 +270,6 @@ fn before_an_answer_address_conditions_fail_closed() {
 }
 
 #[test]
-fn match_response_looks_at_the_answer() {
-    let rules = compile(
-        &format!("[{}]", set("s1", &[CIDR])),
-        r#"[{"action": "evaluate", "server": "s"}, {"rule_set": "s1", "match_response": true, "action": "respond"}]"#,
-    )
-    .unwrap();
-    let metadata = connection();
-    let query = query(&metadata, "lookup.example");
-    let hit = response(&["203.0.113.1"]);
-    let miss = response(&["8.8.8.8"]);
-    assert!(rules.matches(
-        1,
-        &query,
-        Responses {
-            anonymous: Some(&hit),
-            named: None
-        },
-        None
-    ));
-    assert!(!rules.matches(
-        1,
-        &query,
-        Responses {
-            anonymous: Some(&miss),
-            named: None
-        },
-        None
-    ));
-}
-
-#[test]
-fn without_its_answer_only_an_inverted_rule_matches() {
-    let rules = |conditions: &str| {
-        compile("[]", &format!(r#"[{{"action": "evaluate", "server": "s"}}, {{{conditions}, "action": "respond"}}]"#)).unwrap()
-    };
-    let metadata = connection();
-    let query = query(&metadata, "lookup.example");
-    let plain = rules(r#""match_response": true, "query_type": "A""#);
-    assert!(!plain.matches(1, &query, Responses::default(), None));
-    let inverted = rules(r#""match_response": true, "query_type": "A", "invert": true"#);
-    assert!(inverted.matches(1, &query, Responses::default(), None));
-    let logical = rules(
-        r#""type": "logical", "mode": "and", "rules": [{"match_response": true, "query_type": "A", "invert": true}]"#,
-    );
-    assert!(
-        logical.matches(1, &query, Responses::default(), None),
-        "a logical rule respects its inverted child"
-    );
-}
-
-#[test]
 fn address_limits_look_at_the_answer_only() {
     for (conditions, hit, miss) in [
         (
@@ -413,42 +362,6 @@ fn legacy_pre_matching_defers_nested_and_rule_set_addresses() {
 }
 
 #[test]
-fn answer_conditions_match_records_and_codes() {
-    let rules = compile(
-        "[]",
-        r#"[{"action": "evaluate", "server": "s"},
-            {"match_response": true, "response_rcode": "NXDOMAIN", "action": "respond"},
-            {"match_response": true, "response_answer": "lookup.example. IN A 192.0.2.1", "action": "respond"}]"#,
-    )
-    .unwrap();
-    let metadata = connection();
-    let query = query(&metadata, "lookup.example");
-    let mut name_error = response(&[]);
-    name_error.set_rcode(3);
-    let answered = response(&["192.0.2.1"]);
-    let answers = |message: &Message, index| {
-        rules.matches(
-            index,
-            &query,
-            Responses {
-                anonymous: Some(message),
-                named: None,
-            },
-            None,
-        )
-    };
-    assert!(answers(&name_error, 1) && !answers(&answered, 1));
-    assert!(
-        answers(&answered, 2) && !answers(&response(&["192.0.2.2"]), 2),
-        "the TTL does not count, the address does"
-    );
-    assert_eq!(
-        rules.rule(2).description,
-        "response_answer=[lookup.example.\t3600\tIN\tA\t192.0.2.1]"
-    );
-}
-
-#[test]
 fn query_conditions() {
     let rules = compile(
         "[]",
@@ -458,9 +371,9 @@ fn query_conditions() {
     let metadata = connection();
     let mut query = query(&metadata, "www.example.com");
     query.query_type = TYPE_AAAA;
-    assert!(!rules.matches(0, &query, Responses::default(), None));
+    assert!(!rules.matches(0, &query, None));
     query.query_type = TYPE_A;
-    assert!(rules.matches(0, &query, Responses::default(), None));
+    assert!(rules.matches(0, &query, None));
     assert_eq!(
         rules.rule(0).description,
         "query_type=[A HTTPS] domain_suffix=example.com"
@@ -533,7 +446,7 @@ fn the_mode_follows_the_rules() {
     )
     .unwrap_err();
     assert!(
-        error.starts_with("validate dns rule[1]: Response Match Fields"),
+        error.starts_with("validate dns rule[1]: address conditions"),
         "{error}"
     );
     let error = mode(
@@ -550,38 +463,11 @@ fn the_mode_follows_the_rules() {
     assert_eq!(
         mode(
             "[]",
-            r#"[{"match_response": true, "query_type": "A", "action": "respond"}]"#
-        ),
-        Err(
-            "dns rule[0]: response-based matching requires a preceding evaluate action".to_string()
-        )
-    );
-    assert_eq!(
-        mode(
-            "[]",
-            r#"[{"query_type": "A", "match_response": "x", "server": "s"}]"#
-        ),
-        Err("dns rule[0]: undefined evaluate tag: x".to_string())
-    );
-    assert_eq!(
-        mode(
-            "[]",
-            r#"[{"action": "evaluate", "server": "s", "tag": "x"}, {"action": "evaluate", "server": "s", "tag": "x"}]"#
-        ),
-        Err("dns rule[1]: duplicate evaluate tag: x".to_string())
-    );
-    assert_eq!(
-        mode(
-            "[]",
-            r#"[{"action": "evaluate", "server": "s"}, {"action": "evaluate", "server": "s", "tag": "t", "speculative": true}]"#
+            r#"[{"domain": "a.example", "server": "s", "speculative": true}]"#
         ),
         Ok((
             false,
-            vec![
-                "dns rule[1]: `speculative` has no effect without a preceding `race` rule"
-                    .to_string(),
-                "evaluate tag is never referenced: t".to_string()
-            ]
+            vec!["dns rule[0]: `speculative` has no effect".to_string()]
         ))
     );
 }
@@ -589,9 +475,19 @@ fn the_mode_follows_the_rules() {
 #[test]
 fn rules_that_cannot_compile() {
     let error = |rules: &str| compile("[]", rules).err().unwrap();
+    assert!(
+        error(r#"[{"domain": "a", "server": "s", "race": true}]"#)
+            .starts_with("rules[0].race: unknown field `race`")
+    );
+    for action in ["evaluate", "respond", "predefined"] {
+        assert_eq!(
+            error(&format!(r#"[{{"domain": "a", "action": "{action}"}}]"#)),
+            format!("rules[0]: unknown DNS rule action: {action}")
+        );
+    }
     assert_eq!(
-        error(r#"[{"domain": "a", "server": "s", "race": true}]"#),
-        "parse dns rule[0]: `race` requires `match_response`"
+        error(r#"[{"match_response": true, "domain": "a", "server": "s"}]"#),
+        "parse dns rule[0]: match_response: DNS rules do not match an evaluated answer"
     );
     assert_eq!(
         error(r#"[{"domain": "a", "action": "reject", "method": "reply"}]"#),

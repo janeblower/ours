@@ -1,13 +1,15 @@
 //! The domain matchers against their rules tried one by one, as sing documents them: a domain
 //! matches itself; a suffix matches itself and its subdomains, or only names ending in it when
-//! it starts with a dot; AdGuard rules (`||`, `|`, `^`) as `rule-set convert` leaves them, without
-//! `*`, whose lookups give up past a depth. Every matcher is also written and read back.
+//! it starts with a dot; AdGuard rules (`||`, `|`, `^`, `*`) as `rule-set convert` leaves them,
+//! with fewer `*` than the depth lookups give up at. Every matcher is also written and read back.
 //! `fuzz/` runs the same check over inputs a fuzzer finds.
 
 use ours_srs::{AdGuardMatcher, Matcher};
 
 /// Few letters, so that rules and names share suffixes; `é` takes the path of other names.
 const ALPHABET: [char; 4] = ['a', 'b', '.', 'é'];
+/// AdGuard rules also take `*`, which matches any run of characters, dots included.
+const ADGUARD_ALPHABET: [char; 5] = ['a', 'b', '.', 'é', '*'];
 
 struct AdGuard {
     /// 0 for none, 1 for `|`, 2 for `||`.
@@ -28,17 +30,36 @@ impl AdGuard {
             // Without `^` the rule may go on inside a label, a dot at its end or not.
             false => self.body.strip_suffix('.').unwrap_or(&self.body),
         };
+        let after_dots =
+            || std::iter::once(0).chain(domain.match_indices('.').map(|(at, _)| at + 1));
         match (self.start, self.end) {
-            (0, true) => domain.ends_with(body),
-            (0, false) => domain.contains(body),
-            (1, true) => domain == body,
-            (1, false) => domain.starts_with(body),
-            (_, true) => suffix_matches(domain, body),
-            (_, false) => std::iter::once(0)
-                .chain(domain.match_indices('.').map(|(at, _)| at + 1))
-                .any(|from| domain[from..].starts_with(body)),
+            (0, true) => glob(&format!("*{body}"), domain),
+            (0, false) => glob(&format!("*{body}*"), domain),
+            (1, true) => glob(body, domain),
+            (1, false) => glob(&format!("{body}*"), domain),
+            (_, true) => after_dots().any(|from| glob(body, &domain[from..])),
+            (_, false) => after_dots().any(|from| glob(&format!("{body}*"), &domain[from..])),
         }
     }
+}
+
+fn glob(pattern: &str, text: &str) -> bool {
+    let (pattern, text): (Vec<char>, Vec<char>) =
+        (pattern.chars().collect(), text.chars().collect());
+    // matched[j]: the pattern so far matches text[..j].
+    let mut matched = vec![false; text.len() + 1];
+    matched[0] = true;
+    for &p in &pattern {
+        let mut next = vec![false; text.len() + 1];
+        for j in 0..=text.len() {
+            next[j] = match p {
+                '*' => matched[j] || (j > 0 && next[j - 1]),
+                _ => j > 0 && matched[j - 1] && text[j - 1] == p,
+            };
+        }
+        matched = next;
+    }
+    matched[text.len()]
 }
 
 fn suffix_matches(domain: &str, suffix: &str) -> bool {
@@ -68,18 +89,21 @@ pub fn check(input: &[u8]) {
         let Some((&kind, letters)) = token.split_first() else {
             continue;
         };
-        let text: String = letters
-            .iter()
-            .take(16)
-            .map(|&byte| ALPHABET[usize::from(byte) % ALPHABET.len()])
-            .collect();
+        let spell = |alphabet: &[char]| -> String {
+            letters
+                .iter()
+                .take(16)
+                .map(|&byte| alphabet[usize::from(byte) % alphabet.len()])
+                .collect()
+        };
+        let text = spell(&ALPHABET);
         match kind % 4 {
             0 => domains.push(text),
             1 => suffixes.push(text),
             2 => adguard.push(AdGuard {
                 start: kind / 4 % 3,
                 end: kind / 16 % 2 == 1,
-                body: text,
+                body: spell(&ADGUARD_ALPHABET),
             }),
             _ => names.push(text),
         }
@@ -87,8 +111,12 @@ pub fn check(input: &[u8]) {
     let texts: Vec<String> = domains
         .iter()
         .chain(&suffixes)
-        .chain(adguard.iter().map(|rule| &rule.body))
         .cloned()
+        .chain(
+            adguard
+                .iter()
+                .flat_map(|rule| [rule.body.replace('*', ""), rule.body.replace('*', "a.b")]),
+        )
         .collect();
     for text in texts {
         let trimmed = text.trim_start_matches('.').to_string();

@@ -17,6 +17,7 @@ pub struct Config {
     pub session_per_shard: bool,
     /// Deprecated: `session_mode: shared`.
     pub share_session: bool,
+    pub trusted_proxies: ours_codec::types::Listable<ours_codec::types::Prefixable>,
 }
 
 impl Config {
@@ -29,6 +30,7 @@ impl Config {
             session_mode: &self.session_mode,
             session_per_shard: self.session_per_shard,
             share_session: self.share_session,
+            trusted_proxies: &self.trusted_proxies,
         }
     }
 }

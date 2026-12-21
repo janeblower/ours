@@ -26,12 +26,13 @@ Provide::Schema  { name: "dns", schema: schema::dns },
 `syntax::section` переводит нативную форму в `DNSOptions` sing-box:
 
 - `upstreams` — карта по имени → `servers` с `tag`; `servers` в нативной форме — ошибка;
-- `bootstrap` (у upstream'а или общий) → `domain_resolver` сервера; цель bootstrap'а должна
+- `via` и блок `dial` → `dial` сервера (`via` — это `dial.detour`); `bootstrap` (у upstream'а
+  или общий) → `dial.domain_resolver`; цель bootstrap'а должна
   быть задана IP-адресом или быть `local`; upstream с именем хоста без bootstrap — ошибка;
 - `fakeip` → сервер типа `fakeip` с тегом `fakeip` (или свободным);
 - `rules` — DNS-правила (с `fuse_options`, как у маршрута), позиции — в `Decoded::written`;
-  условия по ответу (`match_response`, `response_*`) в `match` — ошибка: без `evaluate`, которого
-  в YAML нет, они бы не совпали;
+  условия по ответу (`match_response`, `response_*`) в `match` — ошибка: маршрутизатор не
+  сопоставляет полученный заранее ответ;
 - поля кэша sing-box на уровне секции (`cache_capacity`, `disable_cache`, `disable_expire`,
   `optimistic`, `independent_cache`) — ошибка с указанием на `cache.*`;
 - `listen` — проверяется (нужен порт), но читается источником, не секцией.

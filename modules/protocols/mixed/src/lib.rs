@@ -51,7 +51,7 @@ pub fn build(
     ours_proto::http::build_mixed(
         tag,
         options,
-        || tls(options, blocks, services),
+        || tls(blocks, services),
         Some(Arc::new(Socks(Arc::new(socks)))),
         services,
     )
@@ -59,14 +59,11 @@ pub fn build(
 
 /// The TLS server its `tls` block configures, if any, as the `http` inbound has it.
 fn tls(
-    options: &HTTPMixedInboundOptions,
     blocks: &ours_api::config::Blocks,
     services: &Services,
 ) -> Result<Option<Arc<dyn TlsServer>>, String> {
-    match ours_tls_options::block::inbound(blocks, &options.tls)? {
-        Some(tls) => Ok(Some(
-            ours_tls_options::Tls::of(services)?.server(&ours_proto::http::enabled(tls))?,
-        )),
+    match blocks.get::<ours_tls_options::InboundTLSOptions>("tls") {
+        Some(tls) => Ok(Some(ours_tls_options::Tls::of(services)?.server(tls)?)),
         None => Ok(None),
     }
 }

@@ -1,9 +1,7 @@
 use ours_json::{Node, Value};
 
 use super::nested::reject_nested_dns_rule_action;
-use super::{
-    DNSRCode, DNSRecordOptions, DNSRouteActionOptions, DNSRuleAction, decode_logical_fields,
-};
+use super::{DNSRCode, DNSRouteActionOptions, DNSRuleAction, decode_logical_fields};
 use ours_api::options::{DNSQueryType, InterfaceType};
 use ours_codec::types::{Listable, Prefixable, TypedMap};
 use ours_codec::{Cx, Decode, Encode, Options, Result, decode_struct, encode_struct, goany, typed};
@@ -161,9 +159,6 @@ pub struct RawDefaultDNSRule {
     pub ip_is_private: bool,
     pub ip_accept_any: bool,
     pub response_rcode: Option<DNSRCode>,
-    pub response_answer: Listable<DNSRecordOptions>,
-    pub response_ns: Listable<DNSRecordOptions>,
-    pub response_extra: Listable<DNSRecordOptions>,
     pub invert: bool,
     /// Deprecated: removed in sing-box 1.12.0.
     pub geosite: Listable<String>,

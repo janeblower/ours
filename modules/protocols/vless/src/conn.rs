@@ -7,91 +7,72 @@ use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
+use ours_api::Stream;
 use ours_api::dispatch::PAYLOAD_TIMEOUT;
-use ours_api::stream::{AsyncStream, ReadForm, ReadRanges, Side, Splice, WriteForm};
-use ours_tls13::KernelStream;
+use ours_api::stream::{ReadForm, ReadRanges, Side, Splice, WriteForm};
+use ours_proto::carrier::Conn as Base;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
 use crate::protocol::ResponseReader;
 use crate::vision::{CHUNK, Vision};
 
-/// What VLESS runs over.
+/// What VLESS runs over: the connection, or VLESS encryption on it.
 pub enum Conn {
+    Plain(Base),
     #[cfg(feature = "vlessenc")]
-    Encrypted(Box<ours_vlessenc::Encrypted<ours_api::Stream>>),
-    Tcp(TcpStream),
-    /// TLS 1.3 carried on by the TLS module's own stream, in the process or the kernel.
-    Tls(Box<KernelStream>),
-    /// Older TLS, which only rustls carries.
-    Other(Box<dyn AsyncStream>),
-    /// A transport that retains its splice sides and buffered bytes.
-    Transport(ours_api::Stream),
+    Encrypted(Box<ours_vlessenc::Encrypted<Stream>>),
 }
 
-impl From<ours_api::Stream> for Conn {
-    fn from(stream: ours_api::Stream) -> Conn {
-        match stream {
-            ours_api::Stream::Tcp(tcp) => Conn::Tcp(tcp),
-            ours_api::Stream::Spliced(stream) => match downcast_tls(stream) {
-                Ok(tls) => Conn::Tls(tls),
-                Err(stream) => Conn::Transport(ours_api::Stream::Spliced(stream)),
-            },
-            ours_api::Stream::Boxed(stream) => Conn::Other(stream),
-        }
-    }
-}
-
-/// The TLS 1.3 stream of the TLS module, which Vision and the kernel reach under.
-fn downcast_tls(stream: Box<dyn Splice>) -> Result<Box<KernelStream>, Box<dyn Splice>> {
-    use std::any::Any;
-
-    if (stream.as_ref() as &dyn Any).is::<KernelStream>() {
-        Ok((stream as Box<dyn Any>)
-            .downcast()
-            .expect("checked the TLS stream type"))
-    } else {
-        Err(stream)
+impl From<Stream> for Conn {
+    fn from(stream: Stream) -> Conn {
+        Conn::Plain(Base::from(stream))
     }
 }
 
 impl Conn {
-    pub fn into_stream(self) -> ours_api::Stream {
+    pub fn into_stream(self) -> Stream {
         match self {
+            Conn::Plain(conn) => conn.into_stream(),
             #[cfg(feature = "vlessenc")]
-            Self::Encrypted(stream) => ours_api::Stream::Boxed(stream),
-            Self::Tcp(tcp) => ours_api::Stream::Tcp(tcp),
-            Self::Tls(tls) => ours_api::Stream::Spliced(tls),
-            Self::Other(io) => ours_api::Stream::Boxed(io),
-            Self::Transport(stream) => stream,
+            Conn::Encrypted(stream) => Stream::Boxed(stream),
         }
     }
 
-    /// Ends a connection the inbound refuses, of which `read` was read: what a web server
-    /// answers, then close_notify and FIN; a transport's stream, or one VLESS encryption
-    /// carries, closes as it closes. `alpn` is what TLS agreed on; the answer is dated by
-    /// `clock`.
+    /// Ends a connection the inbound refuses, of which `read` was read, as [`Base::refuse`]
+    /// does; one VLESS encryption carries closes as it closes.
     pub async fn refuse(self, read: Vec<u8>, alpn: &str, clock: &ours_clock::Clock) {
         match self {
-            Conn::Transport(stream) => ours_proto::decoy::close(stream).await,
+            Conn::Plain(conn) => conn.refuse(read, alpn, clock).await,
             #[cfg(feature = "vlessenc")]
             conn @ Conn::Encrypted(_) => ours_proto::decoy::close(conn.into_stream()).await,
-            conn => ours_proto::decoy::answer(conn.into_stream(), read, alpn, clock).await,
+        }
+    }
+
+    pub(crate) fn tls(&self) -> Option<&ours_tls13::KernelStream> {
+        match self {
+            Conn::Plain(Base::Tls(tls)) => Some(tls),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn tls_mut(&mut self) -> Option<&mut ours_tls13::KernelStream> {
+        match self {
+            Conn::Plain(Base::Tls(tls)) => Some(tls),
+            _ => None,
         }
     }
 
     fn tcp(&self) -> Option<&TcpStream> {
         match self {
-            Conn::Tcp(tcp) => Some(tcp),
+            Conn::Plain(conn) => conn.tcp(),
             #[cfg(feature = "vlessenc")]
             Conn::Encrypted(s) if s.can_splice() => match &s.inner {
-                ours_api::Stream::Tcp(tcp) => Some(tcp),
+                Stream::Tcp(tcp) => Some(tcp),
                 _ => None,
             },
-            Conn::Tls(tls) => Some(tls.get_ref()),
             #[cfg(feature = "vlessenc")]
             Conn::Encrypted(_) => None,
-            Conn::Other(_) | Conn::Transport(_) => None,
         }
     }
 
@@ -111,7 +92,7 @@ impl Conn {
         if let Self::Encrypted(s) = self {
             return s.poll_raw_write(cx, buf);
         }
-        if let Self::Tls(tls) = self {
+        if let Some(tls) = self.tls_mut() {
             return tls.poll_write_raw(cx, buf);
         }
         poll_write_tcp(self.tcp().expect("Vision TCP"), cx, buf)
@@ -126,11 +107,9 @@ impl Conn {
     }
     fn take_pending(&mut self) -> Vec<u8> {
         match self {
-            Conn::Tls(tls) => tls.take_pending(),
+            Conn::Plain(conn) => conn.take_pending(),
             #[cfg(feature = "vlessenc")]
             Conn::Encrypted(s) => s.take_pending(),
-            Conn::Transport(stream) => stream.take_read_pending(),
-            _ => Vec::new(),
         }
     }
 
@@ -140,7 +119,7 @@ impl Conn {
         if matches!(self, Conn::Encrypted(_)) {
             return true;
         }
-        matches!(self, Conn::Tls(tls) if tls.kernel() == (false, false))
+        self.tls().is_some_and(|tls| tls.kernel() == (false, false))
     }
 }
 
@@ -151,12 +130,9 @@ impl AsyncRead for Conn {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         match self.get_mut() {
+            Conn::Plain(conn) => Pin::new(conn).poll_read(cx, buf),
             #[cfg(feature = "vlessenc")]
             Conn::Encrypted(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
-            Conn::Tcp(tcp) => Pin::new(tcp).poll_read(cx, buf),
-            Conn::Tls(tls) => Pin::new(tls.as_mut()).poll_read(cx, buf),
-            Conn::Other(other) => Pin::new(other.as_mut()).poll_read(cx, buf),
-            Conn::Transport(stream) => Pin::new(stream).poll_read(cx, buf),
         }
     }
 }
@@ -168,12 +144,9 @@ impl AsyncWrite for Conn {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
+            Conn::Plain(conn) => Pin::new(conn).poll_write(cx, buf),
             #[cfg(feature = "vlessenc")]
             Conn::Encrypted(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
-            Conn::Tcp(tcp) => Pin::new(tcp).poll_write(cx, buf),
-            Conn::Tls(tls) => Pin::new(tls.as_mut()).poll_write(cx, buf),
-            Conn::Other(other) => Pin::new(other.as_mut()).poll_write(cx, buf),
-            Conn::Transport(stream) => Pin::new(stream).poll_write(cx, buf),
         }
     }
 
@@ -183,45 +156,33 @@ impl AsyncWrite for Conn {
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
+            Conn::Plain(conn) => Pin::new(conn).poll_write_vectored(cx, bufs),
             #[cfg(feature = "vlessenc")]
             Conn::Encrypted(s) => Pin::new(s.as_mut()).poll_write_vectored(cx, bufs),
-            Conn::Tcp(tcp) => Pin::new(tcp).poll_write_vectored(cx, bufs),
-            Conn::Tls(tls) => Pin::new(tls.as_mut()).poll_write_vectored(cx, bufs),
-            Conn::Other(other) => Pin::new(other.as_mut()).poll_write_vectored(cx, bufs),
-            Conn::Transport(stream) => Pin::new(stream).poll_write_vectored(cx, bufs),
         }
     }
 
     fn is_write_vectored(&self) -> bool {
         match self {
+            Conn::Plain(conn) => conn.is_write_vectored(),
             #[cfg(feature = "vlessenc")]
             Conn::Encrypted(s) => s.is_write_vectored(),
-            Conn::Tcp(tcp) => tcp.is_write_vectored(),
-            Conn::Tls(tls) => tls.is_write_vectored(),
-            Conn::Other(other) => other.is_write_vectored(),
-            Conn::Transport(stream) => stream.is_write_vectored(),
         }
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
+            Conn::Plain(conn) => Pin::new(conn).poll_flush(cx),
             #[cfg(feature = "vlessenc")]
             Conn::Encrypted(s) => Pin::new(s.as_mut()).poll_flush(cx),
-            Conn::Tcp(tcp) => Pin::new(tcp).poll_flush(cx),
-            Conn::Tls(tls) => Pin::new(tls.as_mut()).poll_flush(cx),
-            Conn::Other(other) => Pin::new(other.as_mut()).poll_flush(cx),
-            Conn::Transport(stream) => Pin::new(stream).poll_flush(cx),
         }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
+            Conn::Plain(conn) => Pin::new(conn).poll_shutdown(cx),
             #[cfg(feature = "vlessenc")]
             Conn::Encrypted(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
-            Conn::Tcp(tcp) => Pin::new(tcp).poll_shutdown(cx),
-            Conn::Tls(tls) => Pin::new(tls.as_mut()).poll_shutdown(cx),
-            Conn::Other(other) => Pin::new(other.as_mut()).poll_shutdown(cx),
-            Conn::Transport(stream) => Pin::new(stream).poll_shutdown(cx),
         }
     }
 }
@@ -381,7 +342,7 @@ impl VlessStream {
                     .map_err(invalid)?;
                 if direct {
                     match &mut self.conn {
-                        Conn::Tls(tls) => {
+                        Conn::Plain(Base::Tls(tls)) => {
                             self.input.push(&tls.take_pending());
                             self.input.push(&tls.take_raw());
                         }
@@ -443,7 +404,7 @@ impl VlessStream {
             return Poll::Ready(Ok(()));
         }
         match &mut self.conn {
-            Conn::Tls(tls) if !tls.kernel().1 => tls.poll_kernel(cx, false, true),
+            Conn::Plain(Base::Tls(tls)) if !tls.kernel().1 => tls.poll_kernel(cx, false, true),
             _ => Poll::Ready(Ok(())),
         }
     }
@@ -459,7 +420,7 @@ impl VlessStream {
             return Poll::Ready(Ok(()));
         }
         match &mut self.conn {
-            Conn::Tls(tls) if !tls.kernel().0 && tls.can_kernel_tx() => {
+            Conn::Plain(Base::Tls(tls)) if !tls.kernel().0 && tls.can_kernel_tx() => {
                 tls.poll_kernel(cx, true, false)
             }
             _ => Poll::Ready(Ok(())),
@@ -579,7 +540,9 @@ impl VlessStream {
                 continue;
             }
             if n == 0 {
-                if this.response.is_some() {
+                // Xray and sing-box send no response for a target that ended without data: an
+                // end before its first byte is the end of the stream.
+                if this.response.as_ref().is_some_and(ResponseReader::started) {
                     return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
                 }
                 return Poll::Ready(Ok(()));
@@ -661,9 +624,7 @@ impl AsyncWrite for VlessStream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        if this.eager_head {
-            this.queue_head();
-        }
+        this.queue_head();
         ready!(this.poll_send(cx))?;
         if this.direct_write() {
             ready!(Pin::new(&mut this.conn).poll_flush(cx))?;
@@ -676,8 +637,8 @@ impl AsyncWrite for VlessStream {
 impl Splice for VlessStream {
     fn copy_buffer_size(&self) -> Option<usize> {
         match &self.conn {
-            Conn::Transport(stream) => stream.copy_buffer_size(),
-            Conn::Tls(tls) => tls.copy_buffer_size(),
+            Conn::Plain(Base::Transport(stream)) => stream.copy_buffer_size(),
+            Conn::Plain(Base::Tls(tls)) => tls.copy_buffer_size(),
             #[cfg(feature = "vlessenc")]
             Conn::Encrypted(_) => Some(ours_vlessenc::COPY_SIZE),
             _ => None,
@@ -707,7 +668,7 @@ impl Splice for VlessStream {
                 .is_some_and(|vision| vision.read_ended());
         #[cfg(not(feature = "unstable-ktls"))]
         let kernel_next = false;
-        if idle && !kernel_next && matches!(&self.conn, Conn::Tls(tls) if !tls.kernel().1) {
+        if idle && !kernel_next && self.conn.tls().is_some_and(|tls| !tls.kernel().1) {
             return ReadForm::Ranges(self);
         }
         #[cfg(feature = "vlessenc")]
@@ -716,10 +677,10 @@ impl Splice for VlessStream {
         }
         let pieces = idle && self.vision.is_none();
         match &mut self.conn {
-            Conn::Tcp(tcp) => ReadForm::Raw(Side::Tcp(tcp)),
+            Conn::Plain(Base::Tcp(tcp)) => ReadForm::Raw(Side::Tcp(tcp)),
             #[cfg(feature = "unstable-ktls")]
-            Conn::Tls(tls) if tls.kernel().1 => ReadForm::Raw(Side::Tls(tls.as_mut())),
-            Conn::Transport(stream) => match stream.read_form() {
+            Conn::Plain(Base::Tls(tls)) if tls.kernel().1 => ReadForm::Raw(Side::Tls(tls.as_mut())),
+            Conn::Plain(Base::Transport(stream)) => match stream.read_form() {
                 ReadForm::Pieces(reader) if pieces => ReadForm::Pieces(reader),
                 ReadForm::Ranges(reader) if pieces => ReadForm::Ranges(reader),
                 form => form.raw_only(),
@@ -734,7 +695,7 @@ impl Splice for VlessStream {
             return WriteForm::Copy;
         }
         if self.direct_write() {
-            if let Conn::Tls(tls) = &self.conn
+            if let Some(tls) = self.conn.tls()
                 && tls.has_unsent()
             {
                 return WriteForm::Copy;
@@ -746,15 +707,15 @@ impl Splice for VlessStream {
         }
         #[cfg(feature = "unstable-ktls")]
         let (kernel, kernel_next) = (
-            matches!(&self.conn, Conn::Tls(tls) if tls.kernel().0),
+            self.conn.tls().is_some_and(|tls| tls.kernel().0),
             self.kernel.0,
         );
         #[cfg(not(feature = "unstable-ktls"))]
         let kernel_next = false;
-        let records = !kernel_next && matches!(&self.conn, Conn::Tls(tls) if tls.can_write_from());
+        let records = !kernel_next && self.conn.tls().is_some_and(|tls| tls.can_write_from());
         match &mut self.conn {
-            Conn::Tcp(tcp) => WriteForm::Raw(Side::Tcp(tcp)),
-            Conn::Tls(tls) => {
+            Conn::Plain(Base::Tcp(tcp)) => WriteForm::Raw(Side::Tcp(tcp)),
+            Conn::Plain(Base::Tls(tls)) => {
                 #[cfg(feature = "unstable-ktls")]
                 if kernel {
                     return WriteForm::Raw(Side::Tls(tls.as_mut()));
@@ -765,7 +726,7 @@ impl Splice for VlessStream {
                     WriteForm::Copy
                 }
             }
-            Conn::Transport(stream) => stream.write_form(),
+            Conn::Plain(Base::Transport(stream)) => stream.write_form(),
             #[cfg(feature = "vlessenc")]
             Conn::Encrypted(s) => WriteForm::Records(s.as_mut()),
             _ => WriteForm::Copy,
@@ -780,7 +741,7 @@ impl Splice for VlessStream {
 
     fn take_write_head(&mut self) -> Vec<u8> {
         let mut pending = match &mut self.conn {
-            Conn::Transport(stream) => stream.take_write_head(),
+            Conn::Plain(Base::Transport(stream)) => stream.take_write_head(),
             _ => Vec::new(),
         };
         pending.extend(std::mem::take(&mut self.head));
@@ -802,7 +763,7 @@ impl ReadRanges for VlessStream {
     ) -> Poll<io::Result<usize>> {
         self.input.release();
         match &mut self.conn {
-            Conn::Tls(tls) => tls.poll_read_ranges(cx, buf, data),
+            Conn::Plain(Base::Tls(tls)) => tls.poll_read_ranges(cx, buf, data),
             #[cfg(feature = "vlessenc")]
             Conn::Encrypted(s) => s.poll_read_ranges(cx, buf, data),
             _ => unreachable!("ranges are read from TLS or VLESS encryption"),
@@ -822,7 +783,7 @@ mod tests {
         let uuid = [5; 16];
         let (near, mut far) = tokio::io::duplex(65536);
         let mut client = VlessStream::client(
-            Conn::Other(Box::new(near)),
+            Conn::from(Stream::Boxed(Box::new(near))),
             Vec::new(),
             Some(Vision::new(uuid)),
         );
@@ -839,5 +800,21 @@ mod tests {
         client.read_exact(&mut read).await.unwrap();
         assert_eq!(read, hello);
         drop(serving.await.unwrap());
+    }
+
+    /// Xray and sing-box servers end without a response when the target ended without data:
+    /// that is the end of the stream, but an end inside the response is not.
+    #[tokio::test]
+    async fn an_end_before_the_response_is_the_end() {
+        for (sent, ends) in [(&[][..], true), (&crate::protocol::RESPONSE[..1], false)] {
+            let (near, mut far) = tokio::io::duplex(64);
+            let mut client =
+                VlessStream::client(Conn::from(Stream::Boxed(Box::new(near))), Vec::new(), None);
+            far.write_all(sent).await.unwrap();
+            far.shutdown().await.unwrap();
+            let mut rest = Vec::new();
+            let read = client.read_to_end(&mut rest).await;
+            assert_eq!(read.is_ok(), ends, "after {sent:?}: {read:?}");
+        }
     }
 }

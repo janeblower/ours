@@ -402,7 +402,6 @@ async fn browse(
 ) -> (String, ours_quinn_ext::h3::Fields, Vec<u8>) {
     let certificates = ours_mod_tls::Certificates::new(None).unwrap();
     let options = ours_tls_options::OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         insecure: true,
         ..Default::default()
@@ -531,6 +530,86 @@ async fn a_directory_masquerade_serves_files_as_a_file_server_does() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A connection that asks for a file again and again and reads none of the answers holds only a
+/// few of the files open: the other requests wait their turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_that_reads_no_answers_holds_few_files() {
+    const REQUESTS: usize = 64;
+    let root = std::env::temp_dir().join(format!("ours-hy2-unread-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("big.bin");
+    std::fs::write(&file, vec![7u8; 1 << 20]).unwrap();
+    let (runtime, instance, port) = server(&format!(
+        r#""masquerade": {{"type": "file", "directory": {:?}}},"#,
+        root.to_str().unwrap()
+    ))
+    .await;
+
+    let certificates = ours_mod_tls::Certificates::new(None).unwrap();
+    let options = ours_tls_options::OutboundTLSOptions {
+        server_name: "example.com".to_string(),
+        insecure: true,
+        ..Default::default()
+    };
+    let mut transport = ours_quic::TransportConfig::default();
+    transport.stream_receive_window(4096u32.into());
+    let config = ours_quic::tls::Factory::new(certificates)
+        .client(&options, "example.com", &["h3"])
+        .unwrap()
+        .config(Arc::new(transport))
+        .unwrap();
+    let mut endpoint = ours_quic::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    endpoint.set_default_client_config(config);
+    let connection = endpoint
+        .connect(([127, 0, 0, 1], port).into(), "example.com")
+        .unwrap()
+        .await
+        .unwrap();
+    let _control = ours_quinn_ext::h3::open_control(&connection).await.unwrap();
+    let block = ours_quinn_ext::h3::encode(&[
+        (":method", "GET"),
+        (":scheme", "https"),
+        (":authority", "site.example"),
+        (":path", "/big.bin"),
+    ]);
+    let frame = ours_quinn_ext::h3::frame(ours_quinn_ext::h3::FRAME_HEADERS, &block);
+    let mut heads = tokio::task::JoinSet::new();
+    let mut streams = Vec::new();
+    for _ in 0..REQUESTS {
+        let (mut send, mut receive) = connection.open_bi().await.unwrap();
+        send.write_all(&frame).await.unwrap();
+        send.finish().unwrap();
+        streams.push(send);
+        heads.spawn(async move {
+            let head = ours_quinn_ext::h3::read_headers(&mut receive, None).await;
+            (head.is_ok(), receive)
+        });
+    }
+    let mut answered = 0;
+    let mut receivers = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok((ok, receive))) = heads.join_next().await {
+            answered += usize::from(ok);
+            receivers.push(receive);
+        }
+    })
+    .await;
+    let open = std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter(|target| *target == file)
+        .count();
+    assert!(
+        answered <= 16 && open <= 16,
+        "{REQUESTS} unread requests: {answered} answered, {open} files open, expected at most 16"
+    );
+    assert!(answered > 0, "no request was answered");
+
+    connection.close(0u32.into(), b"");
+    instance.close(&runtime).await;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A site that answers every request with what it was asked, in chunks.
 async fn site() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -612,7 +691,6 @@ async fn a_proxy_masquerade_passes_the_request_to_the_site() {
 async fn probe(port: u16, method: &str) -> (Vec<u8>, ours_quinn_ext::h3::Fields, Vec<u8>) {
     let certificates = ours_mod_tls::Certificates::new(None).unwrap();
     let options = ours_tls_options::OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         insecure: true,
         ..Default::default()
@@ -759,4 +837,56 @@ fn an_if_modified_since_with_an_out_of_range_field_is_not_a_date() {
         parse_http_date("Sun, 06 Nov 1994 99999999999999999:49:37 GMT"),
         None
     );
+}
+
+/// A stream that sends nothing holds only itself: quinn hands streams over in order, and the
+/// ones opened after it are still answered, as an HTTP/3 server answers them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_stream_does_not_hold_the_next_ones() {
+    let (runtime, instance, port) = server("").await;
+    let certificates = ours_mod_tls::Certificates::new(None).unwrap();
+    let options = ours_tls_options::OutboundTLSOptions {
+        server_name: "example.com".to_string(),
+        insecure: true,
+        ..Default::default()
+    };
+    let config = ours_quic::tls::Factory::new(certificates)
+        .client(&options, "example.com", &["h3"])
+        .unwrap()
+        .config(Arc::new(ours_quic::TransportConfig::default()))
+        .unwrap();
+    let mut endpoint = ours_quic::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    endpoint.set_default_client_config(config);
+    let connection = endpoint
+        .connect(([127, 0, 0, 1], port).into(), "example.com")
+        .unwrap()
+        .await
+        .unwrap();
+    let _control = ours_quinn_ext::h3::open_control(&connection).await.unwrap();
+    // Never written to: it is opened on the server once a stream after it arrives.
+    let _silent = connection.open_bi().await.unwrap();
+    let (mut send, mut receive) = connection.open_bi().await.unwrap();
+    let block = ours_quinn_ext::h3::encode(&[
+        (":method", "GET"),
+        (":scheme", "https"),
+        (":authority", "example.com"),
+        (":path", "/"),
+    ]);
+    send.write_all(&ours_quinn_ext::h3::frame(
+        ours_quinn_ext::h3::FRAME_HEADERS,
+        &block,
+    ))
+    .await
+    .unwrap();
+    send.finish().unwrap();
+    let head = tokio::time::timeout(
+        Duration::from_secs(5),
+        ours_quinn_ext::h3::read_headers(&mut receive, None),
+    )
+    .await
+    .expect("the request after a silent stream is answered")
+    .unwrap();
+    assert!(!header(&head, ":status").is_empty(), "head {head:?}");
+    connection.close(0u32.into(), b"");
+    instance.close(&runtime).await;
 }

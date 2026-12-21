@@ -1,6 +1,7 @@
 //! What each subscription holds now: one store for an instance, so every load of its
 //! configuration (start, reload, the dashboard) sees the same servers.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
@@ -16,6 +17,7 @@ pub struct Held {
     pub servers: Vec<Imported>,
     pub groups: Vec<crate::Group>,
     pub status: Status,
+    pub pending: Option<crate::runtime::Pending>,
 }
 
 /// What the dashboard and `check` show of a subscription.
@@ -45,9 +47,7 @@ pub struct Store(Arc<Mutex<Holdings>>);
 
 impl Store {
     pub fn lock(&self) -> MutexGuard<'_, Holdings> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.0)
     }
 }
 

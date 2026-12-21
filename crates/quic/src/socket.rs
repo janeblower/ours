@@ -1,5 +1,6 @@
 //! The UDP socket a QUIC endpoint runs on when another outbound carries its datagrams.
 
+use ours_api::lock;
 use std::fmt;
 use std::io::{self, IoSliceMut};
 use std::net::SocketAddr;
@@ -37,9 +38,7 @@ impl Tunnel {
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Box<dyn PacketConn>> {
-        self.conn
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.conn)
     }
 }
 

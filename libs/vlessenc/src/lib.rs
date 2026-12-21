@@ -2,6 +2,13 @@
 #![forbid(unsafe_code)]
 mod config;
 mod crypto;
+/// Locks `mutex`, taking the data of a holder that panicked: nothing here leaves it torn.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod hostile;
 mod kdf;
@@ -214,10 +221,7 @@ impl Client {
         let ticket = open(&mut io, &mut rx, 32).await?;
         let seconds = u16::from_be_bytes(ticket[..2].try_into().unwrap());
         if cfg.resume && seconds > 0 {
-            *self
-                .ticket
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Ticket {
+            *lock(&self.ticket) = Some(Ticket {
                 expires: Instant::now() + Duration::from_secs(seconds as u64),
                 pfs,
                 ticket: ticket.as_slice().try_into().unwrap(),
@@ -320,10 +324,7 @@ impl ServerState {
                 .try_into()
                 .map_err(|_| bad("ticket length"))?;
             let mut united = {
-                let mut sessions = self
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut sessions = lock(&self.sessions);
                 sessions.retain(|_, s| s.expires > Instant::now());
                 let s = sessions
                     .get_mut(&ticket)
@@ -367,10 +368,7 @@ impl ServerState {
         // A zero lifetime keeps the full handshake usable without offering resumption.
         ticket[..2].fill(0);
         if seconds > 0 {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sessions = lock(&self.sessions);
             sessions.retain(|_, s| s.expires > Instant::now());
             if sessions.len() < 4096 {
                 ticket[..2].copy_from_slice(&seconds.to_be_bytes());
@@ -703,20 +701,14 @@ mod tests {
         ))
         .unwrap()
         .unwrap();
-        server
-            .state
-            .load()
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                ticket,
-                Session {
-                    expires: Instant::now() + Duration::from_secs(60),
-                    pfs: vec![42; 64],
-                    seen: HashSet::new(),
-                },
-            );
+        lock(&server.state.load().sessions).insert(
+            ticket,
+            Session {
+                expires: Instant::now() + Duration::from_secs(60),
+                pfs: vec![42; 64],
+                seen: HashSet::new(),
+            },
+        );
         let iv = random::<16>();
         let (nfs, relay) = encapsulate(&config::public(&secret)).unwrap();
         let mut a = Aead::new(&iv, &nfs, true);
@@ -796,10 +788,7 @@ mod tests {
         ))
         .unwrap()
         .unwrap();
-        *client
-            .ticket
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Ticket {
+        *lock(&client.ticket) = Some(Ticket {
             expires: Instant::now() + Duration::from_secs(60),
             pfs: vec![7; 64],
             ticket: [8; 16],
@@ -808,13 +797,7 @@ mod tests {
         b.write_all(&[0; 21]).await.unwrap();
         let mut conn = client.connect(a).await.unwrap();
         assert!(conn.read_u8().await.is_err());
-        assert!(
-            client
-                .ticket
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none()
-        );
+        assert!(lock(&client.ticket).is_none());
     }
     #[tokio::test]
     async fn modes_ciphers_resumption_and_relay_keys() {

@@ -8,7 +8,7 @@ use ours_codec::types::{ByteSlice, Listable};
 use ours_mod_tls::CertificateOptions;
 use ours_mod_tls::{Certificates, Client, Server};
 use ours_tls_options::{
-    ClientAuthType, InboundTLSOptions, OutboundTLSOptions, OutboundUTLSOptions,
+    ClientAuthType, Fragment, InboundTLSOptions, OutboundTLSOptions, OutboundUTLSOptions, Spoof,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -24,7 +24,6 @@ fn text(name: &str) -> String {
 
 fn server_options() -> InboundTLSOptions {
     InboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text("server.pem")]),
         key: Listable(vec![text("server.key")]),
         ..Default::default()
@@ -33,7 +32,6 @@ fn server_options() -> InboundTLSOptions {
 
 fn client_options(server_name: &str) -> OutboundTLSOptions {
     OutboundTLSOptions {
-        enabled: true,
         server_name: server_name.to_string(),
         certificate: Listable(vec![text("ca.pem")]),
         ..Default::default()
@@ -109,7 +107,6 @@ async fn server_address_names_the_server() {
     assert_eq!(
         Client::new(
             &OutboundTLSOptions {
-                enabled: true,
                 ..Default::default()
             },
             "",
@@ -313,13 +310,11 @@ async fn disable_sni_still_checks_the_name() {
 #[tokio::test]
 async fn insecure_server_makes_its_own_certificate() {
     let server = Server::new(&InboundTLSOptions {
-        enabled: true,
         insecure: true,
         ..Default::default()
     })
     .unwrap();
     let options = OutboundTLSOptions {
-        enabled: true,
         insecure: true,
         server_name: "example.com".to_string(),
         ..Default::default()
@@ -328,7 +323,6 @@ async fn insecure_server_makes_its_own_certificate() {
     exchange(&client, &server).await.unwrap();
 
     let anonymous = OutboundTLSOptions {
-        enabled: true,
         insecure: true,
         ..Default::default()
     };
@@ -337,7 +331,6 @@ async fn insecure_server_makes_its_own_certificate() {
 
     assert_eq!(
         Server::new(&InboundTLSOptions {
-            enabled: true,
             ..Default::default()
         })
         .err()
@@ -358,6 +351,82 @@ async fn alpn_is_agreed() {
     assert_eq!(alpn.as_deref(), Some(&b"http/1.1"[..]));
 }
 
+/// The protocol a handshake agrees on, as both ends see it, over a pipe or, for the path
+/// protocols take, over TCP; `None` if it fails.
+async fn agreed(client: &Client, server: &Server, tcp: bool) -> Option<Option<Vec<u8>>> {
+    // Each end keeps its stream until both are done, so the server's tickets are not written
+    // to a closed pipe.
+    let (served, connected) = if tcp {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let serving = async {
+            let (tcp, _) = listener.accept().await?;
+            let (stream, _) = server.accept_tcp(tcp, false).await?;
+            Ok::<_, std::io::Error>((stream.alpn_protocol().map(<[u8]>::to_vec), stream))
+        };
+        let connecting = async {
+            let tcp = tokio::net::TcpStream::connect(address).await?;
+            let stream = client.connect(tcp).await?;
+            Ok::<_, std::io::Error>((stream.alpn_protocol().map(<[u8]>::to_vec), stream))
+        };
+        let (served, connected) = tokio::join!(serving, connecting);
+        (served.ok().map(|s| s.0), connected.ok().map(|s| s.0))
+    } else {
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let serving = async {
+            let stream = server.accept(far).await?;
+            Ok::<_, std::io::Error>((stream.alpn_protocol().map(<[u8]>::to_vec), stream))
+        };
+        let connecting = async {
+            let stream = client.connect(near).await?;
+            Ok::<_, std::io::Error>((stream.alpn_protocol().map(<[u8]>::to_vec), stream))
+        };
+        let (served, connected) = tokio::join!(serving, connecting);
+        (served.ok().map(|s| s.0), connected.ok().map(|s| s.0))
+    };
+    let served = served?;
+    assert_eq!(Some(&served), connected.as_ref(), "both ends agree");
+    Some(served)
+}
+
+/// ALPN is agreed as Go's `negotiateALPN` does: a client offering `http/1.1` to a server with
+/// `h2` and nothing in common gets in without ALPN; any other client with nothing in common
+/// is refused.
+#[tokio::test]
+async fn alpn_falls_back_as_go_does() {
+    let cases = [
+        (&["h2"][..], &["http/1.1"][..], Some(None)),
+        (&["h2"][..], &["h3", "http/1.1"][..], Some(None)),
+        (&["h2"][..], &["http/1.1", "h2"][..], Some(Some("h2"))),
+        (&["h2"][..], &["h3"][..], None),
+        (&["h2"][..], &[][..], Some(None)),
+        (&["http/1.1"][..], &["h2"][..], None),
+        (
+            &["h2", "http/1.1"][..],
+            &["http/1.1"][..],
+            Some(Some("http/1.1")),
+        ),
+    ];
+    for (ours, theirs, expected) in cases {
+        let mut server_options = server_options();
+        server_options.alpn = Listable(ours.iter().map(|p| p.to_string()).collect());
+        let server = Server::new(&server_options).unwrap();
+        for version in ["1.2", "1.3"] {
+            let mut options = client_options("example.com");
+            options.max_version = version.to_string();
+            options.alpn = Listable(theirs.iter().map(|p| p.to_string()).collect());
+            let client = Client::new(&options, "", &store(None)).unwrap();
+            for tcp in [false, true] {
+                assert_eq!(
+                    agreed(&client, &server, tcp).await,
+                    expected.map(|alpn| alpn.map(|alpn| alpn.as_bytes().to_vec())),
+                    "server {ours:?}, client {theirs:?}, TLS {version}, over TCP {tcp}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn versions_limit_the_handshake() {
     let mut tls13 = server_options();
@@ -375,33 +444,33 @@ async fn versions_limit_the_handshake() {
 #[tokio::test]
 async fn client_certificates_are_verified() {
     let mut options = server_options();
-    options.client_certificate = Listable(vec![text("ca.pem")]);
+    options.client_auth.certificate = Listable(vec![text("ca.pem")]);
     let server = Server::new(&options).unwrap();
     let anonymous = Client::new(&client_options("example.com"), "", &store(None)).unwrap();
     assert!(exchange(&anonymous, &server).await.is_err());
 
     let mut with_certificate = client_options("example.com");
-    with_certificate.client_certificate = Listable(vec![text("client.pem")]);
-    with_certificate.client_key = Listable(vec![text("client.key")]);
+    with_certificate.client.certificate = Listable(vec![text("client.pem")]);
+    with_certificate.client.key = Listable(vec![text("client.key")]);
     let client = Client::new(&with_certificate, "", &store(None)).unwrap();
     exchange(&client, &server).await.unwrap();
 
     let mut pinned = server_options();
-    pinned.client_authentication = ClientAuthType::VerifyClientCertIfGiven;
-    pinned.client_certificate_public_key_sha256 =
+    pinned.client_auth.mode = ClientAuthType::VerifyClientCertIfGiven;
+    pinned.client_auth.public_key_sha256 =
         Listable(vec![ByteSlice(Some(spki_sha256("client.pem")))]);
     let server = Server::new(&pinned).unwrap();
     exchange(&anonymous, &server).await.unwrap();
     exchange(&client, &server).await.unwrap();
 
     let mut half = client_options("example.com");
-    half.client_certificate = Listable(vec![text("client.pem")]);
+    half.client.certificate = Listable(vec![text("client.pem")]);
     assert_eq!(
         Client::new(&half, "", &store(None)).err().unwrap(),
         "client certificate and client key must be provided together"
     );
     let mut missing = server_options();
-    missing.client_authentication = ClientAuthType::RequireAndVerifyClientCert;
+    missing.client_auth.mode = ClientAuthType::RequireAndVerifyClientCert;
     assert!(
         Server::new(&missing)
             .err()
@@ -418,7 +487,6 @@ async fn server_reads_changed_certificate() {
     std::fs::write(&certificate, text("client.pem")).unwrap();
     std::fs::write(&key, text("client.key")).unwrap();
     let server = Server::new(&InboundTLSOptions {
-        enabled: true,
         certificate_path: certificate.to_string_lossy().into_owned(),
         key_path: key.to_string_lossy().into_owned(),
         ..Default::default()
@@ -436,11 +504,56 @@ async fn server_reads_changed_certificate() {
     eventually(|| async { exchange(&client, &server).await.is_ok() }).await;
 }
 
+/// The handshake of `client` and `server` over memory, as the QUIC configurations have it.
+fn quic_handshake(client: &Client, server: &rustls::ServerConfig) -> Result<(), rustls::Error> {
+    let (config, name) = client.quic(&["h3"]).unwrap();
+    let mut server = server.clone();
+    server.max_early_data_size = 0;
+    let mut client = rustls::ClientConnection::new(Arc::new(config), name)?;
+    let mut server = rustls::ServerConnection::new(Arc::new(server))?;
+    while client.is_handshaking() || server.is_handshaking() {
+        let mut wire = Vec::new();
+        client.write_tls(&mut wire).unwrap();
+        server.read_tls(&mut wire.as_slice()).unwrap();
+        server.process_new_packets()?;
+        wire.clear();
+        server.write_tls(&mut wire).unwrap();
+        client.read_tls(&mut wire.as_slice()).unwrap();
+        client.process_new_packets()?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn quic_server_reads_changed_certificate() {
+    let dir = scratch("quic");
+    let certificate = dir.join("cert.pem");
+    let key = dir.join("cert.key");
+    std::fs::write(&certificate, text("client.pem")).unwrap();
+    std::fs::write(&key, text("client.key")).unwrap();
+    let server = Server::new(&InboundTLSOptions {
+        certificate_path: certificate.to_string_lossy().into_owned(),
+        key_path: key.to_string_lossy().into_owned(),
+        ..Default::default()
+    })
+    .unwrap()
+    .quic(&["h3"])
+    .unwrap();
+    let client = Client::new(&client_options("example.com"), "", &store(None)).unwrap();
+    assert!(
+        quic_handshake(&client, &server).is_err(),
+        "the client certificate is not for example.com"
+    );
+
+    std::fs::write(&key, text("server.key")).unwrap();
+    std::fs::write(&certificate, text("server.pem")).unwrap();
+    eventually(|| async { quic_handshake(&client, &server).is_ok() }).await;
+}
+
 #[test]
 fn unimplemented_options_fail() {
     let utls = |fingerprint: &str| OutboundTLSOptions {
         utls: Some(OutboundUTLSOptions {
-            enabled: true,
             fingerprint: fingerprint.to_string(),
         }),
         ..client_options("example.com")
@@ -511,7 +624,6 @@ const FINGERPRINTS: &[&str] = &[
 fn utls_options(fingerprint: &str, server_name: &str) -> OutboundTLSOptions {
     OutboundTLSOptions {
         utls: Some(OutboundUTLSOptions {
-            enabled: true,
             fingerprint: fingerprint.to_string(),
         }),
         ..client_options(server_name)
@@ -578,11 +690,11 @@ async fn utls_checks_the_certificate() {
 #[tokio::test]
 async fn utls_sends_client_certificates() {
     let mut options = server_options();
-    options.client_certificate = Listable(vec![text("ca.pem")]);
+    options.client_auth.certificate = Listable(vec![text("ca.pem")]);
     let server = Server::new(&options).unwrap();
     let mut with_certificate = utls_options("chrome", "example.com");
-    with_certificate.client_certificate = Listable(vec![text("client.pem")]);
-    with_certificate.client_key = Listable(vec![text("client.key")]);
+    with_certificate.client.certificate = Listable(vec![text("client.pem")]);
+    with_certificate.client.key = Listable(vec![text("client.key")]);
     exchange(
         &Client::new(&with_certificate, "", &store(None)).unwrap(),
         &server,
@@ -721,9 +833,9 @@ async fn utls_interop_with_an_outside_server() {
             } else {
                 utls_options(fingerprint, name)
             };
-            options.fragment = fragment;
-            options.record_fragment = record_fragment;
-            options.fragment_fallback_delay = ours_codec::types::Duration(1_000_000);
+            options.fragment.packet = fragment;
+            options.fragment.record = record_fragment;
+            options.fragment.fallback_delay = ours_codec::types::Duration(1_000_000);
             if public.is_some() {
                 options.certificate = Listable(Vec::new());
             }
@@ -778,12 +890,13 @@ async fn fragmentation_preserves_verification_alpn_and_tls12() {
         for (fragment, record_fragment) in [(true, false), (false, true), (true, true)] {
             for name in ["example.com", "example.org"] {
                 let options = OutboundTLSOptions {
-                    fragment,
-                    record_fragment,
-                    fragment_fallback_delay: ours_codec::types::Duration(1_000_000),
+                    fragment: Fragment {
+                        packet: fragment,
+                        record: record_fragment,
+                        fallback_delay: ours_codec::types::Duration(1_000_000),
+                    },
                     alpn: Listable(vec!["http/1.1".to_string()]),
                     utls: fingerprint.map(|name| OutboundUTLSOptions {
-                        enabled: true,
                         fingerprint: name.to_string(),
                     }),
                     ..client_options(name)
@@ -807,7 +920,10 @@ async fn fragmentation_preserves_verification_alpn_and_tls12() {
     }
     let options = OutboundTLSOptions {
         max_version: "1.2".to_string(),
-        record_fragment: true,
+        fragment: Fragment {
+            record: true,
+            ..Default::default()
+        },
         ..client_options("example.com")
     };
     exchange(&Client::new(&options, "", &store(None)).unwrap(), &server)
@@ -820,11 +936,13 @@ async fn fragmentation_delay_is_covered_by_handshake_timeout() {
     let server = Server::new(&server_options()).unwrap();
     for fingerprint in [None, Some("randomized")] {
         let options = OutboundTLSOptions {
-            fragment: true,
-            fragment_fallback_delay: ours_codec::types::Duration::from_secs(2),
+            fragment: Fragment {
+                packet: true,
+                fallback_delay: ours_codec::types::Duration::from_secs(2),
+                ..Default::default()
+            },
             handshake_timeout: ours_codec::types::Duration(10_000_000),
             utls: fingerprint.map(|name| OutboundUTLSOptions {
-                enabled: true,
                 fingerprint: name.to_string(),
             }),
             ..client_options("example.com")
@@ -845,7 +963,10 @@ fn fragment_options_keep_explicit_rejections() {
     let roots = store(None);
     for options in [
         OutboundTLSOptions {
-            fragment_fallback_delay: ours_codec::types::Duration(-1),
+            fragment: Fragment {
+                fallback_delay: ours_codec::types::Duration(-1),
+                ..Default::default()
+            },
             ..client_options("example.com")
         },
         OutboundTLSOptions {
@@ -853,7 +974,10 @@ fn fragment_options_keep_explicit_rejections() {
             ..client_options("example.com")
         },
         OutboundTLSOptions {
-            spoof_method: "tcp".to_string(),
+            spoof: Spoof {
+                method: "tcp".to_string(),
+                ..Default::default()
+            },
             ..client_options("example.com")
         },
     ] {
@@ -866,11 +990,13 @@ async fn fragment_with_disabled_sni_preserves_identity_check() {
     let server = Server::new(&server_options()).unwrap();
     for fingerprint in [None, Some("randomized")] {
         let options = OutboundTLSOptions {
-            fragment: true,
-            record_fragment: true,
+            fragment: Fragment {
+                packet: true,
+                record: true,
+                ..Default::default()
+            },
             disable_sni: true,
             utls: fingerprint.map(|name| OutboundUTLSOptions {
-                enabled: true,
                 fingerprint: name.to_string(),
             }),
             ..client_options("example.com")

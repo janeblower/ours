@@ -176,8 +176,8 @@ the upstream is not asked) → cache or upstream → adblock checks the answer (
 The DNS cache keeps the upstreams' answers as they are, and the filter is applied on top: a new
 rule, turning off and pausing take effect on the very next query without clearing the cache. If a
 DNS rule answers by itself (`block`, an answer without an upstream), adblock does not check it; if
-the answer is obtained through `evaluate`/`respond`, the name and the answer are checked after the
-answer is received.
+the rules check the answer's addresses (`ip_cidr`, `ip_is_private`), the name and the answer are
+checked after the answer is received.
 
 ## Control without changing the config
 

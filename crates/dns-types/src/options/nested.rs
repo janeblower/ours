@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use ours_codec::{Cx, FieldTable, Fields, Result};
 use ours_json::{Node, Value};
 
-use super::{DNSEvaluateActionOptions, DNSRouteActionOptions, DNSRuleAction};
+use super::{DNSRouteActionOptions, DNSRuleAction};
 
 pub const DNS_RULE_ACTION_NESTED_UNSUPPORTED_MESSAGE: &str =
     "DNS rule action is not supported in nested rules";
@@ -14,7 +14,6 @@ fn dns_rule_action_keys() -> &'static [&'static str] {
         json_field_names(&[
             DNSRuleAction::field_table(),
             DNSRouteActionOptions::field_table(),
-            DNSEvaluateActionOptions::field_table(),
         ])
     })
 }

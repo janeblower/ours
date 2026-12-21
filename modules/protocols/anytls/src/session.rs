@@ -70,8 +70,10 @@ struct Half {
     received: Mutex<Received>,
     /// The session's read loop waits here for the stream to be read.
     room: Notify,
-    /// The stream is no longer the session's: it ended at either side.
+    /// The stream is no longer the session's: it ended at both sides, failed or was dropped.
     released: AtomicBool,
+    /// This side shut the stream down and sent its FIN.
+    shut: AtomicBool,
 }
 
 impl Half {
@@ -81,6 +83,7 @@ impl Half {
             received: Mutex::default(),
             room: Notify::new(),
             released: AtomicBool::new(false),
+            shut: AtomicBool::new(false),
         })
     }
 }
@@ -214,8 +217,22 @@ impl Session {
             on_stream_end: hooks.on_stream_end,
         });
         let (reader, writer) = tokio::io::split(conn);
-        let write = ours_api::task::spawn(write_loop(writer, Arc::clone(&shared)));
-        let read = ours_api::task::spawn(read_loop(reader, Arc::clone(&shared), accept));
+        let write = write_loop(writer, Arc::clone(&shared));
+        let read = read_loop(reader, Arc::clone(&shared), accept);
+        let (write, read) = if shared.client {
+            // A client's session waits in a pool, which would keep one whose task died.
+            (ours_api::task::spawn(write), ours_api::task::spawn(read))
+        } else {
+            // A server reads frames anyone may send: a panic ends the session, not the process.
+            let close = |shared: &Arc<Shared>| {
+                let shared = Arc::clone(shared);
+                move || shared.close()
+            };
+            (
+                ours_api::task::spawn_isolated_or(write, close(&shared)),
+                ours_api::task::spawn_isolated_or(read, close(&shared)),
+            )
+        };
         lock(&shared.tasks).extend([write.abort_handle(), read.abort_handle()]);
         Session { shared }
     }
@@ -482,7 +499,9 @@ async fn read_frames(
                 let half = lock(&shared.streams).get(&id).cloned();
                 if let Some(half) = half {
                     finish(&half, End::Finished);
-                    shared.release(&half, false);
+                    if half.shut.load(Ordering::Acquire) {
+                        shared.release(&half, false);
+                    }
                 }
             }
             WASTE => drop(payload(conn, length).await?),
@@ -582,8 +601,9 @@ async fn deliver(half: &Half, data: Bytes) {
     }
 }
 
-/// A stream of a session. It has no half-close: a shutdown ends both directions, as sing-box
-/// closes a destination that cannot close its write side alone.
+/// A stream of a session. AnyTLS has no half-close: the reference takes a FIN for the end of
+/// both ways. A shutdown still sends FIN at once and reads on, and data goes out after the
+/// peer's FIN, so between two ours ends the other way goes on.
 pub struct Stream {
     half: Arc<Half>,
     session: Arc<Shared>,
@@ -611,7 +631,8 @@ impl Drop for Stream {
             received.bytes = 0;
         }
         self.half.room.notify_one();
-        self.session.release(&self.half, true);
+        let told = self.half.shut.load(Ordering::Acquire);
+        self.session.release(&self.half, !told);
     }
 }
 
@@ -649,7 +670,10 @@ impl Stream {
         cx: &mut Context<'_>,
         packet: impl FnOnce() -> Bytes,
     ) -> Poll<io::Result<()>> {
-        if self.half.released.load(Ordering::Acquire) || self.session.is_closed() {
+        if self.half.released.load(Ordering::Acquire)
+            || self.half.shut.load(Ordering::Acquire)
+            || self.session.is_closed()
+        {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
         let mut queue = lock(&self.session.queue);
@@ -696,8 +720,15 @@ impl AsyncWrite for Stream {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        finish(&self.half, End::Finished);
-        self.session.release(&self.half, true);
+        if self.half.shut.swap(true, Ordering::AcqRel) {
+            return Poll::Ready(Ok(()));
+        }
+        let ended = lock(&self.half.received).end.is_some();
+        if ended {
+            self.session.release(&self.half, true);
+        } else if !self.half.released.load(Ordering::Acquire) && !self.session.is_closed() {
+            self.session.enqueue(frame(FIN, self.half.id, &[]));
+        }
         Poll::Ready(Ok(()))
     }
 }
@@ -872,5 +903,38 @@ mod tests {
             "the frames do not cover the {} bytes written",
             out.len()
         );
+    }
+
+    /// Reads as a peer's frame that a parser panics on: telling first whether the task reading
+    /// was isolated.
+    struct Panics(Arc<Mutex<Option<bool>>>);
+
+    impl AsyncRead for Panics {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            *lock(&self.0) = Some(ours_api::panic::isolated());
+            panic!("a frame the parser did not expect");
+        }
+    }
+
+    /// A panic in the session of a server is the connection's, and closes the session.
+    #[tokio::test]
+    async fn a_panic_reading_a_server_session_closes_it_alone() {
+        let isolated = Arc::new(Mutex::new(None));
+        let (writer, _peer) = tokio::io::duplex(64);
+        let conn = tokio::io::join(Panics(Arc::clone(&isolated)), writer);
+        let padding = Arc::new(ArcSwap::from_pointee(Padding::default_scheme()));
+        let session = Session::server(Box::new(conn), padding, drop);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !session.is_closed() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the session closes");
+        assert_eq!(*lock(&isolated), Some(true));
     }
 }

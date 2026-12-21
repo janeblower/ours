@@ -19,11 +19,9 @@ use aho_corasick::AhoCorasick;
 use ours_api::Destination;
 use ours_api::Metadata;
 use ours_api::options::{DNSQueryType, InterfaceType};
+use ours_dns_types::Message;
 use ours_dns_types::client::Subnet;
-#[cfg(feature = "rule-dns")]
-use ours_dns_types::client::{rcode_name, record_string};
-use ours_dns_types::rules::{Query, Responses};
-use ours_dns_types::{Message, Record};
+use ours_dns_types::rules::Query;
 #[cfg(all(
     feature = "rule-set-binary",
     any(feature = "rule-set-local", feature = "rule-set-remote")
@@ -48,8 +46,8 @@ use ours_srs::Matcher;
 #[cfg(feature = "rule-domain")]
 use regex::Regex;
 
-/// What a rule is matched against: a connection, or a DNS query with the answer its rule looks
-/// at.
+/// What a rule is matched against: a connection, or a DNS query with the answer of the legacy
+/// mode.
 #[derive(Clone, Copy)]
 pub(crate) enum Subject<'a> {
     Connection(&'a Metadata),
@@ -57,19 +55,17 @@ pub(crate) enum Subject<'a> {
 }
 
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<Subject<'static>>() == 40);
+const _: () = assert!(size_of::<Subject<'static>>() == 24);
 
 #[derive(Clone, Copy)]
 pub(crate) struct Asked<'a> {
     pub query: &'a Query<'a>,
-    /// The answer the answer conditions look at.
+    /// The answer the address conditions look at.
     #[cfg_attr(
         not(any(feature = "rule-dns", feature = "rule-ip")),
-        allow(dead_code, reason = "only the answer and address conditions read it")
+        allow(dead_code, reason = "only the address conditions read it")
     )]
     pub response: Option<&'a Message>,
-    /// The answers rules with `match_response` pick theirs from.
-    pub responses: Responses<'a>,
     /// The destination address conditions look at the answer's addresses.
     #[cfg_attr(
         not(any(feature = "rule-ip", feature = "rule-dns")),
@@ -166,13 +162,6 @@ enum Kind {
     IsPrivate { source: bool },
     #[cfg(feature = "rule-dns")]
     AcceptAny,
-    #[cfg(feature = "rule-dns")]
-    ResponseRcode(u16),
-    #[cfg(feature = "rule-dns")]
-    ResponseRecords {
-        section: Section,
-        records: Vec<Record>,
-    },
     #[cfg(feature = "rule-port")]
     Ports { source: bool, set: Box<[u64; 1024]> },
     #[cfg(feature = "rule-port")]
@@ -193,13 +182,6 @@ enum Kind {
     SourceHostname(HashSet<String>),
     /// A condition of another module.
     Extension(std::sync::Arc<dyn ours_api::rules::Condition>),
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Section {
-    Answer,
-    Ns,
-    Extra,
 }
 
 /// sing-box shortens some long lists in descriptions to their first three entries.
@@ -475,27 +457,6 @@ impl Item {
     );
 
     condition!(
-        "rule-dns",
-        fn response_rcode(rcode: u16) -> Item {
-            Item {
-                description: format!("response_rcode={}", rcode_name(rcode)),
-                kind: Kind::ResponseRcode(rcode),
-            }
-        }
-    );
-
-    condition!(
-        "rule-dns",
-        fn response_records(name: &str, section: Section, records: Vec<Record>) -> Item {
-            let texts: Vec<String> = records.iter().map(record_string).collect();
-            Item {
-                description: format!("{name}=[{}]", texts.join(" ")),
-                kind: Kind::ResponseRecords { section, records },
-            }
-        }
-    );
-
-    condition!(
         "rule-port",
         fn ports(source: bool, ports: &[u16]) -> Item {
             let mut set = Box::new([0u64; 1024]);
@@ -745,23 +706,6 @@ impl Item {
             Kind::IsPrivate { source: false } => destination_ips(subject).any(|ip| !is_public(ip)),
             #[cfg(feature = "rule-dns")]
             Kind::AcceptAny => destination_ips(subject).next().is_some(),
-            #[cfg(feature = "rule-dns")]
-            Kind::ResponseRcode(rcode) => {
-                response(subject).is_some_and(|response| response.rcode() == *rcode)
-            }
-            #[cfg(feature = "rule-dns")]
-            Kind::ResponseRecords { section, records } => {
-                response(subject).is_some_and(|response| {
-                    let found = match section {
-                        Section::Answer => &response.answers,
-                        Section::Ns => &response.authorities,
-                        Section::Extra => &response.additionals,
-                    };
-                    records
-                        .iter()
-                        .any(|expected| found.iter().any(|record| expected.same_as(record)))
-                })
-            }
             #[cfg(feature = "rule-port")]
             Kind::Ports { source, set } => {
                 let port = usize::from(port(subject, *source));
@@ -1010,17 +954,8 @@ fn prefix_contains(prefix: &Subnet, ip: IpAddr) -> bool {
     (net >> shift) == (addr >> shift)
 }
 
-/// The answer a DNS condition looks at.
-#[cfg(feature = "rule-dns")]
-fn response<'a>(subject: &Subject<'a>) -> Option<&'a Message> {
-    match subject {
-        Subject::Query(asked) => asked.response,
-        Subject::Connection(_) => None,
-    }
-}
-
 /// The domain the domain items look at: of a query its name, of a connection the sniffed
-/// one, else the destination's; lowercased.
+/// one, else the destination's; lowercased, without the final dot of a fully qualified name.
 #[cfg(feature = "rule-domain")]
 fn domain_host<'a>(subject: &Subject<'a>) -> Option<Cow<'a, str>> {
     let host = match subject {
@@ -1031,6 +966,7 @@ fn domain_host<'a>(subject: &Subject<'a>) -> Option<Cow<'a, str>> {
             (None, Destination::Socket(_)) => return None,
         },
     };
+    let host = host.strip_suffix('.').unwrap_or(host);
     if host.is_empty() {
         return None;
     }

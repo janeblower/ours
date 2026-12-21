@@ -2,6 +2,7 @@
 //! them, and the reload that moves it to another configuration.
 
 use crate::plan::PlanBetween;
+use ours_api::lock;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -230,16 +231,13 @@ impl Instance {
         }
         // As sing-box starts its services after DNS and before the inbounds: an NTP server may be
         // a domain, and the clock is right before anything that depends on it opens.
-        let pending = std::mem::take(
-            &mut *self
-                .pending
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        );
+        let pending = std::mem::take(&mut *lock(&self.pending));
         for stage in pending {
             runtime.shards()[0].enter(|| stage.commit());
         }
-        if let Err((error, closing)) = start_all(&self.inbounds, &self.dispatcher, runtime) {
+        if let Err((error, closing)) =
+            start_replacing(&self.inbounds, &[], &self.dispatcher, runtime)
+        {
             for close in closing {
                 close.await;
             }
@@ -332,7 +330,9 @@ impl Instance {
             for close in closing {
                 close.await;
             }
-            if let Err((restore, closing)) = start_all(&closed, &self.dispatcher, runtime) {
+            if let Err((restore, closing)) =
+                start_replacing(&closed, &[], &self.dispatcher, runtime)
+            {
                 for close in closing {
                     close.await;
                 }
@@ -507,13 +507,13 @@ fn build(
     let route = config.sections.get::<RouteOptions>("route");
     reject_unimplemented(route)?;
     if let Some(route) = route {
-        ours_config::options::tcp_congestion(&route.default_tcp_congestion)
+        ours_config::options::tcp_congestion(&route.dial.tcp.congestion)
             .map_err(|error| format!("route: {error}"))?;
     }
     if config.sections.sets("ntp") {
         modules.section("ntp")?;
     }
-    let default_mark = route.map_or(0, |route| route.default_mark.0);
+    let default_mark = route.map_or(0, |route| route.dial.fwmark.0);
     let host: Arc<dyn ours_api::Host> = Arc::new(ours_runtime::host::SystemHost::detect(
         ours_config::options::host_options(route),
     ));
@@ -734,7 +734,13 @@ fn build(
                 .inbound
                 .validate_hot(blocks)
                 .map_err(|error| format!("inbound `{tag}`: {error}"))?;
-            inbounds.push((started.clone(), false));
+            inbounds.push((
+                Started {
+                    blocks: blocks.clone(),
+                    ..started.clone()
+                },
+                false,
+            ));
             continue;
         }
         let kind = blocks
@@ -785,6 +791,8 @@ fn build(
             }
         }
     }
+
+    shared_listen(&inbounds)?;
 
     let policies = Policies {
         default: config
@@ -840,8 +848,8 @@ fn build(
     })
 }
 
-/// Refuses a configuration whose outbounds name a tag nothing answers to, or depend on each other
-/// in a cycle, as sing-box's outbound manager does before it starts any: a typo in `detour` must
+/// Refuses a configuration whose outbounds name a tag nothing answers to, or whose outbounds or
+/// inbounds depend on each other in a cycle, as sing-box's outbound manager does before it starts any: a typo in `detour` must
 /// fail the build rather than close every connection that reaches it.
 fn check_outbound_dependencies(graph: &Graph) -> Result<(), String> {
     for component in graph.components() {
@@ -852,6 +860,14 @@ fn check_outbound_dependencies(graph: &Graph) -> Result<(), String> {
                         "outbound `{}` names `{}`, which is no outbound or group",
                         component.id.tag, reference.tag
                     ));
+                }
+                // A tag does not resolve to its own inbound, so a `detour` to itself lands here.
+                RefKind::Inbound
+                    if component.id.kind == ComponentKind::Inbound
+                        && reference.tag == component.id.tag =>
+                {
+                    let tag = &component.id.tag;
+                    return Err(format!("circular inbound detour: {tag} -> {tag}"));
                 }
                 // An inbound named in a rule or a `detour` that is not there would never match:
                 // a typo, not a rule that is off.
@@ -865,25 +881,31 @@ fn check_outbound_dependencies(graph: &Graph) -> Result<(), String> {
             }
         }
     }
-    let dependencies: HashMap<&str, Vec<&str>> = graph
+    // Inbounds `detour` into each other as outbounds do: a cycle there hands one packet around
+    // forever, each turn a new task.
+    let dependencies: HashMap<&ComponentId, Vec<&ComponentId>> = graph
         .components()
-        .filter(|component| component.id.kind == ComponentKind::Outbound)
+        .filter(|component| {
+            matches!(
+                component.id.kind,
+                ComponentKind::Outbound | ComponentKind::Inbound
+            )
+        })
         .map(|component| {
             let deps = component
                 .dependencies
                 .iter()
-                .filter(|id| id.kind == ComponentKind::Outbound)
-                .map(|id| id.tag.as_str())
+                .filter(|id| id.kind == component.id.kind)
                 .collect();
-            (component.id.tag.as_str(), deps)
+            (&component.id, deps)
         })
         .collect();
     // Iterative depth-first: the chain length comes from the configuration, so a recursive walk
     // could overflow the stack on a long detour chain before it ever reports the cycle. `path` is
     // the chain being walked, `stack` the nodes on it with the edge each is at.
-    let mut done: HashSet<&str> = HashSet::new();
-    let mut path: Vec<&str> = Vec::new();
-    let mut stack: Vec<(&str, usize)> = Vec::new();
+    let mut done: HashSet<&ComponentId> = HashSet::new();
+    let mut path: Vec<&ComponentId> = Vec::new();
+    let mut stack: Vec<(&ComponentId, usize)> = Vec::new();
     for &start in dependencies.keys() {
         if done.contains(start) {
             continue;
@@ -897,12 +919,14 @@ fn check_outbound_dependencies(graph: &Graph) -> Result<(), String> {
             while let Some(&dependency) = edges.get(*next) {
                 *next += 1;
                 if let Some(at) = path.iter().position(|seen| *seen == dependency) {
-                    let mut chain: Vec<&str> = path[at..].to_vec();
-                    chain.push(dependency);
-                    return Err(format!(
-                        "circular outbound dependency: {}",
-                        chain.join(" -> ")
-                    ));
+                    let mut chain: Vec<&str> =
+                        path[at..].iter().map(|id| id.tag.as_str()).collect();
+                    chain.push(&dependency.tag);
+                    let what = match dependency.kind {
+                        ComponentKind::Inbound => "inbound detour",
+                        _ => "outbound dependency",
+                    };
+                    return Err(format!("circular {what}: {}", chain.join(" -> ")));
                 }
                 if !done.contains(dependency) {
                     path.push(dependency);
@@ -953,9 +977,63 @@ fn policies(entities: &[(String, Blocks)]) -> HashMap<String, ReloadPolicy> {
 
 type Closing = Vec<BoxFuture<'static, ()>>;
 
-/// Starts the inbounds a reload opens in place of running ones: whatever the running ones do not
-/// hand over starts as usual, and the rest start on the sockets handed to them. A failure closes
-/// what was opened and returns the closings along with the error.
+/// Two inbounds on one address in a network both take: the shards of each share it with
+/// `SO_REUSEPORT`, so both would open and split the connections between them.
+fn shared_listen(inbounds: &[(Started, bool)]) -> Result<(), String> {
+    let listening: Vec<_> = inbounds
+        .iter()
+        .filter_map(|(started, _)| {
+            let identity = started.inbound.socket_identity()?;
+            let kind = started.name.split('/').next().unwrap_or_default();
+            Some((kind, &started.id.tag, identity, started.inbound.networks()))
+        })
+        .collect();
+    for (index, (kind, tag, identity, networks)) in listening.iter().enumerate() {
+        for (_, earlier, other, others) in &listening[..index] {
+            let network = if networks.tcp && others.tcp {
+                "tcp"
+            } else if networks.udp && others.udp {
+                "udp"
+            } else {
+                continue;
+            };
+            if collides(identity, other) {
+                return Err(format!(
+                    "{kind} `{tag}` listens on port {} ({network}) as inbound `{earlier}` does",
+                    identity.port
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the kernel would give the two sockets the same address: the same port in one
+/// namespace on addresses that overlap, `::` taking IPv4 as well.
+fn collides(one: &ours_api::SocketIdentity, another: &ours_api::SocketIdentity) -> bool {
+    use std::net::{IpAddr, Ipv6Addr};
+    let ip = |identity: &ours_api::SocketIdentity| match identity.address.as_str() {
+        "" => Some(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+        address => address.parse::<IpAddr>().ok(),
+    };
+    let overlap = match (ip(one), ip(another)) {
+        (Some(a), Some(b)) => {
+            a == b
+                || a == Ipv6Addr::UNSPECIFIED
+                || b == Ipv6Addr::UNSPECIFIED
+                || (a.is_ipv4() && b.is_ipv4() && (a.is_unspecified() || b.is_unspecified()))
+        }
+        _ => one.address == another.address,
+    };
+    let interfaces = one.bind_interface.is_empty()
+        || another.bind_interface.is_empty()
+        || one.bind_interface == another.bind_interface;
+    one.port != 0 && one.port == another.port && overlap && interfaces && one.netns == another.netns
+}
+
+/// Starts `fresh` inbounds in order on every shard: those replacing one of `replaced` on the
+/// sockets it hands over, the rest as usual. A failure closes what was opened, the failing one
+/// too, as it may run on the shards before, and returns the closings along with the error.
 fn start_replacing(
     fresh: &[Started],
     replaced: &[Started],
@@ -964,6 +1042,7 @@ fn start_replacing(
 ) -> Result<(), (String, Closing)> {
     let mut opened: Vec<&Started> = Vec::new();
     for started in fresh {
+        opened.push(started);
         let source = replaced_by(replaced, started).map(|index| &replaced[index]);
         for shard in runtime.shards() {
             let info = if source.is_some() {
@@ -986,7 +1065,6 @@ fn start_replacing(
                 return Err((format!("start {}: {error}", started.name), closing));
             }
         }
-        opened.push(started);
     }
     Ok(())
 }
@@ -1031,34 +1109,6 @@ fn updated(dispatcher: &Arc<dyn DispatchControl>, tag: &str) -> Updated {
     })
 }
 
-/// Opens inbounds in order on every shard. If one fails, closes it and those already open, and
-/// returns the closings to wait for along with the error.
-fn start_all(
-    inbounds: &[Started],
-    dispatcher: &Arc<dyn DispatchControl>,
-    runtime: &Runtime,
-) -> Result<(), (String, Closing)> {
-    for (index, started) in inbounds.iter().enumerate() {
-        for shard in runtime.shards() {
-            if let Err(error) = shard.enter(|| {
-                started.inbound.start(
-                    Arc::clone(dispatcher) as Arc<dyn Dispatch>,
-                    &shard.info,
-                    runtime.handover(),
-                )
-            }) {
-                let closing = inbounds[..=index]
-                    .iter()
-                    .rev()
-                    .map(|started| started.inbound.close())
-                    .collect();
-                return Err((format!("start {}: {error}", started.name), closing));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Sections and fields the runtime does not act on yet. Running without them would route
 /// differently from what the configuration says, so they fail loudly. This runs when an instance
 /// is built, and not while checking or formatting a configuration, which must keep accepting
@@ -1069,10 +1119,12 @@ fn reject_unimplemented(route: Option<&RouteOptions>) -> Result<(), String> {
     // monitor to detect interfaces with has nothing to choose from, so it is refused here.
     if let Some(route) = route
         && route
-            .default_network_strategy
+            .dial
+            .interfaces
+            .strategy
             .is_some_and(|strategy| strategy != NetworkStrategy::Default)
         && !route.auto_detect_interface
-        && route.default_interface.is_empty()
+        && route.dial.interface.is_empty()
     {
         return Err(
             "`auto_detect_interface` is required by `route.dial.interfaces.strategy`".to_string(),

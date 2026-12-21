@@ -52,9 +52,8 @@ use crate::options::{
 use ours_api::Metadata;
 use ours_api::route::{Action, Override, Reject, RejectMethod, RouteOptions, Rules, Sniff};
 
-use dns::Binding;
 pub use dns::compile_dns;
-use item::{Asked, Item, Scope, Subject};
+use item::{Item, Scope, Subject};
 use rule_set::RuleSetItem;
 pub use rule_set::{RuleSet, build_from_options, build_rule_set};
 
@@ -223,8 +222,6 @@ pub(crate) struct Groups {
     items: Vec<(Group, Item)>,
     rule_set: Option<RuleSetItem>,
     invert: bool,
-    /// Of a DNS rule: the answer its conditions look at.
-    response: Option<Binding>,
 }
 
 impl Groups {
@@ -233,7 +230,6 @@ impl Groups {
             items: Vec::new(),
             rule_set: None,
             invert,
-            response: None,
         }
     }
 
@@ -294,35 +290,8 @@ impl Groups {
         Some(groups)
     }
 
-    /// sing-box's `DefaultDNSRule.Match`: a rule that matches answers does so on the one it
-    /// names, and without one only an inverted rule matches.
-    fn eval(&self, subject: &Subject<'_>, scope: Scope, deferred: &mut u8) -> bool {
-        match (&self.response, subject) {
-            (Some(binding), Subject::Query(asked)) => {
-                let response = match binding {
-                    Binding::Anonymous => asked.responses.anonymous,
-                    Binding::Tag(tag) => asked
-                        .responses
-                        .named
-                        .and_then(|named| named.get(tag))
-                        .and_then(Option::as_ref),
-                };
-                let Some(response) = response else {
-                    return self.invert;
-                };
-                let bound = Subject::Query(Asked {
-                    response: Some(response),
-                    from_response: true,
-                    ..*asked
-                });
-                self.eval_unbound(&bound, scope, deferred)
-            }
-            _ => self.eval_unbound(subject, scope, deferred),
-        }
-    }
-
     /// sing-box's `abstractDefaultRule.Match`.
-    fn eval_unbound(&self, subject: &Subject<'_>, scope: Scope, deferred: &mut u8) -> bool {
+    fn eval(&self, subject: &Subject<'_>, scope: Scope, deferred: &mut u8) -> bool {
         if self.items.is_empty() && self.rule_set.is_none() {
             return true;
         }
@@ -840,16 +809,8 @@ fn route_options(
     // none, and its strategy then picks by the default interface alone.
     let _ = host;
     let unsupported = [
-        (
-            raw.tls_fragment
-                || raw.tls_record_fragment
-                || raw.tls_fragment_fallback_delay.as_nanos() != 0,
-            "tls.fragment",
-        ),
-        (
-            !raw.tls_spoof.is_empty() || !raw.tls_spoof_method.is_empty(),
-            "tls.spoof",
-        ),
+        (raw.tls.fragment != Default::default(), "tls.fragment"),
+        (raw.tls.spoof != Default::default(), "tls.spoof"),
     ];
     if let Some((_, name)) = unsupported.iter().find(|(present, _)| *present) {
         return Err(format!("{name}: not implemented yet"));
@@ -870,12 +831,12 @@ fn route_options(
     Ok(RouteOptions {
         override_address,
         override_port: Some(raw.override_port).filter(|&port| port != 0),
-        udp_timeout: duration(raw.udp_timeout),
-        udp_connect: raw.udp_connect,
-        udp_disable_domain_unmapping: raw.udp_disable_domain_unmapping,
+        udp_timeout: duration(raw.udp.timeout),
+        udp_connect: raw.udp.connect,
+        udp_disable_domain_unmapping: raw.udp.disable_domain_unmapping,
         reload: raw.reload,
         network: ours_api::NetworkOptions {
-            strategy: raw.network_strategy,
+            strategy: raw.interfaces.strategy,
             network_type: host.action.network_type.clone(),
             fallback_network_type: host.action.fallback_network_type.clone(),
             fallback_delay: (raw.fallback_delay != 0)
@@ -1088,6 +1049,7 @@ mod order_tests {
     use std::net::SocketAddr;
 
     use super::*;
+    use item::Asked;
     use ours_api::{Destination, Network};
 
     /// `Groups::evaluate` asking the groups before the conditions of their own, as sing-box does.
@@ -1270,7 +1232,6 @@ mod order_tests {
                     Subject::Query(Asked {
                         query: &query,
                         response: None,
-                        responses: Default::default(),
                         from_response: false,
                         ignore_destination_ip: true,
                     }),

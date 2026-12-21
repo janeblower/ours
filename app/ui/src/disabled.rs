@@ -45,6 +45,9 @@ impl State {
     pub fn source(&self) -> &str {
         match *self {}
     }
+    pub fn on_disk(&self) -> bool {
+        match *self {}
+    }
     pub fn options(&self) -> &Config {
         match *self {}
     }

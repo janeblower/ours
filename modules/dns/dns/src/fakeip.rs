@@ -4,6 +4,7 @@
 //! again from its start. With `store_fakeip`, the cache file writes the table down behind it, and
 //! a start with the same ranges takes it back.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex, Weak};
@@ -234,10 +235,7 @@ impl FakeIp {
     /// addresses. The first time, the table starts from what the cache file holds; later, a
     /// reload that changed the cache file has it start from the table.
     pub fn attach(self: &Arc<Self>, tag: &str, cache: Option<&Arc<dyn Cache>>) {
-        let mut binding = self
-            .binding
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut binding = lock(&self.binding);
         let first = binding.is_none();
         if let Some(bound) = binding.as_ref() {
             let same = match (&bound.cache, cache) {
@@ -272,10 +270,7 @@ impl FakeIp {
             info!("fakeip[{tag}]: the stored table is damaged and dropped");
             return;
         };
-        let mut ranges = self
-            .ranges
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut ranges = lock(&self.ranges);
         let same = |stored: Option<(u128, u8, u128)>, range: Option<Range>| {
             stored.map(|(start, bits, _)| (start, bits))
                 == range.map(|range| (range.start, range.bits))
@@ -311,10 +306,7 @@ impl FakeIp {
             }
         }
         *ranges = restored;
-        *self
-            .table
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = table;
+        *lock(&self.table) = table;
     }
 
     /// The address of `domain`, given out now if it has none.
@@ -323,14 +315,8 @@ impl FakeIp {
             return Ok(address);
         }
         // Serialize assignments with attach so a new journal starts from a consistent table.
-        let binding = self
-            .binding
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut ranges = self
-            .ranges
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let binding = lock(&self.binding);
+        let mut ranges = lock(&self.ranges);
         if let Some(address) = self.find(domain, v6) {
             return Ok(address);
         }
@@ -341,10 +327,7 @@ impl FakeIp {
                 if v6 { 6 } else { 4 }
             ));
         };
-        let mut table = self
-            .table
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut table = lock(&self.table);
         // Giving out passes over the addresses of running flows, so a long session keeps its
         // domain when the range wraps; with every address held, the oldest goes anyway.
         let mut address = range.next_address();
@@ -364,10 +347,7 @@ impl FakeIp {
     }
 
     fn find(&self, domain: &str, v6: bool) -> Option<IpAddr> {
-        let table = self
-            .table
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let table = lock(&self.table);
         if v6 {
             table.v6.get(domain).copied()
         } else {
@@ -376,10 +356,7 @@ impl FakeIp {
     }
 
     pub fn contains(&self, ip: IpAddr) -> bool {
-        let ranges = self
-            .ranges
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ranges = lock(&self.ranges);
         let value = Range::value(ip);
         match ip {
             IpAddr::V4(_) => ranges.0.is_some_and(|range| range.contains(value)),
@@ -391,10 +368,7 @@ impl FakeIp {
     /// was given.
     pub fn hold(self: &Arc<Self>, ip: IpAddr) -> Option<Hold> {
         let address = ip.to_canonical();
-        let mut table = self
-            .table
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut table = lock(&self.table);
         if !table.by_address.contains_key(&address) {
             return None;
         }
@@ -434,13 +408,7 @@ impl FakeIp {
         if !self.contains(ip) {
             return Lookup::Real;
         }
-        match self
-            .table
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .by_address
-            .get(&ip)
-        {
+        match lock(&self.table).by_address.get(&ip) {
             Some(domain) => Lookup::Domain(domain.clone()),
             None => Lookup::Missing,
         }
@@ -488,10 +456,7 @@ impl Drop for Hold {
         let Some(store) = self.store.upgrade() else {
             return;
         };
-        let mut table = store
-            .table
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut table = lock(&store.table);
         if let std::collections::hash_map::Entry::Occupied(mut held) =
             table.held.entry(self.address)
         {
@@ -507,14 +472,8 @@ impl Snapshot for FakeIp {
     /// The addresses given out, then the ranges with where giving out stands, as those set it
     /// back.
     fn snapshot(&self) -> Vec<Vec<u8>> {
-        let ranges = *self
-            .ranges
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let table = self
-            .table
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ranges = *lock(&self.ranges);
+        let table = lock(&self.table);
         let mut records: Vec<Vec<u8>> = table
             .by_address
             .iter()

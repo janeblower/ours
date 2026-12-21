@@ -6,7 +6,7 @@
 use ours_api::lock;
 use ours_atomic64::AtomicU64;
 use std::collections::HashMap;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -387,12 +387,10 @@ impl Shared {
         let path = lock(&self.state).stats_path.clone();
         if let Some(path) = path {
             let json = lock(&self.stats).to_json();
-            let temporary = path.with_extension("tmp");
             let written = path
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&temporary, json))
-                .and_then(|()| std::fs::rename(&temporary, &path));
+                .and_then(|()| ours_journal::journal::replace(&path, json.as_bytes()).map(drop));
             if let Err(error) = written {
                 warn!("adblock: save statistics {}: {error}", path.display());
             }
@@ -408,9 +406,9 @@ impl Shared {
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
                 .and_then(|()| {
-                    let mut out = io::BufWriter::new(std::fs::File::create(&file)?);
-                    compiled.write(&mut out)?;
-                    out.flush()
+                    let mut bytes = Vec::new();
+                    compiled.write(&mut bytes)?;
+                    ours_journal::journal::replace(&file, &bytes).map(drop)
                 });
             if let Err(error) = written {
                 warn!("adblock: keep compiled list {}: {error}", file.display());
@@ -457,7 +455,6 @@ async fn fetch(source: &Source, reach: Option<&Reach>) -> Result<Vec<u8>, String
                 ))),
             };
             let tls = reach.tls.http(&OutboundTLSOptions {
-                enabled: true,
                 ..Default::default()
             })?;
             let client = ours_http::Client::new(tls, Vec::new());
@@ -523,9 +520,9 @@ async fn follow(
     let mut first = true;
     loop {
         let wait = match (&loaded.source, loaded.status().updated) {
-            (Source::Url { update, .. }, Some(updated)) => (updated + *update)
-                .duration_since(SystemTime::now())
-                .unwrap_or(Duration::ZERO),
+            (Source::Url { update, .. }, Some(updated)) => {
+                ours_clock::until_next(updated, *update, SystemTime::now())
+            }
             (Source::Url { .. }, None) => Duration::ZERO,
             (Source::Path(_), _) if first => Duration::ZERO,
             (Source::Path(_), _) => Duration::MAX,

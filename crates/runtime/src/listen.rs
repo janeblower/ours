@@ -2,6 +2,7 @@
 //! from the inbound it replaces on a reload, the accept loop and the tasks `close` stops. Policy
 //! that applies to every accepted connection belongs in [`accept`], so no protocol has to repeat it.
 
+use ours_api::lock;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::future::Future;
@@ -142,10 +143,23 @@ impl Binding {
 
     /// Keeps the sockets for the reload that replaces this inbound in turn: what was handed over
     /// stays kept as it was.
-    pub fn keep(self) {
-        let held = self.inherited.unwrap_or(self.opened);
+    pub fn keep(mut self) {
+        let held = self
+            .inherited
+            .take()
+            .unwrap_or_else(|| std::mem::take(&mut self.opened));
         if held.tcp.is_some() || held.udp.is_some() {
-            self.plane.keep(self.id, held);
+            self.plane.keep(self.id.clone(), held);
+        }
+    }
+}
+
+impl Drop for Binding {
+    fn drop(&mut self) {
+        // A start that failed before `keep` gives back what it took over: the running inbound
+        // still accepts on those sockets, and the next reload has to find them.
+        if let Some(sockets) = self.inherited.take() {
+            self.plane.keep(self.id.clone(), sockets);
         }
     }
 }
@@ -168,7 +182,7 @@ tokio::task_local! {
 /// Runs a step of reading the first request of the connection being served: the steps share
 /// the time the listener allows from accept, and a peer that takes longer fails with
 /// `TimedOut`, to be closed without an answer as Xray and nginx close it. Outside a task
-/// [`accept`] started, or after [`handshake_done`], the step runs as it is.
+/// [`accept`] started or [`timed`] runs, or after [`handshake_done`], the step runs as it is.
 pub async fn handshake<T>(step: impl Future<Output = io::Result<T>>) -> io::Result<T> {
     match HANDSHAKE
         .try_with(|handshake| handshake.deadline.get())
@@ -187,6 +201,30 @@ pub async fn handshake<T>(step: impl Future<Output = io::Result<T>>) -> io::Resu
     }
 }
 
+/// The time `options` give a connection from accept to its first request.
+pub fn handshake_timeout(options: &SocketOptions) -> Duration {
+    options.handshake_timeout.unwrap_or(HANDSHAKE_TIMEOUT)
+}
+
+/// Runs `task`, which serves a connection [`accept`] did not take, such as a stream of a
+/// transport, with `timeout` from now for the steps of its first request. It counts against no
+/// `max_handshakes`: a transport's own limit is the streams a connection may open.
+pub fn timed<F: Future>(timeout: Duration, task: F) -> impl Future<Output = F::Output> {
+    HANDSHAKE.scope(
+        Handshake {
+            deadline: Cell::new(Some(tokio::time::Instant::now() + timeout)),
+            permit: Cell::new(None),
+        },
+        task,
+    )
+}
+
+/// Serves a connection another inbound hands over (`detour`) as [`accept`] serves its own: its
+/// first request timed by `options`, a panic in it ending only it.
+pub fn serve_injected(options: &SocketOptions, task: impl Future<Output = ()> + Send + 'static) {
+    ours_api::task::spawn_isolated(timed(handshake_timeout(options), task));
+}
+
 /// Says the connection being served sent its first request: it is no longer timed, nor
 /// counted against the listener's `max_handshakes`.
 pub fn handshake_done() {
@@ -202,9 +240,7 @@ fn handshake_limit(name: &Arc<str>, max: usize) -> Arc<Semaphore> {
     /// Each inbound's limit and the semaphore that keeps it, while one of its loops holds it.
     type Limits = HashMap<Arc<str>, (usize, Weak<Semaphore>)>;
     static LIMITS: LazyLock<Mutex<Limits>> = LazyLock::new(Default::default);
-    let mut limits = LIMITS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut limits = lock(&LIMITS);
     limits.retain(|_, (_, limit)| limit.strong_count() > 0);
     if let Some((kept, limit)) = limits.get(name)
         && *kept == max
@@ -227,7 +263,7 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let serve = Arc::new(serve);
-    let timeout = options.handshake_timeout.unwrap_or(HANDSHAKE_TIMEOUT);
+    let timeout = handshake_timeout(&options);
     let limit = options
         .max_handshakes
         .map(|max| handshake_limit(&name, max));
@@ -276,9 +312,7 @@ pub fn refused(name: &str, source: SocketAddr, error: &dyn std::fmt::Display) {
         .rsplit_once('[')
         .map_or(name, |(_, tag)| tag.trim_end_matches(']'));
     ours_metrics::add("inbound_refused", tag, 1);
-    let mut refused = REFUSED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut refused = lock(&REFUSED);
     let since = match refused.get_mut(name) {
         Some((logged, since)) if logged.elapsed() < EVERY => return *since += 1,
         Some((_, since)) => *since,
@@ -321,20 +355,12 @@ pub struct Tasks(Mutex<Vec<JoinHandle<()>>>);
 impl Tasks {
     pub fn spawn<T: Future<Output = ()> + Send + 'static>(&self, task: T) {
         let task = ours_api::task::spawn(task);
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(task);
+        lock(&self.0).push(task);
     }
 
     /// Stops them all; resolves once they are gone, and with them the sockets they held.
     pub fn close(&self) -> BoxFuture<'static, ()> {
-        let tasks: Vec<_> = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain(..)
-            .collect();
+        let tasks: Vec<_> = lock(&self.0).drain(..).collect();
         tasks.iter().for_each(JoinHandle::abort);
         Box::pin(async move {
             for task in tasks {
@@ -448,6 +474,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_start_gives_the_handed_sockets_back() {
+        let id = ComponentId::new(ComponentKind::Inbound, "in");
+        let handover = Handover::new(1);
+        let listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let mut running = Binding::new(
+            &id,
+            listen,
+            &SocketOptions::default(),
+            &shard(true),
+            &handover,
+        );
+        let listener = running.tcp().unwrap();
+        let address = listener.local_addr().unwrap();
+        running.keep();
+
+        let mut failed = Binding::new(
+            &id,
+            address,
+            &SocketOptions::default(),
+            &shard(false),
+            &handover,
+        );
+        assert!(failed.udp().is_err(), "no UDP socket was handed over");
+        drop(failed);
+
+        let mut next = Binding::new(
+            &id,
+            address,
+            &SocketOptions::default(),
+            &shard(false),
+            &handover,
+        );
+        let taken = next.tcp().map(|listener| listener.local_addr().unwrap());
+        assert_eq!(
+            taken.map_err(|error| error.kind()),
+            Ok(address),
+            "the next reload takes the running inbound's socket over"
+        );
+    }
+
+    #[tokio::test]
     async fn a_successor_accepts_on_the_socket_it_was_handed() {
         let id = ComponentId::new(ComponentKind::Inbound, "in");
         let handover = Handover::new(1);
@@ -514,6 +581,30 @@ mod tests {
             "kept for the next successor"
         );
         successor.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_injected_connection_is_timed_and_isolated() {
+        let options = SocketOptions {
+            handshake_timeout: Some(Duration::from_secs(3)),
+            ..SocketOptions::default()
+        };
+        let (done, outcome) = tokio::sync::oneshot::channel();
+        let started = tokio::time::Instant::now();
+        serve_injected(&options, async move {
+            let read = handshake(std::future::pending::<io::Result<()>>()).await;
+            let _ = done.send((
+                read.map_err(|error| error.kind()),
+                ours_api::panic::isolated(),
+            ));
+        });
+        let (read, isolated) = tokio::time::timeout(Duration::from_secs(60), outcome)
+            .await
+            .expect("still read after a minute")
+            .unwrap();
+        assert_eq!(read, Err(io::ErrorKind::TimedOut));
+        assert_eq!(started.elapsed(), Duration::from_secs(3));
+        assert!(isolated, "a panic in it ends only it");
     }
 
     #[tokio::test]

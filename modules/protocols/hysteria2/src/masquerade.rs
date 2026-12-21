@@ -19,6 +19,15 @@ use crate::options::Hysteria2InboundOptions;
 const MAX_REQUEST_BODY: usize = 1 << 20;
 /// What a file or a proxied body is sent in.
 const CHUNK: usize = 64 * 1024;
+/// How long one step of an answer waits on the peer: one that stops reading or sending would
+/// otherwise hold the answer's body, file or connection to the site for good.
+const STALL: Duration = Duration::from_secs(30);
+
+async fn timed<T>(step: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    tokio::time::timeout(STALL, step)
+        .await
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+}
 
 pub enum Masquerade {
     Fixed {
@@ -128,7 +137,12 @@ impl Masquerade {
                     .iter()
                     .map(|(name, value)| (name.as_str(), value.as_str()))
                     .collect();
-                h3::respond(send, &response, if head_only { &[] } else { body }).await
+                timed(h3::respond(
+                    send,
+                    &response,
+                    if head_only { &[] } else { body },
+                ))
+                .await
             }
             Masquerade::Directory(directory) => serve_file(directory, fields, send, now).await,
             Masquerade::Proxy(proxy) => proxy.serve(fields, send, receive, now).await,
@@ -291,7 +305,12 @@ async fn serve_file(
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_str()))
                 .collect();
-            h3::respond(send, &head, if head_only { &[] } else { &body }).await
+            timed(h3::respond(
+                send,
+                &head,
+                if head_only { &[] } else { &body },
+            ))
+            .await
         }
         Reply::File {
             mut head,
@@ -304,7 +323,7 @@ async fn serve_file(
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_str()))
                 .collect();
-            h3::respond_head(send, &head).await?;
+            timed(h3::respond_head(send, &head)).await?;
             let file = Arc::new(file);
             let mut sent = 0;
             while !head_only && sent < length {
@@ -324,7 +343,7 @@ async fn serve_file(
                 if chunk.is_empty() {
                     break;
                 }
-                h3::send_data(send, &chunk).await?;
+                timed(h3::send_data(send, &chunk)).await?;
                 sent += chunk.len() as u64;
             }
             send.finish().map_err(io::Error::other)
@@ -691,7 +710,7 @@ async fn bad_gateway(send: &mut SendStream, now: SystemTime) -> io::Result<()> {
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect();
-    h3::respond(send, &head, &[]).await
+    timed(h3::respond(send, &head, &[])).await
 }
 
 /// Headers that belong to one connection, not to the request or response it carries.
@@ -788,7 +807,7 @@ impl Proxy {
         if method == http::Method::CONNECT {
             return bad_gateway(send, now).await;
         }
-        let body = h3::read_body(receive, MAX_REQUEST_BODY).await?;
+        let body = timed(h3::read_body(receive, MAX_REQUEST_BODY)).await?;
         let mut request = ours_http::RequestHead::new(method, self.url(field(fields, ":path")));
         if !self.rewrite_host {
             request.host =
@@ -844,7 +863,7 @@ impl Proxy {
         {
             head.push(("date", date.as_str()));
         }
-        h3::respond_head(send, &head).await?;
+        timed(h3::respond_head(send, &head)).await?;
         let mut body = response.into_body();
         let mut chunk = vec![0u8; CHUNK];
         loop {
@@ -852,7 +871,7 @@ impl Proxy {
             if read == 0 {
                 break;
             }
-            h3::send_data(send, &chunk[..read]).await?;
+            timed(h3::send_data(send, &chunk[..read])).await?;
         }
         send.finish().map_err(io::Error::other)
     }

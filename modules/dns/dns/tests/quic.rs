@@ -167,7 +167,7 @@ async fn ask(dns: &Arc<dyn ours_api::Dns>, id: u16) -> Result<Message, String> {
 
 fn doq_config(address: SocketAddr, server_name: &str) -> String {
     format!(
-        r#"{{"type":"quic","tag":"remote","server":"{}","server_port":{},"tls":{{"server_name":"{server_name}","certificate_path":"{}"}}}}"#,
+        r#"{{"type":"quic","tag":"remote","server":"{}","server_port":{},"tls":{{"sni":"{server_name}","certificate_path":"{}"}}}}"#,
         address.ip(),
         address.port(),
         data("ca.pem")
@@ -214,10 +214,10 @@ async fn doq_redials_once_after_a_graceful_close() {
 #[tokio::test]
 async fn doq_through_a_detour_outbound() {
     let (address, connections) = doq_server(None);
-    let dns = build(
-        &doq_config(address, "example.com")
-            .replace(r#""tag":"remote","#, r#""tag":"remote","detour":"out","#),
-    );
+    let dns = build(&doq_config(address, "example.com").replace(
+        r#""tag":"remote","#,
+        r#""tag":"remote","dial":{"detour":"out"},"#,
+    ));
     for id in [21, 22] {
         let response = ask(&dns, id).await.unwrap();
         assert_eq!(
@@ -238,7 +238,7 @@ async fn doq_checks_the_certificate_name() {
 
 #[test]
 fn quic_refuses_what_only_tls_over_tcp_has() {
-    let utls = r#"{"dns":{"servers":[{"type":"quic","tag":"q","server":"127.0.0.1","tls":{"server_name":"a","utls":{"enabled":true,"fingerprint":"chrome"}}}]}}"#;
+    let utls = r#"{"dns":{"servers":[{"type":"quic","tag":"q","server":"127.0.0.1","tls":{"sni":"a","utls":{"fingerprint":"chrome"}}}]}}"#;
     let options: ours_dns_types::options::DNSOptions =
         ours_codec::section(utls.as_bytes(), "dns").unwrap();
     let cell = ours_api::DnsCell::new();
@@ -397,7 +397,7 @@ fn doh3_server(reply: Reply) -> (SocketAddr, Arc<AtomicUsize>, Arc<Mutex<Seen>>)
 
 fn doh3_config(address: SocketAddr) -> String {
     format!(
-        r#"{{"type":"h3","tag":"remote","server":"{}","server_port":{},"path":"/custom","headers":{{"X-Test":"present","Host":"web-host.invalid"}},"tls":{{"server_name":"example.com","certificate_path":"{}"}}}}"#,
+        r#"{{"type":"h3","tag":"remote","server":"{}","server_port":{},"path":"/custom","headers":{{"X-Test":"present","Host":"web-host.invalid"}},"tls":{{"sni":"example.com","certificate_path":"{}"}}}}"#,
         address.ip(),
         address.port(),
         data("ca.pem")

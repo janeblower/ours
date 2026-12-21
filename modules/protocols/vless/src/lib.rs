@@ -42,14 +42,14 @@ const OUTBOUND_BLOCKS: &[&str] = &["tls", "transport", "mux", "dial"];
 #[cfg(not(feature = "mux"))]
 const OUTBOUND_BLOCKS: &[&str] = &["tls", "transport", "dial"];
 
-/// VLESS Encryption: its key, and the cipher, which means something only with a key.
+/// The `encryption` block's members and sing-box's flat names of them.
 const ENCRYPTION: &[(&str, &str)] = &[("key", "encryption"), ("cipher", "encryption_cipher")];
 
 /// `encryption: <key>` or `encryption: {key, cipher}`.
 pub fn decode_outbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {
-    let mut members = ours_config::server_members(node, "outbound")?;
+    let members = ours_config::server_members(node, "outbound")?;
     let uuid = members.iter().any(|member| member.key == "uuid");
-    ours_config::ungroup(&mut members, "encryption", ENCRYPTION, Some("encryption"))?;
+    ours_config::nested(&members, "encryption", ENCRYPTION)?;
     let decoded = ours_config::decode_members::<options::VLESSOutboundOptions>(members, node.span)?;
     if !uuid {
         return Err(ours_config::error(
@@ -100,11 +100,12 @@ pub const OUTBOUND: ours_api::Module = ours_api::Module {
         ours_api::Provide::Schema {
             name: "outbounds.vless",
             schema: |_| {
-                ours_config::schema::grouped(
+                use ours_config::schema::{block, fields_of, one_of, replaced, string};
+                replaced(
                     ours_config::schema::outbound::<options::VLESSOutboundOptions>(),
+                    &[],
                     "encryption",
-                    ENCRYPTION,
-                    true,
+                    one_of(vec![string(), block(fields_of::<options::Encryption>(&[]))]),
                 )
             },
         },

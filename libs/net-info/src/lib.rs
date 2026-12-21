@@ -162,10 +162,7 @@ impl Network {
     /// The current snapshot, read again when it is older than [`REFRESH`].
     pub fn snapshot(&self) -> Result<Snapshot, String> {
         let fresh = {
-            let state = self
-                .state
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let state = read(&self.state);
             state
                 .snapshot
                 .as_ref()
@@ -177,19 +174,13 @@ impl Network {
         }
         match Snapshot::read() {
             Ok(snapshot) => {
-                let mut state = self
-                    .state
-                    .write()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut state = write(&self.state);
                 state.snapshot = Some((Instant::now(), snapshot.clone()));
                 state.error = None;
                 Ok(snapshot)
             }
             Err(error) => {
-                let mut state = self
-                    .state
-                    .write()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut state = write(&self.state);
                 // An older snapshot is better than none: a routing table that stayed the same
                 // through a transient read failure is still the one traffic takes.
                 state.error = Some(error.to_string());
@@ -247,10 +238,7 @@ impl Network {
         let Some(socket) = connection.find(query)? else {
             return Ok(None);
         };
-        self.processes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .process(&self.root, socket.inode, socket.uid)
+        lock(&self.processes).process(&self.root, socket.inode, socket.uid)
     }
 
     /// What a local address is known by: the neighbour table first, then the lease files, then
@@ -396,6 +384,25 @@ pub struct Owner {
     pub uid: Option<u32>,
     pub user: Option<String>,
     pub paths: Vec<String>,
+}
+
+/// Locks `mutex`, taking the data of a holder that panicked: nothing here leaves it torn.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Read-locks `lock`, taking the data of a holder that panicked: nothing here leaves it torn.
+fn read<T>(lock: &std::sync::RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    lock.read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Write-locks `lock`, taking the data of a holder that panicked: nothing here leaves it torn.
+fn write<T>(lock: &std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    lock.write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

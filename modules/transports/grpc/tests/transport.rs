@@ -131,7 +131,6 @@ async fn own_tls_pair() -> (Stream, Stream) {
     use ours_codec::types::Listable;
     use ours_tls_options::{InboundTLSOptions, OutboundTLSOptions};
     let server = ours_mod_tls::Server::new(&InboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![tls_data("server.pem")]),
         key: Listable(vec![tls_data("server.key")]),
         ..Default::default()
@@ -139,7 +138,6 @@ async fn own_tls_pair() -> (Stream, Stream) {
     .unwrap();
     let client = ours_mod_tls::Client::new(
         &OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".into(),
             certificate: Listable(vec![tls_data("ca.pem")]),
             ..Default::default()
@@ -340,6 +338,122 @@ async fn the_server_answers_as_grpc_go_does() {
                 .map(|t| t.get("grpc-status").map(<[u8]>::to_vec)),
             Some(Some(b"0".to_vec()))
         );
+    })
+    .await
+    .unwrap();
+}
+
+/// grpc-go writes its SETTINGS before reading anything and closes on a greeting that is not
+/// the HTTP/2 preface, with nothing more.
+#[tokio::test]
+async fn the_server_greets_and_closes_on_http1_as_grpc_go_does() {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let server = options::server(&Config::default(), &Setup::default()).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
+        let (mut c, s) = (c.unwrap(), Stream::Tcp(s.unwrap().0));
+        let accepted = tokio::spawn(async move {
+            server
+                .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                .await
+                .err()
+        });
+        let mut greeting = [0; 15];
+        c.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(greeting, [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0x40, 0]);
+        c.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(accepted.await.unwrap().is_some(), "HTTP/1 accepted");
+        let mut rest = Vec::new();
+        let _ = c.read_to_end(&mut rest).await;
+        assert!(rest.is_empty(), "after the greeting: {rest:?}");
+    })
+    .await
+    .unwrap();
+}
+
+/// The bytes grpc-go v1.84's server sends at the start of an HTTP/2 connection: its one
+/// SETTINGS, and the ACK of the client's, with no WINDOW_UPDATE or SETTINGS of our own.
+#[tokio::test]
+async fn the_server_starts_with_the_bytes_grpc_go_sends() {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let server = options::server(&Config::default(), &Setup::default()).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
+        let (mut c, s) = (c.unwrap(), Stream::Tcp(s.unwrap().0));
+        tokio::spawn(async move {
+            let _incoming = server
+                .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                .await;
+            std::future::pending::<()>().await;
+        });
+        let mut start = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        start.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 4, 1, 0, 0, 0, 0]);
+        c.write_all(&start).await.unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0; 64];
+        while let Ok(Ok(n @ 1..)) =
+            tokio::time::timeout(Duration::from_millis(300), c.read(&mut buf)).await
+        {
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(
+            got,
+            [
+                0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0x40, 0, //
+                0, 0, 0, 4, 1, 0, 0, 0, 0,
+            ]
+        );
+    })
+    .await
+    .unwrap();
+}
+
+/// Like grpc-go, the server announces no stream limit, yet refuses a 251st open stream.
+#[tokio::test]
+async fn the_server_refuses_streams_past_250_unannounced() {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let server = options::server(
+            &Config {
+                service_name: "svc".into(),
+                ..Default::default()
+            },
+            &Setup::default(),
+        )
+        .unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
+        let (c, s) = (c.unwrap(), Stream::Tcp(s.unwrap().0));
+        tokio::spawn(async move {
+            let mut incoming = server
+                .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                .await
+                .unwrap();
+            while let Some(Ok(conn)) = incoming.receiver.recv().await {
+                tokio::spawn(echo(conn.stream));
+            }
+        });
+        let (sender, driver) = ours_h2::client::handshake(c, ours_h2::Config::default());
+        tokio::spawn(driver);
+        let mut open = Vec::new();
+        for _ in 0..250 {
+            open.push(sender.send_request(&call("/svc/Tun"), false).unwrap());
+        }
+        let (refused, _stream) = sender.send_request(&call("/svc/Tun"), false).unwrap();
+        assert!(
+            matches!(
+                refused.await,
+                Err(ours_h2::Error::Stream(ours_h2::Reason::REFUSED_STREAM))
+            ),
+            "stream 251 not refused"
+        );
+        let (first, mut stream) = open.swap_remove(0);
+        stream.start_send(bytes::Bytes::from_static(&[
+            0, 0, 0, 0, 4, 10, 2, b'a', b'b',
+        ]));
+        assert_eq!(first.await.unwrap().status(), Some(200));
+        assert_eq!(sender.max_send_streams(), u32::MAX as usize);
     })
     .await
     .unwrap();

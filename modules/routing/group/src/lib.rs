@@ -12,6 +12,7 @@ mod spread;
 use interrupt::{Epoch, Signal};
 use options::{Automatic, GroupOptions, Rank};
 use ours_api::{BoxFuture, DialTable, Metadata, Network, Outbound, PacketConn, Stream};
+use ours_api::{lock, read, write};
 use ours_tls_options::Tls;
 use spread::Spreader;
 use std::{
@@ -144,7 +145,7 @@ fn tags(tags: &[String], allow_empty: bool) -> Result<(), String> {
 }
 impl Group {
     pub fn set_table(&self, table: &Arc<DialTable>) {
-        *self.inner.table.write().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(table);
+        *write(&self.inner.table) = Arc::downgrade(table);
     }
 
     /// Builds a group without opening connections; `start` registers one that probes with the
@@ -351,11 +352,7 @@ impl Group {
             .store(configured, Ordering::Release);
     }
     pub fn delays(&self) -> Delays {
-        self.inner
-            .delays
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        lock(&self.inner.delays).clone()
     }
     /// The best of the members connections of `network` go to now; empty for none.
     pub fn selected_for(&self, network: Network) -> String {
@@ -366,11 +363,7 @@ impl Group {
     }
     /// The members connections of `network` go to now, the best first.
     pub fn chosen_for(&self, network: Network) -> Vec<String> {
-        let selected = self
-            .inner
-            .selected
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
+        let selected = read(&self.inner.selected);
         match network {
             Network::Tcp => selected.tcp.clone(),
             Network::Udp => selected.udp.clone(),
@@ -390,14 +383,10 @@ impl Inner {
         self.test.is_some()
     }
     fn member(&self, tag: &str) -> Option<Arc<dyn Outbound>> {
-        self.table
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .upgrade()?
-            .get(tag)
+        read(&self.table).upgrade()?.get(tag)
     }
     fn touch(&self) {
-        let mut active = self.last_active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = lock(&self.last_active);
         let idle = self
             .test
             .as_ref()
@@ -405,18 +394,13 @@ impl Inner {
         *active = Instant::now();
         if idle {
             if let Some(test) = &self.test {
-                for health in self
-                    .health
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .values_mut()
-                {
+                for health in lock(&self.health).values_mut() {
                     if health.failed && health.successes < test.recovery {
                         health.successes = 0;
                     }
                 }
             }
-            *self.next.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+            *lock(&self.next) = Instant::now();
             if let Some(p) = &self.prober {
                 p.wake();
             }
@@ -431,7 +415,7 @@ impl Inner {
                 "outbound group is closed",
             ));
         }
-        let selected = self.selected.read().unwrap_or_else(|e| e.into_inner());
+        let selected = read(&self.selected);
         let chosen = match network {
             Network::Tcp => &selected.tcp,
             Network::Udp => &selected.udp,
@@ -466,7 +450,7 @@ impl Inner {
         Ok((outbound, self.interrupt.then(|| self.epoch.subscribe())))
     }
     fn update(&self, tcp: Vec<String>, udp: Vec<String>) {
-        let mut selected = self.selected.write().unwrap_or_else(|e| e.into_inner());
+        let mut selected = write(&self.selected);
         if !self.active.load(Ordering::Acquire) {
             return;
         }
@@ -520,11 +504,7 @@ impl ours_api::adapter::Group for Group {
     ) -> Arc<dyn Outbound> {
         let network = metadata.network;
         self.inner.touch();
-        let selected = self
-            .inner
-            .selected
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
+        let selected = read(&self.inner.selected);
         let chosen = match network {
             Network::Tcp => &selected.tcp,
             Network::Udp => &selected.udp,
@@ -582,11 +562,7 @@ impl ours_api::adapter::Group for Group {
         if !self.inner.tags.iter().any(|t| t == tag) {
             return Err(format!("outbound not found in group: {tag}"));
         }
-        let mut selected = self
-            .inner
-            .selected
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut selected = write(&self.inner.selected);
         if !self.inner.active.load(Ordering::Acquire) {
             return Err("outbound group is closed".into());
         }
@@ -602,7 +578,7 @@ impl ours_api::adapter::Group for Group {
             self.inner.epoch.switch();
         }
         if self.inner.persistent_tag.load(Ordering::Acquire)
-            && let Some(cache) = &*self.inner.cache.lock().unwrap_or_else(|e| e.into_inner())
+            && let Some(cache) = &*lock(&self.inner.cache)
         {
             cache.store_selected(&self.inner.tag, tag);
         }
@@ -684,7 +660,7 @@ impl Outbound for Group {
         {
             cache.store_selected(&self.inner.tag, &self.selected_for(Network::Tcp));
         }
-        *self.inner.cache.lock().unwrap_or_else(|e| e.into_inner()) = cache.cloned();
+        *lock(&self.inner.cache) = cache.cloned();
     }
     fn start(&self) {
         if self.inner.started.swap(true, Ordering::AcqRel) {
@@ -693,24 +669,16 @@ impl Outbound for Group {
         self.inner.active.store(true, Ordering::Release);
         self.inner.stop.send_replace(false);
         self.inner.touch();
-        *self.inner.next.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        *lock(&self.inner.next) = Instant::now();
         if let Some(prober) = &self.inner.prober {
             prober.register(Arc::downgrade(&self.inner));
         }
     }
     fn close(&self) {
-        let _selection = self
-            .inner
-            .selected
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
+        let _selection = write(&self.inner.selected);
         self.inner.active.store(false, Ordering::Release);
         self.inner.started.store(false, Ordering::Release);
-        self.inner
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        lock(&self.inner.cache).take();
         self.inner.stop.send_replace(true);
         if let Some(prober) = &self.inner.prober {
             prober.wake();
@@ -819,7 +787,7 @@ impl Drop for Group {
 pub fn decode(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {
     let mut members = ours_config::members(node, "group")?;
     let open = ours_config::take(&mut members, "allow_empty").is_some();
-    ours_config::rename(&mut members, &[("members", "outbounds")])?;
+    ours_config::flat(&members, &[("outbounds", "`members` here")])?;
     let decoded = ours_config::decode_members::<GroupOptions>(members, node.span)?;
     let Some(group) = decoded
         .value
@@ -865,7 +833,7 @@ fn schema(_: &ours_api::config::Decoders) -> ours_json::Value {
         ]),
     ]);
     map_of(with(
-        fields_of::<GroupOptions>(&["outbounds"]),
+        fields_of::<GroupOptions>(&["members"]),
         &[("members", members), ("rank", rank), ("reload", any())],
     ))
 }

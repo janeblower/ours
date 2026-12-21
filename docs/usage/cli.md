@@ -99,7 +99,7 @@ lacks the capability needed by that listener.
 | Flag | What it prints |
 |---|---|
 | `--diff <file>` | What a reload from the `-c` configuration to `<file>` would change: which components are rebuilt, removed, kept; how the configured choice of groups changes |
-| `--view` | The configuration as the dashboard sees it: JSON with the parsed sections (`config`) and the place of each object in the YAML (`objects`). Passwords, UUIDs, keys, `short_id`, `*_seed`, tokens, and URL paths and queries are replaced with `REDACTED`, so the output can be attached to an issue |
+| `--view` | The configuration as the dashboard sees it: JSON with the parsed sections (`config`) and the place of each object in the YAML (`objects`). Passwords, UUIDs, keys, `short_id`, `*_seed`, tokens, VLESS `encryption`/`decryption`, `headers` and `hwid` values, every `path` (of a transport or a file) and gRPC `service_name`, and the paths and queries of `url` and subscription `remote` are replaced with `REDACTED`, so the output can be attached to an issue. Server names stay: look them over first |
 | `--view --secrets` | The same with the secrets |
 | `--fetch` | Downloads each subscription and prints what is in it: the number of servers, the format, the names, the provider's groups, what was skipped and why |
 
@@ -128,6 +128,8 @@ ours explain -c config.yaml --inbound local --destination example.com:443 --prot
 | `--protocol <name>` | What sniffing would find: `tls`, `http`, `quic`, `dns`, `stun`, `bittorrent`, `dtls`, `ssh`, `rdp`, `ntp` |
 | `--domain <name>` | The domain sniffing would find |
 | `--client <name>` | The client sniffing would find |
+| `--user <name>` | The user the inbound authenticated, for `auth_user` |
+| `--resolved <ip>[,<ip>…]` | The addresses a `resolve` action would find: explain does not query servers, and without the flag address conditions after `resolve` see no addresses — the output says so |
 
 The output is every rule checked, with its result (`matched`, `no match`) and an explanation by
 condition, then the decision: `=> outbound <name> (rule[N])`, `=> outbound <name> (route.final:
@@ -273,7 +275,10 @@ Removes what the process installs in the kernel and did not manage to remove bec
 (SIGKILL, OOM, `panic`): the `inet ours` table and the `auto_nft` policy routing rules of the
 `tproxy` inbound, the `inet ours-tun` table, the `auto_redirect` rule and local routes, and the
 `auto_route` rules of the `tun` inbound at its priorities. The configuration is needed to learn
-the routing table, the mark and the priorities; if it cannot be read, the defaults are used. While
+the routing table, the mark and the priorities; if it cannot be read, the defaults are used. A
+configuration without a `tun` inbound with `auto_route` leaves the rules at those priorities alone,
+and without `auto_redirect` the `auto_redirect` rule is removed only with the `inet ours-tun`
+table. While
 another ours process runs in the same network namespace, the command refuses. It needs
 `CAP_NET_ADMIN`. The former name `ours auto-nft clean` works the same way.
 

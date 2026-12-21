@@ -190,13 +190,13 @@ def check_cache_features(metadata):
 
 def check_transport_features(metadata):
     """The transport contract takes ours-quic only for its quic feature, and ours-proto takes the
-    transport contract only for its h2 tunnel and ours-h2 only for it and the decoy: a protocol over
-    a plain transport builds neither."""
+    transport contract only for its h2 tunnel and the carrier of VLESS and Trojan, and ours-h2 only
+    for the tunnel and the decoy: a protocol over a plain transport builds neither."""
     packages = {package["name"]: package for package in metadata["packages"]}
     violations = []
     for crate, dependency, gates in (
         ("ours-transport-api", "ours-quic", {"quic"}),
-        ("ours-proto", "ours-transport-api", {"h2"}),
+        ("ours-proto", "ours-transport-api", {"h2", "carrier"}),
         ("ours-proto", "ours-h2", {"h2", "decoy"}),
     ):
         package = packages[crate]

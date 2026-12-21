@@ -150,7 +150,6 @@ async fn echo<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S) {
 
 fn tls_server() -> Arc<ours_mod_tls::Server> {
     ours_mod_tls::Server::new(&InboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text("server.pem")]),
         key: Listable(vec![text("server.key")]),
         ..Default::default()
@@ -618,6 +617,22 @@ impl Pair {
     }
 }
 
+/// Each way of a multiplexed stream goes on after the other ended, smux included, which has no
+/// half-close of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg(feature = "mux")]
+async fn a_half_closed_multiplexed_stream_carries_on() {
+    let case = cases()[0];
+    for protocol in ["h2mux", "smux", "yamux"] {
+        let pair = pair_mux(case, Some(protocol)).await;
+        ours_testkit::transport::half_close(protocol, true, async |target| {
+            pair.connect(target).await
+        })
+        .await;
+        pair.server.close(&pair._runtime).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg(feature = "mux")]
 async fn configured_multiplex_tcp_reaches_target() {
@@ -806,6 +821,20 @@ async fn tcp_gets_through() {
     }
 }
 
+/// Each way goes on after the other ended, also when the target ends before it sent anything:
+/// the server then has to send its response with the end, or the client takes it for a failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on() {
+    for case in cases() {
+        let pair = pair(case).await;
+        ours_testkit::transport::half_close(&format!("{case:?}"), true, async |target| {
+            pair.connect(target).await
+        })
+        .await;
+        pair.server.close(&pair._runtime).await;
+    }
+}
+
 /// TLS 1.3 inside: Vision goes direct both ways, and the data still arrives whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg(feature = "tls")]
@@ -819,7 +848,6 @@ async fn tls_inside_goes_direct() {
     let certificates = ours_mod_tls::Certificates::new(Some(&store)).unwrap();
     let inner = ours_mod_tls::Client::new(
         &OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".to_string(),
             min_version: "1.3".to_string(),
             ..Default::default()
@@ -1265,7 +1293,6 @@ async fn prober(
     alpn: &[&str],
 ) -> ours_mod_tls::ClientStream<TcpStream> {
     let options = OutboundTLSOptions {
-        enabled: true,
         server_name: server_name.to_string(),
         insecure: true,
         alpn: Listable(alpn.iter().map(|protocol| protocol.to_string()).collect()),

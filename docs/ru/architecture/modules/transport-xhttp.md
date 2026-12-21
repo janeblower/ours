@@ -14,7 +14,7 @@ Split HTTP транспорт Xray (XHTTP) поверх HTTP/1.1, HTTP/2 и HTTP
 ## `requires`
 
 - `transport` — расширяет его точку.
-- `tls` — блок `tls` плеча `download` (`ours_tls_options::block::lowered`).
+- `tls` — блок `tls` плеча `download` (`ours_tls_options::block::checked`).
 - Крейт вызывает `ours_proto::h2` (HTTP/2-слой, не модуль). Его плечи HTTP/3 набираются через
   `Connector` исходящего, который `vless` обслуживает вариантом `quic` точки; бинарник включает
   `ours-mod-transport/quic` вместе с `transport-xhttp`.
@@ -29,7 +29,7 @@ Split HTTP транспорт Xray (XHTTP) поверх HTTP/1.1, HTTP/2 и HTTP
 
 ## Зависимости
 
-`ours-transport-api` (`quic`), `ours-proto` (`h2`, `http1`), `ours-tls-options` (опции TLS второго плеча, `block::lowered`), `ours-h2`, `ours-bufpool`, `ours-api`, `ours-codec`,
+`ours-transport-api` (`quic`), `ours-proto` (`h2`, `http1`), `ours-tls-options` (опции TLS второго плеча, `block::checked`), `ours-h2`, `ours-bufpool`, `ours-api`, `ours-codec`,
 `http`, `bytes`, `rand_core` + `getrandom`, `tokio`.
 
 ## Устройство

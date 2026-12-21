@@ -5,6 +5,7 @@
 //! fewer than 128 in all; past that the next connection opens. One with no session closes after
 //! 16 seconds idle, as Xray's worker does.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
@@ -123,26 +124,13 @@ impl Worker {
     fn full(&self, concurrency: usize) -> bool {
         self.closed.load(Ordering::SeqCst)
             || self.opened.load(Ordering::SeqCst) >= MAX_SESSIONS
-            || self
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .len()
-                >= concurrency
+            || lock(&self.sessions).len() >= concurrency
     }
 
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        self.sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        for task in self
-            .tasks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .drain(..)
-        {
+        lock(&self.sessions).clear();
+        for task in lock(&self.tasks).drain(..) {
             task.abort();
         }
     }
@@ -164,13 +152,7 @@ impl Worker {
 
     /// Ends a session: tells the server, unless it ended it first.
     fn end(&self, id: u16, error: bool) {
-        if self
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&id)
-            .is_some()
-        {
+        if lock(&self.sessions).remove(&id).is_some() {
             let mut frame = Vec::with_capacity(6);
             frame_header(
                 &mut frame,
@@ -187,12 +169,7 @@ impl Worker {
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        for worker in self
-            .workers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .drain(..)
-        {
+        for worker in lock(&self.workers).drain(..) {
             worker.close();
         }
     }
@@ -224,10 +201,7 @@ impl Pool {
     async fn open(&self, network: u8, destination: Destination) -> io::Result<Session> {
         let _opening = self.opening.lock().await;
         let worker = {
-            let mut workers = self
-                .workers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut workers = lock(&self.workers);
             workers.retain(|worker| !worker.closed.load(Ordering::SeqCst));
             workers
                 .iter()
@@ -238,21 +212,14 @@ impl Pool {
             Some(worker) => worker,
             None => {
                 let worker = start(Box::new((self.dial)().await?));
-                self.workers
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(Arc::clone(&worker));
+                lock(&self.workers).push(Arc::clone(&worker));
                 worker
             }
         };
         let id = (worker.opened.fetch_add(1, Ordering::SeqCst) + 1) as u16;
         let (data, input) = mpsc::channel(SESSION_QUEUE);
         let (end, remote_end) = oneshot::channel();
-        worker
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id, Inbox { data, end });
+        lock(&worker.sessions).insert(id, Inbox { data, end });
         Ok(Session {
             worker,
             id,
@@ -285,11 +252,7 @@ fn start(conn: Box<dyn crate::AsyncStream>) -> Arc<Worker> {
         ours_api::task::spawn(read(reader, Arc::downgrade(&worker))),
         ours_api::task::spawn(monitor(Arc::downgrade(&worker))),
     ];
-    worker
-        .tasks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .extend(tasks);
+    lock(&worker.tasks).extend(tasks);
     worker
 }
 
@@ -335,10 +298,7 @@ async fn read(mut reader: impl AsyncRead + Unpin, worker: std::sync::Weak<Worker
             let Some(worker) = worker.upgrade() else {
                 return;
             };
-            let session = worker
-                .sessions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+            let session = lock(&worker.sessions)
                 .get(&frame.session)
                 .map(|inbox| inbox.data.clone());
             match frame.status {
@@ -356,11 +316,7 @@ async fn read(mut reader: impl AsyncRead + Unpin, worker: std::sync::Weak<Worker
                     }
                 }
                 STATUS_END => {
-                    let session = worker
-                        .sessions
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&frame.session);
+                    let session = lock(&worker.sessions).remove(&frame.session);
                     if let Some(session) = session {
                         // Publish the terminal status before closing the data queue. It can be
                         // full, and must still deliver its last payload before reporting the end.
@@ -389,13 +345,7 @@ async fn monitor(worker: std::sync::Weak<Worker>) {
             return;
         };
         let opened = worker.opened.load(Ordering::SeqCst);
-        if worker
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
-            && (opened == seen || opened >= MAX_SESSIONS)
-        {
+        if lock(&worker.sessions).is_empty() && (opened == seen || opened >= MAX_SESSIONS) {
             worker.close();
             return;
         }

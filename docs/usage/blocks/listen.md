@@ -73,13 +73,21 @@ acceptance: TLS (or REALITY) and the transport, if any, plus the protocol header
 request, an HTTP head, a Shadowsocks, VLESS or Trojan header, the ClientHello of ShadowTLS v2/v3,
 the AnyTLS password. If it does not arrive in time, the connection is closed silently. After the
 first request there is no limit: idle tunnels, keep-alive requests, UDP ASSOCIATE and mux streams
-are not affected.
+are not affected. Each stream of a transport (WebSocket, HTTP/2, gRPC, XHTTP and the like) and each
+connection another inbound hands over by `detour` has its own `timeout` for its protocol header,
+counted from its arrival; they do not count against `limit`.
 
 `limit` is how many connections of the inbound may be in this interval at the same time. While the
 limit is taken, the inbound does not accept new connections; they wait in the kernel queue
 (`backlog`), as with an overloaded server, rather than being refused. The limit is shared by the
 inbound across all shards. No limit by default. A reasonable value is several hundred to several
 thousand, depending on how many clients connect at once.
+
+On QUIC inbounds (`hysteria`, `hysteria2`, `tuic`, and inbounds with the `quic` transport or XHTTP
+over HTTP/3) `limit` counts QUIC handshakes, per shard,
+and is 256 when not set. Past half of it a client whose address is not yet validated gets a Retry,
+which costs the server no state; at the limit a new connection is refused. This is quic-go's
+behaviour.
 
 `direct`, `redirect` and `tproxy` do not wait for a first request: the block has no effect on
 them. AnyTLS is additionally limited by its own 15 s, and ShadowTLS v1 by the handshake server to

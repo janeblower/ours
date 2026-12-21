@@ -1,5 +1,6 @@
 use super::*;
 use crate::split::{Ends, ReadEnd, Split, Wire, WriteEnd};
+use ours_api::lock;
 use ours_api::{BoxFuture, Stream};
 use ours_bufpool::{Buf, large_stream_pool, stream_pool};
 use ours_proto::h2::tunnel::Tunnel;
@@ -58,6 +59,14 @@ pub struct Client {
     /// Connections to the server over QUIC, for HTTP/3.
     quic: Option<QuicDial>,
 }
+/// Xray's: without one set, Chrome's 45 s, or a connection that died silently keeps taking
+/// sessions until TCP gives up.
+fn keep_alive_period(xmux: &MuxConfig) -> std::time::Duration {
+    match xmux.h_keep_alive_period {
+        0 => std::time::Duration::from_secs(45),
+        seconds => std::time::Duration::from_secs(u64::from(seconds)),
+    }
+}
 /// Counts a connection against its slot while it lives.
 struct Lease(Arc<AtomicU32>);
 impl Drop for Lease {
@@ -71,14 +80,9 @@ impl HttpClient {
         let (sender, mut conn) = ours_h2::client::handshake(activity.wrap(io), h2_config());
         let (guard, mut stopped) = Driver::channel();
         let ping = sender.clone();
-        let period = o.xmux.h_keep_alive_period;
+        let period = keep_alive_period(&o.xmux);
         ours_runtime::balance::spawn_movable(async move {
-            let probe = activity.probe(
-                ping,
-                std::time::Duration::from_secs(period as u64),
-                std::time::Duration::from_secs(15),
-                true,
-            );
+            let probe = activity.probe(ping, period, std::time::Duration::from_secs(15), true);
             tokio::pin!(probe);
             tokio::select! {_=&mut conn=>return,_=&mut stopped=>{},_=&mut probe=>return}
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), conn).await;
@@ -542,10 +546,7 @@ impl Posts {
         self.http.options.buffered.clamp(1, 16)
     }
     fn backlog(&self) -> bool {
-        let q = self
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let q = lock(&self.queue);
         q.full || q.len >= self.post()
     }
     fn fail(&self, q: &mut Queue, error: io::Error) {
@@ -568,11 +569,7 @@ impl Posts {
     async fn run(self: Arc<Self>) {
         let o = &self.http.options;
         loop {
-            let last = self
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .last;
+            let last = lock(&self.queue).last;
             if let Some(last) = last {
                 if o.interval_set {
                     tokio::time::sleep_until(last + o.interval).await;
@@ -592,10 +589,7 @@ impl Posts {
             loop {
                 let answered = self.answered.notified();
                 let clear = {
-                    let q = self
-                        .queue
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let q = lock(&self.queue);
                     q.closed
                         || q.unanswered == 0
                         || (q.unanswered < self.ahead() && q.unanswered_bytes < q.window)
@@ -607,10 +601,7 @@ impl Posts {
                 answered.await;
             }
             let (seq, chunks, bytes, full) = {
-                let mut q = self
-                    .queue
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut q = lock(&self.queue);
                 if q.chunks.is_empty() {
                     q.running = false;
                     q.wake();
@@ -632,12 +623,7 @@ impl Posts {
                 let gone = self.gone.notified();
                 tokio::pin!(gone);
                 gone.as_mut().enable();
-                if self
-                    .queue
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .closed
-                {
+                if lock(&self.queue).closed {
                     Err(io::ErrorKind::BrokenPipe.into())
                 } else {
                     tokio::select! {
@@ -646,10 +632,7 @@ impl Posts {
                     }
                 }
             };
-            let mut q = self
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut q = lock(&self.queue);
             q.seq += 1;
             match sent {
                 Ok(reply) => {
@@ -679,12 +662,7 @@ impl Posts {
             let gone = self.gone.notified();
             tokio::pin!(gone);
             gone.as_mut().enable();
-            if self
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .closed
-            {
+            if lock(&self.queue).closed {
                 None
             } else {
                 let answer = tokio::time::timeout(ANSWER_TIMEOUT, self.http.finish(reply));
@@ -696,10 +674,7 @@ impl Posts {
                 }
             }
         };
-        let mut q = self
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut q = lock(&self.queue);
         q.unanswered -= 1;
         q.unanswered_bytes -= bytes;
         match result {
@@ -771,11 +746,7 @@ impl Uploader {
     /// A failed upload, for the download's reader: nothing written later would say so to a
     /// connection that only reads.
     fn failure(&self, cx: &mut Context<'_>) -> Option<io::Error> {
-        let mut q = self
-            .0
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut q = lock(&self.0.queue);
         if q.failed {
             return Some(q.error.take().unwrap_or_else(|| {
                 io::Error::new(io::ErrorKind::BrokenPipe, "XHTTP upload failed")
@@ -825,11 +796,7 @@ impl ReadEnd for Packets {
 }
 impl Drop for Uploader {
     fn drop(&mut self) {
-        let mut q = self
-            .0
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut q = lock(&self.0.queue);
         q.closed = true;
         q.chunks.clear();
         q.len = 0;
@@ -839,11 +806,7 @@ impl Drop for Uploader {
 }
 impl WriteEnd for Uploader {
     fn poll_write(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
-        let mut q = self
-            .0
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut q = lock(&self.0.queue);
         q.check()?;
         if data.is_empty() {
             return Poll::Ready(Ok(0));
@@ -882,21 +845,11 @@ impl WriteEnd for Uploader {
         Poll::Ready(Ok(n))
     }
     fn poll_flush(&mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(
-            self.0
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .check(),
-        )
+        Poll::Ready(lock(&self.0.queue).check())
     }
     /// Done once everything written was sent and answered; packet-up has no end of upload on the wire.
     fn poll_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let mut q = self
-            .0
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut q = lock(&self.0.queue);
         if let Some(error) = q.error.take() {
             return Poll::Ready(Err(error));
         }
@@ -919,11 +872,7 @@ impl WriteEnd for Uploader {
         cx: &mut Context<'_>,
         buf: &mut Option<Buf>,
     ) -> Poll<io::Result<()>> {
-        let mut q = self
-            .0
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut q = lock(&self.0.queue);
         q.check()?;
         let len = buf.as_ref().map_or(0, Buf::len);
         let limit = q.window.min(self.post());
@@ -967,11 +916,10 @@ impl DownloadLeg {
         if upload.mode == Mode::One {
             return Err("XHTTP download cannot be used with mode stream-one".into());
         }
-        let tls = download.tls.as_ref().filter(|tls| tls.enabled);
+        let tls = download.tls.as_ref();
         let setup = Setup {
             tls: tls.is_some(),
-            reality: tls
-                .is_some_and(|tls| tls.reality.as_ref().is_some_and(|reality| reality.enabled)),
+            reality: tls.is_some_and(|tls| tls.reality.is_some()),
             server_name: tls.map_or_else(String::new, |tls| tls.server_name.clone()),
             handshake_timeout: s.handshake_timeout,
             alpn: tls.map_or_else(Vec::new, |tls| tls.alpn.0.clone()),
@@ -1240,6 +1188,14 @@ fn h1_head(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn http2_is_pinged_unless_a_period_is_set() {
+        let mut xmux = MuxConfig::default();
+        assert_eq!(keep_alive_period(&xmux), Duration::from_secs(45));
+        xmux.h_keep_alive_period = 10;
+        assert_eq!(keep_alive_period(&xmux), Duration::from_secs(10));
+    }
 
     #[test]
     fn the_window_grows_while_answers_come_on_time_and_shrinks_when_they_are_late() {

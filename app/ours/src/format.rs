@@ -29,13 +29,13 @@ pub fn run(loaded: &[Loaded], write: bool) -> Result<(), String> {
                 .map_err(|error| error.to_string())?;
             continue;
         }
-        if file.path == "stdin" {
+        if file.path == "stdin" || file.path == "-" {
             return Err("format -w: the configuration came from stdin".to_string());
         }
         if output.as_bytes() == file.source {
             continue;
         }
-        std::fs::write(&file.path, output.as_bytes())
+        ours_journal::journal::replace(std::path::Path::new(&file.path), output.as_bytes())
             .map_err(|error| format!("write {}: {error}", file.path))?;
         eprintln!(
             "{}",

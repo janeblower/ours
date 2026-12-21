@@ -22,8 +22,8 @@ English | [Русский](../../ru/architecture/libs/dns-wire.md)
 ## Specifics
 
 - No dependencies.
-- Parsing records by type for the configuration (`DNSRecordOptions`, the zone-file format) lives not
-  here but in `crates/dns-types/src/options/record.rs`.
+- The text of a record by its type, as the DNS log prints it, lives not here but in
+  `crates/dns-types/src/options/record.rs`.
 
 ## Tests
 

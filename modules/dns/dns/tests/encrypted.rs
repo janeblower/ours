@@ -54,7 +54,6 @@ async fn endpoint_with_barrier(
     let accepted = Arc::clone(&count);
     let kind = kind.to_owned();
     let tls = ours_mod_tls::Server::new(&ours_tls_options::InboundTLSOptions {
-        enabled: true,
         certificate_path: data("server.pem"),
         key_path: data("server.key"),
         alpn: ours_codec::types::Listable(vec![
@@ -174,7 +173,7 @@ fn config(
     domain: bool,
 ) -> ours_dns_types::options::DNSOptions {
     let mut fields = format!(
-        r#""type":"{}","tag":"remote","server":"{}","server_port":{},"tls":{{"server_name":"example.com","certificate_path":"{}"}}"#,
+        r#""type":"{}","tag":"remote","server":"{}","server_port":{},"tls":{{"sni":"example.com","certificate_path":"{}"}}"#,
         if kind == "tls" { "tls" } else { "https" },
         if domain {
             "resolver.internal.test".into()
@@ -190,7 +189,9 @@ fn config(
         ));
     }
     if domain {
-        fields.push_str(r#", "domain_resolver":{"server":"bootstrap","strategy":"ipv4_only"}"#);
+        fields.push_str(
+            r#", "dial":{"domain_resolver":{"server":"bootstrap","strategy":"ipv4_only"}}"#,
+        );
     }
     let text = format!(
         r#"{{"dns":{{"servers":[{{{fields}}},{{"type":"hosts","tag":"bootstrap","predefined":{{"resolver.internal.test":"127.0.0.1"}}}}],"final":"remote","disable_cache":true}}}}"#
@@ -310,7 +311,7 @@ async fn udp_and_tcp_server_domains_use_bootstrap_without_the_host_resolver() {
             });
             addr
         };
-        let options=ours_codec::section(format!(r#"{{"dns":{{"servers":[{{"type":"{kind}","server":"dns.internal.test","server_port":{},"domain_resolver":{{"server":"boot","strategy":"ipv4_only"}}}},{{"type":"hosts","tag":"boot","predefined":{{"dns.internal.test":"127.0.0.1"}}}}],"disable_cache":true}}}}"#,addr.port()).as_bytes(), "dns").unwrap();
+        let options=ours_codec::section(format!(r#"{{"dns":{{"servers":[{{"type":"{kind}","server":"dns.internal.test","server_port":{},"dial":{{"domain_resolver":{{"server":"boot","strategy":"ipv4_only"}}}}}},{{"type":"hosts","tag":"boot","predefined":{{"dns.internal.test":"127.0.0.1"}}}}],"disable_cache":true}}}}"#,addr.port()).as_bytes(), "dns").unwrap();
         let (dns, _cell) = build(&options);
         for id in 0..3 {
             let meta = ours_api::Metadata::new(
@@ -335,9 +336,9 @@ async fn udp_and_tcp_server_domains_use_bootstrap_without_the_host_resolver() {
 #[test]
 fn bootstrap_cycles_and_missing_servers_fail_before_start() {
     for remote in [
-        r#"{"type":"udp","tag":"a","server":"dns.test","domain_resolver":"a"}"#,
-        r#"{"type":"udp","tag":"a","server":"dns.test","domain_resolver":"missing"}"#,
-        r#"{"type":"udp","tag":"a","server":"dns.test","domain_resolver":"b"},{"type":"tls","tag":"b","server":"dns.test","domain_resolver":"a"}"#,
+        r#"{"type":"udp","tag":"a","server":"dns.test","dial":{"domain_resolver":"a"}}"#,
+        r#"{"type":"udp","tag":"a","server":"dns.test","dial":{"domain_resolver":"missing"}}"#,
+        r#"{"type":"udp","tag":"a","server":"dns.test","dial":{"domain_resolver":"b"}},{"type":"tls","tag":"b","server":"dns.test","dial":{"domain_resolver":"a"}}"#,
     ] {
         let options = ours_codec::section(
             format!(r#"{{"dns":{{"servers":[{remote}]}}}}"#).as_bytes(),
@@ -378,7 +379,7 @@ async fn wrong_tls_name_is_rejected() {
     if let ours_dns_types::options::DNSTransportOptions::TLS(tls) =
         options.raw.servers[0].options.as_mut().unwrap()
     {
-        tls.tls.tls.as_mut().unwrap().server_name = "wrong.invalid".into();
+        tls.tls.as_mut().unwrap().server_name = "wrong.invalid".into();
     }
     let (dns, _cell) = build(&options);
     let meta = ours_api::Metadata::new(

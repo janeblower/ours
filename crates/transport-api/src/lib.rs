@@ -64,8 +64,8 @@
 //! A connection can tell the protocol something its bytes do not: [`Connection::remote`], the
 //! address at the other end as the transport learned it. On the server side that is the client,
 //! which an inbound records as the connection's source; an HTTP transport takes it from
-//! `X-Forwarded-For` when a proxy in front sent one, through [`forwarded_source`], as sing-box's
-//! `badhttp.SourceAddress` does (including its unmapping of IPv4-mapped IPv6). A transport also
+//! `X-Forwarded-For` when a trusted proxy in front sent one, through
+//! [`forwarded_source`] (with sing-box's unmapping of IPv4-mapped IPv6). A transport also
 //! says whether one of its connections carries several protocol streams
 //! ([`ClientTransport::multiplex`]) and which ALPN it speaks ([`ClientTransport::alpn`]).
 //!
@@ -232,6 +232,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use ours_api::{BoxFuture, Destination, Stream};
+use ours_codec::types::Prefixable;
 
 /// The reference's `constant.TCPTimeout`: every handshake it starts is bounded by it.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -665,13 +666,20 @@ pub trait ServerTransport: Send + Sync {
     }
 }
 
-/// The source an HTTP transport reports: `peer`, unless one of `forwarded` names an address
-/// first, in which case that one and `peer`'s port, as sing-box's `badhttp.SourceAddress` does.
+/// The source an HTTP transport reports: `peer`, unless `peer` is a trusted proxy and
+/// `forwarded` names the client. `trusted` is the transport's `trusted_proxies`; empty, only a
+/// loopback peer — a proxy in front of ours on the same host — is trusted. sing-box's
+/// `badhttp.SourceAddress` takes the header from any peer, which lets a client choose the source
+/// `source_ip_cidr` rules see.
 ///
 /// `forwarded` is the request's `X-Forwarded-For` header values in order; each may name several
-/// addresses separated by commas. An address is taken as sing-box takes it: surrounding `[...]`
-/// as in a bracketed IPv6 literal is stripped, and an IPv4-mapped IPv6 address is unmapped, so a
-/// dual-stack peer (`::ffff:a.b.c.d`) reports IPv4 like the address it came from.
+/// addresses separated by commas, each proxy appending the address it got the request from. So
+/// the addresses are walked from the right past trusted proxies, and the first one that is not
+/// trusted is the client: the leftmost is whatever the client chose to send. An address that
+/// does not parse ends the walk at the last one that did, the client being past it. An address
+/// is taken as sing-box takes it: surrounding `[...]` as in a bracketed IPv6 literal is
+/// stripped, and an IPv4-mapped IPv6 address is unmapped, so a dual-stack peer
+/// (`::ffff:a.b.c.d`) reports IPv4 like the address it came from. The port is `peer`'s.
 ///
 /// The unmapping applies to `peer` as well, with or without a forwarded address: sing-box's
 /// `SourceAddress` unwraps `request.RemoteAddr` before it ever reaches `ForwardedSource`, and
@@ -679,15 +687,56 @@ pub trait ServerTransport: Send + Sync {
 pub fn forwarded_source<'a>(
     forwarded: impl IntoIterator<Item = &'a str>,
     peer: SocketAddr,
+    trusted: &[Prefixable],
 ) -> SocketAddr {
-    for value in forwarded {
-        for from in value.split(',') {
-            if let Ok(ip) = IpAddr::from_str(unwrap_brackets(from.trim())) {
-                return ours_api::session::unmap(SocketAddr::new(ip, peer.port()));
-            }
+    let trusts = |ip: IpAddr| match trusted {
+        [] => ip.is_loopback(),
+        _ => trusted.iter().any(|prefix| within(&prefix.0, ip)),
+    };
+    let peer = ours_api::session::unmap(peer);
+    if !trusts(peer.ip()) {
+        return peer;
+    }
+    let hops: Vec<&str> = forwarded
+        .into_iter()
+        .flat_map(|value| value.split(','))
+        .collect();
+    let mut source = peer;
+    for hop in hops
+        .iter()
+        .map(|hop| hop.trim())
+        .rev()
+        .filter(|hop| !hop.is_empty())
+    {
+        let Ok(ip) = IpAddr::from_str(unwrap_brackets(hop)) else {
+            break;
+        };
+        source = ours_api::session::unmap(SocketAddr::new(ip, peer.port()));
+        if !trusts(source.ip()) {
+            break;
         }
     }
-    ours_api::session::unmap(peer)
+    source
+}
+
+/// Whether `prefix` holds `ip`; an IPv4-mapped prefix holds the IPv4 addresses it maps.
+fn within(prefix: &ours_codec::types::IpPrefix, ip: IpAddr) -> bool {
+    let Some(mut net) = prefix.addr.to_std() else {
+        return false;
+    };
+    let mut bits = u32::from(prefix.bits);
+    if let IpAddr::V6(v6) = net
+        && bits >= 96
+        && let Some(v4) = v6.to_ipv4_mapped()
+    {
+        (net, bits) = (IpAddr::V4(v4), bits - 96);
+    }
+    let (net, ip, len) = match (net, ip) {
+        (IpAddr::V4(net), IpAddr::V4(ip)) => (u32::from(net).into(), u32::from(ip).into(), 32),
+        (IpAddr::V6(net), IpAddr::V6(ip)) => (u128::from(net), u128::from(ip), 128),
+        _ => return false,
+    };
+    bits == 0 || (net ^ ip) >> (len - bits) == 0
 }
 
 /// Strips the brackets an IPv6 literal may wear, as sing-box's `unwrapIPv6Address` does.
@@ -712,14 +761,22 @@ pub struct Incoming {
     pub guard: Option<std::sync::Arc<Driver>>,
 }
 impl Incoming {
-    /// Runs each returned stream on its requested shard, keeping the session alive.
-    pub async fn serve<F>(mut self, serve: impl Fn(Connection) -> F) -> io::Result<()>
+    /// Runs each returned stream on its requested shard, keeping the session alive. A stream has
+    /// `timeout` from its arrival for its first request, as a connection has from accept.
+    pub async fn serve<F>(
+        mut self,
+        timeout: std::time::Duration,
+        serve: impl Fn(Connection) -> F,
+    ) -> io::Result<()>
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
         while let Some(connection) = self.receiver.recv().await {
             let connection = connection?;
-            ours_runtime::balance::spawn_at(connection.shard, serve(connection));
+            ours_runtime::balance::spawn_at(
+                connection.shard,
+                ours_runtime::listen::timed(timeout, serve(connection)),
+            );
         }
         Ok(())
     }
@@ -753,54 +810,143 @@ impl Drop for Driver {
 mod tests {
     use super::*;
 
-    #[test]
-    fn forwarded_source_takes_the_first_address() {
-        let peer: SocketAddr = "192.0.2.1:1234".parse().unwrap();
+    fn at(address: &str) -> SocketAddr {
+        address.parse().unwrap()
+    }
 
-        assert_eq!(forwarded_source([], peer), peer);
+    fn prefixes(list: &[&str]) -> Vec<Prefixable> {
+        let parse = |text: &&str| Prefixable(ours_codec::types::IpPrefix::parse(text).unwrap());
+        list.iter().map(parse).collect()
+    }
+
+    #[test]
+    fn forwarded_source_takes_the_client_past_trusted_hops() {
+        let peer = at("127.0.0.1:1234");
+
+        assert_eq!(forwarded_source([], peer, &[]), peer);
         assert_eq!(
-            forwarded_source(["203.0.113.9"], peer),
-            "203.0.113.9:1234".parse().unwrap()
+            forwarded_source(["203.0.113.9"], peer, &[]),
+            at("203.0.113.9:1234")
+        );
+        // The leftmost address is the client's own claim; the proxy appended the real one.
+        assert_eq!(
+            forwarded_source(["6.6.6.6, 203.0.113.9"], peer, &[]),
+            at("203.0.113.9:1234")
         );
         assert_eq!(
-            forwarded_source(["nonsense, 203.0.113.9", "198.51.100.7"], peer),
-            "203.0.113.9:1234".parse().unwrap()
+            forwarded_source(["6.6.6.6", "203.0.113.9"], peer, &[]),
+            at("203.0.113.9:1234")
         );
-        assert_eq!(forwarded_source(["nonsense"], peer), peer);
+        // Trusted hops in between are passed over; all trusted leaves the leftmost.
         assert_eq!(
-            forwarded_source(["2001:db8::1"], peer),
-            "[2001:db8::1]:1234".parse().unwrap()
+            forwarded_source(["203.0.113.9, 127.0.0.2, ::1"], peer, &[]),
+            at("203.0.113.9:1234")
+        );
+        assert_eq!(
+            forwarded_source(["127.0.0.2, ::1"], peer, &[]),
+            at("127.0.0.2:1234")
+        );
+        assert_eq!(
+            forwarded_source(["2001:db8::1"], peer, &[]),
+            at("[2001:db8::1]:1234")
+        );
+        // Empty list items are skipped.
+        assert_eq!(
+            forwarded_source(["203.0.113.9, "], peer, &[]),
+            at("203.0.113.9:1234")
+        );
+    }
+
+    #[test]
+    fn forwarded_source_stops_at_an_address_that_does_not_parse() {
+        let peer = at("127.0.0.1:1234");
+
+        assert_eq!(forwarded_source(["nonsense"], peer, &[]), peer);
+        assert_eq!(forwarded_source(["203.0.113.9, nonsense"], peer, &[]), peer);
+        assert_eq!(forwarded_source(["203.0.113.9:80"], peer, &[]), peer);
+        assert_eq!(
+            forwarded_source(["nonsense, 127.0.0.5"], peer, &[]),
+            at("127.0.0.5:1234")
+        );
+        assert_eq!(
+            forwarded_source(["nonsense, 203.0.113.9"], peer, &[]),
+            at("203.0.113.9:1234")
         );
     }
 
     #[test]
     fn forwarded_source_unmaps_and_unbrackets_as_the_reference_does() {
-        let peer: SocketAddr = "192.0.2.1:1234".parse().unwrap();
+        let peer = at("[::1]:1234");
 
         // `Socksaddr.Unwrap` turns a dual-stack peer's `::ffff:a.b.c.d` back into IPv4.
         assert_eq!(
-            forwarded_source(["::ffff:127.0.0.1"], peer),
-            "127.0.0.1:1234".parse().unwrap()
-        );
-        assert_eq!(
-            forwarded_source(["::ffff:203.0.113.9"], peer),
-            "203.0.113.9:1234".parse().unwrap()
+            forwarded_source(["::ffff:203.0.113.9"], peer, &[]),
+            at("203.0.113.9:1234")
         );
         // `unwrapIPv6Address` strips the brackets a literal may wear.
         assert_eq!(
-            forwarded_source(["[2001:db8::1]"], peer),
-            "[2001:db8::1]:1234".parse().unwrap()
+            forwarded_source(["[2001:db8::1]"], peer, &[]),
+            at("[2001:db8::1]:1234")
+        );
+        assert_eq!(forwarded_source(["[nonsense]"], peer, &[]), peer);
+        assert_eq!(forwarded_source(["[]"], peer, &[]), peer);
+    }
+
+    #[test]
+    fn forwarded_source_is_trusted_from_loopback_by_default() {
+        let peer = at("192.0.2.1:1234");
+        assert_eq!(forwarded_source(["10.0.0.1"], peer, &[]), peer);
+        let mapped = at("[::ffff:192.0.2.1]:1234");
+        assert_eq!(forwarded_source(["10.0.0.1"], mapped, &[]), peer);
+    }
+
+    #[test]
+    fn forwarded_source_trusts_the_configured_proxies_only() {
+        let cdn = prefixes(&["173.245.48.0/20", "2400:cb00::/32", "198.51.100.7/32"]);
+        let take = |forwarded: &str, peer: &str| forwarded_source([forwarded], at(peer), &cdn);
+
+        assert_eq!(
+            take("203.0.113.9", "173.245.49.1:443"),
+            at("203.0.113.9:443")
         );
         assert_eq!(
-            forwarded_source(["nonsense, [2001:db8::1]"], peer),
-            "[2001:db8::1]:1234".parse().unwrap()
+            take("203.0.113.9", "[2400:cb00:1::2]:443"),
+            at("203.0.113.9:443")
         );
-        // A bracketed value that is not an address still falls through to the next one.
         assert_eq!(
-            forwarded_source(["[nonsense]", "198.51.100.7"], peer),
-            "198.51.100.7:1234".parse().unwrap()
+            take("203.0.113.9", "198.51.100.7:443"),
+            at("203.0.113.9:443")
         );
-        assert_eq!(forwarded_source(["[]"], peer), peer);
+        assert_eq!(
+            take("203.0.113.9", "[::ffff:173.245.49.1]:443"),
+            at("203.0.113.9:443")
+        );
+        // A peer outside the list is the source whatever it sends, loopback included once a
+        // list is set.
+        assert_eq!(
+            take("203.0.113.9", "173.245.64.1:443"),
+            at("173.245.64.1:443")
+        );
+        assert_eq!(
+            take("203.0.113.9", "198.51.100.8:443"),
+            at("198.51.100.8:443")
+        );
+        assert_eq!(take("203.0.113.9", "127.0.0.1:443"), at("127.0.0.1:443"));
+        // The client is the first untrusted address from the right, not a spoofed leftmost.
+        assert_eq!(
+            take("6.6.6.6, 203.0.113.9, 173.245.48.5", "173.245.49.1:443"),
+            at("203.0.113.9:443")
+        );
+        assert_eq!(
+            take("2001:db8::9, 2400:cb00::1", "173.245.49.1:443"),
+            at("[2001:db8::9]:443")
+        );
+
+        let mapped = prefixes(&["::ffff:10.0.0.0/104", "0.0.0.0/0"]);
+        assert!(within(&mapped[0].0, "10.1.2.3".parse().unwrap()));
+        assert!(!within(&mapped[0].0, "11.1.2.3".parse().unwrap()));
+        assert!(within(&mapped[1].0, "11.1.2.3".parse().unwrap()));
+        assert!(!within(&mapped[1].0, "::1".parse().unwrap()));
     }
 
     #[test]
@@ -808,19 +954,16 @@ mod tests {
         // The common direct-client path: a dual-stack inbound accepts `::ffff:a.b.c.d` and the
         // request carries no `X-Forwarded-For`. `badhttp.SourceAddress` unwraps `RemoteAddr`
         // before the forwarded lookup, so the reported source is IPv4, not IPv6-mapped.
-        let peer: SocketAddr = "[::ffff:127.0.0.1]:1234".parse().unwrap();
+        let peer = at("[::ffff:127.0.0.1]:1234");
 
+        assert_eq!(forwarded_source([], peer, &[]), at("127.0.0.1:1234"));
         assert_eq!(
-            forwarded_source([], peer),
-            "127.0.0.1:1234".parse().unwrap()
+            forwarded_source(["nonsense"], peer, &[]),
+            at("127.0.0.1:1234")
         );
         assert_eq!(
-            forwarded_source(["nonsense"], peer),
-            "127.0.0.1:1234".parse().unwrap()
-        );
-        assert_eq!(
-            forwarded_source(["203.0.113.9"], peer),
-            "203.0.113.9:1234".parse().unwrap()
+            forwarded_source(["203.0.113.9"], peer, &[]),
+            at("203.0.113.9:1234")
         );
     }
 }

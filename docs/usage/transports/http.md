@@ -5,7 +5,8 @@ English | [Русский](../../ru/usage/transports/http.md)
 The V2Ray/sing-box HTTP transport. With TLS it is HTTP/2: each protocol stream is the body of one
 HTTP/2 request (V2Ray `h2`); how streams share sessions is set by `session_mode`. Without TLS it
 is an HTTP/1.1 "camouflage": a request and a `200` answer, then the protocol stream in the same TCP
-connection. Compatible with sing-box `http`.
+connection. Compatible with sing-box `http`. The server allows a client 250 open streams per
+HTTP/2 connection, as Go's HTTP/2 server does.
 
 ## Fields
 
@@ -20,6 +21,7 @@ connection. Compatible with sing-box `http`.
 | `session_mode` | string | `per_shard` | As in [grpc](grpc.md#fields) |
 | `session_per_shard` | bool | `false` | Deprecated: the same as `session_mode: per_shard` |
 | `share_session` | bool | `false` | Deprecated: the same as `session_mode: shared` |
+| `trusted_proxies` | list of addresses and prefixes | loopback | Server: the peers whose `X-Forwarded-For` names the client, see [the source address](README.md#client-address-behind-a-proxy) |
 
 The server accepts both HTTP/1.1 and HTTP/2 (prior knowledge or ALPN `h2`), checks the path, and,
 with `host` set, the host name. A request that does not fit is refused with an error code.

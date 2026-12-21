@@ -3,10 +3,14 @@
 //! `GOAWAY`, the connection breaks, or it sits idle past `idle_timeout`.
 //!
 //! Keep-alive follows x/net's `http2.Transport` as sing-box configures it: a PING goes out after
-//! `keep_alive_period` without activity, and the connection is closed if the pong does not come
-//! back within `idle_timeout` (`PingTimeout`). Closing an idle connection is this crate's own
-//! addition — x/net never does it — but it is what keeps an abandoned pool from holding a socket.
+//! `keep_alive_period` without reading anything, and the connection is closed if the pong does
+//! not come back within `idle_timeout` (`PingTimeout`). Without `keep_alive_period` x/net never
+//! pings, so a connection whose path died silently takes every request until TCP gives up, for
+//! minutes; here a PING then goes out once a request has waited [`UNANSWERED`] with nothing read.
+//! Closing an idle connection is this crate's own addition — x/net never does it — but it is what
+//! keeps an abandoned pool from holding a socket.
 
+use crate::lock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -25,6 +29,35 @@ const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// x/net's default `PingTimeout` when the options name neither `idle_timeout` nor a pong deadline.
 const DEFAULT_PING_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long a request waits with nothing read on its connection before a PING checks the
+/// connection, when the options name no `keep_alive_period`.
+pub const UNANSWERED: Duration = Duration::from_secs(15);
+
+/// When the connection last read anything, and since when a request has waited without it.
+#[derive(Clone, Copy, Debug)]
+struct Reads {
+    last: tokio::time::Instant,
+    unanswered: Option<tokio::time::Instant>,
+}
+
+impl Reads {
+    /// When the keep-alive task pings next: `period` after the last read with a period set, else
+    /// [`UNANSWERED`] after a request found nothing coming; `None` while there is nothing to wait
+    /// for.
+    fn due(&self, period: Option<Duration>) -> Option<tokio::time::Instant> {
+        match period {
+            Some(period) => Some(self.last + period),
+            None => self.unanswered.map(|since| since + UNANSWERED),
+        }
+    }
+}
+
+type SharedReads = Arc<Mutex<Reads>>;
+
+fn reads(shared: &SharedReads) -> std::sync::MutexGuard<'_, Reads> {
+    lock(shared)
+}
 
 /// One HTTP/2 connection and what keeps it running.
 pub struct Conn {
@@ -49,6 +82,7 @@ pub struct Conn {
     /// The task driving the connection, ended when the connection closes before the server
     /// does.
     task: Mutex<Option<JoinHandle<()>>>,
+    reads: SharedReads,
 }
 
 impl Conn {
@@ -57,11 +91,7 @@ impl Conn {
     }
 
     pub fn sender(&self) -> Result<SendRequest, Error> {
-        self.sender
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-            .ok_or_else(closed)
+        lock(&self.sender).clone().ok_or_else(closed)
     }
 
     /// Waits until the server's `MAX_CONCURRENT_STREAMS` allows another stream.
@@ -78,6 +108,9 @@ impl Conn {
         request: &Fields,
         end_of_stream: bool,
     ) -> Result<(ours_h2::ResponseFuture, ours_h2::Stream), Error> {
+        reads(&self.reads)
+            .unanswered
+            .get_or_insert_with(tokio::time::Instant::now);
         self.events.send_modify(|events| *events += 1);
         self.sender()?
             .send_request(request, end_of_stream)
@@ -85,16 +118,10 @@ impl Conn {
     }
 
     fn goaway_reason(&self) -> Option<Reason> {
-        let sender = self
-            .sender
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        let sender = lock(&self.sender)
             .as_ref()
             .and_then(SendRequest::goaway_reason);
-        sender.or(*self
-            .goaway
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()))
+        sender.or(*lock(&self.goaway))
     }
 
     /// What a failure on this connection means to the caller: a server that sent GOAWAY with
@@ -109,10 +136,7 @@ impl Conn {
     /// Counts a stream as open until the returned slot is dropped, unless the connection closed
     /// first: a request that loses the race opens another connection instead of using a dead one.
     pub fn try_slot(self: &Arc<Self>) -> Option<Slot> {
-        let _gate = self
-            .gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _gate = lock(&self.gate);
         if self.is_closed() {
             return None;
         }
@@ -143,15 +167,9 @@ impl Conn {
     /// one as it gets: no new streams, and the socket closes when the last one ends.
     fn retire(self: &Arc<Self>) {
         {
-            let _gate = self
-                .gate
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _gate = lock(&self.gate);
             self.closed.store(true, Ordering::Release);
-            self.sender
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
+            lock(&self.sender).take();
             self.close_streams();
         }
         // Out of the gate: waking a waiter must not run its continuation under the lock.
@@ -180,18 +198,12 @@ impl Conn {
     /// Closes the connection only if no stream is open, under the gate [`Conn::try_slot`] takes:
     /// a request that took the connection first is not cut.
     fn close_if_idle(&self) -> bool {
-        let _gate = self
-            .gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _gate = lock(&self.gate);
         if self.closed.load(Ordering::Acquire) || self.streams.load(Ordering::Acquire) != 0 {
             return false;
         }
         self.closed.store(true, Ordering::Release);
-        self.sender
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        lock(&self.sender).take();
         self.close_streams();
         self.abort_task();
         true
@@ -199,15 +211,9 @@ impl Conn {
 
     /// Closes the connection, cutting the streams still open.
     fn close(&self) {
-        let _gate = self
-            .gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _gate = lock(&self.gate);
         self.closed.store(true, Ordering::Release);
-        self.sender
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        lock(&self.sender).take();
         self.close_streams();
         self.abort_task();
     }
@@ -221,11 +227,7 @@ impl Conn {
     }
 
     fn abort_task(&self) {
-        let task = self
-            .task
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let task = lock(&self.task).take();
         if let Some(task) = task {
             task.abort();
         }
@@ -294,10 +296,7 @@ impl Pool {
         }
         let conn = self.connect().await?;
         let existing = {
-            let mut current = self
-                .current
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut current = lock(&self.current);
             match current.as_ref().filter(|existing| !existing.is_closed()) {
                 // Another request opened one first; use that one and let this go.
                 Some(existing) => Some(Arc::clone(existing)),
@@ -323,10 +322,7 @@ impl Pool {
     }
 
     fn take_existing(&self) -> Option<(Arc<Conn>, Slot)> {
-        let mut current = self
-            .current
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut current = lock(&self.current);
         let conn = current.as_ref()?;
         if conn.is_closed() {
             current.take();
@@ -356,7 +352,17 @@ impl Pool {
         if let Some(max) = max_streams {
             config.max_concurrent_streams = max;
         }
-        let (sender, connection) = ours_h2::client::handshake(H2Io(connected.io), config);
+        let read = Arc::new(Mutex::new(Reads {
+            last: tokio::time::Instant::now(),
+            unanswered: None,
+        }));
+        let (sender, connection) = ours_h2::client::handshake(
+            H2Io {
+                io: connected.io,
+                reads: Arc::clone(&read),
+            },
+            config,
+        );
         let keep_alive = self.settings.keep_alive_period;
         let ping_timeout = self.settings.idle_timeout.unwrap_or(DEFAULT_PING_TIMEOUT);
         let conn = Arc::new(Conn {
@@ -369,26 +375,19 @@ impl Pool {
             streams_allowed: max_streams.map(|max| Arc::new(Semaphore::new(max as usize))),
             idle: self.settings.idle_timeout.unwrap_or(DEFAULT_IDLE_TIMEOUT),
             task: Mutex::new(None),
+            reads: read,
         });
-        if let Some(period) = keep_alive {
-            start_keep_alive(Arc::downgrade(&conn), period, ping_timeout);
-        }
+        start_keep_alive(Arc::downgrade(&conn), keep_alive, ping_timeout);
         let driven = Arc::downgrade(&conn);
         let task = tokio::spawn(async move {
             let _outcome = connection.await;
             if let Some(conn) = driven.upgrade() {
                 let reason = conn.goaway_reason();
-                *conn
-                    .goaway
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = reason;
+                *lock(&conn.goaway) = reason;
                 conn.close();
             }
         });
-        *conn
-            .task
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(task);
+        *lock(&conn.task) = Some(task);
         start_idle(Arc::downgrade(&conn));
         Ok(conn)
     }
@@ -396,20 +395,14 @@ impl Pool {
     /// Whether the pool's connection closed, so the client may drop its entry. A pool that has
     /// not dialled yet is not closed.
     pub fn is_closed(&self) -> bool {
-        self.current
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.current)
             .as_ref()
             .is_some_and(|conn| conn.is_closed())
     }
 
     /// Forgets the connection without cutting it: its streams, if any, read on to their end.
     pub fn retire(&self) {
-        let conn = self
-            .current
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let conn = lock(&self.current).take();
         if let Some(conn) = conn {
             conn.retire();
         }
@@ -431,27 +424,34 @@ impl Drop for Pool {
     }
 }
 
-/// Pings after `period` without a request starting or a stream ending, and closes the
-/// connection when no pong comes back within `ping_timeout` (`ReadIdleTimeout`/`PingTimeout` in
-/// x/net). Only those events reset the wait: a long stream that keeps arriving is still pinged,
-/// because this crate has no frame-level read hook to tell it apart from a silent one.
-fn start_keep_alive(conn: Weak<Conn>, period: Duration, ping_timeout: Duration) {
+/// Pings when [`Reads::due`] says so, and closes the connection when no pong comes back within
+/// `ping_timeout` (`ReadIdleTimeout`/`PingTimeout` in x/net).
+fn start_keep_alive(conn: Weak<Conn>, period: Option<Duration>, ping_timeout: Duration) {
     tokio::spawn(async move {
         loop {
             let Some(current) = conn.upgrade() else {
                 return;
             };
             let mut events = current.events.subscribe();
-            let idled = tokio::select! {
-                changed = events.changed() => {
-                    let _ = changed;
-                    false
+            let due = reads(&current.reads).due(period);
+            drop(current);
+            match due {
+                // A request that starts wakes the wait.
+                None => {
+                    if events.changed().await.is_err() {
+                        return;
+                    }
+                    continue;
                 }
-                _ = tokio::time::sleep(period) => true,
-            };
-            if !idled {
-                continue;
+                Some(due) if due > tokio::time::Instant::now() => {
+                    tokio::time::sleep_until(due).await;
+                    continue;
+                }
+                Some(_) => {}
             }
+            let Some(current) = conn.upgrade() else {
+                return;
+            };
             let Ok(sender) = current.sender() else {
                 return;
             };
@@ -461,6 +461,7 @@ fn start_keep_alive(conn: Weak<Conn>, period: Duration, ping_timeout: Duration) 
             )
             .await
             {
+                // The pong was read, which moved `due` on.
                 Ok(Ok(_)) => {}
                 _ => {
                     current.close();
@@ -503,8 +504,11 @@ fn start_idle(conn: Weak<Conn>) {
     });
 }
 
-/// The secured stream as ours-h2 takes it.
-struct H2Io(Box<dyn crate::Io>);
+/// The secured stream as ours-h2 takes it, noting when it reads.
+struct H2Io {
+    io: Box<dyn crate::Io>,
+    reads: SharedReads,
+}
 
 impl tokio::io::AsyncRead for H2Io {
     fn poll_read(
@@ -512,7 +516,15 @@ impl tokio::io::AsyncRead for H2Io {
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_read(cx, buf)
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        let result = std::pin::Pin::new(&mut this.io).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            let mut reads = reads(&this.reads);
+            reads.last = tokio::time::Instant::now();
+            reads.unanswered = None;
+        }
+        result
     }
 }
 
@@ -522,7 +534,7 @@ impl tokio::io::AsyncWrite for H2Io {
         cx: &mut std::task::Context<'_>,
         data: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_write(cx, data)
+        std::pin::Pin::new(&mut self.get_mut().io).poll_write(cx, data)
     }
 
     fn poll_write_vectored(
@@ -530,26 +542,49 @@ impl tokio::io::AsyncWrite for H2Io {
         cx: &mut std::task::Context<'_>,
         bufs: &[std::io::IoSlice<'_>],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_write_vectored(cx, bufs)
+        std::pin::Pin::new(&mut self.get_mut().io).poll_write_vectored(cx, bufs)
     }
 
     fn is_write_vectored(&self) -> bool {
-        self.0.is_write_vectored()
+        self.io.is_write_vectored()
     }
 
     fn poll_flush(
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_flush(cx)
+        std::pin::Pin::new(&mut self.get_mut().io).poll_flush(cx)
     }
 
     fn poll_shutdown(
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_shutdown(cx)
+        std::pin::Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
     }
 }
 
 impl ours_h2::Io for H2Io {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ping_is_due_by_reads() {
+        let now = tokio::time::Instant::now();
+        let second = Duration::from_secs(1);
+        let idle = Reads {
+            last: now,
+            unanswered: None,
+        };
+        assert_eq!(idle.due(None), None, "nothing waits: no ping by default");
+        assert_eq!(idle.due(Some(second)), Some(now + second));
+        let waiting = Reads {
+            last: now,
+            unanswered: Some(now + second),
+        };
+        assert_eq!(waiting.due(None), Some(now + second + UNANSWERED));
+        assert_eq!(waiting.due(Some(second)), Some(now + second));
+    }
+}

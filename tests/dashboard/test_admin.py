@@ -288,9 +288,10 @@ class Dashboard(unittest.TestCase):
             if 'external change' in self.state()['source']: break
             time.sleep(.05)
         else: self.fail('signal reload was not reflected in dashboard')
+        self.path.chmod(0o640)
         self.assertEqual(self.post('save')[0], 200)
         self.assertEqual(self.path.read_text(), self.state()['source'])
-        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
 
     def test_09_event_history_and_exportable_unexposed_values(self):
         state = self.state(); self.assertLessEqual(len(state['events']), 256)

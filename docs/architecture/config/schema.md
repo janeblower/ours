@@ -61,7 +61,7 @@ modules add: the router inserts into `match` the conditions from the `conditions
 | `object(props)` | a map with these keys and only them (`additionalProperties: false`), `null` is allowed (`key:` without a value) |
 | `block(names)`, `with(names, blocks)` | leaf fields `any()` + nested blocks |
 | `fields_of::<T>(without)`, `table_names` | field names from the `Fields` table of an options type |
-| `renamed(names, renames)` | native names (`bind_interface` → `interface`, `server_name` → `sni`) |
+| `sorted(names)` | a block's own fields, sorted, without duplicates |
 | `inbound::<T>()`, `outbound::<T>()`, `listener(table)` | a protocol block as `listener`/`dialer` sees it: without `listen_port`/`server_port`, the `dial` fields, the shared blocks; `udp_over_tcp` is a block |
 | `map_of`, `list_of`, `one_of`, `string`, `strings`, `any`, `reference` | common constructs |
 | `condition`, `rule`, `conditions` | `match` (rule fields + module conditions + `any`/`all`/`not`), a `match`/`do`/`to` rule |

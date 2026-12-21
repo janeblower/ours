@@ -56,9 +56,7 @@ pub fn build(
     cx: &Context<'_>,
 ) -> Result<Arc<dyn Outbound>, String> {
     let version = Version::parse(&options.version.0)?;
-    let uot = options
-        .udp_over_tcp
-        .as_ref()
+    let uot = Some(&options.udp_over_tcp)
         .filter(|option| option.enabled)
         .map(|option| option.version);
     if uot.is_some_and(|version| version > 2) {

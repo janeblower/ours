@@ -1031,3 +1031,228 @@ async fn trailers_end_a_side_and_reach_the_peer() {
         .unwrap();
     serving.await.unwrap();
 }
+
+/// A peer that sends frames the server answers with RST_STREAM and never reads: the replies
+/// queued while the server's writes stall stay bounded, and the connection ends with
+/// ENHANCE_YOUR_CALM.
+#[tokio::test]
+async fn a_peer_that_does_not_read_its_resets_is_cut_off() {
+    type FrameFor = fn(u32) -> Vec<u8>;
+    let cases: [(&str, FrameFor); 2] = [
+        ("PRIORITY of length 0", |_| {
+            let mut out = Vec::new();
+            put_frame(&mut out, frame::PRIORITY, 0, 1, &[]);
+            out
+        }),
+        ("HEADERS that are no request", |index| {
+            let mut out = Vec::new();
+            put_frame(
+                &mut out,
+                frame::HEADERS,
+                frame::END_HEADERS | frame::END_STREAM,
+                2 * index + 1,
+                &[],
+            );
+            out
+        }),
+    ];
+    const FRAMES: u32 = 100_000;
+    for (case, frame_for) in cases {
+        let (mut c, s) = tokio::io::duplex(4096);
+        tokio::spawn(async move {
+            let mut connection = server::handshake(s, Config::default());
+            while connection.accept().await.is_some() {}
+        });
+        let mut flood = frame::PREFACE.to_vec();
+        put_frame(&mut flood, frame::SETTINGS, 0, 0, &[]);
+        for index in 0..FRAMES {
+            flood.extend_from_slice(&frame_for(index));
+        }
+        // The server stops reading once it gives up on the peer.
+        for chunk in flood.chunks(4096) {
+            let write = c.write_all(chunk);
+            if tokio::time::timeout(Duration::from_millis(500), write)
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        let mut resets = 0;
+        let goaway = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let mut head = [0; HEADER_LEN];
+                c.read_exact(&mut head).await.ok()?;
+                let head = Head::parse(&head);
+                let mut payload = vec![0; head.len as usize];
+                c.read_exact(&mut payload).await.ok()?;
+                match head.kind {
+                    frame::RST_STREAM => resets += 1,
+                    frame::GOAWAY => return frame::goaway(&payload).ok().map(|(_, r)| r),
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        assert_eq!(
+            goaway,
+            Ok(Some(Reason::ENHANCE_YOUR_CALM)),
+            "{case}: after {resets} RST_STREAM"
+        );
+        assert!(
+            resets <= 3 * 4096,
+            "{case}: {resets} RST_STREAM queued for {FRAMES} frames"
+        );
+    }
+}
+
+/// A peer that sends requests the application answers at once (a wrong path's 404) and never
+/// reads: the server stops reading it rather than queue answers without end.
+#[tokio::test]
+async fn answers_to_a_peer_that_does_not_read_stay_bounded() {
+    const FRAMES: u32 = 100_000;
+    let (mut c, s) = tokio::io::duplex(4096);
+    // No stream is refused for the limit: only the answers are in question.
+    let config = Config {
+        max_concurrent_streams: FRAMES,
+        ..Config::default()
+    };
+    let serving = tokio::spawn(async move {
+        let mut connection = server::handshake(s, config);
+        while let Some(Ok((_, mut send))) = connection.accept().await {
+            let _ = send.send_response(
+                &Fields::new()
+                    .with(":status", "404")
+                    .with("content-length", "0"),
+                true,
+            );
+        }
+    });
+    let mut flood = frame::PREFACE.to_vec();
+    put_frame(&mut flood, frame::SETTINGS, 0, 0, &[]);
+    // GET https / with :authority "a", not indexed.
+    let block = [0x82, 0x87, 0x84, 0x01, 0x01, b'a'];
+    for index in 0..FRAMES {
+        put_frame(
+            &mut flood,
+            frame::HEADERS,
+            frame::END_HEADERS | frame::END_STREAM,
+            2 * index + 1,
+            &block,
+        );
+    }
+    let mut written = 0;
+    for chunk in flood.chunks(4096) {
+        let write = c.write_all(chunk);
+        if tokio::time::timeout(Duration::from_millis(500), write)
+            .await
+            .is_err()
+        {
+            break;
+        }
+        written += chunk.len();
+    }
+    assert!(
+        written < flood.len(),
+        "the server read all {FRAMES} requests"
+    );
+    let mut answers = 0;
+    let mut head = [0; HEADER_LEN];
+    while let Ok(Ok(_)) =
+        tokio::time::timeout(Duration::from_millis(500), c.read_exact(&mut head)).await
+    {
+        let head = Head::parse(&head);
+        let mut payload = vec![0; head.len as usize];
+        c.read_exact(&mut payload).await.unwrap();
+        if head.kind == frame::HEADERS {
+            answers += 1;
+        }
+    }
+    serving.abort();
+    assert!(
+        answers <= 2 * 4096 + 1024,
+        "{answers} answers queued for {written} bytes of requests"
+    );
+}
+
+async fn read_frame(c: &mut TcpStream) -> RawFrame {
+    let mut head = [0; HEADER_LEN];
+    c.read_exact(&mut head).await.unwrap();
+    let head = Head::parse(&head);
+    let mut payload = vec![0; head.len as usize];
+    c.read_exact(&mut payload).await.unwrap();
+    (head.kind, head.flags, head.stream, payload)
+}
+
+/// With a window estimate the server sends what grpc-go v1.84 does, frame for frame: nothing
+/// but the ACK at the start, the connection's window back on receipt with a quarter used, a
+/// BDP PING on the first DATA, and on its ACK twice the sample as both windows.
+#[tokio::test]
+async fn a_window_estimate_grows_the_windows_as_grpc_go_does() {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let (mut c, s) = tcp_pair().await;
+        tokio::spawn(async move {
+            let config = Config {
+                settings_written: true,
+                estimate_window: true,
+                max_frame_size: 16384,
+                ..Config::default()
+            };
+            let mut connection = server::handshake(s, config);
+            let mut held = Vec::new();
+            while let Some(Ok((_, stream))) = connection.accept().await {
+                held.push(stream);
+            }
+        });
+        let mut out = frame::PREFACE.to_vec();
+        put_frame(&mut out, frame::SETTINGS, 0, 0, &[]);
+        put_frame(&mut out, frame::SETTINGS, frame::ACK, 0, &[]);
+        c.write_all(&out).await.unwrap();
+        assert_eq!(
+            read_frame(&mut c).await,
+            (frame::SETTINGS, frame::ACK, 0, vec![])
+        );
+        let mut out = Vec::new();
+        put_frame(
+            &mut out,
+            frame::HEADERS,
+            frame::END_HEADERS,
+            1,
+            &request_block("/svc/Tun", &[]),
+        );
+        for _ in 0..4 {
+            put_frame(&mut out, frame::DATA, 0, 1, &[0; 15000]);
+        }
+        c.write_all(&out).await.unwrap();
+        let bdp_ping = vec![2, 4, 16, 16, 9, 14, 7, 7];
+        let update = |n: u32| (frame::WINDOW_UPDATE, 0, 0, n.to_be_bytes().to_vec());
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            got.push(read_frame(&mut c).await);
+        }
+        assert_eq!(
+            got,
+            [
+                update(15000),
+                (frame::PING, 0, 0, bdp_ping.clone()),
+                update(30000)
+            ]
+        );
+        let mut out = Vec::new();
+        put_frame(&mut out, frame::PING, frame::ACK, 0, &bdp_ping);
+        c.write_all(&out).await.unwrap();
+        let mut got = Vec::new();
+        for _ in 0..2 {
+            got.push(read_frame(&mut c).await);
+        }
+        assert_eq!(
+            got,
+            [
+                update(54465),
+                (frame::SETTINGS, 0, 0, vec![0, 4, 0, 1, 0xd4, 0xc0])
+            ]
+        );
+    })
+    .await
+    .unwrap();
+}

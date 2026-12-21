@@ -1,15 +1,12 @@
 //! What goes on the wire (`sing-quic/hysteria2/internal/protocol` and `packet.go`): the fields
 //! of the authentication request, a TCP stream's request and response, and a UDP message.
 
-use std::borrow::Cow;
 use std::io;
-use std::time::Instant;
 
 use getrandom::SysRng;
 use ours_api::Destination;
 use ours_quinn_ext::varint;
 use ours_wire::addr::text;
-use ours_wire::frag::{self, Fragment};
 use ours_wire::varint::quic;
 use rand_core::{Rng, UnwrapErr};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -127,35 +124,35 @@ pub async fn read_tcp_response<R: AsyncRead + Unpin>(stream: &mut R) -> io::Resu
     }
 }
 
-/// A UDP packet or a fragment of one.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Message {
-    pub session: u32,
-    pub packet: u16,
-    pub fragment: u8,
-    pub fragments: u8,
-    pub destination: String,
-    pub data: Vec<u8>,
-}
+pub use ours_quic::udp::Message;
 
-impl Message {
-    fn header_size(&self) -> usize {
-        MESSAGE_HEADER + if self.destination.len() < 64 { 1 } else { 2 } + self.destination.len()
+/// A UDP message in a datagram: session, packet, fragment and fragment count, then the
+/// address as text.
+pub struct Codec;
+
+impl ours_quic::udp::Codec for Codec {
+    const MAX_PACKET: usize = MAX_UDP;
+
+    fn encode(message: &Message<&[u8]>) -> io::Result<Vec<u8>> {
+        let destination = message
+            .destination
+            .as_ref()
+            .map(|destination| destination.address().to_string())
+            .unwrap_or_default();
+        let mut bytes =
+            Vec::with_capacity(MESSAGE_HEADER + 2 + destination.len() + message.data.len());
+        bytes.extend_from_slice(&message.session.to_be_bytes());
+        bytes.extend_from_slice(&message.packet.to_be_bytes());
+        bytes.push(message.fragment);
+        bytes.push(message.fragments);
+        quic::put(&mut bytes, destination.len() as u64);
+        bytes.extend_from_slice(destination.as_bytes());
+        bytes.extend_from_slice(message.data);
+        Ok(bytes)
     }
 
-    pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.header_size() + self.data.len());
-        bytes.extend_from_slice(&self.session.to_be_bytes());
-        bytes.extend_from_slice(&self.packet.to_be_bytes());
-        bytes.push(self.fragment);
-        bytes.push(self.fragments);
-        quic::put(&mut bytes, self.destination.len() as u64);
-        bytes.extend_from_slice(self.destination.as_bytes());
-        bytes.extend_from_slice(&self.data);
-        bytes
-    }
-
-    pub fn decode(bytes: &[u8]) -> io::Result<Message> {
+    /// An address that names no destination leaves the message without one.
+    fn decode(bytes: &[u8]) -> io::Result<Option<Message>> {
         let short = || invalid("truncated UDP message");
         let header = bytes.get(..MESSAGE_HEADER).ok_or_else(short)?;
         let (length, used) = quic::get(&bytes[MESSAGE_HEADER..]).ok_or_else(short)?;
@@ -163,88 +160,23 @@ impl Message {
             return Err(invalid("invalid address length"));
         }
         let at = MESSAGE_HEADER + used;
-        let destination = bytes.get(at..at + length as usize).ok_or_else(short)?;
-        Ok(Message {
+        let address = bytes.get(at..at + length as usize).ok_or_else(short)?;
+        let address = std::str::from_utf8(address).map_err(|_| invalid("address is not UTF-8"))?;
+        Ok(Some(Message {
             session: u32::from_be_bytes([header[0], header[1], header[2], header[3]]),
             packet: u16::from_be_bytes([header[4], header[5]]),
             fragment: header[6],
             fragments: header[7],
-            destination: String::from_utf8(destination.to_vec())
-                .map_err(|_| invalid("address is not UTF-8"))?,
+            destination: destination(address).ok(),
             data: bytes[at + length as usize..].to_vec(),
-        })
-    }
-
-    /// This message as messages of at most `limit` bytes each: itself when it fits.
-    pub fn split(self, limit: usize) -> Vec<Message> {
-        if let Some(fragments) = self.fragments(limit) {
-            return fragments.collect();
-        }
-        vec![self]
-    }
-
-    /// Borrows an intact message and builds fragments only as the sender needs them.
-    pub(crate) fn datagrams(&self, limit: usize) -> impl Iterator<Item = Cow<'_, Self>> {
-        let fragments = self.fragments(limit);
-        let whole = fragments.is_none().then_some(self);
-        whole
-            .into_iter()
-            .map(Cow::Borrowed)
-            .chain(fragments.into_iter().flatten().map(Cow::Owned))
-    }
-
-    fn fragments(&self, limit: usize) -> Option<impl Iterator<Item = Self> + '_> {
-        let pieces = frag::pieces(&self.data, self.header_size(), limit)?;
-        Some(pieces.map(move |piece| Message {
-            session: self.session,
-            packet: self.packet,
-            fragment: piece.index,
-            fragments: piece.count,
-            destination: self.destination.clone(),
-            data: piece.data.to_vec(),
         }))
-    }
-}
-
-/// Puts fragments back together. A packet whose fragments stop arriving is forgotten.
-pub struct Defragger(frag::Defragger<u16, String>);
-
-impl Default for Defragger {
-    fn default() -> Self {
-        Defragger(frag::Defragger::new(frag::HYSTERIA2))
-    }
-}
-
-impl Defragger {
-    /// The packet `message` completes, if it does.
-    pub fn feed(&mut self, message: Message) -> Option<Message> {
-        if message.fragments <= 1 {
-            return Some(message);
-        }
-        let (session, packet) = (message.session, message.packet);
-        let (destination, data) = self.0.feed(
-            Instant::now(),
-            packet,
-            Fragment {
-                index: message.fragment,
-                count: message.fragments,
-                meta: message.destination,
-                data: message.data,
-            },
-        )?;
-        Some(Message {
-            session,
-            packet,
-            fragment: 0,
-            fragments: 1,
-            destination,
-            data,
-        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use ours_quic::udp::{Codec as _, Defragger, split};
+
     use super::*;
 
     #[allow(dead_code, reason = "only the text vectors are read here")]
@@ -313,13 +245,12 @@ mod tests {
             packet: 3,
             fragment: 1,
             fragments: 3,
-            destination: "example.com:53".into(),
-            data: b"payload".to_vec(),
+            destination: destination("example.com:53").ok(),
+            data: &b"payload"[..],
         };
         let mut defragger = Defragger::default();
-        ours_testkit::hostile_inputs(&message.encode(), |bytes| {
-            if let Ok(message) = Message::decode(bytes) {
-                let _ = destination(&message.destination);
+        ours_testkit::hostile_inputs(&Codec::encode(&message).unwrap(), |bytes| {
+            if let Ok(Some(message)) = Codec::decode(bytes) {
                 defragger.feed(message);
             }
         });
@@ -374,24 +305,21 @@ mod tests {
             packet: 3,
             fragment: 0,
             fragments: 1,
-            destination: "192.0.2.1:53".into(),
+            destination: destination("192.0.2.1:53").ok(),
             data: (0..3000u32).map(|i| i as u8).collect(),
         };
-        assert_eq!(Message::decode(&message.encode()).unwrap(), message);
-        let mut fragments = message.clone().split(1197);
+        let encoded = split::<Codec>(&message, 4096).unwrap();
+        assert_eq!(encoded.len(), 1);
+        assert_eq!(Codec::decode(&encoded[0]).unwrap(), Some(message.clone()));
+        let mut fragments = split::<Codec>(&message, 1197).unwrap();
         assert_eq!(fragments.len(), 3);
-        assert!(
-            fragments
-                .iter()
-                .all(|fragment| fragment.encode().len() <= 1197)
-        );
+        assert!(fragments.iter().all(|fragment| fragment.len() <= 1197));
         fragments.reverse();
         let mut defragger = Defragger::default();
         let mut whole = None;
         for fragment in fragments {
-            whole = defragger.feed(Message::decode(&fragment.encode()).unwrap());
+            whole = defragger.feed(Codec::decode(&fragment).unwrap().unwrap());
         }
         assert_eq!(whole.unwrap(), message);
-        assert_eq!(message.clone().split(4096), [message]);
     }
 }

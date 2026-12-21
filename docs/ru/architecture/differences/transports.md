@@ -10,10 +10,11 @@
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
 | `quic` (V2Ray QUIC transport) | **нет** | вида `transport.quic` нет; расширение `quic` в `modules/transports/transport` — диалер XHTTP поверх HTTP/3, а не V2Ray QUIC transport; в подписках — `unsupported QUIC transport` (`modules/config/subscriptions/src/links.rs`) | редко нужно: в Xray удалён, в подписках редок |
-| `grpc` | есть: поверх своего h2, с `grpc-status` в трейлерах и ответами grpc-go на чужие запросы; свой предел длины сообщения (16 МиБ); клиент шлёт `User-Agent: grpc-go/1.48.0` | `modules/transports/grpc`, `crates/proto/src/h2/grpc.rs` | — |
+| `grpc` | есть: поверх своего h2, с `grpc-status` в трейлерах и ответами grpc-go на чужие запросы; при приёме — SETTINGS grpc-go (`MAX_FRAME_SIZE` 16384) до чтения чего-либо, на приветствие не HTTP/2 — закрытие; других SETTINGS при открытии нет: окна, как у grpc-go, начинаются с 64 КиБ и растут по оценке BDP (PING, затем `WINDOW_UPDATE` соединения и SETTINGS `INITIAL_WINDOW_SIZE`, до 16 МиБ); предел потоков, как у grpc-go, не объявляется: сверх 250 открытых новый поток отвергается `REFUSED_STREAM`; под TLS (не REALITY) у `trojan` и `vless` соединение, не согласовавшее ALPN, закрывается без единого байта, как у grpc-go; свой предел длины сообщения (16 МиБ); клиент шлёт `User-Agent: grpc-go/1.48.0` | `modules/transports/grpc`, `crates/proto/src/h2/grpc.rs` | — |
 | `grpc` клиент: сжатие своих сообщений, `multiMode` | **нет**: принимаем сжатые gzip и `TunMulti`, сами шлём несжатые в `Tun` | `crates/proto/src/h2/grpc.rs` | редко нужно |
 | `http` | есть (h2 с TLS, h1 без) | `modules/transports/http` | — |
 | `ws` (с early data), `httpupgrade` | есть | `modules/transports/ws`, `httpupgrade` | — |
+| `X-Forwarded-For` на серверах `ws`, `http`, `grpc`, `httpupgrade` и `xhttp` | **иначе**: источником считается только от пира из `trusted_proxies` (при пустом списке — от loopback), и берётся самый правый недоверенный адрес, а не самый левый; sing-box берёт самый левый от любого клиента, и тот сам выбирает адрес, который видят правила `source_ip_cidr` и журнал. `sockopt.trustedXForwardedFor` у Xray — список имён заголовков, при наличии которых он берёт самый левый адрес, кто бы их ни прислал | `crates/transport-api/src/lib.rs` (`forwarded_source`) | — |
 | `User-Agent` клиентов `ws` и `httpupgrade` | **иначе**: под `utls` — браузера того же отпечатка и версии (`random`/`randomized` — выбранного), без `utls` — `Go-http-client/1.1`, как у sing-box; sing-box шлёт Go-шный и с отпечатком Chrome. Прочих браузерных заголовков (`Origin`, `Accept-Language`, `Sec-WebSocket-Extensions`) нет, порядок — Go | `libs/tls13/src/presets.rs` (`user_agent`), `Setup::browser` | — |
 | `path` у `ws` и `httpupgrade`, `host` у `httpupgrade` | **иначе**: `path` — сам путь с обеих сторон: клиент экранирует каждый байт, которому это нужно, в том числе `%`, как клиент `httpupgrade` Xray; сервер раскодирует путь запроса и сравнивает, как серверы обоих эталонов. Клиент sing-box считает `path` уже экранированным: `/a%20b` он шлёт как есть, ours — как `/a%2520b`. С early data в пути сервер сравнивает экранированный путь (sing-box сравнивает как написан и отказывает пути, которому нужно экранирование). `host` вне видимого ASCII — ошибка конфигурации: клиент Go шлёт IDN в punycode, сервер Go отказывает остальным | `crates/proto/src/http1.rs` (`escape_path`, `path`), `modules/transports/{ws,httpupgrade}` | — |
 
@@ -23,7 +24,13 @@
 |---|---|---|---|
 | Ответы сервера на чужие запросы (другой путь, хост, метод, не HTTP) | **есть**: как у Go `net/http` эталона: стандартная фраза, `Date`, `Content-Length: 0`, соединение остаётся для следующего запроса; на пути `ws` — тексты gobwas/ws | `crates/proto/src/http1.rs` (`serve`, `refuse`) | — |
 | То же: тело отказанного запроса | **иначе**: `chunked` и тело больше 256 КиБ закрывают соединение (`Connection: close`); Go пропускает до 256 КиБ и `chunked` | там же | редко нужно |
-| То же: голова длиннее 64 КиБ, строки с одним `\n` | **иначе**: соединение закрывается молча; Go отвечает `431` и принимает `\n` | там же | редко нужно |
+| То же: голова длиннее 64 КиБ | **иначе**: соединение закрывается молча; Go отвечает `431` | там же | редко нужно |
+| То же: строки, кончающиеся одним `\n` | **иначе**: ответа нет, голова ждёт `\r\n\r\n` до срока рукопожатия; Go принимает `\n` и отвечает | там же | редко нужно |
+| То же: `HEAD` | **иначе**: в ответе `Content-Length: 0`; Go его не шлёт | там же | не доделано |
+| То же: цель запроса не путь (`OPTIONS *`, `GET http://host/`, `CONNECT host:443`) | **иначе**: `400` и закрытие соединения; Go отвечает на `OPTIONS *` `200`, на остальные `404`, соединение остаётся | там же | не доделано |
+| То же: версия кроме `HTTP/1.0` и `HTTP/1.1` | **иначе**: `400` и закрытие соединения; Go отвечает на `HTTP/1.x` `404`, на `HTTP/2.0` (`PRI *`) `404` с `Connection: close`, на более высокую `505` | там же | не доделано |
+| То же: `Expect: 100-continue` без тела | **иначе**: без `Connection: close`; Go его добавляет | там же | не доделано |
+| То же: `Transfer-Encoding` кроме `chunked` | **иначе**: `404` и `Connection: close`; Go отвечает `501 Not Implemented` | там же | не доделано |
 | То же в HTTP/2 | **иначе**: поля как у Go (`content-length`, `date`); кодирование HPACK (индексация, Huffman) — своё | `modules/transports/http`, `xhttp` | редко нужно |
 
 ## Транспорты Xray
@@ -48,4 +55,5 @@
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
 | `smux`, `yamux`, `h2mux` | есть | `modules/protocols/mux` | — |
+| Полузакрытие в `smux` и `anytls` | **сверх эталона**: в протоколах его нет, эталон считает FIN концом обоих направлений. Ours шлёт FIN при закрытии записи и читает дальше, а после FIN собеседника продолжает писать: между двумя концами ours каждое направление идёт после конца другого; с эталоном второе направление кончается, как раньше | `modules/protocols/mux/src/smux.rs`, `modules/protocols/anytls/src/session.rs` | — |
 | `mux` у vmess | **нет** | см. [protocols.md](protocols.md) | не доделано: вместе с vmess |

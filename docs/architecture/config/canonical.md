@@ -73,7 +73,7 @@ Separately from the fingerprint, the kernel decides whether a new inbound can ta
 (`replaced_by` in `instance.rs`). It does not read the canonical form for that: it compares what the
 inbounds report, `Inbound::socket_identity` and `Inbound::udp_listener_fragmentation`. A listening
 inbound builds its identity from `ListenOptions::socket_identity` (`listen`, `listen_port`,
-`bind_interface`, `routing_mark`, `reuse_addr`, `netns`).
+and the `listener` block's `interface`, `fwmark`, `reuse_addr`, `netns`).
 
 ## `ours_config::defaults`
 

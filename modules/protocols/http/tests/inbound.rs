@@ -26,7 +26,7 @@ fn registry_inbound(
             ours_proto::http::build_mixed(
                 tag,
                 options,
-                || ours_mod_http::tls(options, blocks, services),
+                || ours_mod_http::tls(blocks, services),
                 None,
                 services,
             )
@@ -331,6 +331,65 @@ async fn authentication_is_required_when_users_are_configured() {
     let mut response = [0u8; 39];
     stream.read_exact(&mut response).await.unwrap();
     assert_eq!(&response, b"HTTP/1.1 200 Connection established\r\n\r\n");
+    pair.instance.close(&pair._runtime).await;
+}
+
+/// A refused request without a body keeps its connection for the retry with credentials; one
+/// with a chunked body, which is not read past, is told the connection closes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_407_keeps_the_connection_it_announces() {
+    let target = echo_server().await;
+    let pair = pair(
+        "http",
+        r#"{"username": "alice", "password": "secret"}"#,
+        false,
+    )
+    .await;
+    let mut stream = TcpStream::connect(("127.0.0.1", pair.port)).await.unwrap();
+    let head = format!(
+        "CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: a\r\n\r\n",
+        target.port()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let refused = b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"proxy\", charset=\"UTF-8\"\r\nContent-Length: 0\r\n\r\n";
+    let mut response = vec![0u8; refused.len()];
+    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&response),
+        String::from_utf8_lossy(refused)
+    );
+    let head = format!(
+        "CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: a\r\nProxy-Authorization: Basic YWxpY2U6c2VjcmV0\r\n\r\n",
+        target.port()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut response = [0u8; 39];
+    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut response))
+        .await
+        .unwrap()
+        .expect("the retry with credentials on the same connection is answered");
+    assert_eq!(&response, b"HTTP/1.1 200 Connection established\r\n\r\n");
+
+    let mut stream = TcpStream::connect(("127.0.0.1", pair.port)).await.unwrap();
+    stream
+        .write_all(
+            b"POST http://a/ HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8_lossy(&response);
+    assert!(
+        text.starts_with("HTTP/1.1 407 ") && text.contains("Connection: close\r\n"),
+        "{text}"
+    );
     pair.instance.close(&pair._runtime).await;
 }
 
@@ -787,7 +846,6 @@ async fn the_inbound_works_over_tls() {
     let certificates = ours_mod_tls::Certificates::new(Some(&store)).unwrap();
     let client = ours_mod_tls::Client::new(
         &ours_tls_options::OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".to_string(),
             ..Default::default()
         },
@@ -845,7 +903,6 @@ async fn the_inbound_honors_kernel_tls_options() {
     let certificates = ours_mod_tls::Certificates::new(Some(&store)).unwrap();
     let client = ours_mod_tls::Client::new(
         &ours_tls_options::OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".to_string(),
             ..Default::default()
         },

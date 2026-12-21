@@ -16,12 +16,12 @@
 - `message` — реэкспорт [`ours-dns-wire`](../libs/dns-wire.md).
 - `options` — секция `dns` в декодированном виде: `DNSOptions`, серверы
   (`DNSServerOptions`, варианты транспортов), правила (`DNSRule`, `DefaultDNSRule`,
-  `LogicalDNSRule`), действия (`DNSRuleAction`…), записи (`DNSRecordOptions`, `DNSRCode`).
-  `options/record.rs` — нужная часть miekg/dns v1.1.72: парсер одной записи zone-файла,
-  `RR.String()`, `UnpackRR`/`PackRR`.
+  `LogicalDNSRule`), действия (`DNSRuleAction`…), `DNSRCode`.
+  `options/record.rs` (фича `records`, для журнала DNS) — нужная часть miekg/dns v1.1.72:
+  `UnpackRR` и `RR.String()`.
 - `rules` — что DNS-правила значат для DNS-роутера: роутер обходит их как sing-box 1.14.4
   (`dns/router.go`), а сами условия матчатся в другом месте за трейтом `Rules`;
-  `Compiler`/`Compile`, `Action`, `RouteOptions`, `LookupOptions`, `Query`, `Responses`.
+  `Compiler`/`Compile`, `Action`, `RouteOptions`, `LookupOptions`, `Query`.
 - `client` — опции запроса, кодирование client subnet (`Subnet`), форматирование записей и
   rcode — независимо от DNS-клиента.
 - `response` — придуманные ответы (`FixedResponse*` из `dns/client.go`): `status`, `addresses`.

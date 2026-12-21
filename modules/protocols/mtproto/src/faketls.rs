@@ -2,6 +2,7 @@
 //! under the secret with the time folded into its last bytes, a ServerHello signed the same way
 //! over the client's random, and then records that only frame what obfuscated2 already encrypts.
 
+use ours_api::lock;
 use std::collections::HashSet;
 use std::io;
 use std::ops::Range;
@@ -164,10 +165,7 @@ impl Seen {
 
     /// Keeps `random`; false if it was kept already.
     pub fn insert(&self, random: [u8; 32]) -> bool {
-        let mut sets = self
-            .sets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut sets = lock(&self.sets);
         if sets.since.elapsed() >= Duration::from_secs(2 * SKEW) {
             sets.previous = std::mem::take(&mut sets.current);
             sets.since = Instant::now();

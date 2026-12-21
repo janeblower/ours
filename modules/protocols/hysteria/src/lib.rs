@@ -86,68 +86,37 @@ fn transport(
     Ok(Arc::new(config))
 }
 
-fn obfs(password: &str) -> Option<Arc<dyn ours_quinn_ext::Obfs>> {
-    (!password.is_empty())
-        .then(|| Arc::new(ours_quinn_ext::XPlus::new(password)) as Arc<dyn ours_quinn_ext::Obfs>)
+fn obfs(options: &options::Obfs) -> Option<Arc<dyn ours_quinn_ext::Obfs>> {
+    (!options.password.is_empty()).then(|| {
+        Arc::new(ours_quinn_ext::XPlus::new(&options.password)) as Arc<dyn ours_quinn_ext::Obfs>
+    })
 }
 
-/// Port hopping: the ports to hop over and how often.
+/// The `hop` block's members and sing-box's flat names of them.
 const HOP: &[(&str, &str)] = &[("ports", "server_ports"), ("interval", "hop_interval")];
 
-/// `hop: {ports, interval}`.
+/// `hop: {ports, interval}`, the shared `quic` block and `obfs: {xplus: {password}}`.
 pub fn decode_outbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {
-    let mut members = ours_config::server_members(node, "outbound")?;
-    ours_config::ungroup(&mut members, "hop", HOP, None)?;
-    native(&mut members)?;
+    let members = ours_config::server_members(node, "outbound")?;
+    ours_config::nested(&members, "hop", HOP)?;
+    ours_config::nested(&members, "quic", ours_config::QUIC)?;
     ours_config::decode_members::<options::HysteriaOutboundOptions>(members, node.span)
 }
 
-/// The shared `quic` block, and `obfs: {xplus: {password}}` with the kind as the key, as
-/// hysteria2 writes its own.
-fn native(members: &mut Vec<ours_json::Member>) -> ours_codec::Result<()> {
-    use ours_json::Node;
-    ours_config::ungroup(members, "quic", ours_config::QUIC, None)?;
-    if let Some(member) = members.iter_mut().find(|member| member.key == "obfs") {
-        let span = member.value.span;
-        let [kind]: [ours_json::Member; 1] = ours_config::members(&member.value, "obfs")?
-            .try_into()
-            .map_err(|_| {
-                ours_config::error(
-                    span,
-                    "obfs: one kind expected, as `obfs: {xplus: {password}}`",
-                )
-            })?;
-        if kind.key != "xplus" {
-            return Err(ours_config::error(
-                kind.key_span,
-                format!("obfs: unknown kind `{}`, expected xplus", kind.key),
-            ));
-        }
-        let mut fields = ours_config::members(&kind.value, "xplus")?;
-        let password = ours_config::take(&mut fields, "password")
-            .ok_or_else(|| ours_config::error(kind.key_span, "obfs.xplus: expected `password`"))?;
-        ours_config::finish(&fields, "obfs.xplus", &["password"])?;
-        member.value = Node {
-            value: password.value.value,
-            span: password.value.span,
-        };
-    }
-    Ok(())
-}
-
 fn schema(part: ours_json::Value) -> ours_json::Value {
-    use ours_config::schema::{block, kinded};
-    kinded(
-        ours_config::schema::grouped(part, "quic", ours_config::QUIC, false),
+    use ours_config::schema::{block, object, replaced};
+    replaced(
+        ours_config::schema::quic(part),
+        &[],
         "obfs",
-        &[("xplus", block(vec!["password".into()]))],
+        object(&[("xplus", block(vec!["password".into()]))]),
     )
 }
 
 /// The shared `quic` block and `obfs: {xplus: {password}}`.
 pub fn decode_inbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {
-    let mut members = ours_config::listener_members(node, "inbound")?;
-    native(&mut members)?;
+    let members = ours_config::listener_members(node, "inbound")?;
+    ours_config::nested(&members, "quic", ours_config::QUIC)?;
     Ok(ours_config::hot_users(ours_config::decode_members::<
         options::HysteriaInboundOptions,
     >(members, node.span)?))
@@ -190,11 +159,12 @@ pub const OUTBOUND: ours_api::Module = ours_api::Module {
         ours_api::Provide::Schema {
             name: "outbounds.hysteria",
             schema: |_| {
-                schema(ours_config::schema::grouped(
+                use ours_config::schema::{block, fields_of, replaced};
+                schema(replaced(
                     ours_config::schema::outbound::<options::HysteriaOutboundOptions>(),
+                    &[],
                     "hop",
-                    HOP,
-                    false,
+                    block(fields_of::<options::Hop>(&[])),
                 ))
             },
         },

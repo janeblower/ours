@@ -37,8 +37,8 @@ Nothing. The module is required by everyone who builds TLS or takes the root sto
   (`split_address`, without a port — an error). Fields that make sense only together are blocks
   (`GROUPED`): `fragment: {packet, record, fallback_delay}`, `ktls: {tx, rx}`,
   `spoof: {sni, method}`, on the server `client_auth: {mode, certificate, certificate_path,
-  public_key_sha256}`; `lowered` spreads them into flat sing-box option names, and rejects the same names in
-  the config with a hint (`` `kernel_tx` is `ktls.tx` ``).
+  public_key_sha256}`; the option types have the same blocks; `checked` rejects sing-box's flat names in the config with a
+  hint (`` `kernel_tx` is `ktls.tx` ``).
 - `Provide::Section { key: "certificate" }` — the roots section, one component.
 
 Syntax: [the `tls` block](../../usage/blocks/tls.md), [`certificate`](../../usage/config/certificate.md).
@@ -75,7 +75,7 @@ files), `ours-api`, `ours-codec`, `ours-json`, `rustls`, `tokio-rustls`, `ring`,
 
 ## kTLS
 
-With `unstable-ktls`, the TLS 1.3 keys are handed to the kernel after the handshake (`ktls.tx`/`ktls.rx`, in the options `kernel_tx`/`kernel_rx`), and the relay
+With `unstable-ktls`, the TLS 1.3 keys are handed to the kernel after the handshake (`ktls.tx`/`ktls.rx`), and the relay
 moves data as over an ordinary socket. Without the feature, `kernel_*` are rejected when the client
 or the server is built ("kTLS is not built in"). Protocols with Vision (VLESS) enable kTLS for a direction when
 Vision finishes padding.

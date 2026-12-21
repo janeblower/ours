@@ -37,8 +37,8 @@ TLS так, как sing-box 1.14.4 собирает его из опций (`com
   (`split_address`, без порта — ошибка). Поля, которые имеют смысл только вместе, — блоки
   (`GROUPED`): `fragment: {packet, record, fallback_delay}`, `ktls: {tx, rx}`,
   `spoof: {sni, method}`, у сервера `client_auth: {mode, certificate, certificate_path,
-  public_key_sha256}`; `lowered` раскладывает их в плоские имена опций sing-box, а те же имена в
-  конфиге отвергает с подсказкой (`` `kernel_tx` is `ktls.tx` ``).
+  public_key_sha256}`; у типов опций те же блоки; `checked` отвергает плоские имена sing-box в конфиге с подсказкой
+  (`` `kernel_tx` is `ktls.tx` ``).
 - `Provide::Section { key: "certificate" }` — секция корней, один компонент.
 
 Синтаксис: [блок `tls`](../../usage/blocks/tls.md), [`certificate`](../../usage/config/certificate.md).
@@ -76,7 +76,7 @@ TLS так, как sing-box 1.14.4 собирает его из опций (`com
 
 ## kTLS
 
-С `unstable-ktls` ключи TLS 1.3 после рукопожатия передаются ядру (`ktls.tx`/`ktls.rx`, в опциях `kernel_tx`/`kernel_rx`), и relay
+С `unstable-ktls` ключи TLS 1.3 после рукопожатия передаются ядру (`ktls.tx`/`ktls.rx`), и relay
 переносит данные как по обычному сокету. Без feature `kernel_*` отклоняются на сборке клиента
 или сервера («kTLS is not built in»). Протоколы с Vision (VLESS) включают kTLS направления, когда
 Vision заканчивает паддинг.

@@ -299,3 +299,44 @@ fn setup_defaults_to_no_tls_and_no_server_name() {
         "the reference's TCPTimeout"
     );
 }
+
+/// A stream of a session is served the way an accepted connection is: its first request is
+/// timed from the stream's arrival, though the session's own handshake is long done, and a
+/// panic in it ends only it.
+#[tokio::test(start_paused = true)]
+async fn a_stream_has_its_own_first_request_deadline() {
+    let (client, _server) = tokio::io::duplex(64);
+    let incoming =
+        ours_transport_api::Incoming::single(Connection::new(Stream::Boxed(Box::new(client))));
+    let (done, outcome) = tokio::sync::oneshot::channel();
+    let done = std::sync::Mutex::new(Some(done));
+    incoming
+        .serve(std::time::Duration::from_secs(5), |mut connection| {
+            let done = done.lock().unwrap().take();
+            async move {
+                let mut byte = [0u8; 1];
+                let read = ours_runtime::listen::handshake(connection.stream.read(&mut byte)).await;
+                let isolated = ours_api::panic::isolated();
+                let _ = done
+                    .unwrap()
+                    .send((read.map_err(|error| error.kind()), isolated));
+            }
+        })
+        .await
+        .unwrap();
+    let started = tokio::time::Instant::now();
+    let (read, isolated) = tokio::time::timeout(std::time::Duration::from_secs(60), outcome)
+        .await
+        .expect("a silent stream is still read after a minute")
+        .unwrap();
+    assert_eq!(
+        read,
+        Err(io::ErrorKind::TimedOut),
+        "a silent stream times out"
+    );
+    assert_eq!(started.elapsed(), std::time::Duration::from_secs(5));
+    assert!(
+        isolated,
+        "a stream's task is a connection's: a panic ends only it"
+    );
+}

@@ -1,6 +1,6 @@
 //! The `dns` section as it is written, for the configuration's schema.
 
-use ours_config::options::{DialerOptions, DomainResolveOptions};
+use ours_config::options::DomainResolveOptions;
 use ours_config::schema::{
     any, block, condition, conditions, fields_of, list_of, map_of, object, one_of, reference, rule,
     string, strings, table_names, with,
@@ -49,23 +49,20 @@ fn bootstrap() -> Value {
 }
 
 fn upstream(skips: &[(&str, Value)]) -> Value {
-    let dialer = fields_of::<DialerOptions>(&[]);
     let mut leaf: Vec<String> = Vec::new();
     let mut kinds: Vec<(&str, Value)> = Vec::new();
     for (key, kind) in ADDRESSED_UPSTREAMS {
         if let Some(table) = DNSTransportOptions::field_table(kind) {
-            let mut without: Vec<&str> =
-                vec!["server", "server_port", "tls", "domain_resolver", "detour"];
-            without.extend(dialer.iter().map(String::as_str));
-            leaf.extend(table_names(table, &without));
+            leaf.extend(table_names(
+                table,
+                &["server", "server_port", "tls", "dial"],
+            ));
         }
         kinds.push((key, string()));
     }
     for kind in BLOCK_UPSTREAMS {
         if let Some(table) = DNSTransportOptions::field_table(kind) {
-            let mut without: Vec<&str> = vec!["domain_resolver"];
-            without.extend(dialer.iter().map(String::as_str));
-            kinds.push((kind, block(table_names(table, &without))));
+            kinds.push((kind, block(table_names(table, &["dial"]))));
         }
     }
     leaf.sort();

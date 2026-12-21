@@ -88,11 +88,7 @@ impl Client {
         options: &OutboundTLSOptions,
         _certificates: &Arc<Certificates>,
     ) -> Result<Self, String> {
-        let defaults = OutboundTLSOptions {
-            enabled: options.enabled,
-            ..Default::default()
-        };
-        if options == &defaults {
+        if options == &OutboundTLSOptions::default() {
             Ok(Self)
         } else {
             Err(UNAVAILABLE.into())

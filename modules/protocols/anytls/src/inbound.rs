@@ -71,15 +71,19 @@ pub fn build(
     services: &ours_api::Services,
 ) -> Result<Arc<dyn Inbound>, String> {
     let listen = &options.listen;
-    let tls_block = ours_tls_options::block::inbound(blocks, &options.tls)?;
+    let tls_block = blocks.get::<ours_tls_options::InboundTLSOptions>("tls");
     let address = match &listen.listen {
         Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
         None => Ipv6Addr::UNSPECIFIED.into(),
     };
     let listen_at = SocketAddr::new(address, listen.listen_port);
     let exposed = tls_block.is_some_and(|tls| ours_proto::decoy::exposed(listen_at, tls, false));
-    let tls = match tls_block.filter(|tls| tls.enabled) {
-        Some(tls) => Some(ours_tls_options::Tls::of(services)?.server(tls)?),
+    let tls = match tls_block {
+        Some(tls) => {
+            let mut tls = tls.clone();
+            ours_proto::decoy::offer_alpn(&mut tls, false);
+            Some(ours_tls_options::Tls::of(services)?.server(&tls)?)
+        }
         None => None,
     };
     let scheme = match options.padding_scheme.0.is_empty() {
@@ -102,7 +106,7 @@ pub fn build(
         users: Users::new(users_of(options)),
         tls,
         padding: Arc::new(ArcSwap::from_pointee(padding)),
-        udp_timeout: duration(&listen.udp_timeout.0).unwrap_or(UDP_TIMEOUT),
+        udp_timeout: duration(&listen.listener.udp.timeout.0).unwrap_or(UDP_TIMEOUT),
         detour: listen.detour.clone(),
         exposed,
         clock: ours_config::options::clock(services),
@@ -298,7 +302,7 @@ fn serve(
     let padding = Arc::clone(&shared.padding);
     Session::server(conn, padding, move |stream| {
         let (shared, user) = (Arc::clone(&shared), Arc::clone(&user));
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             if let Err(error) = route(stream, user, source, &shared).await {
                 error!(
                     "inbound/{TYPE}[{}]: stream from {source}: {error}",

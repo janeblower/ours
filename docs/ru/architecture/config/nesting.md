@@ -19,13 +19,16 @@
 | `sc_max_each_post_bytes`, … | `posts: {max_bytes, …}` |
 
 Плоское имя эталона не принимается: ошибка называет, куда поле переехало
-(`` `kernel_tx` is `ktls.tx` ``). Так у каждого поля одно написание.
+(`` `kernel_tx` is `ktls.tx` ``). Так у каждого поля одно написание. Типы опций общих блоков
+(`tls`, `dial`, `listener`, `route.dial`) сами имеют родные имена и вложенность, так что эти блоки
+декодируются как написаны; подсказки — таблицы одних плоских имён.
 
 ## Вид — ключ
 
 Где блок выбирает вариант, вариант — ключ блока, без поля `type`: `transport: {ws: …}`,
 `obfs: {salamander: {password}}`, `mux: {smux: …}`. Поле `type` внутри — ошибка
-(`` the kind is the key, no `type` ``). Разбор — `config::unkind`, `variant_block`.
+(`` the kind is the key, no `type` ``). Разбор — декодер типа блока (`Hysteria2Obfs`),
+`variant_block`.
 
 ## Общие блоки зависят от стороны, но не от протокола
 
@@ -50,8 +53,9 @@
 ## Где лежат общие блоки
 
 - Внутри блока протокола — блоки, которые берут не все протоколы: `tls`, `transport`, `mux`,
-  `quic`. Загрузчик вынимает первые три (`PROTOCOL_BLOCKS` в `entity.rs`); `quic` раскрывает
-  декодер протокола (`ungroup(…, "quic", QUIC)`).
+  `quic`. Загрузчик вынимает первые три (`PROTOCOL_BLOCKS` в `entity.rs`); `quic` — член
+  типа опций протокола (`QUICOptions`), декодер которого отвергает его плоские имена рядом с ним
+  (`nested(…, "quic", QUIC)`).
 - Рядом с протоколом, на уровне сущности, — блоки сокета и жизненного цикла: `dial` у outbound,
   `listener` у inbound, `reload`. Адрес остаётся в протоколе: `server` у outbound,
   `listen` у inbound.
@@ -69,11 +73,13 @@
 
 ## Код
 
-- `ours_config` (`crates/config`): `ungroup` (блок → плоские имена опций, отказ на плоские имена),
-  `unkind`, `dial_members`, `listener_block`, `tcp`, `route_dial`, `override_address`, `cache`,
-  таблицы `INTERFACES`, `DIAL_BIND`, `TCP`, `KEEP_ALIVE`, `DIAL_UDP`, `LISTEN_UDP`,
-  `ROUTE_DIAL`, `ROUTE_INTERFACES`, `QUIC`.
-- `ours_config::schema`: `grouped`, `kinded`, `replaced`, `dial`, `listener_block`, `tcp`,
-  `route_dial`, `cache` — та же форма в JSON Schema.
+- `ours_config` (`crates/config`): `nested` (отказ на плоские имена блока рядом с ним),
+  `override_address`, `cache`, таблицы `INTERFACES` (опции правила) и `QUIC`; `dial_members`, `listener_block`, `route_dial` и `flat` отвергают плоские имена sing-box
+  общих блоков (`DIAL_FLAT` и подобные в `blocks.rs`).
+- `ours_config::options`: типы общих блоков — `Tcp`, `KeepAlive`, `Interfaces`, `Bind`,
+  `Listener`, `RouteDial`; `ours_tls_options`: `Fragment`, `Ktls`, `Spoof`, `ClientCertificate`,
+  `ClientAuth`.
+- `ours_config::schema`: `replaced`, `quic`, `dial`, `listener_block`, `tcp`,
+  `route_dial`, `cache` — та же форма в JSON Schema, по этим типам.
 - `crates/native-config/src/entity.rs`: `split_entity` (блоки внутри протокола), `listener`
   (блок `listener` входа).

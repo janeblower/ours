@@ -1,4 +1,5 @@
 //! sing-mux h2mux: one HTTP/2 CONNECT request per stream.
+use ours_api::lock;
 use std::io;
 use std::pin::Pin;
 use std::sync::{
@@ -94,11 +95,7 @@ impl Session {
             }
             shared.closed.store(true, Ordering::Release);
         });
-        *session
-            .shared
-            .task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task.abort_handle());
+        *lock(&session.shared.task) = Some(task.abort_handle());
         session
     }
 
@@ -116,11 +113,7 @@ impl Session {
                 let _ = connection.await;
                 shared.closed.store(true, Ordering::Release);
             });
-            *self
-                .shared
-                .task
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task.abort_handle());
+            *lock(&self.shared.task) = Some(task.abort_handle());
             *state = Client::Ready(sender);
         }
         let Client::Ready(sender) = state else {
@@ -154,12 +147,7 @@ impl Session {
     }
     pub fn close(&self) {
         self.shared.closed.store(true, Ordering::Release);
-        let task = self
-            .shared
-            .task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let task = lock(&self.shared.task).take();
         if let Some(task) = task {
             task.abort();
         }

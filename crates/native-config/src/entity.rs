@@ -277,7 +277,6 @@ pub fn lower(document: Node, decoders: &Decoders) -> Result<crate::Loaded> {
         }
     })?;
     drop(seen);
-    shared_listen(&cx)?;
     for key in ["cache", "reload", "runtime", "admin"] {
         if let Some(entry) = root.take(key) {
             section(&cx, entry)?;
@@ -310,153 +309,6 @@ pub fn lower(document: Node, decoders: &Decoders) -> Result<crate::Loaded> {
         origins: cx.origins.into_inner(),
         warnings: cx.warnings.into_inner(),
     })
-}
-
-/// Where an inbound listens, as far as two of them can collide.
-struct Listening<'a> {
-    name: &'a str,
-    ip: std::net::IpAddr,
-    port: u16,
-    tcp: bool,
-    udp: bool,
-    interface: Option<&'a str>,
-    netns: Option<&'a str>,
-}
-
-impl Listening<'_> {
-    fn of<'a>(name: &'a str, blocks: &'a Blocks) -> Option<Listening<'a>> {
-        let kind = blocks.kind()?;
-        let Value::Object(members) = blocks.canonical_of(kind)? else {
-            return None;
-        };
-        let field = |key: &str| {
-            members
-                .iter()
-                .find(|member| member.key == key)
-                .map(|member| &member.value.value)
-        };
-        let text = |key: &str| match field(key) {
-            Some(Value::String(text)) if !text.is_empty() => Some(text.as_str()),
-            _ => None,
-        };
-        let port = match field("listen_port") {
-            Some(Value::Number(number)) => {
-                number.as_str().parse().ok().filter(|&port| port != 0)?
-            }
-            _ => return None,
-        };
-        let ip = match text("listen") {
-            Some(host) => host.parse().ok()?,
-            None => std::net::Ipv6Addr::UNSPECIFIED.into(),
-        };
-        // QUIC inbounds take UDP only; those with both take what their `network` says.
-        let (tcp, udp) = match kind {
-            "hysteria" | "hysteria2" | "tuic" => (false, true),
-            "shadowsocks" | "direct" | "tproxy" => {
-                let networks: Vec<&str> = match field("network") {
-                    Some(Value::String(network)) => vec![network.as_str()],
-                    Some(Value::Array(items)) => items
-                        .iter()
-                        .filter_map(|item| {
-                            if let Value::String(network) = &item.value {
-                                Some(network.as_str())
-                            } else {
-                                None
-                            }
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                (
-                    networks.is_empty() || networks.contains(&"tcp"),
-                    networks.is_empty() || networks.contains(&"udp"),
-                )
-            }
-            _ => (true, false),
-        };
-        Some(Listening {
-            name,
-            ip,
-            port,
-            tcp,
-            udp,
-            interface: text("bind_interface"),
-            netns: text("netns"),
-        })
-    }
-
-    /// Whether the kernel would give the two sockets the same address: the same port in one
-    /// namespace on addresses that overlap, `::` taking IPv4 as well.
-    fn collides(&self, other: &Listening) -> bool {
-        let overlap = self.ip == other.ip
-            || self.ip == std::net::Ipv6Addr::UNSPECIFIED
-            || other.ip == std::net::Ipv6Addr::UNSPECIFIED
-            || (self.ip.is_ipv4()
-                && other.ip.is_ipv4()
-                && (self.ip.is_unspecified() || other.ip.is_unspecified()));
-        let interfaces = match (self.interface, other.interface) {
-            (Some(one), Some(another)) => one == another,
-            _ => true,
-        };
-        self.port == other.port
-            && overlap
-            && interfaces
-            && self.netns == other.netns
-            && ((self.tcp && other.tcp) || (self.udp && other.udp))
-    }
-}
-
-/// Two inbounds on one address: the shards of each share it with `SO_REUSEPORT`, so both would
-/// open and split the connections between them.
-fn shared_listen(cx: &Context) -> Result<()> {
-    let natives = cx.natives.borrow();
-    let listening: Vec<Listening> = natives
-        .iter()
-        .filter(|(section, _, _)| *section == "inbounds")
-        .filter_map(|(_, name, blocks)| Listening::of(name, blocks))
-        .collect();
-    let written = cx.written.borrow();
-    let span = |name: &str| {
-        let (_, _, node) = written
-            .iter()
-            .find(|(section, known, _)| *section == "inbounds" && known == name)?;
-        let Value::Object(blocks) = &node.value else {
-            return Some(node.span);
-        };
-        let listen = blocks.iter().find_map(|block| match &block.value.value {
-            Value::Object(members) => members
-                .iter()
-                .find(|member| member.key == "listen")
-                .map(|member| member.value.span),
-            _ => None,
-        });
-        Some(listen.unwrap_or(node.span))
-    };
-    for (index, later) in listening.iter().enumerate() {
-        if let Some(earlier) = listening[..index]
-            .iter()
-            .find(|earlier| earlier.collides(later))
-        {
-            let network = if earlier.tcp && later.tcp {
-                "tcp"
-            } else {
-                "udp"
-            };
-            let message = format!(
-                "inbound `{}` listens on port {} ({network}) as inbound `{}` does",
-                later.name, later.port, earlier.name
-            );
-            let error = match span(later.name) {
-                Some(at) => Error::at_span(at, message),
-                None => Error::new(message),
-            };
-            return Err(match span(earlier.name) {
-                Some(first) => error.first_at(first),
-                None => error,
-            });
-        }
-    }
-    Ok(())
 }
 
 /// What lowering one part needs to know about the others.
@@ -798,29 +650,13 @@ fn split_entity(entry: &Member, mut map: Map, what: &str) -> Result<(Member, Map
     }
 }
 
-/// Socket options of an inbound, the same for every protocol, are its `listener` block; they
-/// reach the protocol's option type, which carries sing-box's listen options, as its members.
+/// Socket options of an inbound, the same for every protocol, are its `listener` block; it
+/// reaches the protocol's option type, which carries the listen options, as its member.
 fn listener(protocol: &mut Member, block: Option<Member>) -> Result<()> {
-    const SING_BOX: &[&str] = &[
-        "bind_interface",
-        "routing_mark",
-        "tcp_fast_open",
-        "tcp_multi_path",
-        "tcp_congestion",
-        "disable_tcp_keep_alive",
-        "tcp_keep_alive",
-        "tcp_keep_alive_interval",
-        "udp_timeout",
-        "udp_fragment",
-        "keep_alive",
-        "handshake_timeout",
-        "max_handshakes",
-    ];
     if let Value::Object(members) = &protocol.value.value
-        && let Some(member) = members.iter().find(|member| {
-            ours_config::LISTENER.contains(&member.key.as_str())
-                || SING_BOX.contains(&member.key.as_str())
-        })
+        && let Some(member) = members
+            .iter()
+            .find(|member| ours_config::in_listener(&member.key) || member.key == "listener")
     {
         return Err(Error::at_span(
             member.key_span,
@@ -830,9 +666,16 @@ fn listener(protocol: &mut Member, block: Option<Member>) -> Result<()> {
     let Some(block) = block else { return Ok(()) };
     let options = ours_config::listener_block(&block.value)
         .map_err(|error| located(error, block.key_span.start))?;
+    let member = Member {
+        value: Node {
+            value: Value::Object(options),
+            span: block.value.span,
+        },
+        ..block
+    };
     match &mut protocol.value.value {
-        Value::Object(members) => members.extend(options),
-        Value::Null => protocol.value.value = Value::Object(options),
+        Value::Object(members) => members.push(member),
+        Value::Null => protocol.value.value = Value::Object(vec![member]),
         _ => {}
     }
     Ok(())

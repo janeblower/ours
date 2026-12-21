@@ -189,9 +189,9 @@ fn a_dns_rule_takes_the_conditions_too() {
         ..Default::default()
     };
     let mut why = String::new();
-    assert!(compiled.matches(0, &query(&with), Default::default(), Some(&mut why)));
+    assert!(compiled.matches(0, &query(&with), Some(&mut why)));
     assert_eq!(why, "process_name=curl ✓");
-    assert!(!compiled.matches(0, &query(&without), Default::default(), None));
+    assert!(!compiled.matches(0, &query(&without), None));
 }
 
 struct Unused;

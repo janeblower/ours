@@ -18,31 +18,100 @@ pub struct DialerOptions {
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct AbstractDialerOptions {
+    #[config(rename = "interface")]
     pub bind_interface: String,
-    pub inet4_bind_address: Option<Addr>,
-    pub inet6_bind_address: Option<Addr>,
-    pub bind_address_no_port: bool,
+    pub bind: Bind,
     pub protect_path: String,
+    #[config(rename = "fwmark")]
     pub routing_mark: FwMark,
     pub reuse_addr: bool,
     #[config(reference = "network_namespace")]
     pub netns: String,
     pub connect_timeout: Duration,
-    pub tcp_fast_open: bool,
-    pub tcp_multi_path: bool,
-    /// Ours: `TCP_CONGESTION`.
-    pub tcp_congestion: String,
-    pub disable_tcp_keep_alive: bool,
-    pub tcp_keep_alive: Duration,
-    pub tcp_keep_alive_interval: Duration,
-    pub udp_fragment: Option<bool>,
+    pub tcp: Tcp,
+    pub udp: DialUdp,
     pub domain_resolver: Option<DomainResolveOptions>,
-    pub network_strategy: Option<NetworkStrategy>,
-    pub network_type: Listable<InterfaceType>,
-    pub fallback_network_type: Listable<InterfaceType>,
+    pub interfaces: Interfaces,
     pub fallback_delay: Duration,
     /// Deprecated: migrated to `domain_resolver`.
     pub domain_strategy: DomainStrategy,
+}
+
+/// The source addresses a dialer binds to, and whether the port waits for `connect`.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct Bind {
+    pub inet4: Option<Addr>,
+    pub inet6: Option<Addr>,
+    pub no_port: bool,
+}
+
+/// The choice of interface by network type: the strategy, the types and the types to fall back
+/// to. `fallback_delay` stays beside it: it also delays the second address family.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct Interfaces {
+    pub strategy: Option<NetworkStrategy>,
+    #[config(rename = "type")]
+    pub types: Listable<InterfaceType>,
+    pub fallback: Listable<InterfaceType>,
+}
+
+/// The shared `tcp` block, the same on both sides.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct Tcp {
+    pub fast_open: bool,
+    pub multi_path: bool,
+    /// Ours: `TCP_CONGESTION`.
+    pub congestion: String,
+    pub keep_alive: KeepAlive,
+}
+
+/// TCP keep-alive: `false`, or `{idle, interval}`.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(no_decode, no_encode)]
+pub struct KeepAlive {
+    #[config(skip)]
+    pub off: bool,
+    pub idle: Duration,
+    pub interval: Duration,
+}
+
+impl Decode for KeepAlive {
+    fn decode(&mut self, node: &Node, cx: &mut Cx) -> Result<()> {
+        match node.value {
+            Value::Bool(false) => {
+                self.off = true;
+                Ok(())
+            }
+            Value::Bool(true) => {
+                Err(cx.error(node, "keep_alive: `false`, or the block `{idle, interval}`"))
+            }
+            _ => decode_struct(self, node, cx),
+        }
+    }
+}
+
+impl Encode for KeepAlive {
+    fn encode(&self) -> Value {
+        if self.off {
+            Value::Bool(false)
+        } else {
+            encode_struct(self)
+        }
+    }
+
+    fn is_empty_value(&self) -> bool {
+        *self == KeepAlive::default()
+    }
+}
+
+/// The shared `udp` block of a dialer.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct DialUdp {
+    pub fragment: Option<bool>,
 }
 
 /// `DomainResolveOptions`: a DNS server tag, or an object when more than the server is set.

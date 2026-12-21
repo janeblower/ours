@@ -708,6 +708,7 @@ dependencies = [
  "ours-codec",
  "ours-config",
  "ours-http",
+ "ours-journal",
  "ours-json",
  "ours-kernel",
  "ours-metrics",
@@ -990,10 +991,12 @@ dependencies = [
  "arc-swap",
  "ours-api",
  "ours-atomic64",
+ "ours-clock",
  "ours-codec",
  "ours-config",
  "ours-dns-types",
  "ours-http",
+ "ours-journal",
  "ours-json",
  "ours-kernel",
  "ours-mod-cache",
@@ -1076,6 +1079,7 @@ dependencies = [
  "base64",
  "ours-api",
  "ours-codec",
+ "ours-journal",
  "ours-json",
  "ours-kernel",
  "ours-mod-dial",
@@ -1528,6 +1532,7 @@ dependencies = [
  "crc32fast",
  "getrandom 0.4.3",
  "ours-api",
+ "ours-atomic64",
  "ours-clock",
  "ours-codec",
  "ours-config",
@@ -1597,7 +1602,9 @@ dependencies = [
  "ours-quic",
  "ours-runtime",
  "ours-tls-options",
+ "ours-tls13",
  "ours-transport-api",
+ "rustls",
  "tokio",
  "tracing",
 ]
@@ -1627,6 +1634,7 @@ dependencies = [
  "ours-api",
  "ours-codec",
  "ours-config",
+ "ours-h2",
  "ours-proto",
  "ours-testkit",
  "ours-transport-api",
@@ -1705,6 +1713,7 @@ dependencies = [
  "ours-config",
  "ours-json",
  "ours-kernel",
+ "ours-metrics",
  "ours-mod-cache",
  "ours-mod-dial",
  "ours-mod-direct",
@@ -1755,8 +1764,10 @@ dependencies = [
  "ours-quinn-ext",
  "ours-testkit",
  "ours-tls-options",
+ "ours-tls13",
  "ours-uot",
  "ours-wire",
+ "rustls",
  "subtle",
  "tokio",
  "tracing",
@@ -1943,6 +1954,7 @@ dependencies = [
  "ours-relay",
  "ours-runtime",
  "ours-tls-options",
+ "ours-tls13",
  "ours-transport-api",
  "ours-uot",
  "ours-wire",
@@ -1967,12 +1979,14 @@ dependencies = [
  "ours-runtime",
  "ours-tls-options",
  "ours-tls13",
+ "ours-wire",
  "quinn",
  "quinn-proto",
  "rand_core",
  "ring",
  "rustls",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2089,6 +2103,7 @@ dependencies = [
  "getrandom 0.4.3",
  "ml-dsa",
  "ml-kem",
+ "ours-atomic64",
  "ours-bufpool",
  "ours-clock",
  "ours-ktls-sys",
@@ -2147,6 +2162,7 @@ dependencies = [
  "ours-codec",
  "ours-config",
  "ours-dns-types",
+ "ours-journal",
  "ours-json",
  "ours-kernel",
  "ours-metrics",
@@ -2273,7 +2289,7 @@ checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 [[package]]
 name = "quinn"
 version = "0.11.12"
-source = "git+https://github.com/janeblower/quinn?rev=82d4d916de1322921510dc9f6eee074f87e4414f#82d4d916de1322921510dc9f6eee074f87e4414f"
+source = "git+https://github.com/janeblower/quinn?rev=83291a19edc21c905a1284ee873fead4f12f1a3d#83291a19edc21c905a1284ee873fead4f12f1a3d"
 dependencies = [
  "bytes",
  "cfg_aliases",
@@ -2292,7 +2308,7 @@ dependencies = [
 [[package]]
 name = "quinn-proto"
 version = "0.11.19"
-source = "git+https://github.com/janeblower/quinn?rev=82d4d916de1322921510dc9f6eee074f87e4414f#82d4d916de1322921510dc9f6eee074f87e4414f"
+source = "git+https://github.com/janeblower/quinn?rev=83291a19edc21c905a1284ee873fead4f12f1a3d#83291a19edc21c905a1284ee873fead4f12f1a3d"
 dependencies = [
  "bytes",
  "getrandom 0.4.3",
@@ -2313,7 +2329,7 @@ dependencies = [
 [[package]]
 name = "quinn-udp"
 version = "0.5.16"
-source = "git+https://github.com/janeblower/quinn?rev=82d4d916de1322921510dc9f6eee074f87e4414f#82d4d916de1322921510dc9f6eee074f87e4414f"
+source = "git+https://github.com/janeblower/quinn?rev=83291a19edc21c905a1284ee873fead4f12f1a3d#83291a19edc21c905a1284ee873fead4f12f1a3d"
 dependencies = [
  "cfg_aliases",
  "libc",

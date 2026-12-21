@@ -469,6 +469,37 @@ async fn changing_the_udp_fragmentation_policy_reopens_the_listener() {
 }
 
 #[tokio::test]
+async fn a_reload_and_its_revert_end_where_they_started() {
+    let a = config("revert", "a", "", "", "");
+    let b = config("revert", "b", "", r#", "connect_timeout": "1s""#, "").replace(
+        r#""tag": "revert-in""#,
+        r#""tag": "revert-in", "listen_port": 1"#,
+    );
+    let mut test = Test::start(&a).await;
+    events("revert");
+    test.reload(&b).await.unwrap();
+    test.reload(&a).await.unwrap();
+    assert_eq!(
+        events("revert"),
+        [
+            "close revert-in",
+            "start revert-in",
+            "close revert-in",
+            "start revert-in"
+        ]
+    );
+    let mut client = test.connect("revert-in").await;
+    assert_eq!(test.outbound_of(&client).as_deref(), Some("a"));
+    let reloaded = test.reload(&a).await.unwrap();
+    assert!(
+        reloaded.plan.is_empty(),
+        "what runs after the revert is A again"
+    );
+    assert!(!client.closed().await);
+    assert!(events("revert").is_empty());
+}
+
+#[tokio::test]
 async fn an_inbound_that_fails_to_open_brings_back_the_ones_it_replaced() {
     let mut test = Test::start(&config("restore", "a", "", "", "")).await;
     let mut client = test.connect("restore-in").await;
@@ -479,9 +510,16 @@ async fn an_inbound_that_fails_to_open_brings_back_the_ones_it_replaced() {
         test.reload(&next).await.unwrap_err(),
         "start inbound/direct[restore-in-broken]: address in use"
     );
-    // The failing successor is only closed if some of its shards opened, which none did here;
+    // The failing successor is closed, as it may have opened part of a shard before failing;
     // the address it would have taken over goes back to the inbound that had it.
-    assert_eq!(events("restore"), ["close restore-in", "start restore-in"]);
+    assert_eq!(
+        events("restore"),
+        [
+            "close restore-in",
+            "close restore-in-broken",
+            "start restore-in"
+        ]
+    );
     assert!(!client.closed().await, "the routing did not change");
     let client = test.connect("restore-in").await;
     assert_eq!(test.outbound_of(&client).as_deref(), Some("a"));
@@ -491,12 +529,7 @@ async fn an_inbound_that_fails_to_open_brings_back_the_ones_it_replaced() {
 async fn the_cache_file_moves_with_its_options_and_keeps_its_lock() {
     let path = std::env::temp_dir().join(format!("ours-reload-cache-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    let cache = |options: &str| {
-        format!(
-            r#", "cache": {{"enabled": true, "path": "{}"{options}}}"#,
-            path.display()
-        )
-    };
+    let cache = |options: &str| format!(r#", "cache": {{"path": "{}"{options}}}"#, path.display());
     let mut test = Test::start(&config("cache", "a", &cache(""), "", "")).await;
     test.reload(&config(
         "cache",
@@ -665,7 +698,7 @@ async fn a_preview_leaves_the_running_outbounds_host_alone() {
     assert_eq!(host_of("preview-out"), None);
     test.instance
         .preview_reload(
-            &options(&host_config("preview", r#""default_interface": "wg0""#)),
+            &options(&host_config("preview", r#""dial": {"interface": "wg0"}"#)),
             &REGISTRY,
         )
         .unwrap();
@@ -679,7 +712,7 @@ async fn a_preview_leaves_the_running_outbounds_host_alone() {
 #[tokio::test]
 async fn a_failed_reload_leaves_the_running_outbounds_host_alone() {
     let mut test = Test::start(&host_config("failhost", "")).await;
-    let failing = host_config("failhost", r#""default_interface": "wg0""#)
+    let failing = host_config("failhost", r#""dial": {"interface": "wg0"}"#)
         .replace("failhost-in", "failhost-in-broken");
     assert!(test.reload(&failing).await.is_err());
     assert_eq!(
@@ -687,7 +720,7 @@ async fn a_failed_reload_leaves_the_running_outbounds_host_alone() {
         None,
         "a failed reload must not move the running outbound to another interface"
     );
-    test.reload(&host_config("failhost", r#""default_interface": "wg0""#))
+    test.reload(&host_config("failhost", r#""dial": {"interface": "wg0"}"#))
         .await
         .unwrap();
     assert_eq!(

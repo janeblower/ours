@@ -1,6 +1,7 @@
 //! The cache file as a module: the configuration's `cache`, kept open across
 //! reloads that leave its options alone.
 
+use ours_api::lock;
 use std::sync::{Arc, Mutex};
 
 use ours_api::{Build, Module, Provide, Stage, Unit};
@@ -30,15 +31,22 @@ fn section(
     node: &ours_json::Node,
     _: &dyn ours_api::config::Scope,
 ) -> ours_codec::Result<ours_api::config::Decoded> {
-    use ours_config as config;
-    let mut members = vec![ours_json::Member {
-        key: "cache".into(),
-        key_span: node.span,
-        value: store(node)?,
-    }];
-    config::enable(&mut members, "cache")?;
-    let enabled = members.remove(0).value;
-    ours_api::config::Decoded::of::<CacheFileOptions>(&enabled)
+    let node = store(node)?;
+    if let ours_json::Value::Object(members) = &node.value
+        && let Some(member) = members.iter().find(|member| member.key == "enabled")
+    {
+        return Err(ours_config::error(
+            member.key_span,
+            "cache: no `enabled` here: the block's presence turns it on",
+        ));
+    }
+    let mut cx = ours_codec::Cx::new();
+    cx.exact_names = true;
+    let options = CacheFileOptions {
+        enabled: true,
+        ..ours_codec::decode_new(&node, &mut cx)?
+    };
+    Ok(ours_api::config::Decoded::new(options))
 }
 
 /// `store: [fakeip, rdrc, dns]`: what the cache file keeps, sing-box's `store_*` flags.
@@ -122,10 +130,4 @@ impl Stage for Opened {
     fn commit(self: Box<Self>) {
         *lock(&self.running) = self.cache;
     }
-}
-
-fn lock(running: &Running) -> std::sync::MutexGuard<'_, Option<Arc<CacheFile>>> {
-    running
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

@@ -11,7 +11,8 @@ Use the bug report form. It asks for what is needed to reproduce:
 
 - `ours version` — the version, commit and the features of the build;
 - the configuration without secrets: `ours check -c config.yaml --view` prints it with passwords,
-  UUIDs, keys and URL paths replaced by `REDACTED`;
+  UUIDs, keys, header values and subscription URL paths replaced by `REDACTED` (transport paths
+  stay, look them over);
 - the log around the failure, at `log.level: debug` if it is short. Look through it before
   posting: it names the addresses and domains you visited.
 
@@ -59,7 +60,8 @@ A new dependency has to pass `cargo deny check` (see `deny.toml`).
 - Follow the formatting of the code around the change.
 - User-visible changes get a line under "Unreleased" in [CHANGELOG.md](CHANGELOG.md); a change to
   the configuration format also gets a note in
-  [docs/usage/migration.md](docs/usage/migration.md).
+  [docs/usage/migration.md](docs/usage/migration.md). The release commit renames "Unreleased"
+  to the version and date.
 
 ## Commit messages
 

@@ -8,11 +8,12 @@
 //! This only passes for a web server to a prober that looks no further; `fallbacks` to a real
 //! site or REALITY make the server one.
 
+use ours_api::lock;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -41,7 +42,9 @@ pub async fn answer(stream: Stream, read: Vec<u8>, alpn: &str, clock: &ours_cloc
         h2(stream, deadline, clock).await;
     } else {
         let mut stream = stream;
-        let _ = http(&mut stream, deadline, clock).await;
+        // Writes are timed too: a peer that sends requests and reads none would hold the
+        // connection, and its `max_handshakes` permit, forever.
+        let _ = within(deadline, http(&mut stream, deadline, clock)).await;
         close(stream).await;
     }
 }
@@ -54,8 +57,26 @@ pub async fn close(mut stream: Stream) {
 /// Whether an inbound on `listen` answers other hosts' probes with [`answer`]: it has TLS, and
 /// neither `fallbacks` nor REALITY hand them a real site.
 pub fn exposed(listen: SocketAddr, tls: &InboundTLSOptions, fallbacks: bool) -> bool {
-    let reality = tls.reality.as_ref().is_some_and(|reality| reality.enabled);
-    tls.enabled && !reality && !fallbacks && !listen.ip().to_canonical().is_loopback()
+    answers(tls, fallbacks) && !listen.ip().to_canonical().is_loopback()
+}
+
+/// Offers Caddy's ALPN, `h2` then `http/1.1`, on an inbound whose probes [`answer`] takes, unless
+/// the options or a transport name protocols: without it no client gets the HTTP/2 answer.
+pub fn offer_alpn(tls: &mut InboundTLSOptions, fallbacks: bool) {
+    if tls.alpn.is_empty() && answers(tls, fallbacks) {
+        tls.alpn.0 = vec!["h2".to_string(), "http/1.1".to_string()];
+    }
+}
+
+/// Whether a TLS connection that agreed on no ALPN is closed before the transport of `kind` sees
+/// it, as grpc-go closes it (`GRPC_ENFORCE_ALPN_ENABLED`, on by default). REALITY agrees on none,
+/// and Xray's gRPC under it does not check.
+pub fn enforces_alpn(kind: Option<&str>, tls: &InboundTLSOptions) -> bool {
+    kind == Some("grpc") && answers(tls, false)
+}
+
+fn answers(tls: &InboundTLSOptions, fallbacks: bool) -> bool {
+    tls.reality.is_none() && !fallbacks
 }
 
 /// The warning an [`exposed`] inbound starts with.
@@ -174,6 +195,7 @@ fn h2_config() -> ours_h2::Config {
         max_frame_size: 1 << 20,
         max_concurrent_streams: 250,
         max_header_list_size: (1 << 20) + 320,
+        ..ours_h2::Config::default()
     }
 }
 
@@ -198,7 +220,7 @@ async fn h2(stream: Stream, deadline: Instant, clock: &ours_clock::Clock) {
     })
     .await;
     drop(connection);
-    let stream = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let stream = lock(&slot).take();
     if let Some(stream) = stream {
         close(stream).await;
     }
@@ -214,12 +236,7 @@ impl Shared {
         use_stream: impl FnOnce(Pin<&mut Stream>) -> Poll<io::Result<T>>,
         closed: T,
     ) -> Poll<io::Result<T>> {
-        match self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
+        match lock(&self.0).as_mut() {
             Some(stream) => use_stream(Pin::new(stream)),
             None => Poll::Ready(Ok(closed)),
         }

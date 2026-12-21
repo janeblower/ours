@@ -2,12 +2,15 @@
 //!
 //! The level and the destination are swapped in place, so a reload can change them.
 
+use ours_api::{lock, read, write};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{IsTerminal, Write as _};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use ours_config::options::LogOptions;
 use ours_json::{Member, Number, Value};
@@ -69,15 +72,26 @@ pub fn hook_panics() {
             thread.name().unwrap_or("<unnamed>"),
             crate::cli::build()
         );
-        match backtrace.status() {
-            std::backtrace::BacktraceStatus::Captured => {
-                line.push_str(&format!("\nbacktrace:\n{backtrace}"))
+        let trace = match backtrace.status() {
+            std::backtrace::BacktraceStatus::Captured => format!("backtrace:\n{backtrace}"),
+            _ => {
+                line.push_str(" (RUST_BACKTRACE=1 adds the backtrace)");
+                String::new()
             }
-            _ => line.push_str(" (RUST_BACKTRACE=1 adds the backtrace)"),
-        }
+        };
         tracing::error!("{line}");
+        // A record is one line, so the trace goes a line at a time.
+        for frame in trace.lines() {
+            tracing::error!("{frame}");
+        }
+        if !isolated {
+            flush(FLUSH);
+        }
         if !ON_STDERR.load(Ordering::Relaxed) {
             eprintln!("ERROR {line}");
+            if !trace.is_empty() {
+                eprintln!("{trace}");
+            }
         }
         if !isolated {
             ours_api::panic::stop();
@@ -196,21 +210,22 @@ struct Output {
 }
 
 impl Output {
-    fn write(&self, event: &Event<'_>) {
+    fn line(&self, event: &Event<'_>) -> String {
         let mut line = String::new();
         if self.json {
             json_line(&mut line, event, self.timestamp);
         } else {
             self.text_line(&mut line, event);
         }
+        line
+    }
+
+    fn write(&self, line: &str) {
         // A line nobody can be told about is dropped, as tracing-subscriber's fmt drops it.
         let _ = match &self.sink {
             Sink::Stderr => std::io::stderr().lock().write_all(line.as_bytes()),
             Sink::Stdout => std::io::stdout().lock().write_all(line.as_bytes()),
-            Sink::File(file) => file
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .write_all(line.as_bytes()),
+            Sink::File(file) => lock(file).write_all(line.as_bytes()),
         };
     }
 
@@ -262,14 +277,15 @@ impl Visit for TextFields<'_> {
             self.line.push(' ');
         }
         let _ = match (name, self.ansi) {
-            ("message", _) => write!(self.line, "{value:?}"),
+            ("message", _) => Ok(()),
             (name, true) => write!(
                 self.line,
-                "\x1b[3m{}\x1b[0m\x1b[2m=\x1b[0m{value:?}",
+                "\x1b[3m{}\x1b[0m\x1b[2m=\x1b[0m",
                 name.trim_start_matches("r#")
             ),
-            (name, false) => write!(self.line, "{}={value:?}", name.trim_start_matches("r#")),
+            (name, false) => write!(self.line, "{}=", name.trim_start_matches("r#")),
         };
+        let _ = write!(Escaped(self.line), "{value:?}");
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
@@ -281,6 +297,22 @@ impl Visit for TextFields<'_> {
 
     fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
         self.record_debug(field, &format_args!("{value}"));
+    }
+}
+
+/// Writes control characters escaped: a value from the network must not end the line, start a
+/// forged one or drive the terminal of whoever reads the log.
+struct Escaped<'a>(&'a mut String);
+
+impl std::fmt::Write for Escaped<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        for c in text.chars() {
+            match c.is_control() && c != '\t' {
+                true => self.0.extend(c.escape_default()),
+                false => self.0.push(c),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -393,7 +425,7 @@ fn current() -> LevelFilter {
 }
 
 fn set(level: LevelFilter, output: Option<Output>) {
-    *OUTPUT.write().unwrap_or_else(|error| error.into_inner()) = output.map(Arc::new);
+    *write(&OUTPUT) = output.map(Arc::new);
     LEVEL.store(index(level), Ordering::Relaxed);
     tracing::callsite::rebuild_interest_cache();
 }
@@ -426,13 +458,12 @@ impl tracing::Subscriber for Subscriber {
     fn record_follows_from(&self, _: &Id, _: &Id) {}
 
     fn event(&self, event: &Event<'_>) {
-        let output = OUTPUT
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
+        let output = read(&OUTPUT).clone();
         if let Some(output) = output {
-            output.write(event);
-            if output.events {
+            let line = output.line(event);
+            let events = output.events;
+            enqueue(Queued::Line(output, line));
+            if events {
                 record_event(event);
             }
         }
@@ -441,6 +472,72 @@ impl tracing::Subscriber for Subscriber {
     fn enter(&self, _: &Id) {}
 
     fn exit(&self, _: &Id) {}
+}
+
+/// How many lines may wait for the writer thread.
+const QUEUED: usize = 4096;
+/// How long an exit waits for the lines logged before it.
+pub const FLUSH: Duration = Duration::from_secs(1);
+
+enum Queued {
+    Line(Arc<Output>, String),
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+/// Lines go to the sink from a thread of their own: a sink that stops reading (a full pipe to a
+/// stalled logd, `| less`) then costs lines, not the shards that log them or the stop.
+static QUEUE: OnceLock<SyncSender<Queued>> = OnceLock::new();
+/// Lines dropped on a full queue since the writer last said so.
+static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+fn enqueue(queued: Queued) {
+    let queue = QUEUE.get_or_init(|| {
+        let (queue, queued) = std::sync::mpsc::sync_channel(QUEUED);
+        std::thread::Builder::new()
+            .name("log".to_string())
+            .spawn(move || write_queued(queued))
+            .expect("the log writer thread starts");
+        queue
+    });
+    if let Err(TrySendError::Full(_)) = queue.try_send(queued) {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn write_queued(queued: Receiver<Queued>) {
+    for queued in queued {
+        match queued {
+            Queued::Line(output, line) => output.write(&line),
+            Queued::Flush(done) => {
+                let _ = done.send(());
+            }
+        }
+        let dropped = DROPPED.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            tracing::warn!("{dropped} log lines dropped: the log output does not keep up");
+        }
+    }
+}
+
+/// Waits up to `limit` for the lines logged so far to be written.
+pub fn flush(limit: Duration) {
+    if QUEUE.get().is_none() {
+        return;
+    }
+    let deadline = Instant::now() + limit;
+    let (done, written) = std::sync::mpsc::channel();
+    let mut flush = Queued::Flush(done);
+    loop {
+        match QUEUE.get().map(|queue| queue.try_send(flush)) {
+            Some(Err(TrySendError::Full(back))) if Instant::now() < deadline => {
+                flush = back;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Some(Ok(())) => break,
+            _ => return,
+        }
+    }
+    let _ = written.recv_timeout(deadline.saturating_duration_since(Instant::now()));
 }
 
 fn install(level: LevelFilter, output: Option<Output>) {
@@ -478,20 +575,14 @@ pub fn init_check() {
 
 impl Logger {
     pub fn apply(&self, prepared: Prepared) -> Result<(), String> {
-        let mut options = self
-            .options
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut options = lock(&self.options);
         apply_layers(prepared, &mut options);
         Ok(())
     }
 
     /// Reopens the active file after rotation, independently of the config on disk.
     pub fn reopen(&self) -> Result<(), String> {
-        let mut options = self
-            .options
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut options = lock(&self.options);
         if options.disabled || matches!(options.output.as_str(), "" | "stderr" | "stdout") {
             return Ok(());
         }
@@ -515,10 +606,7 @@ pub fn enable_events() {
     EVENTS.get_or_init(Mutex::default);
 }
 pub fn events() -> Vec<(std::time::SystemTime, String, String)> {
-    let events = EVENTS
-        .get()
-        .map(|e| e.lock().unwrap_or_else(|e| e.into_inner()).clone())
-        .unwrap_or_default();
+    let events = EVENTS.get().map(|e| lock(e).clone()).unwrap_or_default();
     events.into_iter().rev().collect()
 }
 #[expect(
@@ -542,7 +630,7 @@ fn record_event(event: &Event<'_>) {
     event.record(&mut fields);
     fields.0.truncate(fields.0.floor_char_boundary(2048));
     let time = std::time::SystemTime::now();
-    let mut events = events.lock().unwrap_or_else(|e| e.into_inner());
+    let mut events = lock(events);
     if events.len() == 256 {
         events.pop_front();
     }
@@ -556,6 +644,80 @@ fn record_event(event: &Event<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tests that set the logger, which is one for the process.
+    static LOGGER: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn control_characters_stay_inside_their_line() {
+        let _logger = lock(&LOGGER);
+        let path = std::env::temp_dir().join(format!("ours-log-escape-{}", std::process::id()));
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        set(
+            LevelFilter::INFO,
+            Some(Output {
+                json: false,
+                timestamp: false,
+                ansi: false,
+                events: false,
+                sink: Sink::File(Mutex::new(file)),
+            }),
+        );
+        tracing::subscriber::with_default(Subscriber, || {
+            let user = "eve\nINFO [1] forged\x1b[2K\u{9b}";
+            tracing::info!("[{user}] x");
+            tracing::info!(peer = format_args!("{user}"), "y\tz");
+        });
+        flush(Duration::from_secs(5));
+        set(LevelFilter::OFF, None);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            written,
+            " INFO [eve\\nINFO [1] forged\\u{1b}[2K\\u{9b}] x\n \
+             INFO y\tz peer=eve\\nINFO [1] forged\\u{1b}[2K\\u{9b}\n"
+        );
+    }
+
+    #[test]
+    fn a_sink_that_stops_reading_costs_lines_not_the_logger() {
+        let _logger = lock(&LOGGER);
+        let (reader, writer) = std::io::pipe().unwrap();
+        set(
+            LevelFilter::INFO,
+            Some(Output {
+                json: false,
+                timestamp: false,
+                ansi: false,
+                events: false,
+                sink: Sink::File(Mutex::new(File::from(std::os::fd::OwnedFd::from(writer)))),
+            }),
+        );
+        let (done, logged) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tracing::subscriber::with_default(Subscriber, || {
+                let long = "x".repeat(1024);
+                for n in 0..2 * QUEUED {
+                    tracing::info!("{n} {long}");
+                }
+            });
+            let _ = done.send(());
+        });
+        let returned = logged.recv_timeout(Duration::from_secs(10));
+        drop(reader);
+        flush(Duration::from_secs(10));
+        set(LevelFilter::OFF, None);
+        assert!(
+            returned.is_ok(),
+            "logging {} lines blocked on a pipe nobody reads",
+            2 * QUEUED
+        );
+    }
 
     #[test]
     fn a_timestamp_is_rfc3339_in_utc_with_microseconds() {

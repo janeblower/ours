@@ -35,6 +35,7 @@
 | `detour`: вход, который принимает чужое соединение | **частично**: `shadowsocks`, `socks`, `trojan`, `vless`; у эталона ещё `http`, `mixed` (`TCPInjectableInbound`), у нас — ``this inbound cannot be a detour`` | `Inbound::inject` в `modules/protocols/*/src/inbound.rs`, `crates/proto/src/socks/inbound.rs` | не доделано |
 | `detour` UDP-потока | **иначе**: у эталона нет `UDPInjectableInbound`, поток отбрасывается (``inbound detour is not UDP injectable``); у нас его принимают `shadowsocks` и `direct`, остальные — ``this inbound cannot be a UDP detour`` | `Inbound::inject_packet`; `tests/e2e/scenarios/detour` (только ours) | — |
 | `netns` у `tproxy` | **иначе**: каждый сокет ответа UDP (по одному на адрес назначения потока) создаётся отдельным потоком, вошедшим в пространство имён; `auto_nft` с `netns` — ошибка: правила ставятся в пространстве самого процесса | `libs/net-sys/src/tproxy.rs`, `crates/relay/src/tproxy.rs` | — |
+| Пакеты, пришедшие в новый UDP-поток до открытия сессии выхода | **иначе**: ждут в очереди потока (до 256 пакетов и 256 КиБ) и уходят, когда она откроется; эталон (`udpnat2` в sing) может их отбросить | `crates/relay/src/udpnat.rs`; `expect_udp_start` в `tests/e2e/run.sh` (только ours) | — |
 
 ## Ответ чужому клиенту на входах с TLS
 
@@ -48,6 +49,8 @@ TLS, но не оказалось их клиентом, как Caddy 2 без �
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
+| ALPN | **есть**: без `alpn` и транспорта вход предлагает `h2, http/1.1`, как Caddy; клиент, предлагающий только другие протоколы, не проходит рукопожатие, как и у Go | `decoy.rs` (`offer_alpn`) | — |
+| Рукопожатие TLS | **иначе**: стек — rustls, а не Go `crypto/tls`: полёт сервера от EncryptedExtensions до Finished идёт одной записью (Go пишет запись на сообщение); шифр выбирается по порядку клиента (Go для клиента с AES берёт свой, первым `TLS_AES_128_GCM_SHA256`); тикеты сессии — rustls, с Go не сверялись. Видно пассивно в каждом соединении, с `fallbacks` и без | `modules/system/tls/src/server.rs` | — |
 | HTTP/1-запрос | **есть**: пустой `200`, `Server: Caddy`, `Date`, `Content-Length: 0`, keep-alive; сверено с Caddy 2.11.9 | `decoy.rs` (`http`) | — |
 | Не HTTP | **есть**: `400 Bad Request` Go `net/http`: на конце первой строки, конце соединения или по истечении времени на запрос; затем `close_notify` и FIN, на TLS 1.3 и 1.2 | `decoy.rs` (`read_head`) | — |
 | `Alt-Svc: h3=":443"` | **нет**: Caddy по умолчанию шлёт его, но HTTP/3 на этом порту нет; так отвечает Caddy с `protocols h1 h2` | `decoy.rs` | — |
@@ -80,13 +83,13 @@ TCP-сегменты, отвергается, а любой мусор сбра�
 | `http`, `mixed` вход | `domain_resolver` | **нет** | там же | не доделано |
 | `mixed` вход | SOCKS поверх TLS | **нет**: ``SOCKS over TLS on a mixed inbound is not supported`` (в эталоне работает) | `modules/protocols/mixed/src/lib.rs` | не доделано: SOCKS-сторона обслуживает только голый TCP |
 | `socks` вход | `domain_resolver` | **нет** | `crates/proto/src/socks/inbound.rs` | не доделано: вместе с `http` |
+| `socks`, `mixed` вход | имя пользователя SOCKS4 без `users` | **иначе**: эталон берёт его пользователем для `auth_user`; у нас непроверенное имя не учитывается, и клиент не выбирает себе маршрут и метку метрик | `crates/proto/src/socks/inbound.rs` | — |
 | `http` вход и выход | HTTP/2, HTTP/3, UDP через CONNECT-UDP | **нет**: только HTTP/1.1 `CONNECT` | `crates/proto/src/http/inbound.rs`, `modules/protocols/http/src/outbound.rs` | не доделано (sing-box 1.15): там выход по умолчанию HTTP/2 с откатом на 1.1 |
 | `socks` выход | UDP через SOCKS4 | **нет** (протокол не умеет) | `modules/protocols/socks/src/outbound.rs` | — |
 | `shadowsocks` вход | `managed` (SSM API) | **нет**: ``managed: not implemented yet`` | `modules/protocols/shadowsocks/src/inbound.rs` | редко нужно: нужен сервис `ssm-api` |
 | `shadowsocks` вход | `destinations` (relay) | **нет**: ``destinations: relay is not implemented yet`` | там же | редко нужно |
 | `shadowsocks` вход и выход | `method: aes-192-gcm` | **нет**: ``unsupported method: aes-192-gcm``; в `ring` нет AES-192, а ради метода, который никто не выбирает вместо `aes-128-gcm`/`aes-256-gcm`, пришлось бы держать второй, более медленный AES-GCM | `modules/protocols/shadowsocks/src/method.rs` | — |
 | `trojan`, `vless` вход | `fallbacks` (Xray), `fallback`/`fallback_for_alpn` (sing-box, trojan) | **иначе**: одни правила Xray (`name`, `alpn`, `path`, `xver`) у обоих входов, в YAML — `fallbacks`; соединение идёт через маршрутизацию, как в sing-box (Xray набирает `dest` сам), поэтому `dest` — только `host:port` или порт, unix-сокетов и `serve-ws-none` нет; ALPN без своего правила идёт к правилу без `alpn` (sing-box у trojan закрывает соединение) | `crates/proto/src/fallback.rs`, `modules/protocols/{trojan,vless}/src/inbound.rs` | — |
-| `trojan`, `vless` вход | fallback по ALPN под TLS 1.2 | **нет**: согласованный ALPN виден только у TLS 1.3, под 1.2 действуют правила без `alpn` | `modules/system/tls/src/lib.rs` (`TcpTls::alpn_protocol`) | редко нужно |
 | `vless` вход/выход | Vision поверх транспорта без VLESS Encryption | **нет** (как в Xray) | `modules/protocols/vless/src/inbound.rs`, `outbound.rs` | — |
 | `vless` | `packetaddr` с доменным назначением | **нет** (как в эталоне) | `modules/protocols/vless/src/packet.rs`, `outbound.rs` | — |
 | `vless` выход | `encryption.cipher` кроме `aes-256-gcm`/`chacha20-poly1305` | **нет** | `modules/protocols/vless/src/outbound.rs` | — |

@@ -11,6 +11,10 @@ publish.workspace = true
 
 [features]
 default = []
+carrier = [
+    "decoy", "fallback", "dep:ours-clock", "dep:ours-net-sys", "dep:ours-runtime",
+    "dep:ours-tls13", "dep:ours-transport-api", "dep:tokio", "dep:tracing",
+]
 decoy = [
     "http1", "dep:ours-api", "dep:ours-h2", "dep:ours-runtime", "dep:ours-tls-options", "dep:tokio",
     "dep:tracing",
@@ -19,8 +23,7 @@ fallback = ["dep:ours-api", "dep:ours-codec", "dep:ours-config", "dep:ours-json"
 http-server = [
     "dep:arc-swap", "dep:base64", "dep:ours-api", "dep:ours-bufpool", "dep:ours-codec",
     "dep:ours-config", "dep:ours-net-sys", "dep:ours-relay", "dep:ours-runtime",
-    "dep:ours-tls-options", "dep:ours-wire", "ours-wire/addr", "dep:subtle", "dep:tokio",
-    "dep:tracing",
+    "dep:ours-wire", "ours-wire/addr", "dep:subtle", "dep:tokio", "dep:tracing",
 ]
 users = ["dep:arc-swap"]
 http1 = [
@@ -53,6 +56,7 @@ ours-net-sys = { workspace = true, optional = true }
 ours-relay = { workspace = true, optional = true }
 ours-runtime = { workspace = true, optional = true }
 ours-tls-options = { workspace = true, optional = true }
+ours-tls13 = { workspace = true, optional = true }
 ours-transport-api = { workspace = true, optional = true }
 ours-uot = { workspace = true, optional = true }
 ours-wire = { workspace = true, optional = true }

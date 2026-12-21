@@ -60,7 +60,6 @@ fn store() -> ours_tls_options::Tls {
 /// the test CA.
 fn client(version: Version, fallback: bool) -> Client {
     let tls = OutboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text(CA)]),
         ..Default::default()
     };
@@ -76,7 +75,6 @@ fn client(version: Version, fallback: bool) -> Client {
 /// A TLS server offering `alpn`, secured by the test certificate.
 fn tls_acceptor(alpn: &[&str]) -> Arc<ours_mod_tls::Server> {
     let options = InboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text(CERTIFICATE)]),
         key: Listable(vec![text(KEY)]),
         alpn: Listable(alpn.iter().map(|protocol| protocol.to_string()).collect()),
@@ -244,7 +242,6 @@ async fn goaway_http_1_1_required_is_a_version_refusal() {
 async fn http2_drops_a_connection_that_sits_idle() {
     let (accepted, address) = h2_server_counting(&["h2"]).await;
     let tls = OutboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text(CA)]),
         ..Default::default()
     };
@@ -288,7 +285,6 @@ async fn http2_drops_a_connection_that_sits_idle() {
 async fn keep_alive_does_not_starve_the_idle_close() {
     let (accepted, address) = h2_server_counting(&["h2"]).await;
     let tls = OutboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text(CA)]),
         ..Default::default()
     };
@@ -330,6 +326,85 @@ async fn keep_alive_does_not_starve_the_idle_close() {
             "round {round}: the connection was reused past its idle time"
         );
     }
+}
+
+/// A connection whose server stops answering — the path died without a FIN — is found out by a
+/// PING once nothing is read, even while requests keep going out on it, and the next request
+/// opens another.
+#[tokio::test]
+async fn a_silent_connection_is_replaced() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let acceptor = tls_acceptor(&["h2"]);
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let first = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            let acceptor = Arc::clone(&acceptor);
+            tokio::spawn(async move {
+                let Ok(tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let Ok(mut connection) = server::Builder::new().handshake::<_, Bytes>(tls).await
+                else {
+                    return;
+                };
+                if let Some(Ok((request, send))) = connection.accept().await {
+                    tokio::spawn(answer(send, request.into_body(), false));
+                }
+                if first {
+                    // Long enough to send the answer, then never polled again: no pong.
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_millis(100),
+                        connection.accept(),
+                    )
+                    .await;
+                    std::future::pending::<()>().await;
+                }
+                while let Some(Ok((request, send))) = connection.accept().await {
+                    tokio::spawn(answer(send, request.into_body(), false));
+                }
+            });
+        }
+    });
+    let tls = OutboundTLSOptions {
+        certificate: Listable(vec![text(CA)]),
+        ..Default::default()
+    };
+    let http2 = ours_config::options::HTTP2Options {
+        idle_timeout: ours_codec::types::Duration(100_000_000),
+        keep_alive_period: ours_codec::types::Duration(200_000_000),
+        ..Default::default()
+    };
+    let options = Options {
+        version: Version::Http2,
+        tls,
+        http2,
+        ..Default::default()
+    };
+    let client = Client::with_dialer(options, &store(), Arc::new(Direct)).unwrap();
+    let request = RequestHead::get(&format!("https://127.0.0.1:{port}/a")).unwrap();
+    client
+        .send(&request)
+        .await
+        .unwrap()
+        .read_all()
+        .await
+        .unwrap();
+    // Requests more often than the keep-alive period, each given up on, as a resolver does.
+    for _ in 0..30 {
+        let quick = tokio::time::timeout(std::time::Duration::from_millis(50), async {
+            client.send(&request).await?.read_all().await
+        })
+        .await;
+        if let Ok(Ok(_)) = quick {
+            assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    panic!("every request went to the silent connection");
 }
 
 #[tokio::test]
@@ -488,7 +563,6 @@ fn configured_client(
     host: Option<&str>,
 ) -> Client {
     let tls = OutboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text(CA)]),
         ..Default::default()
     };
@@ -651,7 +725,6 @@ async fn a_plain_http_url_is_http1_even_for_a_fixed_http2_client() {
 async fn a_body_taken_as_a_stream_keeps_its_connection_past_the_idle_time() {
     let (_, address) = h2_server_counting(&["h2"]).await;
     let tls = OutboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text(CA)]),
         ..Default::default()
     };

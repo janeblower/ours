@@ -7,6 +7,7 @@
 //! packet id, and on a multi-user packet the identity header — with a block cipher; the chacha
 //! form prefixes a random 24-byte nonce instead.
 
+use ours_api::lock;
 use std::io;
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -123,10 +124,7 @@ impl Sessions {
         f: impl FnOnce(&mut ServerSession) -> R,
     ) -> io::Result<R> {
         let now = Instant::now();
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut entries = lock(&self.entries);
         entries.retain(|(_, session)| now.duration_since(session.seen) < self.timeout);
         if let Some(index) = entries.iter().position(|(entry, _)| *entry == id) {
             let session = &mut entries[index].1;
@@ -152,10 +150,7 @@ impl Sessions {
 
     /// A session id no client is using, which a server's reply is sealed under.
     pub fn next_id(&self) -> io::Result<u64> {
-        let mut counter = self
-            .next_id
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut counter = lock(&self.next_id);
         if *counter == 0 {
             let mut bytes = [0u8; 8];
             fill_random(&mut bytes)?;
@@ -692,10 +687,7 @@ impl ClientPacketConn {
     /// for.
     pub fn seal_to(&self, payload: &[u8], destination: &Destination) -> io::Result<Vec<u8>> {
         let (id, packet_id) = {
-            let mut flow = self
-                .flow
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut flow = lock(&self.flow);
             flow.packet_id = flow.packet_id.wrapping_add(1);
             (flow.session_id, flow.packet_id)
         };
@@ -714,10 +706,7 @@ impl ClientPacketConn {
 
     /// Opens a reply, which carries the destination it came from.
     pub fn open(&self, datagram: &[u8]) -> io::Result<(Destination, Vec<u8>)> {
-        let mut flow = self
-            .flow
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut flow = lock(&self.flow);
         let ClientFlow { server, .. } = &mut *flow;
         open_reply(&self.method, &self.psk, datagram, server)
     }

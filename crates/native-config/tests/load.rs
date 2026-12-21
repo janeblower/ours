@@ -220,19 +220,7 @@ fn tls_is_decoded_by_its_module() {
         .1
         .get::<ours_tls_options::OutboundTLSOptions>("tls")
         .unwrap();
-    assert!(
-        tls.enabled
-            && tls.server_name == "example.com"
-            && tls.utls.as_ref().is_some_and(|utls| utls.enabled)
-    );
-    let view = common::view::sing_box(&options);
-    let Some(common::view::OutboundOptions::VLESS(vless)) = &view.outbounds[0].options else {
-        panic!("a vless outbound")
-    };
-    assert_eq!(
-        vless.tls.tls.as_ref().map(|tls| tls.server_name.as_str()),
-        Some("example.com")
-    );
+    assert!(tls.server_name == "example.com" && tls.utls.is_some());
 
     let error = load_text(&source.replace("sni:", "server_name:")).unwrap_err();
     assert!(error.contains("tls: the server name is `sni`"), "{error}");
@@ -549,9 +537,9 @@ fn congestion_control_is_a_tcp_block_member() {
     .split_whitespace()
     .collect();
     for expected in [
-        r#""tcp_congestion":"cubic""#,
-        r#""tcp_congestion":"reno""#,
-        r#""default_tcp_congestion":"bbr""#,
+        r#""listener":{"tcp":{"congestion":"cubic"}}"#,
+        r#""tcp":{"congestion":"reno"}"#,
+        r#""dial":{"tcp":{"congestion":"bbr"}}"#,
     ] {
         assert!(json.contains(expected), "{expected}: {json}");
     }
@@ -603,10 +591,9 @@ fn rule_options_are_blocks() {
     for expected in [
         r#""override_address":"1.1.1.1""#,
         r#""override_port":53"#,
-        r#""network_strategy":"hybrid""#,
+        r#""interfaces":{"strategy":"hybrid"}"#,
         r#""fallback_delay":300"#,
-        r#""udp_timeout":"1m0s""#,
-        r#""udp_connect":true"#,
+        r#""udp":{"connect":true,"timeout":"1m0s"}"#,
     ] {
         assert!(json.contains(expected), "{expected}: {json}");
     }
@@ -657,6 +644,31 @@ fn a_dns_upstream_dials_as_an_outbound() {
         error.contains("`bind_interface` is `interface` here"),
         "{error}"
     );
+    let beside = |member: &str| {
+        format!(
+            "outbounds:\n  direct:\n    direct:\ndns:\n  upstreams:\n    router:\n      udp: 192.168.1.1\n      {member}\n  final:\n    upstream: router\nroute:\n  final:\n    outbound: direct\n"
+        )
+    };
+    for (member, hint) in [
+        ("detour: direct", "`detour` is `via`"),
+        ("interface: eth0", "`interface` belongs in the `dial` block"),
+    ] {
+        let error = load_text(&beside(member)).unwrap_err();
+        assert!(error.contains(hint), "{member}: {error}");
+    }
+}
+
+/// An HTTP client dials only through `detour`: other dial options are refused when loaded.
+#[test]
+fn an_http_client_takes_only_a_detour() {
+    let with = |client: &str| {
+        format!(
+            "outbounds:\n  direct:\n    direct:\nhttp_clients:\n  lists:\n    {client}\nroute:\n  final:\n    outbound: direct\n"
+        )
+    };
+    load_text(&with("detour: direct")).unwrap();
+    let error = load_text(&with("interface: eth0")).unwrap_err();
+    assert!(error.contains("unknown field `interface`"), "{error}");
 }
 
 /// What only one protocol has stays in its block under its own name, without sing-box's or
@@ -701,6 +713,10 @@ fn protocol_settings_lose_their_prefixes() {
         ),
         (
             socks,
+            "    hysteria2:\n      server: a.example\n      password: p\n      hop:\n        ports: ['1000:2000']\n        interval: 30s\n      obfs:\n        salamander:\n          password: o\n",
+        ),
+        (
+            socks,
             "    vless:\n      server: a.example:443\n      uuid: bf000d23-0752-40b4-affe-68f7707a9661\n      transport:\n        xhttp:\n          padding: 100\n          posts:\n            max_bytes: 1000000\n            min_interval: 30ms\n          xmux:\n            max_connections: 2\n            max_reusable: 30m\n",
         ),
     ];
@@ -739,6 +755,16 @@ fn protocol_settings_lose_their_prefixes() {
             socks,
             "    anytls:\n      server: a.example:443\n      password: p\n      idle_session_timeout: 30s\n",
             "`idle_session_timeout` is `idle_session.timeout`",
+        ),
+        (
+            socks,
+            "    hysteria2:\n      server: a.example:443\n      password: p\n      server_ports: ['1000:2000']\n",
+            "`server_ports` is `hop.ports`",
+        ),
+        (
+            socks,
+            "    hysteria2:\n      server: a.example:443\n      password: p\n      obfs:\n        type: salamander\n        password: o\n",
+            "obfs: the kind is the key, no `type`",
         ),
         (
             socks,

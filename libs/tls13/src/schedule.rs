@@ -52,19 +52,20 @@ impl Hash {
         self.hmac_sign(if salt.is_empty() { &zeros } else { salt }, ikm)
     }
 
-    /// HKDF-Expand-Label.
+    /// HKDF-Expand-Label; an exporter's label may be any bytes.
     pub fn expand_label(
         self,
         secret: &[u8],
-        label: &str,
+        label: impl AsRef<[u8]>,
         context: &[u8],
         length: usize,
     ) -> Vec<u8> {
+        let label = label.as_ref();
         let mut info = Vec::with_capacity(4 + 6 + label.len() + context.len());
         info.extend_from_slice(&(length as u16).to_be_bytes());
         info.push((6 + label.len()) as u8);
         info.extend_from_slice(b"tls13 ");
-        info.extend_from_slice(label.as_bytes());
+        info.extend_from_slice(label);
         info.push(context.len() as u8);
         info.extend_from_slice(context);
         self.expand(secret, &info, length)

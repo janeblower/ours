@@ -211,7 +211,15 @@ pub fn stream(_data: &[u8], sniffers: &[Sniffer], _sniffed: &mut Sniffed) -> Res
 pub struct PacketState {
     #[cfg(feature = "quic")]
     quic: Vec<quic::Fragment>,
+    /// Bytes of the packets the QUIC sniffer took so far; a flow that sends more without a
+    /// whole ClientHello is not sniffed, so that neither it nor the caller's queue grows.
+    #[cfg(feature = "quic")]
+    quic_bytes: usize,
 }
+
+/// CRYPTO data fits in the 16-bit length of the TLS record the QUIC sniffer assembles it into.
+#[cfg(feature = "quic")]
+const QUIC_BYTES: usize = u16::MAX as usize;
 
 /// Tries the sniffers in order on one packet of a flow.
 pub fn packet(
@@ -226,7 +234,15 @@ pub fn packet(
             #[cfg(feature = "dns")]
             Sniffer::Dns => dns::sniff_packet(_packet, _sniffed),
             #[cfg(feature = "quic")]
-            Sniffer::Quic => quic::sniff(_packet, &mut _state.quic, _sniffed),
+            Sniffer::Quic => {
+                _state.quic_bytes += _packet.len();
+                if _state.quic_bytes > QUIC_BYTES {
+                    _state.quic.clear();
+                    Err(Error::invalid("no QUIC ClientHello in 64 KiB"))
+                } else {
+                    quic::sniff(_packet, &mut _state.quic, _sniffed)
+                }
+            }
             #[cfg(feature = "stun")]
             Sniffer::Stun => simple::stun(_packet, _sniffed),
             #[cfg(feature = "bittorrent")]

@@ -99,6 +99,8 @@ jobs:
       - run: python3 tests/run.py -- cargo test -p ours-mod-tls -p ours-tls13 -p ours-relay -p ours-mod-vless -p ours-mod-http --features unstable-ktls
         env:
           OURS_EXPECT: ktls,zerocopy
+      # Reads the kernel's global TLS counters, so it runs alone.
+      - run: python3 tests/run.py -- cargo test -p ours-mod-http --features unstable-ktls --test inbound -- --ignored --exact the_inbound_honors_kernel_tls_options
       - run: python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
@@ -249,6 +251,8 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny check advisories licenses bans sources
+      # cargo deny passes the quinn fork, a git source, unchecked.
+      - run: python3 tests/git_advisories.py
 
   # Short runs find little that a campaign of hours did not: a change replays the inputs that
   # matter (past failures and the campaigns' minimized corpora) and keeps the targets building.
@@ -257,6 +261,10 @@ jobs:
     if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    permissions:
+      contents: read
+      # The base of a master push is the commit of master's last passed run.
+      actions: read
     env:
       # A fixed nightly, so the cached sanitized dependencies stay valid between runs.
       FUZZ_TOOLCHAIN: nightly-2026-11-02
@@ -265,19 +273,26 @@ jobs:
         with:
           fetch-depth: 0
       # Only the fuzz crates whose code or dependencies the change touches; a manual run, a new
-      # branch or a base that is gone takes them all.
+      # branch or a base that is gone takes them all. A push to master counts from the last run
+      # that passed, not from the previous push: a newer push cancels the run of an older one.
       - name: Pick the fuzz crates the change reaches
         id: pick
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           BEFORE: ${{ github.event.before }}
+          REF: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           case "$EVENT" in
             pull_request) base="origin/$BASE_REF" ;;
             push) base="$BEFORE" ;;
             *) base="" ;;
           esac
+          if [ "$EVENT" = push ] && [ "$REF" = refs/heads/master ]; then
+            base=$(gh run list --workflow ci.yml --branch master --event push --status success --limit 1 \
+              --json headSha --jq '.[0].headSha // empty') || base=""
+          fi
           python3 tests/fuzz_affected.py > "$RUNNER_TEMP/fuzz-all"
           if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
             python3 tests/fuzz_affected.py "$base" > "$RUNNER_TEMP/fuzz-crates"
@@ -430,7 +445,7 @@ jobs:
           path: '**/fuzz/artifacts/'
 
   # A skipped job counts as passed for branch protection, but a skipped matrix is not expanded:
-  # a required check named `e2e (ours)` would stay pending, so require none of them.
+  # a required check named `e2e (ours)` would stay pending, so `e2e ok` is the one to require.
   changes:
     name: e2e needed
     runs-on: ubuntu-24.04
@@ -480,6 +495,11 @@ jobs:
       - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
         with:
           version: v28.5.2
+      # A release runs the scenarios on the binary it publishes: dist/build.py's, not a dev build.
+      - if: matrix.proxy == 'ours' && github.ref_type == 'tag'
+        run: |
+          python3 dist/build.py --profile dist --target x86_64-unknown-linux-musl
+          echo "OURS_BIN=$GITHUB_WORKSPACE/target/x86_64-unknown-linux-musl/dist/ours" >> "$GITHUB_ENV"
       # run.sh loads the nftables modules the containers share with the host itself.
       - run: tests/e2e/run.sh
         env:
@@ -490,3 +510,17 @@ jobs:
         with:
           name: e2e-logs-${{ matrix.proxy }}
           path: /tmp/ours-check-*.log
+
+  e2e-ok:
+    name: e2e ok
+    needs: [changes, e2e]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          E2E: ${{ needs.e2e.result }}
+        run: |
+          echo "e2e needed: $CHANGES, e2e: $E2E"
+          [ "$CHANGES" = success ] && { [ "$E2E" = success ] || [ "$E2E" = skipped ]; }

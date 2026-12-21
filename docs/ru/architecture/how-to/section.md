@@ -15,8 +15,7 @@ ours_codec::Result<Decoded>` (`ours_api::config::SectionDecoder`). Нативн�
 
 - `config::members(node, "ntp")` — члены объекта;
 - `config::split_address(&mut fields, "server", "server_port", true)` — `host:port`;
-- `config::take`, `config::rename` — блок `dial` и переименования (`interface` →
-  `bind_interface`);
+- `config::take`, `config::dial_members` — блок `dial` с отказом на плоские имена sing-box;
 - `scope.any(&value, "detour")` — проверить ссылку на исходящий;
 - `config::Decoded::of::<NTPOptions>(&node)` — декодировать с точными именами членов.
 

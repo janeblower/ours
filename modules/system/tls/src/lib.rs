@@ -72,16 +72,16 @@ pub struct AcceptedStream {
 pub enum TcpTls {
     /// TLS 1.3, carried on by this crate's own stream, in the process or in the kernel.
     Own(Box<KernelStream>),
-    /// An older version, which only rustls carries on.
-    Other(Box<dyn Io>),
+    /// An older version, which only rustls carries on, and the protocol ALPN agreed on.
+    Other(Box<dyn Io>, Option<Vec<u8>>),
 }
 
 impl TcpTls {
-    /// The protocol ALPN agreed on; none under TLS 1.2, whose stream is rustls' behind `Io`.
+    /// The protocol ALPN agreed on.
     pub fn alpn_protocol(&self) -> Option<&[u8]> {
         match self {
             TcpTls::Own(stream) => stream.alpn_protocol(),
-            TcpTls::Other(_) => None,
+            TcpTls::Other(_, alpn) => alpn.as_deref(),
         }
     }
 }
@@ -119,10 +119,7 @@ fn ktls_warnings(tx: bool, rx: bool, compatible: bool) {
 /// of the fingerprint, as `random` and `randomized` picked it for the process.
 #[cfg(feature = "implementation")]
 pub fn browser(options: &ours_tls_options::OutboundTLSOptions) -> Option<&'static str> {
-    let utls = options
-        .utls
-        .as_ref()
-        .filter(|utls| options.enabled && utls.enabled)?;
+    let utls = options.utls.as_ref()?;
     tls13::preset(&utls.fingerprint)
         .ok()
         .map(|preset| preset.user_agent)
@@ -365,13 +362,11 @@ pub const AVAILABLE: bool = cfg!(feature = "implementation");
 mod tests {
     use super::*;
 
-    fn utls(fingerprint: &str, enabled: bool) -> ours_tls_options::OutboundTLSOptions {
+    fn utls(fingerprint: &str) -> ours_tls_options::OutboundTLSOptions {
         let utls = ours_tls_options::OutboundUTLSOptions {
-            enabled,
             fingerprint: fingerprint.to_string(),
         };
         ours_tls_options::OutboundTLSOptions {
-            enabled: true,
             utls: Some(utls),
             ..Default::default()
         }
@@ -414,16 +409,11 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                browser(&utls(fingerprint, true)),
+                browser(&utls(fingerprint)),
                 Some(agent),
                 "fingerprint {fingerprint:?}"
             );
         }
-        assert_eq!(
-            browser(&utls("chrome", false)),
-            None,
-            "without uTLS the client is Go's"
-        );
         assert_eq!(
             browser(&ours_tls_options::OutboundTLSOptions::default()),
             None,
@@ -436,11 +426,7 @@ mod tests {
     fn a_drawn_browser_says_which_it_is() {
         for name in ["random", "randomized"] {
             let preset = ours_tls13::preset(name).unwrap();
-            assert_eq!(
-                browser(&utls(name, true)),
-                Some(preset.user_agent),
-                "{name}"
-            );
+            assert_eq!(browser(&utls(name)), Some(preset.user_agent), "{name}");
         }
     }
 
@@ -606,8 +592,10 @@ mod feature_tests {
         let store = super::Certificates::new(None).unwrap();
         let error = super::Client::new(
             &ours_tls_options::OutboundTLSOptions {
-                enabled: true,
-                kernel_tx: true,
+                ktls: ours_tls_options::Ktls {
+                    tx: true,
+                    ..Default::default()
+                },
                 server_name: "example.com".into(),
                 ..Default::default()
             },
@@ -618,8 +606,10 @@ mod feature_tests {
         .unwrap();
         assert!(error.contains("kTLS is not built in"), "{error}");
         let error = super::Server::new(&ours_tls_options::InboundTLSOptions {
-            enabled: true,
-            kernel_rx: true,
+            ktls: ours_tls_options::Ktls {
+                rx: true,
+                ..Default::default()
+            },
             ..Default::default()
         })
         .err()

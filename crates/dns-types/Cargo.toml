@@ -21,7 +21,7 @@ ours-dns-wire.workspace = true
 
 [features]
 default = ["records"]
-# The parser and printer of the records of a `dns` section.
+# The text of a record in the DNS log, as miekg prints it.
 records = []
 
 [lints]

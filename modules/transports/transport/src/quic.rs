@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ours_api::session::unmap;
 use ours_api::{BoxFuture, ComponentId, Handover, ShardInfo};
 use ours_config::options::ListenOptions;
-use ours_runtime::{balance, listen};
+use ours_runtime::listen;
 use ours_tls_options::{InboundTLSOptions, OutboundTLSOptions};
 use ours_transport_api::{
     HANDSHAKE_TIMEOUT, Quic, QuicDial, QuicDialer, QuicListener, QuicServe, ServerTransport,
@@ -129,28 +129,25 @@ impl QuicListener for Listener {
             tracing::info!("{name}: udp server started at {local}");
         }
         let endpoint = ours_quic::listen(udp, self.config.clone(), None)?;
-        let accept = endpoint.clone();
         let transport = Arc::clone(&self.transport);
-        let task = ours_api::task::spawn(async move {
-            while let Some(incoming) = accept.accept().await {
-                let transport = Arc::clone(&transport);
-                let name = Arc::clone(&name);
-                let serve = Arc::clone(&serve);
-                balance::spawn(async move {
-                    let source = unmap(incoming.remote_address());
-                    let connection = match tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming).await {
-                        Ok(Ok(connection)) => connection,
-                        Ok(Err(error)) => return listen::refused(&name, source, &error),
-                        Err(_) => {
-                            return listen::refused(&name, source, &"QUIC handshake timed out");
-                        }
-                    };
+        let task = ours_api::task::spawn(ours_quic::accept(
+            endpoint.clone(),
+            name.to_string(),
+            HANDSHAKE_TIMEOUT,
+            self.listen.socket.max_handshakes,
+            move |connection, source| {
+                let (transport, name, serve) = (
+                    Arc::clone(&transport),
+                    Arc::clone(&name),
+                    Arc::clone(&serve),
+                );
+                async move {
                     let incoming = match transport.accept_quic(connection.into(), source).await {
                         Ok(incoming) => incoming,
                         Err(error) => return listen::refused(&name, source, &error),
                     };
                     if let Err(error) = incoming
-                        .serve(move |connection| {
+                        .serve(HANDSHAKE_TIMEOUT, move |connection| {
                             let peer = connection.remote.unwrap_or(source);
                             serve(connection, peer, local)
                         })
@@ -158,14 +155,159 @@ impl QuicListener for Listener {
                     {
                         listen::refused(&name, source, &error);
                     }
-                });
-            }
-        });
+                }
+            },
+        ));
         self.running.push(endpoint, task);
         Ok(())
     }
 
     fn close(&self) -> BoxFuture<'static, ()> {
         self.running.close()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ours_quic::server::Listen;
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use std::net::SocketAddr;
+    use std::time::Duration;
+    use tokio::net::UdpSocket;
+
+    fn data(name: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../system/tls/tests/data")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    struct Refuses;
+    impl ServerTransport for Refuses {
+        fn kind(&self) -> &'static str {
+            "test"
+        }
+        fn accept<'a>(
+            &'a self,
+            _: ours_api::Stream,
+            _: SocketAddr,
+        ) -> BoxFuture<'a, io::Result<ours_transport_api::Connection>> {
+            Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+        }
+    }
+
+    /// Clients whose handshakes never end, because what the server answers is dropped, hold the
+    /// inbound's handshakes: past half of `max_handshakes` the next is asked to retry.
+    #[tokio::test]
+    async fn handshakes_past_half_the_limit_are_retried() {
+        let provider = Arc::new(ours_tls13::ring_provider());
+        let mut tls = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(&data("server.pem")).unwrap()],
+                PrivateKeyDer::from_pem_slice(&data("server.key")).unwrap(),
+            )
+            .unwrap();
+        tls.alpn_protocols = vec![b"h3".to_vec()];
+        let parameters = Arc::new(ours_quic::TransportConfig::default());
+        let address: SocketAddr = {
+            let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            free.local_addr().unwrap()
+        };
+        let mut listen = Listen {
+            address,
+            socket: Default::default(),
+            udp_timeout: Duration::from_secs(60),
+            detour: String::new(),
+            identity: None,
+        };
+        listen.socket.max_handshakes = Some(4);
+        let listener = Listener {
+            listen,
+            config: ours_quic::server_config(tls, Arc::clone(&parameters)).unwrap(),
+            transport: Arc::new(Refuses),
+            running: Default::default(),
+        };
+        listener
+            .start(
+                &ours_api::ComponentId::new(ours_api::component::ComponentKind::Inbound, "in"),
+                &ShardInfo {
+                    index: 0,
+                    count: 1,
+                    cpu: None,
+                    owned: true,
+                },
+                &ours_api::Handover::new(1),
+                "inbound/vless[in]".into(),
+                Arc::new(|_, _, _| Box::pin(async {})),
+            )
+            .unwrap();
+
+        // Forwards each client's packets to the server and keeps the first byte of each answer.
+        let relay = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let upstream = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        upstream.connect(address).await.unwrap();
+        let relay_address = relay.local_addr().unwrap();
+        tokio::spawn({
+            let upstream = Arc::clone(&upstream);
+            async move {
+                let mut buf = [0; 2048];
+                while let Ok((n, _)) = relay.recv_from(&mut buf).await {
+                    let _ = upstream.send(&buf[..n]).await;
+                }
+            }
+        });
+        let (answers, mut answered) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut buf = [0; 2048];
+            while let Ok(n) = upstream.recv(&mut buf).await {
+                if n > 0 && answers.send(buf[0]).is_err() {
+                    return;
+                }
+            }
+        });
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_slice(&data("ca.pem")).unwrap())
+            .unwrap();
+        let mut client_tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        client_tls.alpn_protocols = vec![b"h3".to_vec()];
+        let mut client = ours_quic::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(ours_quic::client_config(client_tls, parameters).unwrap());
+
+        let (mut retries, mut handshakes) = (0, 0);
+        let mut connecting = Vec::new();
+        for _ in 0..8 {
+            connecting.push(client.connect(relay_address, "example.com").unwrap());
+            let first = tokio::time::timeout(Duration::from_secs(5), answered.recv())
+                .await
+                .expect("an answer to a new client")
+                .unwrap();
+            // A long header: 0x30 bits 3 for Retry, 0 for Initial (a handshake or a refusal).
+            match (first & 0x80 != 0, first & 0x30) {
+                (true, 0x30) => retries += 1,
+                (true, 0) => handshakes += 1,
+                other => panic!("unexpected answer {first:#04x} ({other:?})"),
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            while answered.try_recv().is_ok() {}
+        }
+        assert_eq!(
+            (handshakes, retries),
+            (2, 6),
+            "first answers to 8 clients against max_handshakes 4"
+        );
+        listener.close().await;
     }
 }

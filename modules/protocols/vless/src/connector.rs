@@ -85,7 +85,7 @@ fn metadata(server: &Destination, network: Network) -> Metadata {
 impl Connector for Outbound {
     fn stream(&self, leg: Option<&Leg>, alpn: &'static [&'static str]) -> Result<Dial, String> {
         let (server, tls) = self.leg(leg);
-        let tls = match tls.filter(|tls| tls.enabled) {
+        let tls = match tls {
             Some(tls) => Some(self.tls(server, tls, alpn)?),
             None => None,
         };
@@ -109,7 +109,7 @@ impl Connector for Outbound {
         alpn: &'static [&'static str],
     ) -> Result<ours_transport_api::QuicDial, String> {
         let (server, tls) = self.leg(leg);
-        let tls = tls.filter(|tls| tls.enabled).ok_or("QUIC needs TLS")?;
+        let tls = tls.ok_or("QUIC needs TLS")?;
         let dial = self.quic.as_ref().ok_or(QUIC_UNAVAILABLE)?;
         dial(
             Arc::clone(&self.dialer),

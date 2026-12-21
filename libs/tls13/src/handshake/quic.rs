@@ -6,19 +6,19 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use rustls::SignatureScheme;
 use rustls::pki_types::{CertificateDer, ServerName};
 
 use super::{
-    Alert, CERTIFICATE, CERTIFICATE_REQUEST, CERTIFICATE_VERIFY, COMPRESSED_CERTIFICATE,
-    Certificate, CertificateRequest, Config, ENCRYPTED_EXTENSIONS, FINISHED, Failure, RETRY_RANDOM,
-    ServerHello, decompress, fail, finished, finished_matches, signed_content, take_message,
+    Alert, CERTIFICATE_REQUEST, CertificateRequest, Config, ENCRYPTED_EXTENSIONS, Failure,
+    RETRY_RANDOM, ServerHello, agree, application_secrets, check_certificate_verify,
+    check_finished, chosen_suite, client_flight, fail, handshake_secrets, server_certificate,
+    take_message,
 };
-use crate::codec::{Reader, handshake};
+use crate::codec::Reader;
 use crate::hello::Ext::*;
 use crate::hello::{Hello, Preset};
 use crate::kx::{SECP256R1, SECP384R1, X25519, X25519MLKEM768};
-use crate::schedule::{Hash, Suite, Transcript};
+use crate::schedule::{Suite, Transcript};
 
 const NEW_SESSION_TICKET: u8 = 4;
 const NO_APPLICATION_PROTOCOL: u8 = 120;
@@ -299,9 +299,8 @@ impl Client {
         if out.len() > 255 * hash.len() {
             return false;
         }
-        let derived = expand_label(hash, secret, label, &hash.hash(&[]), hash.len());
-        out.copy_from_slice(&expand_label(
-            hash,
+        let derived = hash.expand_label(secret, label, &hash.hash(&[]), hash.len());
+        out.copy_from_slice(&hash.expand_label(
             &derived,
             b"exporter",
             &hash.hash(context),
@@ -328,28 +327,7 @@ impl Client {
 
     fn server_hello(&mut self, message: Vec<u8>) -> Result<(), Error> {
         let server_hello = ServerHello::parse(&message)?;
-        if server_hello.version != Some(0x0304) {
-            return Err(fail(
-                Alert::ProtocolVersion,
-                "server selected TLS 1.2 or older; only TLS 1.3 is supported",
-            )
-            .into());
-        }
-        if server_hello.session_id != self.hello.sent_session_id() {
-            return Err(fail(
-                Alert::IllegalParameter,
-                "server echoed the wrong session ID",
-            )
-            .into());
-        }
-        let suite = Suite::by_id(server_hello.cipher)
-            .filter(|suite| self.hello.ciphers().any(|offered| offered == suite.id))
-            .ok_or_else(|| {
-                fail(
-                    Alert::IllegalParameter,
-                    "server chose an unoffered cipher suite",
-                )
-            })?;
+        let suite = chosen_suite(&server_hello, &self.hello)?;
         if self.retried && self.suite.is_some_and(|retried| retried.id != suite.id) {
             return Err(fail(
                 Alert::IllegalParameter,
@@ -385,33 +363,15 @@ impl Client {
             self.output.push_back(Output::Data(second));
             return Ok(());
         }
-        let (group, data) = server_hello
-            .share
-            .ok_or_else(|| fail(Alert::HandshakeFailure, "server sent no key share"))?;
-        let index = (self
-            .hello
-            .shares
-            .iter()
-            .position(|share| share.group == group))
-        .ok_or_else(|| fail(Alert::IllegalParameter, "server selected unsupported group"))?;
-        let share = self.hello.shares.swap_remove(index);
-        let shared = share
-            .agree(&data)
-            .ok_or_else(|| fail(Alert::IllegalParameter, "invalid server key share"))?;
+        let shared = agree(&mut self.hello, server_hello.share)?;
         if !self.retried {
             self.transcript.start(suite.hash);
         }
         self.transcript.add(&message);
         self.suite = Some(suite);
 
-        let hash = suite.hash;
-        let zeros = vec![0; hash.len()];
-        let early = hash.extract(&[], &zeros);
-        let derived = hash.derive_secret(&early, "derived", &hash.hash(&[]));
-        let handshake_secret = hash.extract(&derived, &shared);
-        let transcript = self.transcript.current();
-        let client = hash.derive_secret(&handshake_secret, "c hs traffic", &transcript);
-        let server = hash.derive_secret(&handshake_secret, "s hs traffic", &transcript);
+        let (handshake_secret, client, server) =
+            handshake_secrets(suite.hash, &shared, &self.transcript.current());
         self.output.push_back(Output::Keys(Secrets {
             suite,
             client: client.clone(),
@@ -473,11 +433,7 @@ impl Client {
             self.transcript.add(&message);
             return Ok(());
         }
-        let chain = match message[0] {
-            CERTIFICATE => Certificate::parse(&message[4..])?,
-            COMPRESSED_CERTIFICATE => Certificate::parse(&decompress(&message[4..], &self.hello)?)?,
-            _ => return Err(fail(Alert::UnexpectedMessage, "expected a certificate").into()),
-        };
+        let chain = server_certificate(&message, &self.hello)?;
         self.transcript.add(&message);
         let (end_entity, intermediates) = chain
             .chain
@@ -494,72 +450,35 @@ impl Client {
     }
 
     fn certificate_verify(&mut self, message: Vec<u8>) -> Result<(), Error> {
-        if message[0] != CERTIFICATE_VERIFY {
-            return Err(fail(Alert::UnexpectedMessage, "expected a certificate verify").into());
-        }
-        let mut body = Reader::new(&message[4..]);
-        let scheme = SignatureScheme::from(body.u16().map_err(Failure::from)?);
-        let signature = body.u16_prefixed().map_err(Failure::from)?;
-        let signed = signed_content(
-            b"TLS 1.3, server CertificateVerify",
-            &self.transcript.current(),
-        );
-        (self
-            .config
-            .verifier
-            .verify_tls13(&self.chain[0], scheme, &signed, signature))
-        .map_err(|error| fail(Alert::DecryptError, error.to_string()))?;
+        let transcript = self.transcript.current();
+        check_certificate_verify(&self.config.verifier, &self.chain[0], &message, &transcript)?;
         self.transcript.add(&message);
         self.expect = Expect::Finished;
         Ok(())
     }
 
     fn finished(&mut self, message: Vec<u8>) -> Result<(), Error> {
-        if message[0] != FINISHED {
-            return Err(fail(Alert::UnexpectedMessage, "expected finished").into());
-        }
         let suite = self.suite.expect("suite chosen");
         let (handshake_secret, client_secret, server_secret) =
             self.handshake.take().expect("handshake secrets");
-        if !finished_matches(
-            suite,
-            &server_secret,
-            &self.transcript.current(),
-            &message[4..],
-        ) {
-            return Err(fail(Alert::DecryptError, "invalid server finished hash").into());
-        }
+        check_finished(suite, &server_secret, &self.transcript.current(), &message)?;
         self.transcript.add(&message);
 
         let hash = suite.hash;
         let server_finished = self.transcript.current();
-        let derived = hash.derive_secret(&handshake_secret, "derived", &hash.hash(&[]));
-        let master = hash.extract(&derived, &vec![0; hash.len()]);
-        let client = hash.derive_secret(&master, "c ap traffic", &server_finished);
-        let server = hash.derive_secret(&master, "s ap traffic", &server_finished);
+        let (master, client, server) =
+            application_secrets(hash, &handshake_secret, &server_finished);
         self.exporter = Some(hash.derive_secret(&master, "exp master", &server_finished));
 
-        let mut flight = Vec::new();
-        // As uTLS: ALPS is answered with empty settings.
-        if let Some(code) = self.application_settings {
-            let message = handshake(ENCRYPTED_EXTENSIONS, |w| {
-                w.prefixed(2, |w| {
-                    w.u16(code);
-                    w.u16(0);
-                })
-            });
-            self.transcript.add(&message);
-            flight.extend_from_slice(&message);
-        }
-        if let Some(request) = self.requested.take() {
-            for message in self.client_certificate(&request)? {
-                self.transcript.add(&message);
-                flight.extend_from_slice(&message);
-            }
-        }
-        let verify_data = finished(suite, &client_secret, &self.transcript.current());
-        flight.extend_from_slice(&handshake(FINISHED, |w| w.slice(&verify_data)));
-        self.output.push_back(Output::Data(flight));
+        let flight = client_flight(
+            &self.config,
+            &mut self.transcript,
+            self.application_settings,
+            self.requested.take().as_ref(),
+            suite,
+            &client_secret,
+        )?;
+        self.output.push_back(Output::Data(flight.concat()));
         self.output.push_back(Output::Keys(Secrets {
             suite,
             client,
@@ -568,63 +487,6 @@ impl Client {
         self.expect = Expect::Done;
         Ok(())
     }
-
-    /// The client's Certificate and, with a key that can sign one of the schemes asked for,
-    /// its CertificateVerify.
-    fn client_certificate(&self, request: &CertificateRequest) -> Result<Vec<Vec<u8>>, Error> {
-        let signer = self.config.identity.as_ref().and_then(|identity| {
-            let offered: Vec<SignatureScheme> = request
-                .schemes
-                .iter()
-                .copied()
-                .filter(|&scheme| crate::verify::supported_in_tls13(scheme))
-                .map(SignatureScheme::from)
-                .collect();
-            identity
-                .key
-                .choose_scheme(&offered)
-                .map(|signer| (identity, signer))
-        });
-        let certificate = handshake(CERTIFICATE, |w| {
-            w.u8_prefixed(&request.context);
-            w.prefixed(3, |w| {
-                for certificate in signer
-                    .as_ref()
-                    .map(|(identity, _)| &identity.cert[..])
-                    .unwrap_or_default()
-                {
-                    w.prefixed(3, |w| w.slice(certificate));
-                    w.u16(0);
-                }
-            })
-        });
-        let Some((_, signer)) = signer else {
-            return Ok(vec![certificate]);
-        };
-        let mut through = self.transcript.clone();
-        through.add(&certificate);
-        let signed = signed_content(b"TLS 1.3, client CertificateVerify", &through.current());
-        let signature = signer
-            .sign(&signed)
-            .map_err(|error| fail(Alert::HandshakeFailure, error.to_string()))?;
-        let verify = handshake(CERTIFICATE_VERIFY, |w| {
-            w.u16(u16::from(signer.scheme()));
-            w.u16_prefixed(&signature);
-        });
-        Ok(vec![certificate, verify])
-    }
-}
-
-/// HKDF-Expand-Label with a label of any bytes, as an exporter's may be.
-fn expand_label(hash: Hash, secret: &[u8], label: &[u8], context: &[u8], length: usize) -> Vec<u8> {
-    let mut info = Vec::with_capacity(4 + 6 + label.len() + context.len());
-    info.extend_from_slice(&(length as u16).to_be_bytes());
-    info.push((6 + label.len()) as u8);
-    info.extend_from_slice(b"tls13 ");
-    info.extend_from_slice(label);
-    info.push(context.len() as u8);
-    info.extend_from_slice(context);
-    hash.expand(secret, &info, length)
 }
 
 #[cfg(test)]

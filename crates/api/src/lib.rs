@@ -32,7 +32,8 @@ pub mod tls;
 pub mod udp;
 
 pub use adapter::{
-    BoxFuture, Context, Inbound, Outbound, Outbounds, RuleSet, SocketIdentity, Updated, unavailable,
+    BoxFuture, Context, Inbound, Networks, Outbound, Outbounds, RuleSet, SocketIdentity, Updated,
+    unavailable,
 };
 pub use component::{ComponentId, ComponentKind};
 pub use dial_table::DialTable;
@@ -48,5 +49,5 @@ pub use network::{NetworkOptions, Selection};
 pub use plan::{Change, Plan};
 pub use services::Services;
 pub use session::{Destination, Learned, Metadata, Network, Override, Process};
-pub use shard::{Handover, ShardInfo, lock};
+pub use shard::{Handover, ShardInfo, lock, read, write};
 pub use stream::{PacketConn, Stream};

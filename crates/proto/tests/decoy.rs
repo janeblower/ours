@@ -171,6 +171,28 @@ async fn a_line_unended_is_waited_for_until_the_time_runs_out() {
     }
 }
 
+/// A peer that sends requests and reads none is closed once the time runs out, though the
+/// answers fill its buffer.
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_does_not_read_is_closed_in_time() {
+    let (mut client, server) = tokio::io::duplex(4096);
+    let task = tokio::spawn(async move {
+        let read = Vec::new();
+        decoy::answer(Stream::Boxed(Box::new(server)), read, "", &Clock::default()).await;
+    });
+    for _ in 0..100 {
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+    }
+    tokio::time::timeout(Duration::from_secs(120), task)
+        .await
+        .expect("the decoy still holds the connection")
+        .unwrap();
+}
+
 /// A peer that ends the connection with a request unfinished gets the `400`, as from Caddy; one
 /// that sent nothing gets nothing.
 #[tokio::test]

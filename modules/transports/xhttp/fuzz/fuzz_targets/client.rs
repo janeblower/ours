@@ -164,7 +164,10 @@ fuzz_target!(|input: Input| {
             http_version: if input.h2 { "2" } else { "1.1" }.into(),
             mode: ["auto", "packet-up", "stream-up", "stream-one"][usize::from(input.mode & 3)]
                 .into(),
-            sc_min_posts_interval_ms: 1,
+            posts: ours_mod_transport_xhttp::Posts {
+                min_interval: 1,
+                ..Default::default()
+            },
             ..Config::default()
         },
         &Setup::default(),

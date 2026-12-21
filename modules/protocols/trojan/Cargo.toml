@@ -12,7 +12,7 @@ publish.workspace = true
 [dependencies]
 ours-clock.workspace = true
 ours-config.workspace = true
-ours-proto = { workspace = true, features = ["decoy", "fallback", "users"] }
+ours-proto = { workspace = true, features = ["carrier", "users"] }
 ours-wire = { workspace = true, features = ["addr"] }
 ours-runtime.workspace = true
 ours-codec.workspace = true
@@ -28,6 +28,7 @@ tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
+ours-metrics.workspace = true
 ours-mod-transport.workspace = true
 ours-mod-tls.workspace = true
 ours-mod-dial.workspace = true

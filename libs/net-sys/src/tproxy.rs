@@ -156,3 +156,40 @@ pub fn reply_socket(from: SocketAddr, options: &SocketOptions) -> io::Result<std
         Ok(socket.into())
     })
 }
+
+/// Whether traffic for `destination` came straight to a listener on port `port` rather than
+/// through `tproxy`: routed on, it would come back here, and again. A local address is one the
+/// kernel picks as its own source towards itself; a bind would not tell, as `ip_nonlocal_bind`
+/// lets any address bind.
+pub fn is_own_listener(destination: SocketAddr, port: u16, options: &SocketOptions) -> bool {
+    if destination.port() != port {
+        return false;
+    }
+    crate::listening(options, move |_| {
+        let any: SocketAddr = match destination {
+            SocketAddr::V4(_) => (std::net::Ipv4Addr::UNSPECIFIED, 0).into(),
+            SocketAddr::V6(_) => (std::net::Ipv6Addr::UNSPECIFIED, 0).into(),
+        };
+        let socket = std::net::UdpSocket::bind(any)?;
+        socket.connect(destination)?;
+        Ok(socket.local_addr()?.ip() == destination.ip())
+    })
+    .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_listener_is_a_local_address_on_its_port() {
+        let options = SocketOptions::default();
+        let own: SocketAddr = "127.0.0.1:7895".parse().unwrap();
+        assert!(is_own_listener(own, 7895, &options));
+        assert!(!is_own_listener(own, 7896, &options));
+        let remote: SocketAddr = "192.0.2.1:7895".parse().unwrap();
+        assert!(!is_own_listener(remote, 7895, &options));
+        let own: SocketAddr = "[::1]:7895".parse().unwrap();
+        assert!(is_own_listener(own, 7895, &options));
+    }
+}

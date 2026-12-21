@@ -8,9 +8,11 @@
 pub const CONNECTIONS_PER_THREAD: usize = 2;
 
 pub mod chrome;
+pub mod pool;
 pub mod server;
 pub mod socket;
 pub mod tls;
+pub mod udp;
 
 mod endpoint;
 mod stream;
@@ -40,20 +42,45 @@ pub mod congestion {
     pub use quinn::congestion::{BbrConfig, CubicConfig, NewRenoConfig};
 }
 
+/// Handshakes an accept loop runs at once without `max_handshakes`: quic-go's
+/// `MaxHandshakes`, past half of which it, too, asks an unvalidated client to retry.
+const MAX_HANDSHAKES: usize = 256;
+
 /// Accepts the connections of an inbound's `endpoint`: each handshake gets `timeout` on a task of
 /// its own, a failed one is logged as refused under `name`, and an established one goes to
-/// `serve` with the client's address.
-pub async fn accept<S, F>(endpoint: Endpoint, name: String, timeout: std::time::Duration, serve: S)
-where
+/// `serve` with the client's address. Past half of `max_handshakes` in progress, a client whose
+/// address is not validated gets a stateless Retry; at the limit, a refusal.
+pub async fn accept<S, F>(
+    endpoint: Endpoint,
+    name: String,
+    timeout: std::time::Duration,
+    max_handshakes: Option<usize>,
+    serve: S,
+) where
     S: Fn(Connection, std::net::SocketAddr) -> F + Clone + Send + 'static,
     F: std::future::Future<Output = ()> + Send + 'static,
 {
     let name: std::sync::Arc<str> = name.into();
+    let limit = max_handshakes.unwrap_or(MAX_HANDSHAKES);
+    let handshakes = std::sync::Arc::new(tokio::sync::Semaphore::new(limit));
     while let Some(incoming) = endpoint.accept().await {
+        let Ok(permit) = std::sync::Arc::clone(&handshakes).try_acquire_owned() else {
+            incoming.refuse();
+            continue;
+        };
+        if handshakes.available_permits() < limit / 2
+            && !incoming.remote_address_validated()
+            && incoming.may_retry()
+        {
+            let _ = incoming.retry();
+            continue;
+        }
         let (name, serve) = (std::sync::Arc::clone(&name), serve.clone());
         ours_runtime::balance::spawn(async move {
             let source = ours_api::session::unmap(incoming.remote_address());
-            match tokio::time::timeout(timeout, incoming).await {
+            let handshake = tokio::time::timeout(timeout, incoming).await;
+            drop(permit);
+            match handshake {
                 Ok(Ok(connection)) => serve(connection, source).await,
                 Ok(Err(error)) => ours_runtime::listen::refused(&name, source, &error),
                 Err(_) => ours_runtime::listen::refused(&name, source, &"handshake timed out"),

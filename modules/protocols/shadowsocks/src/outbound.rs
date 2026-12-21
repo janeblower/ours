@@ -46,9 +46,7 @@ pub fn build(
     {
         return Err("multiplex: set it in the native configuration's `mux` block".to_string());
     }
-    let uot = options
-        .udp_over_tcp
-        .as_ref()
+    let uot = Some(&options.udp_over_tcp)
         .filter(|uot| uot.enabled)
         .map(|uot| uot.version);
     if uot.is_some_and(|version| version > 2) {
@@ -323,7 +321,7 @@ mod tests {
 
     #[test]
     fn udp_over_tcp_needs_a_known_version() {
-        let error = built(r#"{"outbounds": [{"type": "shadowsocks", "server": "127.0.0.1", "server_port": 1, "method": "aes-256-gcm", "password": "p", "udp_over_tcp": {"enabled": true, "version": 3}}]}"#)
+        let error = built(r#"{"outbounds": [{"type": "shadowsocks", "server": "127.0.0.1", "server_port": 1, "method": "aes-256-gcm", "password": "p", "udp_over_tcp": {"version": 3}}]}"#)
             .err()
             .unwrap();
         assert_eq!(error, "udp_over_tcp: unknown version");

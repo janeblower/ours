@@ -11,7 +11,7 @@ use ours_config::options::{DialerOptions, ServerOptions};
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct InboundTLSOptions {
-    pub enabled: bool,
+    #[config(rename = "sni")]
     pub server_name: String,
     pub insecure: bool,
     pub alpn: Listable<String>,
@@ -21,17 +21,31 @@ pub struct InboundTLSOptions {
     pub curve_preferences: Listable<CurvePreference>,
     pub certificate: Listable<String>,
     pub certificate_path: String,
-    pub client_authentication: ClientAuthType,
-    pub client_certificate: Listable<String>,
-    pub client_certificate_path: Listable<String>,
-    pub client_certificate_public_key_sha256: Listable<ByteSlice>,
+    pub client_auth: ClientAuth,
     pub key: Listable<String>,
     pub key_path: String,
-    pub kernel_tx: bool,
-    pub kernel_rx: bool,
+    pub ktls: Ktls,
     pub handshake_timeout: Duration,
     pub ech: Option<InboundECHOptions>,
     pub reality: Option<InboundRealityOptions>,
+}
+
+/// The certificates a server asks its clients for.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct ClientAuth {
+    pub mode: ClientAuthType,
+    pub certificate: Listable<String>,
+    pub certificate_path: Listable<String>,
+    pub public_key_sha256: Listable<ByteSlice>,
+}
+
+/// Records sealed and opened by the kernel.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct Ktls {
+    pub tx: bool,
+    pub rx: bool,
 }
 
 /// `ClientAuthType`, Go's `tls.ClientAuthType`.
@@ -89,15 +103,10 @@ impl Encode for ClientAuthType {
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
-pub struct InboundTLSOptionsContainer {
-    pub tls: Option<InboundTLSOptions>,
-}
-
-#[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct OutboundTLSOptions {
-    pub enabled: bool,
     pub engine: String,
     pub disable_sni: bool,
+    #[config(rename = "sni")]
     pub server_name: String,
     pub insecure: bool,
     /// The names the server's certificate may be for, in place of `server_name`: Xray's
@@ -115,26 +124,41 @@ pub struct OutboundTLSOptions {
     pub certificate: Listable<String>,
     pub certificate_path: String,
     pub certificate_public_key_sha256: Listable<ByteSlice>,
-    pub client_certificate: Listable<String>,
-    pub client_certificate_path: String,
-    pub client_key: Listable<String>,
-    pub client_key_path: String,
-    pub fragment: bool,
-    pub fragment_fallback_delay: Duration,
-    pub record_fragment: bool,
-    pub spoof: String,
-    pub spoof_method: String,
-    pub kernel_tx: bool,
-    pub kernel_rx: bool,
+    pub client: ClientCertificate,
+    pub fragment: Fragment,
+    pub spoof: Spoof,
+    pub ktls: Ktls,
     pub handshake_timeout: Duration,
     pub ech: Option<OutboundECHOptions>,
     pub utls: Option<OutboundUTLSOptions>,
     pub reality: Option<OutboundRealityOptions>,
 }
 
+/// The certificate a client shows a server that asks for one.
 #[derive(Options, Clone, Debug, Default, PartialEq)]
-pub struct OutboundTLSOptionsContainer {
-    pub tls: Option<OutboundTLSOptions>,
+#[config(omitempty)]
+pub struct ClientCertificate {
+    pub certificate: Listable<String>,
+    pub certificate_path: String,
+    pub key: Listable<String>,
+    pub key_path: String,
+}
+
+/// The ClientHello split over TCP segments (`packet`) or TLS records (`record`).
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct Fragment {
+    pub packet: bool,
+    pub record: bool,
+    pub fallback_delay: Duration,
+}
+
+/// A ClientHello for `sni` sent ahead of the real one.
+#[derive(Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct Spoof {
+    pub sni: String,
+    pub method: String,
 }
 
 /// `CurvePreference`, Go's `tls.CurveID` for the curves sing-box accepts.
@@ -195,7 +219,6 @@ impl Encode for CurvePreference {
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct InboundRealityOptions {
-    pub enabled: bool,
     pub handshake: InboundRealityHandshakeOptions,
     pub private_key: String,
     pub short_id: Listable<String>,
@@ -215,7 +238,6 @@ pub struct InboundRealityHandshakeOptions {
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct InboundECHOptions {
-    pub enabled: bool,
     pub key: Listable<String>,
     pub key_path: String,
     /// Deprecated: not supported by stdlib.
@@ -226,7 +248,6 @@ pub struct InboundECHOptions {
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct OutboundECHOptions {
-    pub enabled: bool,
     pub config: Listable<String>,
     pub config_path: String,
     pub query_server_name: String,
@@ -238,13 +259,11 @@ pub struct OutboundECHOptions {
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct OutboundUTLSOptions {
-    pub enabled: bool,
     pub fingerprint: String,
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct OutboundRealityOptions {
-    pub enabled: bool,
     pub public_key: String,
     pub short_id: String,
     /// The server's ML-DSA-65 public key, base64url: the server must then sign the handshake

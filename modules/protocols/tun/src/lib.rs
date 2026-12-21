@@ -10,6 +10,7 @@ pub mod route;
 pub mod settings;
 mod stack;
 
+use ours_api::lock;
 use ours_atomic64::AtomicU64;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -52,9 +53,7 @@ enum Slot {
 /// must keep the first one's close from deleting what it now holds.
 fn owners() -> MutexGuard<'static, Vec<(Slot, u64)>> {
     static OWNERS: Mutex<Vec<(Slot, u64)>> = Mutex::new(Vec::new());
-    OWNERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    lock(&OWNERS)
 }
 
 fn claim(slot: Slot, id: u64) {
@@ -75,26 +74,37 @@ fn give_up(slot: Slot, id: u64) -> bool {
 
 /// Deletes what the tun inbounds of a process that died left in the kernel; the device and its
 /// routes went with the process. Without `everything`, only `auto_redirect`'s table and, when the
-/// table was there, its rule and routes. With it, those in any case and every rule at
-/// `auto_route`'s priorities: of each tun inbound of `options` with it, or the default ones without
-/// such an inbound; sing-tun's rules sit at the same priorities.
+/// table was there, its rule and routes. With it, those in any case, if `options` has
+/// `auto_redirect` or cannot be read, and every rule at [`priorities`].
 pub fn clean(options: Option<&ours_api::config::Config>, everything: bool) -> io::Result<()> {
-    redirect::clean(!everything)?;
+    let redirects = options.is_none_or(|options| tuns(options).any(|tun| tun.auto_redirect));
+    redirect::clean(!(everything && redirects))?;
     if !everything {
         return Ok(());
     }
-    let tuns: Vec<&TunInboundOptions> = options
-        .map(|options| {
-            options
-                .inbounds
-                .iter()
-                .filter_map(|(_, blocks)| blocks.get::<TunInboundOptions>("tun"))
-                .collect()
-        })
-        .unwrap_or_default();
+    route::clear_priorities(&priorities(options))
+}
+
+fn tuns(options: &ours_api::config::Config) -> impl Iterator<Item = &TunInboundOptions> {
+    options
+        .inbounds
+        .iter()
+        .filter_map(|(_, blocks)| blocks.get::<TunInboundOptions>("tun"))
+}
+
+/// The `auto_route` priorities of each tun inbound of `options` with it, or the default ones
+/// when there is no configuration to read. A configuration without such an inbound owns none:
+/// sing-tun's rules and the host's sit at the same priorities.
+fn priorities(options: Option<&ours_api::config::Config>) -> Vec<u32> {
+    let Some(options) = options else {
+        return route::owned_by(
+            settings::DEFAULT_RULE_INDEX,
+            Some(settings::DEFAULT_FALLBACK_RULE_INDEX),
+        );
+    };
     let or = |value: u32, default: u32| if value == 0 { default } else { value };
     let mut priorities = Vec::new();
-    for tun in tuns.iter().filter(|tun| tun.auto_route) {
+    for tun in tuns(options).filter(|tun| tun.auto_route) {
         let fallback = tun.auto_redirect.then(|| {
             or(
                 tun.auto_redirect_iproute2_fallback_rule_index,
@@ -106,22 +116,13 @@ pub fn clean(options: Option<&ours_api::config::Config>, everything: bool) -> io
             fallback,
         ));
     }
-    if tuns.is_empty() {
-        priorities = route::owned_by(
-            settings::DEFAULT_RULE_INDEX,
-            Some(settings::DEFAULT_FALLBACK_RULE_INDEX),
-        );
-    }
-    route::clear_priorities(&priorities)
+    priorities
 }
 
 /// The output mark every socket of the process carries for `auto_redirect` of `options`, if a
 /// tun inbound has it.
 pub fn own_mark(options: &ours_api::config::Config) -> u32 {
-    options
-        .inbounds
-        .iter()
-        .filter_map(|(_, blocks)| blocks.get::<TunInboundOptions>("tun"))
+    tuns(options)
         .find(|tun| tun.auto_redirect)
         .map_or(0, |tun| {
             if tun.auto_redirect_output_mark.0 == 0 {
@@ -201,9 +202,7 @@ pub fn build(
 
 impl Tun {
     fn running(&self) -> MutexGuard<'_, Running> {
-        self.running
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.running)
     }
 
     fn label(&self) -> String {
@@ -373,11 +372,7 @@ impl Tun {
         }
         running.owner = false;
         if let Some(redirect) = running.redirect.take() {
-            redirect
-                .routes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove();
+            lock(&redirect.routes).remove();
             if give_up(Slot::Table, self.id) {
                 let _ = redirect::delete_table();
                 if redirect.openwrt
@@ -424,10 +419,7 @@ async fn watch(
             Err(error) => warn!("{label}: read the host's addresses: {error}"),
         }
         let name = plan.name.clone();
-        let result = routes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .reconcile(&name, v4, v6);
+        let result = lock(&routes).reconcile(&name, v4, v6);
         if let Err(error) = result {
             warn!("{label}: update the redirect routes: {error}");
         }
@@ -501,6 +493,35 @@ pub const MODULE: ours_api::Module = ours_api::Module {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ours_api::config::{Blocks, Config, Decoded};
+
+    fn with_tun(tun: TunInboundOptions) -> Config {
+        Config {
+            inbounds: vec![("t".into(), Blocks::of("tun", Decoded::new(tun)))],
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn rules_are_cleaned_at_the_priorities_a_tun_owns() {
+        let defaults = route::owned_by(
+            settings::DEFAULT_RULE_INDEX,
+            Some(settings::DEFAULT_FALLBACK_RULE_INDEX),
+        );
+        assert_eq!(priorities(None), defaults, "unreadable configuration");
+        assert_eq!(priorities(Some(&Config::default())), [0u32; 0], "no tun");
+        let plain = TunInboundOptions::default();
+        assert_eq!(priorities(Some(&with_tun(plain.clone()))), [0u32; 0]);
+        let routed = TunInboundOptions {
+            auto_route: true,
+            iproute2_rule_index: 100,
+            ..plain
+        };
+        assert_eq!(
+            priorities(Some(&with_tun(routed))),
+            route::owned_by(100, None)
+        );
+    }
 
     #[test]
     fn a_slot_taken_over_is_left_to_its_new_owner() {

@@ -74,6 +74,14 @@ indistinguishable from a browser: after the ClientHello the behavior is ours, no
   `headers` takes precedence; without `utls` it is `Go-http-client/1.1`.
 - `randomized` picks Chrome 133 or 131 once per process. The extension order and random values
   change on every connection, as with Chrome.
+- Without `alpn` a transport offers only its own protocol (`grpc` — `h2`, `ws` and
+  `httpupgrade` — `http/1.1`); a browser always offers both. Without a transport (`trojan`,
+  `vless` over TLS alone) the preset's `h2, http/1.1` are offered, and a server that picks `h2`
+  then gets traffic that is not HTTP/2, as with sing-box.
+- The Chrome presets announce ALPS for `h2` even when ALPN offers only `http/1.1`.
+- The answer to ALPS goes in a record of its own before Finished.
+- After a HelloRetryRequest the `cookie` goes at a random place among the extensions, as uTLS
+  puts it, not where the browser puts it.
 
 ### ClientHello fragmentation
 
@@ -111,7 +119,7 @@ error. Over QUIC it is an error.
 | `key`, `key_path` | PEM / path | required (without REALITY) | The private key |
 | `insecure` | bool | `false` | Without `certificate` and `key`, serve a self-signed certificate (for tests) |
 | `sni` | string | — | The server name; for REALITY, the name that is accepted |
-| `alpn` | list | from the transport | The server's ALPN |
+| `alpn` | list | from the transport; without one, on an inbound giving the [built-in answer](#built-in-answer-to-a-foreign-client), `h2, http/1.1` | The server's ALPN; a client with no protocol in common is refused, except one offering `http/1.1` to a server with `h2`: as in Go, it gets in without ALPN |
 | `min_version`, `max_version`, `cipher_suites`, `curve_preferences` | | | As for the client |
 | `client_auth` | block | — | Verification of client certificates, see below |
 | `ktls` | block | — | kTLS, as for the client |

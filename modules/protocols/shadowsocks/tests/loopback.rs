@@ -273,6 +273,18 @@ async fn tcp_gets_through_for_every_method() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on_for_every_method() {
+    for (method, password) in cases() {
+        let pair = pair(method, &password, "").await;
+        ours_testkit::transport::half_close(method, true, async |target| {
+            pair.connect_stream(target).await
+        })
+        .await;
+        pair.server.close(&pair._runtime).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_gets_through_for_every_method() {
     let target = udp_echo().await;
     for (method, password) in cases() {
