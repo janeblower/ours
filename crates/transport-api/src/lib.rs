@@ -464,6 +464,9 @@ pub struct Connection {
     /// The shard the connection was made on: for a stream of a session, where the session's
     /// driver ran then, and where the stream is best served, next to it.
     pub shard: Option<usize>,
+    /// Called once the inbound authenticated the client, through
+    /// [`ours_runtime::listen::authenticated`] while [`Incoming::serve`] runs the stream.
+    pub authenticated: Option<ours_runtime::listen::Authenticated>,
 }
 
 impl Connection {
@@ -472,6 +475,7 @@ impl Connection {
             stream,
             remote: None,
             shard: ours_runtime::balance::here(),
+            authenticated: None,
         }
     }
 
@@ -480,6 +484,7 @@ impl Connection {
             stream,
             remote: Some(remote),
             shard: ours_runtime::balance::here(),
+            authenticated: None,
         }
     }
 }
@@ -772,10 +777,14 @@ impl Incoming {
         F: std::future::Future<Output = ()> + Send + 'static,
     {
         while let Some(connection) = self.receiver.recv().await {
-            let connection = connection?;
+            let mut connection = connection?;
+            let authenticated = connection.authenticated.take();
             ours_runtime::balance::spawn_at(
                 connection.shard,
-                ours_runtime::listen::timed(timeout, serve(connection)),
+                ours_runtime::listen::timed(
+                    timeout,
+                    ours_runtime::listen::authenticating(authenticated, serve(connection)),
+                ),
             );
         }
         Ok(())

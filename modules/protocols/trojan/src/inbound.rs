@@ -431,6 +431,7 @@ async fn read_head<'a>(
         .await
         .map_err(|error| (error, Vec::new()))?;
     listen::handshake_done();
+    listen::authenticated();
     Ok(Head::Trojan(request, pending, user))
 }
 

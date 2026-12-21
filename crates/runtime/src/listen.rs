@@ -234,6 +234,30 @@ pub fn handshake_done() {
     });
 }
 
+/// What a transport does once the inbound knows the client of a stream it carries.
+pub type Authenticated = Box<dyn FnOnce() + Send + Sync>;
+
+tokio::task_local! {
+    static AUTHENTICATED: Cell<Option<Authenticated>>;
+}
+
+/// Runs `task`, which serves a stream of a transport, with `hook` for [`authenticated`] to call.
+pub fn authenticating<F: Future>(
+    hook: Option<Authenticated>,
+    task: F,
+) -> impl Future<Output = F::Output> {
+    AUTHENTICATED.scope(Cell::new(hook), task)
+}
+
+/// Says the client of the stream being served proved itself a user of the inbound: the
+/// transport under it stops holding it to what it allows a client nobody knows. A fallback is
+/// not this: whoever sends anything gets one.
+pub fn authenticated() {
+    if let Some(hook) = AUTHENTICATED.try_with(Cell::take).ok().flatten() {
+        hook();
+    }
+}
+
 /// The limit of handshakes of one inbound, which every shard's accept loop shares: they find it
 /// by the inbound's name. A reload that keeps the limit keeps the count across the inbounds.
 fn handshake_limit(name: &Arc<str>, max: usize) -> Arc<Semaphore> {
