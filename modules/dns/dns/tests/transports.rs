@@ -21,7 +21,8 @@ fn answer(query: &Message, last: u8) -> Message {
     )
 }
 
-/// Answers each query by the last label of its name: `slow` after the next query, `cut`
+/// Answers each query by the last label of its name: `slow` after the next query, `lost` only
+/// the second time, `cut`
 /// truncated, `junk` with garbage first, `forged` with an answer to another question under its
 /// ID first, `spoofed` with the same answer from another port first; others with
 /// 192.0.2.<length of the name>.
@@ -46,6 +47,7 @@ fn udp_server_on(socket: UdpSocket) -> SocketAddr {
     let address = socket.local_addr().unwrap();
     tokio::spawn(async move {
         let mut held: Option<(Vec<u8>, SocketAddr)> = None;
+        let mut lost = false;
         let mut buffer = vec![0; 65535];
         loop {
             let (length, from) = socket.recv_from(&mut buffer).await.unwrap();
@@ -57,6 +59,7 @@ fn udp_server_on(socket: UdpSocket) -> SocketAddr {
                     held = Some((reply.write(), from));
                     continue;
                 }
+                "lost.example" if !std::mem::replace(&mut lost, true) => continue,
                 "cut.example" => {
                     reply.answers.clear();
                     reply.set_truncated(true);
@@ -233,6 +236,29 @@ async fn answers_to_another_question_or_from_another_address_are_ignored() {
 
 /// With every query ID taken by a query still waiting, the next one used to spin choosing an ID
 /// forever.
+#[tokio::test]
+async fn a_lost_query_is_sent_again() {
+    let server = udp_server().await;
+    let udp = build(
+        &format!(
+            r#"{{"type": "udp", "tag": "u", "server": "{}", "server_port": {}}}"#,
+            server.ip(),
+            server.port()
+        ),
+        &HashMap::new(),
+    )
+    .unwrap();
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        udp.exchange(&query("lost.example", TYPE_A, 3)),
+    )
+    .await;
+    assert!(
+        matches!(&answered, Ok(Ok(response)) if response.id == 3),
+        "the query whose first datagram was lost: {answered:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queries_beyond_the_ones_in_flight_are_refused() {
     let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();

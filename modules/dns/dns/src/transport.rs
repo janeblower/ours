@@ -266,11 +266,21 @@ impl Transport for Udp {
 #[cfg(feature = "udp")]
 const MAX_WAITING: usize = 4096;
 
+/// How long a query waits for its answer before it is sent again, and how many times it is: a
+/// lost datagram must not cost the caller its whole timeout.
+#[cfg(feature = "udp")]
+const RESEND: std::time::Duration = std::time::Duration::from_secs(1);
+#[cfg(feature = "udp")]
+const RESENDS: u8 = 3;
+
 /// A query sent, and where its answer goes.
 #[cfg(feature = "udp")]
 struct Waiting {
+    query: Vec<u8>,
     question: Option<crate::Question>,
     answer: oneshot::Sender<Result<Message, String>>,
+    sent: tokio::time::Instant,
+    resent: u8,
 }
 
 /// Whether `response` answers the question asked: an ID alone is 16 bits to guess.
@@ -292,7 +302,9 @@ fn answers(question: Option<&crate::Question>, response: &Message) -> bool {
 #[cfg(feature = "udp")]
 async fn serve(mut socket: PacketSocket, mut queue: mpsc::UnboundedReceiver<Pending>) {
     let mut waiting: HashMap<u16, Waiting> = HashMap::new();
-    let failure = loop {
+    let mut resend = tokio::time::interval(RESEND / 2);
+    resend.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let failure = 'serve: loop {
         tokio::select! {
             pending = queue.recv() => {
                 let Some(Pending { mut query, question, answer }) = pending else { return };
@@ -311,7 +323,25 @@ async fn serve(mut socket: PacketSocket, mut queue: mpsc::UnboundedReceiver<Pend
                     let _ = answer.send(Err(format!("write request: {error}")));
                     break format!("write request: {error}");
                 }
-                waiting.insert(id, Waiting { question, answer });
+                waiting.insert(id, Waiting {
+                    query,
+                    question,
+                    answer,
+                    sent: tokio::time::Instant::now(),
+                    resent: 0,
+                });
+            }
+            now = resend.tick(), if !waiting.is_empty() => {
+                waiting.retain(|_, waiting| !waiting.answer.is_closed());
+                for waiting in waiting
+                    .values_mut()
+                    .filter(|waiting| waiting.resent < RESENDS && now >= waiting.sent + RESEND)
+                {
+                    if let Err(error) = socket.send(&waiting.query).await {
+                        break 'serve format!("write request: {error}");
+                    }
+                    (waiting.sent, waiting.resent) = (now, waiting.resent + 1);
+                }
             }
             received = socket.recv() => {
                 let data = match received {
