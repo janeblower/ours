@@ -2,8 +2,8 @@
 
 use ours_config::options::RouteOptions;
 use ours_config::schema::{
-    block, condition, conditions, fields_of, list_of, map_of, object, one_of, renamed, rule,
-    string, strings, with,
+    block, condition, conditions, fields_of, list_of, map_of, object, one_of, rule, sorted, string,
+    strings, with,
 };
 use ours_json::Value;
 
@@ -78,9 +78,12 @@ pub fn route(decoders: &ours_api::config::Decoders) -> Value {
         object(&[
             (
                 "sniff",
-                block(renamed(
-                    fields_of::<RouteActionSniff>(&[]),
-                    &[("sniffer", "protocols")],
+                // `protocols` is written for the type's `sniffer` (`syntax.rs`).
+                block(sorted(
+                    fields_of::<RouteActionSniff>(&["sniffer"])
+                        .into_iter()
+                        .chain(["protocols".to_string()])
+                        .collect(),
                 )),
             ),
             (

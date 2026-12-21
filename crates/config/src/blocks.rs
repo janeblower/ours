@@ -74,6 +74,15 @@ pub fn dial_members(node: &Node) -> Result<Vec<Member>> {
     Ok(members)
 }
 
+/// Whether `key` is a member of an inbound's `listener` block, by its name or sing-box's.
+pub fn in_listener(key: &str) -> bool {
+    LISTENER.contains(&key)
+        || LISTEN_FLAT
+            .iter()
+            .chain(TCP_FLAT)
+            .any(|(name, _)| *name == key)
+}
+
 /// The members of an inbound's `listener` block.
 pub fn listener_block(node: &Node) -> Result<Vec<Member>> {
     let members = members(node, "listener")?;

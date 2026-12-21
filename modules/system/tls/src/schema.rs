@@ -1,4 +1,4 @@
-use ours_config::schema::{block, fields_of, renamed, with};
+use ours_config::schema::{block, fields_of, sorted, with};
 use ours_json::Value;
 use ours_tls_options::{
     ClientAuth, ClientCertificate, Fragment, InboundRealityOptions, InboundTLSOptions, Ktls,
@@ -21,9 +21,9 @@ pub(crate) fn schema(_: &ours_api::config::Decoders) -> Value {
     let mut reality = fields_of::<OutboundRealityOptions>(&[]);
     reality.extend(fields_of::<InboundRealityOptions>(&[]));
     with(
-        renamed(names, &[]),
+        sorted(names),
         &[
-            ("reality", block(renamed(reality, &[]))),
+            ("reality", block(sorted(reality))),
             ("utls", block(fields_of::<OutboundUTLSOptions>(&[]))),
             ("fragment", block(fields_of::<Fragment>(&[]))),
             ("ktls", block(fields_of::<Ktls>(&[]))),

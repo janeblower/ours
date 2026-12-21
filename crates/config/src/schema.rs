@@ -61,7 +61,7 @@ pub fn dial(without: &[&str]) -> Value {
     left.extend(blocks);
     left.push("protect_path");
     with(
-        renamed(fields_of::<crate::options::DialerOptions>(&left), &[]),
+        sorted(fields_of::<crate::options::DialerOptions>(&left)),
         &[
             ("interfaces", block(fields_of::<Interfaces>(&[]))),
             ("bind", block(fields_of::<Bind>(&[]))),
@@ -185,12 +185,7 @@ pub fn cache(part: Value) -> Value {
     )
 }
 
-pub fn renamed(mut names: Vec<String>, renames: &[(&str, &str)]) -> Vec<String> {
-    for name in &mut names {
-        if let Some((_, to)) = renames.iter().find(|(from, _)| from == name) {
-            *name = to.to_string();
-        }
-    }
+pub fn sorted(mut names: Vec<String>) -> Vec<String> {
     names.sort();
     names.dedup();
     names
