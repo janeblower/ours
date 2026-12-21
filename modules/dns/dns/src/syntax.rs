@@ -82,9 +82,23 @@ fn renamed(member: Member, key: &str) -> Member {
     }
 }
 
-fn push_member(node: &mut Node, member: Member) {
-    if let Value::Object(members) = &mut node.value {
-        members.push(member);
+/// Adds `member` to the server's `dial` block.
+fn push_dial(server: &mut Node, member: Member) {
+    let Value::Object(members) = &mut server.value else {
+        return;
+    };
+    if !members.iter().any(|written| written.key == "dial") {
+        members.push(self::member("dial", object(Vec::new(), member.key_span)));
+    }
+    if let Some(Member {
+        value: Node {
+            value: Value::Object(dial),
+            ..
+        },
+        ..
+    }) = members.iter_mut().find(|written| written.key == "dial")
+    {
+        dial.push(member);
     }
 }
 
@@ -290,7 +304,7 @@ fn parts(node: &Node, scope: &dyn Scope) -> Result<(Node, Vec<DNSRule>, Vec<Span
     };
     for (index, bootstrap) in pending_bootstraps {
         let resolver = bootstrap_resolver(&bootstrap.value)?;
-        push_member(
+        push_dial(
             &mut servers[index],
             Member {
                 key: "domain_resolver".to_string(),
@@ -302,7 +316,7 @@ fn parts(node: &Node, scope: &dyn Scope) -> Result<(Node, Vec<DNSRule>, Vec<Span
     if let Some(default) = &bootstrap_default {
         let resolver = bootstrap_resolver(&default.value)?;
         for (index, _, _) in &named {
-            push_member(
+            push_dial(
                 &mut servers[*index],
                 Member {
                     key: "domain_resolver".to_string(),
@@ -580,24 +594,41 @@ fn upstream(scope: &dyn Scope, entry: &Member) -> Result<(Node, Host, Option<Mem
             Host::None
         }
     };
+    let mut dial = Vec::new();
     if let Some(via) = config::take(&mut map, "via") {
         scope.any(&via.value, "via")?;
-        members.push(renamed(via, "detour"));
+        dial.push(renamed(via, "detour"));
     }
     if let Some(tls) = config::take(&mut map, "tls") {
         members.push(Member {
-            value: ours_tls_options::block::lowered(&tls.value, false)?,
+            value: ours_tls_options::block::checked(&tls.value, false)?,
             ..tls
         });
     }
-    if let Some(dial) = config::take(&mut map, "dial") {
-        members.extend(config::dial_members(&dial.value)?);
+    let mut span = dial.first().map_or(entry.key_span, |via| via.key_span);
+    if let Some(written) = config::take(&mut map, "dial") {
+        span = written.key_span;
+        dial.extend(config::dial_members(&written.value)?);
+    }
+    if !dial.is_empty() {
+        members.push(member("dial", object(dial, span)));
     }
     let bootstrap = config::take(&mut map, "bootstrap");
     if let Some(member) = config::take(&mut map, "domain_resolver") {
         return Err(error(
             member.key_span,
             "upstream: the resolver of its name is `bootstrap`",
+        ));
+    }
+    config::flat(&map, &[("detour", "`via`")])?;
+    let dialer = <ours_config::options::DialerOptions as ours_codec::Fields>::field_table();
+    if let Some(member) = map
+        .iter()
+        .find(|member| dialer.names().any(|name| name == member.key))
+    {
+        return Err(error(
+            member.key_span,
+            format!("`{}` belongs in the `dial` block", member.key),
         ));
     }
     members.extend(map);

@@ -26,7 +26,8 @@ Provide::Schema  { name: "dns", schema: schema::dns },
 `syntax::section` переводит нативную форму в `DNSOptions` sing-box:
 
 - `upstreams` — карта по имени → `servers` с `tag`; `servers` в нативной форме — ошибка;
-- `bootstrap` (у upstream'а или общий) → `domain_resolver` сервера; цель bootstrap'а должна
+- `via` и блок `dial` → `dial` сервера (`via` — это `dial.detour`); `bootstrap` (у upstream'а
+  или общий) → `dial.domain_resolver`; цель bootstrap'а должна
   быть задана IP-адресом или быть `local`; upstream с именем хоста без bootstrap — ошибка;
 - `fakeip` → сервер типа `fakeip` с тегом `fakeip` (или свободным);
 - `rules` — DNS-правила (с `fuse_options`, как у маршрута), позиции — в `Decoded::written`;

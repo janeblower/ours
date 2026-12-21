@@ -47,6 +47,6 @@ pub struct ShadowsocksOutboundOptions {
     #[config(rename = "plugin_opts")]
     pub plugin_options: String,
     pub network: NetworkList,
-    pub udp_over_tcp: Option<UDPOverTCPOptions>,
+    pub udp_over_tcp: UDPOverTCPOptions,
     pub multiplex: Option<OutboundMultiplexOptions>,
 }

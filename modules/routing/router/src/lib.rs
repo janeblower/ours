@@ -809,16 +809,8 @@ fn route_options(
     // none, and its strategy then picks by the default interface alone.
     let _ = host;
     let unsupported = [
-        (
-            raw.tls_fragment
-                || raw.tls_record_fragment
-                || raw.tls_fragment_fallback_delay.as_nanos() != 0,
-            "tls.fragment",
-        ),
-        (
-            !raw.tls_spoof.is_empty() || !raw.tls_spoof_method.is_empty(),
-            "tls.spoof",
-        ),
+        (raw.tls.fragment != Default::default(), "tls.fragment"),
+        (raw.tls.spoof != Default::default(), "tls.spoof"),
     ];
     if let Some((_, name)) = unsupported.iter().find(|(present, _)| *present) {
         return Err(format!("{name}: not implemented yet"));
@@ -839,12 +831,12 @@ fn route_options(
     Ok(RouteOptions {
         override_address,
         override_port: Some(raw.override_port).filter(|&port| port != 0),
-        udp_timeout: duration(raw.udp_timeout),
-        udp_connect: raw.udp_connect,
-        udp_disable_domain_unmapping: raw.udp_disable_domain_unmapping,
+        udp_timeout: duration(raw.udp.timeout),
+        udp_connect: raw.udp.connect,
+        udp_disable_domain_unmapping: raw.udp.disable_domain_unmapping,
         reload: raw.reload,
         network: ours_api::NetworkOptions {
-            strategy: raw.network_strategy,
+            strategy: raw.interfaces.strategy,
             network_type: host.action.network_type.clone(),
             fallback_network_type: host.action.fallback_network_type.clone(),
             fallback_delay: (raw.fallback_delay != 0)

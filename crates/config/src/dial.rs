@@ -72,13 +72,13 @@ impl DialOptions {
         // As sing-box's `NewDefault`: a bound interface or TFO conflicts with a network strategy,
         // and with a `network_type` that has neither a fallback type nor a delay to fall back by.
         let bound = !dialer.bind_interface.is_empty()
-            || dialer.inet4_bind_address.is_some()
-            || dialer.inet6_bind_address.is_some()
-            || dialer.tcp_fast_open;
-        let unbacked_network_type = !dialer.network_type.is_empty()
-            && dialer.fallback_network_type.is_empty()
+            || dialer.bind.inet4.is_some()
+            || dialer.bind.inet6.is_some()
+            || dialer.tcp.fast_open;
+        let unbacked_network_type = !dialer.interfaces.types.is_empty()
+            && dialer.interfaces.fallback.is_empty()
             && nanos(dialer.fallback_delay).is_none();
-        if bound && (dialer.network_strategy.is_some() || unbacked_network_type) {
+        if bound && (dialer.interfaces.strategy.is_some() || unbacked_network_type) {
             return Err("`network_strategy` is conflict with `bind_interface`, `inet4_bind_address`, `inet6_bind_address` and `tcp_fast_open`"
                 .to_string());
         }
@@ -86,14 +86,14 @@ impl DialOptions {
             "" => None,
             name => Some(resolve_netns(name, namespaces)?),
         };
-        let inet4_bind_address = match &dialer.inet4_bind_address {
+        let inet4_bind_address = match &dialer.bind.inet4 {
             Some(address) => match address.0.to_std() {
                 Some(std::net::IpAddr::V4(ip)) => Some(ip),
                 _ => return Err("inet4_bind_address: not an IPv4 address".to_string()),
             },
             None => None,
         };
-        let inet6_bind_address = match &dialer.inet6_bind_address {
+        let inet6_bind_address = match &dialer.bind.inet6 {
             Some(address) => match address.0.to_std() {
                 Some(std::net::IpAddr::V6(ip)) => Some(ip),
                 _ => return Err("inet6_bind_address: not an IPv6 address".to_string()),
@@ -122,16 +122,16 @@ impl DialOptions {
                     mark => mark,
                 },
                 reuse_addr: dialer.reuse_addr,
-                tcp_keep_alive: nanos(dialer.tcp_keep_alive),
-                tcp_keep_alive_interval: nanos(dialer.tcp_keep_alive_interval),
-                disable_keep_alive: dialer.disable_tcp_keep_alive,
-                tcp_fast_open: dialer.tcp_fast_open,
-                tcp_multi_path: dialer.tcp_multi_path,
-                tcp_congestion: crate::options::tcp_congestion(&dialer.tcp_congestion)?,
+                tcp_keep_alive: nanos(dialer.tcp.keep_alive.idle),
+                tcp_keep_alive_interval: nanos(dialer.tcp.keep_alive.interval),
+                disable_keep_alive: dialer.tcp.keep_alive.off,
+                tcp_fast_open: dialer.tcp.fast_open,
+                tcp_multi_path: dialer.tcp.multi_path,
+                tcp_congestion: crate::options::tcp_congestion(&dialer.tcp.congestion)?,
                 inet4_bind_address,
                 inet6_bind_address,
-                bind_address_no_port: dialer.bind_address_no_port,
-                udp_fragment: dialer.udp_fragment.unwrap_or(false),
+                bind_address_no_port: dialer.bind.no_port,
+                udp_fragment: dialer.udp.fragment.unwrap_or(false),
                 ..SocketOptions::default()
             },
             connect_timeout: nanos(dialer.connect_timeout),
@@ -274,6 +274,7 @@ impl DialerContext for Context<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::options::{Bind, Interfaces, Tcp};
     use ours_api::options::NetworkStrategy;
 
     #[test]
@@ -289,10 +290,13 @@ mod tests {
     #[test]
     fn bind_addresses_must_be_of_the_family_they_name() {
         let dialer = AbstractDialerOptions {
-            inet4_bind_address: Some(ours_codec::types::Addr(ours_codec::types::IpAddr::V6(
-                std::net::Ipv6Addr::LOCALHOST,
-                None,
-            ))),
+            bind: Bind {
+                inet4: Some(ours_codec::types::Addr(ours_codec::types::IpAddr::V6(
+                    std::net::Ipv6Addr::LOCALHOST,
+                    None,
+                ))),
+                ..Default::default()
+            },
             ..AbstractDialerOptions::default()
         };
         assert_eq!(
@@ -300,9 +304,12 @@ mod tests {
             "inet4_bind_address: not an IPv4 address"
         );
         let dialer = AbstractDialerOptions {
-            inet6_bind_address: Some(ours_codec::types::Addr(ours_codec::types::IpAddr::V4(
-                std::net::Ipv4Addr::LOCALHOST,
-            ))),
+            bind: Bind {
+                inet6: Some(ours_codec::types::Addr(ours_codec::types::IpAddr::V4(
+                    std::net::Ipv4Addr::LOCALHOST,
+                ))),
+                ..Default::default()
+            },
             ..AbstractDialerOptions::default()
         };
         assert_eq!(
@@ -314,7 +321,10 @@ mod tests {
     #[test]
     fn a_network_strategy_conflicts_with_a_bound_interface() {
         let dialer = AbstractDialerOptions {
-            network_strategy: Some(NetworkStrategy::Hybrid),
+            interfaces: Interfaces {
+                strategy: Some(NetworkStrategy::Hybrid),
+                ..Default::default()
+            },
             bind_interface: "eth0".to_string(),
             ..AbstractDialerOptions::default()
         };
@@ -329,7 +339,10 @@ mod tests {
     #[test]
     fn a_dialer_s_congestion_control_must_be_in_the_kernel() {
         let dialer = |name: &str| AbstractDialerOptions {
-            tcp_congestion: name.to_string(),
+            tcp: Tcp {
+                congestion: name.to_string(),
+                ..Default::default()
+            },
             ..AbstractDialerOptions::default()
         };
         assert_eq!(

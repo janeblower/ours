@@ -1115,9 +1115,9 @@ async fn a_steady_member_outranks_one_that_is_sooner_by_fits() {
 #[test]
 fn a_rank_is_written_alone_or_with_its_members() {
     let groups = ours_codec::section::<Vec<GroupOptions>>(
-        br#"{"groups": [{"outbounds": ["A"]}, {"outbounds": ["A"], "rank": "delay"},
-            {"outbounds": ["A", "B"], "rank": {"stable": {"samples": 5, "pick": "all", "spread": {"sticky": {"ttl": "5m"}}, "probe": {"interval": "1m"}}}},
-            {"outbounds": ["A", "B"], "rank": {"manual": {"default": "B"}}}]}"#,
+        br#"{"groups": [{"members": ["A"]}, {"members": ["A"], "rank": "delay"},
+            {"members": ["A", "B"], "rank": {"stable": {"samples": 5, "pick": "all", "spread": {"sticky": {"ttl": "5m"}}, "probe": {"interval": "1m"}}}},
+            {"members": ["A", "B"], "rank": {"manual": {"default": "B"}}}]}"#,
         "groups",
     )
     .unwrap();

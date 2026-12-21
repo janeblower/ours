@@ -65,10 +65,8 @@ pub fn build(
     if options.realm.is_some() {
         return Err("realm: not implemented".to_string());
     }
-    let tls_block = ours_tls_options::block::inbound(blocks, &options.tls)?;
-    let tls_options = tls_block
-        .filter(|tls| tls.enabled)
-        .ok_or("a `tls` block is required")?;
+    let tls_block = blocks.get::<ours_tls_options::InboundTLSOptions>("tls");
+    let tls_options = tls_block.ok_or("a `tls` block is required")?;
     let tls = ours_quic::tls::Factory::of(services)?.server(tls_options, &["h3"])?;
     let config = tls.config(crate::transport(
         &options.quic,
@@ -87,7 +85,7 @@ pub fn build(
             format!("inbound/{TYPE}[{tag}]"),
             listen,
             config,
-            crate::obfs(options.obfs.as_ref())?,
+            crate::obfs(&options.obfs)?,
         ),
         settings: Arc::new(Settings {
             tag: tag.into(),

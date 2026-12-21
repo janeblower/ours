@@ -51,7 +51,7 @@ pub fn build(
         None => Ipv6Addr::UNSPECIFIED.into(),
     };
     let networks = options.network.build();
-    let udp_timeout = u64::try_from(listen.udp_timeout.0.as_nanos())
+    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
         .ok()
         .filter(|&nanos| nanos > 0);
     Ok(Arc::new(DirectInbound {
@@ -62,13 +62,14 @@ pub fn build(
         udp: networks.contains(&"udp"),
         udp_timeout: udp_timeout.map_or(UDP_TIMEOUT, Duration::from_nanos),
         socket: SocketOptions {
-            bind_interface: Some(listen.bind_interface.clone()).filter(|name| !name.is_empty()),
-            routing_mark: listen.routing_mark.0,
+            bind_interface: Some(listen.listener.bind_interface.clone())
+                .filter(|name| !name.is_empty()),
+            routing_mark: listen.listener.routing_mark.0,
             own_mark: ours_config::options::own_mark(services),
-            reuse_addr: listen.reuse_addr,
-            tcp_congestion: ours_config::options::tcp_congestion(&listen.tcp_congestion)?,
-            udp_fragment: listen.udp_fragment.unwrap_or(false),
-            netns: ours_config::dial::namespaces(services).listen_path(&listen.netns)?,
+            reuse_addr: listen.listener.reuse_addr,
+            tcp_congestion: ours_config::options::tcp_congestion(&listen.listener.tcp.congestion)?,
+            udp_fragment: listen.listener.udp.fragment.unwrap_or(false),
+            netns: ours_config::dial::namespaces(services).listen_path(&listen.listener.netns)?,
             ..SocketOptions::default()
         },
         identity: listen.socket_identity(),

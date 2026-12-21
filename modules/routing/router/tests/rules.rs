@@ -247,7 +247,7 @@ fn invert_and_logical_rules() {
 #[test]
 fn route_options_change_what_later_rules_see() {
     let rules = rules(
-        r#"[{"port": 8080, "action": "route-options", "override_port": 80, "udp_timeout": "5s", "reload": "keep"},
+        r#"[{"port": 8080, "action": "route-options", "override_port": 80, "udp": {"timeout": "5s"}, "reload": "keep"},
             {"port": 80, "outbound": "web"}]"#,
     );
     let connection = Connection::to("192.0.2.1:8080");
@@ -506,7 +506,7 @@ fn an_interface_address_rule_is_refused_for_now() {
 #[test]
 fn a_route_action_carries_its_network_strategy() {
     let rules = rules(
-        r#"[{"port": 1, "outbound": "a", "network_strategy": "fallback", "fallback_delay": 120}]"#,
+        r#"[{"port": 1, "outbound": "a", "interfaces": {"strategy": "fallback"}, "fallback_delay": 120}]"#,
     );
     let action = format!("{}", rules.action(0));
     assert!(action.contains("network-strategy=fallback"), "{action}");
@@ -539,8 +539,8 @@ fn the_conditions_a_host_cannot_back_are_named() {
 fn udp_options_accumulate_across_route_options_and_final_route() {
     let rules = rules(
         r#"[
-        {"action":"route-options","udp_connect":true},
-        {"action":"route-options","udp_connect":false,"udp_disable_domain_unmapping":true},
+        {"action":"route-options","udp":{"connect":true}},
+        {"action":"route-options","udp":{"connect":false,"disable_domain_unmapping":true}},
         {"outbound":"direct"}
     ]"#,
     );

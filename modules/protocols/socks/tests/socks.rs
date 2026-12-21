@@ -1077,7 +1077,7 @@ fn an_inbound_takes_a_detour_and_probes_its_netns() {
     options.listen.detour = "proxy".to_string();
     assert!(ours_proto::socks::build("in", &options, &ours_api::Services::new()).is_ok());
     let mut options = ours_proto::socks::options::SocksInboundOptions::default();
-    options.listen.netns = "/nonexistent/netns/blue".to_string();
+    options.listen.listener.netns = "/nonexistent/netns/blue".to_string();
     assert_eq!(
         ours_proto::socks::build("in", &options, &ours_api::Services::new())
             .err()

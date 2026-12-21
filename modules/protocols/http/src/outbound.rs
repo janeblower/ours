@@ -71,14 +71,9 @@ pub fn build(
         return Err(format!("path: invalid path {:?}", options.path));
     }
     let server = server_options.destination();
-    // As the reference: a `tls` object configures TLS whether or not it says `enabled`, which
-    // `common/tls.NewDialerFromOptions` never reads.
-    let tls_block = ours_tls_options::block::outbound(blocks, &options.tls)?;
-    let tls = match tls_block {
+    let tls = match blocks.get::<ours_tls_options::OutboundTLSOptions>("tls") {
         Some(tls) => {
-            let mut tls = tls.clone();
-            tls.enabled = true;
-            Some(ours_tls_options::Tls::of(cx.services)?.client(&tls, &server_options.server)?)
+            Some(ours_tls_options::Tls::of(cx.services)?.client(tls, &server_options.server)?)
         }
         None => None,
     };

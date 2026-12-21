@@ -67,7 +67,7 @@ pub fn decode_outbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::c
     use ours_config::error;
     use ours_json::{Member, Node, Value};
     let mut members = ours_config::server_members(node, "outbound")?;
-    ours_config::ungroup(&mut members, "quic", ours_config::QUIC, None)?;
+    ours_config::nested(&members, "quic", ours_config::QUIC)?;
     if let Some(member) = members
         .iter()
         .find(|member| member.key == "udp_relay_mode" || member.key == "udp_over_stream")
@@ -104,8 +104,8 @@ pub fn decode_outbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::c
 
 /// The shared `quic` block.
 pub fn decode_inbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {
-    let mut members = ours_config::listener_members(node, "inbound")?;
-    ours_config::ungroup(&mut members, "quic", ours_config::QUIC, None)?;
+    let members = ours_config::listener_members(node, "inbound")?;
+    ours_config::nested(&members, "quic", ours_config::QUIC)?;
     Ok(ours_config::hot_users(ours_config::decode_members::<
         options::TUICInboundOptions,
     >(members, node.span)?))
@@ -123,11 +123,8 @@ pub const INBOUND: ours_api::Module = ours_api::Module {
         ours_api::Provide::Schema {
             name: "inbounds.tuic",
             schema: |_| {
-                ours_config::schema::grouped(
+                ours_config::schema::quic(
                     ours_config::schema::inbound::<options::TUICInboundOptions>(),
-                    "quic",
-                    ours_config::QUIC,
-                    false,
                 )
             },
         },
@@ -152,12 +149,9 @@ pub const OUTBOUND: ours_api::Module = ours_api::Module {
             name: "outbounds.tuic",
             schema: |_| {
                 ours_config::schema::replaced(
-                    ours_config::schema::grouped(
-                        ours_config::schema::outbound::<options::TUICOutboundOptions>(),
-                        "quic",
-                        ours_config::QUIC,
-                        false,
-                    ),
+                    ours_config::schema::quic(ours_config::schema::outbound::<
+                        options::TUICOutboundOptions,
+                    >()),
                     &["udp_relay_mode", "udp_over_stream"],
                     "relay",
                     ours_config::schema::strings(&["native", "quic", "stream"]),

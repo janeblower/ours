@@ -29,7 +29,7 @@ type SchemaPart = fn(decoders: &Decoders) -> Value;
 
 | Функция | Что даёт |
 | --- | --- |
-| `inbound::<T>()` | протокольный блок inbound по таблице полей `T`: без `listen_port` и общих блоков; `bind_interface` → `interface`, `routing_mark` → `fwmark` (`listener`) |
+| `inbound::<T>()` | протокольный блок inbound по таблице полей `T`: без `listen_port`, `listener` и общих блоков |
 | `outbound::<T>()` | протокольный блок outbound: без `server_port`, `tls`/`transport`/`multiplex` и членов `DialerOptions`; `udp_over_tcp` — вложенный блок |
 | `fields_of::<T>(without)`, `table_names(table, without)` | имена полей из `FieldTable` (`ours_codec::Fields`) |
 | `without(part, names)`, `replaced(part, remove, key, value)` | `part` без членов `names`; `part`, в котором члены `remove` заменены на `key: value` |

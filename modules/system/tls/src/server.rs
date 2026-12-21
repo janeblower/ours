@@ -71,15 +71,15 @@ impl Server {
         clock: Clock,
     ) -> Result<Arc<Server>, String> {
         #[cfg(not(feature = "unstable-ktls"))]
-        if options.kernel_tx || options.kernel_rx {
+        if options.ktls.tx || options.ktls.rx {
             return Err(
                 "kTLS is not built in: it is unstable; build with `--features unstable-ktls`"
                     .into(),
             );
         }
-        crate::ktls_warnings(options.kernel_tx, options.kernel_rx, ktls_compatible);
+        crate::ktls_warnings(options.ktls.tx, options.ktls.rx, ktls_compatible);
         let secrets = Arc::new(crate::ktls::Secrets::default());
-        let mode = match options.reality.as_ref().filter(|reality| reality.enabled) {
+        let mode = match options.reality.as_ref() {
             Some(reality) => {
                 Mode::Reality(Box::new(reality_server(options, reality, dial, &clock)?))
             }
@@ -105,7 +105,7 @@ impl Server {
         &self,
         stream: S,
     ) -> io::Result<ServerStream<S>> {
-        let (tx, rx) = (self.options.kernel_tx, self.options.kernel_rx);
+        let (tx, rx) = (self.options.ktls.tx, self.options.ktls.rx);
         if tx || rx {
             let tcp = crate::ktls::as_tcp(stream)?;
             return Ok(crate::ktls::same(self.kernel_accept(tcp, tx, rx).await?));
@@ -175,7 +175,7 @@ impl Server {
         let Mode::Rustls(config) = &self.mode else {
             return Err("REALITY is not supported over QUIC".to_string());
         };
-        if self.options.kernel_tx || self.options.kernel_rx {
+        if self.options.ktls.tx || self.options.ktls.rx {
             return Err("kTLS is not supported over QUIC".to_string());
         }
         let mut config = ServerConfig::clone(&config.load());
@@ -200,7 +200,7 @@ impl Server {
 
     /// The directions `kernel_tx` and `kernel_rx` hand to the kernel.
     pub fn kernel(&self) -> (bool, bool) {
-        (self.options.kernel_tx, self.options.kernel_rx)
+        (self.options.ktls.tx, self.options.ktls.rx)
     }
 
     /// Runs the handshake over a TCP connection, as `accept`; gives the name the client asked
@@ -288,7 +288,7 @@ impl Server {
             .into_iter()
             .filter(|path| !path.is_empty())
             .collect();
-        paths.extend(options.client_certificate_path.iter());
+        paths.extend(options.client_auth.certificate_path.iter());
         let mut handles = Vec::new();
         for path in paths {
             match crate::absolute(path).and_then(|path| Watcher::new(&path)) {
@@ -475,9 +475,10 @@ fn client_verifier(
             algorithms: provider.signature_verification_algorithms,
         })
     };
-    let mut auth = options.client_authentication;
+    let mut auth = options.client_auth.mode;
     if auth == ClientAuthType::NoClientCert
-        && (!options.client_certificate.is_empty() || !options.client_certificate_path.is_empty())
+        && (!options.client_auth.certificate.is_empty()
+            || !options.client_auth.certificate_path.is_empty())
     {
         auth = ClientAuthType::RequireAndVerifyClientCert;
     }
@@ -489,15 +490,15 @@ fn client_verifier(
         ClientAuthType::RequireAndVerifyClientCert => true,
     };
     let mut roots = rustls::RootCertStore::empty();
-    if !options.client_certificate.is_empty() {
+    if !options.client_auth.certificate.is_empty() {
         let (added, _) = roots.add_parsable_certificates(crate::certificates(
-            options.client_certificate.join("\n").as_bytes(),
+            options.client_auth.certificate.join("\n").as_bytes(),
         ));
         if added == 0 {
             return Err("invalid client certificate strings".to_string());
         }
-    } else if !options.client_certificate_path.is_empty() {
-        for path in options.client_certificate_path.iter() {
+    } else if !options.client_auth.certificate_path.is_empty() {
+        for path in options.client_auth.certificate_path.iter() {
             let pem = crate::read(path)
                 .map_err(|error| format!("read client certificate from {path}: {error}"))?;
             let (added, _) = roots.add_parsable_certificates(crate::certificates(&pem));
@@ -505,9 +506,10 @@ fn client_verifier(
                 return Err(format!("invalid client certificate file: {path}"));
             }
         }
-    } else if !options.client_certificate_public_key_sha256.is_empty() {
+    } else if !options.client_auth.public_key_sha256.is_empty() {
         let pins = options
-            .client_certificate_public_key_sha256
+            .client_auth
+            .public_key_sha256
             .iter()
             .filter_map(|pin| pin.0.clone())
             .collect();
@@ -545,14 +547,14 @@ fn reality_server(
     }
     if !options.certificate.is_empty()
         || !options.certificate_path.is_empty()
-        || !options.client_certificate_public_key_sha256.is_empty()
+        || !options.client_auth.public_key_sha256.is_empty()
     {
         return Err("certificate is unavailable in reality".to_string());
     }
     if !options.key.is_empty() || !options.key_path.is_empty() {
         return Err("key is unavailable in reality".to_string());
     }
-    if options.ech.as_ref().is_some_and(|ech| ech.enabled) {
+    if options.ech.is_some() {
         return Err("Reality is conflict with ECH".to_string());
     }
     if reality.handshake.dialer != Default::default() {
@@ -734,7 +736,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for ServerStream<S> {
 }
 
 fn reject_unimplemented(options: &InboundTLSOptions) -> Result<(), String> {
-    let unimplemented = [(options.ech.as_ref().is_some_and(|ech| ech.enabled), "ech")];
+    let unimplemented = [(options.ech.is_some(), "ech")];
     match unimplemented.iter().find(|(set, _)| *set) {
         Some((_, name)) => Err(format!("tls.{name}: not implemented yet")),
         None => Ok(()),

@@ -215,7 +215,7 @@ async fn answers_to_another_question_or_from_another_address_are_ignored() {
         )
         .unwrap(),
     )]);
-    for detour in ["", r#", "detour": "out""#] {
+    for detour in ["", r#", "dial": {"detour": "out"}"#] {
         let json = format!(
             r#"{{"type": "udp", "tag": "u", "server": "{}", "server_port": {}{detour}}}"#,
             server.ip(),
@@ -348,7 +348,7 @@ async fn a_detour_goes_through_its_outbound() {
     )]);
     for kind in ["udp", "tcp"] {
         let json = format!(
-            r#"{{"type": "{kind}", "tag": "d", "server": "{}", "server_port": {}, "detour": "out"}}"#,
+            r#"{{"type": "{kind}", "tag": "d", "server": "{}", "server_port": {}, "dial": {{"detour": "out"}}}}"#,
             server.ip(),
             server.port()
         );
@@ -361,7 +361,7 @@ async fn a_detour_goes_through_its_outbound() {
     }
     assert_eq!(
         build(
-            r#"{"type": "udp", "server": "127.0.0.1", "detour": "none"}"#,
+            r#"{"type": "udp", "server": "127.0.0.1", "dial": {"detour": "none"}}"#,
             &outbounds
         )
         .err()

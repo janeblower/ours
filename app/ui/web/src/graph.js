@@ -24,7 +24,7 @@ export const graphNodeExists = id => !!graphNode(id) || !!model.v?.graph.some(n 
 export const GROUP_TYPES = ['group'];
 // A group a person chooses in: no rank, or `manual` with or without a default.
 const isManual = c => !c.rank || c.rank === 'manual' || !!c.rank.manual;
-const groupDefault = c => c.rank?.manual?.default || c.outbounds?.[0] || '';
+const groupDefault = c => c.rank?.manual?.default || c.members?.[0] || '';
 export const rankName = c => !c.rank ? 'manual' : typeof c.rank === 'string' ? c.rank : Object.keys(c.rank)[0];
 export const CONTINUING = { route: ['sniff', 'resolve', 'route-options'], dns: ['evaluate', 'route-options'] };
 const TERMINAL_ACTIONS = ['reject', 'predefined', 'respond'];
@@ -35,9 +35,9 @@ function outboundConfig(node) {
   if (node.kind !== 'outbound') return undefined;
   return exits(model.v?.config).find((o, i) => (o.tag || String(i)) === node.tag);
 }
-const ruleActionFields = new Set(['action','outbound','server','server_name','method','no_drop','sniffer','timeout','override_destination','strategy','disable_cache','disable_optimistic_cache','rewrite_ttl','client_subnet','remove_client_subnet','rcode','answer','ns','extra','tag','race','speculative','fallback_delay','udp_timeout','udp_connect','udp_disable_domain_unmapping','tls_fragment','tls_fragment_fallback_delay','tls_record_fragment','tls_spoof','tls_spoof_method','override_address','override_port','network_strategy','network_type','fallback_network_type']);
+const ruleActionFields = new Set(['action','outbound','server','server_name','method','no_drop','sniffer','timeout','override_destination','strategy','disable_cache','disable_optimistic_cache','rewrite_ttl','client_subnet','remove_client_subnet','rcode','answer','ns','extra','tag','race','speculative','fallback_delay','udp','tls','interfaces','override_address','override_port']);
 function ruleFields(rule) {
-  return Object.entries(rule).filter(([k,v]) => (!ruleActionFields.has(k) || (k==='network_type' && rule.action!=='route-options')) && !['type','mode','rules','invert'].includes(k) && v !== false && v != null && (!Array.isArray(v) || v.length));
+  return Object.entries(rule).filter(([k,v]) => !ruleActionFields.has(k) && !['type','mode','rules','invert'].includes(k) && v !== false && v != null && (!Array.isArray(v) || v.length));
 }
 function ruleCondition(rule) {
   if (rule.type === 'logical') {
@@ -136,7 +136,7 @@ function buildModel() {
     const choice = groupChoices(n), live = choice?.live, delays = new Map((live?.delays || []).map(d => [d.tag, d.ms]));
     const configured = isManual(n.config) ? groupDefault(n.config) : '';
     n.choice = choice;
-    n.members = (n.config.outbounds || []).map(tag => ({ tag, to: outTarget(tag), weak: tag !== configured, ...memberState(choice, tag), ms: delays.get(tag) }));
+    n.members = (n.config.members || []).map(tag => ({ tag, to: outTarget(tag), weak: tag !== configured, ...memberState(choice, tag), ms: delays.get(tag) }));
     foldMembers(n);
   }
   const referenced = new Set(edges.map(e => e.to));
@@ -160,8 +160,9 @@ function cardHtml(n) {
   if (n.kind === 'action') return `<button ${attrs} action${n.tag === 'reject' ? ' reject' : ''}">${line(n.tag, n.detail)}<span class="t">${T('правила')} ${n.users.join(', ')}</span></button>`;
   if (n.kind === 'dns-server') {
     const type = dnsServerType(c), chips = [];
-    if (c.detour) chips.push(chip('detour: ' + c.detour, `outbound[${c.detour}]`));
-    if (c.domain_resolver) chips.push(chip('resolver: ' + (c.domain_resolver.server || c.domain_resolver), ''));
+    const dial = c.dial || {};
+    if (dial.detour) chips.push(chip('detour: ' + dial.detour, `outbound[${dial.detour}]`));
+    if (dial.domain_resolver) chips.push(chip('resolver: ' + (dial.domain_resolver.server || dial.domain_resolver), ''));
     if (type === 'fakeip') for (const i of graphView.nodes.values()) if (i.kind === 'inbound' && ['tproxy', 'tun', 'redirect'].includes(i.config?.type)) chips.push(chip(T`домен → route.rules (${i.tag})`, i.id, 'dep', T('FakeIP восстанавливает домен до route.rules')));
     const where = type === 'fakeip' ? [c.inet4_range, c.inet6_range].filter(Boolean).join(' · ') : c.server || c.address || '';
     return `<button ${attrs} dnss${invalid}">${line(n.tag, type + (where ? ' · ' + where : ''))}${chips.length ? `<span class="chips">${chips.join('')}</span>` : ''}</button>`;

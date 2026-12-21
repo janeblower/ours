@@ -17,7 +17,7 @@
 
 | Файл | Типы | Кто читает |
 | --- | --- | --- |
-| `route.rs` | `RouteOptions` — `route` без правил и rule-set'ов: `final`, `find_process`, `find_neighbor`, `dhcp_lease_files`, `auto_detect_interface`, `default_interface`, `default_mark`, `default_domain_resolver`, `default_network_strategy`/`type`/`fallback_*` (в конфиге — `route.dial`, `config::route_dial`), `default_http_client` | ядро (декодирует сам), `Host`, dialers |
+| `route.rs` | `RouteOptions` — `route` без правил и rule-set'ов: `final`, `find_process`, `find_neighbor`, `dhcp_lease_files`, `auto_detect_interface`, `default_domain_resolver`, `dial` (`RouteDial`: `interface`, `fwmark`, `interfaces`, `tcp`, `fallback_delay`), `default_http_client` | ядро (декодирует сам), `Host`, dialers |
 | `reload.rs` | `ReloadOptions { connections }` с `ours_api::options::ReloadPolicy` (`reroute_changed`, `keep`, `close`) | ядро, диспетчер ([Reload](../kernel/reload.md)) |
 | `log.rs` | `LogOptions` | ядро (секция `log`), логгер бинарника |
 | `dial.rs` | `DialerOptions`, `AbstractDialerOptions`, `DomainResolveOptions` | `dial` и протоколы, DNS-транспорты, NTP |
@@ -27,7 +27,7 @@
 | `udp_over_tcp.rs` | `UDPOverTCPOptions` | outbound'ы с `udp_over_tcp`, схема (`schema::outbound`) |
 | `http.rs` | `HTTP2Options`, `QUICOptions` | `router` (`http_clients`, удалённые rule-set'ы), загрузки |
 | `direct.rs` | `DirectInboundOptions`, `DirectOutboundOptions` | `direct`; ядро для неявного `direct` |
-| `fwmark.rs` | `FwMark` — число или строка в любой базе `strconv.ParseUint`, кодируется в hex | `route.default_mark`, `routing_mark` |
+| `fwmark.rs` | `FwMark` — число или строка в любой базе `strconv.ParseUint`, кодируется в hex | `route.dial.fwmark`, `fwmark` в `dial` и `listener` |
 | `types.rs` | `NetworkList` | разные |
 | `runtime.rs` | `RuntimeOptions` — секция `runtime`: CPU, привязка, шарды, размещение потоков, бюджет окон QUIC, zerocopy | бинарник, ядро |
 | `values.rs` | `resolver`, `network_options`, `host_options`: опции, переведённые в значения контракта | ядро, диалеры |
@@ -35,7 +35,7 @@
 
 В общих крейтах:
 
-- опции TLS (`InboundTLSOptions`, `OutboundTLSOptions` и контейнеры, REALITY, ECH, uTLS,
+- опции TLS (`InboundTLSOptions`, `OutboundTLSOptions` и их блоки, REALITY, ECH, uTLS,
   `CurvePreference`, `ClientAuthType`): `ours_tls_options` (`crates/tls-options`);
 - опции транспортов (`V2RayTransportOptions` и варианты, `XHTTPMuxOptions`):
   `ours_transport_api::options` (`crates/transport-api/src/options.rs`);

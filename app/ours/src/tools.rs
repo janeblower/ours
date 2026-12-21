@@ -114,7 +114,6 @@ async fn fetch(started: &Started, urls: &[String]) -> Result<(), String> {
         .service::<ours_tls_options::Tls>()
         .ok_or("the certificate store is not built in")?
         .http(&ours_tls_options::OutboundTLSOptions {
-            enabled: true,
             ..Default::default()
         })?;
     let client = ours_http::Client::new(tls, Vec::new());

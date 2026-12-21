@@ -82,7 +82,7 @@ fn build_with(
         None => Ipv6Addr::UNSPECIFIED.into(),
     };
     let tls = tls()?;
-    let udp_timeout = u64::try_from(listen.udp_timeout.0.as_nanos())
+    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
         .ok()
         .filter(|&nanos| nanos > 0);
     Ok(Arc::new(HttpInbound {
@@ -99,16 +99,6 @@ fn build_with(
         detour: listen.detour.clone(),
         tasks: Tasks::default(),
     }))
-}
-
-/// The inbound TLS options as TLS actually in use: `enabled` is not what the reference reads.
-///
-/// As the reference: a `tls` object configures TLS whether or not it says `enabled`, which the
-/// reference never reads here (`common/tls.NewServerWithOptions`).
-pub fn enabled(tls: &ours_tls_options::InboundTLSOptions) -> ours_tls_options::InboundTLSOptions {
-    let mut tls = tls.clone();
-    tls.enabled = true;
-    tls
 }
 
 impl HttpInbound {

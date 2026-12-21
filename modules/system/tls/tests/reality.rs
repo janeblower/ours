@@ -128,7 +128,6 @@ async fn setup_with(kernel: (bool, bool)) -> Setup {
 async fn setup_full(kernel: (bool, bool), mldsa65_seed: &str) -> Setup {
     let (site_address, site_connections) = if mldsa65_seed.is_empty() {
         let site = Server::new(&InboundTLSOptions {
-            enabled: true,
             certificate: Listable(vec![text("server.pem")]),
             key: Listable(vec![text("server.key")]),
             ..Default::default()
@@ -141,10 +140,8 @@ async fn setup_full(kernel: (bool, bool), mldsa65_seed: &str) -> Setup {
     let private = StaticSecret::random_from_rng(&mut rand_core::UnwrapErr(getrandom::SysRng));
     let public_key = base64_url(PublicKey::from(&private).as_bytes());
     let options = InboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         reality: Some(InboundRealityOptions {
-            enabled: true,
             handshake: InboundRealityHandshakeOptions {
                 server: ServerOptions {
                     server: site_address.ip().to_string(),
@@ -157,8 +154,10 @@ async fn setup_full(kernel: (bool, bool), mldsa65_seed: &str) -> Setup {
             max_time_difference: Default::default(),
             mldsa65_seed: mldsa65_seed.to_string(),
         }),
-        kernel_tx: kernel.0,
-        kernel_rx: kernel.1,
+        ktls: ours_tls_options::Ktls {
+            tx: kernel.0,
+            rx: kernel.1,
+        },
         ..Default::default()
     };
     let (reality, _) = serve(Server::new(&options).unwrap()).await;
@@ -214,19 +213,20 @@ fn client_options(
     fragment: (bool, bool),
 ) -> OutboundTLSOptions {
     OutboundTLSOptions {
-        fragment: fragment.0,
-        record_fragment: fragment.1,
-        fragment_fallback_delay: ours_codec::types::Duration(1_000_000),
-        kernel_tx: kernel.0,
-        kernel_rx: kernel.1,
-        enabled: true,
+        fragment: ours_tls_options::Fragment {
+            packet: fragment.0,
+            record: fragment.1,
+            fallback_delay: ours_codec::types::Duration(1_000_000),
+        },
+        ktls: ours_tls_options::Ktls {
+            tx: kernel.0,
+            rx: kernel.1,
+        },
         server_name: "example.com".to_string(),
         utls: Some(OutboundUTLSOptions {
-            enabled: true,
             fingerprint: fingerprint.to_string(),
         }),
         reality: Some(OutboundRealityOptions {
-            enabled: true,
             public_key: public_key.to_string(),
             short_id: short_id.to_string(),
             ..Default::default()
@@ -397,7 +397,6 @@ async fn strangers_reach_the_site() {
 
     // A plain TLS client sees the site itself, certificate and all.
     let options = OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         certificate: Listable(vec![text("ca.pem")]),
         ..Default::default()
@@ -416,14 +415,11 @@ async fn strangers_reach_the_site() {
 fn options_follow_sing_box() {
     let store = Certificates::new(None).unwrap();
     let reality = |public_key: &str, short_id: &str| OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         utls: Some(OutboundUTLSOptions {
-            enabled: true,
             fingerprint: String::new(),
         }),
         reality: Some(OutboundRealityOptions {
-            enabled: true,
             public_key: public_key.to_string(),
             short_id: short_id.to_string(),
             ..Default::default()
@@ -464,9 +460,7 @@ fn options_follow_sing_box() {
 
     let server = |change: &dyn Fn(&mut InboundTLSOptions)| {
         let mut options = InboundTLSOptions {
-            enabled: true,
             reality: Some(InboundRealityOptions {
-                enabled: true,
                 private_key: key.clone(),
                 ..Default::default()
             }),
@@ -548,10 +542,8 @@ async fn interop_server() {
         .parse()
         .unwrap();
     let options = InboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         reality: Some(InboundRealityOptions {
-            enabled: true,
             handshake: InboundRealityHandshakeOptions {
                 server: ServerOptions {
                     server: dest.ip().to_string(),

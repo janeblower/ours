@@ -48,26 +48,24 @@ block` / `one protocol block expected, found ...`. Полей `type` и `tag`
   ошибка «`x` is not an inbound field: …» с подсказкой (`LISTEN_REMOVED`);
 - `listener_with_users::<T>(node)` — то же и вдобавок выносит `users` из холодной формы
   (`Decoded::cold`): смену пользователей inbound применяет без пересборки (`hot_changed`);
-- `dialer::<T>(node)` — для outbound: `server: host:port`, `udp_over_tcp` включается
-  присутствием (`enable`: вписывает `enabled: true`, явный `enabled` — ошибка), поля
-  `DialerOptions` — ошибка «belongs in the `dial` block».
+- `dialer::<T>(node)` — для outbound: `server: host:port`, поля `DialerOptions` — ошибка
+  «belongs in the `dial` block».
 
-Оба декодируют в тип опций sing-box (`T`) с точными именами полей (`Decoded::of`).
+Оба декодируют в тип опций протокола (`T`) с точными именами полей (`Decoded::of`).
 
 Сокетные настройки входа — блок `listener` на уровне сущности. Загрузчик (`listener` в
 `entity.rs`) отвергает сокетные поля в блоке протокола (`` `interface` belongs in the inbound's
-`listener` block ``), раскрывает блок (`config::listener_block`: `interface`/`fwmark` →
-`bind_interface`/`routing_mark`, `tcp`, `udp`) и дописывает результат к членам протокола до
-декодирования: тип опций каждого протокола и так несёт `ListenOptions` sing-box, так что
-декодеры протоколов о блоке не знают. Правила формы — [Вложенность и общие блоки](nesting.md).
+`listener` block ``), проверяет блок (`config::listener_block`: плоские имена sing-box — ошибка
+«`bind_interface` is `interface` here») и кладёт его к членам протокола как `listener` до
+декодирования: тип опций каждого протокола несёт `ListenOptions`, член `listener` которого и есть
+этот блок, так что декодеры протоколов о нём не знают. Правила формы — [Вложенность и общие блоки](nesting.md).
 
-Протокол, у которого есть поля, имеющие смысл только вместе, пишет свой декодер из частей:
-`listener_members`/`dialer_members`, затем `ungroup(members, block, fields, shorthand)` —
-раскрывает блок (`hop: {ports, interval}` у hysteria*, `encryption: {key, cipher}` у VLESS) в
-плоские имена опций и отвергает плоские имена рядом (`` `hop_interval` is `hop.interval` ``);
-`unkind(members, key)` — вид ключом (`obfs: {salamander: {password}}` → `{type: salamander, …}`);
-`decode_members::<T>` и, для inbound, `hot_users`. Схему для них правят `schema::grouped` и
-`schema::kinded`.
+Поля, имеющие смысл только вместе, — вложенный тип опций протокола (`hop: {ports, interval}` у
+hysteria*, `encryption: {key, cipher}` у VLESS, `idle_session` у AnyTLS), а блок, выбираемый видом,
+берёт вид из ключа (`obfs: {salamander: {password}}`). Такой протокол пишет свой декодер из частей:
+`listener_members`/`dialer_members`, затем `nested(members, block, fields)` отвергает плоские
+имена sing-box рядом с блоком (`` `hop_interval` is `hop.interval` ``), `decode_members::<T>` и, для
+inbound, `hot_users`. Схема заменяет член блока своим (`schema::replaced`).
 
 ## Прочие блоки
 

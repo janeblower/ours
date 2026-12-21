@@ -121,6 +121,6 @@ supplied }` (`supplied` — секция, чей источник дал сущ�
 ## Помощники узлов (`ours_config`)
 
 Они лежат в `crates/config` (`ours_config`), а не в `ours_api::config`: `members`, `take`, `finish` (ошибка на первом лишнем ключе со списком допустимых), `string`,
-`strings`, `list`, `single`, `tagged`, `address`, `split_address`, `rename`, `enable`,
+`strings`, `list`, `single`, `tagged`, `address`, `split_address`, `nested`, `flat`,
 `refuse`, `listener_members`/`dialer_members`, `listener`/`dialer`, `fuse_options`, `same`,
 `error`, `kind_of`. Все ошибки — `ours_codec::Error` со смещением.

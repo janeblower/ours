@@ -391,7 +391,6 @@ async fn tcp_gets_through() {
     let source: SocketAddr = "192.0.2.1:1234".parse().unwrap();
     let tls = ours_mod_tls::Client::new(
         &ours_tls_options::OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".to_string(),
             insecure: true,
             ..Default::default()
@@ -564,7 +563,6 @@ mod replay_tests {
     fn client() -> ours_mod_tls::Client {
         ours_mod_tls::Client::new(
             &ours_tls_options::OutboundTLSOptions {
-                enabled: true,
                 server_name: "example.com".into(),
                 insecure: true,
                 ..Default::default()
@@ -703,7 +701,6 @@ async fn a_silent_client_is_closed_after_the_first_request_timeout() {
 
     let tls = ours_mod_tls::Client::new(
         &ours_tls_options::OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".into(),
             insecure: true,
             ..Default::default()
@@ -919,7 +916,6 @@ async fn prober_with(
     max_version: &str,
 ) -> ours_mod_tls::ClientStream<TcpStream> {
     let options = ours_tls_options::OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         insecure: true,
         alpn: ours_codec::types::Listable(
@@ -1211,7 +1207,6 @@ async fn trojan_go_multiplexing_gets_through() {
     let target = echo_server().await;
     let tls = ours_mod_tls::Client::new(
         &ours_tls_options::OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".into(),
             insecure: true,
             ..Default::default()

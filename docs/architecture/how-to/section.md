@@ -15,8 +15,7 @@ differ from sing-box — the decoder translates it into sing-box options and dec
 
 - `config::members(node, "ntp")` — the object's members;
 - `config::split_address(&mut fields, "server", "server_port", true)` — `host:port`;
-- `config::take`, `config::rename` — the `dial` block and renames (`interface` →
-  `bind_interface`);
+- `config::take`, `config::dial_members` — the `dial` block, refusing sing-box's flat names;
 - `scope.any(&value, "detour")` — check a reference to an outbound;
 - `config::Decoded::of::<NTPOptions>(&node)` — decode with exact member names.
 

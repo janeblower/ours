@@ -44,8 +44,7 @@ pub struct TrojanOutboundOptions {
 - `listener_with_users::<T>` — то же для inbound'а с `users`, которые он умеет менять на лету
   (`hot_changed`): `users` не входят в холодную форму, их смена не пересобирает inbound;
 - `dialer::<T>` — для outbound: `server: host:port` → `server` + `server_port`,
-  `udp_over_tcp` включается присутствием, члены диалера запрещены в протокольном блоке (их
-  место — блок `dial`).
+  члены диалера запрещены в протокольном блоке (их место — блок `dial`).
 
 ## 3. Сборка компонента
 

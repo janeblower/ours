@@ -131,13 +131,11 @@ pub fn build(
     blocks: &ours_api::config::Blocks,
     cx: &Context<'_>,
 ) -> Result<Arc<dyn Outbound>, String> {
-    let tls_block = ours_tls_options::block::outbound(blocks, &options.tls)?;
-    let tls_options = tls_block
-        .filter(|tls| tls.enabled)
-        .ok_or("a `tls` block is required")?;
+    let tls_block = blocks.get::<ours_tls_options::OutboundTLSOptions>("tls");
+    let tls_options = tls_block.ok_or("a `tls` block is required")?;
     // The reference refuses it because its lazy connection has no address yet; here the
     // password would ride in the SYN, which the padding of the first packet is there to hide.
-    if ours_config::dial::options(blocks).dialer.tcp_fast_open {
+    if ours_config::dial::options(blocks).dialer.tcp.fast_open {
         return Err("tcp_fast_open is not supported with anytls outbound".to_string());
     }
     let server = &options.server;
@@ -167,9 +165,9 @@ pub fn build(
         pool: Arc::new(Pool {
             sessions: Mutex::default(),
             padding: Arc::new(ArcSwap::from_pointee(Padding::default_scheme())),
-            idle_timeout: duration(&options.idle_session_timeout),
-            min_idle: usize::try_from(options.min_idle_session).unwrap_or(0),
-            check_interval: duration(&options.idle_session_check_interval),
+            idle_timeout: duration(&options.idle_session.timeout),
+            min_idle: usize::try_from(options.idle_session.min).unwrap_or(0),
+            check_interval: duration(&options.idle_session.check_interval),
             cleaning: AtomicBool::new(false),
         }),
     }))

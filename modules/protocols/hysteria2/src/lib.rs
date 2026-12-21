@@ -64,11 +64,11 @@ fn transport_config(
 }
 
 fn obfs(
-    options: Option<&crate::options::Hysteria2Obfs>,
+    options: &crate::options::Hysteria2Obfs,
 ) -> Result<Option<Arc<dyn ours_quinn_ext::Obfs>>, String> {
-    let Some(options) = options else {
+    if options.type_name.is_empty() {
         return Ok(None);
-    };
+    }
     if options.password.is_empty() {
         return Err("missing obfs password".to_string());
     }
@@ -85,7 +85,7 @@ fn obfs(
     }
 }
 
-/// Port hopping: the ports to hop over and how often.
+/// The `hop` block's members and sing-box's flat names of them.
 const HOP: &[(&str, &str)] = &[
     ("ports", "server_ports"),
     ("interval", "hop_interval"),
@@ -111,9 +111,8 @@ fn obfs_schema() -> [(&'static str, ours_json::Value); 2] {
 
 /// `obfs: {salamander: {password}}`: the kind is the key.
 pub fn decode_inbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {
-    let mut members = ours_config::listener_members(node, "inbound")?;
-    ours_config::ungroup(&mut members, "quic", ours_config::QUIC, None)?;
-    ours_config::unkind(&mut members, "obfs")?;
+    let members = ours_config::listener_members(node, "inbound")?;
+    ours_config::nested(&members, "quic", ours_config::QUIC)?;
     Ok(ours_config::hot_users(ours_config::decode_members::<
         options::Hysteria2InboundOptions,
     >(members, node.span)?))
@@ -121,10 +120,9 @@ pub fn decode_inbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::co
 
 /// `hop: {ports, interval, interval_max}` and `obfs: {salamander: {password}}`.
 pub fn decode_outbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {
-    let mut members = ours_config::server_members(node, "outbound")?;
-    ours_config::ungroup(&mut members, "hop", HOP, None)?;
-    ours_config::ungroup(&mut members, "quic", ours_config::QUIC, None)?;
-    ours_config::unkind(&mut members, "obfs")?;
+    let members = ours_config::server_members(node, "outbound")?;
+    ours_config::nested(&members, "hop", HOP)?;
+    ours_config::nested(&members, "quic", ours_config::QUIC)?;
     ours_config::decode_members::<options::Hysteria2OutboundOptions>(members, node.span)
 }
 
@@ -140,15 +138,14 @@ pub const INBOUND: ours_api::Module = ours_api::Module {
         ours_api::Provide::Schema {
             name: "inbounds.hysteria2",
             schema: |_| {
-                ours_config::schema::kinded(
-                    ours_config::schema::grouped(
-                        ours_config::schema::inbound::<options::Hysteria2InboundOptions>(),
-                        "quic",
-                        ours_config::QUIC,
-                        false,
-                    ),
+                use ours_config::schema::{object, quic, replaced};
+                replaced(
+                    quic(ours_config::schema::inbound::<
+                        options::Hysteria2InboundOptions,
+                    >()),
+                    &[],
                     "obfs",
-                    &obfs_schema(),
+                    object(&obfs_schema()),
                 )
             },
         },
@@ -172,14 +169,14 @@ pub const OUTBOUND: ours_api::Module = ours_api::Module {
         ours_api::Provide::Schema {
             name: "outbounds.hysteria2",
             schema: |_| {
-                let part = ours_config::schema::grouped(
+                use ours_config::schema::{block, fields_of, object, quic, replaced};
+                let part = replaced(
                     ours_config::schema::outbound::<options::Hysteria2OutboundOptions>(),
+                    &[],
                     "hop",
-                    HOP,
-                    false,
+                    block(fields_of::<options::Hop>(&[])),
                 );
-                let part = ours_config::schema::grouped(part, "quic", ours_config::QUIC, false);
-                ours_config::schema::kinded(part, "obfs", &obfs_schema())
+                replaced(quic(part), &[], "obfs", object(&obfs_schema()))
             },
         },
         ours_api::Provide::Outbound {

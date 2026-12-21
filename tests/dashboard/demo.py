@@ -62,7 +62,7 @@ def graph(config):
     for i, inbound in enumerate(config.get('inbounds', [])):
         add('inbound', inbound.get('tag', str(i)))
     for i, outbound in enumerate(config.get('outbounds', [])):
-        deps = [f'outbound[{tag}]' for tag in outbound.get('outbounds', [])]
+        deps = [f'outbound[{tag}]' for tag in outbound.get('members', [])]
         if outbound.get('detour'): deps.append(f'outbound[{outbound["detour"]}]')
         add('outbound', outbound.get('tag', str(i)), deps)
     for endpoint in config.get('endpoints', []):
@@ -90,7 +90,8 @@ def graph(config):
         for rule in dns.get('rules', []): dns_references(rule)
         if dns.get('final'): deps.append(f'dns-server[{dns["final"]}]')
         for i, server in enumerate(dns.get('servers', [])):
-            server_deps = [f'outbound[{server["detour"]}]'] if server.get('detour') else []
+            detour = (server.get('dial') or {}).get('detour')
+            server_deps = [f'outbound[{detour}]'] if detour else []
             add('dns-server', server.get('tag', str(i)), server_deps)
         add('dns', dependencies=deps)
     for node in nodes.values():
@@ -110,7 +111,7 @@ def manual(group):
 def default(group):
     chosen = group.get('rank')
     named = chosen.get('manual') if isinstance(chosen, dict) else None
-    return (named or {}).get('default') or next(iter(group.get('outbounds', [])), '')
+    return (named or {}).get('default') or next(iter(group.get('members', [])), '')
 
 class Demo:
     def __init__(self, binary, config_path):
@@ -208,7 +209,7 @@ class Demo:
         for o in self.config['outbounds']:
             if o['type'] == 'group':
                 choice = default(o) if manual(o) else ''
-                groups.append(dict(tag=o['tag'],kind=rank(o),members=o['outbounds'],tcp=choice,udp=choice,chosen=dict(tcp=[choice][:bool(choice)],udp=[choice][:bool(choice)]),delays=[]))
+                groups.append(dict(tag=o['tag'],kind=rank(o),members=o['members'],tcp=choice,udp=choice,chosen=dict(tcp=[choice][:bool(choice)],udp=[choice][:bool(choice)]),delays=[]))
         now = int(time.time()*1000)
         outbounds = [dict(tag=e['tag'],kind=e['type'],status=dict(mode='userspace',interface='wg-'+e['tag'],mtu=e.get('mtu',1408),
                      peers=[dict(public_key=p.get('public_key',''),endpoint=f"{p.get('address')}:{p.get('port')}",handshake_ms=now-(delta%120+5)*1000,tx=delta*2048,rx=delta*16384) for p in e.get('peers',[])]))

@@ -351,15 +351,14 @@ async fn failures_name_the_rule_set() {
         )),
         "rule-set `s`: http_client: HTTP/2 is not implemented yet"
     );
-    assert_eq!(
-        error(&format!(
-            r#""s": {{"remote": {{{url}, "http_client": {{"routing_mark": 1}}}}}}"#
-        )),
-        "rule-set `s`: http_client: dialer options other than detour are not implemented yet"
+    let text = format!(
+        r#"{{"outbounds": {{"direct": {{"direct": null}}}}, "rule_sets": {{"s": {{"remote": {{{url}, "http_client": {{"fwmark": 1}}}}}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#
     );
+    let refused = ours_testkit::try_config(text.as_bytes(), &REGISTRY.decoders()).unwrap_err();
+    assert!(refused.contains("unknown field `fwmark`"), "{refused}");
     assert_eq!(
         error(&format!(
-            r#""s": {{"remote": {{{url}, "http_client": {{"tls": {{"reality": {{"enabled": true}}}}}}}}}}"#
+            r#""s": {{"remote": {{{url}, "http_client": {{"tls": {{"reality": {{"public_key": "k"}}}}}}}}}}"#
         )),
         "rule-set `s`: reality needs `utls`, as `utls: {fingerprint: chrome}`"
     );
@@ -367,8 +366,8 @@ async fn failures_name_the_rule_set() {
         r#"{"detour": "direct"}"#,
         r#"{"detour": "direct", "version": 1}"#,
         r#"{"version": 3}"#,
-        r#"{"headers": {"Host": "example.com"}, "tls": {"server_name": "example.com"}}"#,
-        r#"{"tls": {"utls": {"enabled": true, "fingerprint": "firefox"}}}"#,
+        r#"{"headers": {"Host": "example.com"}, "tls": {"sni": "example.com"}}"#,
+        r#"{"tls": {"utls": {"fingerprint": "firefox"}}}"#,
     ];
     for client in clients {
         assert!(

@@ -62,6 +62,7 @@ pub struct Inbound {
     pub type_name: String,
     pub tag: String,
     pub reload: Option<ReloadPolicy>,
+    pub tls: Option<InboundTLSOptions>,
     #[config(skip)]
     pub options: Option<InboundOptions>,
 }
@@ -116,6 +117,7 @@ pub struct Outbound {
     pub type_name: String,
     pub tag: String,
     pub reload: Option<ReloadPolicy>,
+    pub tls: Option<OutboundTLSOptions>,
     #[config(skip)]
     pub options: Option<OutboundOptions>,
 }

@@ -46,7 +46,7 @@ pub fn build(
         );
     }
     #[cfg(not(feature = "vlessenc"))]
-    crate::check_encryption(&options.encryption)?;
+    crate::check_encryption(&options.encryption.key)?;
     if options
         .multiplex
         .as_ref()
@@ -63,7 +63,7 @@ pub fn build(
         // Xray's server breaks a mux.cool connection under Vision that carries TCP.
         return Err("mux: xray: not with the Vision flow".to_string());
     }
-    let tls_block = ours_tls_options::block::outbound(blocks, &options.tls)?;
+    let tls_block = blocks.get::<ours_tls_options::OutboundTLSOptions>("tls");
     let server = &options.server;
     let destination = server.destination();
     // The connection to the server is the dialer's: its `detour`, `netns`, bind addresses and
@@ -77,14 +77,10 @@ pub fn build(
         quic: crate::connector::quic(cx.services).map(|quic| (quic.dial)(cx.services)),
     };
     let setup = ours_transport_api::Setup {
-        tls: tls_block.is_some_and(|tls| tls.enabled),
-        reality: tls_block.is_some_and(|tls| {
-            tls.enabled && tls.reality.as_ref().is_some_and(|reality| reality.enabled)
-        }),
+        tls: tls_block.is_some(),
+        reality: tls_block.is_some_and(|tls| tls.reality.is_some()),
         server_name: tls_block.map_or_else(String::new, |tls| tls.server_name.clone()),
-        alpn: tls_block
-            .filter(|tls| tls.enabled)
-            .map_or_else(Vec::new, |tls| tls.alpn.0.clone()),
+        alpn: tls_block.map_or_else(Vec::new, |tls| tls.alpn.0.clone()),
         connector: Some(ours_transport_api::Connectors(Arc::new(connector))),
         browser: tls_block.and_then(|tls| {
             ours_tls_options::Tls::of(cx.services)
@@ -106,16 +102,15 @@ pub fn build(
         Some(other) => return Err(format!("unknown packet encoding: {other}")),
     };
     if transport.is_some()
-        && (options.encryption.is_empty() || options.encryption == "none")
+        && (options.encryption.key.is_empty() || options.encryption.key == "none")
         && !options.flow.is_empty()
     {
         return Err("flow: Vision over transports is not supported".into());
     }
-    let tls = match tls_block.filter(|tls| {
-        tls.enabled
-            && !transport
-                .as_ref()
-                .is_some_and(|transport| transport.dials())
+    let tls = match tls_block.filter(|_| {
+        !transport
+            .as_ref()
+            .is_some_and(|transport| transport.dials())
     }) {
         Some(tls) => {
             let mut tls = tls.clone();
@@ -140,11 +135,11 @@ pub fn build(
         tls,
         #[cfg(feature = "vlessenc")]
         encryption: ours_vlessenc::Client::with_cipher(
-            &options.encryption,
-            match options.encryption_cipher.as_str() {
+            &options.encryption.key,
+            match options.encryption.cipher.as_str() {
                 "" | "auto" | "aes-256-gcm" => true,
                 "chacha20-poly1305" => false,
-                _ => return Err("unsupported encryption_cipher".into()),
+                _ => return Err("unsupported encryption.cipher".into()),
             },
         )?,
         transport,

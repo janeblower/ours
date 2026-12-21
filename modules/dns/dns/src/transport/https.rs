@@ -38,8 +38,7 @@ pub(super) fn build(
         namespaces,
         &context.services,
     )?);
-    let mut tls = options.remote.tls.tls.clone().unwrap_or_default();
-    tls.enabled = true;
+    let mut tls = options.remote.tls.clone().unwrap_or_default();
     if tls.server_name.is_empty() {
         tls.server_name = remote
             .address

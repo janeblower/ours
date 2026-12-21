@@ -17,7 +17,7 @@ The files of `ours_config::options`:
 
 | File | Types | Who reads them |
 | --- | --- | --- |
-| `route.rs` | `RouteOptions` — `route` without rules and rule-sets: `final`, `find_process`, `find_neighbor`, `dhcp_lease_files`, `auto_detect_interface`, `default_interface`, `default_mark`, `default_domain_resolver`, `default_network_strategy`/`type`/`fallback_*` (in the config — `route.dial`, `config::route_dial`), `default_http_client` | the kernel (decodes it itself), `Host`, dialers |
+| `route.rs` | `RouteOptions` — `route` without rules and rule-sets: `final`, `find_process`, `find_neighbor`, `dhcp_lease_files`, `auto_detect_interface`, `default_domain_resolver`, `dial` (`RouteDial`: `interface`, `fwmark`, `interfaces`, `tcp`, `fallback_delay`), `default_http_client` | the kernel (decodes it itself), `Host`, dialers |
 | `reload.rs` | `ReloadOptions { connections }` with an `ours_api::options::ReloadPolicy` (`reroute_changed`, `keep`, `close`) | the kernel, the dispatcher ([Reload](../kernel/reload.md)) |
 | `log.rs` | `LogOptions` | the kernel (the `log` section), the binary's logger |
 | `dial.rs` | `DialerOptions`, `AbstractDialerOptions`, `DomainResolveOptions` | `dial` and protocols, DNS transports, NTP |
@@ -27,7 +27,7 @@ The files of `ours_config::options`:
 | `udp_over_tcp.rs` | `UDPOverTCPOptions` | outbounds with `udp_over_tcp`, the schema (`schema::outbound`) |
 | `http.rs` | `HTTP2Options`, `QUICOptions` | `router` (`http_clients`, remote rule-sets), downloads |
 | `direct.rs` | `DirectInboundOptions`, `DirectOutboundOptions` | `direct`; the kernel for the implicit `direct` |
-| `fwmark.rs` | `FwMark` — a number or a string in any base of `strconv.ParseUint`, encoded in hex | `route.default_mark`, `routing_mark` |
+| `fwmark.rs` | `FwMark` — a number or a string in any base of `strconv.ParseUint`, encoded in hex | `route.dial.fwmark`, `fwmark` of `dial` and `listener` |
 | `types.rs` | `NetworkList` | various |
 | `runtime.rs` | `RuntimeOptions` — the `runtime` section: CPUs, affinity, shards, stream placement, the QUIC window budget, zerocopy | the binary, the kernel |
 | `values.rs` | `resolver`, `network_options`, `host_options`: options turned into the contract's values | the kernel, dialers |
@@ -35,7 +35,7 @@ The files of `ours_config::options`:
 
 In shared crates:
 
-- TLS options (`InboundTLSOptions`, `OutboundTLSOptions` and containers, REALITY, ECH, uTLS,
+- TLS options (`InboundTLSOptions`, `OutboundTLSOptions` and their blocks, REALITY, ECH, uTLS,
   `CurvePreference`, `ClientAuthType`): `ours_tls_options` (`crates/tls-options`);
 - transport options (`V2RayTransportOptions` and its variants, `XHTTPMuxOptions`):
   `ours_transport_api::options` (`crates/transport-api/src/options.rs`);

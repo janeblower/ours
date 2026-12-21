@@ -7,8 +7,8 @@ use ours_json::{Node, Value};
 use ours_codec::types::HttpHeader;
 use ours_codec::{Cx, Decode, Encode, Options, Result, decode_struct, encode_struct, goany, typed};
 use ours_codec::{RefKind, Reference, References};
-use ours_config::options::{DialerOptions, HTTP2Options, QUICOptions};
-use ours_tls_options::OutboundTLSOptionsContainer;
+use ours_config::options::{HTTP2Options, QUICOptions};
+use ours_tls_options::OutboundTLSOptions;
 
 /// An entry of `http_clients`: the client options with the options of its HTTP version in the
 /// same object.
@@ -24,10 +24,10 @@ pub struct HTTPClient {
     pub http2_options: HTTP2Options,
     #[config(skip)]
     pub http3_options: QUICOptions,
-    #[config(flatten)]
-    pub tls: OutboundTLSOptionsContainer,
-    #[config(flatten)]
-    pub dialer: DialerOptions,
+    pub tls: Option<OutboundTLSOptions>,
+    /// The outbound the requests go through; no other dial option is implemented.
+    #[config(reference = "outbound")]
+    pub detour: String,
 }
 
 impl HTTPClient {
@@ -48,6 +48,7 @@ impl HTTPClient {
 
 impl Decode for HTTPClient {
     fn decode(&mut self, node: &Node, cx: &mut Cx) -> Result<()> {
+        check_tls(node)?;
         cx.with_disallow(false, |cx| decode_struct(self, node, cx))?;
         decode_version_options(self, node, cx)
     }
@@ -60,6 +61,16 @@ impl Encode for HTTPClient {
             None => encode_struct(self),
         }
     }
+}
+
+/// The `tls` block as an outbound's: sing-box's flat names are refused rather than ignored.
+fn check_tls(node: &Node) -> Result<()> {
+    if let Value::Object(members) = &node.value
+        && let Some(tls) = members.iter().find(|member| member.key == "tls")
+    {
+        ours_tls_options::block::checked(&tls.value, false)?;
+    }
+    Ok(())
 }
 
 fn decode_version_options(options: &mut HTTPClient, node: &Node, cx: &mut Cx) -> Result<()> {
@@ -108,6 +119,7 @@ impl Decode for HTTPClientOptions {
             return self.0.tag.decode(node, cx);
         }
         let mut options = HTTPClient::default();
+        check_tls(node)?;
         cx.with_disallow(false, |cx| decode_struct(&mut options, node, cx))?;
         decode_version_options(&mut options, node, cx)?;
         options.tag.clear();

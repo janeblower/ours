@@ -131,7 +131,6 @@ async fn own_tls_pair() -> (Stream, Stream) {
     use ours_codec::types::Listable;
     use ours_tls_options::{InboundTLSOptions, OutboundTLSOptions};
     let server = ours_mod_tls::Server::new(&InboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![tls_data("server.pem")]),
         key: Listable(vec![tls_data("server.key")]),
         ..Default::default()
@@ -139,7 +138,6 @@ async fn own_tls_pair() -> (Stream, Stream) {
     .unwrap();
     let client = ours_mod_tls::Client::new(
         &OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".into(),
             certificate: Listable(vec![tls_data("ca.pem")]),
             ..Default::default()

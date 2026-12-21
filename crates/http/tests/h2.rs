@@ -60,7 +60,6 @@ fn store() -> ours_tls_options::Tls {
 /// the test CA.
 fn client(version: Version, fallback: bool) -> Client {
     let tls = OutboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text(CA)]),
         ..Default::default()
     };
@@ -76,7 +75,6 @@ fn client(version: Version, fallback: bool) -> Client {
 /// A TLS server offering `alpn`, secured by the test certificate.
 fn tls_acceptor(alpn: &[&str]) -> Arc<ours_mod_tls::Server> {
     let options = InboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text(CERTIFICATE)]),
         key: Listable(vec![text(KEY)]),
         alpn: Listable(alpn.iter().map(|protocol| protocol.to_string()).collect()),
@@ -244,7 +242,6 @@ async fn goaway_http_1_1_required_is_a_version_refusal() {
 async fn http2_drops_a_connection_that_sits_idle() {
     let (accepted, address) = h2_server_counting(&["h2"]).await;
     let tls = OutboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text(CA)]),
         ..Default::default()
     };
@@ -288,7 +285,6 @@ async fn http2_drops_a_connection_that_sits_idle() {
 async fn keep_alive_does_not_starve_the_idle_close() {
     let (accepted, address) = h2_server_counting(&["h2"]).await;
     let tls = OutboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text(CA)]),
         ..Default::default()
     };
@@ -373,7 +369,6 @@ async fn a_silent_connection_is_replaced() {
         }
     });
     let tls = OutboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text(CA)]),
         ..Default::default()
     };
@@ -568,7 +563,6 @@ fn configured_client(
     host: Option<&str>,
 ) -> Client {
     let tls = OutboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text(CA)]),
         ..Default::default()
     };
@@ -731,7 +725,6 @@ async fn a_plain_http_url_is_http1_even_for_a_fixed_http2_client() {
 async fn a_body_taken_as_a_stream_keeps_its_connection_past_the_idle_time() {
     let (_, address) = h2_server_counting(&["h2"]).await;
     let tls = OutboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text(CA)]),
         ..Default::default()
     };

@@ -64,7 +64,6 @@ fn strict() -> Cx {
     cx
 }
 
-/// Reads the members of a block into the fields of `target`, by their exact names.
 /// The UDP of a connection a rule routes.
 const UDP: &[(&str, &str)] = &[
     ("timeout", "udp_timeout"),
@@ -78,9 +77,9 @@ const TLS_FRAGMENT: &[(&str, &str)] = &[
 ];
 const TLS_SPOOF: &[(&str, &str)] = &[("sni", "tls_spoof"), ("method", "tls_spoof_method")];
 
-/// The members of a rule's `options` as sing-box names them: `override: host:port`, and the
-/// blocks `network`, `udp` and `tls` (`fragment`, `spoof`) as the outbound's `dial` and `tls`
-/// write them; `fallback_delay` is a duration.
+/// The members of a rule's `options`: `override: host:port` as sing-box's two members, and
+/// `fallback_delay` in sing-box's milliseconds; sing-box's flat names of the blocks `interfaces`,
+/// `udp` and `tls` (`fragment`, `spoof`) are refused.
 fn route_options(mut members: Vec<Member>) -> Result<Vec<Member>> {
     for (block, fields) in [("tls.fragment", TLS_FRAGMENT), ("tls.spoof", TLS_SPOOF)] {
         if let Some((member, (key, _))) = members
@@ -94,8 +93,8 @@ fn route_options(mut members: Vec<Member>) -> Result<Vec<Member>> {
         }
     }
     config::override_address(&mut members)?;
-    config::ungroup(&mut members, "interfaces", config::INTERFACES, None)?;
-    config::ungroup(&mut members, "udp", UDP, None)?;
+    config::nested(&members, "interfaces", config::INTERFACES)?;
+    config::nested(&members, "udp", UDP)?;
     if let Some(member) = members
         .iter_mut()
         .find(|member| member.key == "fallback_delay")
@@ -113,30 +112,24 @@ fn route_options(mut members: Vec<Member>) -> Result<Vec<Member>> {
             .map_err(|_| error(member.value.span, "fallback_delay: a positive duration"))?;
         member.value.value = Value::Number(ours_json::Number::from(millis));
     }
-    if let Some(index) = members.iter().position(|member| member.key == "tls") {
-        let tls = members.remove(index);
-        let mut fields = config::members(&tls.value, "tls")?;
-        config::ungroup(&mut fields, "fragment", TLS_FRAGMENT, None)?;
-        config::ungroup(&mut fields, "spoof", TLS_SPOOF, None)?;
-        let known: Vec<&str> = TLS_FRAGMENT
-            .iter()
-            .chain(TLS_SPOOF)
-            .map(|(_, name)| *name)
-            .collect();
+    if let Some(tls) = members.iter().find(|member| member.key == "tls") {
+        let fields = config::members(&tls.value, "tls")?;
+        config::nested(&fields, "fragment", TLS_FRAGMENT)?;
+        config::nested(&fields, "spoof", TLS_SPOOF)?;
         if let Some(field) = fields
             .iter()
-            .find(|field| !known.contains(&field.key.as_str()))
+            .find(|field| field.key != "fragment" && field.key != "spoof")
         {
             return Err(error(
                 field.key_span,
                 ours_codec::suggest::unknown_field("tls", &field.key, &["fragment", "spoof"]),
             ));
         }
-        members.extend(fields);
     }
     Ok(members)
 }
 
+/// Reads the members of a block into the fields of `target`, by their exact names.
 fn read<T: Fields>(target: &mut T, members: Vec<Member>, span: Span) -> Result<()> {
     decode_struct(
         target,

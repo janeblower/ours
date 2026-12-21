@@ -795,10 +795,7 @@ pub async fn get(
             reach.dns.clone(),
         ))),
     };
-    let tls = reach.tls.http(&OutboundTLSOptions {
-        enabled: true,
-        ..Default::default()
-    })?;
+    let tls = reach.tls.http(&OutboundTLSOptions::default())?;
     let client = ours_http::Client::new(tls, Vec::new());
     let mut headers: Vec<(&str, &str)> = subscription
         .headers

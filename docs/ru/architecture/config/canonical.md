@@ -73,7 +73,7 @@ Reload сравнивает не тексты и не YAML-деревья, а т
 (`replaced_by` в `instance.rs`). Канонический вид для этого не читается: сравнивается то, что
 сообщают сами inbound'ы, — `Inbound::socket_identity` и `Inbound::udp_listener_fragmentation`.
 Слушающий inbound строит идентичность из `ListenOptions::socket_identity` (`listen`,
-`listen_port`, `bind_interface`, `routing_mark`, `reuse_addr`, `netns`).
+`listen_port` и `interface`, `fwmark`, `reuse_addr`, `netns` блока `listener`).
 
 ## `ours_config::defaults`
 

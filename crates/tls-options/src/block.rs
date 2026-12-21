@@ -1,45 +1,17 @@
 //! The `tls` block of an inbound or outbound: its presence turns TLS on, the server name is `sni`,
 //! and `reality`, `utls` and `ech` are blocks of their own.
 
-use crate::{
-    InboundTLSOptions, InboundTLSOptionsContainer, OutboundTLSOptions, OutboundTLSOptionsContainer,
-};
-use ours_api::config::{Blocks, Decoded};
+use crate::{InboundTLSOptions, OutboundTLSOptions};
+use ours_api::config::Decoded;
 use ours_codec::{Error, Result};
 use ours_json::{Member, Node, Value};
 
-/// The TLS of an outbound: its `tls` block, if any.
-pub fn outbound<'a>(
-    blocks: &'a Blocks,
-    legacy: &OutboundTLSOptionsContainer,
-) -> std::result::Result<Option<&'a OutboundTLSOptions>, String> {
-    refuse_legacy(legacy.tls.is_some())?;
-    Ok(blocks.get::<OutboundTLSOptions>("tls"))
-}
-
-/// The TLS of an inbound: its `tls` block, if any.
-pub fn inbound<'a>(
-    blocks: &'a Blocks,
-    legacy: &InboundTLSOptionsContainer,
-) -> std::result::Result<Option<&'a InboundTLSOptions>, String> {
-    refuse_legacy(legacy.tls.is_some())?;
-    Ok(blocks.get::<InboundTLSOptions>("tls"))
-}
-
-fn refuse_legacy(present: bool) -> std::result::Result<(), String> {
-    if present {
-        Err("tls: set it in the native configuration's `tls` block".to_string())
-    } else {
-        Ok(())
-    }
-}
-
 pub fn decode_inbound(node: &Node) -> Result<Decoded> {
-    Decoded::of::<InboundTLSOptions>(&lowered(node, true)?)
+    Decoded::of::<InboundTLSOptions>(&checked(node, true)?)
 }
 
 pub fn decode_outbound(node: &Node) -> Result<Decoded> {
-    Decoded::of::<OutboundTLSOptions>(&lowered(node, false)?)
+    Decoded::of::<OutboundTLSOptions>(&checked(node, false)?)
 }
 
 /// A block whose fields only mean something together.
@@ -47,7 +19,7 @@ struct Grouped {
     block: &'static str,
     /// The side that has it: `Some(true)` only a server, `Some(false)` only a client.
     side: Option<bool>,
-    /// Its fields and their names in sing-box's options.
+    /// Its fields and their flat names in sing-box's options.
     fields: &'static [(&'static str, &'static str)],
 }
 
@@ -93,10 +65,11 @@ const GROUPED: &[Grouped] = &[
     },
 ];
 
-/// The block in the shape of sing-box's options, which the TLS types still decode; `server` for
-/// an inbound's.
-pub fn lowered(node: &Node, server: bool) -> Result<Node> {
-    let mut members = vec![Member::new("enabled", Value::Bool(true))];
+/// The block as written, checked for what the option types cannot tell: sing-box's flat names of
+/// the grouped fields, and `enabled` in a block whose presence turns it on; `server` for an
+/// inbound's.
+pub fn checked(node: &Node, server: bool) -> Result<Node> {
+    let mut members = Vec::new();
     for field in fields(node, "tls")? {
         if let Some(grouped) = GROUPED.iter().find(|grouped| {
             grouped.block == field.key && grouped.side.is_none_or(|side| side == server)
@@ -108,27 +81,23 @@ pub fn lowered(node: &Node, server: bool) -> Result<Node> {
                     &format!("tls: `{block}` is a block"),
                 ));
             };
-            for member in written {
-                let Some((_, name)) = grouped.fields.iter().find(|(key, _)| *key == member.key)
-                else {
-                    let expected: Vec<&str> = grouped.fields.iter().map(|(key, _)| *key).collect();
-                    return Err(at(
-                        member.key_span.start,
-                        &ours_codec::suggest::unknown_field(
-                            &format!("tls.{block}"),
-                            &member.key,
-                            &expected,
-                        ),
-                    ));
-                };
-                members.push(Member {
-                    key: name.to_string(),
-                    ..member.clone()
-                });
+            if let Some(member) = written
+                .iter()
+                .find(|member| !grouped.fields.iter().any(|(key, _)| *key == member.key))
+            {
+                let expected: Vec<&str> = grouped.fields.iter().map(|(key, _)| *key).collect();
+                return Err(at(
+                    member.key_span.start,
+                    &ours_codec::suggest::unknown_field(
+                        &format!("tls.{block}"),
+                        &member.key,
+                        &expected,
+                    ),
+                ));
             }
+            members.push(field.clone());
             continue;
         }
-        // sing-box's flat names of the grouped fields.
         if let Some((block, (key, _))) = GROUPED
             .iter()
             .filter(|grouped| grouped.side.is_none_or(|side| side == server))
@@ -145,13 +114,9 @@ pub fn lowered(node: &Node, server: bool) -> Result<Node> {
             ));
         }
         members.push(match field.key.as_str() {
-            "sni" => Member {
-                key: "server_name".to_string(),
-                ..field.clone()
-            },
             "server_name" => return Err(at(field.key_span.start, "tls: the server name is `sni`")),
             "reality" | "utls" | "ech" => {
-                let mut inner = vec![Member::new("enabled", Value::Bool(true))];
+                let mut inner = Vec::new();
                 for member in fields(&field.value, &field.key)? {
                     inner.push(match member.key.as_str() {
                         "handshake" if field.key == "reality" => Member {
@@ -234,11 +199,11 @@ mod tests {
     #[test]
     fn the_block_turns_tls_on_and_names_the_server_sni() {
         let tls = decode(r#"{"sni": "example.com", "utls": {"fingerprint": "chrome"}}"#).unwrap();
-        assert!(tls.enabled && tls.server_name == "example.com");
+        assert_eq!(tls.server_name, "example.com");
         assert!(
             tls.utls
                 .as_ref()
-                .is_some_and(|utls| utls.enabled && utls.fingerprint == "chrome")
+                .is_some_and(|utls| utls.fingerprint == "chrome")
         );
         assert_eq!(
             decode(r#"{"server_name": "x"}"#).unwrap_err().message,
@@ -250,7 +215,7 @@ mod tests {
                 .message
                 .contains("no `enabled` here")
         );
-        assert!(decode("null").unwrap().enabled);
+        assert_eq!(decode("null").unwrap(), OutboundTLSOptions::default());
     }
 
     fn handshake(written: &str) -> Result<(String, u16)> {
@@ -297,13 +262,13 @@ mod tests {
     fn grouped_fields_are_blocks() {
         let tls = decode(r#"{"fragment": {"packet": true, "record": true, "fallback_delay": "300ms"}, "ktls": {"tx": true}, "spoof": {"sni": "a.example", "method": "wrong-sequence"}}"#).unwrap();
         assert!(
-            tls.fragment
-                && tls.record_fragment
-                && tls.fragment_fallback_delay.as_nanos() == 300_000_000
+            tls.fragment.packet
+                && tls.fragment.record
+                && tls.fragment.fallback_delay.as_nanos() == 300_000_000
         );
-        assert!(tls.kernel_tx && !tls.kernel_rx);
+        assert!(tls.ktls.tx && !tls.ktls.rx);
         assert_eq!(
-            (tls.spoof.as_str(), tls.spoof_method.as_str()),
+            (tls.spoof.sni.as_str(), tls.spoof.method.as_str()),
             ("a.example", "wrong-sequence")
         );
         assert_eq!(
@@ -338,8 +303,8 @@ mod tests {
             r#"{"client_auth": {"mode": "require-and-verify", "certificate_path": ["ca.pem"]}}"#,
         )
         .unwrap();
-        assert_eq!(tls.client_authentication.as_str(), "require-and-verify");
-        assert_eq!(tls.client_certificate_path.len(), 1);
+        assert_eq!(tls.client_auth.mode.as_str(), "require-and-verify");
+        assert_eq!(tls.client_auth.certificate_path.len(), 1);
         assert_eq!(
             server(r#"{"client_authentication": "request"}"#)
                 .unwrap_err()
@@ -350,8 +315,8 @@ mod tests {
             decode(r#"{"client": {"certificate_path": "c.pem", "key_path": "c.key"}}"#).unwrap();
         assert_eq!(
             (
-                tls.client_certificate_path.as_str(),
-                tls.client_key_path.as_str()
+                tls.client.certificate_path.as_str(),
+                tls.client.key_path.as_str()
             ),
             ("c.pem", "c.key")
         );

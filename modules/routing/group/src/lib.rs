@@ -787,7 +787,7 @@ impl Drop for Group {
 pub fn decode(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {
     let mut members = ours_config::members(node, "group")?;
     let open = ours_config::take(&mut members, "allow_empty").is_some();
-    ours_config::rename(&mut members, &[("members", "outbounds")])?;
+    ours_config::flat(&members, &[("outbounds", "`members` here")])?;
     let decoded = ours_config::decode_members::<GroupOptions>(members, node.span)?;
     let Some(group) = decoded
         .value
@@ -833,7 +833,7 @@ fn schema(_: &ours_api::config::Decoders) -> ours_json::Value {
         ]),
     ]);
     map_of(with(
-        fields_of::<GroupOptions>(&["outbounds"]),
+        fields_of::<GroupOptions>(&["members"]),
         &[("members", members), ("rank", rank), ("reload", any())],
     ))
 }

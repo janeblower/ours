@@ -186,8 +186,11 @@ fuzz_target!(|input: Input| {
         &Config {
             path: "/x".into(),
             mode: "packet-up".into(),
-            sc_max_each_post_bytes: MAX_POST as u32,
-            sc_max_buffered_posts: [0, 1, 2, 4][usize::from(input.buffered & 3)],
+            posts: ours_mod_transport_xhttp::Posts {
+                max_bytes: MAX_POST as u32,
+                max_buffered: [0, 1, 2, 4][usize::from(input.buffered & 3)],
+                ..Default::default()
+            },
             ..Config::default()
         },
         &Setup::default(),
