@@ -1,8 +1,9 @@
 //! The servers queries go to (`dns/transport` in sing-box 1.14.4): plain DNS over UDP and TCP,
 //! the system's resolvers, hosts files and fake addresses.
 
-#[cfg(feature = "udp")]
+#[cfg(feature = "tcp")]
 use ours_api::lock;
+#[cfg(feature = "udp")]
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
