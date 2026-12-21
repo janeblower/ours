@@ -60,7 +60,7 @@ Provide::Schema { name: "dns", schema: schema::dns }
 | `object(props)` | карта с этими ключами и только ими (`additionalProperties: false`), `null` допустим (`key:` без значения) |
 | `block(names)`, `with(names, blocks)` | листовые поля `any()` + вложенные блоки |
 | `fields_of::<T>(without)`, `table_names` | имена полей из таблицы `Fields` типа опций |
-| `renamed(names, renames)` | нативные имена собственных полей протокола, по порядку |
+| `sorted(names)` | собственные поля блока, по порядку, без дублей |
 | `inbound::<T>()`, `outbound::<T>()`, `listener(table)` | блок протокола, как его видит `listener`/`dialer`: без `listen_port`/`server_port`, полей `dial`, общих блоков; `udp_over_tcp` — блок |
 | `map_of`, `list_of`, `one_of`, `string`, `strings`, `any`, `reference` | общие конструкции |
 | `condition`, `rule`, `conditions` | `match` (поля правила + условия модулей + `any`/`all`/`not`), правило `match`/`do`/`to` |

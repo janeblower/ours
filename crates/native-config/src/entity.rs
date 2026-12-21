@@ -653,27 +653,10 @@ fn split_entity(entry: &Member, mut map: Map, what: &str) -> Result<(Member, Map
 /// Socket options of an inbound, the same for every protocol, are its `listener` block; it
 /// reaches the protocol's option type, which carries the listen options, as its member.
 fn listener(protocol: &mut Member, block: Option<Member>) -> Result<()> {
-    const SING_BOX: &[&str] = &[
-        "bind_interface",
-        "routing_mark",
-        "tcp_fast_open",
-        "tcp_multi_path",
-        "tcp_congestion",
-        "disable_tcp_keep_alive",
-        "tcp_keep_alive",
-        "tcp_keep_alive_interval",
-        "udp_timeout",
-        "udp_fragment",
-        "keep_alive",
-        "handshake_timeout",
-        "max_handshakes",
-    ];
     if let Value::Object(members) = &protocol.value.value
-        && let Some(member) = members.iter().find(|member| {
-            ours_config::LISTENER.contains(&member.key.as_str())
-                || SING_BOX.contains(&member.key.as_str())
-                || member.key == "listener"
-        })
+        && let Some(member) = members
+            .iter()
+            .find(|member| ours_config::in_listener(&member.key) || member.key == "listener")
     {
         return Err(Error::at_span(
             member.key_span,

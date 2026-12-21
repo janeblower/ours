@@ -33,7 +33,7 @@ block members so that an editor suggests names and catches extra ones.
 | `outbound::<T>()` | an outbound protocol block: without `server_port`, `transport`/`multiplex` and the members of `DialerOptions`; `udp_over_tcp` is a nested block |
 | `fields_of::<T>(without)`, `table_names(table, without)` | field names from a `FieldTable` (`ours_codec::Fields`) |
 | `without(part, names)`, `replaced(part, remove, key, value)` | `part` without the members `names`; `part` with the members `remove` replaced by `key: value` |
-| `renamed(names, renames)` | rename, sort, remove duplicates |
+| `sorted(names)` | sort, remove duplicates |
 | `block(names)`, `with(names, blocks)` | an object of leaf members (any values) and nested blocks |
 | `object(properties)` | an object with exactly these members (`additionalProperties: false`), allows `null` (`key:` without a value) |
 | `map_of(value)`, `list_of(value)`, `one_of(choices)` | a map, an array, `anyOf` |
