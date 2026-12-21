@@ -237,6 +237,14 @@ impl State {
         let mut retried: Option<Suite> = None;
         let (suite, shared) = loop {
             let message = self.plain_message(io, incoming).await?;
+            // Keys change after a ServerHello or HelloRetryRequest: its record must end there
+            // (RFC 8446 §5.1).
+            if !self.messages.is_empty() {
+                return Err(fail(
+                    Alert::UnexpectedMessage,
+                    "handshake message across a key change",
+                ));
+            }
             let server_hello = ServerHello::parse(&message)?;
             let suite = chosen_suite(&server_hello, &self.hello)?;
             if server_hello.random == RETRY_RANDOM {
@@ -260,6 +268,12 @@ impl State {
                     .retry(server_hello.selected_group, server_hello.cookie)
                     .map_err(|error| fail(Alert::IllegalParameter, error))?;
                 let second = self.hello.encode();
+                if second.len() > record::MAX_PLAINTEXT {
+                    return Err(fail(
+                        Alert::IllegalParameter,
+                        "the HelloRetryRequest cookie does not fit a record",
+                    ));
+                }
                 self.transcript.add(&second);
                 self.sent_hello.clone_from(&second);
                 let mut out = record::plain(CHANGE_CIPHER_SPEC, 0x0303, &[1]);
@@ -337,6 +351,12 @@ impl State {
         let message = self.encrypted_message(io, incoming, &mut read).await?;
         check_finished(suite, &server_secret, &self.transcript.current(), &message)?;
         self.transcript.add(&message);
+        if !self.messages.is_empty() {
+            return Err(fail(
+                Alert::UnexpectedMessage,
+                "handshake message across a key change",
+            ));
+        }
 
         let (_, client_application, server_application) =
             application_secrets(suite.hash, &handshake_secret, &self.transcript.current());
