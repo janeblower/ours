@@ -211,6 +211,20 @@ impl Sessions {
         self.lock().flows.remove(&session);
     }
 
+    /// Ends the flow of `session` that reads `receiver`. A new flow may have taken the session
+    /// since (a TUIC `DISSOCIATE` and a packet after it); that one stays.
+    fn release(&self, session: u32, receiver: &mut mpsc::Receiver<Packet>) {
+        receiver.close();
+        let mut state = self.lock();
+        if state
+            .flows
+            .get(&session)
+            .is_some_and(mpsc::Sender::is_closed)
+        {
+            state.flows.remove(&session);
+        }
+    }
+
     /// Ends every flow: their reads fail from now on.
     pub fn clear(&self) {
         self.lock().flows.clear();
@@ -318,7 +332,7 @@ impl<C: Codec> Flow<C> {
 
 impl<C> Drop for Flow<C> {
     fn drop(&mut self) {
-        self.sessions.lock().flows.remove(&self.session);
+        self.sessions.release(self.session, &mut self.receiver);
     }
 }
 
@@ -421,6 +435,17 @@ mod tests {
             known.try_recv().is_ok(),
             "a known flow still gets its packets"
         );
+    }
+
+    #[test]
+    fn a_flow_ending_late_leaves_the_one_that_took_its_session() {
+        let sessions = Sessions::new(true);
+        let mut old = flow(&sessions, 3);
+        sessions.remove(3);
+        let mut new = flow(&sessions, 3);
+        sessions.release(3, &mut old);
+        assert_eq!(sessions.deliver(message(3, 0, 1)), None);
+        assert!(new.try_recv().is_ok(), "the new flow lost its session");
     }
 
     #[test]
