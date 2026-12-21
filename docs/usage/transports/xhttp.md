@@ -39,6 +39,8 @@ their download request at once; sessions with a download are not limited in numb
 address (one /64 for IPv6) takes at most an eighth of either: up to 128 waiting sessions, and as
 many packets being read or waiting for an earlier packet or for the download as an eighth of the
 64 MiB holds (8 with `posts.max_bytes` at its default); further packets from it wait unread.
+Behind a peer in `trusted_proxies` the address is the client's from `X-Forwarded-For`, so the
+clients of one CDN take separate shares.
 
 ### Modes
 

@@ -82,7 +82,8 @@ impl Drop for Waiting {
 struct Packet {
     chunks: VecDeque<Bytes>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// The share is kept with the place: were it dropped, its address would get a new one.
+    slot: Option<(Arc<Share>, tokio::sync::OwnedSemaphorePermit)>,
 }
 struct Upload {
     next: u64,
@@ -194,7 +195,7 @@ impl Session {
     }
     /// Gives packet `seq` its place among `share`'s packets. The packet the reader waits
     /// for goes without one when later packets of the session hold some: they wait for it.
-    async fn slot(&self, seq: u64, share: &Share) {
+    async fn slot(&self, seq: u64, share: &Arc<Share>) {
         let slot = loop {
             let room = self.room.notified();
             tokio::pin!(room);
@@ -219,7 +220,7 @@ impl Session {
         };
         let mut state = lock(&self.state);
         if let Some(packet) = state.packets.get_mut(&seq) {
-            packet.slot = Some(slot);
+            packet.slot = Some((Arc::clone(share), slot));
             drop(state);
             self.room.notify_waiters();
         }
@@ -332,12 +333,8 @@ impl Server {
             shares: Shares::default(),
         })
     }
-    fn share(&self, peer: SocketAddr) -> Arc<Share> {
-        share(
-            &self.shares,
-            peer,
-            (BUDGET / self.options.post / SHARES).max(1),
-        )
+    fn places(&self) -> usize {
+        (BUDGET / self.options.post / SHARES).max(1)
     }
 }
 struct Lease {
@@ -521,9 +518,20 @@ struct Handler {
     tx: mpsc::Sender<io::Result<Connection>>,
     peer: SocketAddr,
     budget: Arc<tokio::sync::Semaphore>,
+    /// The share of the peer's address.
     share: Arc<Share>,
+    shares: Shares,
+    places: usize,
 }
 impl Handler {
+    /// The share of `remote`, the client a request comes from: behind a trusted proxy that is
+    /// not the peer, whose share all its clients would take otherwise.
+    fn share(&self, remote: SocketAddr) -> Arc<Share> {
+        if remote == self.peer {
+            return Arc::clone(&self.share);
+        }
+        share(&self.shares, remote, self.places)
+    }
     /// The client a request comes from.
     fn remote(&self, view: &meta::View<'_>) -> SocketAddr {
         let forwarded = view
@@ -536,8 +544,9 @@ impl Handler {
             &self.options.trusted,
         )
     }
-    /// The session `id`, made if there is none; `download` when a download request asks.
-    fn session(&self, id: &str, download: bool) -> io::Result<Arc<Session>> {
+    /// The session `id`, made if there is none; `upload` is the share of the client of an
+    /// upload request, none when a download request asks.
+    fn session(&self, id: &str, upload: Option<&Arc<Share>>) -> io::Result<Arc<Session>> {
         let mut registry = lock(&self.sessions);
         if let Some(session) = registry.map.get(id) {
             return Ok(Arc::clone(session));
@@ -545,10 +554,10 @@ impl Handler {
         // Only sessions that wait for their download are counted: a download is a connection
         // the protocol serves, bounded as the streams and connections that carry it are.
         let mut waiting = None;
-        if !download {
-            if self.share.waiting.load(Ordering::Acquire) >= MAX_UNCLAIMED / SHARES {
+        if let Some(share) = upload {
+            if share.waiting.load(Ordering::Acquire) >= MAX_UNCLAIMED / SHARES {
                 registry.drop_stale();
-                if self.share.waiting.load(Ordering::Acquire) >= MAX_UNCLAIMED / SHARES {
+                if share.waiting.load(Ordering::Acquire) >= MAX_UNCLAIMED / SHARES {
                     return Err(bad("XHTTP session limit of the address"));
                 }
             }
@@ -564,8 +573,8 @@ impl Handler {
                 }
             }
             // Counted under the registry's lock, which every count is taken under.
-            self.share.waiting.fetch_add(1, Ordering::AcqRel);
-            waiting = Some(Waiting(Arc::clone(&self.share)));
+            share.waiting.fetch_add(1, Ordering::AcqRel);
+            waiting = Some(Waiting(Arc::clone(share)));
         }
         let session = Arc::new(Session::new(waiting));
         registry.map.insert(id.into(), Arc::clone(&session));
@@ -621,10 +630,11 @@ impl Handler {
     }
     /// The session a request that opens a stream joins, none for stream-one; found before the
     /// request is answered, so a refusal is a status rather than a reset after `200`.
-    fn open(&self, call: Call, id: &str) -> io::Result<Option<Arc<Session>>> {
+    fn open(&self, call: Call, id: &str, remote: SocketAddr) -> io::Result<Option<Arc<Session>>> {
         match call {
             Call::One => Ok(None),
-            _ => self.session(id, call == Call::Down).map(Some),
+            Call::Down => self.session(id, None).map(Some),
+            _ => self.session(id, Some(&self.share(remote))).map(Some),
         }
     }
     /// Takes a request that opens a stream: `call` and `id` are what `Options::classify` found,
@@ -756,8 +766,9 @@ async fn exchange(
             return;
         }
     };
+    let remote = handler.remote(view);
     let Call::Packet(seq) = call else {
-        let Ok(session) = handler.open(call, &id) else {
+        let Ok(session) = handler.open(call, &id, remote) else {
             let _ = stream.respond(&status(409, &extra, &clock), true).await;
             return;
         };
@@ -768,7 +779,6 @@ async fn exchange(
         {
             return;
         }
-        let remote = handler.remote(view);
         let _ = handler
             .handle(call, session, &id, stream.into_wire(), remote)
             .await;
@@ -778,7 +788,8 @@ async fn exchange(
         let _ = stream.respond(&status(400, &extra, &clock), true).await;
         return;
     };
-    let Ok(session) = handler.session(&id, false) else {
+    let share = handler.share(remote);
+    let Ok(session) = handler.session(&id, Some(&share)) else {
         let _ = stream.respond(&status(409, &extra, &clock), true).await;
         return;
     };
@@ -795,7 +806,7 @@ async fn exchange(
     let mut reservation = handler.reservation();
     let body = handler.options.shape.body();
     let read = async {
-        session.slot(seq, &handler.share).await;
+        session.slot(seq, &share).await;
         let mut chunks = VecDeque::new();
         let mut len = placed.len();
         if len > handler.options.post {
@@ -873,7 +884,9 @@ impl ServerTransport for Server {
                 tx,
                 peer,
                 budget: Arc::clone(&self.budget),
-                share: self.share(peer),
+                share: share(&self.shares, peer, self.places()),
+                shares: Arc::clone(&self.shares),
+                places: self.places(),
             });
             let (guard, mut stop) = Driver::channel();
             let timeout = self.options.setup.handshake_timeout;
@@ -953,7 +966,9 @@ impl ServerTransport for Server {
                 tx,
                 peer,
                 budget: Arc::clone(&self.budget),
-                share: self.share(peer),
+                share: share(&self.shares, peer, self.places()),
+                shares: Arc::clone(&self.shares),
+                places: self.places(),
             });
             let (guard, mut stop) = Driver::channel();
             let keep = Arc::downgrade(&guard);
@@ -1086,7 +1101,8 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 }
                 continue;
             };
-            let session = handler.session(&id, false)?;
+            let share = handler.share(remote);
+            let session = handler.session(&id, Some(&share))?;
             // Until the session has a place for it, the body stays unread in the socket.
             if let Err(error) = session
                 .admit(seq, handler.options.buffered, handler.held())
@@ -1099,7 +1115,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
             let mut chunks = VecDeque::new();
             let mut wire = http1::server(io, framing);
             let read = async {
-                session.slot(seq, &handler.share).await;
+                session.slot(seq, &share).await;
                 let mut len = placed.len();
                 if len > handler.options.post {
                     return Err(bad("HTTP body exceeds limit"));
@@ -1151,7 +1167,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 return result;
             }
         } else {
-            let session = match handler.open(call, &id) {
+            let session = match handler.open(call, &id, remote) {
                 Ok(session) => session,
                 Err(error) => {
                     go::refuse(io, &head, 409, &extra, &clock).await?;
@@ -1210,8 +1226,10 @@ mod tests {
             peer: "127.0.0.1:1".parse().unwrap(),
             budget: Arc::new(tokio::sync::Semaphore::new(16)),
             share: share(&Shares::default(), "127.0.0.1:1".parse().unwrap(), 4),
+            shares: Shares::default(),
+            places: 4,
         };
-        let session = handler.session("id", false).unwrap();
+        let session = handler.session("id", Some(&handler.share)).unwrap();
         let post = |seq: u64, data: &'static [u8]| -> io::Result<bool> {
             if !session.claim(seq, options.buffered, 16)? {
                 return Ok(false);
@@ -1246,7 +1264,7 @@ mod tests {
     async fn only_sessions_waiting_for_their_download_are_limited() {
         let handler = budgeted(POST);
         for i in 0..MAX_UNCLAIMED {
-            handler.session(&format!("busy{i}"), true).unwrap();
+            handler.session(&format!("busy{i}"), None).unwrap();
             handler.sessions.lock().unwrap().map[&format!("busy{i}")]
                 .claimed
                 .store(true, Ordering::Release);
@@ -1255,18 +1273,17 @@ mod tests {
         for a in 0..SHARES {
             let from = at(&handler, &shares, &format!("10.0.0.{a}:1"));
             for i in 0..MAX_UNCLAIMED / SHARES {
-                from.session(&format!("idle{a}/{i}"), false)
+                from.session(&format!("idle{a}/{i}"), Some(&from.share))
                     .expect("sessions with downloads left no room for one without");
             }
         }
+        let last = at(&handler, &shares, "10.0.1.0:1");
         assert!(
-            at(&handler, &shares, "10.0.1.0:1")
-                .session("one more", false)
-                .is_err(),
+            last.session("one more", Some(&last.share)).is_err(),
             "more than {MAX_UNCLAIMED} sessions waited for their downloads"
         );
         handler
-            .session("download", true)
+            .session("download", None)
             .expect("sessions without downloads left no room for a download");
     }
 
@@ -1276,18 +1293,19 @@ mod tests {
         let shares = Shares::default();
         let first = at(&handler, &shares, "[2001:db8::1]:1");
         for i in 0..MAX_UNCLAIMED / SHARES {
-            first.session(&format!("{i}"), false).unwrap();
+            first.session(&format!("{i}"), Some(&first.share)).unwrap();
         }
         let same = at(&handler, &shares, "[2001:db8::2]:2");
         assert!(
-            same.session("one more", false).is_err(),
+            same.session("one more", Some(&same.share)).is_err(),
             "an address took more than its share of waiting sessions"
         );
-        at(&handler, &shares, "[2001:db8:0:1::1]:1")
-            .session("another address", false)
+        let another = at(&handler, &shares, "[2001:db8:0:1::1]:1");
+        another
+            .session("another address", Some(&another.share))
             .expect("one address left no room for another");
         handler.sessions.lock().unwrap().map["0"].end();
-        same.session("one more", false)
+        same.session("one more", Some(&same.share))
             .expect("a session that ended kept its place in the share");
     }
 
@@ -1330,7 +1348,7 @@ mod tests {
     #[tokio::test]
     async fn packets_the_reader_takes_next_let_their_places_go() {
         let handler = budgeted(64 * POST);
-        let session = handler.session("id", false).unwrap();
+        let session = handler.session("id", Some(&handler.share)).unwrap();
         let fill = |seq: u64| {
             let permit = Arc::clone(&handler.budget)
                 .try_acquire_many_owned(1)
@@ -1389,6 +1407,8 @@ mod tests {
             peer: "127.0.0.1:1".parse().unwrap(),
             budget: Arc::new(tokio::sync::Semaphore::new(budget)),
             share: share(&Shares::default(), "127.0.0.1:1".parse().unwrap(), 2),
+            shares: Shares::default(),
+            places: 2,
         })
     }
 
@@ -1402,6 +1422,8 @@ mod tests {
             peer,
             budget: Arc::clone(&handler.budget),
             share: share(shares, peer, 2),
+            shares: Arc::clone(shares),
+            places: 2,
         })
     }
 
@@ -1413,6 +1435,17 @@ mod tests {
         length: usize,
         body: &[u8],
     ) -> tokio::io::DuplexStream {
+        post_with(handler, id, length, body, "").await
+    }
+
+    /// `post`, with the request's `headers`.
+    async fn post_with(
+        handler: &Arc<Handler>,
+        id: &str,
+        length: usize,
+        body: &[u8],
+        headers: &str,
+    ) -> tokio::io::DuplexStream {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
         ours_api::task::spawn(h1_loop(
             Stream::Boxed(Box::new(server)),
@@ -1420,12 +1453,74 @@ mod tests {
             Duration::from_secs(60),
         ));
         let head = format!(
-            "POST /x/{id}/0?x_padding=XXXXXXXXXXXXXXXX HTTP/1.1\r\nHost: a\r\nContent-Length: {length}\r\n\r\n"
+            "POST /x/{id}/0?x_padding=XXXXXXXXXXXXXXXX HTTP/1.1\r\nHost: a\r\n{headers}Content-Length: {length}\r\n\r\n"
         );
         client.write_all(head.as_bytes()).await.unwrap();
         client.write_all(body).await.unwrap();
         tokio::time::sleep(Duration::from_secs(1)).await;
         client
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clients_behind_a_trusted_proxy_take_their_own_shares() {
+        use ours_codec::types::{IpPrefix, Listable, Prefixable};
+        let options = Options::new(
+            &crate::Config {
+                path: "/x".into(),
+                x_padding_bytes: 10,
+                trusted_proxies: Listable(vec![Prefixable(
+                    IpPrefix::parse("173.245.48.0/20").unwrap(),
+                )]),
+                ..Default::default()
+            },
+            &Setup::default(),
+        )
+        .unwrap();
+        let (tx, _) = mpsc::channel(1);
+        let shares = Shares::default();
+        let handler = Arc::new(Handler {
+            options,
+            sessions: Sessions::default(),
+            tx,
+            peer: "173.245.49.1:443".parse().unwrap(),
+            budget: Arc::new(tokio::sync::Semaphore::new(64 * POST)),
+            share: share(&shares, "173.245.49.1:443".parse().unwrap(), 2),
+            shares: Arc::clone(&shares),
+            places: 2,
+        });
+        let from = |client: &str| format!("X-Forwarded-For: 6.6.6.6, {client}\r\n");
+        let accepted = |handler: &Handler, id: &str| lock(&handler.sessions).map.contains_key(id);
+        let first = handler.share("203.0.113.9:443".parse().unwrap());
+        for i in 1..MAX_UNCLAIMED / SHARES {
+            handler.session(&format!("{i}"), Some(&first)).unwrap();
+        }
+        let _last = post_with(&handler, "last", 1, b"x", &from("203.0.113.9")).await;
+        assert!(
+            accepted(&handler, "last"),
+            "a client's request was refused within its share"
+        );
+        let _over = post_with(&handler, "over", 1, b"x", &from("203.0.113.9")).await;
+        assert!(
+            !accepted(&handler, "over"),
+            "a client behind a trusted proxy took more than its share"
+        );
+        let _other = post_with(&handler, "other", 1, b"x", &from("203.0.113.10")).await;
+        assert!(
+            accepted(&handler, "other"),
+            "clients behind one trusted proxy shared one share"
+        );
+
+        let untrusted = at(&handler, &shares, "198.51.100.1:443");
+        for i in 0..MAX_UNCLAIMED / SHARES {
+            untrusted
+                .session(&format!("untrusted{i}"), Some(&untrusted.share))
+                .unwrap();
+        }
+        let _forged = post_with(&untrusted, "forged", 1, b"x", &from("203.0.113.11")).await;
+        assert!(
+            !accepted(&untrusted, "forged"),
+            "an untrusted peer's X-Forwarded-For chose its share"
+        );
     }
 
     #[tokio::test(start_paused = true)]

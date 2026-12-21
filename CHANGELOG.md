@@ -32,6 +32,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   trusted: listed in `trusted_proxies`, or on loopback when the list is empty. Behind a CDN, list
   its networks, or the source is the CDN's address. Of several addresses the rightmost untrusted
   one is taken, not the leftmost the client may forge. `ws` and `xhttp` now read the header too.
+- An XHTTP server gives one client address (an IPv6 /64) at most an eighth of its waiting sessions
+  and of its upload budget. Behind a trusted proxy the address is the client's, not the proxy's.
 
 - `http_clients.<name>.tls` (and an `http_client` written in place in a rule-set) is the outbound
   `tls` block and is checked as one: `sni`, `utls`, `ktls` and `fragment` now take effect, and
