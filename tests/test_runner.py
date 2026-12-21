@@ -134,6 +134,8 @@ sys.exit(101)
             env = os.environ.copy()
             env.pop("OURS_TEST_REPORT_ACTIVE", None)
             env["PATH"] = directory + os.pathsep + env["PATH"]
+            # No module looks loaded, so the script stops at sudo whatever this machine has.
+            env["OURS_SYS_MODULE"] = directory
             result = subprocess.run([str(E2E), "socks"], env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 37, result.stdout + result.stderr)
             self.assertIn("FAIL exit=37", result.stdout)

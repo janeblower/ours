@@ -24,10 +24,10 @@ cd "$(dirname "$0")"
 export PROXY=${PROXY:-ours}
 
 # Containers share the host kernel, so the modules have to be loaded here; sudo is asked for
-# only when one is missing.
+# only when one is missing. OURS_SYS_MODULE stands in for /sys/module in the runner's tests.
 missing=
 for module in nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_fib_inet; do
-	[ -d /sys/module/$module ] || missing="$missing $module"
+	[ -d "${OURS_SYS_MODULE:-/sys/module}/$module" ] || missing="$missing $module"
 done
 if [ -n "$missing" ]; then
 	sudo modprobe -a $missing || {
@@ -40,9 +40,15 @@ fi
 if [ "$PROXY" = ours ] && [ -z "${OURS_BIN:-}" ]; then
 	target=x86_64-unknown-linux-musl
 	cargo build -q -p ours --target $target
-	# cargo may be building into a shared CARGO_TARGET_DIR, so take the binary from there
-	# instead of assuming the checkout's own target/.
-	export OURS_BIN=${CARGO_TARGET_DIR:-$(cd ../.. && pwd)/target}/$target/debug/ours
+	# The target directory may come from Cargo's configuration, not only CARGO_TARGET_DIR.
+	target_dir=$(cargo metadata --format-version 1 --no-deps |
+		python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+	export OURS_BIN=$target_dir/$target/debug/ours
+fi
+# Docker would mount a missing file as an empty directory owned by root.
+if [ "$PROXY" = ours ] && [ ! -f "$OURS_BIN" ]; then
+	echo "FAIL no binary at $OURS_BIN" >&2
+	exit 1
 fi
 
 # Runs a command in a service: on <service> <command...>
