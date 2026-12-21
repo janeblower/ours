@@ -3,7 +3,7 @@
 use ours_codec::Result;
 use ours_json::{Member, Node, Value};
 
-use crate::{address, error, kind_of, members};
+use crate::{address, error};
 
 /// Splits `key: host:port` into `key` and `port_key` as the option types have them; a listener
 /// without a host keeps the port alone.
@@ -45,96 +45,6 @@ pub fn split_address(
                 key: port_key.to_string(),
                 key_span,
                 value,
-            },
-        );
-    }
-    Ok(())
-}
-
-/// Native member names as the option types have them; the option type's own name is refused, so
-/// each member has one spelling.
-pub fn rename(members: &mut [Member], renames: &[(&str, &str)]) -> Result<()> {
-    for member in members {
-        if let Some((native, _)) = renames.iter().find(|(_, to)| member.key == *to) {
-            return Err(error(
-                member.key_span,
-                format!("`{}` is `{native}` here", member.key),
-            ));
-        }
-        if let Some((_, to)) = renames.iter().find(|(native, _)| member.key == *native) {
-            member.key = to.to_string();
-        }
-    }
-    Ok(())
-}
-
-/// A member that sing-box turns on with `enabled`: present is on.
-pub fn enable(members: &mut [Member], key: &str) -> Result<()> {
-    let Some(member) = members.iter_mut().find(|member| member.key == key) else {
-        return Ok(());
-    };
-    let span = member.value.span;
-    let mut fields = self::members(&member.value, key)?;
-    if let Some(field) = fields.iter().find(|field| field.key == "enabled") {
-        return Err(error(
-            field.key_span,
-            format!("{key}: no `enabled` here: the block's presence turns it on"),
-        ));
-    }
-    fields.insert(0, Member::new("enabled", Value::Bool(true)));
-    member.value = Node {
-        value: Value::Object(fields),
-        span,
-    };
-    Ok(())
-}
-
-/// `block: {field: …}` of a protocol block as the flat members its option type has: `fields`
-/// pairs the block's names with the type's, and `shorthand` is the type's name a value written
-/// in place of the block is. The type's names written beside the block are refused.
-pub fn ungroup(
-    members: &mut Vec<Member>,
-    block: &str,
-    fields: &[(&str, &str)],
-    shorthand: Option<&str>,
-) -> Result<()> {
-    nested(members, block, fields)?;
-    let Some(index) = members.iter().position(|member| member.key == block) else {
-        return Ok(());
-    };
-    let member = members.remove(index);
-    let written = match (&member.value.value, shorthand) {
-        (Value::Object(_) | Value::Null, _) => self::members(&member.value, block)?,
-        (_, Some(name)) => {
-            members.insert(
-                index,
-                Member {
-                    key: name.to_string(),
-                    ..member
-                },
-            );
-            return Ok(());
-        }
-        (other, None) => {
-            return Err(error(
-                member.value.span,
-                format!("{block}: expected a mapping, not {}", kind_of(other)),
-            ));
-        }
-    };
-    for (offset, field) in written.into_iter().enumerate() {
-        let Some((_, name)) = fields.iter().find(|(key, _)| *key == field.key) else {
-            let expected: Vec<&str> = fields.iter().map(|(key, _)| *key).collect();
-            return Err(error(
-                field.key_span,
-                ours_codec::suggest::unknown_field(block, &field.key, &expected),
-            ));
-        };
-        members.insert(
-            index + offset,
-            Member {
-                key: name.to_string(),
-                ..field
             },
         );
     }
@@ -244,51 +154,6 @@ pub fn override_address(members: &mut Vec<Member>) -> Result<()> {
     if let Some(member) = members.iter_mut().find(|member| member.key == "override") {
         member.key = "override_address".to_string();
     }
-    Ok(())
-}
-
-/// `key: {<kind>: {…}}`, the kind written as the key as everywhere else, as the option type's
-/// `key: {type: <kind>, …}`.
-pub fn unkind(members: &mut [Member], key: &str) -> Result<()> {
-    let Some(member) = members.iter_mut().find(|member| member.key == key) else {
-        return Ok(());
-    };
-    let span = member.value.span;
-    let written = self::members(&member.value, key)?;
-    if let Some(field) = written.iter().find(|field| field.key == "type") {
-        return Err(error(
-            field.key_span,
-            format!("{key}: the kind is the key, no `type`"),
-        ));
-    }
-    let [kind] = written.try_into().map_err(|_| {
-        error(
-            span,
-            format!("{key}: one kind expected, as `{key}: {{<kind>: …}}`"),
-        )
-    })?;
-    let mut fields = self::members(&kind.value, &kind.key)?;
-    if let Some(field) = fields.iter().find(|field| field.key == "type") {
-        return Err(error(
-            field.key_span,
-            format!("{key}: the kind is the key, no `type`"),
-        ));
-    }
-    fields.insert(
-        0,
-        Member {
-            key: "type".to_string(),
-            key_span: kind.key_span,
-            value: Node {
-                value: Value::String(kind.key.clone()),
-                span: kind.key_span,
-            },
-        },
-    );
-    member.value = Node {
-        value: Value::Object(fields),
-        span,
-    };
     Ok(())
 }
 

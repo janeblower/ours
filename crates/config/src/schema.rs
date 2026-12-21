@@ -134,33 +134,6 @@ pub fn quic(part: Value) -> Value {
     replaced(part, &[], "quic", block(fields))
 }
 
-/// `part` with the flat members `fields` names (block's name, type's name) replaced by `block`,
-/// as `config::ungroup` reads it; `shorthand` lets a string stand for the block.
-pub fn grouped(mut part: Value, block: &str, fields: &[(&str, &str)], shorthand: bool) -> Value {
-    let inner = with(fields.iter().map(|(key, _)| key.to_string()).collect(), &[]);
-    let value = if shorthand {
-        one_of(vec![string(), inner])
-    } else {
-        inner
-    };
-    if let Value::Object(members) = &mut part
-        && let Some(Member {
-            value:
-                ours_json::Node {
-                    value: Value::Object(properties),
-                    ..
-                },
-            ..
-        }) = members.iter_mut().find(|member| member.key == "properties")
-    {
-        properties.retain(|member| {
-            member.key != block && !fields.iter().any(|(_, name)| *name == member.key)
-        });
-        properties.push(Member::new(block, value));
-    }
-    part
-}
-
 /// `part` without the members `remove`: fields its option type carries that the build refuses.
 pub fn without(mut part: Value, remove: &[&str]) -> Value {
     if let Value::Object(members) = &mut part
@@ -210,24 +183,6 @@ pub fn cache(part: Value) -> Value {
         "cache",
         value,
     )
-}
-
-/// `part` with `key` a mapping of one kind, as `config::unkind` reads it.
-pub fn kinded(mut part: Value, key: &str, kinds: &[(&str, Value)]) -> Value {
-    if let Value::Object(members) = &mut part
-        && let Some(Member {
-            value:
-                ours_json::Node {
-                    value: Value::Object(properties),
-                    ..
-                },
-            ..
-        }) = members.iter_mut().find(|member| member.key == "properties")
-    {
-        properties.retain(|member| member.key != key);
-        properties.push(Member::new(key, object(kinds)));
-    }
-    part
 }
 
 pub fn renamed(mut names: Vec<String>, renames: &[(&str, &str)]) -> Vec<String> {
