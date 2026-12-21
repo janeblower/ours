@@ -23,6 +23,14 @@ fi
 cd "$(dirname "$0")"
 export PROXY=${PROXY:-ours}
 
+# Docker would make a directory owned by root for each path of a scenario that is not there.
+for SCENARIO; do
+	if [ ! -f "scenarios/$SCENARIO/check.sh" ]; then
+		echo "FAIL no scenario $SCENARIO in tests/e2e/scenarios" >&2
+		exit 2
+	fi
+done
+
 # Containers share the host kernel, so the modules have to be loaded here; sudo is asked for
 # only when one is missing. OURS_SYS_MODULE stands in for /sys/module in the runner's tests.
 missing=
