@@ -346,7 +346,10 @@ impl Coalescer {
 
     /// Adds the packet at `buffer[start..start + len]`.
     pub fn push(&mut self, buffer: &mut [u8], start: usize, len: usize) {
-        if let Some(index) = self.join(buffer, start, len) {
+        // The kernel takes the checksum of a coalesced packet on trust, so a segment that
+        // arrived corrupted must reach it as it is.
+        let valid = checksums_valid(&buffer[start..start + len]);
+        if let Some(index) = valid.then(|| self.join(buffer, start, len)).flatten() {
             let (write, header) = (self.open[index].write, self.open[index].header);
             self.pending[write].push((start + header, len - header));
             return;
@@ -360,7 +363,7 @@ impl Coalescer {
         if self.pending.len() <= write {
             self.pending.resize_with(write + 1, Vec::new);
         }
-        if let Some(open) = tcp_open(buffer, start, len, write) {
+        if let Some(open) = valid.then(|| tcp_open(buffer, start, len, write)).flatten() {
             for other in self.open.iter_mut().filter(|other| {
                 !other.closed && other.v6 == open.v6 && other.transport == open.transport
             }) {
@@ -493,6 +496,17 @@ fn tcp_header_len(packet: &[u8], transport: usize) -> Option<usize> {
     (len >= 20).then_some(len)
 }
 
+/// Whether `packet` is TCP with right TCP and, over IPv4, IP checksums.
+fn checksums_valid(packet: &[u8]) -> bool {
+    let Some(ip) = ip(packet).filter(|ip| ip.protocol == TCP) else {
+        return false;
+    };
+    let (source, destination) = addresses(packet, ip.v6);
+    let transport = pseudo(source, destination, TCP, packet.len() - ip.header);
+    fold(sum(&packet[ip.header..], transport)) == 0xffff
+        && (ip.v6 || fold(sum(&packet[..ip.header], 0)) == 0xffff)
+}
+
 fn tcp_open(buffer: &[u8], start: usize, len: usize, write: usize) -> Option<Open> {
     let packet = &buffer[start..start + len];
     let ip = ip(packet)?;
@@ -525,7 +539,19 @@ fn tcp_open(buffer: &[u8], start: usize, len: usize, write: usize) -> Option<Ope
 mod tests {
     use super::*;
 
-    /// A TCP/IPv4 packet with `payload`, its checksum left as the kernel leaves it for an offload.
+    /// `packet` with its TCP checksum filled in.
+    fn checksummed(mut packet: Vec<u8>) -> Vec<u8> {
+        let ip = ip(&packet).unwrap();
+        let at = ip.header + 16;
+        packet[at..at + 2].fill(0);
+        let (source, destination) = addresses(&packet, ip.v6);
+        let pseudo = pseudo(source, destination, TCP, packet.len() - ip.header);
+        let checksum = !fold(sum(&packet[ip.header..], pseudo));
+        packet[at..at + 2].copy_from_slice(&checksum.to_be_bytes());
+        packet
+    }
+
+    /// A TCP/IPv4 packet with `payload` and right checksums.
     fn tcp4(seq: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
         let mut packet = vec![0u8; 40];
         packet[0] = 0x45;
@@ -544,17 +570,7 @@ mod tests {
         packet.extend_from_slice(payload);
         let len = packet.len();
         set_ip_len(&mut packet, false, len);
-        packet
-    }
-
-    fn valid(segment: &[u8]) -> bool {
-        let ip = ip(segment).unwrap();
-        let (source, destination) = addresses(segment, ip.v6);
-        fold(sum(
-            &segment[ip.header..],
-            pseudo(source, destination, ip.protocol, segment.len() - ip.header),
-        )) == 0xffff
-            && (ip.v6 || fold(sum(&segment[..ip.header], 0)) == 0xffff)
+        checksummed(packet)
     }
 
     #[test]
@@ -593,7 +609,7 @@ mod tests {
         let mut lens = Vec::new();
         split(&hdr, &mut packet, &mut out, 1500, 0, &mut lens).unwrap();
         assert_eq!(lens, [40]);
-        assert!(valid(&out[..40]));
+        assert!(checksums_valid(&out[..40]));
         assert_eq!(out[33], 0x11);
     }
 
@@ -620,7 +636,7 @@ mod tests {
         let mut joined = Vec::new();
         for (index, len) in lens.iter().enumerate() {
             let segment = &out[index * stride + 16..index * stride + 16 + len];
-            assert!(valid(segment), "segment {index}");
+            assert!(checksums_valid(segment), "segment {index}");
             let flags = segment[33];
             assert_eq!(
                 flags & 0x08 != 0,
@@ -663,7 +679,7 @@ mod tests {
         packet[23] = 1;
         packet[39] = 2;
         packet.extend_from_slice(&v4[20..]);
-        packet
+        checksummed(packet)
     }
 
     /// A peer that authenticated sends any packet it likes: one cut short, garbled or padded,
@@ -692,6 +708,31 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn a_segment_with_a_wrong_checksum_is_passed_as_it_is() {
+        let lone = tcp4(0, 0x10, &[1; 100]);
+        let mut corrupted = lone.clone();
+        corrupted[50] ^= 1;
+        let mut buffer = corrupted.clone();
+        let mut coalescer = Coalescer::default();
+        coalescer.push(&mut buffer, 0, lone.len());
+        coalescer.finish(&mut buffer);
+        assert_eq!(coalescer.writes[0].vnet, [0; VNET_HDR_LEN]);
+        assert_eq!(buffer, corrupted);
+
+        let mut buffer = [tcp4(0, 0x10, &[1; 100]), corrupted.clone()].concat();
+        buffer[lone.len() + 24..lone.len() + 28].copy_from_slice(&100u32.to_be_bytes());
+        let mut coalescer = Coalescer::default();
+        coalescer.push(&mut buffer, 0, lone.len());
+        coalescer.push(&mut buffer, lone.len(), lone.len());
+        coalescer.finish(&mut buffer);
+        assert_eq!(
+            coalescer.writes.len(),
+            2,
+            "the corrupted segment joined the head"
+        );
     }
 
     #[test]
