@@ -402,6 +402,7 @@ async fn seal_obfuscated(
 
 fn initiate(shared: &Shared, peer: &Peer, socket: &UdpSocket, v6: bool, now: Instant) {
     let Some(endpoint) = peer.endpoint() else {
+        shared.refresh(peer.id);
         return;
     };
     if let Some(datagrams) = shared.device.initiate(peer, now, false) {
@@ -828,6 +829,11 @@ pub async fn timers(shared: Arc<Shared>) {
         let now = Instant::now();
         if now.saturating_duration_since(second) >= Duration::from_secs(1) {
             second = now;
+            for (id, peer) in shared.device.peers.iter().enumerate() {
+                if peer.endpoint().is_none() {
+                    shared.refresh(id);
+                }
+            }
             let count = shared.handshakes.swap(0, Ordering::Relaxed);
             shared
                 .under_load
