@@ -7,10 +7,7 @@ use ours_api::config::Config;
 use ours_api::plan::Change;
 use ours_json::{Member, Node, Value};
 use ours_kernel::{Graph, Instance, Runtime};
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::oneshot;
 pub struct Request {
     pub(crate) method: String,
@@ -106,7 +103,8 @@ pub struct State {
     /// Tells this run's revisions from another's, so a page left open across a restart, or a
     /// request it sends, is not taken as current.
     launch: u32,
-    previous: VecDeque<(Config, String)>,
+    /// What ran before the last change, for a rollback to it.
+    previous: Option<(Config, String)>,
     monitor: Arc<ours_tracker::observe::Monitor>,
     disk: Option<(std::path::PathBuf, Vec<u8>)>,
 }
@@ -129,17 +127,13 @@ impl State {
             source,
             revision: 1,
             launch: std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0) as u32,
-            previous: VecDeque::new(),
+            previous: None,
             monitor: tracker(instance).enable_monitor(),
             disk,
         })
     }
     pub fn external_reload(&mut self, options: Config, sources: &[Vec<u8>]) {
-        if self.previous.len() == 4 {
-            self.previous.pop_front();
-        }
-        self.previous
-            .push_back((self.options.clone(), self.source.clone()));
+        self.previous = Some((self.options.clone(), self.source.clone()));
         self.options = options;
         self.source = sources
             .first()
@@ -299,7 +293,7 @@ impl State {
                                 .unwrap_or_default(),
                         ),
                     ),
-                    ("can_rollback", Value::Bool(!self.previous.is_empty())),
+                    ("can_rollback", Value::Bool(self.previous.is_some())),
                     ("can_save", Value::Bool(self.disk.is_some())),
                     ("saved", Value::Bool(self.saved())),
                     ("summary", self.summary(instance, host)),
@@ -415,11 +409,7 @@ impl State {
                 self.apply(next, source, instance, runtime, host).await
             }
             "rollback" => {
-                let (options, source) = self
-                    .previous
-                    .back()
-                    .cloned()
-                    .ok_or("no previous configuration")?;
+                let (options, source) = self.previous.clone().ok_or("no previous configuration")?;
                 self.apply(options, source, instance, runtime, host).await
             }
             "save" => {
@@ -592,12 +582,9 @@ impl State {
     ) -> Result<Value, String> {
         let commit_log = host.prepare_log(&next)?;
         let reloaded = instance.reload(&next, host.modules(), runtime).await?;
-        commit_log()?;
+        commit_log();
         host.reloaded(&next, instance);
-        if self.previous.len() == 4 {
-            self.previous.pop_front();
-        }
-        self.previous.push_back((
+        self.previous = Some((
             std::mem::replace(&mut self.options, next),
             std::mem::replace(&mut self.source, source),
         ));
