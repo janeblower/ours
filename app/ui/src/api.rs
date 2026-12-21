@@ -599,7 +599,7 @@ impl State {
         ]))
     }
     fn save(&mut self) -> Result<(), String> {
-        use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
+        use std::fs;
         let (path, expected) = self.disk.as_mut().ok_or(
             "saving merged/stdin configurations is unavailable; download the configuration",
         )?;
@@ -610,22 +610,7 @@ impl State {
         if fs::read(&*path).map_err(|e| e.to_string())? != *expected {
             return Err("conflict: file changed on disk; refusing to overwrite".into());
         }
-        let temp = path.with_extension(format!("dashboard-{}.tmp", std::process::id()));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)
-            .map_err(|e| e.to_string())?;
-        let result = (|| {
-            file.write_all(self.source.as_bytes())?;
-            file.sync_all()?;
-            fs::rename(&temp, &*path)
-        })();
-        if let Err(error) = result {
-            let _ = fs::remove_file(&temp);
-            return Err(error.to_string());
-        }
+        ours_journal::journal::replace(path, self.source.as_bytes()).map_err(|e| e.to_string())?;
         *expected = self.source.as_bytes().to_vec();
         self.saved = true;
         Ok(())

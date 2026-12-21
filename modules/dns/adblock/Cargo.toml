@@ -17,6 +17,7 @@ ours-codec.workspace = true
 ours-config.workspace = true
 ours-dns-types.workspace = true
 ours-http.workspace = true
+ours-journal.workspace = true
 ours-json.workspace = true
 ours-tls-options.workspace = true
 ours-net-sys.workspace = true

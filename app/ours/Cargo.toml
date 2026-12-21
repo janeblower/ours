@@ -27,6 +27,7 @@ rand_core.workspace = true
 getrandom.workspace = true
 rustix = { workspace = true, features = ["termios"] }
 x25519-dalek.workspace = true
+ours-journal.workspace = true
 ours-json.workspace = true
 ours-api.workspace = true
 ours-route-api.workspace = true
