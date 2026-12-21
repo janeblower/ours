@@ -30,8 +30,8 @@ Provide::Schema  { name: "dns", schema: schema::dns },
   быть задана IP-адресом или быть `local`; upstream с именем хоста без bootstrap — ошибка;
 - `fakeip` → сервер типа `fakeip` с тегом `fakeip` (или свободным);
 - `rules` — DNS-правила (с `fuse_options`, как у маршрута), позиции — в `Decoded::written`;
-  условия по ответу (`match_response`, `response_*`) в `match` — ошибка: без `evaluate`, которого
-  в YAML нет, они бы не совпали;
+  условия по ответу (`match_response`, `response_*`) в `match` — ошибка: маршрутизатор не
+  сопоставляет полученный заранее ответ;
 - поля кэша sing-box на уровне секции (`cache_capacity`, `disable_cache`, `disable_expire`,
   `optimistic`, `independent_cache`) — ошибка с указанием на `cache.*`;
 - `listen` — проверяется (нужен порт), но читается источником, не секцией.

@@ -30,8 +30,8 @@ router — see [rules](rules.md#dnsrules).
   be given as an IP address or be `local`; an upstream with a host name and no bootstrap is an error;
 - `fakeip` → a server of type `fakeip` with the tag `fakeip` (or a free one);
 - `rules` — DNS rules (with `fuse_options`, as for the route), positions — in `Decoded::written`;
-  response conditions (`match_response`, `response_*`) in `match` are an error: without `evaluate`, which
-  YAML does not have, they would never match;
+  response conditions (`match_response`, `response_*`) in `match` are an error: the router does not
+  match an evaluated answer;
 - sing-box cache fields at the section level (`cache_capacity`, `disable_cache`, `disable_expire`,
   `optimistic`, `independent_cache`) are an error pointing to `cache.*`;
 - `listen` — checked (a port is needed), but read by the source, not by the section.

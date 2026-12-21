@@ -8,11 +8,10 @@ use std::time::Duration;
 use ours_api::Metadata;
 use ours_api::options::DomainStrategy;
 
-use crate::client::{QueryOptions, Subnet, rcode_name, record_string};
-use crate::message::{Message, Question, Record};
+use crate::client::{QueryOptions, Subnet};
+use crate::message::Message;
 
-pub const LEGACY_ADDRESS_FILTER: &str =
-    "legacy address filter fields in DNS rules are deprecated, match the response instead";
+pub const LEGACY_ADDRESS_FILTER: &str = "legacy address filter fields in DNS rules are deprecated";
 pub const LEGACY_RULE_STRATEGY: &str =
     "legacy `strategy` DNS rule action option is deprecated, use rule items instead";
 
@@ -85,28 +84,12 @@ impl RouteOptions {
 pub enum Action {
     Route {
         server: String,
-        speculative: bool,
         options: RouteOptions,
     },
     RouteOptions(RouteOptions),
-    /// Asks `server` and keeps the answer for later rules, under `tag` or as the one without.
-    Evaluate {
-        server: String,
-        tag: String,
-        speculative: bool,
-        options: RouteOptions,
-    },
-    /// Answers with what an evaluation got.
-    Respond,
     /// Refuses the query, or drops it.
     Reject {
         drop: bool,
-    },
-    Predefined {
-        rcode: u16,
-        answer: Vec<Record>,
-        ns: Vec<Record>,
-        extra: Vec<Record>,
     },
     /// Labels a client's query: it is resolved on, and its addresses are answered from the
     /// pool of the fakeip `server`. Lookups of the proxy itself ignore it.
@@ -115,85 +98,20 @@ pub enum Action {
     },
 }
 
-impl Action {
-    /// A predefined response to `query`: records named `*.suffix` take the question's name
-    /// when it ends with that suffix.
-    pub fn predefined(
-        rcode: u16,
-        answer: &[Record],
-        ns: &[Record],
-        extra: &[Record],
-        query: &Message,
-    ) -> Message {
-        let mut response = crate::response::status(query, rcode);
-        let question = query.questions.first();
-        let rewrite = |records: &[Record]| -> Vec<Record> {
-            records
-                .iter()
-                .map(|record| rewrite_wildcard(record, question))
-                .collect()
-        };
-        response.answers = rewrite(answer);
-        response.authorities = rewrite(ns);
-        response.additionals = rewrite(extra);
-        response
-    }
-}
-
-fn rewrite_wildcard(record: &Record, question: Option<&Question>) -> Record {
-    let mut record = record.clone();
-    let name = record.name.to_string();
-    if let (Some(rest), Some(question)) = (name.strip_prefix('*'), question)
-        && question.name.to_string().ends_with(rest)
-    {
-        record.name = question.name.clone();
-    }
-    record
-}
-
 impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let route = |f: &mut fmt::Formatter<'_>,
-                     name: &str,
-                     server: &str,
-                     speculative: bool,
-                     options: &RouteOptions| {
-            let mut parts = vec![server.to_string()];
-            if speculative {
-                parts.push("speculative".to_string());
-            }
-            parts.extend(options.descriptions());
-            write!(f, "{name}({})", parts.join(","))
-        };
         match self {
-            Action::Route {
-                server,
-                speculative,
-                options,
-            } => route(f, "route", server, *speculative, options),
-            Action::Evaluate {
-                server,
-                speculative,
-                options,
-                ..
-            } => route(f, "evaluate", server, *speculative, options),
+            Action::Route { server, options } => {
+                let mut parts = vec![server.clone()];
+                parts.extend(options.descriptions());
+                write!(f, "route({})", parts.join(","))
+            }
             Action::RouteOptions(options) => {
                 write!(f, "route-options({})", options.descriptions().join(","))
             }
-            Action::Respond => f.write_str("respond"),
             Action::FakeIp { server } => write!(f, "fakeip({server})"),
             Action::Reject { drop: false } => f.write_str("reject"),
             Action::Reject { drop: true } => f.write_str("reject(drop)"),
-            Action::Predefined {
-                rcode,
-                answer,
-                ns,
-                extra,
-            } => {
-                let mut parts = vec![rcode_name(*rcode)];
-                parts.extend(answer.iter().chain(ns).chain(extra).map(record_string));
-                write!(f, "predefined({})", parts.join(","))
-            }
         }
     }
 }
@@ -204,13 +122,6 @@ pub struct Rule {
     pub action: Action,
     /// The conditions as sing-box writes them in its logs.
     pub description: String,
-    /// The evaluations its conditions match the answers of, by tag.
-    pub response_tags: Vec<String>,
-    /// Whether its conditions match the answer of the last evaluation without a tag.
-    pub response_anonymous: bool,
-    /// For a default rule, the tag of its own `match_response`.
-    pub response_tag: Option<String>,
-    pub race: bool,
 }
 
 /// Reads the `match` of a DNS rule into a rule without an action: the conditions are those of
@@ -238,16 +149,6 @@ pub struct Query<'a> {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Query<'static>>() == 72);
-
-/// The answers of the evaluations so far: `None` for one that failed.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Responses<'a> {
-    pub anonymous: Option<&'a Message>,
-    pub named: Option<&'a HashMap<String, Option<Message>>>,
-}
-
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<Responses<'static>>() == 16);
 
 /// How the rules are walked, once the rule-sets they refer to are loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,15 +180,8 @@ pub trait Rules: Send + Sync {
 
     fn rule(&self, index: usize) -> &Rule;
 
-    /// Whether rule `index` matches; a rule that matches answers looks at the one it names.
-    /// With `why`, also says on what it matched or failed.
-    fn matches(
-        &self,
-        index: usize,
-        query: &Query<'_>,
-        responses: Responses<'_>,
-        why: Option<&mut String>,
-    ) -> bool;
+    /// Whether rule `index` matches; with `why`, also says on what it matched or failed.
+    fn matches(&self, index: usize, query: &Query<'_>, why: Option<&mut String>) -> bool;
 
     /// Legacy mode: whether the rule matches leaving its address conditions for the answer.
     fn pre_match(&self, index: usize, query: &Query<'_>, why: Option<&mut String>) -> bool;
@@ -338,13 +232,7 @@ impl Rules for NoRules {
         unreachable!("there are no rules")
     }
 
-    fn matches(
-        &self,
-        _index: usize,
-        _query: &Query<'_>,
-        _responses: Responses<'_>,
-        _why: Option<&mut String>,
-    ) -> bool {
+    fn matches(&self, _index: usize, _query: &Query<'_>, _why: Option<&mut String>) -> bool {
         false
     }
 

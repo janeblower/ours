@@ -255,11 +255,7 @@ fn run_dns(options: &Config, flags: &HashMap<String, String>, domain: &str) -> R
         } else {
             &step.rule
         };
-        let verdict = match step.matched {
-            Some(true) => "matched",
-            Some(false) => "no match",
-            None => "undecided",
-        };
+        let verdict = if step.matched { "matched" } else { "no match" };
         println!(
             "dns rule[{}] {rule} => {}: {verdict}",
             step.index, step.action

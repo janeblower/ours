@@ -21,17 +21,16 @@ DNS rules are compiled by `modules/routing/router/src/dns.rs`. The reference: `d
 
 ## Actions
 
-The router can do all of the reference's actions (`route`, `route-options`, `reject`, `predefined`,
-`evaluate`, `respond`) and the `race` mode (`router.rs`), but YAML expresses only part of them:
+The router has the reference's `route`, `route-options` and `reject` (`router.rs`), and the
+`fakeip` label of its own:
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
-| `predefined` (an answer from the configuration: `rcode`, `answer`, `ns`, `extra`) | **no**: not in YAML | `modules/dns/dns/src/syntax.rs` (`dns_rule`) | missing: `to: {answer: …}`; partly replaced by a `hosts` upstream |
-| `evaluate` + `respond`, response conditions (`match_response`, `ip_accept_any`, `response_rcode`, `response_answer/ns/extra`) | **no**: not in YAML; `match_response`, `response_*` in `match` are a load error; `ip_accept_any` is accepted, but without `evaluate` it does not match | the same place (`refuse_response_conditions`); the schema hides them — `modules/dns/dns/src/schema.rs` (`DNS_RESPONSE_CONDITIONS`) | missing: a syntax for checking the answer; refuse `ip_accept_any` until then |
+| `predefined` (an answer from the configuration: `rcode`, `answer`, `ns`, `extra`) | **no**: not supported; YAML has no syntax for it, the rule compiler refuses it (`unknown DNS rule action`) | `modules/dns/dns/src/syntax.rs` (`dns_rule`), `modules/routing/router/src/dns.rs` | rarely needed: a `hosts` upstream answers with fixed addresses |
+| `evaluate` + `respond`, `race`, `speculative`, response conditions (`match_response`, `response_rcode`, `response_answer/ns/extra`) | **no**: not supported; in YAML `match_response`, `response_*` in `match` and `race` are a load error, `speculative` is accepted with a warning that it has no effect | the same places (`refuse_response_conditions`); the schema hides them — `modules/dns/dns/src/schema.rs` (`DNS_RESPONSE_CONDITIONS`) | — (design): a rule picks the upstream before there is an answer; the legacy address conditions check the answer of the rule's own upstream |
 | `reject` `reply` | **no**, as in the reference | `modules/routing/router/src/dns.rs` | — |
 | `reject.no_drop` | **no**: not in YAML | `syntax.rs` (`reject`) | rarely needed |
 | `route` to a `fakeip` server | **different**: the `do: fakeip` label | design | — |
-| `route.speculative` without `race` | **silent**: a warning at load time | `modules/routing/router/src/dns.rs` | — |
 
 ## Conditions
 
@@ -39,7 +38,7 @@ The router can do all of the reference's actions (`route`, `route-options`, `rej
 |---|---|---|---|
 | The same platform-specific and unimplemented ones as in `route` (`wifi_*`, `clash_mode`, `*_interface_address`, `preferred_by`, …) | **no** | `modules/routing/router/src/dns.rs` (`unsupported`) | see [routing.md](routing.md) |
 | `outbound` | **different**: in the reference deprecated since 1.12 and removed in 1.14 (the `OUTBOUND_ITEM` message in `router/src/dns.rs`); ours — the main mechanism of outbound resolvers, with globs | `modules/dns/dns/src/syntax.rs` (`resolver_prefix`) | — (design) |
-| Address conditions without `evaluate` (`ip_cidr`, `ip_is_private`, `rule_set_ip_cidr_accept_empty`) | **different**: the reference's "legacy mode" — checking the chosen server's answer; accepted, with deprecation warnings | `modules/dns/dns/src/router.rs`, `crates/dns-types/src/rules.rs` | junk once `evaluate` appears in YAML |
+| Address conditions (`ip_cidr`, `ip_is_private`, `ip_accept_any`, `rule_set_ip_cidr_accept_empty`) | **different**: the reference's "legacy mode" — checking the chosen server's answer; accepted, with the reference's deprecation warnings | `modules/dns/dns/src/router.rs`, `crates/dns-types/src/rules.rs` | — (design): the only way to check an answer, as `evaluate` is not supported |
 | `strategy` in the `route` action | **present**: deprecated in the reference (`LEGACY_RULE_STRATEGY`) | `crates/dns-types/src/rules.rs` | — |
 
 ## Client and cache
