@@ -480,3 +480,38 @@ async fn the_request_carries_a_user_agent() {
         "{head}"
     );
 }
+
+#[tokio::test]
+async fn forwarded_source_only_from_trusted_proxies() {
+    use ours_codec::types::{IpPrefix, Prefixable};
+    let mut config = Config {
+        path: "/ws".into(),
+        ..Default::default()
+    };
+    config.headers.insert(
+        "X-Forwarded-For".into(),
+        Listable(vec!["6.6.6.6, 203.0.113.9".into()]),
+    );
+    let client = Client::new(Options::new(&config).unwrap(), Setup::default());
+    let cdn = IpPrefix::parse("2400:cb00::/32").unwrap();
+    config.trusted_proxies = Listable(vec![Prefixable(cdn)]);
+    let server = Arc::new(Server::new(
+        Options::new(&config).unwrap(),
+        Setup::default(),
+    ));
+    for (peer, source) in [
+        ("[2400:cb00::7]:443", "203.0.113.9:443"),
+        ("198.51.100.1:443", "198.51.100.1:443"),
+        ("127.0.0.1:443", "127.0.0.1:443"),
+    ] {
+        let (c, s) = ours_testkit::transport::pair().await;
+        let server = Arc::clone(&server);
+        let task = tokio::spawn(async move {
+            let conn = server.accept(s, peer.parse().unwrap()).await.unwrap();
+            assert_eq!(conn.remote.unwrap(), source.parse().unwrap(), "peer {peer}");
+        });
+        let request = Request::new(destination("127.0.0.1:9".parse().unwrap()));
+        client.connect(c, request).await.unwrap();
+        task.await.unwrap();
+    }
+}

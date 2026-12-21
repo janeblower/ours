@@ -20,6 +20,7 @@ HTTP/2-запроса (V2Ray `h2`); как потоки делят сессии,
 | `session_mode` | строка | `per_shard` | Как в [grpc](grpc.md#поля) |
 | `session_per_shard` | bool | `false` | Устарело: то же, что `session_mode: per_shard` |
 | `share_session` | bool | `false` | Устарело: то же, что `session_mode: shared` |
+| `trusted_proxies` | список адресов и префиксов | loopback | Сервер: от каких пиров `X-Forwarded-For` называет клиента, см. [адрес клиента](README.md#адрес-клиента-за-прокси) |
 
 Сервер принимает и HTTP/1.1, и HTTP/2 (prior knowledge или ALPN `h2`), проверяет путь, а при
 заданном `host` — имя хоста. Неподходящий запрос получает отказ с кодом ошибки.

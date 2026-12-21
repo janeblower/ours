@@ -789,3 +789,72 @@ async fn h1_refusals_answer_as_go_does() {
          HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request"
     );
 }
+
+#[tokio::test]
+async fn forwarded_source_only_from_trusted_proxies() {
+    use ours_codec::types::{IpPrefix, Listable, Prefixable};
+    for version in ["1.1", "2"] {
+        for mode in ["stream-one", "packet-up"] {
+            for (peer, source) in [
+                ("173.245.49.1:443", "203.0.113.9:443"),
+                ("198.51.100.1:443", "198.51.100.1:443"),
+                ("127.0.0.1:443", "127.0.0.1:443"),
+            ] {
+                let peer: std::net::SocketAddr = peer.parse().unwrap();
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let mut options = Config {
+                    path: "/x".into(),
+                    http_version: version.into(),
+                    mode: mode.into(),
+                    ..Default::default()
+                };
+                options.headers.insert(
+                    "X-Forwarded-For".into(),
+                    Listable(vec!["6.6.6.6, 203.0.113.9".into()]),
+                );
+                let client =
+                    ours_mod_transport_xhttp::Client::new(&options, &Setup::default()).unwrap();
+                options.http_version = String::new();
+                let cdn = IpPrefix::parse("173.245.48.0/20").unwrap();
+                options.trusted_proxies = Listable(vec![Prefixable(cdn)]);
+                let server = Arc::new(
+                    ours_mod_transport_xhttp::Server::new(&options, &Setup::default()).unwrap(),
+                );
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let accept = tokio::spawn(async move {
+                    loop {
+                        let (io, _) = listener.accept().await.unwrap();
+                        let (server, tx) = (Arc::clone(&server), tx.clone());
+                        tokio::spawn(async move {
+                            let mut incoming =
+                                server.accept_session(Stream::Tcp(io), peer).await.unwrap();
+                            while let Some(Ok(c)) = incoming.receiver.recv().await {
+                                let _ = tx.send(c.remote);
+                            }
+                        });
+                    }
+                });
+                let dial: ours_transport_api::Dial = Arc::new(move || {
+                    Box::pin(
+                        async move { Ok(Stream::Tcp(tokio::net::TcpStream::connect(addr).await?)) },
+                    )
+                });
+                let request = Request::new(ours_api::Destination::Socket(addr)).with_early(vec![1]);
+                let _connection = client
+                    .connect_dial(dial().await.unwrap(), request, Arc::clone(&dial))
+                    .await
+                    .unwrap();
+                let remote = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                    .await
+                    .unwrap_or_else(|_| panic!("no stream: {version} {mode} {peer}"));
+                assert_eq!(
+                    remote.flatten(),
+                    Some(source.parse().unwrap()),
+                    "{version} {mode} {peer}"
+                );
+                accept.abort();
+            }
+        }
+    }
+}

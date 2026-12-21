@@ -1143,7 +1143,8 @@
         "ping_timeout": {},
         "session_mode": {},
         "session_per_shard": {},
-        "share_session": {}
+        "share_session": {},
+        "trusted_proxies": {}
       },
       "additionalProperties": false
     },
@@ -1159,7 +1160,8 @@
         "permit_without_stream": {},
         "session_mode": {},
         "session_per_shard": {},
-        "share_session": {}
+        "share_session": {},
+        "trusted_proxies": {}
       },
       "additionalProperties": false
     },
@@ -1171,7 +1173,8 @@
       "properties": {
         "host": {},
         "path": {},
-        "headers": {}
+        "headers": {},
+        "trusted_proxies": {}
       },
       "additionalProperties": false
     },
@@ -1184,7 +1187,8 @@
         "path": {},
         "headers": {},
         "max_early_data": {},
-        "early_data_header_name": {}
+        "early_data_header_name": {},
+        "trusted_proxies": {}
       },
       "additionalProperties": false
     },
@@ -1201,6 +1205,7 @@
         "http_version": {},
         "no_grpc_header": {},
         "no_sse_header": {},
+        "trusted_proxies": {},
         "posts": {
           "type": [
             "object",

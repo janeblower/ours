@@ -26,6 +26,7 @@ sing-box (HTTP/2-сервер Go), но, как grpc-go, предел не об�
 | `session_mode` | строка | `per_shard` | Как клиент раскладывает потоки по HTTP/2-сессиям (расширение ours, см. ниже) |
 | `session_per_shard` | bool | `false` | Устарело: то же, что `session_mode: per_shard` |
 | `share_session` | bool | `false` | Устарело: то же, что `session_mode: shared` |
+| `trusted_proxies` | список адресов и префиксов | loopback | Сервер: от каких пиров `X-Forwarded-For` называет клиента, см. [адрес клиента](README.md#адрес-клиента-за-прокси) |
 
 Значения `session_mode`:
 

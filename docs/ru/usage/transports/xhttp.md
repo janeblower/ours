@@ -27,6 +27,7 @@ HTTP/1.1, HTTP/2 и HTTP/3; в sing-box такого транспорта нет
 | `download` | блок | нет | Скачивание с другого сервера (`downloadSettings` Xray), см. ниже |
 | `posts` | блок | см. ниже | `POST` режима `packet-up`: `max_bytes` — наибольший размер одного (`1000000`), `max_buffered` — сколько сервер буферизует на сессию (`30`), `min_interval` — наименьший интервал между `POST` клиента (`30ms`) |
 | `xmux` | блок | см. ниже | Как клиент делит HTTP-соединения между сессиями |
+| `trusted_proxies` | список адресов и префиксов | loopback | Сервер: от каких пиров `X-Forwarded-For` называет клиента, см. [адрес клиента](README.md#адрес-клиента-за-прокси) |
 
 Пределы: `posts.max_bytes` ≤ 16 МиБ, `posts.max_buffered` ≤ 1024, их произведение ≤ 64 МиБ,
 `padding` ≤ 8192; превышение любого из них — ошибка `XHTTP buffering/header limits exceeded`.

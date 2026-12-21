@@ -27,6 +27,7 @@ XHTTP; HTTP/3 and `download` are `vless` only.
 | `download` | block | none | Download from another server (Xray `downloadSettings`), see below |
 | `posts` | block | see below | The `POST`s of the `packet-up` mode: `max_bytes` — the largest size of one (`1000000`), `max_buffered` — how many the server buffers per session (`30`), `min_interval` — the smallest interval between the client's `POST`s (`30ms`) |
 | `xmux` | block | see below | How the client shares HTTP connections between sessions |
+| `trusted_proxies` | list of addresses and prefixes | loopback | Server: the peers whose `X-Forwarded-For` names the client, see [the source address](README.md#client-address-behind-a-proxy) |
 
 Limits: `posts.max_bytes` ≤ 16 MiB, `posts.max_buffered` ≤ 1024, their product ≤ 64 MiB,
 `padding` ≤ 8192; going over any of them gives `XHTTP buffering/header limits exceeded`. Xray

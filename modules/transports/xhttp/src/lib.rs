@@ -32,6 +32,8 @@ pub struct Config {
     pub no_sse_header: bool,
     #[config(rename = "h2")]
     pub h2_params: H2Params,
+    /// The peers whose `X-Forwarded-For` names the client; loopback when empty.
+    pub trusted_proxies: ours_codec::types::Listable<ours_codec::types::Prefixable>,
     /// A [`Download`] as written, read when a client is built.
     pub download: ours_codec::types::RawJson,
 }
@@ -264,6 +266,7 @@ struct Options {
     shape: meta::Shape,
     xmux: MuxConfig,
     h2_params: H2Params,
+    trusted: Vec<ours_codec::types::Prefixable>,
     setup: Setup,
 }
 impl Options {
@@ -371,6 +374,7 @@ impl Options {
             shape,
             xmux,
             h2_params: o.h2_params.clone(),
+            trusted: o.trusted_proxies.to_vec(),
             setup: s.clone(),
         }))
     }

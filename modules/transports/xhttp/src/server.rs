@@ -401,6 +401,18 @@ struct Handler {
     budget: Arc<tokio::sync::Semaphore>,
 }
 impl Handler {
+    /// The client a request comes from.
+    fn remote(&self, view: &meta::View<'_>) -> SocketAddr {
+        let forwarded = view
+            .headers
+            .iter()
+            .filter(|(name, _)| *name == "x-forwarded-for");
+        ours_transport_api::forwarded_source(
+            forwarded.map(|(_, value)| *value),
+            self.peer,
+            &self.options.trusted,
+        )
+    }
     /// The session `id`, made if there is none; `download` when a download request asks.
     fn session(&self, id: &str, download: bool) -> io::Result<Arc<Session>> {
         let mut registry = lock(&self.sessions);
@@ -488,13 +500,11 @@ impl Handler {
         session: Option<Arc<Session>>,
         id: &str,
         wire: Wire,
+        remote: SocketAddr,
     ) -> io::Result<()> {
         let Some(session) = session else {
             self.tx
-                .send(Ok(Connection::with_remote(
-                    Split::stream(wire, ()),
-                    self.peer,
-                )))
+                .send(Ok(Connection::with_remote(Split::stream(wire, ()), remote)))
                 .await
                 .map_err(|_| bad("closed inbound"))?;
             return Ok(());
@@ -518,7 +528,7 @@ impl Handler {
             self.tx
                 .send(Ok(Connection::with_remote(
                     Split::stream(Download { reader, wire }, ()),
-                    self.peer,
+                    remote,
                 )))
                 .await
                 .map_err(|_| bad("closed inbound"))?;
@@ -618,7 +628,10 @@ async fn exchange(
         {
             return;
         }
-        let _ = handler.handle(call, session, &id, stream.into_wire()).await;
+        let remote = handler.remote(view);
+        let _ = handler
+            .handle(call, session, &id, stream.into_wire(), remote)
+            .await;
         return;
     };
     let Some(placed) = handler.options.shape.packet_data(view) else {
@@ -902,6 +915,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
                 .collect(),
         };
+        let remote = handler.remote(&view);
         let extra = handler.options.shape.response(&view);
         let (call, id) = match handler.options.classify(&view, head.get("host")) {
             Ok((Call::Preflight, _)) => {
@@ -1014,7 +1028,13 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
             .await?;
             io.flush().await?;
             return handler
-                .handle(call, session, &id, Wire::H1(http1::server(io, framing)))
+                .handle(
+                    call,
+                    session,
+                    &id,
+                    Wire::H1(http1::server(io, framing)),
+                    remote,
+                )
                 .await;
         }
     }
