@@ -243,6 +243,7 @@ listen: 127.0.0.1:443
             "auth_user",
             "cache_id",
             "certificate",
+            "certificate_directory_path",
             "certificate_path",
             "certificate_public_key_sha256",
             "certificate_sha256",
