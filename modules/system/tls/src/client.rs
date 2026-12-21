@@ -21,7 +21,12 @@ use crate::tls13;
 use crate::verify::{Roots, ServerVerifier};
 
 enum Engine {
-    Rustls(TlsConnector),
+    /// The connector whose key log keeps traffic secrets, for connections this crate's own
+    /// stream carries on, and one that keeps none, for connections that stay with rustls.
+    Rustls {
+        own: TlsConnector,
+        plain: TlsConnector,
+    },
     /// The TLS 1.3 client of this crate, for uTLS fingerprints.
     Own(Arc<tls13::Config>),
 }
@@ -439,10 +444,14 @@ impl Client {
         // Kept for every connection: one that a protocol needs to reach under, or hands to the
         // kernel, is carried on by this crate's own stream from its keys.
         config.enable_secret_extraction = true;
+        let plain = TlsConnector::from(Arc::new(config.clone()));
         let secrets = Arc::new(crate::ktls::Secrets::default());
         config.key_log = Arc::clone(&secrets) as _;
         Ok(Client {
-            engine: Engine::Rustls(TlsConnector::from(Arc::new(config))),
+            engine: Engine::Rustls {
+                own: TlsConnector::from(Arc::new(config)),
+                plain,
+            },
             disable_sni: options.disable_sni,
             kernel: (options.ktls.tx, options.ktls.rx),
             secrets,
@@ -457,7 +466,10 @@ impl Client {
     /// itself: offered `alpn` unless the options name protocols, early data allowed. uTLS,
     /// REALITY, fragmentation and kTLS shape TLS over TCP and are refused.
     pub fn quic(&self, alpn: &[&str]) -> Result<(ClientConfig, ServerName<'static>), String> {
-        let Engine::Rustls(connector) = &self.engine else {
+        let Engine::Rustls {
+            plain: connector, ..
+        } = &self.engine
+        else {
             return Err("uTLS and REALITY are not supported over QUIC".to_string());
         };
         if self.fragment.enabled() {
@@ -539,6 +551,11 @@ impl Client {
         Ok(self.handshake(stream, None).await?.into_inner())
     }
 
+    #[cfg(test)]
+    pub(crate) fn logged_secrets(&self) -> usize {
+        self.secrets.waiting()
+    }
+
     async fn handshake<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         &self,
         stream: S,
@@ -579,7 +596,7 @@ impl Client {
         };
         let handshake = async {
             match &self.engine {
-                Engine::Rustls(connector) if self.fragment.enabled() => connector
+                Engine::Rustls { plain, .. } if self.fragment.enabled() => plain
                     .connect(
                         server_name,
                         crate::ktls::Boundary::fragmented(stream, self.fragment),
@@ -587,7 +604,7 @@ impl Client {
                     .await
                     .map(|stream| ClientStream::Fragmented(Box::new(stream)))
                     .map_err(crate::handshake_error),
-                Engine::Rustls(connector) => connector
+                Engine::Rustls { plain, .. } => plain
                     .connect(server_name, stream)
                     .await
                     .map(|stream| ClientStream::Rustls(Box::new(stream)))
@@ -704,8 +721,8 @@ impl Client {
             None
         };
         let stream = match &self.engine {
-            Engine::Rustls(connector) => {
-                let mut stream = connector
+            Engine::Rustls { own, .. } => {
+                let mut stream = own
                     .connect(
                         server_name,
                         crate::ktls::Boundary::fragmented(tcp, self.fragment).keeping(),
