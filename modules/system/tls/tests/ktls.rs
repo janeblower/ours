@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use ours_codec::types::Listable;
 use ours_mod_tls::{Certificates, Client, Server};
-use ours_tls_options::{InboundTLSOptions, OutboundTLSOptions, OutboundUTLSOptions};
+use ours_tls_options::{
+    Fragment, InboundTLSOptions, Ktls, OutboundTLSOptions, OutboundUTLSOptions,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -34,26 +36,27 @@ fn rekey() -> bool {
 
 fn server_options(kernel: (bool, bool)) -> InboundTLSOptions {
     InboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text("server.pem")]),
         key: Listable(vec![text("server.key")]),
-        kernel_tx: kernel.0,
-        kernel_rx: kernel.1,
+        ktls: Ktls {
+            tx: kernel.0,
+            rx: kernel.1,
+        },
         ..Default::default()
     }
 }
 
 fn client(utls: bool, kernel: (bool, bool)) -> Client {
     let options = OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         certificate: Listable(vec![text("ca.pem")]),
         utls: utls.then(|| OutboundUTLSOptions {
-            enabled: true,
             fingerprint: "chrome".to_string(),
         }),
-        kernel_tx: kernel.0,
-        kernel_rx: kernel.1,
+        ktls: Ktls {
+            tx: kernel.0,
+            rx: kernel.1,
+        },
         ..Default::default()
     };
     Client::new(&options, "", &Certificates::new(None).unwrap()).unwrap()
@@ -446,10 +449,12 @@ fn ktls_is_announced_unstable() {
         COLLECTED.take().unwrap_or_default()
     };
     let outbound = |kernel_tx: bool| OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         certificate: Listable(vec![text("ca.pem")]),
-        kernel_tx,
+        ktls: Ktls {
+            tx: kernel_tx,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let unstable = |messages: Vec<String>| {
@@ -478,11 +483,12 @@ fn ktls_is_announced_unstable() {
 fn ktls_warnings_follow_sing_box() {
     let store = Certificates::new(None).unwrap();
     let outbound = |kernel_tx: bool, kernel_rx: bool| OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         certificate: Listable(vec![text("ca.pem")]),
-        kernel_tx,
-        kernel_rx,
+        ktls: Ktls {
+            tx: kernel_tx,
+            rx: kernel_rx,
+        },
         ..Default::default()
     };
     // A client a protocol splices whole says kTLS TX helps, so only RX is warned about.
@@ -523,11 +529,12 @@ fn ktls_warnings_follow_sing_box() {
     assert!(messages.is_empty(), "{messages:?}");
 
     let inbound = |kernel_tx: bool, kernel_rx: bool| InboundTLSOptions {
-        enabled: true,
         certificate: Listable(vec![text("server.pem")]),
         key: Listable(vec![text("server.key")]),
-        kernel_tx,
-        kernel_rx,
+        ktls: Ktls {
+            tx: kernel_tx,
+            rx: kernel_rx,
+        },
         ..Default::default()
     };
     let messages = warnings(|| {
@@ -651,8 +658,8 @@ async fn read_hello(tcp: &mut TcpStream) -> Vec<u8> {
         tcp.read_exact(&mut hello[start..]).await.unwrap();
         if hello.len() >= 4 {
             let total = 4
-                + (usize::from(hello[1]) << 16
-                    | usize::from(hello[2]) << 8
+                + ((usize::from(hello[1]) << 16)
+                    | (usize::from(hello[2]) << 8)
                     | usize::from(hello[3]));
             if hello.len() >= total {
                 hello.truncate(total);
@@ -674,15 +681,15 @@ async fn a_utls_client_sends_the_hello_of_utls() {
         }
         for kernel in [(false, false), (true, false), (false, true), (true, true)] {
             let options = OutboundTLSOptions {
-                enabled: true,
                 server_name: "example.com".to_string(),
                 certificate: Listable(vec![text("ca.pem")]),
                 utls: Some(OutboundUTLSOptions {
-                    enabled: true,
                     fingerprint: name.to_string(),
                 }),
-                kernel_tx: kernel.0,
-                kernel_rx: kernel.1,
+                ktls: Ktls {
+                    tx: kernel.0,
+                    rx: kernel.1,
+                },
                 ..Default::default()
             };
             let client = Client::new(&options, "", &Certificates::new(None).unwrap()).unwrap();
@@ -717,11 +724,9 @@ async fn kernel_tx_at_the_default_record_size_limit() {
         return;
     }
     let options = OutboundTLSOptions {
-        enabled: true,
         server_name: "example.com".to_string(),
         certificate: Listable(vec![text("ca.pem")]),
-        kernel_tx: true,
-        kernel_rx: true,
+        ktls: Ktls { tx: true, rx: true },
         ..Default::default()
     };
     let client = Client::new(&options, "", &Certificates::new(None).unwrap()).unwrap();
@@ -758,18 +763,17 @@ async fn fragmentation_keeps_tcp_handover_and_kernel_directions() {
     for fingerprint in [None, Some("chrome")] {
         for flags in [(true, false), (false, true), (true, true)] {
             let options = OutboundTLSOptions {
-                fragment: flags.0,
-                record_fragment: flags.1,
-                fragment_fallback_delay: ours_codec::types::Duration(1_000_000),
-                enabled: true,
+                fragment: Fragment {
+                    packet: flags.0,
+                    record: flags.1,
+                    fallback_delay: ours_codec::types::Duration(1_000_000),
+                },
                 server_name: "example.com".to_string(),
                 certificate: Listable(vec![text("ca.pem")]),
                 utls: fingerprint.map(|name| OutboundUTLSOptions {
-                    enabled: true,
                     fingerprint: name.to_string(),
                 }),
-                kernel_tx: true,
-                kernel_rx: true,
+                ktls: Ktls { tx: true, rx: true },
                 ..Default::default()
             };
             let client = Client::new(&options, "", &Certificates::new(None).unwrap()).unwrap();
@@ -829,18 +833,17 @@ async fn randomized_fragmentation_hands_aes_keys_to_kernel() {
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     for flags in [(true, false), (false, true), (true, true)] {
         let options = OutboundTLSOptions {
-            fragment: flags.0,
-            record_fragment: flags.1,
-            fragment_fallback_delay: ours_codec::types::Duration(1_000_000),
-            enabled: true,
+            fragment: Fragment {
+                packet: flags.0,
+                record: flags.1,
+                fallback_delay: ours_codec::types::Duration(1_000_000),
+            },
             server_name: "example.com".to_string(),
             certificate: Listable(vec![text("ca.pem")]),
             utls: Some(OutboundUTLSOptions {
-                enabled: true,
                 fingerprint: "randomized".to_string(),
             }),
-            kernel_tx: true,
-            kernel_rx: true,
+            ktls: Ktls { tx: true, rx: true },
             ..Default::default()
         };
         let client = Client::new(&options, "", &Certificates::new(None).unwrap()).unwrap();

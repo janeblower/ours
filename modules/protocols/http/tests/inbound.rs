@@ -903,7 +903,6 @@ async fn the_inbound_honors_kernel_tls_options() {
     let certificates = ours_mod_tls::Certificates::new(Some(&store)).unwrap();
     let client = ours_mod_tls::Client::new(
         &ours_tls_options::OutboundTLSOptions {
-            enabled: true,
             server_name: "example.com".to_string(),
             ..Default::default()
         },

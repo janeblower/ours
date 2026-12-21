@@ -1428,9 +1428,8 @@ mod tests {
     #[cfg(feature = "unstable-ktls")]
     async fn echo_through_tls(kernel: bool) {
         use ours_codec::types::Listable;
-        use ours_tls_options::{InboundTLSOptions, OutboundTLSOptions, OutboundUTLSOptions};
+        use ours_tls_options::{InboundTLSOptions, Ktls, OutboundTLSOptions, OutboundUTLSOptions};
         let server = ours_mod_tls::Server::new(&InboundTLSOptions {
-            enabled: true,
             certificate: Listable(vec![tls_data("server.pem")]),
             key: Listable(vec![tls_data("server.key")]),
             ..Default::default()
@@ -1438,15 +1437,15 @@ mod tests {
         .unwrap();
         let client = ours_mod_tls::Client::new(
             &OutboundTLSOptions {
-                enabled: true,
                 server_name: "example.com".to_string(),
                 certificate: Listable(vec![tls_data("ca.pem")]),
                 utls: Some(OutboundUTLSOptions {
-                    enabled: true,
                     fingerprint: "chrome".to_string(),
                 }),
-                kernel_tx: kernel,
-                kernel_rx: kernel,
+                ktls: Ktls {
+                    tx: kernel,
+                    rx: kernel,
+                },
                 ..Default::default()
             },
             "",
