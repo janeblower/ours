@@ -269,7 +269,37 @@ pub fn bbr(profile: &str) -> Result<quinn::congestion::BbrConfig, String> {
 
 /// Holds `connection` to `bytes_per_second` from now on. False when its controller is not a
 /// [`Switch`].
+///
+/// A peer that moves to a new address gets a new controller (RFC 9000 §9.4), which starts
+/// without a rate: the connection is watched while it lasts and the new one held to it too.
 pub fn set_rate(connection: &quinn::Connection, bytes_per_second: u64) -> bool {
+    if !store_rate(connection, bytes_per_second) {
+        return false;
+    }
+    let connection = connection.clone();
+    tokio::spawn(async move {
+        let mut remote = connection.remote_address();
+        let mut check = tokio::time::interval(PATH_CHECK);
+        check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = connection.closed() => return,
+                _ = check.tick() => {}
+            }
+            let now = connection.remote_address();
+            if now != remote {
+                remote = now;
+                store_rate(&connection, bytes_per_second);
+            }
+        }
+    });
+    true
+}
+
+/// How often a connection held to a rate is checked for a new path.
+const PATH_CHECK: Duration = Duration::from_secs(1);
+
+fn store_rate(connection: &quinn::Connection, bytes_per_second: u64) -> bool {
     match connection
         .congestion_state()
         .into_any()
@@ -565,5 +595,92 @@ mod tests {
             bounded.bound, None,
             "the bound is lifted once the controller under it is smaller"
         );
+    }
+
+    fn rate(connection: &quinn::Connection) -> u64 {
+        let state = connection.congestion_state();
+        let switch = state.into_any().downcast::<Switch>().ok().unwrap();
+        switch.rate.load(Ordering::Relaxed)
+    }
+
+    #[allow(
+        deprecated,
+        reason = "rustls deprecates its ring provider for lacking post-quantum groups; a test needs none"
+    )]
+    fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+        Arc::new(rustls::crypto::ring::default_provider())
+    }
+
+    fn data(name: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../modules/system/tls/tests/data")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    /// A client that moves to another address gets a new controller on the server, without a
+    /// rate: the server's Brutal fell back to the controller under it for good.
+    #[tokio::test]
+    async fn a_rate_holds_after_the_peer_moves() {
+        use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+        let tls = rustls::ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(&data("server.pem")).unwrap()],
+                PrivateKeyDer::from_pem_slice(&data("server.key")).unwrap(),
+            )
+            .unwrap();
+        let mut transport = quinn::TransportConfig::default();
+        transport.congestion_controller_factory(SwitchFactory::new(
+            quinn::congestion::CubicConfig::default(),
+        ));
+        let mut config =
+            quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls).unwrap()));
+        config.transport_config(Arc::new(transport));
+        let server = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_slice(&data("ca.pem")).unwrap())
+            .unwrap();
+        let tls = rustls::ClientConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(quinn::ClientConfig::new(Arc::new(
+            QuicClientConfig::try_from(tls).unwrap(),
+        )));
+        let address = server.local_addr().unwrap();
+        let (connection, accepted) = tokio::join!(
+            async { client.connect(address, "example.com").unwrap().await },
+            async { server.accept().await.unwrap().await }
+        );
+        let (connection, accepted) = (connection.unwrap(), accepted.unwrap());
+        assert!(set_rate(&accepted, 1_000_000));
+
+        client
+            .rebind(std::net::UdpSocket::bind("127.0.0.2:0").unwrap())
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while accepted.remote_address().ip() != std::net::Ipv4Addr::new(127, 0, 0, 2)
+            || rate(&accepted) != 1_000_000
+        {
+            assert!(
+                Instant::now() < deadline,
+                "server sees {} at rate {}",
+                accepted.remote_address(),
+                rate(&accepted)
+            );
+            let _ = connection.send_datagram(bytes::Bytes::from_static(b"ping"));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
