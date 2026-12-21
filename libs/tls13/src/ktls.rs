@@ -340,9 +340,6 @@ impl Secrets {
         logged.remove(index).map(|(_, secret)| secret)
     }
 
-    /// The keys of a connection, with the secret a KeyUpdate moves on from. A secret that was
-    /// not kept leaves the keys without one: a KeyUpdate then fails with an error saying so,
-    /// rather than the connection being refused before it starts.
     /// Logs `secret` at `now`, forgetting those past [`SECRET_AGE`]; the cap bounds what a busy
     /// server keeps within that age.
     fn keep(&self, now: std::time::Instant, secret: &[u8]) {
@@ -359,6 +356,9 @@ impl Secrets {
         logged.push_back((now, secret.to_vec()));
     }
 
+    /// The keys of a connection, with the secret a KeyUpdate moves on from. A secret that was
+    /// not kept leaves the keys without one: a KeyUpdate then fails with an error saying so,
+    /// rather than the connection being refused before it starts.
     fn secure(&self, mut keys: Keys) -> Keys {
         if let Some(secret) = self.matching(&keys) {
             keys.set_secret(secret);
