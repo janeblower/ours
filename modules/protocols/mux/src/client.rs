@@ -601,8 +601,7 @@ pub async fn accept_server(
     config: &ServerConfig,
 ) -> io::Result<Arc<AnySession>> {
     let mut conn = conn;
-    let (request, used) = read_request_prefix(&mut conn).await?;
-    let _ = used;
+    let (request, _) = read_request_prefix(&mut conn).await?;
     if config.padding_required && !request.padding {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

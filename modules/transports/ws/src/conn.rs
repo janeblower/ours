@@ -306,7 +306,7 @@ impl Conn {
     fn begin_frame(&mut self, header: Header) -> io::Result<()> {
         frame::check_header(&header, self.side, self.in_message)?;
         if header.length > MAX_FRAME {
-            return Err(protocol_error("frame over the message limit"));
+            return Err(frame::protocol("frame over the message limit"));
         }
         if header.is_control() {
             let length = header.length as usize;
@@ -363,13 +363,6 @@ impl Conn {
         });
         Ok(())
     }
-}
-
-fn protocol_error(message: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("websocket protocol error: {message}"),
-    )
 }
 
 fn unexpected_eof() -> io::Error {
