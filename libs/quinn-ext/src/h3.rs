@@ -185,8 +185,9 @@ fn string(block: &[u8], at: &mut usize, bits: u8) -> io::Result<String> {
         != 0;
     let length =
         usize::try_from(integer(block, at, bits)?).map_err(|_| invalid("string too long"))?;
-    let bytes = block
-        .get(*at..*at + length)
+    let bytes = at
+        .checked_add(length)
+        .and_then(|end| block.get(*at..end))
         .ok_or_else(|| invalid("truncated field section"))?;
     *at += length;
     let bytes = match huffman {
