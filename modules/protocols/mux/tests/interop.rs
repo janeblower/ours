@@ -565,7 +565,7 @@ async fn streams_carry_a_frame_a_connection_does_not_take_at_once() {
 async fn a_request_a_connection_does_not_take_at_once_goes_out_whole() {
     let (client_conn, mut server_conn) = duplex(1 << 16);
     let request = Request::unpadded(protocol::PROTOCOL_SMUX);
-    let mut stream = RequestStream::new(Trickle { inner: client_conn }, Some(request.clone()));
+    let mut stream = RequestStream::new(Trickle { inner: client_conn }, Some(request));
     stream.write_all(b"data").await.unwrap();
     stream.shutdown().await.unwrap();
     let mut wire = Vec::new();
