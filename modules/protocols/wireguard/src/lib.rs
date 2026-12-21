@@ -329,6 +329,11 @@ fn choose(
     }
 }
 
+/// What a process that died left of the interfaces it ran in kernel mode: see `ours clean`.
+pub fn clean() -> std::io::Result<Vec<String>> {
+    kernel::clean()
+}
+
 pub fn build(
     tag: &str,
     blocks: &ours_api::config::Blocks,

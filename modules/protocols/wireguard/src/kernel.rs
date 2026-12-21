@@ -177,6 +177,18 @@ pub fn update(old: &Plan, new: &Plan) -> wg::Device {
 fn create(plan: &Plan) -> io::Result<u32> {
     match ours_net_info::link::kind(&plan.name)? {
         Some((index, Some(kind))) if Kind::of(&kind).is_some() => {
+            // Only ours writes the table: without it the interface is someone else's (wg-quick,
+            // netifd), which is not taken over.
+            if !nft::delete_table_if_present(NFPROTO_INET, &table_name(&plan.name))? {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "interface {} exists and is not one ours made (no table inet {}): remove it or name another",
+                        plan.name,
+                        table_name(&plan.name)
+                    ),
+                ));
+            }
             warn!("interface {} is left from before: replacing it", plan.name);
             ours_net_info::link::delete(index)?;
         }
@@ -277,6 +289,30 @@ fn remove(name: &str, index: u32) -> io::Result<()> {
     }
     let link = ours_net_info::link::delete(index);
     table.and(link)
+}
+
+/// What a process that died left of its interfaces: a WireGuard or AmneziaWG interface is ours
+/// when its table `inet ours-wg-<name>` is there, which nothing else writes. Each goes with its
+/// tables and rules, and the local routes once there is none; the names of those removed.
+pub fn clean() -> io::Result<Vec<String>> {
+    let mut removed = Vec::new();
+    for link in ours_net_info::netlink::links()? {
+        let Some((index, Some(kind))) = ours_net_info::link::kind(&link.name)? else {
+            continue;
+        };
+        if Kind::of(&kind).is_none()
+            || !nft::delete_table_if_present(NFPROTO_INET, &table_name(&link.name))?
+        {
+            continue;
+        }
+        nft::delete_table_if_present(NFPROTO_INET, &crate::listen::table_name(&link.name))?;
+        remove(&link.name, index)?;
+        removed.push(link.name);
+    }
+    if !removed.is_empty() {
+        remove_local_routes();
+    }
+    Ok(removed)
 }
 
 /// Deletes the `local default` routes once no interface of the process needs them.

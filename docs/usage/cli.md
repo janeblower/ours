@@ -274,7 +274,10 @@ ours clean -c config.yaml
 Removes what the process installs in the kernel and did not manage to remove because it was killed
 (SIGKILL, OOM, `panic`): the `inet ours` table and the `auto_nft` policy routing rules of the
 `tproxy` inbound, the `inet ours-tun` table, the `auto_redirect` rule and local routes, and the
-`auto_route` rules of the `tun` inbound at its priorities. The configuration is needed to learn
+`auto_route` rules of the `tun` inbound at its priorities, the OpenWrt firewall file of
+`auto_redirect`, and the interfaces of a `wireguard` endpoint in kernel mode with their tables,
+rules and routes (an interface counts as ours only while its table `inet ours-wg-<name>` is
+there: one made by `wg-quick` or netifd is left alone). The configuration is needed to learn
 the routing table, the mark and the priorities; if it cannot be read, the defaults are used. A
 configuration without a `tun` inbound with `auto_route` leaves the rules at those priorities alone,
 and without `auto_redirect` the `auto_redirect` rule is removed only with the `inet ours-tun`
