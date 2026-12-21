@@ -174,56 +174,66 @@ impl Remote {
             &[("If-None-Match", &etag)]
         };
         const MAX_RULE_SET_BYTES: u64 = 32 << 20;
-        let response = client
-            .get_limited(
+        // A server that sends a byte at a time would otherwise hold a start or a reload for good.
+        const DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
+        let mut response = tokio::time::timeout(
+            DEADLINE,
+            client.get_limited(
                 self.outbound.as_ref(),
                 &self.url,
                 headers,
                 MAX_RULE_SET_BYTES,
-            )
-            .await?;
+            ),
+        )
+        .await
+        .map_err(|_| format!("no answer in {}s", DEADLINE.as_secs()))??;
         match response.status {
             200 => {}
+            // The saved copy keeps its old time: rewriting megabytes to move a date wears flash
+            // for one conditional request after the next start.
             304 => {
-                if let Some(cache) = self.cache()
-                    && let Some(saved) = cache.load_rule_set(tag)
-                {
-                    let saved = SavedRuleSet {
-                        updated: self.clock.now(),
-                        url: self.url.clone(),
-                        ..saved
-                    };
-                    if let Err(error) = cache.save_rule_set(tag, &saved) {
-                        error!("save rule-set updated time: {error}");
-                    }
-                }
                 info!("update rule-set {tag}: not modified");
                 return Ok(None);
             }
             _ => return Err(format!("unexpected status: {}", response.status_text)),
         }
-        let content = if self.digest() == Some(hash(&response.body)) {
-            None
+        // Parsing and saving take a shard's thread for as long as megabytes take.
+        let body = std::mem::take(&mut response.body);
+        let (content, body) = if self.digest() == Some(hash(&body)) {
+            (None, body)
         } else {
-            let content = Content::load(&response.body, &self.format, &self.foreign)?;
-            self.loaded(&response.body);
-            Some(content)
+            let (format, foreign) = (self.format.clone(), self.foreign.clone());
+            let (content, body) = tokio::task::spawn_blocking(move || {
+                (Content::load(&body, &format, &foreign), body)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+            let content = content?;
+            self.loaded(&body);
+            (Some(content), body)
         };
-        let mut etag = lock(&self.etag);
-        if let Some(header) = response.header("Etag").filter(|etag| !etag.is_empty()) {
-            *etag = header.to_string();
-        }
+        let etag = {
+            let mut etag = lock(&self.etag);
+            if let Some(header) = response.header("Etag").filter(|etag| !etag.is_empty()) {
+                *etag = header.to_string();
+            }
+            etag.clone()
+        };
         let saved = SavedRuleSet {
-            content: response.body,
+            content: body,
             updated: self.clock.now(),
-            etag: etag.clone(),
+            etag,
             url: self.url.clone(),
         };
-        drop(etag);
-        if let Some(cache) = self.cache()
-            && let Err(error) = cache.save_rule_set(tag, &saved)
-        {
-            error!("save rule-set cache: {error}");
+        if let Some(cache) = self.cache() {
+            let tag = tag.to_string();
+            let saved = tokio::task::spawn_blocking(move || cache.save_rule_set(&tag, &saved))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|saved| saved);
+            if let Err(error) = saved {
+                error!("save rule-set cache: {error}");
+            }
         }
         if content.is_some() {
             info!("updated rule-set {tag}");

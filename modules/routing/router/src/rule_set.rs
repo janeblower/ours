@@ -279,9 +279,12 @@ async fn start_remote(rule_set: Arc<RuleSet>, updated: Updated) -> Result<(), St
         unreachable!("started as remote")
     };
     let client = Arc::clone(&remote.client);
-    let (first, failures) = match remote.initial(&rule_set.tag, &client).await {
-        Ok((content, downloaded)) => {
-            rule_set.replace(content)?;
+    let initial = remote
+        .initial(&rule_set.tag, &client)
+        .await
+        .and_then(|(content, downloaded)| rule_set.replace(content).map(|()| downloaded));
+    let (first, failures) = match initial {
+        Ok(downloaded) => {
             // As sing-box: rules from `initial_path` are downloaded again right away.
             let first = downloaded.map_or(Duration::ZERO, |downloaded| {
                 ours_clock::until_next(downloaded, remote.interval, remote.clock.now())
@@ -1135,17 +1138,17 @@ fn binary_default(raw: ours_srs::DefaultRule, foreign: &Foreign) -> Result<Condi
     if !raw.network_type.is_empty() {
         // The binary format writes interface types as bytes, in the order `InterfaceType` names
         // them.
-        let kinds: Vec<ours_api::options::InterfaceType> = raw
+        let kinds = raw
             .network_type
             .iter()
-            .filter_map(|&byte| match byte {
-                0 => Some(ours_api::options::InterfaceType::WIFI),
-                1 => Some(ours_api::options::InterfaceType::Cellular),
-                2 => Some(ours_api::options::InterfaceType::Ethernet),
-                3 => Some(ours_api::options::InterfaceType::Other),
-                _ => None,
+            .map(|&byte| match byte {
+                0 => Ok(ours_api::options::InterfaceType::WIFI),
+                1 => Ok(ours_api::options::InterfaceType::Cellular),
+                2 => Ok(ours_api::options::InterfaceType::Ethernet),
+                3 => Ok(ours_api::options::InterfaceType::Other),
+                byte => Err(format!("network_type: unknown interface type {byte}")),
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
         groups.push(Group::Each, Item::network_type(&kinds)?);
     }
     if let Some(matcher) = raw.adguard_domain {
@@ -1173,6 +1176,20 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    #[cfg(feature = "rule-set-binary")]
+    fn an_unknown_interface_type_is_an_error() {
+        let raw = ours_srs::DefaultRule {
+            network_type: vec![0, 9],
+            ..Default::default()
+        };
+        let error = binary_default(raw, &Foreign::default()).err();
+        assert!(
+            error.as_deref().is_some_and(|error| error.contains("9")),
+            "{error:?}"
+        );
+    }
 
     #[tokio::test]
     async fn the_same_bytes_written_again_are_not_an_update() {
