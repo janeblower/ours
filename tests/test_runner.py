@@ -109,11 +109,12 @@ sys.exit(101)
             env["PATH"] = directory + os.pathsep + env["PATH"]
             env["CARGO_TARGET_DIR"] = str(target)
 
-            def prepare():
+            def prepare(recent=False):
                 shutil.rmtree(package, ignore_errors=True)
                 for index in range(10):
                     (package / f"h{index}").mkdir(parents=True)
-                    os.utime(package / f"h{index}", (1000 + index, 1000 + index))
+                    if not recent:
+                        os.utime(package / f"h{index}", (1000 + index, 1000 + index))
                 lock.touch()
 
             def run(disabled):
@@ -130,6 +131,8 @@ sys.exit(101)
                 fcntl.flock(held, fcntl.LOCK_EX)
                 self.assertEqual(run(False), sorted(f"h{i}" for i in range(10)))
             self.assertEqual(run(False), sorted(f"h{i}" for i in range(2, 10)))
+            prepare(recent=True)
+            self.assertEqual(run(False), sorted(f"h{i}" for i in range(10)))
 
     def test_e2e_entrypoint_reports_setup_failure_without_docker(self):
         with tempfile.TemporaryDirectory() as directory:

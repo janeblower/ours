@@ -24,6 +24,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every rebuilt test binary gets a new hash and the old one stays behind; keep this many
 # newest hashes per package.
 KEEP_HASHES = 8
+# A package with more targets than KEEP_HASHES has more live hashes: what was built within this
+# long stays, or each run would rebuild what the last one pruned.
+KEEP_SECONDS = 24 * 3600
 LOCK_NAMES = (".cargo-lock", ".cargo-build-lock")
 
 
@@ -83,7 +86,10 @@ def prune_profile(profile):
                 continue
             hashes = sorted((d for d in package.iterdir() if d.is_dir()),
                             key=lambda d: d.stat().st_mtime, reverse=True)
+            recent = time.time() - KEEP_SECONDS
             for old in hashes[KEEP_HASHES:]:
+                if old.stat().st_mtime > recent:
+                    continue
                 shutil.rmtree(old, ignore_errors=True)
                 removed += 1
         return removed
