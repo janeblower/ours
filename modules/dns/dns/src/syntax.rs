@@ -714,7 +714,8 @@ fn resolver_rule(rule: &Node) -> Option<(String, Node)> {
     (target.key == "upstream").then(|| (outbound, target.value.clone()))
 }
 
-/// The options beside a DNS action: `race` is the action's own, the rest its target's.
+/// The options beside a DNS action, its target's. `race: false` is sing-box's default, so it
+/// is let through.
 fn action_options<T: ours_codec::Fields>(
     action: &mut DNSRuleAction,
     target: fn(&mut DNSRuleAction) -> &mut T,
@@ -723,7 +724,11 @@ fn action_options<T: ours_codec::Fields>(
     let mut members = config::members(node, "options")?;
     config::cache(&mut members)?;
     if let Some(race) = config::take(&mut members, "race") {
-        ours_codec::Decode::decode(&mut action.race, &race.value, &mut strict())?;
+        let mut on = false;
+        ours_codec::Decode::decode(&mut on, &race.value, &mut strict())?;
+        if on {
+            return Err(error(race.key_span, "`race` is not supported"));
+        }
     }
     read(target(action), members, node.span)
 }

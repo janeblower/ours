@@ -415,4 +415,11 @@ fn dns_refuses_what_it_writes_otherwise_or_never_matches() {
         "5:3: dns: `cache_capacity` is `cache.capacity`"
     );
     assert!(error(&dns("  rules:\n    - match:\n        any:\n          - response_rcode: NXDOMAIN\n      to: block\n")).contains("`response_rcode` looks at an answer"));
+    let race = |on: &str| {
+        dns(&format!(
+            "  rules:\n    - match: {{domain: a.example}}\n      do: {{options: {{cache: false, race: {on}}}}}\n"
+        ))
+    };
+    assert_eq!(error(&race("true")), "7:36: `race` is not supported");
+    loaded(&race("false"));
 }

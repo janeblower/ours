@@ -215,9 +215,6 @@ fn validate_action(action: &DNSRuleAction) -> Result<(), String> {
             "`client_subnet` and `remove_client_subnet` are mutually exclusive".to_string(),
         );
     }
-    if action.race {
-        return Err("`race` is not supported".to_string());
-    }
     Ok(())
 }
 
@@ -258,11 +255,7 @@ fn compile_action(action: &DNSRuleAction) -> Result<Action, String> {
 fn unsupported(raw: &RawDefaultDNSRule) -> Option<String> {
     let set = [
         (
-            raw.match_response.is_some()
-                || raw.response_rcode.is_some()
-                || !raw.response_answer.is_empty()
-                || !raw.response_ns.is_empty()
-                || !raw.response_extra.is_empty(),
+            raw.match_response.is_some() || raw.response_rcode.is_some(),
             "match_response",
             "DNS rules do not match an evaluated answer",
         ),
