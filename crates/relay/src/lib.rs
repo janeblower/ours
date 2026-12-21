@@ -45,8 +45,10 @@ pub struct Ended {
     pub up: u64,
     /// Bytes sent back to the inbound side.
     pub down: u64,
-    /// The outbound side closed its way while the inbound side still had its own open.
-    pub outbound_first: bool,
+    /// The outbound side closed its way while the inbound side still had its own open, and the
+    /// inbound side sent nothing after it: a server that hung up, not a target that is done
+    /// sending while the client goes on.
+    pub outbound_hung_up: bool,
     pub error: Option<io::Error>,
 }
 
@@ -65,7 +67,8 @@ pub async fn relay_stream_ended(
     let mut down = Way::Copy(Copy::default());
     let mut activity = Activity::here();
     let mut half_closed: Option<(Pin<Box<tokio::time::Sleep>>, u64)> = None;
-    let mut outbound_first = false;
+    // What had gone up when the outbound side closed its way first.
+    let mut outbound_first: Option<u64> = None;
     let mut finish_up = None;
     let mut result = poll_fn(|cx| {
         let up_done = up.poll(cx, &mut inbound, &mut outbound);
@@ -75,11 +78,11 @@ pub async fn relay_stream_ended(
         if let Some(counters) = &counters {
             counters.set(up.total(), down.total());
         }
-        let ended = |error, outbound_first| {
+        let ended = |error, outbound_first: Option<u64>| {
             Poll::Ready(Ended {
                 up: up.total(),
                 down: down.total(),
-                outbound_first,
+                outbound_hung_up: outbound_first == Some(up.total()),
                 error,
             })
         };
@@ -98,7 +101,7 @@ pub async fn relay_stream_ended(
         match (up_done.is_ready(), down_done.is_ready()) {
             (true, true) => return ended(None, outbound_first),
             (false, false) => return Poll::Pending,
-            (false, true) if half_closed.is_none() => outbound_first = true,
+            (false, true) if half_closed.is_none() => outbound_first = Some(up.total()),
             _ => {}
         }
         // A peer that never closes its side would hold the connection for good.
@@ -1158,7 +1161,7 @@ mod tests {
         let ended = relay.await.unwrap();
         assert!(ended.error.is_none(), "{ended:?}");
         assert_eq!(
-            (ended.up, ended.down, ended.outbound_first),
+            (ended.up, ended.down, ended.outbound_hung_up),
             (7, 0, true),
             "{ended:?}"
         );
@@ -1182,7 +1185,33 @@ mod tests {
         drop(server);
         let ended = relay.await.unwrap();
         assert_eq!(
-            (ended.up, ended.down, ended.outbound_first),
+            (ended.up, ended.down, ended.outbound_hung_up),
+            (7, 0, false),
+            "{ended:?}"
+        );
+
+        // A target that ends without a word while the client goes on sending did not hang up.
+        let (mut client, inbound) = duplex(64);
+        let (outbound, server) = duplex(64);
+        let relay = tokio::spawn(relay_stream_ended(
+            boxed(inbound),
+            boxed(outbound),
+            None,
+            Duration::from_millis(300),
+        ));
+        let (mut server_read, mut server_write) = tokio::io::split(server);
+        server_write.shutdown().await.unwrap();
+        assert_eq!(client.read(&mut request).await.unwrap(), 0);
+        client.write_all(b"request").await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut uploaded = Vec::new();
+        server_read.read_to_end(&mut uploaded).await.unwrap();
+        assert_eq!(uploaded, b"request");
+        drop((server_read, server_write));
+        let ended = relay.await.unwrap();
+        assert!(ended.error.is_none(), "{ended:?}");
+        assert_eq!(
+            (ended.up, ended.down, ended.outbound_hung_up),
             (7, 0, false),
             "{ended:?}"
         );
