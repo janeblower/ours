@@ -8,6 +8,7 @@ use ours_bufpool::{Buf, BufPool, RecordRoom};
 use std::collections::{HashMap, VecDeque};
 use std::io::IoSlice;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll, Waker, ready};
 use std::time::{Duration, Instant};
@@ -63,6 +64,10 @@ const CACHED_CHUNKS: usize = 64;
 /// the DATA held, which the windows bound. Below the 16 KiB a TLS record carries, so that DATA
 /// read through records stays where it was read.
 const COPY_BELOW: usize = CHUNK / 16;
+/// Batches a connection keeps alive, past which all DATA is copied out: 32 MiB whatever the
+/// windows. Twice the largest window, so that DATA read in order is copied only when its batches
+/// hold far more than the DATA in them.
+const MAX_BATCHES: usize = 256;
 /// What a stream may have queued and not yet written before its writes wait.
 const SEND_BUFFER: usize = 256 * 1024;
 /// Frames queued and not written beyond which a peer provoking replies is refused, and answers
@@ -107,7 +112,14 @@ fn chunks() -> &'static BufPool {
 }
 
 /// A read batch shared by the slices of it handed out; back to the pool when the last goes.
-struct Chunk(Buf);
+/// A read batch, counted in its connection's batches while anything holds it.
+struct Chunk(Buf, Arc<AtomicUsize>);
+
+impl Drop for Chunk {
+    fn drop(&mut self) {
+        self.1.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 impl AsRef<[u8]> for Chunk {
     fn as_ref(&self) -> &[u8] {
@@ -1527,6 +1539,8 @@ pub(crate) struct Driver<T> {
     segments: Vec<Bytes>,
     /// Where the data of a read batch lies in it.
     ranges: Vec<std::ops::Range<usize>>,
+    /// The read batches still alive.
+    batches: Arc<AtomicUsize>,
     block: Option<Block>,
     scratch: Vec<u8>,
     empty_data: u32,
@@ -1604,6 +1618,7 @@ impl<T: crate::Io> Driver<T> {
             need: 0,
             segments: Vec::new(),
             ranges: Vec::new(),
+            batches: Arc::default(),
             block: None,
             scratch: Vec::new(),
             empty_data: 0,
@@ -1768,7 +1783,8 @@ impl<T: crate::Io> Driver<T> {
         }
         if filled > 0 {
             chunk.commit(filled);
-            let batch = Bytes::from_owner(Chunk(chunk));
+            self.batches.fetch_add(1, Ordering::Relaxed);
+            let batch = Bytes::from_owner(Chunk(chunk, Arc::clone(&self.batches)));
             let ranges = std::mem::take(&mut self.ranges);
             for range in &ranges {
                 if let Err(reason) = self.feed(batch.slice(range.clone())) {
@@ -2041,13 +2057,14 @@ impl<T: crate::Io> Driver<T> {
             }
             return Ok(());
         }
+        let copy = len < COPY_BELOW || self.batches.load(Ordering::Relaxed) > MAX_BATCHES;
         let slot = state.streams.get_mut(&id).expect("a checked stream");
         slot.recv_window -= total as i64;
         if let Some(left) = &mut slot.body_left {
             *left -= len as u64;
         }
         if len > 0 {
-            if len < COPY_BELOW {
+            if copy {
                 let mut copy = BytesMut::with_capacity(len);
                 for_each_part(segments, start, end, |part| copy.extend_from_slice(part));
                 slot.recv.push_back(copy.freeze());
@@ -2254,17 +2271,18 @@ mod tests {
         out.extend_from_slice(payload);
     }
 
-    /// DATA a peer sends in reads of their own, to streams nobody reads, keeps no more batches
-    /// alive than its share of them.
-    #[tokio::test]
-    async fn unread_data_holds_batches_in_proportion() {
-        const FRAME: usize = 4096;
-        const STREAMS: u32 = 4;
-        const FRAMES: usize = 60;
+    /// Sends `frames` DATA frames of `frame` bytes over `streams` streams nobody reads, each in a
+    /// read of its own, and gives the batches kept and the DATA sent.
+    async fn unread_data(
+        config: Config,
+        frame: usize,
+        streams: u32,
+        frames: usize,
+    ) -> (usize, usize) {
         // A pipe no bigger than one frame: each is read on its own, into a batch of its own.
-        let (c, s) = tokio::io::duplex(HEADER_LEN + FRAME);
+        let (c, s) = tokio::io::duplex(HEADER_LEN + frame);
         let held = tokio::spawn(async move {
-            let mut connection = server::handshake(s, Config::default());
+            let mut connection = server::handshake(s, config);
             let mut held = Vec::new();
             while let Some(Ok((_, stream))) = connection.accept().await {
                 held.push(stream);
@@ -2274,7 +2292,7 @@ mod tests {
         let mut start = frame::PREFACE.to_vec();
         put(&mut start, frame::SETTINGS, 0, 0, &[]);
         frame::put_settings_ack(&mut start);
-        for n in 0..STREAMS {
+        for n in 0..streams {
             let mut block = Vec::new();
             for (name, value) in [(":method", "POST"), (":scheme", "https")]
                 .into_iter()
@@ -2294,19 +2312,20 @@ mod tests {
             let mut sink = vec![0; 4096];
             while r.read(&mut sink).await.is_ok_and(|n| n > 0) {}
         });
-        for piece in start.chunks(HEADER_LEN + FRAME) {
+        for piece in start.chunks(HEADER_LEN + frame) {
             w.write_all(piece).await.unwrap();
         }
         let before = chunks().in_use();
         let mut data = Vec::new();
-        for i in 0..FRAMES * STREAMS as usize {
+        let payload = vec![7; frame];
+        for i in 0..frames {
             data.clear();
             put(
                 &mut data,
                 frame::DATA,
                 0,
-                1 + 2 * (i as u32 % STREAMS),
-                &[7; FRAME],
+                1 + 2 * (i as u32 % streams),
+                &payload,
             );
             w.write_all(&data).await.unwrap();
         }
@@ -2316,12 +2335,36 @@ mod tests {
         w.write_all(&ping).await.unwrap();
         tokio::task::yield_now().await;
         let kept = chunks().in_use().saturating_sub(before);
-        let sent = FRAME * FRAMES * STREAMS as usize;
+        held.abort();
+        drain.abort();
+        (kept, frame * frames)
+    }
+
+    /// DATA a peer sends in reads of their own, to streams nobody reads, keeps no more batches
+    /// alive than its share of them.
+    #[tokio::test]
+    async fn unread_data_holds_batches_in_proportion() {
+        let (kept, sent) = unread_data(Config::default(), 4096, 4, 240).await;
         assert!(
             kept * CHUNK <= 16 * sent,
             "{kept} batches of {CHUNK} bytes kept for {sent} bytes of unread DATA"
         );
-        held.abort();
-        drain.abort();
+    }
+
+    /// However large the windows, unread DATA keeps no more batches alive than the bound.
+    #[tokio::test]
+    async fn unread_data_holds_batches_up_to_a_bound() {
+        let config = Config {
+            stream_window: 4 << 20,
+            connection_window: 16 << 20,
+            ..Config::default()
+        };
+        let frame = 2 * COPY_BELOW;
+        let (kept, sent) = unread_data(config, frame, 8, 2 * MAX_BATCHES).await;
+        let bound = MAX_BATCHES + 1;
+        assert!(
+            kept <= bound,
+            "{kept} batches kept for {sent} bytes of unread DATA, bound {bound}"
+        );
     }
 }
