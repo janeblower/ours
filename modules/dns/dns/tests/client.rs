@@ -146,6 +146,71 @@ async fn answers_are_kept_for_their_ttl() {
 }
 
 #[tokio::test]
+async fn a_name_in_another_case_is_answered_from_the_cache_in_its_own() {
+    let transport = Counting::new(60);
+    let server = Server::new(Arc::clone(&transport) as _);
+    let client = client(None);
+    let options = QueryOptions::default();
+    let fresh = client
+        .exchange(0, &server, &query("a.example", TYPE_A, 1), &options, None)
+        .await
+        .unwrap();
+    let cached = client
+        .exchange(0, &server, &query("A.eXample", TYPE_A, 2), &options, None)
+        .await
+        .unwrap();
+    assert_eq!(transport.asked(), 1, "the other case was asked upstream");
+    assert_eq!(first(&fresh), first(&cached));
+    assert_eq!(
+        (
+            cached.questions[0].name.to_string(),
+            cached.answers[0].name.to_string()
+        ),
+        ("A.eXample.".to_string(), "A.eXample.".to_string())
+    );
+}
+
+/// Answers every query with an OPT record, as an EDNS server does.
+struct Edns;
+
+impl Transport for Edns {
+    fn kind(&self) -> &'static str {
+        "test"
+    }
+
+    fn tag(&self) -> &str {
+        "edns"
+    }
+
+    fn exchange<'a>(&'a self, query: &'a Message) -> BoxFuture<'a, Result<Message, String>> {
+        Box::pin(async move {
+            let mut reply = response::addresses(
+                query.id,
+                &query.questions[0],
+                &[IpAddr::from([192, 0, 2, 1])],
+                60,
+            );
+            reply.additionals.push(Record::opt(1232));
+            Ok(reply)
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_cached_answer_carries_no_edns_to_a_query_without() {
+    let server = Server::new(Arc::new(Edns));
+    let client = client(None);
+    let options = QueryOptions::default();
+    for id in [1, 2] {
+        let answer = client
+            .exchange(0, &server, &query("a.example", TYPE_A, id), &options, None)
+            .await
+            .unwrap();
+        assert!(answer.edns().is_none(), "answer {id}: {answer:?}");
+    }
+}
+
+#[tokio::test]
 async fn failures_and_zero_ttls_are_not_kept() {
     let transport = Counting::new(0);
     let server = Server::new(Arc::clone(&transport) as _);

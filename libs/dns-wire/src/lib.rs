@@ -152,6 +152,11 @@ impl Name {
     pub fn eq_ignore_case(&self, other: &Name) -> bool {
         self.0.eq_ignore_ascii_case(&other.0)
     }
+
+    /// The name in lower case: label lengths stay below `A`, so the wire bytes can be folded whole.
+    pub fn to_ascii_lowercase(&self) -> Name {
+        Name(self.0.to_ascii_lowercase())
+    }
 }
 
 impl fmt::Display for Name {
