@@ -5,7 +5,8 @@ English | [Русский](../../ru/usage/transports/http.md)
 The V2Ray/sing-box HTTP transport. With TLS it is HTTP/2: each protocol stream is the body of one
 HTTP/2 request (V2Ray `h2`); how streams share sessions is set by `session_mode`. Without TLS it
 is an HTTP/1.1 "camouflage": a request and a `200` answer, then the protocol stream in the same TCP
-connection. Compatible with sing-box `http`.
+connection. Compatible with sing-box `http`. The server allows a client 250 open streams per
+HTTP/2 connection, as Go's HTTP/2 server does.
 
 ## Fields
 

@@ -448,3 +448,28 @@ async fn h1_answers_as_go_does() {
         .unwrap();
     assert_eq!(&body, b"body");
 }
+
+/// A client gets at most 250 streams open on one connection to the server at once, as Go's
+/// HTTP/2 server gives: each one waits for a protocol header, which costs its sender nothing.
+#[tokio::test]
+async fn h2_server_limits_the_streams_of_a_connection() {
+    let server = Server::new(Options::new(&Config::default()).unwrap(), Setup::default());
+    let (c, s) = pair().await;
+    let accepted = tokio::spawn(async move {
+        server
+            .accept_session(s, "127.0.0.1:80".parse().unwrap())
+            .await
+    });
+    let (sender, connection) =
+        ours_h2::client::handshake(ours_proto::h2::H2Io(c), ours_h2::Config::default());
+    tokio::spawn(connection);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while sender.max_send_streams() == u32::MAX as usize {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the server's SETTINGS arrive");
+    assert_eq!(sender.max_send_streams(), 250);
+    accepted.abort();
+}
