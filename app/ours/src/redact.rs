@@ -1,7 +1,7 @@
 //! What `check --view` leaves out unless asked: the values that let someone else use the
 //! servers, so that the output can be attached to a public issue.
 
-use ours_json::Value;
+use ours_json::{Node, Span, Value};
 
 const HIDDEN: &str = "REDACTED";
 
@@ -22,9 +22,19 @@ fn secret(key: &str) -> bool {
             | "auth"
             | "auth_str"
             | "key"
+            | "client_key"
             | "ech_key"
+            | "decryption"
+            | "encryption"
+            | "headers"
+            | "hwid"
     ) || key.ends_with("_seed")
         || key.ends_with("_password")
+}
+
+/// Whether the field named `key` is a URL whose path or query may be a token.
+fn link(key: &str) -> bool {
+    matches!(key, "url" | "download_url" | "remote")
 }
 
 /// `https://host/REDACTED`: a URL keeps where it goes, not what it carries; a subscription's
@@ -44,7 +54,10 @@ fn url(value: &str) -> String {
 fn hide(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(|item| hide(&mut item.value)),
-        Value::Object(_) | Value::Null => {}
+        Value::Object(members) => members
+            .iter_mut()
+            .for_each(|member| hide(&mut member.value.value)),
+        Value::Null => {}
         other => *other = Value::String(HIDDEN.to_string()),
     }
 }
@@ -56,103 +69,102 @@ pub fn json(value: &mut Value) {
             for member in members {
                 match member.key.as_str() {
                     key if secret(key) => hide(&mut member.value.value),
-                    "url" | "download_url" => {
-                        if let Value::String(text) = &mut member.value.value {
-                            *text = url(text);
-                        }
-                    }
+                    key if link(key) => match &mut member.value.value {
+                        Value::String(text) => *text = url(text),
+                        other => json(other),
+                    },
                     _ => json(&mut member.value.value),
                 }
             }
         }
         Value::Array(items) => items.iter_mut().for_each(|item| json(&mut item.value)),
-        Value::String(text) => {
-            // `objects` holds each object's YAML text.
-            if text.contains('\n') || text.contains(':') {
-                *text = yaml(text);
-            }
-        }
         _ => {}
     }
 }
 
-/// Replaces the secrets in YAML text, line by line: `key: value`, `- key: value`, `{key: value}`
-/// and the items of a list under a secret key.
-pub fn yaml(text: &str) -> String {
-    let mut out = Vec::new();
-    // The indentation of a secret key whose list follows on the next lines.
-    let mut list_under: Option<usize> = None;
-    for line in text.lines() {
-        let indent = line.len() - line.trim_start().len();
-        let body = line.trim_start().trim_start_matches("- ").trim_start();
-        if let Some(under) = list_under {
-            let item = line.trim_start().starts_with("- ");
-            if indent > under || (indent == under && item) {
-                out.push(match item {
-                    true => format!("{}- {HIDDEN}", &line[..indent]),
-                    false => line.to_string(),
-                });
-                continue;
-            }
-            list_under = None;
-        }
-        let Some((key, value)) = body.split_once(':') else {
-            out.push(flow(line));
+/// Replaces the secrets in the YAML `text` of each object.
+pub fn objects(objects: &mut Value) {
+    let Value::Object(objects) = objects else {
+        return;
+    };
+    for object in objects {
+        let Value::Object(fields) = &mut object.value.value else {
             continue;
         };
-        let key = key.trim().trim_matches(['"', '\'']);
-        if secret(key) {
-            let prefix = &line[..line.len() - value.len()];
-            match value.trim() {
-                "" => {
-                    list_under = Some(indent);
-                    out.push(line.to_string());
-                }
-                value if value.starts_with('[') => out.push(format!("{prefix} [{HIDDEN}]")),
-                _ => out.push(format!("{prefix} {HIDDEN}")),
+        for field in fields.iter_mut().filter(|field| field.key == "text") {
+            if let Value::String(text) = &mut field.value.value {
+                *text = yaml(text);
             }
-        } else if matches!(key, "url" | "download_url") {
-            let prefix = &line[..line.len() - value.len()];
-            out.push(format!(
-                "{prefix} {}",
-                url(value.trim().trim_matches(['"', '\'']))
-            ));
-        } else {
-            out.push(flow(line));
         }
     }
-    let mut joined = out.join("\n");
-    if text.ends_with('\n') {
-        joined.push('\n');
-    }
-    joined
 }
 
-/// The secrets of a flow mapping on one line: `{name: a, password: b}`.
-fn flow(line: &str) -> String {
-    if !line.contains('{') {
-        return line.to_string();
-    }
+/// Replaces the secrets in YAML text where the parser read them, so a block scalar, a flow
+/// collection or a value on the next line is covered as a plain one is; text that does not
+/// parse is hidden whole.
+pub fn yaml(text: &str) -> String {
+    let Ok(document) = ours_yaml::parse(text) else {
+        return HIDDEN.to_string();
+    };
+    let mut edits = Vec::new();
+    find(text, &document, &mut edits);
+    edits.sort_by_key(|(span, _)| span.start);
     let mut out = String::new();
-    let mut rest = line;
-    while let Some(at) = rest.find(['{', ',']) {
-        out.push_str(&rest[..=at]);
-        rest = &rest[at + 1..];
-        let Some((key, after)) = rest.split_once(':') else {
-            break;
-        };
-        let name = key.trim().trim_matches(['"', '\'']);
-        if !secret(name) || key.contains(['{', '}', ',']) {
+    let mut at = 0;
+    for (span, with) in edits {
+        // An alias repeats the span of its anchor.
+        if span.start < at {
             continue;
         }
-        let end = after.find([',', '}']).unwrap_or(after.len());
-        out.push_str(key);
-        out.push_str(": ");
-        out.push_str(HIDDEN);
-        rest = &after[end..];
+        out.push_str(&text[at..span.start]);
+        out.push_str(&with);
+        at = span.end;
     }
-    out.push_str(rest);
+    out.push_str(&text[at..]);
     out
+}
+
+fn find(text: &str, node: &Node, edits: &mut Vec<(Span, String)>) {
+    match &node.value {
+        Value::Object(members) => {
+            for member in members {
+                match member.key.as_str() {
+                    key if secret(key) => scalars(text, &member.value, &mut |span| {
+                        edits.push((span, HIDDEN.to_string()))
+                    }),
+                    key if link(key) => match &member.value.value {
+                        Value::String(link) => {
+                            let target = url(link);
+                            scalars(text, &member.value, &mut |span| {
+                                edits.push((span, target.clone()))
+                            });
+                        }
+                        _ => find(text, &member.value, edits),
+                    },
+                    _ => find(text, &member.value, edits),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| find(text, item, edits)),
+        _ => {}
+    }
+}
+
+/// The span of each scalar under `node`, without the line breaks after a block scalar.
+fn scalars(text: &str, node: &Node, each: &mut impl FnMut(Span)) {
+    match &node.value {
+        Value::Array(items) => items.iter().for_each(|item| scalars(text, item, each)),
+        Value::Object(members) => members
+            .iter()
+            .for_each(|member| scalars(text, &member.value, each)),
+        Value::Null if node.span.start == node.span.end => {}
+        _ => {
+            let end = node.span.start + text[node.span.start..node.span.end].trim_end().len();
+            if end > node.span.start {
+                each(Span::new(node.span.start, end));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -167,19 +179,123 @@ mod tests {
     }
 
     #[test]
+    fn yaml_secrets_are_hidden_however_written() {
+        let text = "\
+a:
+  key: |
+    -----BEGIN PRIVATE KEY-----
+    LEAK1
+    -----END PRIVATE KEY-----
+  password: >-
+    LEAK2
+  uuid:
+    \"LEAK3\"
+  ? psk
+  : LEAK4
+  users: [{username: u, password: \"LEAK5,LEAK6\"}, {username: v, password: \"LEAK7}LEAK8\"}]
+  decryption: mlkem768x25519plus.native.600s.LEAK9
+  remote: https://panel.example.com/sub/LEAK10
+  headers: {Authorization: Bearer LEAK11}
+  hwid: LEAK12
+  sub:
+    remote:
+      url: https://panel.example.com/sub/LEAK13
+      headers:
+        Authorization: LEAK14
+listen: 127.0.0.1:443
+";
+        let out = yaml(text);
+        assert!(!out.contains("LEAK"), "a secret is left in:\n{out}");
+        for kept in [
+            "listen: 127.0.0.1:443",
+            "username: u",
+            "https://panel.example.com/REDACTED",
+        ] {
+            assert!(out.contains(kept), "`{kept}` is not in:\n{out}");
+        }
+        assert!(ours_yaml::parse(&out).is_ok(), "not YAML any more:\n{out}");
+        assert_eq!(yaml("a: [b"), HIDDEN);
+    }
+
+    #[test]
     fn json_secrets_are_hidden() {
-        let mut value = ours_json::parse(br#"{"users": [{"name": "a", "uuid": "b831"}], "short_id": ["01", "02"], "url": "https://h/x", "text": "password: p\nname: n"}"#).unwrap().value;
+        let mut value = ours_json::parse(br#"{"users": [{"name": "a", "uuid": "b831"}], "short_id": ["01", "02"], "url": "https://h/x", "listen": "[::1]:443", "tls": {"client_key": "PEMKEY"}, "remote": {"url": "https://h/y", "headers": {"A": "hdr"}}}"#).unwrap().value;
         json(&mut value);
         let text = ours_json::to_string_pretty(&value);
-        for gone in ["b831", "\"01\"", "\"02\"", "/x", "password: p"] {
+        for gone in ["b831", "\"01\"", "\"02\"", "/x", "/y", "PEMKEY", "hdr"] {
             assert!(!text.contains(gone), "`{gone}` is left in:\n{text}");
         }
-        for kept in [
-            "\"a\"",
-            "https://h/REDACTED",
-            "password: REDACTED\\nname: n",
-        ] {
+        for kept in ["\"a\"", "https://h/REDACTED", "[::1]:443"] {
             assert!(text.contains(kept), "`{kept}` is not in:\n{text}");
         }
+    }
+
+    /// Every field of the configuration schema whose name suggests a secret is either hidden or
+    /// named here as not one, so a new field has to be decided on.
+    #[test]
+    fn every_secret_field_of_the_schema_is_hidden() {
+        const HINTS: &[&str] = &[
+            "pass", "secret", "token", "uuid", "psk", "seed", "auth", "crypt", "header", "url",
+            "remote", "hwid", "key", "_id", "cert",
+        ];
+        const PUBLIC: &[&str] = &[
+            "auth_timeout",
+            "auth_user",
+            "cache_id",
+            "certificate",
+            "certificate_path",
+            "certificate_public_key_sha256",
+            "certificate_sha256",
+            "client_auth",
+            "data_key",
+            "domain_keyword",
+            "early_data_header_name",
+            "header",
+            "key_path",
+            "no_grpc_header",
+            "no_sse_header",
+            "public_key",
+            "public_key_sha256",
+            "user_id",
+        ];
+        fn names(value: &Value, out: &mut Vec<String>) {
+            match value {
+                Value::Object(members) => {
+                    for member in members {
+                        if let ("properties", Value::Object(fields)) =
+                            (member.key.as_str(), &member.value.value)
+                        {
+                            out.extend(fields.iter().map(|field| field.key.clone()));
+                        }
+                        names(&member.value.value, out);
+                    }
+                }
+                Value::Array(items) => items.iter().for_each(|item| names(&item.value, out)),
+                _ => {}
+            }
+        }
+        let schema = ours_json::parse(include_bytes!("../tests/schema.json")).unwrap();
+        let mut fields = Vec::new();
+        names(&schema.value, &mut fields);
+        fields.sort();
+        fields.dedup();
+        let mut checked = 0;
+        for field in fields.iter().filter(|field| {
+            HINTS.iter().any(|hint| field.contains(hint)) && !PUBLIC.contains(&field.as_str())
+        }) {
+            checked += 1;
+            let text = yaml(&format!("{field}: LEAK/LEAK\n"));
+            assert!(!text.contains("LEAK"), "`{field}` is shown in YAML: {text}");
+            let mut value = ours_json::parse(format!(r#"{{"{field}": "LEAK/LEAK"}}"#).as_bytes())
+                .unwrap()
+                .value;
+            json(&mut value);
+            let text = ours_json::to_string_pretty(&value);
+            assert!(!text.contains("LEAK"), "`{field}` is shown in JSON: {text}");
+        }
+        assert!(
+            checked > 10,
+            "only {checked} fields look secret: {fields:?}"
+        );
     }
 }
