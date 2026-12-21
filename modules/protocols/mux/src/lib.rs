@@ -39,6 +39,22 @@ pub use session::{AnySession, ClientStream, Options, ServerStream};
 
 use std::io;
 
+/// Spawns a task of a session. A server's reads frames anyone may send: a panic there runs
+/// `close` and ends the session, not the process. A client's session waits in a pool, which
+/// would keep one whose task died: there a panic stays the process's.
+#[cfg(any(feature = "smux", feature = "yamux"))]
+fn spawn_session(
+    client: bool,
+    task: impl std::future::Future<Output = ()> + Send + 'static,
+    close: impl FnOnce() + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    if client {
+        ours_api::task::spawn(task)
+    } else {
+        ours_api::task::spawn_isolated_or(task, close)
+    }
+}
+
 #[cfg(any(feature = "smux", feature = "yamux"))]
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -130,6 +146,7 @@ mod tests {
 #[cfg(test)]
 mod session_failure_tests {
     use super::*;
+    use std::sync::Arc;
     use tokio::io::{duplex, join};
     use tokio::time::{Duration, timeout};
 
@@ -160,5 +177,50 @@ mod session_failure_tests {
                 .unwrap()
                 .is_err()
         );
+    }
+
+    /// Reads as a peer's frame that a parser panics on: telling first whether the task reading
+    /// was isolated.
+    struct Panics(Arc<std::sync::Mutex<Option<bool>>>);
+
+    impl tokio::io::AsyncRead for Panics {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            *self.0.lock().unwrap() = Some(ours_api::panic::isolated());
+            panic!("a frame the parser did not expect");
+        }
+    }
+
+    /// A panic in the session of a server is the connection's, and closes the session.
+    #[tokio::test]
+    async fn a_panic_reading_a_server_session_closes_it_alone() {
+        let isolated = Arc::new(std::sync::Mutex::new(None));
+        let (writer, _peer) = duplex(64);
+        let conn = join(Panics(Arc::clone(&isolated)), writer);
+        let smux = smux::Session::server(conn, smux::Config::default()).unwrap();
+        timeout(Duration::from_secs(1), async {
+            while !smux.is_closed() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("smux: the session closes");
+        assert_eq!(*isolated.lock().unwrap(), Some(true), "smux");
+
+        let isolated = Arc::new(std::sync::Mutex::new(None));
+        let (writer, _peer) = duplex(64);
+        let conn = join(Panics(Arc::clone(&isolated)), writer);
+        let yamux = yamux::Session::server(conn, yamux::Config::default()).unwrap();
+        timeout(Duration::from_secs(1), async {
+            while !yamux.is_closed() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("yamux: the session closes");
+        assert_eq!(*isolated.lock().unwrap(), Some(true), "yamux");
     }
 }

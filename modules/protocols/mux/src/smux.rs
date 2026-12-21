@@ -170,13 +170,20 @@ impl Session {
             last_received: Mutex::new(Instant::now()),
             go_away: AtomicBool::new(false),
         });
-        let reader_task =
-            ours_api::task::spawn(read_loop(Arc::clone(&inner), read_half, accepted_tx));
-        ours_api::task::spawn(write_loop(
-            write_half,
-            Arc::clone(&inner),
-            reader_task.abort_handle(),
-        ));
+        let close = |inner: &Arc<Shared>| {
+            let inner = Arc::clone(inner);
+            move || inner.close_with(io::ErrorKind::Other, "smux: a session task panicked")
+        };
+        let reader_task = crate::spawn_session(
+            client,
+            read_loop(Arc::clone(&inner), read_half, accepted_tx),
+            close(&inner),
+        );
+        crate::spawn_session(
+            client,
+            write_loop(write_half, Arc::clone(&inner), reader_task.abort_handle()),
+            close(&inner),
+        );
         let session = Arc::new(Session {
             inner: Arc::clone(&inner),
             reader: Mutex::new(Some(reader_task)),
@@ -184,7 +191,11 @@ impl Session {
             next_stream_id: AtomicU32::new(if client { 1 } else { 0 }),
         });
         if let Some(interval) = inner.config.keepalive {
-            ours_api::task::spawn(keepalive(inner, interval));
+            crate::spawn_session(
+                client,
+                keepalive(Arc::clone(&inner), interval),
+                close(&inner),
+            );
         }
         Ok(session)
     }
