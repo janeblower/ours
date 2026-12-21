@@ -94,29 +94,29 @@ const BASE62: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrst
 
 impl Shape {
     pub fn new(o: &crate::Config, packet_up: bool, padding: usize) -> Result<Shape, String> {
-        let method = if o.uplink_http_method.is_empty() {
+        let method = if o.uplink.method.is_empty() {
             "POST".to_string()
         } else {
-            o.uplink_http_method.to_ascii_uppercase()
+            o.uplink.method.to_ascii_uppercase()
         };
         http::Method::from_bytes(method.as_bytes())
             .map_err(|_| format!("invalid XHTTP uplink method: {method}"))?;
         if method == "GET" && !packet_up {
             return Err("XHTTP uplink method GET needs mode packet-up".into());
         }
-        let pad_place = match o.x_padding_placement.as_str() {
+        let pad_place = match o.padding_obfs.placement.as_str() {
             "" | "queryInHeader" => PadPlace::QueryInHeader,
             "header" => PadPlace::Header,
             "cookie" => PadPlace::Cookie,
             "query" => PadPlace::Query,
             other => return Err(format!("unsupported XHTTP padding placement: {other}")),
         };
-        let tokenish = match o.x_padding_method.as_str() {
+        let tokenish = match o.padding_obfs.method.as_str() {
             "" | "repeat-x" => false,
             "tokenish" => true,
             other => return Err(format!("unsupported XHTTP padding method: {other}")),
         };
-        let data = match o.uplink_data_placement.as_str() {
+        let data = match o.uplink.data_placement.as_str() {
             "" | "auto" => DataPlace::Auto,
             "body" => DataPlace::Body,
             "header" => DataPlace::Header,
@@ -126,8 +126,8 @@ impl Shape {
         if matches!(data, DataPlace::Header | DataPlace::Cookie) && !packet_up {
             return Err("XHTTP uplink data in headers or cookies needs mode packet-up".into());
         }
-        let session = Place::parse(&o.session_id_placement, "session")?;
-        let seq = Place::parse(&o.seq_placement, "seq")?;
+        let session = Place::parse(&o.session.placement, "session")?;
+        let seq = Place::parse(&o.seq.placement, "seq")?;
         let key =
             |configured: &str, place: Place, header: &str, other: &str| match (configured, place) {
                 ("", Place::Header) => header.to_string(),
@@ -136,8 +136,8 @@ impl Shape {
             };
         let table = TABLES
             .iter()
-            .find(|(name, _)| *name == o.session_id_table)
-            .map_or(o.session_id_table.as_str(), |(_, table)| table);
+            .find(|(name, _)| *name == o.session.table)
+            .map_or(o.session.table.as_str(), |(_, table)| table);
         if !table.is_empty() {
             if !table
                 .bytes()
@@ -147,21 +147,21 @@ impl Shape {
                     "XHTTP session ID table: printable ASCII other than `/`, `;` and `&`".into(),
                 );
             }
-            if o.session_id_length == 0
-                || (table.len() as f64).powi(o.session_id_length as i32) < f64::from(2u32 << 30)
+            if o.session.length == 0
+                || (table.len() as f64).powi(o.session.length as i32) < f64::from(2u32 << 30)
             {
                 return Err("XHTTP session ID table or length is too small".into());
             }
         }
-        if o.session_id_length > 128 {
+        if o.session.length > 128 {
             return Err("XHTTP session ID length exceeds 128".into());
         }
-        let data_key = match (o.uplink_data_key.as_str(), data) {
+        let data_key = match (o.uplink.data_key.as_str(), data) {
             ("", DataPlace::Cookie) => "x_data".to_string(),
             ("", _) => "X-Data".to_string(),
             (key, _) => key.to_string(),
         };
-        for name in [&data_key, &o.x_padding_header] {
+        for name in [&data_key, &o.padding_obfs.header] {
             if !name.is_empty() {
                 http::HeaderName::from_bytes(name.as_bytes())
                     .map_err(|_| format!("invalid XHTTP header name: {name}"))?;
@@ -170,31 +170,31 @@ impl Shape {
         Ok(Shape {
             method,
             padding,
-            obfs: o.x_padding_obfs_mode,
-            pad_key: if o.x_padding_key.is_empty() {
+            obfs: o.padding_obfs.on,
+            pad_key: if o.padding_obfs.key.is_empty() {
                 "x_padding".into()
             } else {
-                o.x_padding_key.clone()
+                o.padding_obfs.key.clone()
             },
-            pad_header: if o.x_padding_header.is_empty() {
+            pad_header: if o.padding_obfs.header.is_empty() {
                 "X-Padding".into()
             } else {
-                o.x_padding_header.clone()
+                o.padding_obfs.header.clone()
             },
             pad_place,
             tokenish,
-            session_key: key(&o.session_id_key, session, "X-Session", "x_session"),
+            session_key: key(&o.session.key, session, "X-Session", "x_session"),
             session,
-            seq_key: key(&o.seq_key, seq, "X-Seq", "x_seq"),
+            seq_key: key(&o.seq.key, seq, "X-Seq", "x_seq"),
             seq,
             table: table.as_bytes().to_vec(),
-            id_length: o.session_id_length as usize,
+            id_length: o.session.length as usize,
             data,
             data_key,
-            chunk: if o.uplink_chunk_size == 0 {
+            chunk: if o.uplink.chunk_size == 0 {
                 0
             } else {
-                (o.uplink_chunk_size as usize).max(64)
+                (o.uplink.chunk_size as usize).max(64)
             },
             no_grpc: o.no_grpc_header,
             no_sse: o.no_sse_header,
@@ -694,15 +694,27 @@ mod tests {
         ] {
             let config = crate::Config {
                 mode: "packet-up".into(),
-                session_id_placement: session.into(),
-                seq_placement: seq.into(),
-                x_padding_obfs_mode: true,
-                x_padding_placement: pad.into(),
-                x_padding_method: "tokenish".into(),
-                uplink_data_placement: data.into(),
-                uplink_chunk_size: 64,
-                session_id_table: "Base62".into(),
-                session_id_length: 12,
+                session: crate::Session {
+                    placement: session.into(),
+                    table: "Base62".into(),
+                    length: 12,
+                    ..Default::default()
+                },
+                seq: crate::Seq {
+                    placement: seq.into(),
+                    ..Default::default()
+                },
+                padding_obfs: crate::PaddingObfs {
+                    on: true,
+                    placement: pad.into(),
+                    method: "tokenish".into(),
+                    ..Default::default()
+                },
+                uplink: crate::Uplink {
+                    data_placement: data.into(),
+                    chunk_size: 64,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             let shape = shape(config);
@@ -738,26 +750,41 @@ mod tests {
         let refused =
             |config: crate::Config| Shape::new(&config, config.mode == "packet-up", 100).is_err();
         assert!(refused(crate::Config {
-            uplink_http_method: "get".into(),
             mode: "auto".into(),
+            uplink: crate::Uplink {
+                method: "get".into(),
+                ..Default::default()
+            },
             ..Default::default()
         }));
         assert!(!refused(crate::Config {
-            uplink_http_method: "get".into(),
             mode: "packet-up".into(),
+            uplink: crate::Uplink {
+                method: "get".into(),
+                ..Default::default()
+            },
             ..Default::default()
         }));
         assert!(refused(crate::Config {
-            uplink_data_placement: "header".into(),
+            uplink: crate::Uplink {
+                data_placement: "header".into(),
+                ..Default::default()
+            },
             ..Default::default()
         }));
         assert!(refused(crate::Config {
-            session_id_table: "hex".into(),
-            session_id_length: 7,
+            session: crate::Session {
+                table: "hex".into(),
+                length: 7,
+                ..Default::default()
+            },
             ..Default::default()
         }));
         assert!(refused(crate::Config {
-            x_padding_placement: "body".into(),
+            padding_obfs: crate::PaddingObfs {
+                placement: "body".into(),
+                ..Default::default()
+            },
             ..Default::default()
         }));
     }

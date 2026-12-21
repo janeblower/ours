@@ -21,30 +21,90 @@ pub struct Config {
     pub mode: String,
     pub http_version: String,
     pub xmux: MuxConfig,
-    pub sc_max_each_post_bytes: u32,
-    pub sc_max_buffered_posts: u32,
-    pub sc_min_posts_interval_ms: u32,
+    pub posts: Posts,
+    #[config(rename = "padding")]
     pub x_padding_bytes: u32,
-    pub x_padding_obfs_mode: bool,
-    pub x_padding_key: String,
-    pub x_padding_header: String,
-    pub x_padding_placement: String,
-    pub x_padding_method: String,
-    pub uplink_http_method: String,
-    pub uplink_data_placement: String,
-    pub uplink_data_key: String,
-    pub uplink_chunk_size: u32,
-    pub session_id_placement: String,
-    pub session_id_key: String,
-    pub session_id_table: String,
-    pub session_id_length: u32,
-    pub seq_placement: String,
-    pub seq_key: String,
+    pub padding_obfs: PaddingObfs,
+    pub uplink: Uplink,
+    pub session: Session,
+    pub seq: Seq,
     pub no_grpc_header: bool,
     pub no_sse_header: bool,
+    #[config(rename = "h2")]
     pub h2_params: H2Params,
     /// A [`Download`] as written, read when a client is built.
     pub download: ours_codec::types::RawJson,
+}
+
+/// Packet-up's posts: how large, how many a server buffers, and how often a client sends them,
+/// in milliseconds.
+#[derive(ours_codec::Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct Posts {
+    pub max_bytes: u32,
+    pub max_buffered: u32,
+    pub min_interval: u32,
+}
+
+/// Xray's padding obfuscation: on when the block is there.
+#[derive(ours_codec::Options, Clone, Debug, Default, PartialEq)]
+#[config(no_decode, no_encode)]
+pub struct PaddingObfs {
+    #[config(skip)]
+    pub on: bool,
+    pub key: String,
+    pub header: String,
+    pub placement: String,
+    pub method: String,
+}
+
+impl ours_codec::Decode for PaddingObfs {
+    fn decode(
+        &mut self,
+        node: &ours_json::Node,
+        cx: &mut ours_codec::Cx,
+    ) -> ours_codec::Result<()> {
+        self.on = true;
+        ours_codec::decode_struct(self, node, cx)
+    }
+}
+
+impl ours_codec::Encode for PaddingObfs {
+    fn encode(&self) -> ours_json::Value {
+        ours_codec::encode_struct(self)
+    }
+
+    fn is_empty_value(&self) -> bool {
+        !self.on
+    }
+}
+
+/// How a client's upload goes: the method, and where its data is.
+#[derive(ours_codec::Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct Uplink {
+    pub method: String,
+    pub data_placement: String,
+    pub data_key: String,
+    pub chunk_size: u32,
+}
+
+/// Where a request carries its session id, and how the id is made.
+#[derive(ours_codec::Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct Session {
+    pub placement: String,
+    pub key: String,
+    pub table: String,
+    pub length: u32,
+}
+
+/// Where a request carries its sequence number.
+#[derive(ours_codec::Options, Clone, Debug, Default, PartialEq)]
+#[config(omitempty)]
+pub struct Seq {
+    pub placement: String,
+    pub key: String,
 }
 
 /// `download`: where a split session's downlink comes from instead (Xray's
@@ -261,15 +321,15 @@ impl Options {
                 return Err(format!("XHTTP reserved header: {name}"));
             }
         }
-        let post = if o.sc_max_each_post_bytes == 0 {
+        let post = if o.posts.max_bytes == 0 {
             defaults::XHTTP_MAX_EACH_POST_BYTES as usize
         } else {
-            o.sc_max_each_post_bytes as usize
+            o.posts.max_bytes as usize
         };
-        let buffered = if o.sc_max_buffered_posts == 0 {
+        let buffered = if o.posts.max_buffered == 0 {
             defaults::XHTTP_MAX_BUFFERED_POSTS as usize
         } else {
-            o.sc_max_buffered_posts as usize
+            o.posts.max_buffered as usize
         };
         if post > 16 * 1024 * 1024
             || buffered > 1024
@@ -302,12 +362,12 @@ impl Options {
             headers,
             post,
             buffered,
-            interval: std::time::Duration::from_millis(if o.sc_min_posts_interval_ms == 0 {
+            interval: std::time::Duration::from_millis(if o.posts.min_interval == 0 {
                 defaults::XHTTP_MIN_POSTS_INTERVAL_MS.into()
             } else {
-                o.sc_min_posts_interval_ms as u64
+                o.posts.min_interval as u64
             }),
-            interval_set: o.sc_min_posts_interval_ms != 0,
+            interval_set: o.posts.min_interval != 0,
             shape,
             xmux,
             h2_params: o.h2_params.clone(),
@@ -493,33 +553,29 @@ fn download(node: &ours_json::Node) -> ours_codec::Result<ours_json::Node> {
 
 /// The block in the shape of the option type.
 fn native(node: &ours_json::Node) -> ours_codec::Result<ours_json::Node> {
-    use ours_config::{error, members, rename, ungroup};
+    use ours_config::{error, flat, members, nested};
     use ours_json::{Member, Node, Value};
     let mut fields = members(node, "xhttp")?;
     if let Some(member) = fields.iter_mut().find(|member| member.key == "download") {
         member.value = download(&member.value)?;
     }
-    rename(
-        &mut fields,
-        &[("padding", "x_padding_bytes"), ("h2", "h2_params")],
+    flat(
+        &fields,
+        &[
+            ("x_padding_bytes", "`padding` here"),
+            ("h2_params", "`h2` here"),
+            ("x_padding_obfs_mode", "the `padding_obfs` block"),
+        ],
     )?;
-    ungroup(&mut fields, "posts", POSTS, None)?;
-    if let Some(at) = fields
-        .iter()
-        .position(|member| member.key == "x_padding_obfs_mode")
-    {
-        return Err(error(
-            fields[at].key_span,
-            "`x_padding_obfs_mode` is the `padding_obfs` block",
-        ));
+    for (block, names) in [
+        ("posts", POSTS),
+        ("padding_obfs", PADDING_OBFS),
+        ("uplink", UPLINK),
+        ("session", SESSION),
+        ("seq", SEQ),
+    ] {
+        nested(&fields, block, names)?;
     }
-    if fields.iter().any(|member| member.key == "padding_obfs") {
-        fields.push(Member::new("x_padding_obfs_mode", Value::Bool(true)));
-    }
-    ungroup(&mut fields, "padding_obfs", PADDING_OBFS, None)?;
-    ungroup(&mut fields, "uplink", UPLINK, None)?;
-    ungroup(&mut fields, "session", SESSION, None)?;
-    ungroup(&mut fields, "seq", SEQ, None)?;
     // A duration in the unit Xray counts it in.
     let unit = |member: &mut Member, nanos: i64| -> ours_codec::Result<()> {
         let Value::String(text) = &member.value.value else {
@@ -535,11 +591,11 @@ fn native(node: &ours_json::Node) -> ours_codec::Result<ours_json::Node> {
         member.value.value = Value::Number(ours_json::Number::from(count));
         Ok(())
     };
-    if let Some(member) = fields
-        .iter_mut()
-        .find(|member| member.key == "sc_min_posts_interval_ms")
+    if let Some(member) = fields.iter_mut().find(|member| member.key == "posts")
+        && let Value::Object(posts) = &mut member.value.value
+        && let Some(field) = posts.iter_mut().find(|field| field.key == "min_interval")
     {
-        unit(member, 1_000_000)?;
+        unit(field, 1_000_000)?;
     }
     if let Some(member) = fields.iter_mut().find(|member| member.key == "xmux") {
         let mut xmux = members(&member.value, "xmux")?;
@@ -581,34 +637,20 @@ fn native(node: &ours_json::Node) -> ours_codec::Result<ours_json::Node> {
 }
 
 fn schema() -> ours_json::Value {
-    use ours_config::schema::{block, fields_of, grouped, replaced};
+    use ours_config::schema::{block, fields_of, replaced};
     let names = |pairs: &[(&str, &str)]| pairs.iter().map(|(key, _)| key.to_string()).collect();
-    let mut part = grouped(
-        block(fields_of::<Config>(&["x_padding_obfs_mode"])),
-        "posts",
-        POSTS,
-        false,
-    );
+    let mut part = block(fields_of::<Config>(&[]));
     for (name, fields) in [
-        ("padding_obfs", PADDING_OBFS),
-        ("uplink", UPLINK),
-        ("session", SESSION),
-        ("seq", SEQ),
+        ("posts", fields_of::<Posts>(&[])),
+        ("padding_obfs", fields_of::<PaddingObfs>(&[])),
+        ("uplink", fields_of::<Uplink>(&[])),
+        ("session", fields_of::<Session>(&[])),
+        ("seq", fields_of::<Seq>(&[])),
     ] {
-        part = grouped(part, name, fields, false);
+        part = replaced(part, &[], name, block(fields));
     }
-    let part = replaced(
-        part,
-        &["x_padding_bytes"],
-        "padding",
-        ours_config::schema::any(),
-    );
-    let part = replaced(
-        part,
-        &["h2_params"],
-        "h2",
-        block(fields_of::<H2Params>(&[])),
-    );
+    let part = replaced(part, &[], "padding", ours_config::schema::any());
+    let part = replaced(part, &[], "h2", block(fields_of::<H2Params>(&[])));
     let part = replaced(part, &[], "download", ours_config::schema::any());
     replaced(part, &[], "xmux", block(names(XMUX)))
 }
@@ -675,12 +717,12 @@ mod tests {
         let node = ours_json::parse(br#"{"mode": "packet-up", "padding_obfs": {"placement": "header", "method": "tokenish"}, "uplink": {"method": "put", "data_placement": "cookie"}, "session": {"placement": "header", "key": "S"}, "seq": {"placement": "query"}, "h2": {"max_concurrent_streams": 7}}"#).unwrap();
         let decoded = ours_api::config::Decoded::of::<Config>(&native(&node).unwrap()).unwrap();
         let config: std::sync::Arc<Config> = decoded.value.downcast().unwrap();
-        assert!(config.x_padding_obfs_mode);
+        assert!(config.padding_obfs.on);
         assert_eq!(
             (
-                config.x_padding_placement.as_str(),
-                config.uplink_http_method.as_str(),
-                config.session_id_key.as_str()
+                config.padding_obfs.placement.as_str(),
+                config.uplink.method.as_str(),
+                config.session.key.as_str()
             ),
             ("header", "put", "S")
         );

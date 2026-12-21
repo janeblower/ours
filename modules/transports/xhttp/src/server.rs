@@ -1028,8 +1028,11 @@ mod tests {
         let options = Options::new(
             &crate::Config {
                 path: "/x".into(),
-                sc_max_each_post_bytes: 4,
-                sc_max_buffered_posts: 2,
+                posts: crate::Posts {
+                    max_bytes: 4,
+                    max_buffered: 2,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             &Setup::default(),
@@ -1104,8 +1107,11 @@ mod tests {
         let options = Options::new(
             &crate::Config {
                 path: "/x".into(),
-                sc_max_each_post_bytes: POST as u32,
                 x_padding_bytes: 10,
+                posts: crate::Posts {
+                    max_bytes: POST as u32,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             &Setup::default(),

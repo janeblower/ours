@@ -17,19 +17,34 @@ fn config(a: u8, b: u8) -> Config {
     Config {
         path: "/x".into(),
         mode: ["", "packet-up", "stream-up", "stream-one"][usize::from(a & 3)].into(),
-        x_padding_obfs_mode: a & 4 != 0,
-        x_padding_method: if a & 8 != 0 {
-            "tokenish".into()
-        } else {
-            String::new()
-        },
-        x_padding_placement: ["", "header", "cookie", "query"][usize::from(a >> 4 & 3)].into(),
-        uplink_data_placement: ["", "body", "header", "cookie"][usize::from(a >> 6)].into(),
-        session_id_placement: place(b),
-        seq_placement: place(b >> 2),
         no_grpc_header: b & 16 != 0,
-        sc_max_buffered_posts: if b & 32 != 0 { 2 } else { 0 },
-        sc_max_each_post_bytes: if b & 64 != 0 { 64 } else { 0 },
+        padding_obfs: ours_mod_transport_xhttp::PaddingObfs {
+            on: a & 4 != 0,
+            method: if a & 8 != 0 {
+                "tokenish".into()
+            } else {
+                String::new()
+            },
+            placement: ["", "header", "cookie", "query"][usize::from(a >> 4 & 3)].into(),
+            ..Default::default()
+        },
+        uplink: ours_mod_transport_xhttp::Uplink {
+            data_placement: ["", "body", "header", "cookie"][usize::from(a >> 6)].into(),
+            ..Default::default()
+        },
+        session: ours_mod_transport_xhttp::Session {
+            placement: place(b),
+            ..Default::default()
+        },
+        seq: ours_mod_transport_xhttp::Seq {
+            placement: place(b >> 2),
+            ..Default::default()
+        },
+        posts: ours_mod_transport_xhttp::Posts {
+            max_buffered: if b & 32 != 0 { 2 } else { 0 },
+            max_bytes: if b & 64 != 0 { 64 } else { 0 },
+            ..Default::default()
+        },
         ..Config::default()
     }
 }

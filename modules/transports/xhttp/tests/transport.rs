@@ -13,9 +13,12 @@ async fn modes_versions_and_pool() {
                 path: "/test".into(),
                 http_version: version.into(),
                 mode: mode.into(),
-                sc_min_posts_interval_ms: 1,
                 xmux: ours_mod_transport_xhttp::MuxConfig {
                     max_connections: 1,
+                    ..Default::default()
+                },
+                posts: ours_mod_transport_xhttp::Posts {
+                    min_interval: 1,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -218,10 +221,13 @@ async fn xmux_rotates_requests_and_bounds_concurrency() {
     let options = Config {
         http_version: "2".into(),
         mode: "packet-up".into(),
-        sc_min_posts_interval_ms: 1,
         xmux: ours_mod_transport_xhttp::MuxConfig {
             max_concurrency: 1,
             h_max_request_times: 2,
+            ..Default::default()
+        },
+        posts: ours_mod_transport_xhttp::Posts {
+            min_interval: 1,
             ..Default::default()
         },
         ..Default::default()
@@ -309,7 +315,10 @@ async fn relays_move_whole_buffers_in_every_mode() {
                 path: "/test".into(),
                 http_version: version.into(),
                 mode: mode.into(),
-                sc_min_posts_interval_ms: 1,
+                posts: ours_mod_transport_xhttp::Posts {
+                    min_interval: 1,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             let server = Arc::new(
@@ -402,7 +411,10 @@ async fn packet_session_with(
         path: "/test".into(),
         http_version: version.into(),
         mode: "packet-up".into(),
-        sc_min_posts_interval_ms: interval_ms,
+        posts: ours_mod_transport_xhttp::Posts {
+            min_interval: interval_ms,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let server = Arc::new(ours_mod_transport_xhttp::Server::new(&options, server_setup).unwrap());
@@ -574,42 +586,87 @@ async fn placements_methods_and_padding_modes_carry_a_connection() {
     let shaped = |mode: &str| Config {
         path: "/shaped?ed=1".into(),
         mode: mode.into(),
-        sc_min_posts_interval_ms: 1,
-        x_padding_obfs_mode: true,
-        x_padding_method: "tokenish".into(),
         no_grpc_header: true,
         no_sse_header: true,
+        posts: ours_mod_transport_xhttp::Posts {
+            min_interval: 1,
+            ..Default::default()
+        },
+        padding_obfs: ours_mod_transport_xhttp::PaddingObfs {
+            on: true,
+            method: "tokenish".into(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let cases = [
         Config {
-            uplink_http_method: "GET".into(),
-            uplink_data_placement: "header".into(),
-            session_id_placement: "query".into(),
-            seq_placement: "cookie".into(),
-            x_padding_placement: "cookie".into(),
-            sc_max_each_post_bytes: 6000,
+            uplink: ours_mod_transport_xhttp::Uplink {
+                method: "GET".into(),
+                data_placement: "header".into(),
+                ..shaped("packet-up").uplink
+            },
+            session: ours_mod_transport_xhttp::Session {
+                placement: "query".into(),
+                ..shaped("packet-up").session
+            },
+            seq: ours_mod_transport_xhttp::Seq {
+                placement: "cookie".into(),
+                ..shaped("packet-up").seq
+            },
+            padding_obfs: ours_mod_transport_xhttp::PaddingObfs {
+                placement: "cookie".into(),
+                ..shaped("packet-up").padding_obfs
+            },
+            posts: ours_mod_transport_xhttp::Posts {
+                max_bytes: 6000,
+                ..shaped("packet-up").posts
+            },
             ..shaped("packet-up")
         },
         Config {
-            uplink_http_method: "OPTIONS".into(),
-            uplink_data_placement: "cookie".into(),
-            uplink_chunk_size: 1000,
-            session_id_placement: "header".into(),
-            session_id_table: "hex".into(),
-            session_id_length: 20,
-            x_padding_placement: "query".into(),
-            sc_max_each_post_bytes: 3000,
+            uplink: ours_mod_transport_xhttp::Uplink {
+                method: "OPTIONS".into(),
+                data_placement: "cookie".into(),
+                chunk_size: 1000,
+                ..shaped("packet-up").uplink
+            },
+            session: ours_mod_transport_xhttp::Session {
+                placement: "header".into(),
+                table: "hex".into(),
+                length: 20,
+                ..shaped("packet-up").session
+            },
+            padding_obfs: ours_mod_transport_xhttp::PaddingObfs {
+                placement: "query".into(),
+                ..shaped("packet-up").padding_obfs
+            },
+            posts: ours_mod_transport_xhttp::Posts {
+                max_bytes: 3000,
+                ..shaped("packet-up").posts
+            },
             ..shaped("packet-up")
         },
         Config {
-            uplink_http_method: "PUT".into(),
-            session_id_placement: "cookie".into(),
-            x_padding_placement: "header".into(),
+            uplink: ours_mod_transport_xhttp::Uplink {
+                method: "PUT".into(),
+                ..shaped("stream-up").uplink
+            },
+            session: ours_mod_transport_xhttp::Session {
+                placement: "cookie".into(),
+                ..shaped("stream-up").session
+            },
+            padding_obfs: ours_mod_transport_xhttp::PaddingObfs {
+                placement: "header".into(),
+                ..shaped("stream-up").padding_obfs
+            },
             ..shaped("stream-up")
         },
         Config {
-            uplink_http_method: "PATCH".into(),
+            uplink: ours_mod_transport_xhttp::Uplink {
+                method: "PATCH".into(),
+                ..shaped("stream-one").uplink
+            },
             ..shaped("stream-one")
         },
     ];
@@ -656,7 +713,7 @@ async fn placements_methods_and_padding_modes_carry_a_connection() {
                 )
             });
             let request = Request::new(ours_api::Destination::Socket(addr)).with_early(vec![7; 10]);
-            let case = format!("{version} {} {}", options.mode, options.uplink_http_method);
+            let case = format!("{version} {} {}", options.mode, options.uplink.method);
             let c = client
                 .connect_dial(dial().await.unwrap(), request, Arc::clone(&dial))
                 .await
