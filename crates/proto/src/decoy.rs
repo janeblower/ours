@@ -41,7 +41,9 @@ pub async fn answer(stream: Stream, read: Vec<u8>, alpn: &str, clock: &ours_cloc
         h2(stream, deadline, clock).await;
     } else {
         let mut stream = stream;
-        let _ = http(&mut stream, deadline, clock).await;
+        // Writes are timed too: a peer that sends requests and reads none would hold the
+        // connection, and its `max_handshakes` permit, forever.
+        let _ = within(deadline, http(&mut stream, deadline, clock)).await;
         close(stream).await;
     }
 }
