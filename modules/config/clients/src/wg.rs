@@ -192,6 +192,10 @@ pub fn new_client(
     name: &str,
     options: &WireGuardEndpointOptions,
 ) -> Result<(Client, WireGuardPeer), String> {
+    // A line break would end the `# Name =` comment of a config_file and start a section.
+    if name.chars().any(char::is_control) {
+        return Err("name: control characters are not allowed".to_string());
+    }
     if options
         .peers
         .iter()
