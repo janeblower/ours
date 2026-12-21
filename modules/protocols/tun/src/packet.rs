@@ -212,9 +212,20 @@ pub fn echo_reply(packet: &mut [u8], parsed: &Parsed) -> bool {
     true
 }
 
-/// The IP and UDP headers of a datagram from `source` to `destination` carrying `payload`.
-pub fn udp_headers(source: SocketAddr, destination: SocketAddr, payload: &[u8]) -> Vec<u8> {
+/// The IP and UDP headers of a datagram from `source` to `destination` carrying `payload`; none
+/// for a payload no IP datagram holds. An IPv4 one may be fragmented on the way: a reply the
+/// host forwards to a LAN of a smaller MTU is cut there rather than dropped.
+pub fn udp_headers(source: SocketAddr, destination: SocketAddr, payload: &[u8]) -> Option<Vec<u8>> {
+    static ID: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
     let udp_len = 8 + payload.len();
+    let header_len = if source.is_ipv4() && destination.is_ipv4() {
+        20
+    } else {
+        0
+    };
+    if header_len + udp_len > usize::from(u16::MAX) {
+        return None;
+    }
     let mut udp = Vec::with_capacity(8);
     udp.extend_from_slice(&source.port().to_be_bytes());
     udp.extend_from_slice(&destination.port().to_be_bytes());
@@ -222,8 +233,10 @@ pub fn udp_headers(source: SocketAddr, destination: SocketAddr, payload: &[u8]) 
     udp.extend_from_slice(&[0, 0]);
     let (mut header, total) = match (source.ip(), destination.ip()) {
         (IpAddr::V4(from), IpAddr::V4(to)) => {
-            let mut header = vec![0x45, 0, 0, 0, 0, 0, 0x40, 0, 64, UDP, 0, 0];
+            let mut header = vec![0x45, 0, 0, 0, 0, 0, 0, 0, 64, UDP, 0, 0];
             header[2..4].copy_from_slice(&((20 + udp_len) as u16).to_be_bytes());
+            let id = ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            header[4..6].copy_from_slice(&id.to_be_bytes());
             header.extend_from_slice(&from.octets());
             header.extend_from_slice(&to.octets());
             let checksum = !fold(sum(&header, 0));
@@ -248,7 +261,7 @@ pub fn udp_headers(source: SocketAddr, destination: SocketAddr, payload: &[u8]) 
     }
     udp[6..8].copy_from_slice(&checksum.to_be_bytes());
     header.extend_from_slice(&udp);
-    header
+    Some(header)
 }
 
 fn v6(address: IpAddr) -> Ipv6Addr {
@@ -362,13 +375,33 @@ pub mod tests {
     }
 
     #[test]
+    fn a_udp_reply_may_be_fragmented_and_never_overflows() {
+        let (from, to): (SocketAddr, SocketAddr) = (
+            "1.1.1.1:53".parse().unwrap(),
+            "10.0.0.2:5555".parse().unwrap(),
+        );
+        let first = udp_headers(from, to, b"x").unwrap();
+        let second = udp_headers(from, to, b"x").unwrap();
+        assert_eq!(first[6] & 0x40, 0, "DF");
+        assert_ne!(first[4..6], second[4..6], "the same identification twice");
+        assert!(udp_headers(from, to, &vec![0; 65507]).is_some());
+        assert!(udp_headers(from, to, &vec![0; 65508]).is_none());
+        let (from, to): (SocketAddr, SocketAddr) = (
+            "[2001:db8::1]:53".parse().unwrap(),
+            "[fd00::2]:5555".parse().unwrap(),
+        );
+        assert!(udp_headers(from, to, &vec![0; 65527]).is_some());
+        assert!(udp_headers(from, to, &vec![0; 65528]).is_none());
+    }
+
+    #[test]
     fn a_udp_datagram_is_written_whole() {
         for (from, to) in [
             ("1.1.1.1:53", "10.0.0.2:5555"),
             ("[2001:db8::1]:53", "[fd00::2]:5555"),
         ] {
             let (from, to): (SocketAddr, SocketAddr) = (from.parse().unwrap(), to.parse().unwrap());
-            let mut packet = udp_headers(from, to, b"hello");
+            let mut packet = udp_headers(from, to, b"hello").unwrap();
             packet.extend_from_slice(b"hello");
             let parsed = parse(&packet).unwrap();
             assert_eq!(

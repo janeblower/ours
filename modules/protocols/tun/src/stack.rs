@@ -247,7 +247,15 @@ impl ReplySender for Reply {
             ));
         };
         let from = ours_api::session::unmap(*from);
-        let mut datagram = packet::udp_headers(from, to, &packet);
+        let Some(mut datagram) = packet::udp_headers(from, to, &packet) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "a reply of {} bytes is larger than an IP datagram",
+                    packet.len()
+                ),
+            ));
+        };
         datagram.extend_from_slice(&packet);
         queue.write(&datagram);
         Ok(())
