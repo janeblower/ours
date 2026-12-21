@@ -1020,7 +1020,7 @@ fn response<'a>(subject: &Subject<'a>) -> Option<&'a Message> {
 }
 
 /// The domain the domain items look at: of a query its name, of a connection the sniffed
-/// one, else the destination's; lowercased.
+/// one, else the destination's; lowercased, without the final dot of a fully qualified name.
 #[cfg(feature = "rule-domain")]
 fn domain_host<'a>(subject: &Subject<'a>) -> Option<Cow<'a, str>> {
     let host = match subject {
@@ -1031,6 +1031,7 @@ fn domain_host<'a>(subject: &Subject<'a>) -> Option<Cow<'a, str>> {
             (None, Destination::Socket(_)) => return None,
         },
     };
+    let host = host.strip_suffix('.').unwrap_or(host);
     if host.is_empty() {
         return None;
     }

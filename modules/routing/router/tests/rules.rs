@@ -203,6 +203,28 @@ fn suffixes_and_keywords_as_sing_box_reads_them() {
 }
 
 #[test]
+fn a_fully_qualified_name_matches_as_the_name() {
+    let rules = rules(
+        r#"[{"domain": "exact.example", "domain_suffix": "sub.example", "outbound": "a"},
+            {"domain_keyword": "tube", "outbound": "b"},
+            {"domain_regex": "example$", "outbound": "c"}]"#,
+    );
+    assert_eq!(Connection::to("exact.example.:80").route(&rules), to("a"));
+    assert_eq!(Connection::to("sub.example.:80").route(&rules), to("a"));
+    assert_eq!(Connection::to("www.sub.example.:80").route(&rules), to("a"));
+    assert_eq!(
+        Connection::to("198.51.100.1:443")
+            .sniffed("tls", "WWW.Sub.Example.")
+            .route(&rules),
+        to("a"),
+        "sniffed"
+    );
+    assert_eq!(Connection::to("youtube.com.:443").route(&rules), to("b"));
+    assert_eq!(Connection::to("other.example.:443").route(&rules), to("c"));
+    assert_eq!(Connection::to(".:443").route(&rules), Decision::Default);
+}
+
+#[test]
 fn invert_and_logical_rules() {
     let rules = rules(
         r#"[{"port": 443, "invert": true, "outbound": "not443"},
