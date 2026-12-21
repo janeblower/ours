@@ -5,17 +5,24 @@
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::os::fd::{AsFd, OwnedFd};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use ours_api::component::ComponentId;
 use ours_api::dial::Dialer;
 use ours_api::session::unmap;
 use ours_api::shard::Handover;
+use ours_api::stream::{AsyncStream, Splice};
 use ours_api::tls::{Accepted, TlsClient, TlsServer};
 use ours_api::{Destination, Dispatch, Metadata, Network, ShardInfo, Stream};
 use ours_net_sys::SocketOptions;
 use ours_runtime::listen::{self, Binding, Tasks};
+use ours_tls13::KernelStream;
 use ours_transport_api::{ClientTransport, ServerTransport};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
 use tracing::info;
 
 use crate::fallback::Target;
@@ -282,5 +289,156 @@ async fn dial(
         (Some(tls), Stream::Tcp(tcp)) => tls.connect_tcp(tcp, kernel).await,
         (Some(tls), stream) => tls.connect(stream).await,
         (None, stream) => Ok(stream),
+    }
+}
+
+/// The connection under the protocol.
+pub enum Conn {
+    Tcp(TcpStream),
+    /// TLS 1.3 carried on by the TLS module's own stream, in the process or in the kernel.
+    Tls(Box<KernelStream>),
+    /// Older TLS, which only rustls carries, or a stream another outbound produced.
+    Other(Box<dyn AsyncStream>),
+    /// A transport that retains its splice sides and buffered bytes.
+    Transport(Stream),
+}
+
+impl From<Stream> for Conn {
+    fn from(stream: Stream) -> Conn {
+        match stream {
+            Stream::Tcp(tcp) => Conn::Tcp(tcp),
+            Stream::Spliced(stream) => match downcast_tls(stream) {
+                Ok(tls) => Conn::Tls(tls),
+                Err(stream) => Conn::Transport(Stream::Spliced(stream)),
+            },
+            Stream::Boxed(stream) => Conn::Other(stream),
+        }
+    }
+}
+
+/// The TLS 1.3 stream of the TLS module, which the relay, Vision and the kernel reach under.
+fn downcast_tls(stream: Box<dyn Splice>) -> Result<Box<KernelStream>, Box<dyn Splice>> {
+    use std::any::Any;
+
+    if (stream.as_ref() as &dyn Any).is::<KernelStream>() {
+        Ok((stream as Box<dyn Any>)
+            .downcast()
+            .expect("checked the TLS stream type"))
+    } else {
+        Err(stream)
+    }
+}
+
+impl Conn {
+    pub fn into_stream(self) -> Stream {
+        match self {
+            Conn::Tcp(tcp) => Stream::Tcp(tcp),
+            Conn::Tls(tls) => Stream::Spliced(tls),
+            Conn::Other(other) => Stream::Boxed(other),
+            Conn::Transport(stream) => stream,
+        }
+    }
+
+    /// The TCP connection under it, if it is reachable: not under a transport or older TLS.
+    pub fn tcp(&self) -> Option<&TcpStream> {
+        match self {
+            Conn::Tcp(tcp) => Some(tcp),
+            Conn::Tls(tls) => Some(tls.get_ref()),
+            Conn::Other(_) | Conn::Transport(_) => None,
+        }
+    }
+
+    /// A duplicate of the socket under the connection, for TCP Brutal.
+    pub fn socket(&self) -> Option<OwnedFd> {
+        self.tcp()?.as_fd().try_clone_to_owned().ok()
+    }
+
+    /// What was read off the connection and not returned yet.
+    pub fn take_pending(&mut self) -> Vec<u8> {
+        match self {
+            Conn::Tls(tls) => tls.take_pending(),
+            Conn::Transport(stream) => stream.take_read_pending(),
+            Conn::Tcp(_) | Conn::Other(_) => Vec::new(),
+        }
+    }
+
+    /// Ends a connection the inbound refuses, of which `read` was read: what a web server
+    /// answers, then close_notify and FIN; a transport's stream closes as the transport closes
+    /// one. `alpn` is what TLS agreed on; the answer is dated by `clock`.
+    pub async fn refuse(self, read: Vec<u8>, alpn: &str, clock: &ours_clock::Clock) {
+        match self {
+            Conn::Transport(stream) => crate::decoy::close(stream).await,
+            conn => crate::decoy::answer(conn.into_stream(), read, alpn, clock).await,
+        }
+    }
+}
+
+impl AsyncRead for Conn {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Conn::Tcp(tcp) => Pin::new(tcp).poll_read(cx, buf),
+            Conn::Tls(tls) => Pin::new(tls.as_mut()).poll_read(cx, buf),
+            Conn::Other(other) => Pin::new(other.as_mut()).poll_read(cx, buf),
+            Conn::Transport(stream) => Pin::new(stream).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Conn {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Conn::Tcp(tcp) => Pin::new(tcp).poll_write(cx, buf),
+            Conn::Tls(tls) => Pin::new(tls.as_mut()).poll_write(cx, buf),
+            Conn::Other(other) => Pin::new(other.as_mut()).poll_write(cx, buf),
+            Conn::Transport(stream) => Pin::new(stream).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Conn::Tcp(tcp) => Pin::new(tcp).poll_write_vectored(cx, bufs),
+            Conn::Tls(tls) => Pin::new(tls.as_mut()).poll_write_vectored(cx, bufs),
+            Conn::Other(other) => Pin::new(other.as_mut()).poll_write_vectored(cx, bufs),
+            Conn::Transport(stream) => Pin::new(stream).poll_write_vectored(cx, bufs),
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        match self {
+            Conn::Tcp(tcp) => tcp.is_write_vectored(),
+            Conn::Tls(tls) => tls.is_write_vectored(),
+            Conn::Other(other) => other.is_write_vectored(),
+            Conn::Transport(stream) => stream.is_write_vectored(),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Conn::Tcp(tcp) => Pin::new(tcp).poll_flush(cx),
+            Conn::Tls(tls) => Pin::new(tls.as_mut()).poll_flush(cx),
+            Conn::Other(other) => Pin::new(other.as_mut()).poll_flush(cx),
+            Conn::Transport(stream) => Pin::new(stream).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Conn::Tcp(tcp) => Pin::new(tcp).poll_shutdown(cx),
+            Conn::Tls(tls) => Pin::new(tls.as_mut()).poll_shutdown(cx),
+            Conn::Other(other) => Pin::new(other.as_mut()).poll_shutdown(cx),
+            Conn::Transport(stream) => Pin::new(stream).poll_shutdown(cx),
+        }
     }
 }

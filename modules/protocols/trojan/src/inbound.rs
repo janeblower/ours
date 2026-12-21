@@ -19,7 +19,7 @@ use ours_runtime::listen;
 use tokio::net::TcpStream;
 use tracing::info;
 
-use crate::conn::{Conn, read_request_after, read_some};
+use crate::conn::{Conn, into_stream, read_request_after, read_some};
 use crate::protocol::{COMMAND_TCP, COMMAND_UDP, KEY_LENGTH, Key, Request};
 use crate::replay::ReplayFilter;
 use crate::udp;
@@ -375,7 +375,7 @@ async fn serve_protocol(mut conn: Conn, peer: Peer, shared: Arc<Shared>) -> io::
             shared
                 .front
                 .fallback(&*shared.dispatcher, &peer, target, first, |prefix| {
-                    conn.into_stream(prefix)
+                    into_stream(conn, prefix)
                 });
             Ok(())
         }
@@ -465,11 +465,11 @@ async fn route(
                 udp_timeout: shared.udp_timeout,
             };
             return config
-                .serve(Box::new(conn.into_stream(pending)), socket, route)
+                .serve(Box::new(into_stream(conn, pending)), socket, route)
                 .await;
         }
         COMMAND_TCP => {
-            let stream = conn.into_stream(pending);
+            let stream = into_stream(conn, pending);
             info!(
                 "{}: [{label}] inbound connection to {destination}",
                 shared.front.name
@@ -497,7 +497,7 @@ async fn route(
                 source,
                 udp_timeout: shared.udp_timeout,
             };
-            return crate::mux::serve(server, conn.into_stream(pending), router).await;
+            return crate::mux::serve(server, into_stream(conn, pending), router).await;
         }
         command => {
             return Err(crate::protocol::invalid(format!(

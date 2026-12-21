@@ -174,7 +174,7 @@ impl Outbound for TrojanOutbound {
             let mut conn = self.connect(metadata).await?;
             let request = self.request(COMMAND_TCP, metadata.destination.clone());
             tokio::io::AsyncWriteExt::write_all(&mut conn, &request.encode()).await?;
-            Ok(conn.into_stream(Vec::new()))
+            Ok(conn.into_stream())
         })
     }
 

@@ -388,13 +388,12 @@ async fn serve_protocol(mut conn: Conn, peer: Peer, shared: Arc<Shared>) -> io::
         .tls
         .as_ref()
         .map_or((false, false), |tls| tls.kernel());
-    let conn = match conn {
-        Conn::Tls(mut stream) if (tx || rx) && !vision => {
-            std::future::poll_fn(|cx| stream.poll_kernel(cx, tx, rx)).await?;
-            Conn::Tls(stream)
-        }
-        conn => conn,
-    };
+    if (tx || rx)
+        && !vision
+        && let Some(tls) = conn.tls_mut()
+    {
+        std::future::poll_fn(|cx| tls.poll_kernel(cx, tx, rx)).await?;
+    }
     #[cfg(feature = "mux")]
     let socket = shared
         .multiplex
@@ -490,16 +489,15 @@ async fn serve_protocol(mut conn: Conn, peer: Peer, shared: Arc<Shared>) -> io::
     Ok(())
 }
 
-/// The socket under the connection, for TCP Brutal; none under a transport or old TLS.
+/// The socket under the connection, for TCP Brutal; none under a transport, old TLS or
+/// encryption.
 #[cfg(feature = "mux")]
 fn brutal_socket(conn: &Conn) -> Option<std::os::fd::OwnedFd> {
-    use std::os::fd::AsFd;
-    let socket = match conn {
-        Conn::Tcp(tcp) => tcp,
-        Conn::Tls(tls) => tls.get_ref(),
-        _ => return None,
-    };
-    socket.as_fd().try_clone_to_owned().ok()
+    match conn {
+        Conn::Plain(conn) => conn.socket(),
+        #[cfg(feature = "vlessenc")]
+        Conn::Encrypted(_) => None,
+    }
 }
 
 fn metadata(
