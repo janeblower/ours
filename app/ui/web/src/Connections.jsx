@@ -251,6 +251,7 @@ export function Connections() {
   });
   const shown = createMemo(() => rows().slice(0, limit()));
   const selected = createMemo(() => selectedConn.get() && snap.get().connections.find(c => c.id === selectedConn.get()));
+  createEffect(() => snap.get(), reveal);
   const by = key => () => setSort(s => ({ key, dir: s.key === key ? -s.dir : key === 'destination' || key === 'route' ? 1 : -1 }));
   const aria = key => sort().key === key ? (sort().dir > 0 ? 'ascending' : 'descending') : undefined;
   const Th = props => <th scope="col" class={props.class} aria-sort={aria(props.k)}><button type="button" class="sort" data-sort={props.k} onClick={by(props.k)}>{props.children}</button></th>;
@@ -298,10 +299,20 @@ export function Connections() {
   );
 }
 
+// The list may come only after the page opens, so the filters are checked once it has the
+// connection.
+let revealing = null;
+function reveal() {
+  if (revealing !== selectedConn.get()) revealing = null;
+  const c = revealing && snap.get()?.connections.find(c => c.id === revealing);
+  if (!c) return;
+  revealing = null;
+  if (hiddenBy(filters(), c)) setFilters({ off: [], failed: false });
+}
 export function showConnection(id) {
   setConnFilter(''); setConnMode('all');
-  const c = snap.get()?.connections.find(c => c.id === id);
-  if (c && hiddenBy(filters(), c)) setFilters({ off: [], failed: false });
   selectedConn.set(id);
+  revealing = id;
+  reveal();
   tab('connections');
 }
