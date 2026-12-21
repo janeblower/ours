@@ -4,6 +4,7 @@
 
 use std::io::{self, Read};
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 use rustls::SignatureScheme;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -558,28 +559,23 @@ fn agree(hello: &mut Hello, share: Option<(u16, Vec<u8>)>) -> Result<Vec<u8>, Fa
         .ok_or_else(|| fail(Alert::IllegalParameter, "invalid server key share"))
 }
 
+/// A secret of the key schedule, and the client's and server's traffic secrets made from it.
+pub(crate) type Stage = (Zeroizing<Vec<u8>>, Vec<u8>, Vec<u8>);
+
 /// The handshake secret and the client's and server's handshake traffic secrets.
-pub(crate) fn handshake_secrets(
-    hash: Hash,
-    shared: &[u8],
-    transcript: &[u8],
-) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+pub(crate) fn handshake_secrets(hash: Hash, shared: &[u8], transcript: &[u8]) -> Stage {
     let early = hash.extract(&[], &vec![0; hash.len()]);
     let derived = hash.derive_secret(&early, "derived", &hash.hash(&[]));
-    let handshake_secret = hash.extract(&derived, shared);
+    let handshake_secret = Zeroizing::new(hash.extract(&derived, shared));
     let client = hash.derive_secret(&handshake_secret, "c hs traffic", transcript);
     let server = hash.derive_secret(&handshake_secret, "s hs traffic", transcript);
     (handshake_secret, client, server)
 }
 
 /// The master secret and the client's and server's application traffic secrets.
-pub(crate) fn application_secrets(
-    hash: Hash,
-    handshake_secret: &[u8],
-    transcript: &[u8],
-) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+pub(crate) fn application_secrets(hash: Hash, handshake_secret: &[u8], transcript: &[u8]) -> Stage {
     let derived = hash.derive_secret(handshake_secret, "derived", &hash.hash(&[]));
-    let master = hash.extract(&derived, &vec![0; hash.len()]);
+    let master = Zeroizing::new(hash.extract(&derived, &vec![0; hash.len()]));
     let client = hash.derive_secret(&master, "c ap traffic", transcript);
     let server = hash.derive_secret(&master, "s ap traffic", transcript);
     (master, client, server)

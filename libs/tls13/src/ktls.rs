@@ -329,7 +329,9 @@ struct Handover {
 /// connections that are handed to the kernel. A secret is only ever used for the direction
 /// whose keys it derives, so the log needs no other association.
 #[derive(Debug, Default)]
-pub struct Secrets(Mutex<std::collections::VecDeque<(std::time::Instant, Vec<u8>)>>);
+pub struct Secrets(
+    Mutex<std::collections::VecDeque<(std::time::Instant, zeroize::Zeroizing<Vec<u8>>)>>,
+);
 
 /// How long a logged secret waits for its connection. Most never get one: every handshake
 /// abandoned after the server's Finished, and every connection that stays in rustls, logs its
@@ -348,7 +350,9 @@ impl Secrets {
         let index = logged
             .iter()
             .rposition(|(_, secret)| keys.derives(secret))?;
-        logged.remove(index).map(|(_, secret)| secret)
+        logged
+            .remove(index)
+            .map(|(_, mut secret)| std::mem::take(&mut *secret))
     }
 
     /// Logs `secret` at `now`, forgetting those past [`SECRET_AGE`]; [`MAX_SECRETS`] bounds what
@@ -364,7 +368,7 @@ impl Secrets {
         if logged.len() >= MAX_SECRETS {
             logged.pop_front();
         }
-        logged.push_back((now, secret.to_vec()));
+        logged.push_back((now, secret.to_vec().into()));
     }
 
     /// How many logged secrets wait for their connection.
