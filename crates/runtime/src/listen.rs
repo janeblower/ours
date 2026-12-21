@@ -331,14 +331,14 @@ pub fn refused(name: &str, source: SocketAddr, error: &dyn std::fmt::Display) {
     /// Per inbound: when the last line was logged at info, and how many were refused since.
     type Refused = HashMap<Box<str>, (Instant, u64)>;
     static REFUSED: LazyLock<Mutex<Refused>> = LazyLock::new(Default::default);
-    debug!("{name}: process connection from {source}: {error}");
-    let tag = name
-        .rsplit_once('[')
-        .map_or(name, |(_, tag)| tag.trim_end_matches(']'));
-    ours_metrics::add("inbound_refused", tag, 1);
+    ours_metrics::add("inbound_refused", tag_of(name), 1);
     let mut refused = lock(&REFUSED);
     let since = match refused.get_mut(name) {
-        Some((logged, since)) if logged.elapsed() < EVERY => return *since += 1,
+        Some((logged, since)) if logged.elapsed() < EVERY => {
+            *since += 1;
+            drop(refused);
+            return debug!("{name}: process connection from {source}: {error}");
+        }
         Some((_, since)) => *since,
         None => 0,
     };
@@ -350,6 +350,12 @@ pub fn refused(name: &str, source: SocketAddr, error: &dyn std::fmt::Display) {
             "{name}: process connection from {source}: {error} ({since} more refused since the last such line; debug logs each)"
         ),
     }
+}
+
+/// The tag in `inbound/<type>[<tag>]`; a type has no brackets, a tag may.
+fn tag_of(name: &str) -> &str {
+    name.split_once('[')
+        .map_or(name, |(_, tag)| tag.strip_suffix(']').unwrap_or(tag))
 }
 
 /// The failures of one accept loop so far.
@@ -399,6 +405,12 @@ mod tests {
     use super::*;
     use ours_api::component::ComponentKind;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn a_tag_with_brackets_is_counted_whole() {
+        assert_eq!(tag_of("inbound/socks[a[b]]"), "a[b]");
+        assert_eq!(tag_of("inbound/vless[in]"), "in");
+    }
 
     fn shard(owned: bool) -> ShardInfo {
         ShardInfo {
