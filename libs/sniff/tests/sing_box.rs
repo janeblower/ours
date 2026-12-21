@@ -92,6 +92,21 @@ fn quic_hello_over_several_packets() {
 }
 
 #[test]
+fn quic_crypto_data_that_never_ends_is_refused() {
+    let mut state = PacketState::default();
+    let mut sniffed = Sniffed::default();
+    let packet = hex(QUIC_CHROME_NEW[0]);
+    let refused = (0..1000).position(|_| {
+        ours_sniff::packet(&packet, &[Sniffer::Quic], &mut state, &mut sniffed)
+            != Err(Error::NeedMoreData)
+    });
+    assert!(
+        refused.is_some_and(|at| at < 100),
+        "refused after {refused:?} packets"
+    );
+}
+
+#[test]
 fn quic_clients() {
     for (packets, client) in [
         (QUIC_UQUIC_CHROME115, "chromium"),
