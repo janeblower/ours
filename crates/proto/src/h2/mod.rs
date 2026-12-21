@@ -568,17 +568,41 @@ impl Client {
             "www.example.com".into()
         };
         let host = self.options.host(fallback);
-        let mut head = ours_h2::Fields::new()
-            .with(":method", self.options.method())
-            .with(":scheme", "https")
-            .with(":authority", &host)
-            .with(":path", &self.options.target);
-        for (name, value) in &self.options.headers {
-            if !["host", "connection", "transfer-encoding", "content-length"]
-                .contains(&name.as_str())
-            {
-                head.push(name.as_str().as_bytes(), value.as_bytes());
-            }
+        let scheme = if self.setup.tls { "https" } else { "http" };
+        let (mut head, order): (_, &[&str]) = if self.options.grpc {
+            // grpc-go's order (`createHeaderFields`), as the `user-agent` claims to be it.
+            let head = ours_h2::Fields::new()
+                .with(":method", self.options.method())
+                .with(":scheme", scheme)
+                .with(":path", &self.options.target)
+                .with(":authority", &host);
+            (head, &["content-type", "user-agent", "te"])
+        } else {
+            // Go's `x/net/http2`, which sing-box's HTTP transport sends with.
+            let head = ours_h2::Fields::new()
+                .with(":authority", &host)
+                .with(":method", self.options.method())
+                .with(":path", &self.options.target)
+                .with(":scheme", scheme);
+            (head, &[])
+        };
+        let mut headers: Vec<_> = self
+            .options
+            .headers
+            .iter()
+            .filter(|(name, _)| {
+                !["host", "connection", "transfer-encoding", "content-length"]
+                    .contains(&name.as_str())
+            })
+            .collect();
+        headers.sort_by_key(|(name, _)| {
+            order
+                .iter()
+                .position(|first| *first == name.as_str())
+                .unwrap_or(order.len())
+        });
+        for (name, value) in headers {
+            head.push(name.as_str().as_bytes(), value.as_bytes());
         }
         let (response, send) = session.sender.send_request(&head, false)?;
         let active = session.activity.open();
