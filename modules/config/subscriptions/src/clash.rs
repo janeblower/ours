@@ -323,11 +323,10 @@ fn base(kind: &'static str, proxy: &Value) -> Result<Outbound, String> {
     } else {
         detour
     };
+    // `interface-name` and `routing-mark` are the host's routing, not the provider's to set.
     let mut outbound = Outbound::new(kind, &server, port).dial(|dial| {
-        dial.string("interface", &string(proxy, "interface-name"))
-            .flag("tcp_fast_open", flag(proxy, "tfo"))
+        dial.flag("tcp_fast_open", flag(proxy, "tfo"))
             .flag("tcp_multi_path", flag(proxy, "mptcp"))
-            .number("fwmark", number(proxy, "routing-mark"))
     });
     outbound.detour = detour;
     Ok(outbound)
@@ -374,7 +373,6 @@ fn tls(proxy: &Value, always: bool) -> Option<Object> {
         .string("sni", &name)
         .flag("insecure", flag(proxy, "skip-cert-verify"))
         .strings("alpn", &strings(proxy, "alpn"))
-        .string("certificate_path", &string(proxy, "ca"))
         .strings("certificate", &lines(&string(proxy, "ca-str")));
     let reality = get(proxy, "reality-opts").filter(|reality| is_set(Some(reality)));
     let utls = common::utls(&string(proxy, "client-fingerprint"), "", reality.is_some())
@@ -411,17 +409,14 @@ fn tls(proxy: &Value, always: bool) -> Option<Object> {
         }
         tls = tls.block("ech", Some(options));
     }
+    // Paths (`ca` and a certificate or key without PEM) would have ours read local files
+    // the provider names, so only inline PEM is taken.
     let mut client = Object::new();
-    for (field, inline, path) in [
-        ("certificate", "certificate", "certificate_path"),
-        ("private-key", "key", "key_path"),
-    ] {
+    for (field, inline) in [("certificate", "certificate"), ("private-key", "key")] {
         let value = string(proxy, field);
-        client = if value.starts_with("-----BEGIN ") {
-            client.strings(inline, &lines(&value))
-        } else {
-            client.string(path, &value)
-        };
+        if value.starts_with("-----BEGIN ") {
+            client = client.strings(inline, &lines(&value));
+        }
     }
     if !client.is_empty() {
         tls = tls.block("client", Some(client));
