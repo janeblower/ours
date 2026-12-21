@@ -33,8 +33,8 @@ await until('!busy&&!refreshing');await check('form updates draft without applyi
 await evaluate('setSource($("source").value+"\\nreload:\\n  connections: keep\\n");$("preview").click()');
 await until('!busy&&!refreshing');await check('preview required after editing','!$("apply").disabled && $("preview-result").textContent.includes("сохранить")');
 await evaluate('$("apply").click()');await until('!busy&&!refreshing');await check('apply updates active revision','state.config.outbounds[0].rank.manual.default==="B" && !$("rollback").disabled');
-await evaluate('const originalConfirm=window.confirm;window.confirm=()=>true;$("rollback").click();window.confirm=originalConfirm');await until('!busy&&!refreshing');await check('rollback restores previous config','state.config.outbounds[0].rank.manual.default==="A"');
 await evaluate('$("save").click()');await until('!busy&&!refreshing');await check('save reaches persisted state','state.saved && off("save")');
+await evaluate('const originalConfirm=window.confirm;window.confirm=()=>true;$("rollback").click();window.confirm=originalConfirm');await until('!busy&&!refreshing');await check('rollback restores previous config','state.config.outbounds[0].rank.manual.default==="A"');
 await evaluate('setSource("{bad");$("preview").click()');await until('!busy&&!refreshing');await check('validation error prevents apply','!$("preview-result").hidden && $("preview-result").querySelector(".bad") && off("apply")');
 await evaluate('setSource(state.source);clearPreview()');
 await evaluate('tab("overview");$("destination").value="www.example.org:443";$("route-form").requestSubmit()');await until('!busy&&!refreshing');await check('route simulator explains matching rule','$("route-result").textContent.includes("B") && $("route-result").textContent.includes("совпало")');
