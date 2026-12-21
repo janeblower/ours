@@ -375,6 +375,15 @@ async fn relay(
         .map(|_| ())
 }
 
+/// Gives a client that is not this protocol's to the handshake server, from its hello on.
+async fn hand_over(client: Io, hello: &[u8], mut server: Io, from_client: Frames) -> Served {
+    server.write_all(hello).await?;
+    listen::handshake_done();
+    relay(client, &[], server, &from_client.into_rest())
+        .await
+        .map(|()| None)
+}
+
 fn prefixed(conn: Io, read: Vec<u8>) -> Io {
     if read.is_empty() {
         conn
@@ -388,7 +397,7 @@ type Served = io::Result<Option<(Io, Option<Arc<str>>)>>;
 /// Version 1: the handshake is over, in each direction, with the record after the first
 /// ChangeCipherSpec, which is TLS 1.2's Finished.
 async fn v1(client: Io, source: SocketAddr, settings: &Settings, targets: &Targets) -> Served {
-    let server = dial(&targets.default, None, source, settings).await?;
+    let server = listen::handshake(dial(&targets.default, None, source, settings)).await?;
     let (mut client_read, mut client_write) = tokio::io::split(client);
     let (mut server_read, mut server_write) = tokio::io::split(server);
     let (mut from_client, mut from_server) = (Frames::default(), Frames::default());
@@ -407,20 +416,25 @@ async fn v1(client: Io, source: SocketAddr, settings: &Settings, targets: &Targe
         state.1 = state.0;
         Ok(())
     }
-    while !(client_state.1 && server_state.1) {
-        tokio::select! {
-            frame = from_client.next(&mut client_read), if !client_state.1 => {
-                let frame = frame?;
-                server_write.write_all(&frame).await?;
-                step(&frame, &mut client_state)?;
-            }
-            frame = from_server.next(&mut server_read), if !server_state.1 => {
-                let frame = frame?;
-                client_write.write_all(&frame).await?;
-                step(&frame, &mut server_state)?;
+    listen::handshake(async {
+        while !(client_state.1 && server_state.1) {
+            tokio::select! {
+                frame = from_client.next(&mut client_read), if !client_state.1 => {
+                    let frame = frame?;
+                    server_write.write_all(&frame).await?;
+                    step(&frame, &mut client_state)?;
+                }
+                frame = from_server.next(&mut server_read), if !server_state.1 => {
+                    let frame = frame?;
+                    client_write.write_all(&frame).await?;
+                    step(&frame, &mut server_state)?;
+                }
             }
         }
-    }
+        Ok(())
+    })
+    .await?;
+    listen::handshake_done();
     Ok(Some((
         prefixed(client_read.unsplit(client_write), from_client.into_rest()),
         None,
@@ -432,21 +446,22 @@ async fn v2(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
     let hello = listen::handshake(from_client.next(&mut client))
         .await
         .map_err(|error| context(error, "read client handshake"))?;
-    listen::handshake_done();
     let target = server_name(&hello)
         .ok()
         .and_then(|name| targets.by_name.get(&name))
         .unwrap_or(&targets.default);
-    let mut server = dial(target, None, source, settings).await?;
+    let mut server = listen::handshake(dial(target, None, source, settings)).await?;
     server.write_all(&hello).await?;
     let mut relayed = Relayed::new(&settings.password);
     let mut unproven = 0;
-    let request = {
+    // Timed until the client proves itself or is handed over: once the handshake server is
+    // done, nothing else would end a client that stays silent.
+    let request = listen::handshake(async {
         let (mut client_read, mut client_write) = tokio::io::split(&mut client);
         let (mut server_read, mut server_write) = tokio::io::split(&mut server);
         let mut chunk = vec![0u8; 16 * 1024];
         let mut server_open = true;
-        loop {
+        let request = loop {
             tokio::select! {
                 read = server_read.read(&mut chunk), if server_open => {
                     let read = read?;
@@ -469,8 +484,11 @@ async fn v2(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
                     }
                 }
             }
-        }
-    };
+        };
+        Ok(request)
+    })
+    .await?;
+    listen::handshake_done();
     match request {
         Some(request) => Ok(Some((
             Box::new(ShadowStream::new(
@@ -498,8 +516,12 @@ async fn v3(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
     let hello = listen::handshake(from_client.next(&mut client))
         .await
         .map_err(|error| context(error, "read client handshake"))?;
-    listen::handshake_done();
-    let name = server_name(&hello).map_err(|error| context(error, "extract server name"))?;
+    // A hello without a name is not a client's: a real server would answer it, so the default
+    // handshake server does.
+    let Ok(name) = server_name(&hello) else {
+        let server = listen::handshake(dial(&targets.default, None, source, settings)).await?;
+        return hand_over(client, &hello, server, from_client).await;
+    };
     let custom = targets.by_name.get(&name);
     let target = custom.unwrap_or(&targets.default);
     // With a wildcard the client's own name is the server to shake hands with.
@@ -518,26 +540,22 @@ async fn v3(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
                 "inbound/{TYPE}[{}]: client hello verify failed: {error}",
                 settings.tag
             );
-            let mut server = match settings.wildcard == WildcardSNI::All || custom.is_some() {
-                true => dial(target, named, source, settings).await?,
-                false => dial(&targets.default, None, source, settings).await?,
+            let server = match settings.wildcard == WildcardSNI::All || custom.is_some() {
+                true => listen::handshake(dial(target, named, source, settings)).await?,
+                false => listen::handshake(dial(&targets.default, None, source, settings)).await?,
             };
-            server.write_all(&hello).await?;
-            return relay(client, &[], server, &from_client.into_rest())
-                .await
-                .map(|()| None);
+            return hand_over(client, &hello, server, from_client).await;
         }
     };
     let password = &user.1;
 
-    let mut server = dial(target, named, source, settings).await?;
+    let mut server = listen::handshake(dial(target, named, source, settings)).await?;
     server
         .write_all(&hello)
         .await
         .map_err(|error| context(error, "write client handshake"))?;
     let mut from_server = Frames::default();
-    let server_hello = from_server
-        .next(&mut server)
+    let server_hello = listen::handshake(from_server.next(&mut server))
         .await
         .map_err(|error| context(error, "read server handshake"))?;
     client
@@ -556,6 +574,7 @@ async fn v3(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
                 "inbound/{TYPE}[{}]: {why}, will copy bidirectional",
                 settings.tag
             );
+            listen::handshake_done();
             return relay(
                 client,
                 &from_server.into_rest(),
@@ -571,10 +590,10 @@ async fn v3(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
     hmac_write.update(&random);
     let write_key = kdf(password, &random);
     let (hmac_add, hmac_client) = chains(password, &random, false);
-    let (first, hmac_verify) = {
+    let (first, hmac_verify) = listen::handshake(async {
         let (mut client_read, mut client_write) = tokio::io::split(&mut client);
         let (mut server_read, mut server_write) = tokio::io::split(&mut server);
-        loop {
+        let proven = loop {
             tokio::select! {
                 frame = from_client.next(&mut client_read) => {
                     let frame = frame.map_err(|error| context(error, "handshake relay: read client record"))?;
@@ -596,8 +615,11 @@ async fn v3(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
                     client_write.write_all(&frame).await.map_err(|error| context(error, "handshake relay: write server frame"))?;
                 }
             }
-        }
-    };
+        };
+        Ok(proven)
+    })
+    .await?;
+    listen::handshake_done();
     drop(server);
     let conn = VerifiedStream::new(
         client,
