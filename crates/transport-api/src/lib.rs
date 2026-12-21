@@ -113,7 +113,7 @@
 //! [`Setup`] for one outbound or inbound, and stores neither the server address (it comes with
 //! each [`Request`]) nor TLS (the caller has it).
 //!
-//! ## `ws` — `V2RayWebsocketOptions`
+//! ## `ws` — `ours_mod_transport_ws::options::Config`
 //!
 //! WebSocket over HTTP/1.1 (`transport/v2raywebsocket`), implemented by `ours-mod-transport-ws`.
 //!
@@ -140,7 +140,7 @@
 //! options read above, and the early-data rule. `max_early_data` is the client's limit; the
 //! server decodes whatever the request carries.
 //!
-//! ## `httpupgrade` — `V2RayHTTPUpgradeOptions`
+//! ## `httpupgrade` — `ours_mod_transport_httpupgrade::Config`
 //!
 //! An upgrade request whose only job is to be an upgrade request (`transport/v2rayhttpupgrade`),
 //! implemented by `ours-mod-transport-httpupgrade`.
@@ -161,7 +161,7 @@
 //! may be a [`Stream::Spliced`] whose sides splice once the handshake is done, as sing-box's
 //! `ReaderReplaceable`/`WriterReplaceable` allow.
 //!
-//! ## `http` (obfs) — `V2RayHTTPOptions`
+//! ## `http` (obfs) — `ours_proto::h2::Config`
 //!
 //! HTTP/1.1 or HTTP/2 camouflage (`transport/v2rayhttp`), implemented by `ours-mod-transport-http`.
 //!
@@ -186,7 +186,7 @@
 //! `Stream` a transport returns owns the session or driver it depends on, so a stream that
 //! outlives `connect` keeps the h2 connection alive (see [`Connection`]).
 //!
-//! ## `grpc` — `V2RayGRPCOptions`
+//! ## `grpc` — `ours_mod_transport_grpc::Config`
 //!
 //! gRPC's framing without gRPC's services (`transport/v2raygrpclite`), implemented by
 //! `ours-mod-transport-grpc`.
@@ -754,7 +754,6 @@ fn unwrap_brackets(address: &str) -> &str {
 }
 
 pub mod mock;
-pub mod options;
 pub mod variant;
 
 pub use mock::Identity;

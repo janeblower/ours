@@ -32,15 +32,6 @@ pub fn build(
     blocks: &ours_api::config::Blocks,
     cx: &Context<'_>,
 ) -> Result<Arc<dyn Outbound>, String> {
-    if options
-        .transport
-        .as_ref()
-        .is_some_and(|transport| !transport.type_name.is_empty())
-    {
-        return Err(
-            "transport: set it in the native configuration's `transport` block".to_string(),
-        );
-    }
     if options.password.is_empty() {
         return Err("password is required".to_string());
     }

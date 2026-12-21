@@ -38,7 +38,6 @@ module, which only owns the point and the transport over QUIC
   with a `QuicServe` per connection, `close`). `L` is the inbound's listen options
   (`ours_config::options::ListenOptions`): the contract does not name them, the module and the
   protocol both do.
-- `options.rs` — the `V2Ray*Options` of the sing-box form of the `transport` field.
 - `mock.rs` — `Identity`: a transport that changes nothing (for the tests of protocols and of
   the interface itself).
 

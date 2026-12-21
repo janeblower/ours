@@ -20,9 +20,9 @@ pub const MODULE: ours_api::Module = ours_api::Module {
         ours_api::Provide::Schema {
             name: "transport.http",
             schema: |_| {
-                ours_config::schema::block(ours_config::schema::fields_of::<
-                    ours_transport_api::options::V2RayHTTPOptions,
-                >(&[]))
+                ours_config::schema::block(
+                    ours_config::schema::fields_of::<ours_proto::h2::Config>(&[]),
+                )
             },
         },
     ],

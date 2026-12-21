@@ -67,13 +67,6 @@ fn vless_ws(extra: &str) -> String {
 fn a_transport_is_decoded_by_its_module() {
     let options = load_text(&vless_ws("")).unwrap();
     let (_, blocks) = &options.outbounds[0];
-    let vless = blocks
-        .protocol::<common::option::VLESSOutboundOptions>()
-        .unwrap();
-    assert!(
-        vless.transport.is_none(),
-        "not laid out as sing-box options"
-    );
     let transport = ours_json::to_string_pretty(blocks.canonical_of("transport").unwrap());
     assert!(
         transport

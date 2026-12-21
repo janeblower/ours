@@ -36,15 +36,6 @@ pub fn build(
     blocks: &ours_api::config::Blocks,
     cx: &Context<'_>,
 ) -> Result<Arc<dyn Outbound>, String> {
-    if options
-        .transport
-        .as_ref()
-        .is_some_and(|transport| !transport.type_name.is_empty())
-    {
-        return Err(
-            "transport: set it in the native configuration's `transport` block".to_string(),
-        );
-    }
     #[cfg(not(feature = "vlessenc"))]
     crate::check_encryption(&options.encryption.key)?;
     if options

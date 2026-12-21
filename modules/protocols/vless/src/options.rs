@@ -4,7 +4,6 @@ use ours_config::options::{
     ServerOptions,
 };
 use ours_json::{Node, Value};
-use ours_transport_api::options::V2RayTransportOptions;
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct VLESSInboundOptions {
@@ -13,7 +12,6 @@ pub struct VLESSInboundOptions {
     pub listen: ListenOptions,
     pub users: Vec<VLESSUser>,
     pub multiplex: Option<InboundMultiplexOptions>,
-    pub transport: Option<V2RayTransportOptions>,
     /// Ours: Xray's `fallbacks`, by server name, ALPN and path.
     pub fallbacks: Vec<ours_proto::fallback::FallbackOptions>,
 }
@@ -38,7 +36,6 @@ pub struct VLESSOutboundOptions {
     pub flow: String,
     pub network: NetworkList,
     pub multiplex: Option<OutboundMultiplexOptions>,
-    pub transport: Option<V2RayTransportOptions>,
     pub packet_encoding: Option<String>,
 }
 

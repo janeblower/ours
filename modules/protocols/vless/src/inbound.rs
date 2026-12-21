@@ -87,15 +87,6 @@ pub fn build(
     blocks: &ours_api::config::Blocks,
     services: &ours_api::Services,
 ) -> Result<Arc<dyn Inbound>, String> {
-    if options
-        .transport
-        .as_ref()
-        .is_some_and(|transport| !transport.type_name.is_empty())
-    {
-        return Err(
-            "transport: set it in the native configuration's `transport` block".to_string(),
-        );
-    }
     let listen = &options.listen;
     if options
         .multiplex
