@@ -112,15 +112,26 @@ c = max(json.load(sys.stdin)["connections"], key=lambda c: int(c["id"]))
 print(time.gmtime(c["started_ms"] / 1000).tm_year)'
 }
 check "the ntp offset moves the instance's time" 2030 "$(year)"
-before=$(date +%s)
+# A time service would step the clock back at once, and the check would see nothing.
+synced=""
+for unit in systemd-timesyncd chrony chronyd ntp ntpsec; do
+	if systemctl is-active --quiet "$unit" 2>/dev/null; then
+		systemctl stop "$unit"
+		synced="$synced $unit"
+	fi
+done
+seconds_up() { cut -d. -f1 /proc/uptime; }
+before=$(date +%s) since=$(seconds_up)
+year_now=$(date -u +%Y)
 date -s "@$((before + 31536000))" >/dev/null
+check "the system clock is a year ahead" "$((year_now + 1))" "$(date -u +%Y)"
 stepped=$(year)
-date -s "@$(($(date +%s) - 31536000))" >/dev/null
+# Back to where it would be, by the monotonic time gone since.
+date -s "@$((before + $(seconds_up) - since))" >/dev/null
+for unit in $synced; do systemctl start "$unit"; done
 check "a year's step of the system clock does not move it" 2030 "$stepped"
 kill "$ours"
 wait "$ours" 2>/dev/null || true
-# Whatever keeps the host's time takes it back from here.
-systemctl restart systemd-timesyncd 2>/dev/null || chronyc makestep >/dev/null 2>&1 || true
 
 echo "the systemd unit, confined"
 if [ -d /run/systemd/system ]; then
