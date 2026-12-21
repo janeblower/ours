@@ -69,15 +69,23 @@ pub fn hook_panics() {
             thread.name().unwrap_or("<unnamed>"),
             crate::cli::build()
         );
-        match backtrace.status() {
-            std::backtrace::BacktraceStatus::Captured => {
-                line.push_str(&format!("\nbacktrace:\n{backtrace}"))
+        let trace = match backtrace.status() {
+            std::backtrace::BacktraceStatus::Captured => format!("backtrace:\n{backtrace}"),
+            _ => {
+                line.push_str(" (RUST_BACKTRACE=1 adds the backtrace)");
+                String::new()
             }
-            _ => line.push_str(" (RUST_BACKTRACE=1 adds the backtrace)"),
-        }
+        };
         tracing::error!("{line}");
+        // A record is one line, so the trace goes a line at a time.
+        for frame in trace.lines() {
+            tracing::error!("{frame}");
+        }
         if !ON_STDERR.load(Ordering::Relaxed) {
             eprintln!("ERROR {line}");
+            if !trace.is_empty() {
+                eprintln!("{trace}");
+            }
         }
         if !isolated {
             ours_api::panic::stop();
@@ -262,14 +270,15 @@ impl Visit for TextFields<'_> {
             self.line.push(' ');
         }
         let _ = match (name, self.ansi) {
-            ("message", _) => write!(self.line, "{value:?}"),
+            ("message", _) => Ok(()),
             (name, true) => write!(
                 self.line,
-                "\x1b[3m{}\x1b[0m\x1b[2m=\x1b[0m{value:?}",
+                "\x1b[3m{}\x1b[0m\x1b[2m=\x1b[0m",
                 name.trim_start_matches("r#")
             ),
-            (name, false) => write!(self.line, "{}={value:?}", name.trim_start_matches("r#")),
+            (name, false) => write!(self.line, "{}=", name.trim_start_matches("r#")),
         };
+        let _ = write!(Escaped(self.line), "{value:?}");
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
@@ -281,6 +290,22 @@ impl Visit for TextFields<'_> {
 
     fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
         self.record_debug(field, &format_args!("{value}"));
+    }
+}
+
+/// Writes control characters escaped: a value from the network must not end the line, start a
+/// forged one or drive the terminal of whoever reads the log.
+struct Escaped<'a>(&'a mut String);
+
+impl std::fmt::Write for Escaped<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        for c in text.chars() {
+            match c.is_control() && c != '\t' {
+                true => self.0.extend(c.escape_default()),
+                false => self.0.push(c),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -556,6 +581,40 @@ fn record_event(event: &Event<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_characters_stay_inside_their_line() {
+        let path = std::env::temp_dir().join(format!("ours-log-escape-{}", std::process::id()));
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        set(
+            LevelFilter::INFO,
+            Some(Output {
+                json: false,
+                timestamp: false,
+                ansi: false,
+                events: false,
+                sink: Sink::File(Mutex::new(file)),
+            }),
+        );
+        tracing::subscriber::with_default(Subscriber, || {
+            let user = "eve\nINFO [1] forged\x1b[2K\u{9b}";
+            tracing::info!("[{user}] x");
+            tracing::info!(peer = format_args!("{user}"), "y\tz");
+        });
+        set(LevelFilter::OFF, None);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            written,
+            " INFO [eve\\nINFO [1] forged\\u{1b}[2K\\u{9b}] x\n \
+             INFO y\tz peer=eve\\nINFO [1] forged\\u{1b}[2K\\u{9b}\n"
+        );
+    }
 
     #[test]
     fn a_timestamp_is_rfc3339_in_utc_with_microseconds() {
