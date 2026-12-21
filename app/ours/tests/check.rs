@@ -663,3 +663,18 @@ fn check_warns_of_missing_capabilities() {
         );
     }
 }
+
+/// An outbound bound to an interface the host does not have is a warning, not an error: ours or
+/// the system may bring it up before the first connection.
+#[test]
+fn check_warns_of_an_interface_the_host_lacks() {
+    let (ok, stderr) = check(
+        &["-c", "{}"],
+        "outbounds:\n  o:\n    direct:\n    dial:\n      interface: nosuchif0\nroute:\n  final:\n    outbound: o\n",
+    );
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains("dial.interface nosuchif0 is not on this host"),
+        "{stderr}"
+    );
+}
