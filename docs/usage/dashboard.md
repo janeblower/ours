@@ -157,8 +157,9 @@ URL or enter the new token in the existing tab.
   confirmation. The reload policy may close connections. An unapplied draft stays in the editor.
 - Save to file — writes the applied text to the configuration
   file. Available only if the process was started with a single `-c` (not `stdin`, not `-C`). The
-  file is replaced atomically with mode `0600`; if the file changed on disk since it was read, or
-  it is a symbolic link, the write is refused. With `--watch` saving causes an ordinary reload.
+  file is replaced atomically and keeps its mode and, where allowed, its owner; if the file
+  changed on disk since it was read, or it is a symbolic link, the write is refused. With
+  `--watch` saving causes an ordinary reload.
 - Download — gets the text of the configuration.
 
 Applying and saving are separate steps: a configuration applied from the dashboard does not reach

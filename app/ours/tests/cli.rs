@@ -316,6 +316,11 @@ fn format_tidies_whitespace_and_keeps_comments() {
     let written = "outbounds:   \r\n  direct:\r\n    direct:  # here\r\n\r\n\r\n# then\r\nroute:\r\n  final:\r\n    outbound: direct\r\n";
     let tidied = "outbounds:\n  direct:\n    direct:  # here\n\n# then\nroute:\n  final:\n    outbound: direct\n";
     std::fs::write(dir.join("config.yaml"), written).unwrap();
+    std::fs::set_permissions(
+        dir.join("config.yaml"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o640),
+    )
+    .unwrap();
     assert_eq!(ok(&["format"], &dir), tidied);
     assert_eq!(
         std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
@@ -326,6 +331,18 @@ fn format_tidies_whitespace_and_keeps_comments() {
     assert_eq!(
         std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
         tidied
+    );
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(dir.join("config.yaml"))
+            .unwrap()
+            .permissions(),
+    );
+    assert_eq!(mode & 0o7777, 0o640, "mode after format -w: {mode:o}");
+    let output = ours(&["format", "-w", "-"], &dir, written.as_bytes());
+    assert!(!output.status.success(), "format -w - wrote somewhere");
+    assert!(
+        !dir.join("-").exists(),
+        "format -w - created a file named -"
     );
     std::fs::write(
         dir.join("config.yaml"),

@@ -3,9 +3,6 @@
 //! of a router is not worn by them.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
 
 use ours_json::{Member, Node, Value};
 
@@ -493,22 +490,6 @@ impl Stats {
         }
         stats.expire(now);
         stats
-    }
-
-    /// Writes the statistics to `path` through a file beside it, so a crash leaves the old ones.
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let temporary = path.with_extension("tmp");
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temporary)?
-            .write_all(self.to_json().as_bytes())?;
-        std::fs::rename(&temporary, path)
     }
 }
 
