@@ -469,6 +469,37 @@ async fn changing_the_udp_fragmentation_policy_reopens_the_listener() {
 }
 
 #[tokio::test]
+async fn a_reload_and_its_revert_end_where_they_started() {
+    let a = config("revert", "a", "", "", "");
+    let b = config("revert", "b", "", r#", "connect_timeout": "1s""#, "").replace(
+        r#""tag": "revert-in""#,
+        r#""tag": "revert-in", "listen_port": 1"#,
+    );
+    let mut test = Test::start(&a).await;
+    events("revert");
+    test.reload(&b).await.unwrap();
+    test.reload(&a).await.unwrap();
+    assert_eq!(
+        events("revert"),
+        [
+            "close revert-in",
+            "start revert-in",
+            "close revert-in",
+            "start revert-in"
+        ]
+    );
+    let mut client = test.connect("revert-in").await;
+    assert_eq!(test.outbound_of(&client).as_deref(), Some("a"));
+    let reloaded = test.reload(&a).await.unwrap();
+    assert!(
+        reloaded.plan.is_empty(),
+        "what runs after the revert is A again"
+    );
+    assert!(!client.closed().await);
+    assert!(events("revert").is_empty());
+}
+
+#[tokio::test]
 async fn an_inbound_that_fails_to_open_brings_back_the_ones_it_replaced() {
     let mut test = Test::start(&config("restore", "a", "", "", "")).await;
     let mut client = test.connect("restore-in").await;
