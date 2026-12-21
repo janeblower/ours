@@ -896,7 +896,7 @@ fn translate_fake_ip(dns: &Arc<dyn Dns>, metadata: &mut Metadata) -> Result<(), 
         }
         FakeIp::Missing => {
             error!(
-                "[{}] missing fakeip record, try enable `experimental.cache_file`",
+                "[{}] missing fakeip record, keep fake addresses across restarts with `cache: {{store: [fakeip]}}`",
                 metadata.id
             );
             return Err(RejectMethod::Default);
