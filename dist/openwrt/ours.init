@@ -19,11 +19,22 @@ start_service() {
 	procd_close_instance
 }
 
+# Whether the instance runs. Not pidof: this script runs as `ours` too, and so does every
+# subshell of it, so the names are read here, skipping this process.
+running() {
+	for dir in /proc/[0-9]*; do
+		[ "${dir#/proc/}" != "$$" ] || continue
+		read -r comm 2>/dev/null <"$dir/comm" || continue
+		[ "$comm" = "${PROG##*/}" ] && return 0
+	done
+	return 1
+}
+
 # auto_nft and tun leave tables and routes behind after any exit; see ours.service.
 # procd only signals the instance, and clean refuses while it runs: wait for it first.
 service_stopped() {
 	tries=50
-	while [ "$tries" -gt 0 ] && pidof "${PROG##*/}" >/dev/null; do
+	while [ "$tries" -gt 0 ] && running; do
 		sleep 1
 		tries=$((tries - 1))
 	done
