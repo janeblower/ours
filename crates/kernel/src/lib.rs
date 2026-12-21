@@ -11,7 +11,7 @@ pub mod runtime;
 
 pub use adapter::{no_rule_sets, no_rules};
 pub use graph::{Component, Graph};
-pub use instance::{Instance, Reloaded};
+pub use instance::{Instance, Reloaded, failed_outbound};
 pub use modules::Modules;
 pub use ours_api::dns::no_dns;
 pub use ours_api::module::DnsFactory;

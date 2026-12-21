@@ -371,11 +371,11 @@ route:
     let _ = std::fs::remove_dir_all(&directory);
 }
 
-/// A server that does not build fails the reload, not the servers before it: they stay in use,
-/// and in the cache file the next start reads.
+/// A server that does not build is left out with its reason; the servers that came with it are
+/// taken, and the next start reads them from the cache file.
 #[cfg(feature = "tuic-outbound")]
 #[test]
-fn servers_that_would_not_load_leave_the_ones_in_use() {
+fn a_server_that_would_not_load_is_left_out() {
     let target = echo();
     let first = connect_proxy();
     let content = Arc::new(Mutex::new(format!("http://{}#A\n", first.address)));
@@ -424,16 +424,18 @@ cache:
         listed.contains("\"panel/A\"")
     });
 
-    content
-        .lock()
-        .unwrap()
-        .push_str("tuic://b831a48b30811:p@t.example:443#T\n");
+    content.lock().unwrap().push_str(&format!(
+        "tuic://b831a48b30811:p@t.example:443#T\nhttp://{}#B\n",
+        first.address
+    ));
     running.request("POST", "/api/v1/subscriptions/update", "{}");
-    let listed = running.wait("the failed reload", |listed| {
-        listed.contains("invalid uuid")
+    let listed = running.wait("the update without the bad server", |listed| {
+        listed.contains("\"panel/B\"")
     });
     assert!(
-        listed.contains("\"panel/A\"") && !listed.contains("\"panel/T\""),
+        listed.contains("\"panel/A\"")
+            && listed.contains("invalid uuid")
+            && !listed.contains("\"error\""),
         "{listed}"
     );
     assert_alive(&mut tunnel(inbound, target.address));
@@ -443,7 +445,7 @@ cache:
     std::thread::sleep(Duration::from_millis(50));
     let running = Running::start(&config, api);
     running.wait("the servers from the cache", |listed| {
-        listed.contains("\"panel/A\"")
+        listed.contains("\"panel/A\"") && listed.contains("\"panel/B\"")
     });
     assert_alive(&mut tunnel(inbound, target.address));
     drop(running);

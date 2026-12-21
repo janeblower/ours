@@ -170,13 +170,14 @@ fields that replace the way of choosing set by the provider.
   enabled), without the network; then `remote` is downloaded.
 - If the set of servers changed, the configuration is rebuilt as on reload, with the
   [`reload`](../reload.md) policy. A failed download keeps the previous servers; the retry is after
-  `min(update, 5m)`. If the configuration fails to build with the new servers (a server the
-  check let through, a cycle of groups), the previous ones stay in use and in the cache, and the
-  reason is in the subscription's status.
+  `min(update, 5m)`. If the configuration still fails to build with the new servers, the
+  previous ones stay in use and in the cache, and the reason is in the subscription's status.
 - Repeated downloads are conditional (ETag, Last-Modified). The cache keeps the content, the URL and
   `subscription-userinfo`; when the URL changes the cache is not used.
-- A server that fails the check as an outbound (after `patch`) is skipped with the reason, together
-  with the servers that connect through it.
+- A server that fails the check as an outbound (after `patch`) or that the configuration does not
+  build with is skipped with the reason, together with the servers that connect through it; the
+  rest of the subscription is taken. Groups the provider describes inside each other lose the
+  members that close the loop, with a warning.
 
 To see what the subscriptions contain: `ours check --fetch` ([Command line](../../cli.md#check)).
 In the dashboard the subscriptions are visible in the Overview, with the update button there too.
