@@ -996,7 +996,10 @@ impl State {
         slot.reset = Some(reason);
         slot.wake_all();
         let peer_ended = slot.recv_end;
-        self.refuse(id, reason, peer_ended);
+        self.small(|out| frame::put_rst_stream(out, id, reason));
+        if !peer_ended {
+            self.remember_reset(id);
+        }
         self.close_if_done(id);
     }
 
@@ -1258,16 +1261,14 @@ impl State {
         if id > self.last_remote {
             self.last_remote = id;
             if self.going_away || self.remote_open >= self.config.max_concurrent_streams as usize {
-                self.refuse(id, Reason::REFUSED_STREAM, end);
-                return Ok(());
+                return self.refuse(id, Reason::REFUSED_STREAM, end);
             }
             let body_left = fields::content_length(&fields);
             if malformed
                 || !fields::well_formed(&fields, Kind::Request)
                 || (end && body_left.is_some_and(|left| left > 0))
             {
-                self.refuse(id, Reason::PROTOCOL_ERROR, end);
-                return Ok(());
+                return self.refuse(id, Reason::PROTOCOL_ERROR, end);
             }
             let mut slot = Slot::new(self.recv_initial(), self.peer_initial_window);
             slot.recv_end = end;
@@ -1319,13 +1320,14 @@ impl State {
         }
     }
 
-    /// RST_STREAM for a stream that has no slot; frames the peer sent before it learns of it
-    /// are then ignored.
-    fn refuse(&mut self, id: u32, reason: Reason, peer_ended: bool) {
-        self.small(|out| frame::put_rst_stream(out, id, reason));
+    /// RST_STREAM for a stream the peer opened and that gets no slot; frames the peer sent
+    /// before it learns of it are then ignored.
+    fn refuse(&mut self, id: u32, reason: Reason, peer_ended: bool) -> Result<(), Reason> {
+        self.reply(|out| frame::put_rst_stream(out, id, reason))?;
         if !peer_ended {
             self.remember_reset(id);
         }
+        Ok(())
     }
 
     fn remember_reset(&mut self, id: u32) {
@@ -1723,7 +1725,7 @@ impl<T: crate::Io> Driver<T> {
                 }
                 let id = head.stream;
                 if head.len != 5 {
-                    state.small(|out| frame::put_rst_stream(out, id, Reason::FRAME_SIZE_ERROR));
+                    state.reply(|out| frame::put_rst_stream(out, id, Reason::FRAME_SIZE_ERROR))?;
                 } else if frame::dependency(payload) == id {
                     state.reply(|out| frame::put_rst_stream(out, id, Reason::PROTOCOL_ERROR))?;
                 }
