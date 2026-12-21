@@ -480,6 +480,11 @@ jobs:
       - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
         with:
           version: v28.5.2
+      # A release runs the scenarios on the binary it publishes: dist/build.py's, not a dev build.
+      - if: matrix.proxy == 'ours' && github.ref_type == 'tag'
+        run: |
+          python3 dist/build.py --profile dist --target x86_64-unknown-linux-musl
+          echo "OURS_BIN=$GITHUB_WORKSPACE/target/x86_64-unknown-linux-musl/dist/ours" >> "$GITHUB_ENV"
       # run.sh loads the nftables modules the containers share with the host itself.
       - run: tests/e2e/run.sh
         env:
