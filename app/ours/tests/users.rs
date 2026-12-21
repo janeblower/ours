@@ -110,4 +110,14 @@ fn a_users_change_reaches_the_running_inbound() {
     );
     assert!(accepted(port, "bob"), "the new user is accepted");
     assert!(!accepted(port, "alice"), "the old user is not");
+
+    std::fs::write(&path, config(port, "alice")).unwrap();
+    let status = Command::new("kill")
+        .args(["-HUP", &running.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    running.wait("reloaded", 2);
+    assert!(accepted(port, "alice"), "reverting restores the old user");
+    assert!(!accepted(port, "bob"), "reverting drops the new user");
 }
