@@ -491,3 +491,20 @@ fn the_list_names_every_client() {
         assert!(listed.contains(expected), "{expected} in {listed}");
     }
 }
+
+#[test]
+fn an_empty_inline_list_of_peers_takes_a_client() {
+    for written in ["      peers: []\n", "      peers: []   # none yet\n"] {
+        let source = yaml("        []").replace("      peers:\n        []\n", written);
+        let reply = add(&config(&source), &source, "wg", "first", &[])
+            .unwrap_or_else(|error| panic!("{written:?}: {error}"));
+        let Some(Change::Source(next)) = reply.change else {
+            panic!("a YAML change")
+        };
+        assert_eq!(
+            endpoint(&config(&next), "wg").unwrap().peers[0].name,
+            "first",
+            "{written:?}"
+        );
+    }
+}
