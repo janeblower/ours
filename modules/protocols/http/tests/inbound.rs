@@ -163,7 +163,7 @@ impl ours_proto::http::Socks for Recording {
         &self,
         _stream: Stream,
         read: Vec<u8>,
-        _metadata: Metadata,
+        _source: std::net::SocketAddr,
         _dispatcher: Arc<dyn Dispatch>,
         _udp_timeout: Duration,
     ) -> ours_api::BoxFuture<'static, std::io::Result<()>> {

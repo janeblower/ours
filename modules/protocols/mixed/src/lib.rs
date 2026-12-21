@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ours_api::tls::TlsServer;
-use ours_api::{BoxFuture, Dispatch, Inbound, Metadata, Services, Stream};
+use ours_api::{BoxFuture, Dispatch, Inbound, Services, Stream};
 use ours_codec::types::User;
 use ours_proto::http::options::HTTPMixedInboundOptions;
 use ours_proto::socks::Accepted;
@@ -76,7 +76,7 @@ impl ours_proto::http::Socks for Socks {
         &self,
         stream: Stream,
         read: Vec<u8>,
-        metadata: Metadata,
+        source: std::net::SocketAddr,
         dispatcher: Arc<dyn Dispatch>,
         udp_timeout: Duration,
     ) -> BoxFuture<'static, io::Result<()>> {
@@ -89,7 +89,7 @@ impl ours_proto::http::Socks for Socks {
                 ));
             };
             accepted
-                .serve(stream, read, metadata.source, dispatcher, udp_timeout)
+                .serve(stream, read, source, dispatcher, udp_timeout)
                 .await
         })
     }
