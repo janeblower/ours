@@ -65,7 +65,8 @@ const CACHED_CHUNKS: usize = 64;
 const COPY_BELOW: usize = CHUNK / 16;
 /// What a stream may have queued and not yet written before its writes wait.
 const SEND_BUFFER: usize = 256 * 1024;
-/// Frames queued and not written beyond which a peer provoking replies is refused.
+/// Frames queued and not written beyond which a peer provoking replies is refused, and answers
+/// to streams beyond which the peer's frames are left unread.
 const MAX_QUEUED: usize = 4096;
 /// Streams a peer may reset in a second before the connection is closed (rapid reset).
 const MAX_RESETS_PER_SECOND: u32 = 200;
@@ -306,6 +307,8 @@ pub(crate) struct State {
     claimed: u64,
     surveyed: Option<Instant>,
     queue: VecDeque<Out>,
+    /// Header blocks and RST_STREAM of streams in `queue`.
+    answers: usize,
     driver: Option<Waker>,
     pub(crate) accepted: VecDeque<(u32, Fields)>,
     ready: Vec<Waker>,
@@ -355,6 +358,7 @@ impl State {
             claimed: 0,
             surveyed: None,
             queue: VecDeque::new(),
+            answers: 0,
             driver: None,
             accepted: VecDeque::new(),
             ready: Vec::new(),
@@ -517,6 +521,7 @@ impl State {
             }
         }
         self.scratch = block;
+        self.answers += 1;
         self.queue.push_back(Out::Block(out.into()));
         self.wake_driver();
     }
@@ -1142,6 +1147,7 @@ impl State {
         slot.reset = Some(reason);
         slot.wake_all();
         let peer_ended = slot.recv_end;
+        self.answers += 1;
         self.small(|out| frame::put_rst_stream(out, id, reason));
         if !peer_ended {
             self.remember_reset(id);
@@ -1626,7 +1632,10 @@ impl<T: crate::Io> Driver<T> {
         // A busy connection yields now and then to the other tasks of its thread.
         for _ in 0..32 {
             let mut progress = false;
-            if !self.eof && self.closing.is_none() {
+            // Answers to streams, like replies, are only written as fast as the peer reads; the
+            // peer's frames wait while those not yet written pile up.
+            let held = self.shared.lock().answers >= MAX_QUEUED;
+            if !self.eof && self.closing.is_none() && !held {
                 match self.poll_read_batch(cx) {
                     Poll::Ready(Ok(())) => progress = true,
                     Poll::Ready(Err(error)) => return Poll::Ready(Err(self.end(error))),
@@ -1635,6 +1644,9 @@ impl<T: crate::Io> Driver<T> {
             }
             if let Poll::Ready(Err(error)) = self.poll_write(cx) {
                 return Poll::Ready(Err(self.end(error)));
+            }
+            if held && self.shared.lock().answers < MAX_QUEUED {
+                progress = true;
             }
             if let Some(result) = self.done() {
                 if result.is_ok() && !self.eof {
@@ -2073,6 +2085,7 @@ impl<T: crate::Io> Driver<T> {
             if self.sending.is_empty() {
                 let mut state = self.shared.lock();
                 std::mem::swap(&mut state.queue, &mut self.sending);
+                state.answers = 0;
             }
             if self.sending.is_empty() {
                 if self.unflushed {

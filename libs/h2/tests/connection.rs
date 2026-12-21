@@ -1106,6 +1106,75 @@ async fn a_peer_that_does_not_read_its_resets_is_cut_off() {
     }
 }
 
+/// A peer that sends requests the application answers at once (a wrong path's 404) and never
+/// reads: the server stops reading it rather than queue answers without end.
+#[tokio::test]
+async fn answers_to_a_peer_that_does_not_read_stay_bounded() {
+    const FRAMES: u32 = 100_000;
+    let (mut c, s) = tokio::io::duplex(4096);
+    // No stream is refused for the limit: only the answers are in question.
+    let config = Config {
+        max_concurrent_streams: FRAMES,
+        ..Config::default()
+    };
+    let serving = tokio::spawn(async move {
+        let mut connection = server::handshake(s, config);
+        while let Some(Ok((_, mut send))) = connection.accept().await {
+            let _ = send.send_response(
+                &Fields::new()
+                    .with(":status", "404")
+                    .with("content-length", "0"),
+                true,
+            );
+        }
+    });
+    let mut flood = frame::PREFACE.to_vec();
+    put_frame(&mut flood, frame::SETTINGS, 0, 0, &[]);
+    // GET https / with :authority "a", not indexed.
+    let block = [0x82, 0x87, 0x84, 0x01, 0x01, b'a'];
+    for index in 0..FRAMES {
+        put_frame(
+            &mut flood,
+            frame::HEADERS,
+            frame::END_HEADERS | frame::END_STREAM,
+            2 * index + 1,
+            &block,
+        );
+    }
+    let mut written = 0;
+    for chunk in flood.chunks(4096) {
+        let write = c.write_all(chunk);
+        if tokio::time::timeout(Duration::from_millis(500), write)
+            .await
+            .is_err()
+        {
+            break;
+        }
+        written += chunk.len();
+    }
+    assert!(
+        written < flood.len(),
+        "the server read all {FRAMES} requests"
+    );
+    let mut answers = 0;
+    let mut head = [0; HEADER_LEN];
+    while let Ok(Ok(_)) =
+        tokio::time::timeout(Duration::from_millis(500), c.read_exact(&mut head)).await
+    {
+        let head = Head::parse(&head);
+        let mut payload = vec![0; head.len as usize];
+        c.read_exact(&mut payload).await.unwrap();
+        if head.kind == frame::HEADERS {
+            answers += 1;
+        }
+    }
+    serving.abort();
+    assert!(
+        answers <= 2 * 4096 + 1024,
+        "{answers} answers queued for {written} bytes of requests"
+    );
+}
+
 async fn read_frame(c: &mut TcpStream) -> RawFrame {
     let mut head = [0; HEADER_LEN];
     c.read_exact(&mut head).await.unwrap();
