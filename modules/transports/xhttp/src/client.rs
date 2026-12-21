@@ -1035,15 +1035,17 @@ impl Client {
             quic,
         })
     }
-    async fn logical(&self, p: &mut Slot, r: Request) -> io::Result<Connection> {
-        let lease = p.lease();
+    async fn logical(
+        &self,
+        http: Arc<HttpClient>,
+        lease: Lease,
+        r: Request,
+    ) -> io::Result<Connection> {
         let download = match &self.download {
             Some(leg) => Some(leg.client().await?),
             None => None,
         };
-        Ok(Connection::new(
-            Arc::clone(&p.http).open(r, lease, download).await?,
-        ))
+        Ok(Connection::new(http.open(r, lease, download).await?))
     }
 }
 impl ClientTransport for Client {
@@ -1072,7 +1074,8 @@ impl ClientTransport for Client {
                     active: Arc::new(AtomicU32::new(0)),
                     uses: 0,
                 };
-                let c = self.logical(&mut p, r).await?;
+                let lease = p.lease();
+                let c = self.logical(Arc::clone(&p.http), lease, r).await?;
                 keep(&mut *self.pool.lock().await, p);
                 Ok(c)
             })
@@ -1095,21 +1098,23 @@ impl ClientTransport for Client {
     }
     fn reuse<'a>(&'a self, r: Request) -> BoxFuture<'a, io::Result<Option<Connection>>> {
         Box::pin(async move {
-            tokio::time::timeout(self.options.setup.handshake_timeout, async {
+            let (http, lease) = {
                 let mut pool = self.pool.lock().await;
                 let Some(p) = choose(&mut pool, &self.options.xmux) else {
                     return Ok(None);
                 };
-                match self.logical(p, r).await {
-                    Ok(c) => Ok(Some(c)),
-                    Err(_) => {
-                        p.uses = u32::MAX;
-                        Ok(None)
-                    }
+                (Arc::clone(&p.http), p.lease())
+            };
+            let open = self.logical(Arc::clone(&http), lease, r);
+            match tokio::time::timeout(self.options.setup.handshake_timeout, open).await {
+                Ok(Ok(c)) => Ok(Some(c)),
+                // The least busy slot is chosen first, so a dead one would take every session.
+                _ => {
+                    let mut pool = self.pool.lock().await;
+                    pool.retain(|p| !Arc::ptr_eq(&p.http, &http));
+                    Ok(None)
                 }
-            })
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "XHTTP session reuse"))?
+            }
         })
     }
     fn connect_dial<'a>(
@@ -1126,7 +1131,8 @@ impl ClientTransport for Client {
                     active: Arc::new(AtomicU32::new(0)),
                     uses: 0,
                 };
-                let c = self.logical(&mut p, r).await?;
+                let lease = p.lease();
+                let c = self.logical(Arc::clone(&p.http), lease, r).await?;
                 keep(&mut *self.pool.lock().await, p);
                 Ok(c)
             })

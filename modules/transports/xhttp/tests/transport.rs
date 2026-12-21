@@ -858,3 +858,91 @@ async fn forwarded_source_only_from_trusted_proxies() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_carrier_that_fails_a_session_leaves_the_pool() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let options = Config {
+        http_version: "2".into(),
+        mode: "stream-one".into(),
+        xmux: ours_mod_transport_xhttp::MuxConfig {
+            max_connections: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let server =
+        Arc::new(ours_mod_transport_xhttp::Server::new(&options, &Setup::default()).unwrap());
+    let accept = tokio::spawn(async move {
+        loop {
+            let (io, peer) = listener.accept().await.unwrap();
+            let server = Arc::clone(&server);
+            tokio::spawn(async move {
+                let mut incoming = server.accept_session(Stream::Tcp(io), peer).await.unwrap();
+                while let Some(Ok(c)) = incoming.receiver.recv().await {
+                    tokio::spawn(async move {
+                        let (mut r, mut w) = tokio::io::split(c.stream);
+                        let _ = tokio::io::copy(&mut r, &mut w).await;
+                    });
+                }
+            });
+        }
+    });
+    let dial: ours_transport_api::Dial = Arc::new(move || {
+        Box::pin(async move { Ok(Stream::Tcp(tokio::net::TcpStream::connect(addr).await?)) })
+    });
+    let setup = Setup {
+        handshake_timeout: std::time::Duration::from_secs(1),
+        ..Setup::default()
+    };
+    let client = ours_mod_transport_xhttp::Client::new(&options, &setup).unwrap();
+    let request = Request::new(addr.into()).with_early(b"ping".to_vec());
+    let echo = async |c: ours_transport_api::Connection| {
+        let mut stream = c.stream;
+        let mut reply = [0; 4];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            stream.read_exact(&mut reply),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(&reply, b"ping");
+        stream
+    };
+    let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let near = tokio::net::TcpStream::connect(relay.local_addr().unwrap())
+        .await
+        .unwrap();
+    let carrier = tokio::spawn(async move {
+        let (mut a, _) = relay.accept().await.unwrap();
+        let mut b = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut a, &mut b).await;
+    });
+    let no_redial: ours_transport_api::Dial =
+        Arc::new(|| Box::pin(async { Err(std::io::Error::other("no redial")) }));
+    let first = client
+        .connect_dial(Stream::Tcp(near), request.clone(), no_redial)
+        .await
+        .unwrap();
+    drop(echo(first).await);
+    carrier.abort();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(
+        client.reuse(request.clone()).await.unwrap().is_none(),
+        "the dead carrier cannot open a session"
+    );
+    let second = client
+        .connect_dial(dial().await.unwrap(), request.clone(), Arc::clone(&dial))
+        .await
+        .unwrap();
+    let _held = echo(second).await;
+    let again = client
+        .reuse(request)
+        .await
+        .unwrap()
+        .expect("the live carrier, not the dead one, is chosen");
+    drop(echo(again).await);
+    accept.abort();
+}
