@@ -8,7 +8,7 @@ use ours_codec::types::{ByteSlice, Listable};
 use ours_mod_tls::CertificateOptions;
 use ours_mod_tls::{Certificates, Client, Server};
 use ours_tls_options::{
-    ClientAuthType, InboundTLSOptions, OutboundTLSOptions, OutboundUTLSOptions,
+    ClientAuthType, Fragment, InboundTLSOptions, OutboundTLSOptions, OutboundUTLSOptions, Spoof,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -368,33 +368,33 @@ async fn versions_limit_the_handshake() {
 #[tokio::test]
 async fn client_certificates_are_verified() {
     let mut options = server_options();
-    options.client_certificate = Listable(vec![text("ca.pem")]);
+    options.client_auth.certificate = Listable(vec![text("ca.pem")]);
     let server = Server::new(&options).unwrap();
     let anonymous = Client::new(&client_options("example.com"), "", &store(None)).unwrap();
     assert!(exchange(&anonymous, &server).await.is_err());
 
     let mut with_certificate = client_options("example.com");
-    with_certificate.client_certificate = Listable(vec![text("client.pem")]);
-    with_certificate.client_key = Listable(vec![text("client.key")]);
+    with_certificate.client.certificate = Listable(vec![text("client.pem")]);
+    with_certificate.client.key = Listable(vec![text("client.key")]);
     let client = Client::new(&with_certificate, "", &store(None)).unwrap();
     exchange(&client, &server).await.unwrap();
 
     let mut pinned = server_options();
-    pinned.client_authentication = ClientAuthType::VerifyClientCertIfGiven;
-    pinned.client_certificate_public_key_sha256 =
+    pinned.client_auth.mode = ClientAuthType::VerifyClientCertIfGiven;
+    pinned.client_auth.public_key_sha256 =
         Listable(vec![ByteSlice(Some(spki_sha256("client.pem")))]);
     let server = Server::new(&pinned).unwrap();
     exchange(&anonymous, &server).await.unwrap();
     exchange(&client, &server).await.unwrap();
 
     let mut half = client_options("example.com");
-    half.client_certificate = Listable(vec![text("client.pem")]);
+    half.client.certificate = Listable(vec![text("client.pem")]);
     assert_eq!(
         Client::new(&half, "", &store(None)).err().unwrap(),
         "client certificate and client key must be provided together"
     );
     let mut missing = server_options();
-    missing.client_authentication = ClientAuthType::RequireAndVerifyClientCert;
+    missing.client_auth.mode = ClientAuthType::RequireAndVerifyClientCert;
     assert!(
         Server::new(&missing)
             .err()
@@ -614,11 +614,11 @@ async fn utls_checks_the_certificate() {
 #[tokio::test]
 async fn utls_sends_client_certificates() {
     let mut options = server_options();
-    options.client_certificate = Listable(vec![text("ca.pem")]);
+    options.client_auth.certificate = Listable(vec![text("ca.pem")]);
     let server = Server::new(&options).unwrap();
     let mut with_certificate = utls_options("chrome", "example.com");
-    with_certificate.client_certificate = Listable(vec![text("client.pem")]);
-    with_certificate.client_key = Listable(vec![text("client.key")]);
+    with_certificate.client.certificate = Listable(vec![text("client.pem")]);
+    with_certificate.client.key = Listable(vec![text("client.key")]);
     exchange(
         &Client::new(&with_certificate, "", &store(None)).unwrap(),
         &server,
@@ -757,9 +757,9 @@ async fn utls_interop_with_an_outside_server() {
             } else {
                 utls_options(fingerprint, name)
             };
-            options.fragment = fragment;
-            options.record_fragment = record_fragment;
-            options.fragment_fallback_delay = ours_codec::types::Duration(1_000_000);
+            options.fragment.packet = fragment;
+            options.fragment.record = record_fragment;
+            options.fragment.fallback_delay = ours_codec::types::Duration(1_000_000);
             if public.is_some() {
                 options.certificate = Listable(Vec::new());
             }
@@ -814,9 +814,11 @@ async fn fragmentation_preserves_verification_alpn_and_tls12() {
         for (fragment, record_fragment) in [(true, false), (false, true), (true, true)] {
             for name in ["example.com", "example.org"] {
                 let options = OutboundTLSOptions {
-                    fragment,
-                    record_fragment,
-                    fragment_fallback_delay: ours_codec::types::Duration(1_000_000),
+                    fragment: Fragment {
+                        packet: fragment,
+                        record: record_fragment,
+                        fallback_delay: ours_codec::types::Duration(1_000_000),
+                    },
                     alpn: Listable(vec!["http/1.1".to_string()]),
                     utls: fingerprint.map(|name| OutboundUTLSOptions {
                         fingerprint: name.to_string(),
@@ -842,7 +844,10 @@ async fn fragmentation_preserves_verification_alpn_and_tls12() {
     }
     let options = OutboundTLSOptions {
         max_version: "1.2".to_string(),
-        record_fragment: true,
+        fragment: Fragment {
+            record: true,
+            ..Default::default()
+        },
         ..client_options("example.com")
     };
     exchange(&Client::new(&options, "", &store(None)).unwrap(), &server)
@@ -855,8 +860,11 @@ async fn fragmentation_delay_is_covered_by_handshake_timeout() {
     let server = Server::new(&server_options()).unwrap();
     for fingerprint in [None, Some("randomized")] {
         let options = OutboundTLSOptions {
-            fragment: true,
-            fragment_fallback_delay: ours_codec::types::Duration::from_secs(2),
+            fragment: Fragment {
+                packet: true,
+                fallback_delay: ours_codec::types::Duration::from_secs(2),
+                ..Default::default()
+            },
             handshake_timeout: ours_codec::types::Duration(10_000_000),
             utls: fingerprint.map(|name| OutboundUTLSOptions {
                 fingerprint: name.to_string(),
@@ -879,7 +887,10 @@ fn fragment_options_keep_explicit_rejections() {
     let roots = store(None);
     for options in [
         OutboundTLSOptions {
-            fragment_fallback_delay: ours_codec::types::Duration(-1),
+            fragment: Fragment {
+                fallback_delay: ours_codec::types::Duration(-1),
+                ..Default::default()
+            },
             ..client_options("example.com")
         },
         OutboundTLSOptions {
@@ -887,7 +898,10 @@ fn fragment_options_keep_explicit_rejections() {
             ..client_options("example.com")
         },
         OutboundTLSOptions {
-            spoof_method: "tcp".to_string(),
+            spoof: Spoof {
+                method: "tcp".to_string(),
+                ..Default::default()
+            },
             ..client_options("example.com")
         },
     ] {
@@ -900,8 +914,11 @@ async fn fragment_with_disabled_sni_preserves_identity_check() {
     let server = Server::new(&server_options()).unwrap();
     for fingerprint in [None, Some("randomized")] {
         let options = OutboundTLSOptions {
-            fragment: true,
-            record_fragment: true,
+            fragment: Fragment {
+                packet: true,
+                record: true,
+                ..Default::default()
+            },
             disable_sni: true,
             utls: fingerprint.map(|name| OutboundUTLSOptions {
                 fingerprint: name.to_string(),

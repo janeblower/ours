@@ -367,7 +367,7 @@ async fn failures_name_the_rule_set() {
         r#"{"detour": "direct"}"#,
         r#"{"detour": "direct", "version": 1}"#,
         r#"{"version": 3}"#,
-        r#"{"headers": {"Host": "example.com"}, "tls": {"server_name": "example.com"}}"#,
+        r#"{"headers": {"Host": "example.com"}, "tls": {"sni": "example.com"}}"#,
         r#"{"tls": {"utls": {"fingerprint": "firefox"}}}"#,
     ];
     for client in clients {

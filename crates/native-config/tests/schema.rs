@@ -56,17 +56,14 @@ fn defaults_reach_outbounds_field_by_field() {
     ));
     let direct = outbound(&json, "direct");
     assert!(
-        direct.contains("\"bind_interface\":\"eth0\"") && !direct.contains("server_name"),
+        direct.contains("\"bind_interface\":\"eth0\"") && !direct.contains("\"sni\""),
         "{direct}"
     );
     assert!(
         json.contains("\"connect_timeout\":\"1s\""),
         "own value wins: {json}"
     );
-    assert!(
-        json.contains("\"server_name\":\"default.example\""),
-        "{json}"
-    );
+    assert!(json.contains("\"sni\":\"default.example\""), "{json}");
 }
 
 #[test]

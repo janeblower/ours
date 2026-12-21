@@ -154,8 +154,10 @@ async fn setup_full(kernel: (bool, bool), mldsa65_seed: &str) -> Setup {
             max_time_difference: Default::default(),
             mldsa65_seed: mldsa65_seed.to_string(),
         }),
-        kernel_tx: kernel.0,
-        kernel_rx: kernel.1,
+        ktls: ours_tls_options::Ktls {
+            tx: kernel.0,
+            rx: kernel.1,
+        },
         ..Default::default()
     };
     let (reality, _) = serve(Server::new(&options).unwrap()).await;
@@ -211,11 +213,15 @@ fn client_options(
     fragment: (bool, bool),
 ) -> OutboundTLSOptions {
     OutboundTLSOptions {
-        fragment: fragment.0,
-        record_fragment: fragment.1,
-        fragment_fallback_delay: ours_codec::types::Duration(1_000_000),
-        kernel_tx: kernel.0,
-        kernel_rx: kernel.1,
+        fragment: ours_tls_options::Fragment {
+            packet: fragment.0,
+            record: fragment.1,
+            fallback_delay: ours_codec::types::Duration(1_000_000),
+        },
+        ktls: ours_tls_options::Ktls {
+            tx: kernel.0,
+            rx: kernel.1,
+        },
         server_name: "example.com".to_string(),
         utls: Some(OutboundUTLSOptions {
             fingerprint: fingerprint.to_string(),

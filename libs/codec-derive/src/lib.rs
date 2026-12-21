@@ -2,7 +2,8 @@
 //!
 //! Struct attributes, `#[config(...)]`:
 //! - `no_decode` / `no_encode`: write `Decode` / `Encode` by hand; the field table is still
-//!   generated, so the hand-written code can call `decode_struct` and `encode_struct`.
+//!   generated, so the hand-written code can call `decode_struct` and `encode_struct`;
+//! - `omitempty`: a block of the native format, left out of the encoding while no member is set.
 //!
 //! Field attributes, `#[config(...)]`:
 //! - `rename = "name"`: the JSON name, when it is not the field name;
@@ -44,6 +45,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     }
     let mut no_decode = false;
     let mut no_encode = false;
+    let mut omitempty = false;
     for attr in input
         .attrs
         .iter()
@@ -54,6 +56,8 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
                 no_decode = true;
             } else if meta.path.is_ident("no_encode") {
                 no_encode = true;
+            } else if meta.path.is_ident("omitempty") {
+                omitempty = true;
             } else {
                 return Err(meta.error("unknown struct attribute"));
             }
@@ -177,11 +181,19 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         }
     });
     let encode_impl = (!no_encode).then(|| {
+        let empty = omitempty.then(|| {
+            quote! {
+                fn is_empty_value(&self) -> bool {
+                    matches!(#krate::Encode::encode(self), #value::Object(members) if members.is_empty())
+                }
+            }
+        });
         quote! {
             impl #krate::Encode for #ty {
                 fn encode(&self) -> #value {
                     #krate::encode_struct(self)
                 }
+                #empty
             }
         }
     });

@@ -592,7 +592,10 @@ mod feature_tests {
         let store = super::Certificates::new(None).unwrap();
         let error = super::Client::new(
             &ours_tls_options::OutboundTLSOptions {
-                kernel_tx: true,
+                ktls: ours_tls_options::Ktls {
+                    tx: true,
+                    ..Default::default()
+                },
                 server_name: "example.com".into(),
                 ..Default::default()
             },
@@ -603,7 +606,10 @@ mod feature_tests {
         .unwrap();
         assert!(error.contains("kTLS is not built in"), "{error}");
         let error = super::Server::new(&ours_tls_options::InboundTLSOptions {
-            kernel_rx: true,
+            ktls: ours_tls_options::Ktls {
+                rx: true,
+                ..Default::default()
+            },
             ..Default::default()
         })
         .err()

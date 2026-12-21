@@ -586,7 +586,7 @@ fn upstream(scope: &dyn Scope, entry: &Member) -> Result<(Node, Host, Option<Mem
     }
     if let Some(tls) = config::take(&mut map, "tls") {
         members.push(Member {
-            value: ours_tls_options::block::lowered(&tls.value, false)?,
+            value: ours_tls_options::block::checked(&tls.value, false)?,
             ..tls
         });
     }

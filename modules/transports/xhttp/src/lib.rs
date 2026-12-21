@@ -472,7 +472,7 @@ fn download(node: &ours_json::Node) -> ours_codec::Result<ours_json::Node> {
     let mut out = Vec::with_capacity(own.len() + rest.len());
     for mut member in own {
         if member.key == "tls" {
-            member.value = ours_tls_options::block::lowered(&member.value, false)?;
+            member.value = ours_tls_options::block::checked(&member.value, false)?;
         }
         out.push(member);
     }

@@ -100,7 +100,7 @@ pub fn default_host(inbound: &Value) -> Option<String> {
     if get(tls, "reality").is_some() {
         return None;
     }
-    Some(text(tls, "server_name").to_string()).filter(|name| !name.is_empty())
+    Some(text(tls, "sni").to_string()).filter(|name| !name.is_empty())
 }
 
 fn vless(protocol: &Value, inbound: &Value, user: &Value, host: &str) -> Result<String, String> {
@@ -115,7 +115,7 @@ fn vless(protocol: &Value, inbound: &Value, user: &Value, host: &str) -> Result<
             pairs.push(("security", "reality".into()));
             pairs.push((
                 "sni",
-                text(tls.expect("reality is in tls"), "server_name").to_string(),
+                text(tls.expect("reality is in tls"), "sni").to_string(),
             ));
             pairs.push(("fp", "chrome".into()));
             pairs.push(("pbk", reality_public(text(reality, "private_key"))?));
@@ -130,7 +130,7 @@ fn vless(protocol: &Value, inbound: &Value, user: &Value, host: &str) -> Result<
         None if tls.is_some() => {
             let tls = tls.expect("checked");
             pairs.push(("security", "tls".into()));
-            pairs.push(("sni", text(tls, "server_name").to_string()));
+            pairs.push(("sni", text(tls, "sni").to_string()));
             pairs.push(("alpn", texts(tls, "alpn").join(",")));
         }
         None => pairs.push(("security", "none".into())),
@@ -192,7 +192,7 @@ fn tls_pairs(inbound: &Value) -> Vec<(&'static str, String)> {
         return Vec::new();
     };
     vec![
-        ("sni", text(tls, "server_name").to_string()),
+        ("sni", text(tls, "sni").to_string()),
         ("alpn", texts(tls, "alpn").join(",")),
     ]
 }

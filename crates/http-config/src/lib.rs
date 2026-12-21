@@ -47,6 +47,7 @@ impl HTTPClient {
 
 impl Decode for HTTPClient {
     fn decode(&mut self, node: &Node, cx: &mut Cx) -> Result<()> {
+        check_tls(node)?;
         cx.with_disallow(false, |cx| decode_struct(self, node, cx))?;
         decode_version_options(self, node, cx)
     }
@@ -59,6 +60,16 @@ impl Encode for HTTPClient {
             None => encode_struct(self),
         }
     }
+}
+
+/// The `tls` block as an outbound's: sing-box's flat names are refused rather than ignored.
+fn check_tls(node: &Node) -> Result<()> {
+    if let Value::Object(members) = &node.value
+        && let Some(tls) = members.iter().find(|member| member.key == "tls")
+    {
+        ours_tls_options::block::checked(&tls.value, false)?;
+    }
+    Ok(())
 }
 
 fn decode_version_options(options: &mut HTTPClient, node: &Node, cx: &mut Cx) -> Result<()> {
@@ -107,6 +118,7 @@ impl Decode for HTTPClientOptions {
             return self.0.tag.decode(node, cx);
         }
         let mut options = HTTPClient::default();
+        check_tls(node)?;
         cx.with_disallow(false, |cx| decode_struct(&mut options, node, cx))?;
         decode_version_options(&mut options, node, cx)?;
         options.tag.clear();

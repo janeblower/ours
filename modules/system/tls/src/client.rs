@@ -214,26 +214,26 @@ impl Client {
         ktls_compatible: bool,
     ) -> Result<Client, String> {
         reject_unimplemented(options)?;
-        if options.fragment_fallback_delay.as_nanos() < 0 {
-            return Err("tls.fragment_fallback_delay must not be negative".to_string());
+        if options.fragment.fallback_delay.as_nanos() < 0 {
+            return Err("tls.fragment.fallback_delay must not be negative".to_string());
         }
         let fragment = crate::fragment::Options {
-            packet: options.fragment,
-            record: options.record_fragment,
-            delay: if options.fragment_fallback_delay.as_nanos() == 0 {
+            packet: options.fragment.packet,
+            record: options.fragment.record,
+            delay: if options.fragment.fallback_delay.as_nanos() == 0 {
                 Duration::from_millis(500)
             } else {
-                Duration::from_nanos(options.fragment_fallback_delay.as_nanos() as u64)
+                Duration::from_nanos(options.fragment.fallback_delay.as_nanos() as u64)
             },
         };
         #[cfg(not(feature = "unstable-ktls"))]
-        if options.kernel_tx || options.kernel_rx {
+        if options.ktls.tx || options.ktls.rx {
             return Err(
                 "kTLS is not built in: it is unstable; build with `--features unstable-ktls`"
                     .into(),
             );
         }
-        crate::ktls_warnings(options.kernel_tx, options.kernel_rx, ktls_compatible);
+        crate::ktls_warnings(options.ktls.tx, options.ktls.rx, ktls_compatible);
         let name = if options.server_name.is_empty() {
             server_address
         } else {
@@ -328,11 +328,11 @@ impl Client {
             clock: certificates.clock().clone(),
         });
         let certificate = crate::pem_option(
-            &options.client_certificate,
-            &options.client_certificate_path,
+            &options.client.certificate,
+            &options.client.certificate_path,
             "client certificate",
         )?;
-        let key = crate::pem_option(&options.client_key, &options.client_key_path, "client key")?;
+        let key = crate::pem_option(&options.client.key, &options.client.key_path, "client key")?;
         let identity = match (certificate, key) {
             (Some(certificate), Some(key)) => Some(
                 crate::key_pair(&certificate, &key)
@@ -401,7 +401,7 @@ impl Client {
                 session_id: None,
                 fragment,
             };
-            let kernel = (options.kernel_tx, options.kernel_rx);
+            let kernel = (options.ktls.tx, options.ktls.rx);
             return Ok(Client {
                 engine: Engine::Own(Arc::new(config)),
                 disable_sni: options.disable_sni,
@@ -444,7 +444,7 @@ impl Client {
         Ok(Client {
             engine: Engine::Rustls(TlsConnector::from(Arc::new(config))),
             disable_sni: options.disable_sni,
-            kernel: (options.kernel_tx, options.kernel_rx),
+            kernel: (options.ktls.tx, options.ktls.rx),
             secrets,
             server_name,
             handshake_timeout,
@@ -774,7 +774,7 @@ fn reality_options(
     if options.utls.is_none() {
         return Err("reality needs `utls`, as `utls: {fingerprint: chrome}`".to_string());
     }
-    if !options.spoof.is_empty() || !options.spoof_method.is_empty() {
+    if !options.spoof.sni.is_empty() || !options.spoof.method.is_empty() {
         return Err("spoof is unsupported in reality".to_string());
     }
     if !options.verify_names.is_empty() || !options.certificate_sha256.is_empty() {
@@ -827,7 +827,7 @@ fn reject_unimplemented(options: &OutboundTLSOptions) -> Result<(), String> {
     let unimplemented = [
         (options.ech.is_some(), "ech"),
         (
-            !options.spoof.is_empty() || !options.spoof_method.is_empty(),
+            !options.spoof.sni.is_empty() || !options.spoof.method.is_empty(),
             "spoof",
         ),
     ];

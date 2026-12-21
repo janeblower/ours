@@ -173,7 +173,7 @@ fn config(
     domain: bool,
 ) -> ours_dns_types::options::DNSOptions {
     let mut fields = format!(
-        r#""type":"{}","tag":"remote","server":"{}","server_port":{},"tls":{{"server_name":"example.com","certificate_path":"{}"}}"#,
+        r#""type":"{}","tag":"remote","server":"{}","server_port":{},"tls":{{"sni":"example.com","certificate_path":"{}"}}"#,
         if kind == "tls" { "tls" } else { "https" },
         if domain {
             "resolver.internal.test".into()
