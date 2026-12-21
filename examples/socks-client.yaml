@@ -1,4 +1,4 @@
-# A local HTTP/SOCKS client for examples/server.yaml.
+# A local HTTP/SOCKS client for examples/socks-server.yaml.
 version: 1
 inbounds:
   local:

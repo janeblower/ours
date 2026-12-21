@@ -206,8 +206,10 @@ subscription servers: their membership changes, so there it is a warning.
 ours check -c config.yaml
 ```
 
-Ready-made configurations are in [examples](../../../examples/): `client.yaml`, `server.yaml`,
-`router.yaml`. Check one with `ours check examples/client.yaml`.
+Small configurations to start from are in [examples](../../../examples/): `socks-server.yaml`
+(a SOCKS server on loopback), `socks-client.yaml` (a local proxy through it) and `web-only.yaml`
+(a local proxy that lets only web ports out). Check one with `ours check examples/socks-client.yaml`.
+Complete setups are in [Examples](../examples/README.md): a server, a router, a desktop.
 
 For an editor there is a JSON Schema: `ours schema schema.json` (see
 [Command line](../cli.md#schema)).

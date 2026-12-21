@@ -91,7 +91,7 @@ fn every_complete_example_passes_check() {
         );
     }
 
-    for name in ["client.yaml", "server.yaml", "router.yaml"] {
+    for name in ["socks-client.yaml", "socks-server.yaml", "web-only.yaml"] {
         let place = format!("examples/{name}");
         let yaml = std::fs::read_to_string(root.join(&place)).unwrap();
         found.push(Example {
