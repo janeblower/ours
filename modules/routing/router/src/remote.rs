@@ -63,11 +63,10 @@ impl Remote {
             (Some(client), _) if !client.tag.is_empty() => Some(defined(&client.tag, cx)?),
             (Some(client), _) => Some(client.0.clone()),
             (None, "") => default_client(cx)?,
-            (None, detour) => {
-                let mut client = HTTPClient::default();
-                client.dialer.detour = detour.to_string();
-                Some(client)
-            }
+            (None, detour) => Some(HTTPClient {
+                detour: detour.to_string(),
+                ..HTTPClient::default()
+            }),
         };
         let (outbound, client) = match client {
             Some(client) => download_client(&client, outbounds, cx)?,
@@ -291,13 +290,7 @@ fn download_client(
     outbounds: &Outbounds<'_>,
     cx: &Context<'_>,
 ) -> Result<(Arc<dyn Outbound>, Client), String> {
-    let mut dialer = client.dialer.clone();
-    let detour = std::mem::take(&mut dialer.detour);
-    if dialer != Default::default() {
-        return Err(
-            "http_client: dialer options other than detour are not implemented yet".to_string(),
-        );
-    }
+    let detour = &client.detour;
     if client.version != 1 && client.disable_version_fallback {
         return Err(format!(
             "http_client: HTTP/{} is not implemented yet",
@@ -307,7 +300,7 @@ fn download_client(
     let outbound = if detour.is_empty() {
         Arc::clone(outbounds.default)
     } else {
-        detour_outbound(&detour, outbounds)?
+        detour_outbound(detour, outbounds)?
     };
     Ok((outbound, http_client(client, cx)?))
 }

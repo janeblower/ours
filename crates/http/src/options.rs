@@ -89,7 +89,10 @@ impl Options {
             headers: client.headers.clone(),
             http2: client.http2_options.clone(),
             tls: client.tls.clone().unwrap_or_default(),
-            dialer: client.dialer.clone(),
+            dialer: DialerOptions {
+                detour: client.detour.clone(),
+                ..DialerOptions::default()
+            },
             ..Options::default()
         })
     }

@@ -7,7 +7,7 @@ use ours_json::{Node, Value};
 use ours_codec::types::HttpHeader;
 use ours_codec::{Cx, Decode, Encode, Options, Result, decode_struct, encode_struct, goany, typed};
 use ours_codec::{RefKind, Reference, References};
-use ours_config::options::{DialerOptions, HTTP2Options, QUICOptions};
+use ours_config::options::{HTTP2Options, QUICOptions};
 use ours_tls_options::OutboundTLSOptions;
 
 /// An entry of `http_clients`: the client options with the options of its HTTP version in the
@@ -25,8 +25,9 @@ pub struct HTTPClient {
     #[config(skip)]
     pub http3_options: QUICOptions,
     pub tls: Option<OutboundTLSOptions>,
-    #[config(flatten)]
-    pub dialer: DialerOptions,
+    /// The outbound the requests go through; no other dial option is implemented.
+    #[config(reference = "outbound")]
+    pub detour: String,
 }
 
 impl HTTPClient {

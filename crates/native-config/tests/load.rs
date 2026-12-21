@@ -658,6 +658,18 @@ fn a_dns_upstream_dials_as_an_outbound() {
     }
 }
 
+/// An HTTP client dials only through `detour`: other dial options are refused when loaded.
+#[test]
+fn an_http_client_takes_only_a_detour() {
+    let with = |client: &str| {
+        format!(
+            "outbounds:\n  direct:\n    direct:\nhttp_clients:\n  lists:\n    {client}\nroute:\n  final:\n    outbound: direct\n"
+        )
+    };
+    load_text(&with("detour: direct")).unwrap();
+    let error = load_text(&with("interface: eth0")).unwrap_err();
+    assert!(error.contains("unknown field `interface`"), "{error}");
+}
 
 /// What only one protocol has stays in its block under its own name, without sing-box's or
 /// Xray's prefixes; the shared `quic` block is the same for every protocol over QUIC.

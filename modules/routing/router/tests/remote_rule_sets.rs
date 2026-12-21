@@ -351,12 +351,11 @@ async fn failures_name_the_rule_set() {
         )),
         "rule-set `s`: http_client: HTTP/2 is not implemented yet"
     );
-    assert_eq!(
-        error(&format!(
-            r#""s": {{"remote": {{{url}, "http_client": {{"fwmark": 1}}}}}}"#
-        )),
-        "rule-set `s`: http_client: dialer options other than detour are not implemented yet"
+    let text = format!(
+        r#"{{"outbounds": {{"direct": {{"direct": null}}}}, "rule_sets": {{"s": {{"remote": {{{url}, "http_client": {{"fwmark": 1}}}}}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#
     );
+    let refused = ours_testkit::try_config(text.as_bytes(), &REGISTRY.decoders()).unwrap_err();
+    assert!(refused.contains("unknown field `fwmark`"), "{refused}");
     assert_eq!(
         error(&format!(
             r#""s": {{"remote": {{{url}, "http_client": {{"tls": {{"reality": {{"public_key": "k"}}}}}}}}}}"#
