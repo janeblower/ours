@@ -16,15 +16,19 @@ use ours_api::{
 use std::sync::LazyLock;
 
 use ours_api::{Module, Provide};
-use ours_kernel::{Instance, Modules, Runtime};
+use ours_config::options::CpuAffinity;
+use ours_json::Value;
+use ours_kernel::{Instance, Layout, Modules, Runtime};
 use ours_net_sys::SocketOptions;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Accepts connections on a real socket and answers `ok`; it routes nothing, so what is observed
-/// is the address staying served.
+/// is the address staying served. With `override_address` set to [`FAIL`] its start fails on the
+/// second shard.
 struct Listener {
     tag: String,
     listen: SocketAddr,
+    fail: bool,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -35,12 +39,20 @@ impl Inbound for Listener {
         shard: &ShardInfo,
         sockets: &Handover,
     ) -> io::Result<()> {
+        if self.fail && shard.index == 1 {
+            return Err(io::Error::other("fails on the second shard"));
+        }
         let plane = sockets.plane(shard.index);
         let id = ComponentId::new(ComponentKind::Inbound, self.tag.as_str());
         let (listener, held) = match shard.owned {
             true => {
-                let (listener, fd) =
-                    ours_net_sys::tcp_listener_handed(self.listen, &SocketOptions::default())?;
+                let (listener, fd) = ours_net_sys::tcp_listener_handed(
+                    self.listen,
+                    &SocketOptions {
+                        reuse_port: shard.count > 1,
+                        ..SocketOptions::default()
+                    },
+                )?;
                 (
                     listener,
                     Sockets {
@@ -109,8 +121,7 @@ impl Outbound for Refused {
     }
 }
 
-/// The address the test listens on, which the factory closure cannot hold itself.
-static LISTEN: Mutex<Option<SocketAddr>> = Mutex::new(None);
+const FAIL: &str = "0.0.0.1";
 
 static LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
@@ -124,11 +135,22 @@ static LIST: &[Module] = &[
             Provide::Inbound {
                 key: "direct",
                 decode: ours_config::listener::<ours_config::options::DirectInboundOptions>,
-                build: |tag, _options, _cx| {
-                    let listen = LISTEN.lock().unwrap().expect("the test set the address");
+                build: |tag, blocks, _cx| {
+                    let field = |key: &str| match blocks.canonical_of("direct") {
+                        Some(Value::Object(members)) => members
+                            .iter()
+                            .find(|member| member.key == key)
+                            .map(|member| &member.value.value),
+                        _ => None,
+                    };
+                    let Some(Value::Number(port)) = field("listen_port") else {
+                        return Err("no listen_port".into());
+                    };
+                    let port = port.as_str().parse().map_err(|_| "a bad listen_port")?;
                     Ok(Arc::new(Listener {
                         tag: tag.to_string(),
-                        listen,
+                        listen: SocketAddr::from(([127, 0, 0, 1], port)),
+                        fail: matches!(field("override_address"), Some(Value::String(address)) if address == FAIL),
                         tasks: Mutex::new(Vec::new()),
                     }))
                 },
@@ -144,9 +166,9 @@ static LIST: &[Module] = &[
 
 static MODULES: LazyLock<Modules> = LazyLock::new(|| Modules::new(LIST).unwrap());
 
-fn config(tag: &str) -> String {
+fn config(tag: &str, port: u16) -> String {
     format!(
-        r#"{{"inbounds": [{{"type": "direct", "tag": "{tag}"}}], "outbounds": [{{"type": "direct", "tag": "direct"}}], "route": {{"final": "direct"}}}}"#
+        r#"{{"inbounds": [{{"type": "direct", "tag": "{tag}", "listen_port": {port}}}], "outbounds": [{{"type": "direct", "tag": "direct"}}], "route": {{"final": "direct"}}}}"#
     )
 }
 
@@ -155,7 +177,8 @@ async fn served(port: u16) -> bool {
         return false;
     };
     let mut answer = [0; 2];
-    stream.read_exact(&mut answer).await.is_ok() && &answer == b"ok"
+    let read = tokio::time::timeout(Duration::from_secs(1), stream.read_exact(&mut answer));
+    matches!(read.await, Ok(Ok(_))) && &answer == b"ok"
 }
 
 /// A reload that changes the inbound keeps the address served: what accepted before and what
@@ -163,16 +186,15 @@ async fn served(port: u16) -> bool {
 #[tokio::test]
 async fn a_replaced_inbound_starts_on_the_socket_of_the_one_it_replaces() {
     let port = ours_testkit::free_port();
-    *LISTEN.lock().unwrap() = Some(SocketAddr::from(([127, 0, 0, 1], port)));
     let runtime = Runtime::new(&[]).unwrap();
 
-    let mut instance = Instance::new(&options(&config("one")), &MODULES).unwrap();
+    let mut instance = Instance::new(&options(&config("one", port)), &MODULES).unwrap();
     instance.start(&runtime).await.unwrap();
     assert!(served(port).await, "the initial inbound accepts");
 
     // An option that is not about the socket changes: the inbound is rebuilt, and the successor
     // takes the socket instead of binding it again.
-    let changed = config("one").replace(
+    let changed = config("one", port).replace(
         "\"tag\": \"one\"",
         "\"tag\": \"one\", \"override_address\": \"1.2.3.4\"",
     );
@@ -184,9 +206,44 @@ async fn a_replaced_inbound_starts_on_the_socket_of_the_one_it_replaces() {
 
     // A removed inbound with nothing taking its address over closes it.
     instance
-        .reload(&options(&config("two")), &MODULES, &runtime)
+        .reload(&options(&config("two", port)), &MODULES, &runtime)
         .await
         .unwrap();
+    instance.close(&runtime).await;
+    drop(instance);
+    assert!(
+        !served(port).await,
+        "no inbound serves the address once the instance closes"
+    );
+}
+
+/// A successor that fails to start on a later shard closes on the shards it started on: once the
+/// instance closes, nothing serves the address.
+#[tokio::test]
+async fn a_successor_failing_on_a_later_shard_is_closed_on_the_earlier_ones() {
+    let port = ours_testkit::free_port();
+    let runtime = Runtime::start(&Layout {
+        cpus: Vec::new(),
+        affinity: CpuAffinity::None,
+        shards: 2,
+        streams: Default::default(),
+        zerocopy: Default::default(),
+    })
+    .unwrap();
+    let mut instance = Instance::new(&options(&config("one", port)), &MODULES).unwrap();
+    instance.start(&runtime).await.unwrap();
+
+    let failing = config("one", port).replace(
+        "\"tag\": \"one\"",
+        &format!("\"tag\": \"one\", \"override_address\": \"{FAIL}\""),
+    );
+    let error = instance
+        .reload(&options(&failing), &MODULES, &runtime)
+        .await
+        .unwrap_err();
+    assert!(error.contains("fails on the second shard"), "{error}");
+    assert!(served(port).await, "the running inbound keeps serving");
+
     instance.close(&runtime).await;
     drop(instance);
     assert!(

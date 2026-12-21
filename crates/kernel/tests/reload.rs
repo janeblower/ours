@@ -479,9 +479,16 @@ async fn an_inbound_that_fails_to_open_brings_back_the_ones_it_replaced() {
         test.reload(&next).await.unwrap_err(),
         "start inbound/direct[restore-in-broken]: address in use"
     );
-    // The failing successor is only closed if some of its shards opened, which none did here;
+    // The failing successor is closed, as it may have opened part of a shard before failing;
     // the address it would have taken over goes back to the inbound that had it.
-    assert_eq!(events("restore"), ["close restore-in", "start restore-in"]);
+    assert_eq!(
+        events("restore"),
+        [
+            "close restore-in",
+            "close restore-in-broken",
+            "start restore-in"
+        ]
+    );
     assert!(!client.closed().await, "the routing did not change");
     let client = test.connect("restore-in").await;
     assert_eq!(test.outbound_of(&client).as_deref(), Some("a"));
