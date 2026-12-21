@@ -247,7 +247,7 @@ mod tests {
         let (client, server) = tokio::io::duplex(8);
         let destination = socket("127.0.0.1:53");
         let expected = vec![42; 9000];
-        let peer = tokio::spawn(async move {
+        let peer = ours_api::task::spawn(async move {
             let (server, request) = crate::ServerStream::accept(server).await.unwrap();
             assert!(request.udp && request.packet_addr);
             let mut server = MuxPacketConn::new(server, true, request.destination);

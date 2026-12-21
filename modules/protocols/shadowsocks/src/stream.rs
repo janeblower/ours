@@ -1670,7 +1670,7 @@ mod tests {
             let client =
                 Stream::client(ours_api::Stream::Tcp(near), method.clone(), &destination).unwrap();
             let (mut app, app_in) = tcp_pair().await;
-            tokio::spawn(ours_relay::relay_stream(
+            ours_api::task::spawn(ours_relay::relay_stream(
                 ours_api::Stream::Tcp(app_in),
                 ours_api::Stream::Spliced(Box::new(client)),
             ));
@@ -1694,7 +1694,7 @@ mod tests {
             server.read_exact(&mut hello).await.unwrap();
             assert_eq!(&hello, b"hello");
             let (mut target, target_out) = tcp_pair().await;
-            tokio::spawn(ours_relay::relay_stream(
+            ours_api::task::spawn(ours_relay::relay_stream(
                 ours_api::Stream::Spliced(Box::new(server)),
                 ours_api::Stream::Tcp(target_out),
             ));

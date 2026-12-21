@@ -81,7 +81,7 @@ mod tests {
         std::panic::set_hook(Box::new(move |_| {
             inside.fetch_or(isolated(), Ordering::Relaxed);
         }));
-        let task = tokio::spawn(isolate(async { panic!("in a connection") }));
+        let task = crate::task::spawn(isolate(async { panic!("in a connection") }));
         let joined = task.await;
         std::panic::set_hook(hook);
         assert!(

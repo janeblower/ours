@@ -8,7 +8,9 @@ use tokio::task::JoinHandle;
 
 pub type Task<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-/// `tokio::spawn` through one instance of tokio's task code per output type.
+/// `tokio::spawn` through one instance of tokio's task code per output type. The rest of ours
+/// spawns through here: a task that serves a connection through [`spawn_isolated`].
+#[expect(clippy::disallowed_methods, reason = "the one way to tokio::spawn")]
 pub fn spawn<T: Send + 'static>(task: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
     tokio::spawn(boxed(task))
 }

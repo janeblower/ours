@@ -27,13 +27,13 @@ async fn h1_and_h2_early_bulk_half_close() {
             let client = Client::new(o.clone(), setup.clone());
             let server = Server::new(o, setup);
             let (c, s) = pair().await;
-            let task = tokio::spawn(async move {
+            let task = ours_api::task::spawn(async move {
                 let mut incoming = server
                     .accept_session(s, "127.0.0.1:80".parse().unwrap())
                     .await
                     .unwrap();
                 let conn = incoming.receiver.recv().await.unwrap().unwrap();
-                let worker = tokio::spawn(echo(conn.stream));
+                let worker = ours_api::task::spawn(echo(conn.stream));
                 if tls {
                     let _ = incoming.receiver.recv().await;
                 }
@@ -66,7 +66,7 @@ async fn h2_reuses_one_connection_for_multiple_streams() {
         let client = Client::new(o.clone(), setup.clone());
         let server = Server::new(o, setup);
         let (c, s) = pair().await;
-        let task = tokio::spawn(async move {
+        let task = ours_api::task::spawn(async move {
             let mut incoming = server
                 .accept_session(s, "127.0.0.1:80".parse().unwrap())
                 .await
@@ -74,7 +74,7 @@ async fn h2_reuses_one_connection_for_multiple_streams() {
             let mut workers = Vec::new();
             for _ in 0..3 {
                 let conn = incoming.receiver.recv().await.unwrap().unwrap();
-                workers.push(tokio::spawn(echo(conn.stream)));
+                workers.push(ours_api::task::spawn(echo(conn.stream)));
             }
             let _ = incoming.receiver.recv().await;
             for t in workers {
@@ -110,7 +110,7 @@ async fn h2_reuses_one_connection_for_multiple_streams() {
 async fn h1_content_length_is_returned_before_coalesced_tunnel_bytes() {
     let server = Server::new(Options::new(&Config::default()).unwrap(), Setup::default());
     let (mut c, s) = pair().await;
-    let task = tokio::spawn(async move {
+    let task = ours_api::task::spawn(async move {
         let mut conn = server
             .accept(s, "127.0.0.1:80".parse().unwrap())
             .await
@@ -128,7 +128,7 @@ async fn h1_content_length_is_returned_before_coalesced_tunnel_bytes() {
 async fn h1_rejects_oversized_body_before_allocating() {
     let server = Server::new(Options::new(&Config::default()).unwrap(), Setup::default());
     let (mut c, s) = pair().await;
-    let task = tokio::spawn(async move {
+    let task = ours_api::task::spawn(async move {
         assert!(
             server
                 .accept(s, "127.0.0.1:80".parse().unwrap())
@@ -191,7 +191,7 @@ async fn h2_responds_early_before_body_and_driver_survives_single_accept() {
         let client = Client::new(o.clone(), setup.clone());
         let server = Server::new(o, setup);
         let (c, s) = pair().await;
-        let task = tokio::spawn(async move {
+        let task = ours_api::task::spawn(async move {
             let conn = server
                 .accept(s, "127.0.0.1:80".parse().unwrap())
                 .await
@@ -235,7 +235,7 @@ fn sessions_per_shard_stay_with_their_thread() {
         let server = Server::new(o, setup);
         let reused = runtime.block_on(async {
             let (c, s) = pair().await;
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut incoming = server
                     .accept_session(s, "127.0.0.1:80".parse().unwrap())
                     .await
@@ -296,14 +296,14 @@ async fn busy_sessions_are_not_shared_and_extra_ones_close_with_their_stream() {
         let server = std::sync::Arc::new(Server::new(o, setup));
         let serve = |s: Stream| {
             let server = std::sync::Arc::clone(&server);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut incoming = server
                     .accept_session(s, "127.0.0.1:80".parse().unwrap())
                     .await
                     .unwrap();
                 let mut streams = 0;
                 while let Some(conn) = incoming.receiver.recv().await {
-                    tokio::spawn(echo(conn.unwrap().stream));
+                    ours_api::task::spawn(echo(conn.unwrap().stream));
                     streams += 1;
                 }
                 streams
@@ -427,7 +427,7 @@ async fn h1_answers_as_go_does() {
     .unwrap();
     let server = Server::new(options, Setup::default());
     let (mut client, stream) = pair().await;
-    let task = tokio::spawn(async move {
+    let task = ours_api::task::spawn(async move {
         server
             .accept(stream, "127.0.0.1:80".parse().unwrap())
             .await
@@ -455,14 +455,14 @@ async fn h1_answers_as_go_does() {
 async fn h2_server_limits_the_streams_of_a_connection() {
     let server = Server::new(Options::new(&Config::default()).unwrap(), Setup::default());
     let (c, s) = pair().await;
-    let accepted = tokio::spawn(async move {
+    let accepted = ours_api::task::spawn(async move {
         server
             .accept_session(s, "127.0.0.1:80".parse().unwrap())
             .await
     });
     let (sender, connection) =
         ours_h2::client::handshake(ours_proto::h2::H2Io(c), ours_h2::Config::default());
-    tokio::spawn(connection);
+    ours_api::task::spawn(connection);
     tokio::time::timeout(Duration::from_secs(5), async {
         while sender.max_send_streams() == u32::MAX as usize {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -491,14 +491,14 @@ async fn h2_wrong_paths_do_not_hold_the_first_request_deadline() {
         },
     );
     let (c, s) = pair().await;
-    let accepted = tokio::spawn(async move {
+    let accepted = ours_api::task::spawn(async move {
         server
             .accept_session(s, "127.0.0.1:80".parse().unwrap())
             .await
     });
     let (sender, connection) =
         ours_h2::client::handshake(ours_proto::h2::H2Io(c), ours_h2::Config::default());
-    tokio::spawn(connection);
+    ours_api::task::spawn(connection);
     let _incoming = accepted.await.unwrap().unwrap();
     let wrong = ours_h2::Fields::new()
         .with(":method", "GET")

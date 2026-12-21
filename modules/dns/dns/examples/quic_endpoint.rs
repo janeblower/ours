@@ -50,12 +50,12 @@ fn answer(query: &Message, last: u8) -> Vec<u8> {
 
 async fn doq(endpoint: ours_quic::Endpoint) {
     while let Some(incoming) = endpoint.accept().await {
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let Ok(connection) = incoming.await else {
                 return;
             };
             while let Ok((mut send, mut recv)) = connection.accept_bi().await {
-                tokio::spawn(async move {
+                ours_api::task::spawn(async move {
                     let Ok(data) = recv.read_to_end(65537).await else {
                         return;
                     };
@@ -75,16 +75,16 @@ async fn doq(endpoint: ours_quic::Endpoint) {
 
 async fn doh3(endpoint: ours_quic::Endpoint) {
     while let Some(incoming) = endpoint.accept().await {
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let Ok(connection) = incoming.await else {
                 return;
             };
             let Ok(_control) = h3::open_server_control(&connection).await else {
                 return;
             };
-            tokio::spawn(h3::drain_uni(connection.clone()));
+            ours_api::task::spawn(h3::drain_uni(connection.clone()));
             while let Ok((mut send, mut receive)) = connection.accept_bi().await {
-                tokio::spawn(async move {
+                ours_api::task::spawn(async move {
                     let Ok(fields) = h3::read_headers(&mut receive, None).await else {
                         return;
                     };

@@ -415,7 +415,7 @@ mod tests {
             silent.local_addr().unwrap(),
             answering.local_addr().unwrap(),
         ];
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let mut buffer = vec![0; 4096];
             loop {
                 let (length, from) = answering.recv_from(&mut buffer).await.unwrap();

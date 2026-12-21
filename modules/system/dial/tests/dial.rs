@@ -68,7 +68,7 @@ async fn server() -> (SocketAddr, Arc<AtomicUsize>) {
     let address = listener.local_addr().unwrap();
     let accepted = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&accepted);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let Ok((mut stream, peer)) = listener.accept().await else {
                 return;
@@ -256,7 +256,7 @@ async fn an_override_replaces_where_the_connection_goes() {
 async fn udp_echo() -> SocketAddr {
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = socket.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut buffer = vec![0; 65535];
         loop {
             let Ok((length, from)) = socket.recv_from(&mut buffer).await else {

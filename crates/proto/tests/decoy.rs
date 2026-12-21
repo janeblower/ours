@@ -19,7 +19,7 @@ fn serve(read: &[u8], alpn: &'static str) -> DuplexStream {
 fn serve_by(read: &[u8], alpn: &'static str, clock: Clock) -> DuplexStream {
     let (client, server) = tokio::io::duplex(1 << 16);
     let read = read.to_vec();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         decoy::answer(Stream::Boxed(Box::new(server)), read, alpn, &clock).await;
     });
     client
@@ -176,7 +176,7 @@ async fn a_line_unended_is_waited_for_until_the_time_runs_out() {
 #[tokio::test(start_paused = true)]
 async fn a_peer_that_does_not_read_is_closed_in_time() {
     let (mut client, server) = tokio::io::duplex(4096);
-    let task = tokio::spawn(async move {
+    let task = ours_api::task::spawn(async move {
         let read = Vec::new();
         decoy::answer(Stream::Boxed(Box::new(server)), read, "", &Clock::default()).await;
     });
@@ -218,7 +218,7 @@ async fn h2_gets_caddys_empty_answer() {
     // The preface went with the bytes the inbound read; the h2 crate sends it again, so it
     // talks to the decoy through a pipe that drops it.
     let (ours, theirs) = tokio::io::duplex(1 << 16);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let (mut client_read, mut client_write) = tokio::io::split(client);
         let (mut their_read, mut their_write) = tokio::io::split(theirs);
         let mut preface = [0u8; 24];
@@ -229,7 +229,7 @@ async fn h2_gets_caddys_empty_answer() {
         )
     });
     let (mut sender, connection) = h2::client::handshake(ours).await.unwrap();
-    tokio::spawn(connection);
+    ours_api::task::spawn(connection);
     let request = http::Request::get("https://example.com/").body(()).unwrap();
     let (response, _) = sender.send_request(request, true).unwrap();
     let response = tokio::time::timeout(Duration::from_secs(5), response)

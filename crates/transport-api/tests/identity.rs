@@ -46,7 +46,7 @@ async fn fake_protocol_over_identity() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
 
-    let server = tokio::spawn(async move {
+    let server = ours_api::task::spawn(async move {
         let (tcp, peer) = listener.accept().await.unwrap();
         let transport = Identity::new();
         let connection = transport.accept(Stream::Tcp(tcp), peer).await.unwrap();
@@ -145,7 +145,7 @@ async fn a_failing_handshake_closes_the_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
 
-    let server = tokio::spawn(async move {
+    let server = ours_api::task::spawn(async move {
         let (tcp, peer) = listener.accept().await.unwrap();
         let Err(error) = Refusing.accept(Stream::Tcp(tcp), peer).await else {
             panic!("the transport refuses")

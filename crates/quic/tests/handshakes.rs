@@ -38,7 +38,7 @@ async fn handshakes_past_half_the_limit_are_retried() {
     )
     .unwrap();
     let address = server.local_addr().unwrap();
-    tokio::spawn(ours_quic::accept(
+    ours_api::task::spawn(ours_quic::accept(
         server,
         "test".into(),
         Duration::from_secs(30),
@@ -51,7 +51,7 @@ async fn handshakes_past_half_the_limit_are_retried() {
     let upstream = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
     upstream.connect(address).await.unwrap();
     let relay_address = relay.local_addr().unwrap();
-    tokio::spawn({
+    ours_api::task::spawn({
         let upstream = Arc::clone(&upstream);
         async move {
             let mut buf = [0; 2048];
@@ -61,7 +61,7 @@ async fn handshakes_past_half_the_limit_are_retried() {
         }
     });
     let (answers, mut answered) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut buf = [0; 2048];
         while let Ok(n) = upstream.recv(&mut buf).await {
             if n > 0 && answers.send(buf[0]).is_err() {

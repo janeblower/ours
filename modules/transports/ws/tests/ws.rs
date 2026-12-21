@@ -51,7 +51,7 @@ async fn exchange(
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let accepted = tokio::spawn(async move {
+    let accepted = ours_api::task::spawn(async move {
         let (tcp, peer) = listener.accept().await.unwrap();
         let connection = server.accept(Stream::Tcp(tcp), peer).await.unwrap();
         assert_eq!(connection.remote, Some(peer));
@@ -212,7 +212,7 @@ async fn a_host_header_is_sent_and_not_checked() {
     let address = listener.local_addr().unwrap();
 
     // The raw request is inspected on the server side of a plain socket.
-    let raw = tokio::spawn(async move {
+    let raw = ours_api::task::spawn(async move {
         let (mut tcp, _) = listener.accept().await.unwrap();
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
@@ -255,7 +255,7 @@ async fn a_wrong_path_is_refused() {
     let address = listener.local_addr().unwrap();
     let server = Arc::new(Server::new(options("/ws", 0, ""), Setup::default()));
 
-    let accepted = tokio::spawn(async move {
+    let accepted = ours_api::task::spawn(async move {
         let (tcp, peer) = listener.accept().await.unwrap();
         let error = server
             .accept(Stream::Tcp(tcp), peer)
@@ -285,7 +285,7 @@ async fn a_silent_peer_hits_the_handshake_deadline() {
     };
     let server = Server::new(options("/ws", 0, ""), setup);
 
-    let accepted = tokio::spawn(async move {
+    let accepted = ours_api::task::spawn(async move {
         let (tcp, peer) = listener.accept().await.unwrap();
         let error = server
             .accept(Stream::Tcp(tcp), peer)
@@ -333,11 +333,11 @@ async fn refusals_answer_as_sing_box_does() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = Arc::new(Server::new(options("/ws", 0, ""), Setup::default()));
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (tcp, peer) = listener.accept().await.unwrap();
             let server = Arc::clone(&server);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 server
                     .accept(Stream::Tcp(tcp), peer)
                     .await
@@ -373,7 +373,7 @@ async fn a_request_without_the_upgrade_headers_is_refused() {
     let address = listener.local_addr().unwrap();
     let server = Server::new(options("/ws", 0, ""), Setup::default());
 
-    let accepted = tokio::spawn(async move {
+    let accepted = ours_api::task::spawn(async move {
         let (tcp, peer) = listener.accept().await.unwrap();
         let error = server
             .accept(Stream::Tcp(tcp), peer)
@@ -397,7 +397,7 @@ async fn a_request_without_the_upgrade_headers_is_refused() {
 async fn a_wrong_accept_key_fails_the_client() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let wrong = tokio::spawn(async move {
+    let wrong = ours_api::task::spawn(async move {
         let (mut tcp, _) = listener.accept().await.unwrap();
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
@@ -430,7 +430,7 @@ async fn a_wrong_accept_key_fails_the_client() {
 async fn request_head(client: Client) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let peer = tokio::spawn(async move {
+    let peer = ours_api::task::spawn(async move {
         let (mut tcp, _) = listener.accept().await.unwrap();
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
@@ -506,7 +506,7 @@ async fn forwarded_source_only_from_trusted_proxies() {
     ] {
         let (c, s) = ours_testkit::transport::pair().await;
         let server = Arc::clone(&server);
-        let task = tokio::spawn(async move {
+        let task = ours_api::task::spawn(async move {
             let conn = server.accept(s, peer.parse().unwrap()).await.unwrap();
             assert_eq!(conn.remote.unwrap(), source.parse().unwrap(), "peer {peer}");
         });

@@ -243,7 +243,7 @@ async fn a_wrong_password_gets_nothing() {
 async fn udp_gets_through() {
     let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = target.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut buf = [0u8; 65536];
         loop {
             let (read, from) = target.recv_from(&mut buf).await.unwrap();

@@ -1118,10 +1118,10 @@ mod tests {
     async fn owned_large_copy_to_tcp_preserves_half_close_and_payload() {
         let (mut client, inbound) = duplex(64 * 1024);
         let (outbound, mut server) = tcp_pair().await;
-        let relay = tokio::spawn(relay_stream(boxed(inbound), Stream::Tcp(outbound)));
+        let relay = ours_api::task::spawn(relay_stream(boxed(inbound), Stream::Tcp(outbound)));
         let request: Vec<u8> = (0..512_000u32).map(|n| n as u8).collect();
         let expected = request.clone();
-        let client_job = tokio::spawn(async move {
+        let client_job = ours_api::task::spawn(async move {
             client.write_all(&request).await.unwrap();
             client.shutdown().await.unwrap();
             let mut response = Vec::new();
@@ -1142,7 +1142,7 @@ mod tests {
     async fn the_side_that_closes_first_is_reported() {
         let (mut client, inbound) = duplex(64);
         let (outbound, mut server) = duplex(64);
-        let relay = tokio::spawn(relay_stream_ended(
+        let relay = ours_api::task::spawn(relay_stream_ended(
             boxed(inbound),
             boxed(outbound),
             None,
@@ -1168,7 +1168,7 @@ mod tests {
 
         let (mut client, inbound) = duplex(64);
         let (outbound, mut server) = duplex(64);
-        let relay = tokio::spawn(relay_stream_ended(
+        let relay = ours_api::task::spawn(relay_stream_ended(
             boxed(inbound),
             boxed(outbound),
             None,
@@ -1193,7 +1193,7 @@ mod tests {
         // A target that ends without a word while the client goes on sending did not hang up.
         let (mut client, inbound) = duplex(64);
         let (outbound, server) = duplex(64);
-        let relay = tokio::spawn(relay_stream_ended(
+        let relay = ours_api::task::spawn(relay_stream_ended(
             boxed(inbound),
             boxed(outbound),
             None,
@@ -1221,7 +1221,7 @@ mod tests {
     async fn a_half_closed_connection_closes_once_the_other_way_idles() {
         let (mut client, inbound) = duplex(64);
         let (outbound, mut server) = duplex(64);
-        let relay = tokio::spawn(async move {
+        let relay = ours_api::task::spawn(async move {
             let ended = relay_stream_ended(
                 boxed(inbound),
                 boxed(outbound),
@@ -1261,7 +1261,7 @@ mod tests {
     async fn copies_both_ways_with_half_close_and_keeps_no_buffer_when_idle() {
         let (mut client, inbound) = duplex(1024);
         let (outbound, mut server) = duplex(1024);
-        let relay = tokio::spawn(relay_stream(boxed(inbound), boxed(outbound)));
+        let relay = ours_api::task::spawn(relay_stream(boxed(inbound), boxed(outbound)));
 
         let request: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
         let (_, received) = tokio::join!(
@@ -1346,7 +1346,7 @@ mod tests {
             inner: outbound,
             request: Some(b"request"),
         }));
-        let _relay = tokio::spawn(relay_stream(boxed(inbound), outbound));
+        let _relay = ours_api::task::spawn(relay_stream(boxed(inbound), outbound));
 
         let started = Instant::now();
         let mut request = [0u8; 7];
@@ -1375,7 +1375,7 @@ mod tests {
             inner: outbound,
             request: Some(b"request"),
         }));
-        let _relay = tokio::spawn(relay_stream(boxed(inbound), outbound));
+        let _relay = ours_api::task::spawn(relay_stream(boxed(inbound), outbound));
 
         let started = Instant::now();
         client.write_all(b"hello").await.unwrap();
@@ -1454,7 +1454,7 @@ mod tests {
         .unwrap();
         let (far, near) = tcp_pair().await;
         let size = 4 * 1024 * 1024;
-        let serving = tokio::spawn(async move {
+        let serving = ours_api::task::spawn(async move {
             let stream = server.accept(far).await.unwrap();
             let ours_mod_tls::ServerStream::Rustls(mut stream) = stream else {
                 panic!("rustls")
@@ -1498,7 +1498,7 @@ mod tests {
         );
 
         let (mut user, inbound) = tcp_pair().await;
-        let relaying = tokio::spawn(relay_stream(Stream::Tcp(inbound), outbound));
+        let relaying = ours_api::task::spawn(relay_stream(Stream::Tcp(inbound), outbound));
         let request: Vec<u8> = (0..size as u32).map(|i| (i * 7 + i / 4093) as u8).collect();
         let expected = request.clone();
         let (mut reader, mut writer) = user.split();

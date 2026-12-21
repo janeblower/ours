@@ -205,7 +205,7 @@ mod tests {
     #[tokio::test]
     async fn a_server_without_brutal_says_so() {
         let (client, server) = tokio::io::duplex(1024);
-        let serving = tokio::spawn(server_exchange(server, None, None));
+        let serving = ours_api::task::spawn(server_exchange(server, None, None));
         let (mut reader, mut writer) = tokio::io::split(client);
         writer.write_all(&1_000_000u64.to_be_bytes()).await.unwrap();
         let error = read_response(&mut reader).await.unwrap_err();
@@ -223,7 +223,7 @@ mod tests {
             send: 1 << 20,
             receive: 1 << 21,
         };
-        let serving = tokio::spawn(server_exchange(server, Some(rates), None));
+        let serving = ours_api::task::spawn(server_exchange(server, Some(rates), None));
         let error = client_exchange(client, rates, None).await.unwrap_err();
         assert!(
             error

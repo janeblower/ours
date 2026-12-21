@@ -41,12 +41,12 @@ async fn serve(tls: Option<Arc<rustls::ServerConfig>>) -> (SocketAddr, Arc<Mutex
     let address = listener.local_addr().unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&requests);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
             let seen = Arc::clone(&seen);
             let tls = tls.clone();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 match tls {
                     Some(tls) => {
                         if let Ok(stream) =

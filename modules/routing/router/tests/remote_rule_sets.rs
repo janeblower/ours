@@ -64,7 +64,7 @@ impl Server {
         let served = Arc::new(Mutex::new(served));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let (serving, seen) = (Arc::clone(&served), Arc::clone(&requests));
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut head = Vec::new();

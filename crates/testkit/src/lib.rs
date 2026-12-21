@@ -317,7 +317,7 @@ mod tests {
             source: SocketAddr,
         ) -> io::Result<()> {
             let dispatcher = Arc::clone(dispatcher);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut name = [0; 4];
                 stream.read_exact(&mut name).await.unwrap();
                 let host = String::from_utf8(name.to_vec()).unwrap();

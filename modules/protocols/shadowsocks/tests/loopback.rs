@@ -133,10 +133,10 @@ fn base64(bytes: &[u8]) -> String {
 async fn tcp_echo() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let (mut reader, mut writer) = stream.into_split();
                 let _ = tokio::io::copy(&mut reader, &mut writer).await;
             });
@@ -148,7 +148,7 @@ async fn tcp_echo() -> SocketAddr {
 async fn udp_echo() -> SocketAddr {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = socket.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut buf = [0u8; 65536];
         loop {
             let (read, from) = socket.recv_from(&mut buf).await.unwrap();
@@ -667,7 +667,7 @@ async fn garbage_of_any_length_is_closed_at_the_deadline() {
 async fn shadowsocks_sniff_case(sniff: bool) -> Result<Vec<u8>, tokio::time::error::Elapsed> {
     let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target_addr = target.local_addr().unwrap();
-    let capture = tokio::spawn(async move {
+    let capture = ours_api::task::spawn(async move {
         let (mut stream, _) = target.accept().await.unwrap();
         let mut data = vec![0; 1024];
         let result =

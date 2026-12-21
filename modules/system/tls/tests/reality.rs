@@ -48,12 +48,12 @@ async fn serve(server: Arc<Server>) -> (SocketAddr, Arc<AtomicUsize>) {
     let address = listener.local_addr().unwrap();
     let accepted = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&accepted);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (tcp, _) = listener.accept().await.unwrap();
             let server = Arc::clone(&server);
             let counter = Arc::clone(&counter);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let Ok(mut stream) = server.accept(tcp).await else {
                     return;
                 };
@@ -95,11 +95,11 @@ async fn long_chain_site() -> (SocketAddr, Arc<AtomicUsize>) {
     let address = listener.local_addr().unwrap();
     let accepted = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&accepted);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (tcp, _) = listener.accept().await.unwrap();
             let (acceptor, counter) = (acceptor.clone(), Arc::clone(&counter));
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 if acceptor.accept(tcp).await.is_ok() {
                     counter.fetch_add(1, Ordering::SeqCst);
                 }
@@ -568,7 +568,7 @@ async fn interop_server() {
         let (tcp, _) = listener.accept().await.unwrap();
         match server.accept(tcp).await {
             Ok(mut stream) => {
-                tokio::spawn(async move {
+                ours_api::task::spawn(async move {
                     let mut buf = [0u8; 16384];
                     while let Ok(read) = stream.read(&mut buf).await {
                         if read == 0

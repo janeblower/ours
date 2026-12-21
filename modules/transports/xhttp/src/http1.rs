@@ -497,7 +497,7 @@ mod tests {
             }
             wire.extend(b"0\r\nX-Trailer: 1\r\n\r\n");
             let (io, peer) = tokio::io::duplex(1 << 20);
-            let writer = tokio::spawn(drip(peer, wire, step));
+            let writer = ours_api::task::spawn(drip(peer, wire, step));
             let mut stream = client(Stream::Boxed(Box::new(io)), true);
             let mut got = Vec::new();
             stream.read_to_end(&mut got).await.unwrap();

@@ -31,11 +31,11 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 
 /// Echoes every stream of the connections `incoming` gives.
 fn echo(incoming: ours_transport_api::Incoming) {
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         // The whole of it: its guard keeps the session.
         let mut incoming = incoming;
         while let Some(Ok(c)) = incoming.receiver.recv().await {
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let (mut r, mut w) = tokio::io::split(c.stream);
                 let _ = tokio::io::copy(&mut r, &mut w).await;
                 let _ = w.shutdown().await;
@@ -62,10 +62,10 @@ fn quic_server(server: Arc<Server>) -> SocketAddr {
     let config = ours_quic::server_config(tls, Default::default()).unwrap();
     let endpoint = ours_quic::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
     let address = endpoint.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
             let server = Arc::clone(&server);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let Ok(connection) = incoming.await else {
                     return;
                 };
@@ -81,11 +81,11 @@ fn quic_server(server: Arc<Server>) -> SocketAddr {
 async fn tcp_server(server: Arc<Server>) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (io, peer) = listener.accept().await.unwrap();
             let server = Arc::clone(&server);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 echo(server.accept_session(Stream::Tcp(io), peer).await.unwrap())
             });
         }

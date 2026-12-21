@@ -160,7 +160,7 @@ async fn relay_case(seed: u64, inbound: Kind, outbound: Kind) -> Result<(), Stri
     let (up, down) = (rng.bytes(up), rng.bytes(down));
     let (inbound_stream, client, inbound_calls) = end(inbound, 256 + rng.below(32 * 1024)).await;
     let (outbound_stream, server, outbound_calls) = end(outbound, 256 + rng.below(32 * 1024)).await;
-    let relay = tokio::spawn(ours_relay::relay_stream(inbound_stream, outbound_stream));
+    let relay = ours_api::task::spawn(ours_relay::relay_stream(inbound_stream, outbound_stream));
 
     let (mut client_read, mut client_write) = tokio::io::split(client);
     let (mut server_read, mut server_write) = tokio::io::split(server);
@@ -288,7 +288,7 @@ async fn one_way_into_a_socket(kind: Kind, data: &[u8]) -> Option<zerocopy::Stat
     let (inbound, client, _) = end(kind, 64 * 1024).await;
     let (near, mut far) = tcp_pair().await;
     let cookie = zerocopy::cookie(&near).unwrap();
-    let relay = tokio::spawn(ours_relay::relay_stream(inbound, Stream::Tcp(near)));
+    let relay = ours_api::task::spawn(ours_relay::relay_stream(inbound, Stream::Tcp(near)));
     let (mut client_read, mut client_write) = tokio::io::split(client);
     let mut received = vec![0; data.len()];
     let (written, read) = tokio::join!(client_write.write_all(data), far.read_exact(&mut received));
@@ -371,9 +371,9 @@ fn all_the_way_two_sends_wait_with_the_kernel_at_most() {
         let (inbound, client, _) = end(Kind::Formed(Reads::Ranges, Writes::Copy), 64 * 1024).await;
         let (near, mut far) = tcp_pair().await;
         let cookie = zerocopy::cookie(&near).unwrap();
-        let relay = tokio::spawn(ours_relay::relay_stream(inbound, Stream::Tcp(near)));
+        let relay = ours_api::task::spawn(ours_relay::relay_stream(inbound, Stream::Tcp(near)));
         let (_client_read, mut client_write) = tokio::io::split(client);
-        let writer = tokio::spawn({
+        let writer = ours_api::task::spawn({
             let data = data.clone();
             async move {
                 client_write.write_all(&data).await.unwrap();
@@ -419,9 +419,9 @@ fn a_buffer_left_with_the_kernel_is_not_reused_before_it_is_done() {
         let (inbound, client, _) = end(Kind::Formed(Reads::Copy, Writes::Copy), 64 * 1024).await;
         let (near, mut far) = tcp_pair().await;
         let cookie = zerocopy::cookie(&near).unwrap();
-        let relay = tokio::spawn(ours_relay::relay_stream(inbound, Stream::Tcp(near)));
+        let relay = ours_api::task::spawn(ours_relay::relay_stream(inbound, Stream::Tcp(near)));
         let (_client_read, mut client_write) = tokio::io::split(client);
-        let writer = tokio::spawn({
+        let writer = ours_api::task::spawn({
             let data = data.clone();
             async move {
                 client_write.write_all(&data).await.unwrap();

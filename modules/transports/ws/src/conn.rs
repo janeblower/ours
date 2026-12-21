@@ -912,7 +912,8 @@ mod tests {
     async fn pair() -> (Conn, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let client = tokio::spawn(async move { TcpStream::connect(address).await.unwrap() });
+        let client =
+            ours_api::task::spawn(async move { TcpStream::connect(address).await.unwrap() });
         let (server, _) = listener.accept().await.unwrap();
         let client = client.await.unwrap();
         (
@@ -958,7 +959,7 @@ mod tests {
         let payload: Vec<u8> = (0..100_003u32).map(|i| (i * 7 + i / 251) as u8).collect();
         let mut bytes = frame_bytes(OP_BINARY, true, &payload, Some([0x12, 0x34, 0x56, 0x78]));
         bytes.extend(frame_bytes(OP_BINARY, true, b"tail", Some([9, 8, 7, 6])));
-        let writer = tokio::spawn(async move {
+        let writer = ours_api::task::spawn(async move {
             for chunk in bytes.chunks(4093) {
                 peer.write_all(chunk).await.unwrap();
             }
@@ -1160,7 +1161,7 @@ mod tests {
             .await
             .unwrap();
         assert!(buf.is_none());
-        let reader = tokio::spawn(async move {
+        let reader = ours_api::task::spawn(async move {
             let mut bytes = vec![0u8; 14 + 70_000];
             peer.read_exact(&mut bytes).await.unwrap();
             bytes

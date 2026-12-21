@@ -211,7 +211,7 @@ fn text(name: &str) -> String {
 async fn echo(listener: TcpListener) {
     loop {
         let (mut stream, _) = listener.accept().await.unwrap();
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let mut buf = vec![0u8; 65536];
             while let Ok(read) = stream.read(&mut buf).await {
                 if read == 0 || stream.write_all(&buf[..read]).await.is_err() {
@@ -225,14 +225,14 @@ async fn echo(listener: TcpListener) {
 async fn echo_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(echo(listener));
+    ours_api::task::spawn(echo(listener));
     address
 }
 
 async fn udp_echo_server() -> SocketAddr {
     let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = target.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut buf = [0u8; 65536];
         loop {
             let (read, from) = target.recv_from(&mut buf).await.unwrap();
@@ -414,7 +414,7 @@ async fn tcp_gets_through() {
         (metadata.source, &metadata.destination, metadata.user()),
         (source, &destination, Some("alice"))
     );
-    tokio::spawn(echo_stream(stream));
+    ours_api::task::spawn(echo_stream(stream));
     round_trip(&mut client, 5).await;
     round_trip(&mut client, 3_000_000).await;
     client.shutdown().await.unwrap();
@@ -445,7 +445,7 @@ async fn echo_stream(stream: Stream) {
 async fn a_domain_destination_gets_through() {
     let listener = TcpListener::bind("[::]:0").await.unwrap();
     let target = listener.local_addr().unwrap();
-    tokio::spawn(echo(listener));
+    ours_api::task::spawn(echo(listener));
     let pair = pair().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (user, accepted) = tokio::join!(
@@ -945,10 +945,10 @@ async fn prober_with(
 async fn named_server(name: &'static str) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut buf = [0u8; 1024];
                 if stream.read(&mut buf).await.is_ok_and(|read| read > 0) {
                     let _ = stream.write_all(name.as_bytes()).await;

@@ -73,7 +73,7 @@ impl Inbound for Listener {
             }
         };
         plane.keep(id, held);
-        let task = tokio::spawn(async move {
+        let task = ours_api::task::spawn(async move {
             loop {
                 match listener.accept().await {
                     Ok((mut stream, _)) => {

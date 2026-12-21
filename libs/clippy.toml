@@ -1,0 +1,4 @@
+# The libraries sit below ours-api and spawn through tokio itself; the rest of the root's list holds.
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "use the instance Clock (ours_clock::Clock): it is NTP-corrected" },
+]

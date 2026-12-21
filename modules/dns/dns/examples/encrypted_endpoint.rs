@@ -31,7 +31,7 @@ async fn main() {
     loop {
         let (tcp, _) = listener.accept().await.unwrap();
         let tls = Arc::clone(&tls);
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let Ok(mut stream) = tls.accept(tcp).await else {
                 return;
             };
@@ -47,7 +47,7 @@ async fn main() {
                     return;
                 };
                 while let Some(Ok((request, mut respond))) = conn.accept().await {
-                    tokio::spawn(async move {
+                    ours_api::task::spawn(async move {
                         let raw = if request.method() == "GET" {
                             let Some(query) =
                                 request.uri().query().and_then(|q| q.strip_prefix("dns="))

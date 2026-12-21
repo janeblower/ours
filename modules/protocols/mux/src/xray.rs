@@ -775,7 +775,7 @@ mod tests {
             dials.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 let (client, server) = tokio::io::duplex(1 << 16);
-                tokio::spawn(echo_server(server));
+                ours_api::task::spawn(echo_server(server));
                 Ok(ours_api::Stream::Boxed(Box::new(client)))
             })
         });

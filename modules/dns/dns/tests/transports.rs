@@ -45,7 +45,7 @@ async fn udp_and_tcp_server(accepted: Arc<AtomicUsize>) -> SocketAddr {
 fn udp_server_on(socket: UdpSocket) -> SocketAddr {
     let socket = Arc::new(socket);
     let address = socket.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut held: Option<(Vec<u8>, SocketAddr)> = None;
         let mut lost = false;
         let mut buffer = vec![0; 65535];
@@ -98,11 +98,11 @@ fn udp_server_on(socket: UdpSocket) -> SocketAddr {
 
 /// Answers over TCP on `listener`, counting the connections it accepts.
 fn tcp_server(listener: TcpListener, accepted: Arc<AtomicUsize>) {
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             accepted.fetch_add(1, Ordering::SeqCst);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 while let Ok(query) = transport::read_message(&mut stream).await {
                     let reply = answer(&query, 99).write();
                     if transport::write_message(&mut stream, &reply).await.is_err() {
@@ -399,14 +399,14 @@ async fn a_kept_connection_that_went_silent_is_replaced() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (counted, muted) = (Arc::clone(&accepted), Arc::clone(&silent));
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             counted.fetch_add(1, Ordering::SeqCst);
             // Connections open when the path dies stay silent; later ones answer.
             let muted = Arc::clone(&muted);
             let born_silent = muted.load(Ordering::SeqCst);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 while let Ok(query) = transport::read_message(&mut stream).await {
                     if muted.load(Ordering::SeqCst) && !born_silent {
                         continue;

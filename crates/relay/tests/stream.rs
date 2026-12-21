@@ -38,13 +38,13 @@ async fn relay_against_a_late_reader(round: usize) {
 
     let outbound = tokio::net::TcpStream::connect(target).await.unwrap();
     let (client, inbound) = tokio::io::duplex(256 * 1024);
-    let relay = tokio::spawn(ours_relay::relay_stream(
+    let relay = ours_api::task::spawn(ours_relay::relay_stream(
         Stream::Boxed(Box::new(inbound)),
         Stream::Tcp(outbound),
     ));
 
     let (mut reader, mut writer) = tokio::io::split(client);
-    let upload = tokio::spawn(async move {
+    let upload = ours_api::task::spawn(async move {
         let chunk = vec![1u8; 64 * 1024];
         // One relay write, then long enough for the runtime to poll the socket's events.
         writer.write_all(&chunk[..16 * 1024]).await.unwrap();
