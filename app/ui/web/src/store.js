@@ -1,4 +1,4 @@
-import { createSignal, flush } from 'solid-js';
+import { createMemo, createRoot, createSignal, flush } from 'solid-js';
 import { T } from './i18n.js';
 import { inView } from './util.js';
 
@@ -12,7 +12,6 @@ export function box(init) {
 
 export const snap = box(null);
 export const draft = box('');
-export const model = box(null);
 export const previewed = box(null);
 export const previewView = box(null);
 export const undoLog = box([]);
@@ -150,8 +149,21 @@ export function decode(view) {
     route: sections.route || rules ? { ...sections.route, rules: rules || [], rule_set: entities('rule_sets') } : undefined,
   };
 }
-export function setModel(r) {
-  model.set({ config: decode(r.config), graph: r.graph, objects: r.objects });
+// What the graph and the editor show: the draft as its last preview read it, or else the
+// configuration that runs, decoded once per revision.
+export const previewModel = box(null);
+let running = null;
+function currentModel() {
+  if (previewModel.v) return previewModel.v;
+  const s = snap.v;
+  if (!s) return null;
+  if (running?.revision !== s.revision) running = { revision: s.revision, config: decode(s.view), graph: s.graph, objects: s.objects };
+  return running;
+}
+const trackedModel = createRoot(() => createMemo(() => { previewModel.get(); snap.get(); return currentModel(); }));
+export const model = { get v() { return currentModel(); }, get: trackedModel };
+function showPreview(m) {
+  previewModel.set(m);
   flush();
 }
 
@@ -180,7 +192,7 @@ export function resetDraft() {
 export async function syncDraft() {
   if (draft.v !== snap.v.source) return preview();
   previewView.set(null);
-  setModel({ config: snap.v.view, graph: snap.v.graph, objects: snap.v.objects });
+  showPreview(null);
 }
 
 export async function preview() {
@@ -190,7 +202,7 @@ export async function preview() {
   let result;
   try { result = await api('preview', { source }); }
   catch (e) { previewView.set({ error: e }); e.shown = true; throw e; }
-  setModel(result);
+  showPreview({ config: decode(result.config), graph: result.graph, objects: result.objects });
   previewed.set({ source, revision });
   previewView.set({ result });
 }
@@ -264,7 +276,7 @@ export async function refresh() {
     live.set({ kind: 'on', at: new Date() });
     if (!s || (!wasDirty && next.revision !== s.revision)) {
       draft.set(next.source);
-      setModel({ config: next.view, graph: next.graph, objects: next.objects });
+      showPreview(null);
     }
   } catch (e) { lost(e); } finally {
     refreshing = false;
