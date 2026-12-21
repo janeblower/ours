@@ -79,6 +79,7 @@ holds for the legacy AEAD methods. The code is `modules/protocols/shadowsocks/sr
 | `http`, `mixed` inbound | `domain_resolver` | **no** | the same place | missing |
 | `mixed` inbound | SOCKS over TLS | **no**: ``SOCKS over TLS on a mixed inbound is not supported`` (works in the reference) | `modules/protocols/mixed/src/lib.rs` | missing: the SOCKS side serves only bare TCP |
 | `socks` inbound | `domain_resolver` | **no** | `crates/proto/src/socks/inbound.rs` | missing: together with `http` |
+| `socks`, `mixed` inbound | the SOCKS4 user name without `users` | **different**: the reference takes it as the user for `auth_user`; ours ignores a name nobody checked, so a client cannot pick its own routing or metrics label | `crates/proto/src/socks/inbound.rs` | — |
 | `http` inbound and outbound | HTTP/2, HTTP/3, UDP through CONNECT-UDP | **no**: only HTTP/1.1 `CONNECT` | `crates/proto/src/http/inbound.rs`, `modules/protocols/http/src/outbound.rs` | missing (sing-box 1.15): there the outbound uses HTTP/2 by default and falls back to 1.1 |
 | `socks` outbound | UDP through SOCKS4 | **no** (the protocol cannot do it) | `modules/protocols/socks/src/outbound.rs` | — |
 | `shadowsocks` inbound | `managed` (SSM API) | **no**: ``managed: not implemented yet`` | `modules/protocols/shadowsocks/src/inbound.rs` | rarely needed: needs the `ssm-api` service |

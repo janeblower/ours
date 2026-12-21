@@ -80,6 +80,7 @@ TCP-сегменты, отвергается, а любой мусор сбра�
 | `http`, `mixed` вход | `domain_resolver` | **нет** | там же | не доделано |
 | `mixed` вход | SOCKS поверх TLS | **нет**: ``SOCKS over TLS on a mixed inbound is not supported`` (в эталоне работает) | `modules/protocols/mixed/src/lib.rs` | не доделано: SOCKS-сторона обслуживает только голый TCP |
 | `socks` вход | `domain_resolver` | **нет** | `crates/proto/src/socks/inbound.rs` | не доделано: вместе с `http` |
+| `socks`, `mixed` вход | имя пользователя SOCKS4 без `users` | **иначе**: эталон берёт его пользователем для `auth_user`; у нас непроверенное имя не учитывается, и клиент не выбирает себе маршрут и метку метрик | `crates/proto/src/socks/inbound.rs` | — |
 | `http` вход и выход | HTTP/2, HTTP/3, UDP через CONNECT-UDP | **нет**: только HTTP/1.1 `CONNECT` | `crates/proto/src/http/inbound.rs`, `modules/protocols/http/src/outbound.rs` | не доделано (sing-box 1.15): там выход по умолчанию HTTP/2 с откатом на 1.1 |
 | `socks` выход | UDP через SOCKS4 | **нет** (протокол не умеет) | `modules/protocols/socks/src/outbound.rs` | — |
 | `shadowsocks` вход | `managed` (SSM API) | **нет**: ``managed: not implemented yet`` | `modules/protocols/shadowsocks/src/inbound.rs` | редко нужно: нужен сервис `ssm-api` |

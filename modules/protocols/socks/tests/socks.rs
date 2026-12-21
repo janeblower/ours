@@ -369,6 +369,37 @@ async fn socks5_authentication_accepts_the_right_password_only() {
     assert_eq!(reply, [5, 0xff, 5, 0x02]);
 }
 
+/// A SOCKS4 user name is a user only when the inbound checked it: otherwise it is any string a
+/// client picked, and would become a routing condition and a metrics label.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_socks4_name_is_a_user_only_when_checked() {
+    for (users, user) in [
+        ("", None),
+        (
+            r#", "users": [{"username": "carol", "password": ""}]"#,
+            Some("carol"),
+        ),
+    ] {
+        let options = ours_testkit::config(
+            format!(
+                r#"{{"inbounds": {{"in": {{"socks": {{"listen": "127.0.0.1:0"{users}}}}}}},
+                    "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#
+            )
+            .as_bytes(),
+            &REGISTRY.decoders(),
+        );
+        let inbound = registry_inbound("in", &options.inbounds[0].1).unwrap();
+        let mut served = ours_testkit::serve(inbound);
+        let mut stream = served.connect("192.0.2.1:1234".parse().unwrap()).unwrap();
+        stream
+            .write_all(&[4, 1, 0, 80, 192, 0, 2, 2, b'c', b'a', b'r', b'o', b'l', 0])
+            .await
+            .unwrap();
+        let (_, metadata) = served.routed_stream().await;
+        assert_eq!(metadata.user(), user, "users: {users:?}");
+    }
+}
+
 async fn echo(stream: Stream) {
     let (mut reader, mut writer) = tokio::io::split(stream);
     let _ = tokio::io::copy(&mut reader, &mut writer).await;
