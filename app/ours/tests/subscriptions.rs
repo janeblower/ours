@@ -2,9 +2,10 @@
 //! a change to it reloads the configuration and keeps the connections of servers that stayed,
 //! and a restart without the server starts from the cache file.
 #![cfg(all(
-    feature = "direct",
+    feature = "direct-outbound",
     feature = "mixed",
-    feature = "http",
+    feature = "http-outbound",
+    feature = "group",
     feature = "api",
     feature = "sub-links",
     feature = "cache"

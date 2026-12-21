@@ -1,5 +1,10 @@
 //! Exercise the production registry, scheduler and HTTP inbound with fallback.
-#![cfg(all(feature = "direct", feature = "http"))]
+#![cfg(all(
+    feature = "direct-outbound",
+    feature = "http-inbound",
+    feature = "http-outbound",
+    feature = "group-probe"
+))]
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
