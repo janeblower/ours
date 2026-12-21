@@ -41,7 +41,7 @@ pub struct Server {
 
 enum Mode {
     Rustls(ArcSwap<ServerConfig>),
-    Reality(RealityServer),
+    Reality(Box<RealityServer>),
 }
 
 impl Server {
@@ -79,7 +79,9 @@ impl Server {
         crate::ktls_warnings(options.kernel_tx, options.kernel_rx, ktls_compatible);
         let secrets = Arc::new(crate::ktls::Secrets::default());
         let mode = match options.reality.as_ref().filter(|reality| reality.enabled) {
-            Some(reality) => Mode::Reality(reality_server(options, reality, dial, &clock)?),
+            Some(reality) => {
+                Mode::Reality(Box::new(reality_server(options, reality, dial, &clock)?))
+            }
             None => Mode::Rustls(ArcSwap::from_pointee(build(
                 options,
                 Arc::clone(&secrets),
