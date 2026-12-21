@@ -523,3 +523,36 @@ async fn h2_wrong_paths_do_not_hold_the_first_request_deadline() {
         started.elapsed()
     );
 }
+
+/// Each way of a stream goes on after the other ended, over HTTP/1.1 and HTTP/2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_stream_carries_on() {
+    for tls in [false, true] {
+        let options = Options::new(&Config {
+            path: "/test".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let setup = Setup {
+            tls,
+            ..Default::default()
+        };
+        let client = Client::new(options.clone(), setup.clone());
+        let server = std::sync::Arc::new(Server::new(options, setup));
+        let case = if tls { "h2" } else { "h1" };
+        ours_testkit::transport::half_close(case, true, async |target| {
+            let (c, s) = pair().await;
+            let server = std::sync::Arc::clone(&server);
+            tokio::spawn(async move {
+                let mut incoming = server
+                    .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                    .await
+                    .unwrap();
+                let connection = incoming.receiver.recv().await.unwrap().unwrap();
+                ours_testkit::transport::relay(connection.stream, target).await;
+            });
+            client.connect(c, request()).await.unwrap().stream
+        })
+        .await;
+    }
+}

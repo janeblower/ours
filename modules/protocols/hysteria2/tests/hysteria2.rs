@@ -890,3 +890,14 @@ async fn a_silent_stream_does_not_hold_the_next_ones() {
     connection.close(0u32.into(), b"");
     instance.close(&runtime).await;
 }
+
+/// Each way of a stream goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on() {
+    let pair = pair("password", "").await;
+    ours_testkit::transport::half_close("hysteria2", true, async |target| {
+        pair.connect(target).await
+    })
+    .await;
+    pair.server.close(&pair.runtime).await;
+}

@@ -352,3 +352,26 @@ async fn forwarded_source_only_from_trusted_proxies() {
         task.await.unwrap();
     }
 }
+
+/// Each way of a tunnel goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_tunnel_carries_on() {
+    let options = Options::new(&Config {
+        path: "/test".into(),
+        host: "cdn.test".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let client = Client::new(options.clone(), Setup::default());
+    let server = Arc::new(Server::new(options, Setup::default()));
+    ours_testkit::transport::half_close("httpupgrade", true, async |target| {
+        let (c, s) = pair().await;
+        let server = Arc::clone(&server);
+        tokio::spawn(async move {
+            let connection = server.accept(s, "127.0.0.1:80".parse().unwrap()).await;
+            ours_testkit::transport::relay(connection.unwrap().stream, target).await;
+        });
+        client.connect(c, request()).await.unwrap().stream
+    })
+    .await;
+}

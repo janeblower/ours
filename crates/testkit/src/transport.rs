@@ -43,6 +43,12 @@ pub async fn exchange(mut stream: Stream, early: &[u8]) {
     assert_eq!(got, expected);
 }
 
+/// Carries `stream` to `target` and back as a server's relay does, each way ending on its own.
+pub async fn relay(mut stream: Stream, target: SocketAddr) {
+    let mut target = TcpStream::connect(target).await.unwrap();
+    let _ = tokio::io::copy_bidirectional(&mut stream, &mut target).await;
+}
+
 /// Echoes, and counts the connections it accepted.
 pub async fn echo_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

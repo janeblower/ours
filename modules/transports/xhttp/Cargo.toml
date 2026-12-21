@@ -30,6 +30,7 @@ rand_core.workspace = true
 getrandom.workspace = true
 [dev-dependencies]
 ours-relay.workspace = true
+ours-testkit.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 [lints]

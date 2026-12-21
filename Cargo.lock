@@ -1694,6 +1694,7 @@ dependencies = [
  "ours-quinn-ext",
  "ours-relay",
  "ours-runtime",
+ "ours-testkit",
  "ours-tls-options",
  "ours-transport-api",
  "ours-wire",

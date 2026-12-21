@@ -288,3 +288,12 @@ fn services_for(certificates: &std::sync::Arc<ours_mod_tls::Certificates>) -> ou
     ours_config::dial::publish(&mut services, std::sync::Arc::new(ours_mod_dial::Factory));
     services
 }
+
+/// Each way of a stream goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on() {
+    let pair = pair("password", "").await;
+    ours_testkit::transport::half_close("tuic", true, async |target| pair.connect(target).await)
+        .await;
+    pair.server.close(&pair.runtime).await;
+}
