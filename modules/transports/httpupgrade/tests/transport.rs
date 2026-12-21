@@ -375,3 +375,26 @@ async fn a_half_closed_tunnel_carries_on() {
     })
     .await;
 }
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back_by_the_tunnel() {
+    let options = Options::new(&Config {
+        path: "/test".into(),
+        host: "cdn.test".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let client = Client::new(options.clone(), Setup::default());
+    let server = Arc::new(Server::new(options, Setup::default()));
+    ours_testkit::transport::held("httpupgrade", async |target| {
+        let (c, s) = pair().await;
+        let server = Arc::clone(&server);
+        tokio::spawn(async move {
+            let connection = server.accept(s, "127.0.0.1:80".parse().unwrap()).await;
+            ours_testkit::transport::relay(connection.unwrap().stream, target).await;
+        });
+        client.connect(c, request()).await.unwrap().stream
+    })
+    .await;
+}

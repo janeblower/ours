@@ -1493,3 +1493,28 @@ fn services_for(certificates: &std::sync::Arc<ours_mod_tls::Certificates>) -> ou
     ours_config::dial::publish(&mut services, std::sync::Arc::new(ours_mod_dial::Factory));
     services
 }
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg(feature = "mux")]
+async fn a_stalled_peer_is_held_back_by_the_multiplexed_stream() {
+    let case = cases()[0];
+    for protocol in ["h2mux", "smux", "yamux"] {
+        let pair = pair_mux(case, Some(protocol)).await;
+        ours_testkit::transport::held(protocol, async |target| pair.connect(target).await).await;
+        pair.server.close(&pair._runtime).await;
+    }
+}
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back() {
+    for case in cases() {
+        let pair = pair(case).await;
+        ours_testkit::transport::held(&format!("{case:?}"), async |target| {
+            pair.connect(target).await
+        })
+        .await;
+        pair.server.close(&pair._runtime).await;
+    }
+}

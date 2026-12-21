@@ -897,3 +897,14 @@ fn services_for(certificates: &std::sync::Arc<ours_mod_tls::Certificates>) -> ou
     ours_config::dial::publish(&mut services, std::sync::Arc::new(ours_mod_dial::Factory));
     services
 }
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back_for_every_method() {
+    for (method, password) in cases() {
+        let pair = pair(method, &password, "").await;
+        ours_testkit::transport::held(method, async |target| pair.connect_stream(target).await)
+            .await;
+        pair.server.close(&pair._runtime).await;
+    }
+}

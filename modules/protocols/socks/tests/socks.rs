@@ -1131,3 +1131,17 @@ async fn a_half_closed_connection_carries_on() {
     .await;
     server.close().await;
 }
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back() {
+    let server = server("").await;
+    ours_testkit::transport::held("socks5", async |target| {
+        let mut stream = TcpStream::connect(server.address).await.unwrap();
+        assert_eq!(greet5(&mut stream, None).await.unwrap(), 0);
+        assert_eq!(connect5(&mut stream, &target.to_string()).await.unwrap(), 0);
+        stream
+    })
+    .await;
+    server.close().await;
+}
