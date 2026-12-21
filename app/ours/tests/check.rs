@@ -678,4 +678,3 @@ fn check_warns_of_missing_capabilities() {
         );
     }
 }
-
