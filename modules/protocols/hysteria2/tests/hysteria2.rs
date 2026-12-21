@@ -841,3 +841,56 @@ fn an_if_modified_since_with_an_out_of_range_field_is_not_a_date() {
         None
     );
 }
+
+/// A stream that sends nothing holds only itself: quinn hands streams over in order, and the
+/// ones opened after it are still answered, as an HTTP/3 server answers them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_stream_does_not_hold_the_next_ones() {
+    let (runtime, instance, port) = server("").await;
+    let certificates = ours_mod_tls::Certificates::new(None).unwrap();
+    let options = ours_tls_options::OutboundTLSOptions {
+        enabled: true,
+        server_name: "example.com".to_string(),
+        insecure: true,
+        ..Default::default()
+    };
+    let config = ours_quic::tls::Factory::new(certificates)
+        .client(&options, "example.com", &["h3"])
+        .unwrap()
+        .config(Arc::new(ours_quic::TransportConfig::default()))
+        .unwrap();
+    let mut endpoint = ours_quic::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    endpoint.set_default_client_config(config);
+    let connection = endpoint
+        .connect(([127, 0, 0, 1], port).into(), "example.com")
+        .unwrap()
+        .await
+        .unwrap();
+    let _control = ours_quinn_ext::h3::open_control(&connection).await.unwrap();
+    // Never written to: it is opened on the server once a stream after it arrives.
+    let _silent = connection.open_bi().await.unwrap();
+    let (mut send, mut receive) = connection.open_bi().await.unwrap();
+    let block = ours_quinn_ext::h3::encode(&[
+        (":method", "GET"),
+        (":scheme", "https"),
+        (":authority", "example.com"),
+        (":path", "/"),
+    ]);
+    send.write_all(&ours_quinn_ext::h3::frame(
+        ours_quinn_ext::h3::FRAME_HEADERS,
+        &block,
+    ))
+    .await
+    .unwrap();
+    send.finish().unwrap();
+    let head = tokio::time::timeout(
+        Duration::from_secs(5),
+        ours_quinn_ext::h3::read_headers(&mut receive, None),
+    )
+    .await
+    .expect("the request after a silent stream is answered")
+    .unwrap();
+    assert!(!header(&head, ":status").is_empty(), "head {head:?}");
+    connection.close(0u32.into(), b"");
+    instance.close(&runtime).await;
+}

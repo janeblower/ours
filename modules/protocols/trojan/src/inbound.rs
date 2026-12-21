@@ -260,7 +260,7 @@ impl Inbound for TrojanInbound {
         source: SocketAddr,
     ) -> io::Result<()> {
         let shared = Arc::new(self.shared(Arc::clone(dispatcher)));
-        ours_api::task::spawn(async move {
+        listen::serve_injected(&self.socket, async move {
             if let Err(error) = serve(stream, source, Arc::clone(&shared)).await {
                 ours_runtime::listen::refused(
                     &format!("inbound/{TYPE}[{}]", shared.tag),
@@ -406,7 +406,7 @@ async fn serve(stream: Stream, source: SocketAddr, shared: Arc<Shared>) -> io::R
                 .await?;
         listen::handshake_done();
         return incoming
-            .serve(|connection| {
+            .serve(listen::handshake_timeout(&shared.options), |connection| {
                 let shared = Arc::clone(&shared);
                 let peer = Peer {
                     source: connection.remote.unwrap_or(source),

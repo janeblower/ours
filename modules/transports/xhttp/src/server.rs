@@ -763,7 +763,7 @@ impl ServerTransport for Server {
                             &connection,
                             false,
                         );
-                        ours_api::task::spawn(async move {
+                        ours_api::task::spawn_isolated(async move {
                             let Ok(Ok(request)) =
                                 tokio::time::timeout(timeout, body.headers()).await
                             else {
@@ -865,7 +865,7 @@ impl ServerTransport for Server {
                             let (request, stream) = result.map_err(io::Error::other)?;
                             let handler = Arc::clone(&handler);
                             let Some(keep) = keep.upgrade() else { break };
-                            ours_api::task::spawn(async move {
+                            ours_api::task::spawn_isolated(async move {
                                 let view = meta::View {
                                     method: request.get_str(":method").unwrap_or(""),
                                     target: request.get_str(":path").unwrap_or("/"),

@@ -73,7 +73,9 @@ acceptance: TLS (or REALITY) and the transport, if any, plus the protocol header
 request, an HTTP head, a Shadowsocks, VLESS or Trojan header, the ClientHello of ShadowTLS v2/v3,
 the AnyTLS password. If it does not arrive in time, the connection is closed silently. After the
 first request there is no limit: idle tunnels, keep-alive requests, UDP ASSOCIATE and mux streams
-are not affected.
+are not affected. Each stream of a transport (WebSocket, HTTP/2, gRPC, XHTTP and the like) and each
+connection another inbound hands over by `detour` has its own `timeout` for its protocol header,
+counted from its arrival; they do not count against `limit`.
 
 `limit` is how many connections of the inbound may be in this interval at the same time. While the
 limit is taken, the inbound does not accept new connections; they wait in the kernel queue

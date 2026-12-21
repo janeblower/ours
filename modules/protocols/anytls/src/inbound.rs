@@ -302,7 +302,7 @@ fn serve(
     let padding = Arc::clone(&shared.padding);
     Session::server(conn, padding, move |stream| {
         let (shared, user) = (Arc::clone(&shared), Arc::clone(&user));
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             if let Err(error) = route(stream, user, source, &shared).await {
                 error!(
                     "inbound/{TYPE}[{}]: stream from {source}: {error}",

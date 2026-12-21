@@ -177,63 +177,86 @@ async fn serve(
     dispatcher: &Arc<dyn Dispatch>,
 ) -> io::Result<()> {
     let _control = h3::open_server_control(connection).await?;
-    ours_api::task::spawn(h3::drain_uni(connection.clone()));
-    let mut user: Option<Arc<str>> = None;
+    ours_api::task::spawn_isolated(h3::drain_uni(connection.clone()));
+    // Set by the request that authenticated the connection, for the tasks of its streams.
+    let user = Arc::new(std::sync::OnceLock::<Arc<str>>::new());
     let masquerades = Arc::new(tokio::sync::Semaphore::new(MASQUERADES));
     loop {
         let (send, mut receive) = connection.accept_bi().await.map_err(io::Error::other)?;
-        match varint::read(&mut receive).await {
-            Ok(protocol::FRAME_TCP_REQUEST) if user.is_some() => {
-                let (settings, dispatcher, user) = (
-                    Arc::clone(settings),
-                    Arc::clone(dispatcher),
-                    user.clone().unwrap_or_default(),
-                );
-                ours_api::task::spawn(async move {
-                    if let Err(error) =
-                        stream(send, receive, user, source, &settings, &dispatcher).await
-                    {
-                        error!(
-                            "inbound/{TYPE}[{}]: handle stream request: {error}",
-                            settings.tag
-                        );
-                    }
-                });
-            }
-            Ok(kind) => {
-                let Ok(Ok(fields)) = tokio::time::timeout(
-                    HANDSHAKE_TIMEOUT,
-                    h3::read_headers(&mut receive, Some(kind)),
-                )
-                .await
-                else {
-                    continue;
-                };
-                if let Some(authenticated) = request(
-                    fields,
+        let (connection, settings, dispatcher, user, masquerades) = (
+            connection.clone(),
+            Arc::clone(settings),
+            Arc::clone(dispatcher),
+            Arc::clone(&user),
+            Arc::clone(&masquerades),
+        );
+        // A stream whose first bytes are late or never come holds only itself: quinn hands the
+        // streams over in order, so reading here would hold the ones after it.
+        ours_api::task::spawn_isolated(async move {
+            let Ok(Ok(kind)) =
+                tokio::time::timeout(HANDSHAKE_TIMEOUT, varint::read(&mut receive)).await
+            else {
+                return;
+            };
+            if let (protocol::FRAME_TCP_REQUEST, Some(user)) = (kind, user.get()) {
+                if let Err(error) = stream(
                     send,
                     receive,
-                    user.is_some(),
-                    connection,
+                    Arc::clone(user),
                     source,
-                    settings,
-                    &masquerades,
+                    &settings,
+                    &dispatcher,
                 )
-                .await?
-                    && user.is_none()
+                .await
                 {
-                    user = Some(authenticated);
-                    ours_api::task::spawn(datagrams(
-                        connection.clone(),
-                        user.clone().unwrap_or_default(),
-                        source,
-                        Arc::clone(settings),
-                        Arc::clone(dispatcher),
-                    ));
+                    error!(
+                        "inbound/{TYPE}[{}]: handle stream request: {error}",
+                        settings.tag
+                    );
+                }
+                return;
+            }
+            let Ok(Ok(fields)) = tokio::time::timeout(
+                HANDSHAKE_TIMEOUT,
+                h3::read_headers(&mut receive, Some(kind)),
+            )
+            .await
+            else {
+                return;
+            };
+            match request(
+                fields,
+                send,
+                receive,
+                user.get().is_some(),
+                &connection,
+                source,
+                &settings,
+                &masquerades,
+            )
+            .await
+            {
+                Ok(Some(authenticated)) => {
+                    if user.set(Arc::clone(&authenticated)).is_ok() {
+                        ours_api::task::spawn_isolated(datagrams(
+                            connection,
+                            authenticated,
+                            source,
+                            settings,
+                            dispatcher,
+                        ));
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    debug!(
+                        "inbound/{TYPE}[{}]: connection from {source} closed: {error}",
+                        settings.tag
+                    );
+                    connection.close(0u32.into(), b"");
                 }
             }
-            Err(_) => {}
-        }
+        });
     }
 }
 
@@ -273,7 +296,7 @@ async fn request(
         || (!authenticated && settings.receive_bps > 0 && settings.ignore_client_bandwidth && client_rx == 0);
     if masquerade {
         let (settings, masquerades) = (Arc::clone(settings), Arc::clone(masquerades));
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             let Ok(_turn) = masquerades.acquire_owned().await else {
                 return;
             };

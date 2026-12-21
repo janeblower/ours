@@ -225,7 +225,7 @@ impl Inbound for ShadowsocksInbound {
         source: SocketAddr,
     ) -> io::Result<()> {
         let shared = self.shared(Arc::clone(dispatcher));
-        ours_api::task::spawn(async move {
+        listen::serve_injected(&self.socket, async move {
             if let Err(error) = serve(stream, source, &shared).await {
                 ours_runtime::listen::refused(
                     &format!("inbound/{TYPE}[{}]", shared.tag),
@@ -245,7 +245,7 @@ impl Inbound for ShadowsocksInbound {
     ) -> io::Result<()> {
         let shared = self.shared(Arc::clone(dispatcher));
         let sessions = Arc::clone(&self.injected);
-        ours_api::task::spawn(async move {
+        ours_api::task::spawn_isolated(async move {
             let conn = Injected::new(conn);
             let nat = UdpNat::new(UdpNatConfig::default());
             let name = format!("inbound/{TYPE}[{}]", shared.tag);

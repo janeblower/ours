@@ -150,7 +150,7 @@ impl QuicListener for Listener {
                         Err(error) => return listen::refused(&name, source, &error),
                     };
                     if let Err(error) = incoming
-                        .serve(move |connection| {
+                        .serve(HANDSHAKE_TIMEOUT, move |connection| {
                             let peer = connection.remote.unwrap_or(source);
                             serve(connection, peer, local)
                         })

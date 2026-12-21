@@ -712,14 +712,22 @@ pub struct Incoming {
     pub guard: Option<std::sync::Arc<Driver>>,
 }
 impl Incoming {
-    /// Runs each returned stream on its requested shard, keeping the session alive.
-    pub async fn serve<F>(mut self, serve: impl Fn(Connection) -> F) -> io::Result<()>
+    /// Runs each returned stream on its requested shard, keeping the session alive. A stream has
+    /// `timeout` from its arrival for its first request, as a connection has from accept.
+    pub async fn serve<F>(
+        mut self,
+        timeout: std::time::Duration,
+        serve: impl Fn(Connection) -> F,
+    ) -> io::Result<()>
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
         while let Some(connection) = self.receiver.recv().await {
             let connection = connection?;
-            ours_runtime::balance::spawn_at(connection.shard, serve(connection));
+            ours_runtime::balance::spawn_at(
+                connection.shard,
+                ours_runtime::listen::timed(timeout, serve(connection)),
+            );
         }
         Ok(())
     }

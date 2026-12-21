@@ -17,3 +17,8 @@ pub fn spawn<T: Send + 'static>(task: impl Future<Output = T> + Send + 'static) 
 pub fn boxed<T>(task: impl Future<Output = T> + Send + 'static) -> Task<T> {
     Box::pin(task)
 }
+
+/// [`spawn`] for a task of a connection: a panic in it ends the task, not the process.
+pub fn spawn_isolated(task: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
+    spawn(crate::panic::isolate(task))
+}

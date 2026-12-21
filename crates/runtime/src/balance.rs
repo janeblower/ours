@@ -477,9 +477,10 @@ pub fn here() -> Option<usize> {
     current().map(|(_, index)| index)
 }
 
-/// Runs `task` on `shard`, where what it serves lives, or here if that is this shard, none, or
-/// one that no longer takes work.
+/// Runs `task`, a connection's, on `shard`, where what it serves lives, or here if that is this
+/// shard, none, or one that no longer takes work.
 pub fn spawn_at<T: Future<Output = ()> + Send + 'static>(shard: Option<usize>, task: T) {
+    let task = ours_api::panic::isolate(task);
     match (current(), shard) {
         (Some((balancer, own)), Some(target)) if target != own && target < balancer.len() => {
             balancer.hand(

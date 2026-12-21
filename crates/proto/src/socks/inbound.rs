@@ -169,7 +169,7 @@ impl Inbound for SocksInbound {
             dispatcher: ours_api::detour::detour(Arc::clone(dispatcher), &self.detour),
             options: self.socket.clone(),
         };
-        ours_api::task::spawn(async move {
+        listen::serve_injected(&self.socket, async move {
             if let Err(error) = serve(stream, source, &shared).await {
                 listen::refused(&format!("inbound/{TYPE}[{}]", shared.tag), source, &error);
             }
