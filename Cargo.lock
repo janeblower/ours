@@ -1601,7 +1601,9 @@ dependencies = [
  "ours-quic",
  "ours-runtime",
  "ours-tls-options",
+ "ours-tls13",
  "ours-transport-api",
+ "rustls",
  "tokio",
  "tracing",
 ]

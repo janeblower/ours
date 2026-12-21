@@ -27,6 +27,8 @@ quic = [
 ]
 
 [dev-dependencies]
+rustls.workspace = true
+ours-tls13 = { workspace = true, features = ["implementation"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
 
 [lints]
