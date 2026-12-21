@@ -850,8 +850,8 @@ fn build(
     })
 }
 
-/// Refuses a configuration whose outbounds name a tag nothing answers to, or depend on each other
-/// in a cycle, as sing-box's outbound manager does before it starts any: a typo in `detour` must
+/// Refuses a configuration whose outbounds name a tag nothing answers to, or whose outbounds or
+/// inbounds depend on each other in a cycle, as sing-box's outbound manager does before it starts any: a typo in `detour` must
 /// fail the build rather than close every connection that reaches it.
 fn check_outbound_dependencies(graph: &Graph) -> Result<(), String> {
     for component in graph.components() {
@@ -875,25 +875,31 @@ fn check_outbound_dependencies(graph: &Graph) -> Result<(), String> {
             }
         }
     }
-    let dependencies: HashMap<&str, Vec<&str>> = graph
+    // Inbounds `detour` into each other as outbounds do: a cycle there hands one packet around
+    // forever, each turn a new task.
+    let dependencies: HashMap<&ComponentId, Vec<&ComponentId>> = graph
         .components()
-        .filter(|component| component.id.kind == ComponentKind::Outbound)
+        .filter(|component| {
+            matches!(
+                component.id.kind,
+                ComponentKind::Outbound | ComponentKind::Inbound
+            )
+        })
         .map(|component| {
             let deps = component
                 .dependencies
                 .iter()
-                .filter(|id| id.kind == ComponentKind::Outbound)
-                .map(|id| id.tag.as_str())
+                .filter(|id| id.kind == component.id.kind)
                 .collect();
-            (component.id.tag.as_str(), deps)
+            (&component.id, deps)
         })
         .collect();
     // Iterative depth-first: the chain length comes from the configuration, so a recursive walk
     // could overflow the stack on a long detour chain before it ever reports the cycle. `path` is
     // the chain being walked, `stack` the nodes on it with the edge each is at.
-    let mut done: HashSet<&str> = HashSet::new();
-    let mut path: Vec<&str> = Vec::new();
-    let mut stack: Vec<(&str, usize)> = Vec::new();
+    let mut done: HashSet<&ComponentId> = HashSet::new();
+    let mut path: Vec<&ComponentId> = Vec::new();
+    let mut stack: Vec<(&ComponentId, usize)> = Vec::new();
     for &start in dependencies.keys() {
         if done.contains(start) {
             continue;
@@ -907,12 +913,14 @@ fn check_outbound_dependencies(graph: &Graph) -> Result<(), String> {
             while let Some(&dependency) = edges.get(*next) {
                 *next += 1;
                 if let Some(at) = path.iter().position(|seen| *seen == dependency) {
-                    let mut chain: Vec<&str> = path[at..].to_vec();
-                    chain.push(dependency);
-                    return Err(format!(
-                        "circular outbound dependency: {}",
-                        chain.join(" -> ")
-                    ));
+                    let mut chain: Vec<&str> =
+                        path[at..].iter().map(|id| id.tag.as_str()).collect();
+                    chain.push(&dependency.tag);
+                    let what = match dependency.kind {
+                        ComponentKind::Inbound => "inbound detour",
+                        _ => "outbound dependency",
+                    };
+                    return Err(format!("circular {what}: {}", chain.join(" -> ")));
                 }
                 if !done.contains(dependency) {
                     path.push(dependency);

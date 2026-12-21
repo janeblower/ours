@@ -295,6 +295,23 @@ fn a_detour_cycle_fails_the_build_before_anything_starts() {
 }
 
 #[test]
+fn an_inbound_detour_cycle_fails_the_build() {
+    let error = instance(
+        r#"{"inbounds": [
+            {"type": "direct", "tag": "a", "detour": "b"},
+            {"type": "direct", "tag": "b", "detour": "a"}
+        ], "outbounds": [{"type": "direct", "tag": "out"}]}"#,
+    )
+    .err()
+    .unwrap();
+    assert!(
+        error == "circular inbound detour: a -> b -> a"
+            || error == "circular inbound detour: b -> a -> b",
+        "{error}"
+    );
+}
+
+#[test]
 fn an_outbound_that_detours_through_itself_is_not_found() {
     // A tag resolves to its own outbound, which can never answer the dial; it is reported as the
     // dangling reference it is rather than as an empty dependency set.
