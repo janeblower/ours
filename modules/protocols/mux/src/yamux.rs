@@ -594,6 +594,9 @@ async fn handle_stream_frame<R: AsyncRead + Unpin>(
     if flags & FLAG_SYN != 0 {
         // The backlog slot is taken before the stream exists: a SYN the backlog cannot hold
         // leaves nothing in the session, and no Stream is built that its drop would close.
+        if shared.num_streams.load(Ordering::SeqCst) >= crate::MAX_STREAMS {
+            return reject_stream(shared, reader, msg_type, sid, length).await;
+        }
         let Ok(permit) = accepted.try_reserve() else {
             return reject_stream(shared, reader, msg_type, sid, length).await;
         };

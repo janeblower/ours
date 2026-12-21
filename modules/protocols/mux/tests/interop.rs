@@ -1019,3 +1019,57 @@ async fn closing_idle_sessions_wakes_a_stream_waiting_for_room() {
     assert_eq!(dialed.load(Ordering::SeqCst), 2);
     client.reset();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_sends_no_request_is_closed() {
+    use ours_mod_mux::server::{REQUEST_TIMEOUT, StreamHandler, serve};
+
+    struct Unreachable;
+    impl StreamHandler for Unreachable {
+        fn handle(
+            &self,
+            _: ours_api::Network,
+            _: Destination,
+            _: ServerStream<Box<dyn ours_api::stream::Splice>>,
+        ) {
+            unreachable!("no request was sent")
+        }
+    }
+
+    let (client_conn, server_conn) = duplex(1 << 20);
+    let server_session = smux::Session::server(server_conn, smux::Config::default()).unwrap();
+    let any = Arc::new(AnySession::Smux(server_session));
+    tokio::spawn(serve(Arc::clone(&any), Arc::new(Unreachable)));
+    let client = smux::Session::client(client_conn, smux::Config::default()).unwrap();
+    let mut stream = client.open().await.unwrap();
+    let started = tokio::time::Instant::now();
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(2 * REQUEST_TIMEOUT, stream.read(&mut byte))
+        .await
+        .expect("the server closes a stream that never names its destination");
+    assert!(matches!(read, Ok(0) | Err(_)), "got {read:?}");
+    assert!(started.elapsed() >= REQUEST_TIMEOUT);
+    any.close();
+    client.close();
+}
+
+#[tokio::test]
+async fn yamux_refuses_streams_past_its_limit() {
+    let (client, server) = yamux_pair();
+    let mut open = Vec::new();
+    for _ in 0..1024 {
+        let mut stream = client.open().await.unwrap();
+        stream.write_all(b"x").await.unwrap();
+        open.push((stream, server.accept().await.unwrap()));
+    }
+    let mut extra = client.open().await.unwrap();
+    let _ = extra.write_all(b"x").await;
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(Duration::from_secs(5), extra.read(&mut byte))
+        .await
+        .expect("the stream past the limit is reset");
+    assert!(read.is_err() || read.unwrap() == 0);
+    drop(open.pop());
+    client.close();
+    server.close();
+}

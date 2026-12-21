@@ -37,7 +37,7 @@ fn config(stream_window: u32) -> ours_h2::Config {
     ours_h2::Config {
         stream_window,
         connection_window: 8 * 1024 * 1024,
-        max_concurrent_streams: u32::MAX,
+        max_concurrent_streams: crate::MAX_STREAMS as u32,
         ..ours_h2::Config::default()
     }
 }
