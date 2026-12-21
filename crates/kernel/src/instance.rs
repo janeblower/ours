@@ -239,7 +239,9 @@ impl Instance {
         for stage in pending {
             runtime.shards()[0].enter(|| stage.commit());
         }
-        if let Err((error, closing)) = start_all(&self.inbounds, &self.dispatcher, runtime) {
+        if let Err((error, closing)) =
+            start_replacing(&self.inbounds, &[], &self.dispatcher, runtime)
+        {
             for close in closing {
                 close.await;
             }
@@ -332,7 +334,9 @@ impl Instance {
             for close in closing {
                 close.await;
             }
-            if let Err((restore, closing)) = start_all(&closed, &self.dispatcher, runtime) {
+            if let Err((restore, closing)) =
+                start_replacing(&closed, &[], &self.dispatcher, runtime)
+            {
                 for close in closing {
                     close.await;
                 }
@@ -953,9 +957,9 @@ fn policies(entities: &[(String, Blocks)]) -> HashMap<String, ReloadPolicy> {
 
 type Closing = Vec<BoxFuture<'static, ()>>;
 
-/// Starts the inbounds a reload opens in place of running ones: whatever the running ones do not
-/// hand over starts as usual, and the rest start on the sockets handed to them. A failure closes
-/// what was opened and returns the closings along with the error.
+/// Starts `fresh` inbounds in order on every shard: those replacing one of `replaced` on the
+/// sockets it hands over, the rest as usual. A failure closes what was opened, the failing one
+/// too, as it may run on the shards before, and returns the closings along with the error.
 fn start_replacing(
     fresh: &[Started],
     replaced: &[Started],
@@ -964,6 +968,7 @@ fn start_replacing(
 ) -> Result<(), (String, Closing)> {
     let mut opened: Vec<&Started> = Vec::new();
     for started in fresh {
+        opened.push(started);
         let source = replaced_by(replaced, started).map(|index| &replaced[index]);
         for shard in runtime.shards() {
             let info = if source.is_some() {
@@ -986,7 +991,6 @@ fn start_replacing(
                 return Err((format!("start {}: {error}", started.name), closing));
             }
         }
-        opened.push(started);
     }
     Ok(())
 }
@@ -1029,34 +1033,6 @@ fn updated(dispatcher: &Arc<dyn DispatchControl>, tag: &str) -> Updated {
             info!("updated rule-set {tag}: {closed} connections closed, {kept} kept");
         }
     })
-}
-
-/// Opens inbounds in order on every shard. If one fails, closes it and those already open, and
-/// returns the closings to wait for along with the error.
-fn start_all(
-    inbounds: &[Started],
-    dispatcher: &Arc<dyn DispatchControl>,
-    runtime: &Runtime,
-) -> Result<(), (String, Closing)> {
-    for (index, started) in inbounds.iter().enumerate() {
-        for shard in runtime.shards() {
-            if let Err(error) = shard.enter(|| {
-                started.inbound.start(
-                    Arc::clone(dispatcher) as Arc<dyn Dispatch>,
-                    &shard.info,
-                    runtime.handover(),
-                )
-            }) {
-                let closing = inbounds[..=index]
-                    .iter()
-                    .rev()
-                    .map(|started| started.inbound.close())
-                    .collect();
-                return Err((format!("start {}: {error}", started.name), closing));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Sections and fields the runtime does not act on yet. Running without them would route
