@@ -162,3 +162,12 @@ jemalloc
   Copyright (C) 2009-present Facebook, Inc.
   BSD-2-Clause
   The global allocator on x86_64 and aarch64 (feature `jemalloc`).
+
+Served by the dashboard (app/ui/assets/app.js, a build of app/ui/web kept in the tree and
+embedded in the binary):
+
+Solid
+  https://github.com/solidjs/solid
+  Copyright (c) 2016-2025 Ryan Carniato
+  MIT, LICENSES/solid.txt
+  solid-js, @solidjs/web and @solidjs/signals 2.0.4: the dashboard's rendering and state.
