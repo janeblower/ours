@@ -305,6 +305,20 @@ fn a_client_added_to_the_yaml_gets_the_next_address_and_keeps_the_rest() {
 }
 
 #[test]
+fn an_added_name_reads_back_as_written() {
+    let source = yaml(ONE_PEER);
+    for name in ["true", "NULL", "0x1F", "1e3", "a \"b\" \\c", "~"] {
+        let reply = add(&config(&source), &source, "wg", name, &[]).unwrap();
+        let Some(Change::Source(next)) = &reply.change else {
+            panic!("a YAML change")
+        };
+        assert_eq!(endpoint(&config(next), "wg").unwrap().peers[1].name, name);
+    }
+    let error = add(&config(&source), &source, "wg", "x\n[Peer]", &[]).unwrap_err();
+    assert!(error.contains("control"), "{error}");
+}
+
+#[test]
 fn an_endpoint_without_peers_gets_a_list() {
     let source = yaml("        []").replace("      peers:\n        []\n", "");
     let reply = add(&config(&source), &source, "wg", "first", &[]).unwrap();

@@ -170,18 +170,10 @@ fn peer_yaml(peer: &WireGuardPeer) -> String {
     text
 }
 
-/// A name as a YAML scalar: quoted unless it is plain letters, digits, `-`, `_` and `.`.
+/// A name as a YAML scalar, always quoted: plain, `true`, `null` or `0x1F` would not read
+/// back as a string.
 fn yaml_scalar(text: &str) -> String {
-    if !text.is_empty()
-        && text
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        && text.parse::<f64>().is_err()
-    {
-        text.to_string()
-    } else {
-        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
-    }
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 fn edit_error(tag: &str) -> impl Fn(ours_native_config::Error) -> String + '_ {
