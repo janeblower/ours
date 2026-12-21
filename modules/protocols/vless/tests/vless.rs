@@ -617,6 +617,22 @@ impl Pair {
     }
 }
 
+/// Each way of a multiplexed stream goes on after the other ended, smux included, which has no
+/// half-close of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg(feature = "mux")]
+async fn a_half_closed_multiplexed_stream_carries_on() {
+    let case = cases()[0];
+    for protocol in ["h2mux", "smux", "yamux"] {
+        let pair = pair_mux(case, Some(protocol)).await;
+        ours_testkit::transport::half_close(protocol, true, async |target| {
+            pair.connect(target).await
+        })
+        .await;
+        pair.server.close(&pair._runtime).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg(feature = "mux")]
 async fn configured_multiplex_tcp_reaches_target() {

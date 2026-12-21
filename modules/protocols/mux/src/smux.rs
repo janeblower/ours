@@ -454,6 +454,7 @@ pub struct Stream {
     state: Arc<StreamState>,
     /// The number of the last frame this stream queued, 0 before any.
     queued: u64,
+    /// Shut down for writing; reading goes on until the peer's FIN.
     closed: bool,
 }
 
@@ -485,10 +486,7 @@ impl Stream {
     }
 
     fn check_writable(&self) -> io::Result<()> {
-        if self.closed
-            || self.state.remote_fin.load(Ordering::SeqCst)
-            || self.shared.closed.load(Ordering::SeqCst)
-        {
+        if self.closed || self.shared.closed.load(Ordering::SeqCst) {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "smux: stream closed",
@@ -517,10 +515,15 @@ impl Stream {
         }
     }
 
-    fn close_stream(&mut self) {
-        if self.state.local_closed.swap(true, Ordering::SeqCst) {
-            return;
+    fn send_fin(&self) {
+        if !self.state.local_closed.swap(true, Ordering::SeqCst) {
+            self.shared.send_control(FIN, self.state.id);
         }
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
         lock(&self.shared.streams).remove(&self.state.id);
         self.shared.num_streams.fetch_sub(1, Ordering::SeqCst);
         let queued: usize = {
@@ -530,13 +533,7 @@ impl Stream {
             queued
         };
         self.shared.return_tokens(queued);
-        self.shared.send_control(FIN, self.state.id);
-    }
-}
-
-impl Drop for Stream {
-    fn drop(&mut self) {
-        self.close_stream();
+        self.send_fin();
     }
 }
 
@@ -567,9 +564,6 @@ impl Splice for Stream {
 
 impl ReadPieces for Stream {
     fn poll_read_piece(&mut self, cx: &mut TaskContext<'_>) -> Option<Poll<io::Result<Bytes>>> {
-        if self.closed {
-            return Some(Poll::Ready(Ok(Bytes::new())));
-        }
         let mut data = lock(&self.state.data);
         if let Some(piece) = data.queue.pop_front() {
             drop(data);
@@ -609,7 +603,7 @@ impl AsyncRead for Stream {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        if this.closed || buf.remaining() == 0 {
+        if buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
         let waker = cx.waker().clone();
@@ -662,7 +656,10 @@ impl AsyncWrite for Stream {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
         let result = std::task::ready!(self.poll_pending(cx));
-        self.close_stream();
+        // smux v1 has no half-close: a FIN tells a peer of the reference to stop both ways.
+        // Between two ours ends the other way goes on: the stream stays registered for
+        // what comes until the peer's FIN, and data still goes out after that FIN.
+        self.send_fin();
         self.closed = true;
         Poll::Ready(result)
     }
@@ -709,19 +706,30 @@ mod tests {
 
     const CMD_PUSH_LIKE: u8 = PSH;
 
+    /// A shutdown sends FIN at once, and what the peer sends until its own FIN is still read.
     #[tokio::test]
-    async fn reads_after_local_shutdown_see_eof() {
-        let (conn, _peer) = tokio::io::duplex(64);
+    async fn reads_after_local_shutdown_go_on_until_the_peer_fin() {
+        let (conn, peer) = tokio::io::duplex(1 << 16);
         let session = Session::client(conn, Config::default()).unwrap();
         let mut stream = session.open().await.unwrap();
         stream.shutdown().await.unwrap();
-
-        let mut buf = [0];
-        let read = tokio::time::timeout(Duration::from_secs(1), stream.read(&mut buf))
+        let (mut peer_read, mut peer_write) = tokio::io::split(peer);
+        let mut sent = [0u8; 16];
+        peer_read.read_exact(&mut sent).await.unwrap();
+        assert_eq!(
+            sent[..],
+            [encode_frame(SYN, 1, b""), encode_frame(FIN, 1, b"")].concat()[..]
+        );
+        peer_write
+            .write_all(&[encode_frame(PSH, 1, b"late"), encode_frame(FIN, 1, b"")].concat())
+            .await
+            .unwrap();
+        let mut read = Vec::new();
+        tokio::time::timeout(Duration::from_secs(1), stream.read_to_end(&mut read))
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(read, 0);
+        assert_eq!(read, b"late");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

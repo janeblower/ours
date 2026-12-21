@@ -197,6 +197,16 @@ async fn tcp_gets_through_and_the_session_is_used_again() {
     pair.server.close(&pair.runtime).await;
 }
 
+/// Each way goes on after the other ended between two ours ends, though the protocol itself
+/// has no half-close.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on() {
+    let pair = pair("password", "[]").await;
+    ours_testkit::transport::half_close("anytls", true, async |target| pair.connect(target).await)
+        .await;
+    pair.server.close(&pair.runtime).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_server_scheme_replaces_the_clients() {
     let target = echo_server().await;
