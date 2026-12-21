@@ -604,6 +604,7 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
             };
             if let Some(reason) = forced {
                 // Dropping Runtime joins its threads, which may be the reason close stalled.
+                log::flush(log::FLUSH);
                 eprintln!("FATAL {reason}");
                 #[expect(clippy::exit, reason = "returning drops the runtime, which joins the threads that stalled")]
                 std::process::exit(1);
@@ -985,7 +986,9 @@ impl ui::Host for Admin<'_> {
 fn main() -> ExitCode {
     log::hook_panics();
     ours_api::memory::set_purge(ours_alloc::purge);
-    match run() {
+    let ran = run();
+    log::flush(log::FLUSH);
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         // Run without a command: the usage is the answer, not a failure of something.
         Err(message) if message.starts_with("usage: ") => {
