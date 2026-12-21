@@ -33,6 +33,30 @@ static ON_STDERR: AtomicBool = AtomicBool::new(false);
 
 const ISSUES: &str = "https://github.com/janeblower/ours/issues";
 
+/// Writes the output of a command. Rust ignores SIGPIPE, so a reader that left early
+/// (`ours schema | head -1`) is an error here: other tools end quietly then, and so does ours.
+/// Any other failure to write is the command's failure.
+pub fn out(bytes: &[u8]) -> Result<(), String> {
+    let mut stdout = std::io::stdout().lock();
+    match stdout.write_all(bytes).and_then(|()| stdout.flush()) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => output_failed("EPIPE"),
+        Err(error) => Err(format!("write output: {error}")),
+    }
+}
+
+#[expect(
+    clippy::exit,
+    reason = "the output is gone: with nothing left to write, the command is done"
+)]
+fn output_failed(error: &str) -> ! {
+    if error == "EPIPE" || error.ends_with("(os error 32)") {
+        std::process::exit(0);
+    }
+    eprintln!("FATAL write output: {error}");
+    std::process::exit(1);
+}
+
 /// Logs a panic with the build and the place: under a supervisor that drops stderr, the log is
 /// all there is. A panic outside a connection stops the process ([`ours_api::panic`]).
 pub fn hook_panics() {
@@ -45,14 +69,9 @@ pub fn hook_panics() {
             .copied()
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
             .unwrap_or("");
-        // Rust ignores SIGPIPE, so a reader that leaves early (`ours version | head -1`) makes
-        // `println!` panic; other tools end quietly then, and so does ours.
-        if message.starts_with("failed printing to stdout") && message.contains("os error 32") {
-            #[expect(
-                clippy::exit,
-                reason = "the command is done: there is no one left to read"
-            )]
-            std::process::exit(0);
+        // `println!` panics where a write of the output fails: the same end as through `out`.
+        if let Some(error) = message.strip_prefix("failed printing to stdout: ") {
+            output_failed(error);
         }
         let place = info
             .location()

@@ -2,7 +2,6 @@
 //! no comments and there is no writer, so the text is tidied line by line instead of written
 //! anew, and kept as written when tidying would change what it reads as.
 
-use std::io::Write;
 
 use crate::Loaded;
 
@@ -24,9 +23,7 @@ pub fn run(loaded: &[Loaded], write: bool) -> Result<(), String> {
             if loaded.len() > 1 {
                 println!("{}", file.path);
             }
-            std::io::stdout()
-                .write_all(output.as_bytes())
-                .map_err(|error| error.to_string())?;
+            crate::log::out(output.as_bytes())?;
             continue;
         }
         if file.path == "stdin" || file.path == "-" {

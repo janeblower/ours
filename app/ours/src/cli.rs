@@ -166,6 +166,10 @@ impl Flags {
         };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
+            if arg == "--" {
+                flags.positional.extend(args.cloned());
+                break;
+            }
             if !arg.starts_with('-') || arg == "-" {
                 flags.positional.push(arg.clone());
                 continue;
