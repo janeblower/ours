@@ -426,6 +426,15 @@ async fn tcp_gets_through() {
     assert!(rest.is_empty());
 }
 
+/// Each way goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on() {
+    let pair = pair().await;
+    ours_testkit::transport::half_close("trojan", true, async |target| pair.connect(target).await)
+        .await;
+    pair.server.close(&pair._runtime).await;
+}
+
 async fn echo_stream(stream: Stream) {
     let (mut reader, mut writer) = tokio::io::split(stream);
     let _ = tokio::io::copy(&mut reader, &mut writer).await;

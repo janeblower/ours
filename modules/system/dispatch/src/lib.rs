@@ -538,7 +538,7 @@ impl Dispatcher {
                     debug!("[{id}] connection closed: {error}");
                 }
             }
-            let closed = ended.outbound_first || ended.error.is_some();
+            let closed = ended.outbound_hung_up || ended.error.is_some();
             if let Some(hint) = server_hint(
                 &metadata,
                 outbound.as_ref(),
