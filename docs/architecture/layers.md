@@ -30,28 +30,14 @@ All of them are checked by `tests/layers.py`.
 | P-1 | `libs/*` depend only on `libs/*` (dependencies of every kind). |
 | P-2 | `ours-api` depends only on `libs/*` and a short list of external crates; not on `ours-sniff`, `ours-net-info`, `ours-config`. |
 | P-3 | `ours-config` depends on `ours-api` and `libs/*`; `ours-api` does not depend on it. |
-| P-4 | Every crate under `modules/` has a level (M1-M7 below); a module depends on lower levels or over an edge listed with its reason inside a level. A module without a level is an error. `SAME_LEVEL` is empty: there are no edges inside a level. |
+| P-4 | The order between modules is their `requires`, which `Modules::new` checks when the binary starts: a module whose required module is missing or that requires in a cycle is a fault of the binary. Crates impose no order of their own (P-9). |
 | P-5 | A crate outside `modules/` and `app/` does not depend on a module. |
 | P-6 | `ours-config` is read by modules, `ours-kernel`, `ours-native-config`, `app/*` and the shared crates in `CONFIG_READERS` (`ours-dns-types`, `ours-http`, `ours-http-config`, `ours-proto`, `ours-quic`, `ours-route-api`, `ours-tls-options`); the list only shrinks. |
-| P-7 | `quinn`, `quinn-proto` only under `ours-quic` and `ours-quinn-ext`; `rustls`, `tokio-rustls` only under `ours-tls13`, `ours-mod-tls` and `ours-quic`. No exceptions remain. |
+| P-7 | `quinn`, `quinn-proto` only under `ours-quic` and `ours-quinn-ext`; `rustls`, `tokio-rustls` only under `ours-tls13`, `ours-mod-tls` and `ours-quic`. No exceptions remain. P-7 is about one version of quinn, not a boundary: `ours-quic` re-exports quinn's types, and the modules and the transport contract use them as they are. |
 | P-8 | The sans-IO codecs in `ours-wire` take no `tokio`; destinations are read and written only by `ours-wire` and the contract's bridge to it. |
 | P-9 | A module depends on another module's crate only over an edge in `MODULE_EDGES`; a stale entry is an error and the list only shrinks. One permanent entry remains: `clients` -> `wireguard`. |
 
-## Module levels
-
-Bottom to top. A module may depend (normal and build dependencies) only on lower levels.
-
-| Level | Modules | May depend on |
-| --- | --- | --- |
-| M1 base services | `system/tls`, `system/dial`, `system/cache` | - |
-| M2 services | `system/dispatch`, `system/ntp` | M1 |
-| M3 transport base | `transports/transport` | M1-M2 |
-| M4 transports | `transports/{ws, grpc, http, httpupgrade, xhttp}` | M1-M3 |
-| M5 multiplexer | `protocols/mux` | M1-M4 |
-| M6 protocols, DNS, routing | `protocols/*` except `mux`, `dns/*`, `routing/*` | M1-M5 |
-| M7 configuration | `config/{subscriptions, clients}` | M1-M6 |
-
-Apart from the one edge in P-9, modules do not depend on another module's crate: what a lower level offers
+Apart from the one edge in P-9, modules do not depend on another module's crate: what another module offers
 travels as a type through the contract or a shared crate, and the implementation comes at run time
 from `Services` or `Extensions`. Tests build a component from its own `Context` and take the lower
 module's implementation as a dev dependency, which the rules do not restrict.
@@ -99,7 +85,9 @@ endpoints observe. The kernel and the inbounds use it.
 
 Checks the binary's module list, builds from `Config` the component graph, the reload plan, the instance
 (`Instance`) and the shards (`Runtime`). It knows no protocol itself: it gets everything through
-the modules' `Provide`. See [Kernel](kernel/README.md).
+the modules' `Provide`. The exceptions are deliberate: the implicit `direct` outbound when none is
+configured, the `ntp` section by name, the typed fields of `route`, and the QUIC window budget and
+zerocopy of `RuntimeOptions`. See [Kernel](kernel/README.md).
 
 The kernel depends on `ours-api`, `ours-config`, `ours-runtime` and `libs/`.
 
