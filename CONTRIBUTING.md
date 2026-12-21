@@ -1,7 +1,8 @@
 # Contributing
 
 Issues and pull requests can be written in English or Russian. Code, comments and commit
-messages are in English; the documentation in `docs/` is in Russian.
+messages are in English; the documentation is in English in `docs/` and in Russian in `docs/ru/`,
+and a change to one goes with the same change to the other.
 
 Security problems go privately, not into public issues: see [SECURITY.md](SECURITY.md).
 
@@ -22,21 +23,24 @@ What the other side runs matters as well: ours, sing-box or Xray, and its versio
 
 What to install and how to run the tests from a fresh clone, including what needs root, kernel
 modules or Docker: [Running the tests](docs/architecture/testing/first-run.md). Before a pull
-request, the checks that CI runs:
+request, the checks that CI runs and a change most often fails:
 
 ```sh
 cargo fmt --all -- --check
 python3 tests/run.py -- cargo test --workspace
 python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
+python3 tests/run.py -- python3 tests/features.py --crates
+python3 -m unittest discover -s tests -p 'test_*.py'
 python3 tests/layers.py
 python3 tests/tracked.py
 ```
 
-Code is formatted with `rustfmt` at its defaults (`cargo fmt --all`). The commit that formatted
-the whole tree is listed in `.git-blame-ignore-revs`; `git config blame.ignoreRevsFile
-.git-blame-ignore-revs` makes `git blame` look through it.
+A change to the dashboard in `app/ui/web` comes with its build: `npm ci && npm run build` there
+writes `app/ui/assets`, which CI compares. CI also checks dependencies (`cargo deny`), the musl,
+aarch64 and PowerPC builds, replays the fuzz targets and runs the netns scenarios; the full list is
+in [Checks](docs/architecture/testing.md#ci).
 
-and the end-to-end scenarios a change touches, against ours and against sing-box:
+The end-to-end scenarios a change touches, against ours and against sing-box:
 
 ```sh
 tests/e2e/run.sh <scenario>
@@ -49,6 +53,10 @@ difference is described in [docs/architecture/differences](docs/architecture/dif
 and checked by a scenario of its own.
 
 A new dependency has to pass `cargo deny check` (see `deny.toml`).
+
+Code is formatted with `rustfmt` at its defaults (`cargo fmt --all`). The commit that formatted
+the whole tree is listed in `.git-blame-ignore-revs`; `git config blame.ignoreRevsFile
+.git-blame-ignore-revs` makes `git blame` look through it.
 
 ## Changes
 

@@ -20,7 +20,7 @@ What verifies the correctness of ours, where it lives and how to run it. Details
 
 ## Environment
 
-- The toolchain is pinned in `rust-toolchain.toml` (1.100.0, Clippy, rustfmt, the
+- The toolchain is pinned in `rust-toolchain.toml` (1.100.1, Clippy, rustfmt, the
   `x86_64-unknown-linux-musl` target for E2E). The [MIPS check](testing/workspace.md#the-mips-build) is run by hand and requires nightly.
 - `CARGO_TARGET_DIR` is optional: without it the build goes to `target/` in the repository root. If
   several working trees share one build directory, export it before any build: it

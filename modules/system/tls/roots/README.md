@@ -3,7 +3,7 @@
 The `mozilla` and `chrome` TLS certificate stores are built from the PEM bundles in this directory:
 `build.rs` embeds every root once, as DER, with the stores that hold it.
 
-Both files were added under `crates/tls/roots/`. The source revision, snapshot date,
+Both files were first added under `crates/tls/roots/`, since moved here. The source revision, snapshot date,
 and extraction procedure are unknown. The configured store names refer to Mozilla's CA
 Certificate Program and the Chromium project's Chrome Root Store. The names alone do not
 establish the source of either checked-in file.
