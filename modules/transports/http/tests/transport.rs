@@ -473,3 +473,53 @@ async fn h2_server_limits_the_streams_of_a_connection() {
     assert_eq!(sender.max_send_streams(), 250);
     accepted.abort();
 }
+
+/// Streams refused for a wrong path do not count as the first request: the server still gives
+/// up on the connection at the handshake deadline however often they come.
+#[tokio::test]
+async fn h2_wrong_paths_do_not_hold_the_first_request_deadline() {
+    let options = Options::new(&Config {
+        path: "/tunnel".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let server = Server::new(
+        options,
+        Setup {
+            handshake_timeout: Duration::from_millis(200),
+            ..Default::default()
+        },
+    );
+    let (c, s) = pair().await;
+    let accepted = tokio::spawn(async move {
+        server
+            .accept_session(s, "127.0.0.1:80".parse().unwrap())
+            .await
+    });
+    let (sender, connection) =
+        ours_h2::client::handshake(ours_proto::h2::H2Io(c), ours_h2::Config::default());
+    tokio::spawn(connection);
+    let _incoming = accepted.await.unwrap().unwrap();
+    let wrong = ours_h2::Fields::new()
+        .with(":method", "GET")
+        .with(":scheme", "http")
+        .with(":authority", "example.com")
+        .with(":path", "/wrong");
+    let started = tokio::time::Instant::now();
+    let ended = tokio::time::timeout(Duration::from_secs(3), async {
+        while sender.goaway_reason().is_none() {
+            let Ok((response, _stream)) = sender.send_request(&wrong, true) else {
+                return;
+            };
+            let response = response.await.unwrap();
+            assert_eq!(response.get_str(":status"), Some("404"));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        ended.is_ok(),
+        "the connection lived {:?} past a deadline of 200ms",
+        started.elapsed()
+    );
+}

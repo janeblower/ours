@@ -664,15 +664,16 @@ impl ServerTransport for Server {
                     tokio::select! {
                         _=&mut stopped=>{},
                         _=async {
+                    // Refused streams neither end the wait for the first tunnel nor restart it.
                     let mut first = true;
+                    let mut timer = Box::pin(tokio::time::sleep(if timeout.is_zero() {
+                        std::time::Duration::from_secs(86400)
+                    } else {
+                        timeout
+                    }));
+                    let mut waiting = true;
                     loop {
                         let idle = if first { timeout } else { options.idle };
-                        let mut timer = Box::pin(tokio::time::sleep(if idle.is_zero() {
-                            std::time::Duration::from_secs(86400)
-                        } else {
-                            idle
-                        }));
-                        let mut waiting = first;
                         let accepted = std::future::poll_fn(|cx| {
                             use std::{future::Future, task::Poll};
                             let polled = connection.poll_accept(cx);
@@ -694,7 +695,6 @@ impl ServerTransport for Server {
                         })
                         .await;
                         let Some(accepted) = accepted else { break };
-                        first = false;
                         let (request, mut send) = match accepted {
                             Ok(v) => v,
                             Err(_) => break,
@@ -745,6 +745,9 @@ impl ServerTransport for Server {
                         };
                         if send.send_response(&response, false).is_err() {
                             continue;
+                        }
+                        if std::mem::replace(&mut first, false) {
+                            waiting = false;
                         }
                         let Some(guard) = driver.upgrade() else { break };
                         let mut stream = tunnel::Tunnel::new(send, guard);
