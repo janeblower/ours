@@ -436,6 +436,10 @@ impl ours_api::admin::Endpoints for Endpoints {
         match path {
             "pause" => {
                 let minutes = field_number(body, "minutes").ok_or("missing number: minutes")?;
+                // A longer pause is what `stop` is for.
+                if minutes > 7 * 24 * 60 {
+                    return Err("minutes: at most a week (10080); stop the blocking instead".into());
+                }
                 let until = if minutes == 0 {
                     0
                 } else {

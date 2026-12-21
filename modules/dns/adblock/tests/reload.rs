@@ -339,6 +339,10 @@ async fn the_admin_api_reports_and_pauses() {
         "192.0.2.1".parse::<IpAddr>().unwrap()
     );
     api.post("pause", &body(r#"{"minutes": 0}"#)).unwrap();
+    let error = api
+        .post("pause", &body(&format!(r#"{{"minutes": {}}}"#, u64::MAX)))
+        .unwrap_err();
+    assert!(error.contains("at most a week"), "{error}");
     api.post("stop", &body(r#"{"stopped": true}"#)).unwrap();
     assert_eq!(
         test.ask("ads.example").await,
