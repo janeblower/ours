@@ -179,14 +179,7 @@ async fn a_full_socket_waits_with_a_notice_queued() {
         .await
         .unwrap();
     let (mut peer, _) = listener.accept().unwrap();
-    if ours_sys::setsockopt(
-        &socket,
-        libc::SOL_SOCKET,
-        libc::SO_ZEROCOPY,
-        &1i32.to_ne_bytes(),
-    )
-    .is_err()
-    {
+    if ours_sys::set_int(&socket, libc::SOL_SOCKET, libc::SO_ZEROCOPY, 1).is_err() {
         return;
     }
     // Nobody drains the error queue of this socket: the notice of this send stays queued.
