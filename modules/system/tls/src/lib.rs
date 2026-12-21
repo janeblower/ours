@@ -72,16 +72,16 @@ pub struct AcceptedStream {
 pub enum TcpTls {
     /// TLS 1.3, carried on by this crate's own stream, in the process or in the kernel.
     Own(Box<KernelStream>),
-    /// An older version, which only rustls carries on.
-    Other(Box<dyn Io>),
+    /// An older version, which only rustls carries on, and the protocol ALPN agreed on.
+    Other(Box<dyn Io>, Option<Vec<u8>>),
 }
 
 impl TcpTls {
-    /// The protocol ALPN agreed on; none under TLS 1.2, whose stream is rustls' behind `Io`.
+    /// The protocol ALPN agreed on.
     pub fn alpn_protocol(&self) -> Option<&[u8]> {
         match self {
             TcpTls::Own(stream) => stream.alpn_protocol(),
-            TcpTls::Other(_) => None,
+            TcpTls::Other(_, alpn) => alpn.as_deref(),
         }
     }
 }
