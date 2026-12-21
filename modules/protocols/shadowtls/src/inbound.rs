@@ -6,7 +6,11 @@ use ours_config::dial::DialerContext;
 use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::task::Poll;
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 
 use crate::options::{ShadowTLSHandshakeOptions, ShadowTLSInboundOptions, WildcardSNI};
@@ -24,7 +28,7 @@ use ours_config as config;
 use ours_json::{Node, Value};
 use ours_net_sys::SocketOptions;
 use ours_runtime::listen::{self, Binding, Tasks};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpListener;
 use tracing::{error, info, warn};
 
@@ -40,6 +44,9 @@ const TYPE: &str = "shadowtls";
 /// Application data records a version 2 client may send unproven before it is taken for a
 /// stranger.
 const FALLBACK_AFTER: usize = 2;
+/// A stranger with the handshake server that moved nothing either way for this long is let go,
+/// as a REALITY visitor is; sing-box has no such limit.
+const RELAY_IDLE: Duration = Duration::from_secs(5 * 60);
 
 /// A real TLS server and how it is reached.
 #[derive(Clone)]
@@ -72,6 +79,8 @@ struct Settings {
     detour: String,
     options: ShadowTLSInboundOptions,
     targets: OnceLock<Targets>,
+    /// Set once the inbound closes: it ends the strangers relayed to the handshake server.
+    closed: tokio::sync::watch::Sender<bool>,
 }
 
 pub struct ShadowTlsInbound {
@@ -191,6 +200,7 @@ pub fn build(
             detour: listen.detour.clone(),
             options: options.clone(),
             targets: OnceLock::new(),
+            closed: tokio::sync::watch::Sender::new(false),
         }),
         tasks: Tasks::default(),
     }))
@@ -253,6 +263,7 @@ impl Inbound for ShadowTlsInbound {
     }
 
     fn close(&self) -> BoxFuture<'static, ()> {
+        self.settings.closed.send_replace(true);
         self.tasks.close()
     }
 }
@@ -361,27 +372,96 @@ async fn dial(
     ))
 }
 
-/// Carries a connection that is not this protocol's to the real server and back.
+/// Carries a connection that is not this protocol's to the real server and back, until either
+/// side is done, [`RELAY_IDLE`] passes without a byte or the inbound closes.
 async fn relay(
     mut client: Io,
     client_read: &[u8],
     mut server: Io,
     server_read: &[u8],
+    mut closed: tokio::sync::watch::Receiver<bool>,
 ) -> io::Result<()> {
     server.write_all(client_read).await?;
     client.write_all(server_read).await?;
-    tokio::io::copy_bidirectional(&mut client, &mut server)
-        .await
-        .map(|_| ())
+    let moved = Arc::new(AtomicU64::new(0));
+    let mut client = Counted(client, Arc::clone(&moved));
+    let mut server = Counted(server, Arc::clone(&moved));
+    let copy = tokio::io::copy_bidirectional(&mut client, &mut server);
+    tokio::pin!(copy);
+    let mut seen = 0;
+    loop {
+        tokio::select! {
+            copied = &mut copy => return copied.map(|_| ()),
+            _ = closed.wait_for(|closed| *closed) => return Ok(()),
+            _ = tokio::time::sleep(RELAY_IDLE) => {
+                let now = moved.load(Ordering::Relaxed);
+                if now == seen {
+                    return Ok(());
+                }
+                seen = now;
+            }
+        }
+    }
+}
+
+/// A stream that adds what it reads to a count shared with the other side of a relay.
+struct Counted(Io, Arc<AtomicU64>);
+
+impl AsyncRead for Counted {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.0).poll_read(cx, buf);
+        self.1
+            .fetch_add((buf.filled().len() - before) as u64, Ordering::Relaxed);
+        polled
+    }
+}
+
+impl AsyncWrite for Counted {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
 }
 
 /// Gives a client that is not this protocol's to the handshake server, from its hello on.
-async fn hand_over(client: Io, hello: &[u8], mut server: Io, from_client: Frames) -> Served {
+async fn hand_over(
+    client: Io,
+    hello: &[u8],
+    mut server: Io,
+    from_client: Frames,
+    settings: &Settings,
+) -> Served {
     server.write_all(hello).await?;
     listen::handshake_done();
-    relay(client, &[], server, &from_client.into_rest())
-        .await
-        .map(|()| None)
+    relay(
+        client,
+        &[],
+        server,
+        &from_client.into_rest(),
+        settings.closed.subscribe(),
+    )
+    .await
+    .map(|()| None)
 }
 
 fn prefixed(conn: Io, read: Vec<u8>) -> Io {
@@ -504,9 +584,15 @@ async fn v2(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
                 "inbound/{TYPE}[{}]: fallback connection from {source}",
                 settings.tag
             );
-            relay(client, &[], server, &from_client.into_rest())
-                .await
-                .map(|()| None)
+            relay(
+                client,
+                &[],
+                server,
+                &from_client.into_rest(),
+                settings.closed.subscribe(),
+            )
+            .await
+            .map(|()| None)
         }
     }
 }
@@ -520,7 +606,7 @@ async fn v3(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
     // handshake server does.
     let Ok(name) = server_name(&hello) else {
         let server = listen::handshake(dial(&targets.default, None, source, settings)).await?;
-        return hand_over(client, &hello, server, from_client).await;
+        return hand_over(client, &hello, server, from_client, settings).await;
     };
     let custom = targets.by_name.get(&name);
     let target = custom.unwrap_or(&targets.default);
@@ -544,7 +630,7 @@ async fn v3(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
                 true => listen::handshake(dial(target, named, source, settings)).await?,
                 false => listen::handshake(dial(&targets.default, None, source, settings)).await?,
             };
-            return hand_over(client, &hello, server, from_client).await;
+            return hand_over(client, &hello, server, from_client, settings).await;
         }
     };
     let password = &user.1;
@@ -580,6 +666,7 @@ async fn v3(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
                 &from_server.into_rest(),
                 server,
                 &from_client.into_rest(),
+                settings.closed.subscribe(),
             )
             .await
             .map(|()| None);
@@ -649,6 +736,52 @@ fn sign_server_record(frame: &mut Vec<u8>, key: &[u8], hmac: &mut HmacSha1) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stranger relay over in-memory pipes: the client's and the server's far ends.
+    fn relayed(
+        closed: tokio::sync::watch::Receiver<bool>,
+    ) -> (
+        tokio::io::DuplexStream,
+        tokio::io::DuplexStream,
+        tokio::task::JoinHandle<io::Result<()>>,
+    ) {
+        let (client, client_far) = tokio::io::duplex(64);
+        let (server, server_far) = tokio::io::duplex(64);
+        let task = tokio::spawn(relay(Box::new(client), &[], Box::new(server), &[], closed));
+        (client_far, server_far, task)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stranger_is_let_go_once_idle() {
+        let (_closing, closed) = tokio::sync::watch::channel(false);
+        let (mut client, mut server, task) = relayed(closed);
+        tokio::time::sleep(RELAY_IDLE / 2).await;
+        client.write_all(b"ping").await.unwrap();
+        let mut got = [0; 4];
+        server.read_exact(&mut got).await.unwrap();
+        tokio::time::sleep(RELAY_IDLE).await;
+        assert!(
+            !task.is_finished(),
+            "ended though it moved bytes within the idle time"
+        );
+        tokio::time::sleep(RELAY_IDLE * 2).await;
+        assert!(
+            task.is_finished(),
+            "still relaying after idling past the limit"
+        );
+    }
+
+    #[tokio::test]
+    async fn closing_the_inbound_ends_its_strangers() {
+        let (closing, closed) = tokio::sync::watch::channel(false);
+        let (_client, _server, task) = relayed(closed);
+        closing.send_replace(true);
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the relay outlived the inbound")
+            .unwrap()
+            .unwrap();
+    }
 
     fn record(length: usize) -> Vec<u8> {
         let mut frame = vec![APPLICATION_DATA, 3, 3];
