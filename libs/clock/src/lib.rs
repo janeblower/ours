@@ -84,6 +84,14 @@ impl ClockOffset {
     }
 }
 
+/// How long from `now` until `every` after `last`, never more than `every`: a clock behind the
+/// one that read `last` (a router without a battery before ntp) must not put it off by the lag.
+pub fn until_next(last: SystemTime, every: Duration, now: SystemTime) -> Duration {
+    (last + every)
+        .duration_since(now)
+        .map_or(Duration::ZERO, |wait| wait.min(every))
+}
+
 /// The date `days` after 1970-01-01 in the proleptic Gregorian calendar: the year, the month
 /// (1–12) and the day (1–31). Howard Hinnant's `civil_from_days`.
 pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
@@ -119,6 +127,20 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_time_is_at_most_an_interval_away() {
+        let last = UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+        let hour = Duration::from_secs(3600);
+        let at = |seconds| last + Duration::from_secs(seconds);
+        assert_eq!(until_next(last, hour, at(600)), Duration::from_secs(3000));
+        assert_eq!(until_next(last, hour, at(7200)), Duration::ZERO);
+        assert_eq!(
+            until_next(last, hour, UNIX_EPOCH),
+            hour,
+            "the clock is behind"
+        );
+    }
 
     #[test]
     #[expect(clippy::disallowed_methods, reason = "the clock itself")]

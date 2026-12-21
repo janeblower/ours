@@ -521,9 +521,9 @@ async fn follow(
     let mut first = true;
     loop {
         let wait = match (&loaded.source, loaded.status().updated) {
-            (Source::Url { update, .. }, Some(updated)) => (updated + *update)
-                .duration_since(SystemTime::now())
-                .unwrap_or(Duration::ZERO),
+            (Source::Url { update, .. }, Some(updated)) => {
+                ours_clock::until_next(updated, *update, SystemTime::now())
+            }
             (Source::Url { .. }, None) => Duration::ZERO,
             (Source::Path(_), _) if first => Duration::ZERO,
             (Source::Path(_), _) => Duration::MAX,
