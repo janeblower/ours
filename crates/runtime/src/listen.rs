@@ -143,10 +143,23 @@ impl Binding {
 
     /// Keeps the sockets for the reload that replaces this inbound in turn: what was handed over
     /// stays kept as it was.
-    pub fn keep(self) {
-        let held = self.inherited.unwrap_or(self.opened);
+    pub fn keep(mut self) {
+        let held = self
+            .inherited
+            .take()
+            .unwrap_or_else(|| std::mem::take(&mut self.opened));
         if held.tcp.is_some() || held.udp.is_some() {
-            self.plane.keep(self.id, held);
+            self.plane.keep(self.id.clone(), held);
+        }
+    }
+}
+
+impl Drop for Binding {
+    fn drop(&mut self) {
+        // A start that failed before `keep` gives back what it took over: the running inbound
+        // still accepts on those sockets, and the next reload has to find them.
+        if let Some(sockets) = self.inherited.take() {
+            self.plane.keep(self.id.clone(), sockets);
         }
     }
 }
@@ -457,6 +470,47 @@ mod tests {
         assert!(
             ports.iter().all(|&(tcp, udp)| tcp == first && udp == first),
             "ports of each shard: {ports:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_gives_the_handed_sockets_back() {
+        let id = ComponentId::new(ComponentKind::Inbound, "in");
+        let handover = Handover::new(1);
+        let listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let mut running = Binding::new(
+            &id,
+            listen,
+            &SocketOptions::default(),
+            &shard(true),
+            &handover,
+        );
+        let listener = running.tcp().unwrap();
+        let address = listener.local_addr().unwrap();
+        running.keep();
+
+        let mut failed = Binding::new(
+            &id,
+            address,
+            &SocketOptions::default(),
+            &shard(false),
+            &handover,
+        );
+        assert!(failed.udp().is_err(), "no UDP socket was handed over");
+        drop(failed);
+
+        let mut next = Binding::new(
+            &id,
+            address,
+            &SocketOptions::default(),
+            &shard(false),
+            &handover,
+        );
+        let taken = next.tcp().map(|listener| listener.local_addr().unwrap());
+        assert_eq!(
+            taken.map_err(|error| error.kind()),
+            Ok(address),
+            "the next reload takes the running inbound's socket over"
         );
     }
 
