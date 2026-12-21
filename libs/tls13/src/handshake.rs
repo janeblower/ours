@@ -16,7 +16,7 @@ use super::hello::{Hello, Preset};
 use super::kx::{self, X25519};
 use super::reality;
 use super::record::{self, ALERT, APPLICATION_DATA, CHANGE_CIPHER_SPEC, HANDSHAKE, Keys};
-use super::schedule::{Suite, Transcript};
+use super::schedule::{Hash, Suite, Transcript};
 use crate::verify::ServerVerifier;
 
 pub mod quic;
@@ -238,26 +238,7 @@ impl State {
         let (suite, shared) = loop {
             let message = self.plain_message(io, incoming).await?;
             let server_hello = ServerHello::parse(&message)?;
-            if server_hello.version != Some(0x0304) {
-                return Err(fail(
-                    Alert::ProtocolVersion,
-                    "server selected TLS 1.2 or older; only TLS 1.3 is supported",
-                ));
-            }
-            if server_hello.session_id != self.hello.session_id {
-                return Err(fail(
-                    Alert::IllegalParameter,
-                    "server echoed the wrong session ID",
-                ));
-            }
-            let suite = Suite::by_id(server_hello.cipher)
-                .filter(|suite| self.hello.ciphers().any(|offered| offered == suite.id))
-                .ok_or_else(|| {
-                    fail(
-                        Alert::IllegalParameter,
-                        "server chose an unoffered cipher suite",
-                    )
-                })?;
+            let suite = chosen_suite(&server_hello, &self.hello)?;
             if server_hello.random == RETRY_RANDOM {
                 if retried.is_some() {
                     return Err(fail(
@@ -294,21 +275,7 @@ impl State {
                     "server changed cipher suite after a HelloRetryRequest",
                 ));
             }
-            let (group, data) = server_hello
-                .share
-                .ok_or_else(|| fail(Alert::HandshakeFailure, "server sent no key share"))?;
-            let index = self
-                .hello
-                .shares
-                .iter()
-                .position(|share| share.group == group)
-                .ok_or_else(|| {
-                    fail(Alert::IllegalParameter, "server selected unsupported group")
-                })?;
-            let share = self.hello.shares.swap_remove(index);
-            let shared = share
-                .agree(&data)
-                .ok_or_else(|| fail(Alert::IllegalParameter, "invalid server key share"))?;
+            let shared = agree(&mut self.hello, server_hello.share)?;
             if retried.is_none() {
                 self.transcript.start(suite.hash);
             }
@@ -317,14 +284,8 @@ impl State {
             break (suite, shared);
         };
 
-        let hash = suite.hash;
-        let zeros = vec![0; hash.len()];
-        let early = hash.extract(&[], &zeros);
-        let derived = hash.derive_secret(&early, "derived", &hash.hash(&[]));
-        let handshake_secret = hash.extract(&derived, &shared);
-        let transcript = self.transcript.current();
-        let client_secret = hash.derive_secret(&handshake_secret, "c hs traffic", &transcript);
-        let server_secret = hash.derive_secret(&handshake_secret, "s hs traffic", &transcript);
+        let (handshake_secret, client_secret, server_secret) =
+            handshake_secrets(suite.hash, &shared, &self.transcript.current());
         let mut read = Keys::new(suite, server_secret.clone());
         *write_keys = Some(Keys::new(suite, client_secret.clone()));
 
@@ -339,11 +300,7 @@ impl State {
             self.transcript.add(&message);
             message = self.encrypted_message(io, incoming, &mut read).await?;
         }
-        let chain = match message[0] {
-            CERTIFICATE => Certificate::parse(&message[4..])?,
-            COMPRESSED_CERTIFICATE => Certificate::parse(&decompress(&message[4..], &self.hello)?)?,
-            _ => return Err(fail(Alert::UnexpectedMessage, "expected a certificate")),
-        };
+        let chain = server_certificate(&message, &self.hello)?;
         self.transcript.add(&message);
         let (end_entity, intermediates) = chain
             .chain
@@ -373,70 +330,32 @@ impl State {
         }
 
         let message = self.encrypted_message(io, incoming, &mut read).await?;
-        if message[0] != CERTIFICATE_VERIFY {
-            return Err(fail(
-                Alert::UnexpectedMessage,
-                "expected a certificate verify",
-            ));
-        }
-        let mut body = Reader::new(&message[4..]);
-        let scheme = SignatureScheme::from(body.u16()?);
-        let signature = body.u16_prefixed()?;
-        let signed = signed_content(
-            b"TLS 1.3, server CertificateVerify",
-            &self.transcript.current(),
-        );
-        config
-            .verifier
-            .verify_tls13(end_entity, scheme, &signed, signature)
-            .map_err(|error| fail(Alert::DecryptError, error.to_string()))?;
+        let transcript = self.transcript.current();
+        check_certificate_verify(&config.verifier, end_entity, &message, &transcript)?;
         self.transcript.add(&message);
 
         let message = self.encrypted_message(io, incoming, &mut read).await?;
-        if message[0] != FINISHED {
-            return Err(fail(Alert::UnexpectedMessage, "expected finished"));
-        }
-        if !finished_matches(
-            suite,
-            &server_secret,
-            &self.transcript.current(),
-            &message[4..],
-        ) {
-            return Err(fail(Alert::DecryptError, "invalid server finished hash"));
-        }
+        check_finished(suite, &server_secret, &self.transcript.current(), &message)?;
         self.transcript.add(&message);
 
-        let server_finished = self.transcript.current();
-        let derived = hash.derive_secret(&handshake_secret, "derived", &hash.hash(&[]));
-        let master = hash.extract(&derived, &zeros);
-        let client_application = hash.derive_secret(&master, "c ap traffic", &server_finished);
-        let server_application = hash.derive_secret(&master, "s ap traffic", &server_finished);
+        let (_, client_application, server_application) =
+            application_secrets(suite.hash, &handshake_secret, &self.transcript.current());
 
         let mut out = Vec::new();
         if !self.sent_change_cipher_spec {
             out = record::plain(CHANGE_CIPHER_SPEC, 0x0303, &[1]);
         }
         let keys = write_keys.as_mut().expect("handshake keys");
-        // As uTLS: ALPS is answered with empty settings, sing-box giving it none.
-        if let Some(code) = extensions.application_settings {
-            let message = handshake(ENCRYPTED_EXTENSIONS, |w| {
-                w.prefixed(2, |w| {
-                    w.u16(code);
-                    w.u16(0);
-                })
-            });
-            self.transcript.add(&message);
+        for message in client_flight(
+            config,
+            &mut self.transcript,
+            extensions.application_settings,
+            requested.as_ref(),
+            suite,
+            &client_secret,
+        )? {
             keys.seal(HANDSHAKE, &message, &mut out);
         }
-        if let Some(request) = requested {
-            for message in self.client_certificate(config, &request)? {
-                self.transcript.add(&message);
-                keys.seal(HANDSHAKE, &message, &mut out);
-            }
-        }
-        let verify_data = finished(suite, &client_secret, &self.transcript.current());
-        let message = handshake(FINISHED, |w| w.slice(&verify_data));
-        keys.seal(HANDSHAKE, &message, &mut out);
         io.write_all(&out).await?;
         io.flush().await?;
 
@@ -449,56 +368,6 @@ impl State {
             pending: std::mem::take(&mut self.messages),
             verified,
         })
-    }
-
-    /// The client's Certificate and, with a key that can sign one of the schemes asked for,
-    /// its CertificateVerify.
-    fn client_certificate(
-        &self,
-        config: &Config,
-        request: &CertificateRequest,
-    ) -> Result<Vec<Vec<u8>>, Failure> {
-        let signer = config.identity.as_ref().and_then(|identity| {
-            let offered: Vec<SignatureScheme> = request
-                .schemes
-                .iter()
-                .copied()
-                .filter(|&scheme| crate::verify::supported_in_tls13(scheme))
-                .map(SignatureScheme::from)
-                .collect();
-            identity
-                .key
-                .choose_scheme(&offered)
-                .map(|signer| (identity, signer))
-        });
-        let certificate = handshake(CERTIFICATE, |w| {
-            w.u8_prefixed(&request.context);
-            w.prefixed(3, |w| {
-                for certificate in signer
-                    .as_ref()
-                    .map(|(identity, _)| &identity.cert[..])
-                    .unwrap_or_default()
-                {
-                    w.prefixed(3, |w| w.slice(certificate));
-                    w.u16(0);
-                }
-            })
-        });
-        let Some((_, signer)) = signer else {
-            return Ok(vec![certificate]);
-        };
-        let mut through = self.transcript.clone();
-        through.add(&certificate);
-        let current = through.current();
-        let signed = signed_content(b"TLS 1.3, client CertificateVerify", &current);
-        let signature = signer
-            .sign(&signed)
-            .map_err(|error| fail(Alert::HandshakeFailure, error.to_string()))?;
-        let verify = handshake(CERTIFICATE_VERIFY, |w| {
-            w.u16(u16::from(signer.scheme()));
-            w.u16_prefixed(&signature);
-        });
-        Ok(vec![certificate, verify])
     }
 
     /// The next handshake message before encryption starts.
@@ -634,11 +503,199 @@ fn finished(suite: Suite, secret: &[u8], transcript: &[u8]) -> Vec<u8> {
     suite.hash.hmac_sign(&key, transcript)
 }
 
-fn finished_matches(suite: Suite, secret: &[u8], transcript: &[u8], received: &[u8]) -> bool {
+/// Checks the server's Finished `message` against `transcript` up to it.
+fn check_finished(
+    suite: Suite,
+    secret: &[u8],
+    transcript: &[u8],
+    message: &[u8],
+) -> Result<(), Failure> {
+    if message[0] != FINISHED {
+        return Err(fail(Alert::UnexpectedMessage, "expected finished"));
+    }
     let key = suite
         .hash
         .expand_label(secret, "finished", &[], suite.hash.len());
-    suite.hash.hmac_verify(&key, transcript, received)
+    if !suite.hash.hmac_verify(&key, transcript, &message[4..]) {
+        return Err(fail(Alert::DecryptError, "invalid server finished hash"));
+    }
+    Ok(())
+}
+
+/// The suite a ServerHello or HelloRetryRequest chose, once it is an answer to `hello`.
+fn chosen_suite(server_hello: &ServerHello, hello: &Hello) -> Result<Suite, Failure> {
+    if server_hello.version != Some(0x0304) {
+        return Err(fail(
+            Alert::ProtocolVersion,
+            "server selected TLS 1.2 or older; only TLS 1.3 is supported",
+        ));
+    }
+    if server_hello.session_id != hello.sent_session_id() {
+        return Err(fail(
+            Alert::IllegalParameter,
+            "server echoed the wrong session ID",
+        ));
+    }
+    Suite::by_id(server_hello.cipher)
+        .filter(|suite| hello.ciphers().any(|offered| offered == suite.id))
+        .ok_or_else(|| {
+            fail(
+                Alert::IllegalParameter,
+                "server chose an unoffered cipher suite",
+            )
+        })
+}
+
+/// The shared secret of the key share the server answered, which leaves `hello`.
+fn agree(hello: &mut Hello, share: Option<(u16, Vec<u8>)>) -> Result<Vec<u8>, Failure> {
+    let (group, data) =
+        share.ok_or_else(|| fail(Alert::HandshakeFailure, "server sent no key share"))?;
+    let index = (hello.shares.iter().position(|share| share.group == group))
+        .ok_or_else(|| fail(Alert::IllegalParameter, "server selected unsupported group"))?;
+    let share = hello.shares.swap_remove(index);
+    share
+        .agree(&data)
+        .ok_or_else(|| fail(Alert::IllegalParameter, "invalid server key share"))
+}
+
+/// The handshake secret and the client's and server's handshake traffic secrets.
+pub(crate) fn handshake_secrets(
+    hash: Hash,
+    shared: &[u8],
+    transcript: &[u8],
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let early = hash.extract(&[], &vec![0; hash.len()]);
+    let derived = hash.derive_secret(&early, "derived", &hash.hash(&[]));
+    let handshake_secret = hash.extract(&derived, shared);
+    let client = hash.derive_secret(&handshake_secret, "c hs traffic", transcript);
+    let server = hash.derive_secret(&handshake_secret, "s hs traffic", transcript);
+    (handshake_secret, client, server)
+}
+
+/// The master secret and the client's and server's application traffic secrets.
+pub(crate) fn application_secrets(
+    hash: Hash,
+    handshake_secret: &[u8],
+    transcript: &[u8],
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let derived = hash.derive_secret(handshake_secret, "derived", &hash.hash(&[]));
+    let master = hash.extract(&derived, &vec![0; hash.len()]);
+    let client = hash.derive_secret(&master, "c ap traffic", transcript);
+    let server = hash.derive_secret(&master, "s ap traffic", transcript);
+    (master, client, server)
+}
+
+/// The server's Certificate or CompressedCertificate `message`.
+fn server_certificate(message: &[u8], hello: &Hello) -> Result<Certificate, Failure> {
+    match message[0] {
+        CERTIFICATE => Certificate::parse(&message[4..]),
+        COMPRESSED_CERTIFICATE => Certificate::parse(&decompress(&message[4..], hello)?),
+        _ => Err(fail(Alert::UnexpectedMessage, "expected a certificate")),
+    }
+}
+
+/// Checks the server's CertificateVerify `message`, of `transcript` up to it, by `end_entity`.
+fn check_certificate_verify(
+    verifier: &ServerVerifier,
+    end_entity: &CertificateDer<'_>,
+    message: &[u8],
+    transcript: &[u8],
+) -> Result<(), Failure> {
+    if message[0] != CERTIFICATE_VERIFY {
+        return Err(fail(
+            Alert::UnexpectedMessage,
+            "expected a certificate verify",
+        ));
+    }
+    let mut body = Reader::new(&message[4..]);
+    let scheme = SignatureScheme::from(body.u16()?);
+    let signature = body.u16_prefixed()?;
+    let signed = signed_content(b"TLS 1.3, server CertificateVerify", transcript);
+    verifier
+        .verify_tls13(end_entity, scheme, &signed, signature)
+        .map_err(|error| fail(Alert::DecryptError, error.to_string()))
+}
+
+/// The client's last flight: the answer to ALPS, its certificate when asked for one, and its
+/// Finished. All but the Finished go into `transcript`.
+fn client_flight(
+    config: &Config,
+    transcript: &mut Transcript,
+    application_settings: Option<u16>,
+    request: Option<&CertificateRequest>,
+    suite: Suite,
+    client_secret: &[u8],
+) -> Result<Vec<Vec<u8>>, Failure> {
+    let mut flight = Vec::new();
+    // As uTLS: ALPS is answered with empty settings, sing-box giving it none.
+    if let Some(code) = application_settings {
+        let message = handshake(ENCRYPTED_EXTENSIONS, |w| {
+            w.prefixed(2, |w| {
+                w.u16(code);
+                w.u16(0);
+            })
+        });
+        transcript.add(&message);
+        flight.push(message);
+    }
+    if let Some(request) = request {
+        for message in client_certificate(config, transcript, request)? {
+            transcript.add(&message);
+            flight.push(message);
+        }
+    }
+    let verify_data = finished(suite, client_secret, &transcript.current());
+    flight.push(handshake(FINISHED, |w| w.slice(&verify_data)));
+    Ok(flight)
+}
+
+/// The client's Certificate and, with a key that can sign one of the schemes asked for, its
+/// CertificateVerify.
+fn client_certificate(
+    config: &Config,
+    transcript: &Transcript,
+    request: &CertificateRequest,
+) -> Result<Vec<Vec<u8>>, Failure> {
+    let signer = config.identity.as_ref().and_then(|identity| {
+        let offered: Vec<SignatureScheme> = request
+            .schemes
+            .iter()
+            .copied()
+            .filter(|&scheme| crate::verify::supported_in_tls13(scheme))
+            .map(SignatureScheme::from)
+            .collect();
+        identity
+            .key
+            .choose_scheme(&offered)
+            .map(|signer| (identity, signer))
+    });
+    let certificate = handshake(CERTIFICATE, |w| {
+        w.u8_prefixed(&request.context);
+        w.prefixed(3, |w| {
+            for certificate in signer
+                .as_ref()
+                .map(|(identity, _)| &identity.cert[..])
+                .unwrap_or_default()
+            {
+                w.prefixed(3, |w| w.slice(certificate));
+                w.u16(0);
+            }
+        })
+    });
+    let Some((_, signer)) = signer else {
+        return Ok(vec![certificate]);
+    };
+    let mut through = transcript.clone();
+    through.add(&certificate);
+    let signed = signed_content(b"TLS 1.3, client CertificateVerify", &through.current());
+    let signature = signer
+        .sign(&signed)
+        .map_err(|error| fail(Alert::HandshakeFailure, error.to_string()))?;
+    let verify = handshake(CERTIFICATE_VERIFY, |w| {
+        w.u16(u16::from(signer.scheme()));
+        w.u16_prefixed(&signature);
+    });
+    Ok(vec![certificate, verify])
 }
 
 struct ServerHello {
