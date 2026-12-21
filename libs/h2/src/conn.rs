@@ -327,6 +327,7 @@ pub(crate) struct State {
     /// Streams this side reset last, whose slots may be gone.
     recent_resets: VecDeque<u32>,
     scratch: Vec<u8>,
+    encoder: hpack::Encoder,
     /// How the I/O lays out records it seals in place, if it does: DATA is then read into them.
     pub(crate) records: Option<RecordRoom>,
 }
@@ -374,6 +375,7 @@ impl State {
             resets: (Instant::now(), 0),
             recent_resets: VecDeque::new(),
             scratch: Vec::new(),
+            encoder: hpack::Encoder::default(),
             records: None,
         }
     }
@@ -489,7 +491,7 @@ impl State {
     fn encode_block(&mut self, id: u32, fields: &Fields, end: bool) {
         let mut block = std::mem::take(&mut self.scratch);
         block.clear();
-        fields.encode(&mut block);
+        fields.encode(&mut self.encoder, &mut block);
         let max = self.peer_max_frame as usize;
         let mut out = Vec::with_capacity(block.len() + HEADER_LEN * (block.len() / max + 1));
         let mut rest = &block[..];
@@ -1249,6 +1251,9 @@ impl State {
         }
         if let Some(size) = settings.max_frame_size {
             self.peer_max_frame = size;
+        }
+        if let Some(size) = settings.header_table_size {
+            self.encoder.set_max_table_size(size);
         }
         if let Some(max) = settings.max_concurrent_streams {
             self.peer_max_concurrent = max;
