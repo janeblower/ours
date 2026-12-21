@@ -217,8 +217,22 @@ impl Session {
             on_stream_end: hooks.on_stream_end,
         });
         let (reader, writer) = tokio::io::split(conn);
-        let write = ours_api::task::spawn(write_loop(writer, Arc::clone(&shared)));
-        let read = ours_api::task::spawn(read_loop(reader, Arc::clone(&shared), accept));
+        let write = write_loop(writer, Arc::clone(&shared));
+        let read = read_loop(reader, Arc::clone(&shared), accept);
+        let (write, read) = if shared.client {
+            // A client's session waits in a pool, which would keep one whose task died.
+            (ours_api::task::spawn(write), ours_api::task::spawn(read))
+        } else {
+            // A server reads frames anyone may send: a panic ends the session, not the process.
+            let close = |shared: &Arc<Shared>| {
+                let shared = Arc::clone(shared);
+                move || shared.close()
+            };
+            (
+                ours_api::task::spawn_isolated_or(write, close(&shared)),
+                ours_api::task::spawn_isolated_or(read, close(&shared)),
+            )
+        };
         lock(&shared.tasks).extend([write.abort_handle(), read.abort_handle()]);
         Session { shared }
     }
@@ -889,5 +903,38 @@ mod tests {
             "the frames do not cover the {} bytes written",
             out.len()
         );
+    }
+
+    /// Reads as a peer's frame that a parser panics on: telling first whether the task reading
+    /// was isolated.
+    struct Panics(Arc<Mutex<Option<bool>>>);
+
+    impl AsyncRead for Panics {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            *lock(&self.0) = Some(ours_api::panic::isolated());
+            panic!("a frame the parser did not expect");
+        }
+    }
+
+    /// A panic in the session of a server is the connection's, and closes the session.
+    #[tokio::test]
+    async fn a_panic_reading_a_server_session_closes_it_alone() {
+        let isolated = Arc::new(Mutex::new(None));
+        let (writer, _peer) = tokio::io::duplex(64);
+        let conn = tokio::io::join(Panics(Arc::clone(&isolated)), writer);
+        let padding = Arc::new(ArcSwap::from_pointee(Padding::default_scheme()));
+        let session = Session::server(Box::new(conn), padding, drop);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !session.is_closed() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the session closes");
+        assert_eq!(*lock(&isolated), Some(true));
     }
 }

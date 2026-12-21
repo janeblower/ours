@@ -22,3 +22,22 @@ pub fn boxed<T>(task: impl Future<Output = T> + Send + 'static) -> Task<T> {
 pub fn spawn_isolated(task: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
     spawn(crate::panic::isolate(task))
 }
+
+/// [`spawn_isolated`] for a task others rely on, such as one that reads a session's frames:
+/// `panicked` runs when a panic ended it, to close what it served.
+pub fn spawn_isolated_or(
+    task: impl Future<Output = ()> + Send + 'static,
+    panicked: impl FnOnce() + Send + 'static,
+) -> JoinHandle<()> {
+    spawn(async move {
+        let mut ended = false;
+        crate::panic::isolate(async {
+            task.await;
+            ended = true;
+        })
+        .await;
+        if !ended {
+            panicked();
+        }
+    })
+}
