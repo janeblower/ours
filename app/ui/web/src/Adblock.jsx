@@ -11,7 +11,7 @@ const RESULTS = { answered: T('ответ'), blocked: T('заблокирова�
 const listName = name => name === 'rules' ? T('Свои правила') : name;
 function ago(seconds) {
   if (!seconds) return '—';
-  const d = Date.now() / 1000 - seconds;
+  const d = (snap.v?.now_ms ?? Date.now()) / 1000 - seconds;
   if (d < 90) return T('только что');
   if (d < 5400) return Math.round(d / 60) + T(' мин назад');
   if (d < 129600) return Math.round(d / 3600) + T(' ч назад');
@@ -58,7 +58,7 @@ function Chart(props) {
   return <svg class="ab-chart" viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label={T('Запросы и блокировки')}><For each={props.series}>{(s, i) => rect(i(), s[1], 'all')}</For><For each={props.series}>{(s, i) => rect(i(), s[2], 'blk')}</For></svg>;
 }
 const Bar = props => { const p = () => props.whole ? Math.min(1, props.part / props.whole) : 0; return <span class="meter" title={Math.round(p() * 100) + '%'}><b style={{ width: p() * 100 + '%' }} /></span>; };
-const Table = props => <Show when={props.rows.length} fallback={<p class="empty pad">{props.empty}</p>}><table>{props.head}<tbody><For each={props.rows}>{props.children}</For></tbody></table></Show>;
+const Table = props => <Show when={props.rows.length} fallback={<p class="empty pad">{props.empty}</p>}><table aria-label={props.label}>{props.head}<tbody><For each={props.rows}>{props.children}</For></tbody></table></Show>;
 
 function Stats() {
   const s = () => stats(), st = () => status();
@@ -80,16 +80,16 @@ function Stats() {
         <div class="pad"><Chart series={s().series} /></div>
       </div>
       <div class="grid3">
-        <div class="card"><header><h3>{T('Чаще блокируются')}</h3></header><Table rows={s().top_blocked} empty={T('Блокировок не было.')}>{([d, n]) => <tr><td class="mono ell">{d}</td><td class="r">{num(n)}</td></tr>}</Table></div>
-        <div class="card"><header><h3>{T('Чаще запрашиваются')}</h3></header><Table rows={s().top_queried} empty={T('Запросов не было.')}>{([d, n]) => <tr><td class="mono ell">{d}</td><td class="r">{num(n)}</td></tr>}</Table></div>
-        <div class="card"><header><h3>{T('Клиенты · доля блокировок')}</h3></header><Table rows={s().top_clients} empty={T('Клиентов не было.')}>{([c, n, b]) => <tr><td class="ell">{c}</td><td class="r">{num(n)}</td><td><Bar part={b} whole={n} /></td></tr>}</Table></div>
+        <div class="card"><header><h3>{T('Чаще блокируются')}</h3></header><Table label={T('Чаще блокируются')} rows={s().top_blocked} empty={T('Блокировок не было.')}>{([d, n]) => <tr><td class="mono ell">{d}</td><td class="r">{num(n)}</td></tr>}</Table></div>
+        <div class="card"><header><h3>{T('Чаще запрашиваются')}</h3></header><Table label={T('Чаще запрашиваются')} rows={s().top_queried} empty={T('Запросов не было.')}>{([d, n]) => <tr><td class="mono ell">{d}</td><td class="r">{num(n)}</td></tr>}</Table></div>
+        <div class="card"><header><h3>{T('Клиенты · доля блокировок')}</h3></header><Table label={T('Клиенты · доля блокировок')} rows={s().top_clients} empty={T('Клиентов не было.')}>{([c, n, b]) => <tr><td class="ell">{c}</td><td class="r">{num(n)}</td><td><Bar part={b} whole={n} /></td></tr>}</Table></div>
       </div>
       <div class="grid2 even">
         <div class="card"><header><h3>{T('Срабатывания по спискам')}</h3></header>
-          <Table rows={st().lists} head={<thead><tr><th>{T('Список')}</th><th class="r">{T('Правил')}</th><th class="r">{T('Блокировок')}</th></tr></thead>}>{l => <tr><td>{listName(l.name)}</td><td class="r">{l.loaded ? num(l.rules) : '—'}</td><td class="r">{num(counts().get(l.name) || 0)}</td></tr>}</Table>
+          <Table label={T('Списки')} rows={st().lists} head={<thead><tr><th scope="col">{T('Список')}</th><th scope="col" class="r">{T('Правил')}</th><th scope="col" class="r">{T('Блокировок')}</th></tr></thead>}>{l => <tr><td>{listName(l.name)}</td><td class="r">{l.loaded ? num(l.rules) : '—'}</td><td class="r">{num(counts().get(l.name) || 0)}</td></tr>}</Table>
         </div>
         <div class="card"><header><h3>{T('Вышестоящие DNS-серверы')}</h3></header>
-          <Table rows={s().upstreams} empty={T('Запросов к вышестоящим серверам не было.')} head={<thead><tr><th>{T('DNS-сервер')}</th><th class="r">{T('Запросов')}</th><th class="r">{T('Среднее')}</th><th>Adblock</th></tr></thead>}>{([name, n, micros, skipped]) => (
+          <Table label={T('DNS-сервер')} rows={s().upstreams} empty={T('Запросов к вышестоящим серверам не было.')} head={<thead><tr><th scope="col">{T('DNS-сервер')}</th><th scope="col" class="r">{T('Запросов')}</th><th scope="col" class="r">{T('Среднее')}</th><th scope="col">Adblock</th></tr></thead>}>{([name, n, micros, skipped]) => (
             <tr><td>{name}</td><td class="r">{num(n)}</td><td class="r">{ms(micros / Math.max(1, n))}</td><td>{skipped >= n ? <span class="muted">{T('пропуск (skip_adblock)')}</span> : skipped ? <span class="warn">{T('частично (')}{num(skipped)} {T('без проверки)')}</span> : <span class="ok">{T('фильтруется')}</span>}</td></tr>
           )}</Table>
         </div>
@@ -121,8 +121,8 @@ function Log() {
         <button type="button" id="ab-log-pause" class="ghost" aria-pressed={String(logPaused())} onClick={() => setLogPaused(!logPaused())}>{logPaused() ? '▶ ' + T('Продолжить') : '❚❚ ' + T('Пауза')}</button>
       </div>
       <div class="card scroll">
-        <table>
-          <thead><tr><th>{T('Время')}</th><th>{T('Клиент')}</th><th>{T('Запрос')}</th><th>{T('Результат')}</th><th>{T('Правило · список')}</th><th>{T('DNS-сервер · время')}</th><th /></tr></thead>
+        <table aria-label={T('Журнал запросов')}>
+          <thead><tr><th scope="col">{T('Время')}</th><th scope="col">{T('Клиент')}</th><th scope="col">{T('Запрос')}</th><th scope="col">{T('Результат')}</th><th scope="col">{T('Правило · список')}</th><th scope="col">{T('DNS-сервер · время')}</th><th /></tr></thead>
           <tbody id="ab-rows">
             <For each={log()?.entries || []} fallback={<tr><td colspan="7" class="empty">{T('Запросов по этому фильтру нет.')}</td></tr>}>{e => (
               <tr>
@@ -157,7 +157,7 @@ function ListRows(props) {
   });
   const update = name => action(async () => { await api('adblock/update', { name }); toast(T('Обновление «') + name + T('» запущено')); });
   return (
-    <Table rows={props.lists} empty={props.empty} head={<thead><tr><th /><th>{T('Имя')}</th><th>{T('Источник')}</th><th class="r">{T('Правил')}</th><th>{T('Состояние')}</th><th /></tr></thead>}>{l => (
+    <Table label={props.label} rows={props.lists} empty={props.empty} head={<thead><tr><th /><th scope="col">{T('Имя')}</th><th scope="col">{T('Источник')}</th><th scope="col" class="r">{T('Правил')}</th><th scope="col">{T('Состояние')}</th><th /></tr></thead>}>{l => (
       <tr class={{ off: !l.enabled }}>
         <td><Show when={!l.name.includes('.')}><input type="checkbox" class="switch" checked={l.enabled} aria-label={T('Список') + ' ' + l.name + ' ' + T('включён')} onChange={e => { e.currentTarget.blur(); toggle(l); }} /></Show></td>
         <td>{l.name}</td>
@@ -182,10 +182,10 @@ function Lists() {
           <button type="button" id="ab-update" onClick={() => action(async () => { const r = await api('adblock/update', {}); toast(T('Обновление запущено: ') + r.started + T(' спис.')); })}>{T('Обновить все')}</button>
           <button type="button" class="primary" onClick={() => openConfig(true)}>{T('Изменить в конфиге')}</button>
         </header>
-        <ListRows lists={st().lists.filter(l => l.kind === 'block')} empty={T('Списков нет.')} />
+        <ListRows label={T('Списки')} lists={st().lists.filter(l => l.kind === 'block')} empty={T('Списков нет.')} />
       </div>
       <div class="grid2 even">
-        <div class="card"><header><h3>{T('Белые списки')}</h3></header><ListRows lists={st().lists.filter(l => l.kind === 'allow')} empty={T('Белых списков нет.')} /></div>
+        <div class="card"><header><h3>{T('Белые списки')}</h3></header><ListRows label={T('Белые списки')} lists={st().lists.filter(l => l.kind === 'allow')} empty={T('Белых списков нет.')} /></div>
         <div class="card">
           <header><h3>{T('Свои правила')}</h3><span class="sp" /><span class="hint" tabindex="0" title={T('Синтаксис AdGuard DNS: ||домен^, @@ — исключение, $important, $client, $dnstype, $dnsrewrite, $badfilter, /regex/.')}>?</span></header>
           <div class="pad">
@@ -209,13 +209,13 @@ function Clients() {
     <div class="grid2 even">
       <div class="card">
         <header><h3>{T('Настроенные клиенты')}</h3><span class="sp" /><span class="hint" tabindex="0" title={T('Клиент выбирается по источнику (адрес или сеть), inbound\'у и пользователю; первый подходящий.')}>?</span><button type="button" class="primary" onClick={() => openConfig(true)}>{T('Изменить в конфиге')}</button></header>
-        <Table rows={status().clients} empty={T('Клиентов не задано: ко всем применяются все списки.')} head={<thead><tr><th>{T('Имя')}</th><th>{T('Кто')}</th><th>{T('Списки')}</th></tr></thead>}>{c => (
+        <Table label={T('Клиенты')} rows={status().clients} empty={T('Клиентов не задано: ко всем применяются все списки.')} head={<thead><tr><th scope="col">{T('Имя')}</th><th scope="col">{T('Кто')}</th><th scope="col">{T('Списки')}</th></tr></thead>}>{c => (
           <tr><td>{c.name}</td><td>{[...c.source, ...c.inbound.map(i => 'inbound ' + i), ...c.user.map(u => 'user ' + u)].join(', ')}</td><td>{c.enabled ? (c.lists ? c.lists.join(', ') : T('все списки')) : <span class="warn">{T('фильтрация выключена')}</span>}</td></tr>
         )}</Table>
       </div>
       <div class="card">
         <header><h3>{T('Активные клиенты ·')} {name()}</h3></header>
-        <Table rows={stats().top_clients} empty={T('Запросов не было.')}>{([c, n, b]) => <tr><td>{c}</td><td class="r">{num(n)}</td><td class="r bad">{num(b)}</td><td><Bar part={b} whole={n} /></td></tr>}</Table>
+        <Table label={T('Клиенты')} rows={stats().top_clients} empty={T('Запросов не было.')}>{([c, n, b]) => <tr><td>{c}</td><td class="r">{num(n)}</td><td class="r bad">{num(b)}</td><td><Bar part={b} whole={n} /></td></tr>}</Table>
       </div>
     </div>
   );
@@ -241,14 +241,14 @@ function Settings() {
       </div>
       <div class="card">
         <header><h3>{T('Текущие настройки')}</h3></header>
-        <table class="kv"><tbody>
-          <tr><th>{T('Ответ на блокировку')}</th><td>{resp()} · TTL {st().blocked_ttl}{T(' с')}</td></tr>
-          <tr><th>{T('Проверка ответов (CNAME и IP)')}</th><td>{yes(st().check_answers)}</td></tr>
-          <tr><th>{T('Блокировать соединения по sniff-домену')}</th><td>{yes(st().enforce_on_route)}</td></tr>
-          <tr><th>{T('Хранение статистики')}</th><td>{Math.round(st().retention / 86400 * 10) / 10}{T(' дн')}</td></tr>
-          <tr><th>{T('Каталог данных')}</th><td class="wrap">{st().stats_path || T('не задан')}</td></tr>
-          <tr><th>{T('Журнал запросов')}</th><td class="wrap">{num(st().log_size)}{T(' записей')}{st().log_file ? ' · ' + st().log_file : ''}</td></tr>
-          <tr><th>{T('Анонимизация клиентов')}</th><td>{yes(st().anonymize_client)}</td></tr>
+        <table class="kv" aria-label={T('Настройки')}><tbody>
+          <tr><th scope="row">{T('Ответ на блокировку')}</th><td>{resp()} · TTL {st().blocked_ttl}{T(' с')}</td></tr>
+          <tr><th scope="row">{T('Проверка ответов (CNAME и IP)')}</th><td>{yes(st().check_answers)}</td></tr>
+          <tr><th scope="row">{T('Блокировать соединения по sniff-домену')}</th><td>{yes(st().enforce_on_route)}</td></tr>
+          <tr><th scope="row">{T('Хранение статистики')}</th><td>{Math.round(st().retention / 86400 * 10) / 10}{T(' дн')}</td></tr>
+          <tr><th scope="row">{T('Каталог данных')}</th><td class="wrap">{st().stats_path || T('не задан')}</td></tr>
+          <tr><th scope="row">{T('Журнал запросов')}</th><td class="wrap">{num(st().log_size)}{T(' записей')}{st().log_file ? ' · ' + st().log_file : ''}</td></tr>
+          <tr><th scope="row">{T('Анонимизация клиентов')}</th><td>{yes(st().anonymize_client)}</td></tr>
         </tbody></table>
       </div>
     </div>
@@ -271,6 +271,15 @@ function Top() {
   );
 }
 
+function subKeys(e) {
+  const keys = VIEWS.map(([key]) => key), i = keys.indexOf(sub());
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? keys.length - 1 : e.key === 'ArrowLeft' ? (i + keys.length - 1) % keys.length : e.key === 'ArrowRight' ? (i + 1) % keys.length : -1;
+  if (next < 0) return;
+  e.preventDefault();
+  setSub(keys[next]);
+  document.getElementById('ab-tab-' + keys[next])?.focus();
+}
+
 export function Adblock() {
   createEffect(() => view.get(), v => { if (v === 'adblock') action(load); });
   onSettled(() => {
@@ -281,12 +290,14 @@ export function Adblock() {
     <Page name="adblock" top={<Top />}>
       <Show when={status()} fallback={<p class="muted">{T('Загрузка…')}</p>}>
         <Show when={status().configured} fallback={<p class="card pad muted">{T('Секция adblock не задана: модуль ничего не делает.')}</p>}>
-          <div class="subtabs" role="tablist">
-            <For each={VIEWS}>{([key, name]) => <button type="button" role="tab" data-ab={key} aria-selected={String(sub() === key)} onClick={() => setSub(key)}>{name}</button>}</For>
+          <div class="subtabs" role="tablist" aria-label="Adblock" onKeyDown={subKeys}>
+            <For each={VIEWS}>{([key, name]) => <button type="button" role="tab" id={'ab-tab-' + key} data-ab={key} aria-controls="ab-panel" aria-selected={String(sub() === key)} tabindex={sub() === key ? 0 : -1} onClick={() => setSub(key)}>{name}</button>}</For>
           </div>
-          <Show when={stats() && log()}>
-            {sub() === 'stats' ? <Stats /> : sub() === 'log' ? <Log /> : sub() === 'lists' ? <Lists /> : sub() === 'clients' ? <Clients /> : <Settings />}
-          </Show>
+          <div id="ab-panel" role="tabpanel" aria-labelledby={'ab-tab-' + sub()}>
+            <Show when={stats() && log()}>
+              {sub() === 'stats' ? <Stats /> : sub() === 'log' ? <Log /> : sub() === 'lists' ? <Lists /> : sub() === 'clients' ? <Clients /> : <Settings />}
+            </Show>
+          </div>
         </Show>
       </Show>
     </Page>

@@ -1,5 +1,5 @@
 import { createMemo, createRoot, createSignal, flush } from 'solid-js';
-import { T } from './i18n.js';
+import { T, LANG } from './i18n.js';
 import { inView } from './util.js';
 
 // A value imperative code reads at once (`.v`) and components read reactively (`get()`):
@@ -64,6 +64,16 @@ addEventListener('hashchange', () => {
 });
 export const getToken = () => token;
 export const setToken = value => { token = value; };
+// Forgets the token of this tab: the page asks for one again. Basic credentials stay with the
+// browser until it closes; there is no way for a page to drop them.
+export function logout() {
+  token = '';
+  sessionStorage.removeItem('admin-token');
+  auth.set(T('Введите токен этого запуска.'));
+  live.set({ kind: 'off', text: T('Нужен токен') });
+  snap.set(null);
+  flush();
+}
 export function login(value) {
   token = value.trim();
   sessionStorage.setItem('admin-token', token);
@@ -217,7 +227,10 @@ export async function apply() {
   return result;
 }
 
-addEventListener('beforeunload', e => { if (snap.v && draft.v !== snap.v.source && !snap.v.demo) { e.preventDefault(); e.returnValue = ''; } });
+// Set once the page asked about the draft itself, so the browser does not ask again.
+let leaving = false;
+export const leave = () => { leaving = true; };
+addEventListener('beforeunload', e => { if (!leaving && snap.v && draft.v !== snap.v.source && !snap.v.demo) { e.preventDefault(); e.returnValue = ''; } });
 
 // The status every time, which carries what every page shows; a list only for the page that
 // shows it, the last one kept for the others; the configuration only when its revision moved.
@@ -287,7 +300,7 @@ export async function refresh() {
 // Whatever is on screen is from the last good answer; say so instead of keeping a green status.
 function lost(e) {
   if (e.signin) { live.set({ kind: 'off', text: T('Нужен токен') }); notice.set(null); return; }
-  const since = live.v.at ? live.v.at.toLocaleTimeString() : '';
+  const since = live.v.at ? live.v.at.toLocaleTimeString(LANG) : '';
   live.set({ kind: 'off', text: T('Нет соединения'), at: live.v.at });
   notice.set(e.message + (since ? T` Данные на странице — на ${since}.` : ''));
   stale.set(!!snap.v);
@@ -295,7 +308,8 @@ function lost(e) {
 
 export function start() {
   refresh();
-  setInterval(() => { if (!paused.v && !document.hidden) refresh(); }, 2000);
+  // While the sign-in form is up, every tick would only be refused again.
+  setInterval(() => { if (!paused.v && !document.hidden && !auth.v) refresh(); }, 2000);
 }
 export function togglePause() {
   paused.set(!paused.v);

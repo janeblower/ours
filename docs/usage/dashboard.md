@@ -27,8 +27,9 @@ Dashboard: http://127.0.0.1:9090/#token=4f2c…
 ```
 
 Open it in a browser. The token is random and valid until the process restarts; the page removes
-it from the address bar and remembers it until the tab is closed. Without the token the page
-shows only a login form, where you can paste the token. If systemd sends stderr to its journal,
+it from the address bar and remembers it until the tab is closed or **Sign out** in the side
+panel forgets it. Without the token the page shows only a login form, where you can paste the
+token. If systemd sends stderr to its journal,
 ours prints the address without the token. Configure `admin.users` to sign in with a name and
 password. See [Login](#login).
 
@@ -55,7 +56,10 @@ Two modes, chosen by `admin.users`:
 With users, both `/` and `/api/*` without credentials answer `401` with
 `WWW-Authenticate: Basic realm="ours", charset="UTF-8"`: the browser shows its own login window
 and from then on attaches the name and password to all of the page's requests by itself. The
-token field is not shown in this mode, and stderr prints the address without `#token=`.
+token field is not shown in this mode, and stderr prints the address without `#token=`. The
+browser keeps the name and password until all of its windows are closed: a page cannot make it
+forget them, so there is no **Sign out** in this mode. A browser that is refused the page (no
+credentials, or a user of role `metrics`) is shown a page saying so rather than JSON.
 
 ```yaml
 admin:

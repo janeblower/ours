@@ -77,7 +77,7 @@ function Endpoint(props) {
       <Show when={typeof e().writable === 'string'}><p class="pad bad">{e().writable}</p></Show>
       <Show when={e().clients.length}>
         <div class="scroll">
-          <table><tbody>
+          <table aria-label={T('Клиенты')}><tbody>
             <For each={e().clients}>{c => (
               <tr>
                 <td><b>{c.name || '—'}</b></td>

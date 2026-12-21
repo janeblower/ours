@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal } from 'solid-js';
 import { T, LANG, setLang } from './i18n.js';
-import { snap, view, live, notice, toastBox, auth, stale, busy, paused, togglePause, theme, cycleTheme, login, demo, dirty } from './store.js';
+import { snap, view, live, notice, toastBox, auth, stale, busy, paused, togglePause, theme, cycleTheme, login, logout, leave, getToken, demo, dirty } from './store.js';
 import { maximizeGraph, openConfig } from './graph.js';
 import { Overview } from './Overview.jsx';
 import { Config, ErrorText } from './Config.jsx';
@@ -34,7 +34,7 @@ function count(name) {
   const s = snap.get();
   if (!s) return '';
   if (name === 'connections') return s.total_live || '';
-  if (name === 'config') return dirty() ? '●' : '';
+  if (name === 'config') return dirty() ? <><span aria-hidden="true">●</span><span class="vh">{T('черновик изменён')}</span></> : '';
   if (name === 'events') return s.errors || '';
   return '';
 }
@@ -60,6 +60,13 @@ function Nav(props) {
 }
 
 const THEME_NAMES = { system: T('Как в системе'), light: T('Светлая'), dark: T('Тёмная') };
+// The language is set by reloading the page: a draft not applied is lost, so it is asked first.
+function changeLang(lang) {
+  if (lang === LANG) return;
+  if (dirty() && !demo() && !confirm(T('Черновик не применён и пропадёт при смене языка. Сменить язык?'))) return;
+  leave();
+  setLang(lang);
+}
 function Prefs(props) {
   return (
     <div class="prefs">
@@ -67,20 +74,25 @@ function Prefs(props) {
         {theme.get() === 'light' ? '☀' : theme.get() === 'dark' ? '☾' : '◐'}
       </button>
       <div class="seg" role="group" aria-label={T('Язык')}>
-        <button type="button" class={{ on: LANG === 'ru' }} aria-pressed={String(LANG === 'ru')} onClick={() => setLang('ru')}>RU</button>
-        <button type="button" class={{ on: LANG === 'en' }} aria-pressed={String(LANG === 'en')} onClick={() => setLang('en')}>EN</button>
+        <button type="button" class={{ on: LANG === 'ru' }} aria-pressed={String(LANG === 'ru')} onClick={() => changeLang('ru')}>RU</button>
+        <button type="button" class={{ on: LANG === 'en' }} aria-pressed={String(LANG === 'en')} onClick={() => changeLang('en')}>EN</button>
       </div>
     </div>
   );
 }
 
+function liveText() {
+  const l = live.get();
+  if (l.kind !== 'on') return l.text;
+  return paused.get() ? T('Обновления на паузе') : T('Подключён · ') + l.at.toLocaleTimeString(LANG);
+}
 function Live() {
-  const text = () => {
-    const l = live.get();
-    if (l.kind !== 'on') return l.text;
-    return paused.get() ? T('Обновления на паузе') : T('Подключён · ') + l.at.toLocaleTimeString(LANG);
-  };
-  return <span id="live" role="status" class={live.get().kind}><span class="dot" />{text()}</span>;
+  return <span id="live" role="status" class={live.get().kind}><span class="dot" />{liveText()}</span>;
+}
+// On a narrow screen the side panel is hidden: the state of the link and the revision show here.
+function TopLive() {
+  const rev = () => snap.get() ? T('ревизия ') + String(snap.get().revision).split('-')[0] : '';
+  return <span class={['top-live', live.get().kind]} title={liveText() + (rev() ? ' · ' + rev() : '')}><span class="dot" /><span class="vh">{liveText()}</span></span>;
 }
 
 export function PauseButton() {
@@ -102,7 +114,7 @@ export function Notice() {
 export function Page(props) {
   return (
     <section id={props.name} class={['view', props.class]} role="tabpanel" aria-labelledby={'tab-' + props.name} hidden={view.get() !== props.name}>
-      <header class="top"><h2>{TITLES[props.name]}</h2>{props.top}</header>
+      <header class="top"><h2>{TITLES[props.name]}</h2>{props.top}<TopLive /></header>
       <div class="body">
         <Show when={view.get() === props.name}><Notice /></Show>
         {props.children}
@@ -119,9 +131,9 @@ function Login() {
         <form id="auth" class="card" onSubmit={e => { e.preventDefault(); login(input.value); }}>
           <svg class="logo" viewBox="0 0 22 22" aria-hidden="true"><circle cx="11" cy="11" r="9" /><circle cx="11" cy="11" r="3.2" /></svg>
           <h3>{T('Подключение к ours')}</h3>
-          <p class="muted">{T('Откройте ссылку')} <code>Dashboard: http://…/#token=…</code> {T('из вывода процесса или вставьте токен. Под systemd:')} <code>journalctl -u ours | grep Dashboard</code></p>
-          <p class="bad" role="alert">{auth.get()}</p>
-          <input id="token" ref={el => input = el} type="password" autocomplete="off" placeholder={T('Токен')} aria-label={T('Токен')} />
+          <p class="muted">{T('Откройте ссылку')} <code>Dashboard: http://…/#token=…</code> {T('из вывода процесса или вставьте токен. Под systemd токен в журнал не пишется: задайте пользователей в')} <code>admin.users</code>.</p>
+          <p class="bad" role="alert" id="auth-error">{auth.get()}</p>
+          <input id="token" ref={el => { input = el; requestAnimationFrame(() => el.focus()); }} type="password" autocomplete="off" placeholder={T('Токен')} aria-label={T('Токен')} aria-describedby="auth-error" aria-invalid={String(!!getToken())} />
           <button id="login" class="primary" type="submit">{T('Подключиться')}</button>
         </form>
       </Show>
@@ -133,19 +145,30 @@ function MobileBar() {
   const [open, setOpen] = createSignal(false);
   const first = createMemo(() => tabs().slice(0, 4));
   const rest = createMemo(() => tabs().slice(4));
+  let more;
   const go = name => { setOpen(false); tab(name); };
+  const close = () => { setOpen(false); more?.focus(); };
+  const keys = e => {
+    if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+    const items = [...e.currentTarget.querySelectorAll('button')], i = items.indexOf(document.activeElement);
+    const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    items[(i + step + items.length) % items.length]?.focus();
+  };
   return (
     <div class="mobile">
       <Show when={open()}>
         <div class="backdrop" onClick={() => setOpen(false)} />
-        <div class="sheet" role="menu">
+        <div class="sheet" role="menu" ref={el => requestAnimationFrame(() => el.querySelector('button')?.focus())} onKeyDown={keys}
+          onFocusOut={e => { if (!e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== more) setOpen(false); }}>
           <For each={rest()}>{name => <button type="button" role="menuitem" class={{ on: view.get() === name }} onClick={() => go(name)}><Icon name={name} />{TITLES[name]}<span class="n">{count(name)}</span></button>}</For>
           <Prefs sheet />
         </div>
       </Show>
       <nav class="tabbar" aria-label={T('Разделы')}>
         <For each={first()}>{name => <button type="button" class={{ on: view.get() === name }} aria-current={view.get() === name ? 'page' : undefined} onClick={() => go(name)}><Icon name={name} /><span>{TITLES[name]}</span></button>}</For>
-        <button type="button" class={{ on: rest().includes(view.get()) }} aria-expanded={String(open())} onClick={() => setOpen(!open())}><Icon name="more" /><span>{T('Ещё')}</span></button>
+        <button type="button" ref={el => more = el} class={{ on: rest().includes(view.get()) }} aria-haspopup="menu" aria-expanded={String(open())} onClick={() => setOpen(!open())}><Icon name="more" /><span>{T('Ещё')}</span></button>
       </nav>
     </div>
   );
@@ -163,6 +186,9 @@ export function App() {
           </div>
           <Show when={snap.get()}><Nav items={tabs()} /></Show>
           <div class="foot">
+            <Show when={snap.get() && !demo() && getToken()}>
+              <button type="button" id="logout" class="ghost" title={T('Забыть токен в этой вкладке')} onClick={() => { if (!dirty() || confirm(T('Черновик не применён и пропадёт. Выйти?'))) logout(); }}>{T('Выйти')}</button>
+            </Show>
             <Live />
             <span id="revision" class="rev">{snap.get() ? T('ревизия ') + String(snap.get().revision).split('-')[0] : ''}</span>
             <Prefs />

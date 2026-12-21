@@ -72,7 +72,7 @@ function FilterChips() {
   return (
     <Show when={chips().length}>
       <div class="fchips" id="filter-chips">
-        <For each={chips()}>{([label, remove]) => <button type="button" class="fchip" aria-label={T`Убрать фильтр ${label}`} onClick={remove}>{label}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button>}</For>
+        <For each={chips()}>{([label, remove]) => <button type="button" class="fchip" aria-label={T`Убрать фильтр ${label}`} onClick={remove}><span>{label}</span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button>}</For>
         <Show when={!isDefault(filters())}><button type="button" class="link" id="filter-reset" onClick={resetFilters}>{T('Сбросить')}</button></Show>
       </div>
     </Show>
@@ -151,9 +151,15 @@ function Detail(props) {
     if (graphNodeExists(id)) selectObject(id);
   };
   const close = () => action(async () => { await api('close', { id: c().id }); toast(T('Соединение закрывается')); });
+  // Closed, the panel hands the focus back to the row it was opened from.
+  const dismiss = () => {
+    const row = document.querySelector(`[data-detail="${CSS.escape(String(c().id))}"]`);
+    selectedConn.set(null);
+    row?.focus();
+  };
   return (
-    <div class="card drawer" id="connection-detail">
-      <header><h3 class="ell">{c().destination}</h3><span class="sp" /><button type="button" class="x" aria-label={T('Закрыть панель')} onClick={() => selectedConn.set(null)}>✕</button></header>
+    <div class="card drawer" id="connection-detail" onKeyDown={e => { if (e.key === 'Escape' && !e.target.closest('.gpop')) { e.preventDefault(); dismiss(); } }}>
+      <header><h3 class="ell">{c().destination}</h3><span class="sp" /><button type="button" class="x" aria-label={T('Закрыть панель')} onClick={dismiss}>✕</button></header>
       <div class="pad">
         <dl>
           <dt>{T('Маршрут')}</dt><dd><b>{routeText(c())}</b></dd>
@@ -171,7 +177,7 @@ function Detail(props) {
             ? <li class="miss"><i>{r.skip[0].index}–{r.skip.at(-1).index}</i><span>{counted(r.skip.length, T('правило'), T('правила'), T('правил'))} {T('не совпало')} · <button type="button" class="link" onClick={() => { setAll(true); expandTrace(c().id); }}>{T('показать')}</button></span></li>
             : <li class={[r.matched ? 'hit' : 'miss', { decision: r === decided() }]} title={r.why}><i>{r.index}</i><span class="ell">{r.rule || T('Любое соединение')}</span><span class="pill">{r.matched ? (CONTINUING.route.includes(r.action) ? r.action + ' ↓' : r.action) : T('нет')}</span></li>
           }</For>
-          <Show when={!decided() && c().chain.length}><li class="hit decision"><i>∗</i><span>{T('final — правила не совпали')}</span><span class="pill">{c().chain[0]}</span></li></Show>
+          <Show when={!decided() && c().chain.length}><li class="hit decision"><i>∗</i><span class="ell">{T('final — правила не совпали')}</span><span class="pill">{c().chain[0]}</span></li></Show>
         </ol>
         <div class="actions">
           <button type="button" id="find-rule" onClick={findRule}>{T('В конфиге')}</button>
@@ -213,6 +219,7 @@ function TraceGraph(props) {
     place();
   };
   const keys = e => {
+    if (e.target.matches?.('[data-cfg],[data-expand]') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.target.click(); return; }
     if (e.target !== root || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
     e.preventDefault();
     x += e.key === 'ArrowLeft' ? 48 : -48;
@@ -274,12 +281,12 @@ export function Connections() {
       <FilterChips />
       <div class={['split', { open: !!selected() && details() }]}>
         <div class="card conn-scroll">
-          <table class="conn-table">
+          <table class="conn-table" aria-label={T('Соединения')}>
             <thead><tr><Th k="destination">{T('Назначение')}</Th><Th k="route">{T('Маршрут')}</Th><Th k="traffic" class="r">{T('Трафик')}</Th><Th k="time" class="r">{T('Время')}</Th></tr></thead>
             <tbody id="connection-rows">
               <For each={shown()} keyed={c => c.id} fallback={<tr><td colspan="4" class="empty">{T('Соединений по этому фильтру нет.')}</td></tr>}>{c => (<>
-                <tr data-detail={c().id} class={{ sel: selectedConn.get() === c().id, closed: c().closed }} tabindex="0"
-                  onClick={() => selectedConn.set(c().id)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectedConn.set(c().id); } }}>
+                <tr data-detail={c().id} class={{ sel: selectedConn.get() === c().id, closed: c().closed }} tabindex="0" aria-current={selectedConn.get() === c().id ? 'true' : undefined}
+                  onClick={() => selectedConn.set(c().id)} onKeyDown={e => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectedConn.set(c().id); } else if (e.key === 'Escape' && selectedConn.get() === c().id) { e.preventDefault(); selectedConn.set(null); } }}>
                   <td>{c().destination}<span class="sub mono">{c().network}·{c().protocol || '—'} · {c().source}</span></td>
                   <td><span class={{ bad: failed(c()) }}>{routeText(c())}</span><span class="sub">{c().inbound}</span></td>
                   <td class="r mono">{c().closed ? '—' : '↓ ' + bytes(c().down_rate || 0) + '/s'}<span class="sub">↑ {bytes(c().up)} · ↓ {bytes(c().down)}</span></td>

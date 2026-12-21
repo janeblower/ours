@@ -67,8 +67,8 @@ function Groups() {
       <header><h3>{T('Группы выходов')}</h3></header>
       <Show when={snap.get().groups.length} fallback={<p class="empty">{T('Групп нет. Добавьте группу в конфиг.')}</p>}>
         <div class="scroll">
-          <table>
-            <thead><tr><th>{T('Группа')}</th><th>{T('Тип')}</th><th>{T('Выход')}</th><th>{T('Участники')}</th><th /></tr></thead>
+          <table aria-label={T('Группы выходов')}>
+            <thead><tr><th scope="col">{T('Группа')}</th><th scope="col">{T('Тип')}</th><th scope="col">{T('Выход')}</th><th scope="col">{T('Участники')}</th><th /></tr></thead>
             <tbody>
               <For each={snap.get().groups} keyed={g => g.tag}>{g => (
                 <tr>
@@ -105,15 +105,15 @@ function Groups() {
 const SESSION_MS = 180e3;
 function Tunnels() {
   const rows = () => (snap.get().outbounds || []).flatMap(o => (o.status.peers || []).map(p => ({ o, p })));
-  const age = p => Date.now() - p.handshake_ms;
+  const age = p => snap.get().now_ms - p.handshake_ms;
   const state = p => p.handshake_ms == null ? ['bad', T('нет рукопожатия')] : age(p) < SESSION_MS ? ['ok', T('подключён')] : ['bad', T('нет связи')];
   return (
     <Show when={rows().length}>
       <div class="card" id="tunnels">
         <header><h3>{T('Туннели')}</h3></header>
         <div class="scroll">
-          <table>
-            <thead><tr><th>{T('Выход')}</th><th>{T('Пир')}</th><th>{T('Состояние')}</th><th>{T('Рукопожатие')}</th><th class="r">↑</th><th class="r">↓</th></tr></thead>
+          <table aria-label={T('Туннели')}>
+            <thead><tr><th scope="col">{T('Выход')}</th><th scope="col">{T('Пир')}</th><th scope="col">{T('Состояние')}</th><th scope="col">{T('Рукопожатие')}</th><th scope="col" class="r">↑</th><th scope="col" class="r">↓</th></tr></thead>
             <tbody>
               <For each={rows()}>{({ o, p }) => (
                 <tr data-tunnel={o.tag}>
@@ -179,7 +179,7 @@ function Subscriptions() {
       <div class="card" id="subscriptions-block">
         <header><h3>{T('Подписки')}</h3><span class="sp" /><button type="button" id="update-subscriptions" disabled={demo()} onClick={() => update()}>{T('Обновить все')}</button></header>
         <div class="scroll" id="subscriptions">
-          <table>
+          <table aria-label={T('Подписки')}>
             <tbody>
               <For each={subs()} keyed={s => s.name}>{s => {
                 const skipped = () => [...s().skipped, ...s().dropped];
