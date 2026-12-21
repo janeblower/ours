@@ -430,7 +430,7 @@ pub fn x509(data: &[u8]) {
     store.add_parsable_certificates([CertificateDer::from(certificates[0].to_vec())]);
     let roots = (flags & 8 == 0).then(|| {
         Roots::Own(
-            WebPkiServerVerifier::builder_with_provider(Arc::new(store), provider.clone())
+            WebPkiServerVerifier::builder_with_provider(Arc::new(store), Arc::clone(&provider))
                 .build()
                 .ok(),
         )
