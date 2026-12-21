@@ -77,7 +77,8 @@ impl Drop for Lease {
 impl HttpClient {
     fn h2_wire(o: &Options, io: Stream) -> io::Result<H2Wire> {
         let activity = ours_proto::h2::keepalive::Activity::default();
-        let (sender, mut conn) = ours_h2::client::handshake(activity.wrap(io), h2_config());
+        let (sender, mut conn) =
+            ours_h2::client::handshake(activity.wrap(io), ours_h2::Config::go_client());
         let (guard, mut stopped) = Driver::channel();
         let ping = sender.clone();
         let period = keep_alive_period(&o.xmux);

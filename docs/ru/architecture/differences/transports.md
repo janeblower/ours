@@ -31,7 +31,8 @@
 | То же: версия кроме `HTTP/1.0` и `HTTP/1.1` | **иначе**: `400` и закрытие соединения; Go отвечает на `HTTP/1.x` `404`, на `HTTP/2.0` (`PRI *`) `404` с `Connection: close`, на более высокую `505` | там же | не доделано |
 | То же: `Expect: 100-continue` без тела | **иначе**: без `Connection: close`; Go его добавляет | там же | не доделано |
 | То же: `Transfer-Encoding` кроме `chunked` | **иначе**: `404` и `Connection: close`; Go отвечает `501 Not Implemented` | там же | не доделано |
-| То же в HTTP/2 | **иначе**: поля как у Go (`content-length`, `date`); кодирование HPACK (индексация, Huffman) — своё | `modules/transports/http`, `xhttp` | редко нужно |
+| То же в HTTP/2 | есть: поля как у Go (`content-length`, `date`), HPACK кодируется как у Go (индексация, Huffman) | `modules/transports/http`, `xhttp`, `libs/h2/src/hpack` | — |
+| Клиент HTTP/2 (`http`, `grpc`, `xhttp`): начало соединения | есть: как клиент Go `x/net/http2`, как у sing-box и Xray, — SETTINGS `{ENABLE_PUSH 0, INITIAL_WINDOW_SIZE 4 МиБ, MAX_FRAME_SIZE 16384, MAX_HEADER_LIST_SIZE 10 МиБ}` и `WINDOW_UPDATE` соединения на 1 ГиБ, байт в байт | `libs/h2/src/conn.rs` (`Config::go_client`) | — |
 
 ## Транспорты Xray
 

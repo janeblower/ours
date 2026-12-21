@@ -54,6 +54,21 @@ impl Default for Config {
     }
 }
 
+impl Config {
+    /// What Go's `x/net/http2` client announces, as the HTTP/2 transports of sing-box and Xray
+    /// do: SETTINGS {ENABLE_PUSH 0, INITIAL_WINDOW_SIZE 4 MiB, MAX_FRAME_SIZE 16 KiB,
+    /// MAX_HEADER_LIST_SIZE 10 MiB} and a connection WINDOW_UPDATE of 1 GiB.
+    pub fn go_client() -> Config {
+        Config {
+            stream_window: 4 << 20,
+            connection_window: (1 << 30) + frame::DEFAULT_WINDOW,
+            max_frame_size: frame::DEFAULT_MAX_FRAME_SIZE,
+            max_header_list_size: 10 << 20,
+            ..Config::default()
+        }
+    }
+}
+
 /// Reads go into batches of this size, taken from a pool; one holds several of the largest
 /// frames this side allows.
 const CHUNK: usize = 128 * 1024;

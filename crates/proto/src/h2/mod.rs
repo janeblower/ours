@@ -552,8 +552,10 @@ impl Client {
                         return Ok(None);
                     };
                     let activity = keepalive::Activity::default();
-                    let (sender, mut connection) =
-                        ours_h2::client::handshake(activity.wrap(stream), h2_config());
+                    let (sender, mut connection) = ours_h2::client::handshake(
+                        activity.wrap(stream),
+                        ours_h2::Config::go_client(),
+                    );
                     let ping = sender.clone();
                     let closer = sender.clone();
                     let (idle, timeout) = (self.options.idle, self.options.ping);
