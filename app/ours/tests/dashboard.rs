@@ -235,3 +235,24 @@ fn a_save_under_watch_does_not_reload() {
     }
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn the_dashboard_applies_through_the_reload_of_a_signal() {
+    let directory = directory("layout");
+    let config = directory.join("config.yaml");
+    std::fs::write(&config, CONFIG).unwrap();
+    let running = Running::start(&config, false);
+    let before = running.revision();
+    let body = format!(
+        "{{\"revision\":{},\"source\":{}}}",
+        quote(&before),
+        quote(&format!("{CHANGED}runtime:\n  cpus: [100000]\n"))
+    );
+    let (status, answer) = running.request("POST", "apply", &body);
+    assert!(
+        status.contains(" 400 ") && answer.contains("runtime.cpus"),
+        "a layout no CPU of the host runs: {status} {answer}"
+    );
+    assert_eq!(running.revision(), before, "applied anyway");
+    let _ = std::fs::remove_dir_all(&directory);
+}

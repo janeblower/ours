@@ -1,12 +1,12 @@
 //! Admin API, version 1 under `/api/v1/`. Requests execute in the signal loop, so a change of
 //! the configuration and a reload from a signal never interleave; what waits on the network
 //! (a group's probe) answers from a task of its own.
-use crate::Host;
+use crate::{Host, Running};
 use ours_api::Network;
 use ours_api::config::Config;
 use ours_api::plan::Change;
 use ours_json::{Member, Node, Value};
-use ours_kernel::{Graph, Instance, Runtime};
+use ours_kernel::{Graph, Instance};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -100,99 +100,80 @@ fn strings(values: impl IntoIterator<Item = impl ToString>) -> Value {
 }
 
 pub struct State {
-    options: Config,
-    source: String,
     revision: u64,
     /// Tells this run's revisions from another's, so a page left open across a restart, or a
     /// request it sends, is not taken as current.
     launch: u32,
-    previous: VecDeque<(Config, String)>,
+    previous: VecDeque<Running>,
     monitor: Arc<ours_tracker::observe::Monitor>,
+    /// The one file `save` writes and what it held when last read or written.
     disk: Option<(std::path::PathBuf, Vec<u8>)>,
 }
 impl State {
-    /// `sources` are the files the configuration was read from; `disk` is the one file `save`
-    /// may write back, when the configuration came from exactly one regular file.
+    /// `disk` is the file `save` may write back, when `running` came from exactly one file.
     pub fn new(
-        options: &Config,
-        sources: &[Vec<u8>],
+        running: &Running,
         disk: Option<std::path::PathBuf>,
         instance: &Instance,
     ) -> Result<Self, String> {
-        let source = match sources {
-            [source] => String::from_utf8(source.clone()).map_err(|e| e.to_string())?,
-            _ => String::new(),
-        };
-        let disk = disk.zip(sources.first().cloned());
         Ok(Self {
-            options: options.clone(),
-            source,
             revision: 1,
             launch: std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0) as u32,
             previous: VecDeque::new(),
             monitor: tracker(instance).enable_monitor(),
-            disk,
+            disk: disk.map(|path| (path, running.source.as_bytes().to_vec())),
         })
     }
-    pub fn external_reload(&mut self, options: Config, sources: &[Vec<u8>]) {
+    /// `running` was read again from its file, replacing `previous`.
+    pub fn reloaded(&mut self, previous: Running, running: &Running) {
+        self.remember(previous);
+        if let Some((_, bytes)) = &mut self.disk {
+            *bytes = running.source.as_bytes().to_vec();
+        }
+        self.revision += 1;
+    }
+    /// The same text loads to other options now that its subscriptions changed: there is
+    /// nothing to roll back to or save.
+    pub fn refresh(&mut self) {
+        self.revision += 1;
+    }
+    /// Whether the file `save` writes holds what runs, so reading it again changes nothing.
+    pub fn on_disk(&self, running: &Running) -> bool {
+        self.disk.as_ref().is_some_and(|(path, expected)| {
+            *expected == running.source.as_bytes()
+                && std::fs::read(path).is_ok_and(|bytes| bytes == *expected)
+        })
+    }
+    fn remember(&mut self, previous: Running) {
         if self.previous.len() == 4 {
             self.previous.pop_front();
         }
-        self.previous
-            .push_back((self.options.clone(), self.source.clone()));
-        self.options = options;
-        self.source = sources
-            .first()
-            .map(|source| String::from_utf8_lossy(source).into_owned())
-            .unwrap_or_default();
-        if let Some((_, bytes)) = &mut self.disk {
-            *bytes = sources[0].clone();
-        }
-        self.revision += 1;
-    }
-    /// Takes the options the same configuration loads to now that its subscriptions changed:
-    /// the text stays, so there is nothing to roll back to or save.
-    pub fn refresh(&mut self, options: Config) {
-        self.options = options;
-        self.revision += 1;
-    }
-    /// The YAML text of the configuration that runs.
-    pub fn source(&self) -> &str {
-        &self.source
-    }
-    /// Whether the file `save` writes holds what runs, so reading it again changes nothing.
-    pub fn on_disk(&self) -> bool {
-        self.disk.as_ref().is_some_and(|(path, expected)| {
-            *expected == self.source.as_bytes()
-                && std::fs::read(path).is_ok_and(|bytes| bytes == *expected)
-        })
+        self.previous.push_back(previous);
     }
     fn revision(&self) -> String {
         format!("{}-{:08x}", self.revision, self.launch)
     }
     /// Whether what runs is what the file holds; with no file to save to there is nothing to lose.
-    fn saved(&self) -> bool {
+    fn saved(&self, running: &Running) -> bool {
         self.disk
             .as_ref()
-            .is_none_or(|(_, expected)| *expected == self.source.as_bytes())
+            .is_none_or(|(_, expected)| *expected == running.source.as_bytes())
     }
-    pub fn options(&self) -> &Config {
-        &self.options
-    }
-    /// Executes `request` against the running instance and answers it.
+    /// Executes `request` against the running instance and answers it; true when it switched
+    /// `running` to another configuration.
     pub async fn serve(
         &mut self,
         request: Request,
+        running: &mut Running,
         instance: &mut Instance,
-        runtime: &Runtime,
         host: &dyn Host,
-    ) {
+    ) -> bool {
         let Some(route) = request.path.strip_prefix(PREFIX) else {
             let _ = request.respond.send(Reply::error(
                 404,
                 &format!("{UNKNOWN}: the Admin API is under {PREFIX}"),
             ));
-            return;
+            return false;
         };
         if request.method == "POST" && route == "probe" {
             match self.prober(&request.body, instance) {
@@ -220,7 +201,7 @@ impl State {
                     let _ = request.respond.send(Reply::error(status(&error), &error));
                 }
             }
-            return;
+            return false;
         }
         if request.method == "GET" && route == "metrics" {
             let body = ours_metrics::render(tracker(instance).len() as u64);
@@ -229,17 +210,19 @@ impl State {
                 body,
                 kind: "text/plain; version=0.0.4; charset=utf-8",
             });
-            return;
+            return false;
         }
         let route = route.to_string();
+        let revision = self.revision;
         let reply = match self
-            .execute(&request, &route, instance, runtime, host)
+            .execute(&request, &route, running, instance, host)
             .await
         {
             Ok(value) => Reply::json(value),
             Err(error) => Reply::error(status(&error), &error),
         };
         let _ = request.respond.send(reply);
+        self.revision != revision
     }
     /// The group a probe request names, once the request is known to be current.
     fn prober(
@@ -260,8 +243,8 @@ impl State {
         &mut self,
         request: &Request,
         route: &str,
+        running: &mut Running,
         instance: &mut Instance,
-        runtime: &Runtime,
         host: &dyn Host,
     ) -> Result<Value, String> {
         // Endpoints of modules, by name: `/api/v1/<module>/<path>`.
@@ -301,17 +284,17 @@ impl State {
                     ),
                     ("can_rollback", Value::Bool(!self.previous.is_empty())),
                     ("can_save", Value::Bool(self.disk.is_some())),
-                    ("saved", Value::Bool(self.saved())),
+                    ("saved", Value::Bool(self.saved(running))),
                     ("summary", self.summary(instance, host)),
-                    ("groups", self.groups(instance)),
-                    ("outbounds", self.outbounds(instance)),
+                    ("groups", groups(&running.options, instance)),
+                    ("outbounds", outbounds(&running.options, instance)),
                 ])),
                 "config" => Ok(obj([
                     ("revision", text(self.revision())),
-                    ("source", text(&self.source)),
-                    ("config", ours_native_config::runtime(&self.options)),
-                    ("objects", objects(&self.source, host)),
-                    ("graph", graph(&self.options)),
+                    ("source", text(&running.source)),
+                    ("config", ours_native_config::runtime(&running.options)),
+                    ("objects", objects(&running.source, host)),
+                    ("graph", graph(&running.options)),
                 ])),
                 "connections" => Ok(obj([
                     ("connections", self.connections(&clock(instance))),
@@ -325,8 +308,8 @@ impl State {
                         ),
                     ),
                 ])),
-                "groups" => Ok(self.groups(instance)),
-                "outbounds" => Ok(self.outbounds(instance)),
+                "groups" => Ok(groups(&running.options, instance)),
+                "outbounds" => Ok(outbounds(&running.options, instance)),
                 "events" => Ok(array(host.events().into_iter().map(
                     |(time, level, message)| {
                         obj([
@@ -338,7 +321,7 @@ impl State {
                 ))),
                 "subscriptions" => Ok(host.subscriptions()),
                 "clients" => Ok(host
-                    .clients("list", &Value::Null, &self.options, &self.source)?
+                    .clients("list", &Value::Null, &running.options, &running.source)?
                     .value),
                 _ => Err(UNKNOWN.into()),
             };
@@ -353,7 +336,7 @@ impl State {
             return Ok(obj([("started", strings(started))]));
         }
         if let Some(action) = route.strip_prefix("clients/") {
-            return self.clients(action, &body, instance, runtime, host).await;
+            return self.clients(action, &body, running, instance, host).await;
         }
         if string(&body, "revision")? != self.revision() {
             return Err("conflict: running configuration changed; refresh before applying".into());
@@ -411,19 +394,20 @@ impl State {
             }
             "apply" => {
                 let source = string(&body, "source")?.to_string();
-                let next = host.load(&source)?;
-                self.apply(next, source, instance, runtime, host).await
+                let options = host.load(&source)?;
+                self.apply(Running { options, source }, running, instance, host)
+                    .await
             }
             "rollback" => {
-                let (options, source) = self
+                let previous = self
                     .previous
                     .back()
                     .cloned()
                     .ok_or("no previous configuration")?;
-                self.apply(options, source, instance, runtime, host).await
+                self.apply(previous, running, instance, host).await
             }
             "save" => {
-                self.save()?;
+                self.save(running)?;
                 Ok(obj([("saved", Value::Bool(true))]))
             }
             "route" => {
@@ -443,7 +427,7 @@ impl State {
                         flags.insert(key.to_string(), value.to_string());
                     }
                 }
-                let metadata = host.explain(&self.options, &flags)?;
+                let metadata = host.explain(&running.options, &flags)?;
                 let mut trace = vec![];
                 let (decision, _, routed) = ours_route_api::walk::walk_limited(
                     instance.rules().as_ref(),
@@ -554,21 +538,25 @@ impl State {
         &mut self,
         action: &str,
         body: &Value,
+        running: &mut Running,
         instance: &mut Instance,
-        runtime: &Runtime,
         host: &dyn Host,
     ) -> Result<Value, String> {
-        let reply = host.clients(action, body, &self.options, &self.source)?;
+        let reply = host.clients(action, body, &running.options, &running.source)?;
         let mut warnings = reply.warnings;
         if reply.source.is_some() || reply.reload {
-            let was_saved = self.saved();
-            let source = reply.source.clone().unwrap_or_else(|| self.source.clone());
-            let next = host.load(&source)?;
-            self.apply(next, source, instance, runtime, host).await?;
+            let was_saved = self.saved(running);
+            let source = reply
+                .source
+                .clone()
+                .unwrap_or_else(|| running.source.clone());
+            let options = host.load(&source)?;
+            self.apply(Running { options, source }, running, instance, host)
+                .await?;
             if reply.source.is_some() {
                 if !was_saved {
                     warnings.push("not saved: the running configuration has changes that are not saved; save it from the configuration page".into());
-                } else if let Err(error) = self.save() {
+                } else if let Err(error) = self.save(running) {
                     warnings.push(format!(
                         "not saved: {error}; the change lasts until the process restarts"
                     ));
@@ -584,23 +572,14 @@ impl State {
     }
     async fn apply(
         &mut self,
-        next: Config,
-        source: String,
+        next: Running,
+        running: &mut Running,
         instance: &mut Instance,
-        runtime: &Runtime,
         host: &dyn Host,
     ) -> Result<Value, String> {
-        let commit_log = host.prepare_log(&next)?;
-        let reloaded = instance.reload(&next, host.modules(), runtime).await?;
-        commit_log()?;
-        host.reloaded(&next, instance);
-        if self.previous.len() == 4 {
-            self.previous.pop_front();
-        }
-        self.previous.push_back((
-            std::mem::replace(&mut self.options, next),
-            std::mem::replace(&mut self.source, source),
-        ));
+        let reloaded = host.apply(&next.options, instance).await?;
+        let previous = std::mem::replace(running, next);
+        self.remember(previous);
         self.revision += 1;
         tracing::info!(
             "dashboard: applied revision {} ({} closed, {} kept)",
@@ -614,7 +593,7 @@ impl State {
             ("kept", number(reloaded.kept as u64)),
         ]))
     }
-    fn save(&mut self) -> Result<(), String> {
+    fn save(&mut self, running: &Running) -> Result<(), String> {
         use std::fs;
         let (path, expected) = self.disk.as_mut().ok_or(
             "saving merged/stdin configurations is unavailable; download the configuration",
@@ -626,8 +605,9 @@ impl State {
         if fs::read(&*path).map_err(|e| e.to_string())? != *expected {
             return Err("conflict: file changed on disk; refusing to overwrite".into());
         }
-        ours_journal::journal::replace(path, self.source.as_bytes()).map_err(|e| e.to_string())?;
-        *expected = self.source.as_bytes().to_vec();
+        ours_journal::journal::replace(path, running.source.as_bytes())
+            .map_err(|e| e.to_string())?;
+        *expected = running.source.as_bytes().to_vec();
         Ok(())
     }
     fn connections(&self, clock: &ours_clock::Clock) -> Value {
@@ -691,69 +671,69 @@ impl State {
             ("errors", number(errors as u64)),
         ])
     }
-    /// The outbounds and endpoints that report a state of their own, such as a tunnel's peers.
-    fn outbounds(&self, instance: &Instance) -> Value {
-        let outbounds = self.options.outbounds.iter().enumerate();
-        let tags = outbounds
-            .map(|(i, (name, _))| ours_kernel::graph::effective_tag(name, i))
-            .chain(self.options.endpoints.iter().map(|(name, _)| name.clone()));
-        array(tags.filter_map(|tag| {
-            let outbound = instance.dial_table().get(&tag)?;
-            let status = outbound.status()?;
-            Some(obj([
-                ("tag", text(tag)),
-                ("kind", text(outbound.kind())),
-                ("status", status),
-            ]))
-        }))
-    }
+}
+/// The outbounds and endpoints that report a state of their own, such as a tunnel's peers.
+fn outbounds(options: &Config, instance: &Instance) -> Value {
+    let outbounds = options.outbounds.iter().enumerate();
+    let tags = outbounds
+        .map(|(i, (name, _))| ours_kernel::graph::effective_tag(name, i))
+        .chain(options.endpoints.iter().map(|(name, _)| name.clone()));
+    array(tags.filter_map(|tag| {
+        let outbound = instance.dial_table().get(&tag)?;
+        let status = outbound.status()?;
+        Some(obj([
+            ("tag", text(tag)),
+            ("kind", text(outbound.kind())),
+            ("status", status),
+        ]))
+    }))
+}
 
-    fn groups(&self, instance: &Instance) -> Value {
-        array(
-            self.options
-                .outbounds
-                .iter()
-                .enumerate()
-                .filter_map(|(i, (name, _))| {
-                    let tag = ours_kernel::graph::effective_tag(name, i);
-                    let outbound = instance.dial_table().get(&tag)?;
-                    let group = outbound.as_group()?;
-                    let members = group.members();
-                    if members.is_empty() {
-                        return None;
-                    }
-                    Some(obj([
-                        ("tag", text(tag)),
-                        ("kind", text(outbound.kind())),
-                        ("members", strings(members)),
-                        (
-                            "tcp",
-                            text(group.selected_for(Network::Tcp).unwrap_or_default()),
-                        ),
-                        (
-                            "udp",
-                            text(group.selected_for(Network::Udp).unwrap_or_default()),
-                        ),
-                        (
-                            "chosen",
+fn groups(options: &Config, instance: &Instance) -> Value {
+    array(
+        options
+            .outbounds
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (name, _))| {
+                let tag = ours_kernel::graph::effective_tag(name, i);
+                let outbound = instance.dial_table().get(&tag)?;
+                let group = outbound.as_group()?;
+                let members = group.members();
+                if members.is_empty() {
+                    return None;
+                }
+                Some(obj([
+                    ("tag", text(tag)),
+                    ("kind", text(outbound.kind())),
+                    ("members", strings(members)),
+                    (
+                        "tcp",
+                        text(group.selected_for(Network::Tcp).unwrap_or_default()),
+                    ),
+                    (
+                        "udp",
+                        text(group.selected_for(Network::Udp).unwrap_or_default()),
+                    ),
+                    (
+                        "chosen",
+                        obj([
+                            ("tcp", strings(group.chosen_for(Network::Tcp))),
+                            ("udp", strings(group.chosen_for(Network::Udp))),
+                        ]),
+                    ),
+                    (
+                        "delays",
+                        array(group.probe_delays().into_iter().map(|(tag, ms)| {
                             obj([
-                                ("tcp", strings(group.chosen_for(Network::Tcp))),
-                                ("udp", strings(group.chosen_for(Network::Udp))),
-                            ]),
-                        ),
-                        (
-                            "delays",
-                            array(group.probe_delays().into_iter().map(|(tag, ms)| {
-                                obj([
-                                    ("tag", text(tag)),
-                                    ("ms", ms.map_or(Value::Null, |ms| number(ms as u64))),
-                                ])
-                            })),
-                        ),
-                    ]))
-                }),
-        )
-    }
+                                ("tag", text(tag)),
+                                ("ms", ms.map_or(Value::Null, |ms| number(ms as u64))),
+                            ])
+                        })),
+                    ),
+                ]))
+            }),
+    )
 }
 fn trace_json(trace: &[ours_api::route::Traced]) -> Value {
     array(

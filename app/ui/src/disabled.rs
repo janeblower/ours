@@ -5,10 +5,9 @@
 )]
 use std::path::PathBuf;
 
-use ours_api::config::Config;
-use ours_kernel::{Instance, Runtime};
+use ours_kernel::Instance;
 
-use crate::Host;
+use crate::{Host, Running};
 
 pub enum Request {}
 pub enum Requests {}
@@ -28,30 +27,25 @@ impl Requests {
 }
 
 impl State {
-    pub fn new(
-        _: &Config,
-        _: &[Vec<u8>],
-        _: Option<PathBuf>,
-        _: &Instance,
-    ) -> Result<Self, String> {
+    pub fn new(_: &Running, _: Option<PathBuf>, _: &Instance) -> Result<Self, String> {
         Err("this build has no Admin API (feature `api`)".into())
     }
-    pub fn external_reload(&mut self, _: Config, _: &[Vec<u8>]) {
+    pub fn reloaded(&mut self, _: Running, _: &Running) {
         match *self {}
     }
-    pub fn refresh(&mut self, _: Config) {
+    pub fn refresh(&mut self) {
         match *self {}
     }
-    pub fn source(&self) -> &str {
+    pub fn on_disk(&self, _: &Running) -> bool {
         match *self {}
     }
-    pub fn on_disk(&self) -> bool {
-        match *self {}
-    }
-    pub fn options(&self) -> &Config {
-        match *self {}
-    }
-    pub async fn serve(&mut self, request: Request, _: &mut Instance, _: &Runtime, _: &dyn Host) {
+    pub async fn serve(
+        &mut self,
+        request: Request,
+        _: &mut Running,
+        _: &mut Instance,
+        _: &dyn Host,
+    ) -> bool {
         match request {}
     }
 }
