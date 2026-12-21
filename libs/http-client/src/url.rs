@@ -104,7 +104,18 @@ impl Url {
         if location.is_empty() {
             return self.to_string();
         }
-        if location.contains("://") {
+        // Absolute only with a scheme before the first `/`, `?` or `#` (RFC 3986 §3.1): a
+        // relative path may carry a URL in its query.
+        let scheme = location
+            .split_once(':')
+            .map(|(scheme, _)| scheme)
+            .filter(|scheme| {
+                scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && scheme
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+            });
+        if scheme.is_some() {
             location.to_string()
         } else if let Some(rest) = location.strip_prefix("//") {
             format!("{}://{rest}", if self.https { "https" } else { "http" })
@@ -174,6 +185,20 @@ mod tests {
         let url = Url::parse("https://e.com/geo/cn.srs").unwrap();
         assert_eq!(url.join("?v=2"), "https://e.com/geo/cn.srs?v=2");
         assert_eq!(url.join(""), "https://e.com/geo/cn.srs");
+    }
+
+    #[test]
+    fn a_url_in_the_query_of_a_relative_location_stays_relative() {
+        let url = Url::parse("https://e.com/sub/list").unwrap();
+        assert_eq!(
+            url.join("/login?next=https://example.com/"),
+            "https://e.com/login?next=https://example.com/"
+        );
+        assert_eq!(
+            url.join("?u=http://x/"),
+            "https://e.com/sub/list?u=http://x/"
+        );
+        assert_eq!(url.join("HTTP://other.com/a"), "HTTP://other.com/a");
     }
 
     #[test]
