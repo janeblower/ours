@@ -577,8 +577,9 @@ impl Dispatcher {
             s.state = "active".into();
             s.reason = "no counters".into();
         });
+        let remote = Closable::new(remote, &tracked);
         Ok(Connected {
-            stream: remote,
+            stream: Stream::Boxed(Box::new(remote)),
             metadata: Arc::unwrap_or_clone(metadata),
             tracked: tracked.into_guard(),
         })
@@ -623,9 +624,7 @@ impl Dispatcher {
                     return hijack_packet(conn, queued, &metadata, dns, idle, tracked).await;
                 }
                 Err(RejectMethod::Reply) => {
-                    return error!(
-                        "[{id}] reject method `reply` is not supported for UDP connections"
-                    );
+                    return unsupported_reply(id, "UDP");
                 }
                 Err(_) => return debug!("[{id}] packet connection closed: rejected"),
             };
@@ -938,6 +937,8 @@ async fn resolve(
 
 /// sing-box's `C.DNSTimeout`: how long a hijacked connection may go without a query.
 const DNS_TIMEOUT: Duration = Duration::from_secs(10);
+/// How many queries of one packet flow are answered at a time.
+const MAX_ASKING: usize = 64;
 
 /// Answers the queries of a stream, framed by length, in turn, until it ends or a query
 /// fails.
@@ -952,16 +953,19 @@ async fn hijack_stream(mut stream: Stream, metadata: &Metadata, dns: &dyn Dns, t
                 Ok(Err(_)) | Err(_) => return Ok(()),
             };
             let mut query = vec![0; length];
-            stream
-                .read_exact(&mut query)
+            // A client that announced a length and sent less, or reads no answer, is let go.
+            let timed_out = |_| "dns: client timed out".to_string();
+            tokio::time::timeout(DNS_TIMEOUT, stream.read_exact(&mut query))
                 .await
+                .map_err(timed_out)?
                 .map_err(|error| error.to_string())?;
             let response = dns.exchange(&query, metadata, false).await?;
             let length =
                 u16::try_from(response.len()).map_err(|_| "response too large".to_string())?;
-            stream
-                .write_all(&[&length.to_be_bytes()[..], &response].concat())
+            let answer = [&length.to_be_bytes()[..], &response].concat();
+            tokio::time::timeout(DNS_TIMEOUT, stream.write_all(&answer))
                 .await
+                .map_err(timed_out)?
                 .map_err(|error| error.to_string())?;
         }
     }
@@ -980,6 +984,79 @@ async fn hijack_stream(mut stream: Stream, metadata: &Metadata, dns: &dyn Dns, t
     }
 }
 
+/// A stream handed to an inbound that relays it itself (`Dispatch::connect`): no task of the
+/// dispatcher runs it, so a reload that closes the connection aborts a stand-in task, and the
+/// stream fails from then on.
+struct Closable {
+    stream: Stream,
+    closed: tokio::sync::oneshot::Receiver<()>,
+    /// Ends the stand-in with the stream.
+    _alive: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Closable {
+    fn new(stream: Stream, tracked: &Tracked) -> Closable {
+        let (closing, closed) = tokio::sync::oneshot::channel();
+        let (alive, gone) = tokio::sync::oneshot::channel::<()>();
+        let stand_in = ours_api::task::spawn(async move {
+            let _closing = closing;
+            let _ = gone.await;
+        });
+        tracked.registration().attach(stand_in.abort_handle());
+        Closable {
+            stream,
+            closed,
+            _alive: alive,
+        }
+    }
+
+    fn check(&mut self, cx: &mut std::task::Context<'_>) -> std::io::Result<()> {
+        match std::pin::Pin::new(&mut self.closed).poll(cx) {
+            std::task::Poll::Ready(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "closed by reload",
+            )),
+            std::task::Poll::Pending => Ok(()),
+        }
+    }
+}
+
+impl tokio::io::AsyncRead for Closable {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.check(cx)?;
+        std::pin::Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for Closable {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.check(cx)?;
+        std::pin::Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
 /// Answers the queries of a packet flow, each as soon as it is in, until the flow goes idle
 /// or a query fails.
 async fn hijack_packet(
@@ -995,6 +1072,7 @@ async fn hijack_packet(
     let (answer, mut answers) =
         tokio::sync::mpsc::unbounded_channel::<Result<(Vec<u8>, Destination), String>>();
     let mut deadline = Instant::now() + idle;
+    let mut asking: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let failure = loop {
         let next = match queued.pop_front() {
             Some(packet) => Some(Ok(packet)),
@@ -1022,15 +1100,23 @@ async fn hijack_packet(
             Err(error) => break Some(error.to_string()),
         };
         deadline = Instant::now() + idle;
+        // A client that asks faster than DNS answers loses the queries past the limit, as on a
+        // full socket buffer, rather than piling up tasks.
+        asking.retain(|task| !task.is_finished());
+        if asking.len() >= MAX_ASKING {
+            debug!("[{id}] dropped a DNS query: {MAX_ASKING} are being answered");
+            continue;
+        }
         let (dns, metadata, answer) = (Arc::clone(&dns), metadata.clone(), answer.clone());
-        ours_api::task::spawn_isolated(async move {
+        asking.push(ours_api::task::spawn_isolated(async move {
             let result = dns
                 .exchange(&packet, &metadata, true)
                 .await
                 .map(|response| (response, destination));
             let _ = answer.send(result);
-        });
+        }));
     };
+    asking.iter().for_each(tokio::task::JoinHandle::abort);
     let _tracked = tracked;
     match failure {
         None => debug!("[{id}] packet connection closed"),
@@ -1191,10 +1277,23 @@ impl PacketConn for Answering {
     }
 }
 
+/// Logs a `reply` the network cannot take: the first at error, as a configuration problem, the
+/// rest at debug, as many as clients open.
+fn unsupported_reply(id: usize, network: &str) {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LOGGED.swap(true, Ordering::Relaxed) {
+        debug!("[{id}] reject method `reply` is not supported for {network} connections");
+    } else {
+        error!(
+            "[{id}] reject method `reply` is not supported for {network} connections (logged once; the rest at debug)"
+        );
+    }
+}
+
 /// Closes a stream the way sing-box closes one it will not relay: with a reset.
 fn reject_stream(id: usize, stream: Stream, method: RejectMethod) {
     if method == RejectMethod::Reply {
-        error!("[{id}] reject method `reply` is not supported for TCP connections");
+        unsupported_reply(id, "TCP");
     } else {
         debug!("[{id}] connection closed: rejected");
     }
