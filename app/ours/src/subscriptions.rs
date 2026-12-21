@@ -2,6 +2,7 @@
 //! `check --fetch`. The servers, their store and their downloads are the subscriptions' module's,
 //! kept by the instance that runs.
 
+#[cfg(feature = "subscriptions")]
 use ours_api::lock;
 use ours_mod_subscriptions::config::Subscription;
 

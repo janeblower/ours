@@ -18,6 +18,7 @@ mod handshake;
 #[cfg(feature = "implementation")]
 mod hello;
 /// Locks `mutex`, taking the data of a holder that panicked: nothing here leaves it torn.
+#[cfg(feature = "implementation")]
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
