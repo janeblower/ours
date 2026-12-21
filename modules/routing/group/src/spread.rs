@@ -13,7 +13,7 @@ use ours_api::{Destination, Metadata};
 use crate::options::Spread;
 
 /// What is remembered of who went where, at most.
-const REMEMBERED: usize = 1000;
+const REMEMBERED: usize = 4096;
 
 pub(crate) struct Spreader(Kind);
 
@@ -127,8 +127,13 @@ impl Spreader {
                 }
                 if remembered.len() >= REMEMBERED {
                     remembered.retain(|_, (_, since)| now.duration_since(*since) < *ttl);
-                    if remembered.len() >= REMEMBERED {
-                        remembered.clear();
+                    // Only the oldest goes: the other clients keep their members.
+                    if remembered.len() >= REMEMBERED
+                        && let Some(oldest) = (remembered.iter())
+                            .min_by_key(|(_, (_, since))| *since)
+                            .map(|(key, _)| *key)
+                    {
+                        remembered.remove(&oldest);
                     }
                 }
                 let member = chosen.get(hash((&key, &now)) as usize % chosen.len())?;
@@ -145,4 +150,34 @@ fn random(state: &AtomicUsize) -> usize {
     value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     (value ^ (value >> 31)) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn a_full_sticky_table_forgets_only_the_oldest() {
+        let spreader = Spreader::new(
+            Spread::Sticky(ours_codec::types::Duration::from_secs(600)),
+            2,
+        );
+        let members = ["A".to_string(), "B".to_string()];
+        for n in 0..=REMEMBERED as u32 {
+            let source = SocketAddr::from((std::net::Ipv4Addr::from(n), 1));
+            let metadata = Metadata::new(
+                "in".into(),
+                "test",
+                ours_api::Network::Tcp,
+                source,
+                Destination::Socket("192.0.2.1:443".parse().unwrap()),
+            );
+            spreader.choose(&members, Some(&metadata));
+        }
+        let Kind::Sticky { remembered, .. } = &spreader.0 else {
+            unreachable!()
+        };
+        assert_eq!(lock(remembered).len(), REMEMBERED);
+    }
 }
