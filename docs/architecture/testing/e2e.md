@@ -96,3 +96,19 @@ leftovers after SIGKILL and their removal by a start and by `ours clean` (ours o
 after SIGKILL).
 `PROXY=sing-box SING_BOX_BIN=<sing-box 1.14>` — the same scenario on the reference; the binary can be taken,
 for example, from the `sbrs-e2e/sing-box` image that `PROXY=sing-box tests/e2e/run.sh` builds (`docker cp`).
+
+## Without Docker: `tests/e2e/netns/leftovers.sh` and `tests/e2e/host.sh`
+
+`leftovers.sh`, without root like the scripts above: a `tproxy` inbound drops a flow to its own
+listener (`ip_nonlocal_bind` and an AnyIP route included) and lets a remote address on its port
+by; `ours clean` leaves the rules of others at the `tun` priorities; what a SIGKILL leaves of
+`auto_nft` (with another mark at the next start) and of a WireGuard interface in kernel mode is
+removed, and a WireGuard interface ours did not make is neither taken over nor removed;
+`dist/install.sh`, against a local release, keeps the old binary when the new one rejects the
+configuration. Needs the `wireguard` module for its part.
+
+`host.sh` needs the real root of a disposable host (`sudo OURS_BIN=… tests/e2e/host.sh`): the
+dashboard's save keeps the owner and mode of the file; a step of the system clock does not move
+the time of an instance whose `ntp` measured an offset (it steps the host's clock a year ahead and
+back); `dist/systemd/ours.service`, confined, runs `auto_nft` in a network namespace of its own and
+its `ExecStopPost` removes what a SIGKILL left.
