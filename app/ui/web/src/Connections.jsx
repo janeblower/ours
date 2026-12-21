@@ -303,7 +303,7 @@ export function Connections() {
 // connection.
 let revealing = null;
 function reveal() {
-  if (revealing !== selectedConn.get()) revealing = null;
+  if (revealing !== selectedConn.v) revealing = null;
   const c = revealing && snap.get()?.connections.find(c => c.id === revealing);
   if (!c) return;
   revealing = null;
