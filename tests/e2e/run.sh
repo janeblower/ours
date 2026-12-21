@@ -79,6 +79,17 @@ expect_log() {
 	fi
 }
 
+# Every project takes the same subnets, so two at once fail to start: runs take turns.
+exec 9>"${TMPDIR:-/tmp}/ours-e2e.lock"
+if ! flock -n 9; then
+	echo "waiting for another e2e run to finish"
+	flock 9
+fi
+# An interrupted run still takes its testbed down, or the next run finds the subnets taken.
+project=
+trap '[ -z "$project" ] || docker compose -p "$project" down -v -t 1 >/dev/null 2>&1' EXIT
+trap 'exit 130' INT TERM
+
 [ $# -gt 0 ] || set -- $(ls scenarios)
 status=0
 for SCENARIO; do
@@ -98,5 +109,6 @@ for SCENARIO; do
 		status=1
 	fi
 	docker compose -p "$project" down -v -t 1 >/dev/null 2>&1
+	project=
 done
 exit $status
