@@ -12,7 +12,7 @@ publish.workspace = true
 [dependencies]
 ours-clock.workspace = true
 ours-config.workspace = true
-ours-proto = { workspace = true, features = ["decoy", "fallback", "users"] }
+ours-proto = { workspace = true, features = ["carrier", "users"] }
 ours-wire = { workspace = true, features = ["addr"] }
 ours-runtime.workspace = true
 ours-codec.workspace = true
