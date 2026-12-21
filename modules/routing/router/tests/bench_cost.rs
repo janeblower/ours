@@ -21,7 +21,7 @@ fn decision_cost() {
         "route",
     )
     .unwrap();
-    let rules = ours_mod_router::compile_with(&written.rules, &Default::default(), None).unwrap();
+    let rules = ours_mod_router::compile(&written.rules, &Default::default()).unwrap();
     let metadata = ours_api::Metadata::new(
         "in".into(),
         "tproxy",

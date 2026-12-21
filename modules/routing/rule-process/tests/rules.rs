@@ -22,7 +22,7 @@ fn compile(json: &str) -> Result<Arc<dyn Rules>, String> {
     for rule in &mut written.rules {
         rule.resolve(&SCOPE).map_err(|error| error.message)?;
     }
-    ours_mod_router::compile_with(&written.rules, &Default::default(), None)
+    ours_mod_router::compile(&written.rules, &Default::default())
 }
 
 fn rules(json: &str) -> Arc<dyn Rules> {
@@ -164,7 +164,7 @@ fn a_rule_not_read_by_the_module_does_not_compile() {
         "route",
     )
     .unwrap();
-    let error = ours_mod_router::compile_with(&written.rules, &Default::default(), None)
+    let error = ours_mod_router::compile(&written.rules, &Default::default())
         .err()
         .unwrap();
     assert_eq!(

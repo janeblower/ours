@@ -200,7 +200,7 @@ fn route_rules() -> Arc<dyn ours_api::route::Rules> {
     );
     let written: ours_mod_router::options::RouteRules =
         ours_codec::section(json.as_bytes(), "route").unwrap();
-    ours_mod_router::compile_with(&written.rules, &Default::default(), None).unwrap()
+    ours_mod_router::compile(&written.rules, &Default::default()).unwrap()
 }
 
 fn connections(names: &[String]) -> Vec<Metadata> {
