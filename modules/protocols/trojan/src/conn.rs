@@ -3,12 +3,12 @@
 
 use std::io;
 use std::pin::Pin;
-use std::task::{Context, Poll, ready};
+use std::task::{Context, Poll};
 
 use ours_api::Stream;
 use ours_api::stream::{ReadForm, Side, Splice, WriteForm};
 pub(crate) use ours_proto::carrier::Conn;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 
 fn read_form(conn: &mut Conn) -> ReadForm<'_> {
     match conn {
@@ -145,19 +145,10 @@ pub(crate) async fn read_request_after(
                 return Err(crate::protocol::invalid("request too long"));
             }
         }
-        let read = read_some(conn, &mut chunk).await?;
+        let read = conn.read(&mut chunk).await?;
         if read == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         data.extend_from_slice(&chunk[..read]);
     }
-}
-
-pub(crate) async fn read_some(conn: &mut Conn, buf: &mut [u8]) -> io::Result<usize> {
-    std::future::poll_fn(|cx| {
-        let mut read = ReadBuf::new(buf);
-        ready!(Pin::new(&mut *conn).poll_read(cx, &mut read))?;
-        Poll::Ready(Ok(read.filled().len()))
-    })
-    .await
 }
