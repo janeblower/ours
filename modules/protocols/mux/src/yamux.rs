@@ -394,6 +394,8 @@ impl Session {
         {
             return Err(self.inner.closed_error());
         }
+        // Dropped before the answer, the entry would stay for the session's life.
+        let _unlisted = Unlist(&self.inner, id);
         match reply_rx.await {
             Ok(()) => Ok(start.elapsed()),
             Err(_) => Err(self.inner.closed_error()),
@@ -571,6 +573,15 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 return;
             }
         }
+    }
+}
+
+/// Takes a ping off the list of those waiting for an answer.
+struct Unlist<'a>(&'a Shared, u32);
+
+impl Drop for Unlist<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.pings).remove(&self.1);
     }
 }
 
@@ -1031,6 +1042,16 @@ fn encode_frame(msg_type: u8, flags: u16, sid: u32, length: u32, payload: &[u8])
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn a_ping_given_up_leaves_no_entry() {
+        let (conn, _peer) = tokio::io::duplex(1 << 16);
+        let session = Session::client(conn, Config::default()).unwrap();
+        let unanswered = tokio::time::timeout(Duration::from_millis(10), session.ping()).await;
+        assert!(unanswered.is_err(), "the peer never answers");
+        assert!(lock(&session.inner.pings).is_empty());
+        session.close();
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn parallel_echo_flows_do_not_stall() {
