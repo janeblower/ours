@@ -17,6 +17,7 @@ const LIMIT: usize = 256 * 1024;
 const BATCH: usize = 32;
 /// Answers to the peer's own frames waiting for the connection before the peer is cut off: one
 /// that sends and never reads would otherwise grow the queue without end.
+#[cfg(feature = "yamux")]
 pub(crate) const MAX_REPLIES: usize = 4096;
 
 /// A header and the data that follows it.
@@ -55,6 +56,7 @@ struct Queue {
     queued: u64,
     written: u64,
     /// Numbers of the replies not yet written.
+    #[cfg(feature = "yamux")]
     replies: VecDeque<u64>,
     waiting: Vec<Waker>,
     closed: bool,
@@ -103,6 +105,7 @@ impl Outbox {
 
     /// Queues `frame`, an answer the peer asked for, unless `MAX_REPLIES` of those wait already;
     /// false when refused.
+    #[cfg(feature = "yamux")]
     pub(crate) fn push_reply(&self, frame: Frame) -> bool {
         let mut queue = self.lock();
         let written = queue.written;
