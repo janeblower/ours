@@ -1975,12 +1975,14 @@ dependencies = [
  "ours-runtime",
  "ours-tls-options",
  "ours-tls13",
+ "ours-wire",
  "quinn",
  "quinn-proto",
  "rand_core",
  "ring",
  "rustls",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -7,7 +7,6 @@ pub mod masquerade;
 pub mod options;
 mod outbound;
 pub mod protocol;
-mod udp;
 
 pub use inbound::build as build_inbound;
 pub use outbound::build as build_outbound;
