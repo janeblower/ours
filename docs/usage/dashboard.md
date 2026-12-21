@@ -29,8 +29,9 @@ Dashboard: http://127.0.0.1:9090/#token=4f2c…
 Open it in a browser. The token is random and valid until the process restarts; the page removes
 it from the address bar and remembers it until the tab is closed. Without the token the page
 shows only a login form, where you can paste the token. If systemd sends stderr to its journal,
-ours prints the address without the token. Configure `admin.users` to sign in with a name and
-password. See [Login](#login).
+ours prints the address without the token. Anywhere else the line is part of stderr, and a log
+collected from it (a file, `docker logs`) holds the token of the run: where logs are shared,
+configure `admin.users` to sign in with a name and password instead. See [Login](#login).
 
 - The address is loopback only (`127.0.0.1`, `[::1]`): an external address is a startup error.
   The Admin API has no TLS, and both the token and the password travel in clear text. To reach it
@@ -312,6 +313,11 @@ kept and cost nothing.
 | `ours_user_connections_total` | `user` | Connections of an authenticated user |
 | `ours_inbound_bytes_total`, `ours_outbound_bytes_total`, `ours_user_bytes_total` | `inbound`/`outbound`/`user`, `direction` (`up`, `down`) | Bytes of connections |
 | `ours_panics_total` | — | Panics; each one is a bug in ours |
+| `ours_inbound_rejected_total` | `inbound` | Connections the inbound passed to routing that a rule, the route's final or a veto refused |
+| `ours_inbound_errors_total` | `inbound` | Connections the inbound passed to routing that failed before an outbound: a name that did not resolve, a failed sniff, an outbound that is gone |
+| `ours_log_lost_total` | — | Log lines that never reached the log: its output refused them or did not keep up |
+| `ours_build_info` | `version`, `commit` | Always 1: the build that runs |
+| `ours_start_time_seconds` | — | When the process started, Unix seconds: counters begin again after it changes |
 
 - Bytes are added when a connection closes: a long download shows in the counter after it ends,
   and live connections are in `/api/v1/connections`.
