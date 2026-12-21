@@ -248,7 +248,7 @@ fn check_refuses_two_inbounds_on_one_address() {
             &mixed("127.0.0.1:21080"),
             "    socks:\n      listen: 127.0.0.1:21080\n",
         ),
-        "7:15: inbound `b` listens on port 21080 (tcp) as inbound `a` does (first at 4:15)",
+        "5:3: inbound `b` listens on port 21080 (tcp) as inbound `a` does",
     );
     refused(
         "wildcard",
@@ -276,6 +276,23 @@ fn check_refuses_two_inbounds_on_one_address() {
     accepted(
         "ports the system picks",
         &config(&mixed("127.0.0.1:0"), &mixed("127.0.0.1:0")),
+    );
+    // XHTTP over HTTP/3 takes UDP only, whatever the protocol of the inbound.
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/system/tls/tests/data");
+    let h3 = format!(
+        "    vless:\n      listen: 127.0.0.1:21080\n      users:\n        - uuid: {UUID}\n      tls:\n        certificate_path: {}\n        key_path: {}\n        alpn: [h3]\n      transport:\n        xhttp:\n          path: /x\n",
+        data.join("server.pem").display(),
+        data.join("server.key").display()
+    );
+    accepted(
+        "tcp and xhttp over h3",
+        &config(&mixed("127.0.0.1:21080"), &h3),
+    );
+    refused(
+        "udp and xhttp over h3",
+        &config(&udp("127.0.0.1:21080"), &h3),
+        "inbound `b` listens on port 21080 (udp) as inbound `a` does",
     );
 }
 

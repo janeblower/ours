@@ -884,6 +884,10 @@ impl Inbound for WireGuard {
         self.identity.clone()
     }
 
+    fn networks(&self) -> ours_api::Networks {
+        ours_api::Networks::UDP
+    }
+
     fn start(
         &self,
         dispatcher: Arc<dyn Dispatch>,

@@ -32,11 +32,35 @@ pub struct SocketIdentity {
     pub netns: String,
 }
 
+/// Which of TCP and UDP an inbound's listening sockets take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Networks {
+    pub tcp: bool,
+    pub udp: bool,
+}
+
+impl Networks {
+    pub const TCP: Networks = Networks {
+        tcp: true,
+        udp: false,
+    };
+    pub const UDP: Networks = Networks {
+        tcp: false,
+        udp: true,
+    };
+}
+
 /// Accepts connections and hands them to the dispatcher.
 pub trait Inbound: Send + Sync {
     /// What its listening sockets are bound with; `None` when it names no address to listen on.
     fn socket_identity(&self) -> Option<SocketIdentity> {
         None
+    }
+
+    /// The networks of the sockets [`socket_identity`](Inbound::socket_identity) describes: two
+    /// inbounds on one address collide only in a network both take.
+    fn networks(&self) -> Networks {
+        Networks::TCP
     }
 
     /// The effective fragmentation policy of a UDP listener this inbound can hand over.
