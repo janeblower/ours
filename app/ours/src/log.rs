@@ -7,7 +7,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{IsTerminal, Write as _};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use ours_config::options::LogOptions;
 use ours_json::{Member, Number, Value};
@@ -80,6 +82,9 @@ pub fn hook_panics() {
         // A record is one line, so the trace goes a line at a time.
         for frame in trace.lines() {
             tracing::error!("{frame}");
+        }
+        if !isolated {
+            flush(FLUSH);
         }
         if !ON_STDERR.load(Ordering::Relaxed) {
             eprintln!("ERROR {line}");
@@ -204,13 +209,17 @@ struct Output {
 }
 
 impl Output {
-    fn write(&self, event: &Event<'_>) {
+    fn line(&self, event: &Event<'_>) -> String {
         let mut line = String::new();
         if self.json {
             json_line(&mut line, event, self.timestamp);
         } else {
             self.text_line(&mut line, event);
         }
+        line
+    }
+
+    fn write(&self, line: &str) {
         // A line nobody can be told about is dropped, as tracing-subscriber's fmt drops it.
         let _ = match &self.sink {
             Sink::Stderr => std::io::stderr().lock().write_all(line.as_bytes()),
@@ -456,8 +465,10 @@ impl tracing::Subscriber for Subscriber {
             .unwrap_or_else(|error| error.into_inner())
             .clone();
         if let Some(output) = output {
-            output.write(event);
-            if output.events {
+            let line = output.line(event);
+            let events = output.events;
+            enqueue(Queued::Line(output, line));
+            if events {
                 record_event(event);
             }
         }
@@ -466,6 +477,72 @@ impl tracing::Subscriber for Subscriber {
     fn enter(&self, _: &Id) {}
 
     fn exit(&self, _: &Id) {}
+}
+
+/// How many lines may wait for the writer thread.
+const QUEUED: usize = 4096;
+/// How long an exit waits for the lines logged before it.
+pub const FLUSH: Duration = Duration::from_secs(1);
+
+enum Queued {
+    Line(Arc<Output>, String),
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+/// Lines go to the sink from a thread of their own: a sink that stops reading (a full pipe to a
+/// stalled logd, `| less`) then costs lines, not the shards that log them or the stop.
+static QUEUE: OnceLock<SyncSender<Queued>> = OnceLock::new();
+/// Lines dropped on a full queue since the writer last said so.
+static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+fn enqueue(queued: Queued) {
+    let queue = QUEUE.get_or_init(|| {
+        let (queue, queued) = std::sync::mpsc::sync_channel(QUEUED);
+        std::thread::Builder::new()
+            .name("log".to_string())
+            .spawn(move || write_queued(queued))
+            .expect("the log writer thread starts");
+        queue
+    });
+    if let Err(TrySendError::Full(_)) = queue.try_send(queued) {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn write_queued(queued: Receiver<Queued>) {
+    for queued in queued {
+        match queued {
+            Queued::Line(output, line) => output.write(&line),
+            Queued::Flush(done) => {
+                let _ = done.send(());
+            }
+        }
+        let dropped = DROPPED.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            tracing::warn!("{dropped} log lines dropped: the log output does not keep up");
+        }
+    }
+}
+
+/// Waits up to `limit` for the lines logged so far to be written.
+pub fn flush(limit: Duration) {
+    if QUEUE.get().is_none() {
+        return;
+    }
+    let deadline = Instant::now() + limit;
+    let (done, written) = std::sync::mpsc::channel();
+    let mut flush = Queued::Flush(done);
+    loop {
+        match QUEUE.get().map(|queue| queue.try_send(flush)) {
+            Some(Err(TrySendError::Full(back))) if Instant::now() < deadline => {
+                flush = back;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Some(Ok(())) => break,
+            _ => return,
+        }
+    }
+    let _ = written.recv_timeout(deadline.saturating_duration_since(Instant::now()));
 }
 
 fn install(level: LevelFilter, output: Option<Output>) {
@@ -606,6 +683,7 @@ mod tests {
             tracing::info!("[{user}] x");
             tracing::info!(peer = format_args!("{user}"), "y\tz");
         });
+        flush(Duration::from_secs(5));
         set(LevelFilter::OFF, None);
         let written = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_file(&path);
@@ -613,6 +691,40 @@ mod tests {
             written,
             " INFO [eve\\nINFO [1] forged\\u{1b}[2K\\u{9b}] x\n \
              INFO y\tz peer=eve\\nINFO [1] forged\\u{1b}[2K\\u{9b}\n"
+        );
+    }
+
+    #[test]
+    fn a_sink_that_stops_reading_costs_lines_not_the_logger() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        set(
+            LevelFilter::INFO,
+            Some(Output {
+                json: false,
+                timestamp: false,
+                ansi: false,
+                events: false,
+                sink: Sink::File(Mutex::new(File::from(std::os::fd::OwnedFd::from(writer)))),
+            }),
+        );
+        let (done, logged) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tracing::subscriber::with_default(Subscriber, || {
+                let long = "x".repeat(1024);
+                for n in 0..2 * QUEUED {
+                    tracing::info!("{n} {long}");
+                }
+            });
+            let _ = done.send(());
+        });
+        let returned = logged.recv_timeout(Duration::from_secs(10));
+        drop(reader);
+        flush(Duration::from_secs(10));
+        set(LevelFilter::OFF, None);
+        assert!(
+            returned.is_ok(),
+            "logging {} lines blocked on a pipe nobody reads",
+            2 * QUEUED
         );
     }
 
