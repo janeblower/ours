@@ -70,6 +70,19 @@ class Layers(unittest.TestCase):
         self.assertTrue(layers.check_quinn_behind_quic(metadata(crate("ours-mod-a", "quinn"))))
         self.assertTrue(layers.check_quinn_behind_quic(metadata(crate("ours-mod-a", "rustls"))))
 
+    def test_api_externals(self):
+        members = dict(MEMBERS, **{"ours-net-sys": ROOT / "libs/net-sys",
+                                   "ours-derive": ROOT / "libs/derive"})
+        derive = dict(crate("ours-derive", "syn"), targets=[{"kind": ["proc-macro"]}])
+        allowed = metadata(crate("ours-api", "tokio", "ours-net-sys", "ours-derive"),
+                           crate("ours-net-sys", "libc"), derive)
+        self.assertEqual(layers.check_api_externals(allowed, members), [])
+        self.assertTrue(layers.check_api_externals(
+            metadata(crate("ours-api", "ours-net-sys"), crate("ours-net-sys", "serde")), members),
+            "an external crate through a library")
+        build = package("ours-api", ("serde", "build", False))
+        self.assertTrue(layers.check_api_externals(metadata(build), members), "a build dependency")
+
     def test_wire_without_tokio(self):
         self.assertEqual(layers.check_wire_without_tokio(metadata(crate("ours-wire"))), [])
         self.assertTrue(layers.check_wire_without_tokio(metadata(crate("ours-wire", "tokio"))))
