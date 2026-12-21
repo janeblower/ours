@@ -34,7 +34,10 @@ names with prefixes (`sc_*`, `x_padding_bytes`, `c_*`, `h_*`) are an error with 
 
 The server holds up to 64 MiB of uploaded packets per inbound, counting only bytes that arrived;
 when they are all taken, new packets wait unread. Up to 1024 sessions per inbound may wait for
-their download request at once; sessions with a download are not limited in number.
+their download request at once; sessions with a download are not limited in number. One peer
+address (one /64 for IPv6) takes at most an eighth of either: up to 128 waiting sessions, and as
+many packets being read or waiting for an earlier packet or for the download as an eighth of the
+64 MiB holds (8 with `posts.max_bytes` at its default); further packets from it wait unread.
 
 ### Modes
 
