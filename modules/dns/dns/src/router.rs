@@ -8,6 +8,7 @@
 //! matches a rule without its address conditions, asks its server, and goes on to the next
 //! rule when the answer fails them.
 
+use ours_api::{lock, read, write};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -149,10 +150,7 @@ impl Gate<'_> {
         server: Option<&Server>,
         rule: Option<usize>,
     ) -> Option<Message> {
-        let mut checked = self
-            .checked
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut checked = lock(&self.checked);
         if checked.is_some() {
             return None;
         }
@@ -394,17 +392,11 @@ impl Router {
 
     /// Has client queries pass `filter` from now on.
     pub fn set_filter(&self, filter: Option<Arc<dyn Filter>>) {
-        *self
-            .filter
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = filter;
+        *write(&self.filter) = filter;
     }
 
     pub fn filter(&self) -> Option<Arc<dyn Filter>> {
-        self.filter
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        read(&self.filter).clone()
     }
 
     /// Picks the mode once the rule-sets are loaded, warning of what is deprecated.
@@ -419,18 +411,12 @@ impl Router {
         if mode.legacy && mode.legacy_strategy {
             warn!("{LEGACY_RULE_STRATEGY}");
         }
-        *self
-            .mode
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = mode;
+        *lock(&self.mode) = mode;
         Ok(())
     }
 
     fn legacy(&self) -> bool {
-        self.mode
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .legacy
+        lock(&self.mode).legacy
     }
 
     pub fn rules(&self) -> &Arc<dyn Rules> {
@@ -469,11 +455,7 @@ impl Router {
     }
 
     pub fn reverse_lookup(&self, ip: IpAddr) -> Option<String> {
-        self.reverse
-            .as_ref()?
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(ip)
+        lock(self.reverse.as_ref()?).get(ip)
     }
 
     fn finalize(&self, mut options: QueryOptions) -> QueryOptions {
@@ -1042,10 +1024,7 @@ impl Router {
     }
 
     pub fn set_real_answers(&self, answers: Option<Arc<dyn RealAnswers>>) {
-        *self
-            .real
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = answers;
+        *write(&self.real) = answers;
     }
 
     /// What a query labeled `fakeip` gets instead of fake addresses, when `auto_nft` says: a
@@ -1057,11 +1036,7 @@ impl Router {
         message: &Message,
         response: &Message,
     ) -> Option<Option<Outcome>> {
-        let real = self
-            .real
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()?;
+        let real = read(&self.real).clone()?;
         let source = query.metadata.map(|metadata| metadata.source.ip());
         match real.domain(&query.domain, source) {
             RealAnswer::Refuse => Some(Some(Outcome::Rejected {
@@ -1288,9 +1263,7 @@ impl Router {
         if server.is_some_and(|server| server.transport.fake_ip().is_some()) {
             return;
         }
-        let mut reverse = reverse
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut reverse = lock(reverse);
         for record in &response.answers {
             if let Some(address) = record.address() {
                 reverse.add(address, record.name.domain(), record.ttl);

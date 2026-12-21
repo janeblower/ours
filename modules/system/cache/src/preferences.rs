@@ -1,6 +1,7 @@
 //! Process state stored asynchronously in the cache journal, scoped by cache_id.
 use super::Written;
 use ours_api::cache::{Journal, Snapshot};
+use ours_api::lock;
 use ours_journal::{Decoder, Encoder};
 use std::{
     collections::BTreeMap,
@@ -33,15 +34,10 @@ impl Preferences {
         })
     }
     pub fn selected(&self, tag: &str) -> Option<String> {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .selected
-            .get(tag)
-            .cloned()
+        lock(&self.state).selected.get(tag).cloned()
     }
     pub fn save_selected(&self, tag: &str, value: &str) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = lock(&self.state);
         if state.selected.get(tag).is_some_and(|old| old == value) {
             return;
         }
@@ -53,7 +49,7 @@ impl Preferences {
 }
 impl Snapshot for Preferences {
     fn snapshot(&self) -> Vec<Vec<u8>> {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = lock(&self.state);
         state
             .selected
             .iter()

@@ -102,6 +102,7 @@ impl Release for Untracked {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lock;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -114,16 +115,10 @@ mod tests {
 
     impl Dispatch for Recorder {
         fn route_stream(&self, _stream: Stream, _metadata: Metadata) {
-            *self
-                .routed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+            *lock(&self.routed) += 1;
         }
         fn route_packet(&self, _conn: Box<dyn PacketConn>, _metadata: Metadata, _idle: Duration) {
-            *self
-                .routed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+            *lock(&self.routed) += 1;
         }
         fn connect(
             &self,
@@ -138,10 +133,7 @@ mod tests {
                     format!("inbound detour not found: {tag}"),
                 ));
             }
-            self.injected
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push((tag.to_string(), source, stream));
+            lock(&self.injected).push((tag.to_string(), source, stream));
             Ok(())
         }
         fn inject_packet(
@@ -150,10 +142,7 @@ mod tests {
             _conn: Box<dyn PacketConn>,
             source: SocketAddr,
         ) -> io::Result<()> {
-            self.injected_packets
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push((tag.to_string(), source));
+            lock(&self.injected_packets).push((tag.to_string(), source));
             Ok(())
         }
     }
@@ -181,10 +170,7 @@ mod tests {
         let dispatcher = detour(Arc::clone(&recorder) as Arc<dyn Dispatch>, "ss-in");
         let (stream, _peer) = tokio::io::duplex(16);
         dispatcher.route_stream(Stream::Boxed(Box::new(stream)), metadata());
-        let injected = recorder
-            .injected
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let injected = lock(&recorder.injected);
         assert_eq!(
             injected
                 .iter()
@@ -193,10 +179,7 @@ mod tests {
             [("ss-in", "198.51.100.1:5000".parse().unwrap())]
         );
         assert_eq!(
-            *recorder
-                .routed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            *lock(&recorder.routed),
             0,
             "a detoured stream was routed as well"
         );
@@ -230,17 +213,11 @@ mod tests {
         let dispatcher = detour(Arc::clone(&recorder) as Arc<dyn Dispatch>, "ss-in");
         dispatcher.route_packet(Box::new(Silent), metadata(), Duration::from_secs(1));
         assert_eq!(
-            *recorder
-                .injected_packets
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            *lock(&recorder.injected_packets),
             [("ss-in".to_string(), "198.51.100.1:5000".parse().unwrap())]
         );
         assert_eq!(
-            *recorder
-                .routed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            *lock(&recorder.routed),
             0,
             "a detoured packet flow was routed as well"
         );
@@ -253,10 +230,7 @@ mod tests {
         let Ok(connected) = dispatcher.connect(metadata()).await else {
             panic!("connect was refused")
         };
-        let (_, _, far) = recorder
-            .injected
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        let (_, _, far) = lock(&recorder.injected)
             .pop()
             .expect("nothing was injected");
         let (Stream::Boxed(mut near), Stream::Boxed(mut far)) = (connected.stream, far) else {

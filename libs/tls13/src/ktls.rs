@@ -15,6 +15,7 @@
 //! on under keys the peer has left behind. The traffic secrets come from rustls's `KeyLog`: the
 //! keys are read off the connection and the secrets are checked against them.
 
+use crate::lock;
 use std::io;
 #[cfg(feature = "unstable-ktls")]
 use std::os::fd::AsFd;
@@ -331,10 +332,7 @@ const SECRET_AGE: std::time::Duration = std::time::Duration::from_secs(120);
 impl Secrets {
     /// The secret, among those logged, that `keys` were made from, if any.
     fn matching(&self, keys: &Keys) -> Option<Vec<u8>> {
-        let mut logged = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut logged = lock(&self.0);
         // From the newest: a connection takes its secrets right after its handshake.
         let index = logged
             .iter()
@@ -348,10 +346,7 @@ impl Secrets {
     /// Logs `secret` at `now`, forgetting those past [`SECRET_AGE`]; the cap bounds what a busy
     /// server keeps within that age.
     fn keep(&self, now: std::time::Instant, secret: &[u8]) {
-        let mut logged = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut logged = lock(&self.0);
         while logged
             .front()
             .is_some_and(|(at, _)| now.saturating_duration_since(*at) > SECRET_AGE)

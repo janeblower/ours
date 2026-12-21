@@ -2,6 +2,7 @@
 //! record that does not check out, so a write cut short loses only itself. Once the file grows
 //! well past what its owner holds, it is written anew from the owner's snapshot.
 
+use crate::lock;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, fchown};
@@ -205,17 +206,11 @@ impl Journal {
         &self,
         snapshot: impl Fn() -> Option<Vec<Vec<u8>>> + Send + Sync + 'static,
     ) {
-        *self
-            .snapshot
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(snapshot));
+        *lock(&self.snapshot) = Some(Box::new(snapshot));
     }
 
     pub fn append(&self, record: &[u8]) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = lock(&self.state);
         let before = state.pending.len();
         frame(&mut state.pending, record);
         state.size += (state.pending.len() - before) as u64;
@@ -225,32 +220,23 @@ impl Journal {
     }
 
     pub fn flush(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .write_pending(&self.path);
+        lock(&self.state).write_pending(&self.path);
     }
 
     fn grown(&self) -> bool {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = lock(&self.state);
         state.size > state.base.saturating_mul(2).max(state.base + MIN_GROWTH)
     }
 
     /// Writes out what is pending, and the file anew if it has grown enough.
     pub fn tick(&self) {
         // A cache reload can hand one live journal to two flushers until the old cache drops.
-        let _maintenance = self.maintenance.lock().unwrap_or_else(|e| e.into_inner());
+        let _maintenance = lock(&self.maintenance);
         self.flush();
         if !self.grown() {
             return;
         }
-        let records = self
-            .snapshot
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        let records = lock(&self.snapshot)
             .as_ref()
             .and_then(|snapshot| snapshot());
         if let Some(records) = records {
@@ -261,10 +247,7 @@ impl Journal {
     /// Replaces the file's records with `records`. Records appended meanwhile follow them: each
     /// sets what it names, so one the snapshot already holds changes nothing read again.
     pub fn rewrite(&self, records: &[Vec<u8>]) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = lock(&self.state);
         match write_new(&self.path, self.kind, records) {
             Ok((file, size)) => {
                 state.file = file;

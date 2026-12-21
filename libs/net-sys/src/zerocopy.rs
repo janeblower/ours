@@ -1,6 +1,7 @@
 //! Owned TCP/UDP zerocopy writes. The completion collector, not the sending task, owns buffers
 //! until Linux releases them. Shared UDP sockets share one ID sequence via SO_COOKIE.
 use crate::cmsg;
+use crate::lock;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{self, IoSlice},
@@ -290,7 +291,7 @@ fn collector() -> io::Result<mpsc::Sender<Shared>> {
                         }
                         active.extend(rx.try_iter());
                         active.retain(|shared| {
-                            let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                            let mut state = lock(shared);
                             state.drain();
                             let pending = !state.pending.is_empty();
                             if !pending {
@@ -308,10 +309,7 @@ fn collector() -> io::Result<mpsc::Sender<Shared>> {
 }
 fn registry() -> std::sync::MutexGuard<'static, HashMap<u64, Entry>> {
     static REGISTRY: OnceLock<Mutex<HashMap<u64, Entry>>> = OnceLock::new();
-    REGISTRY
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+    lock(REGISTRY.get_or_init(Default::default))
 }
 fn state(socket: &impl AsFd) -> io::Result<Shared> {
     let cookie = rustix::net::sockopt::socket_cookie(socket)?;
@@ -377,7 +375,7 @@ fn state(socket: &impl AsFd) -> io::Result<Shared> {
 fn forget_closed(registry: &mut HashMap<u64, Entry>) {
     static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
     let now = Instant::now();
-    let mut next = NEXT.lock().unwrap_or_else(|p| p.into_inner());
+    let mut next = lock(&NEXT);
     if next.is_some_and(|next| now < next) {
         return;
     }
@@ -406,7 +404,7 @@ pub fn cookie(socket: &impl AsFd) -> io::Result<u64> {
 /// What zerocopy did on the socket with `cookie` so far, while a sender keeps it prepared.
 pub fn stats(cookie: u64) -> Option<Stats> {
     let shared = registry().get(&cookie)?.state.upgrade()?;
-    let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+    let mut state = lock(&shared);
     state.drain();
     Some(Stats {
         pending: state.pending.len(),
@@ -421,7 +419,7 @@ pub struct Cache {
 impl Cache {
     pub fn stats(&self) -> Stats {
         self.state.as_ref().map_or(Stats::default(), |shared| {
-            let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = lock(shared);
             state.drain();
             Stats {
                 pending: state.pending.len(),
@@ -438,14 +436,9 @@ impl Cache {
             self.attempted = true;
             self.state = state(socket).ok();
         }
-        self.state.as_ref().is_some_and(|state| {
-            state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .identity
-                .enabled
-                .load(Ordering::Relaxed)
-        })
+        self.state
+            .as_ref()
+            .is_some_and(|state| lock(state).identity.enabled.load(Ordering::Relaxed))
     }
     /// On success data belongs to completion tracking. On error ownership is restored for
     /// the ordinary copying fallback, with exactly the same datagram bytes and boundaries.
@@ -510,7 +503,7 @@ impl Cache {
         }
         let collector = collector()?;
         let shared = self.state.as_ref().ok_or(io::ErrorKind::Unsupported)?;
-        let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = lock(shared);
         state.drain();
         let limit = if state.stream && all() {
             ALL_IN_FLIGHT
@@ -674,7 +667,7 @@ impl Writable {
                 registry().get(&cookie)?.state.upgrade()
             });
             match state {
-                Some(shared) => shared.lock().unwrap_or_else(|p| p.into_inner()).drain(),
+                Some(shared) => lock(shared).drain(),
                 None => drain(socket, drop),
             }
             self.waiter = None;

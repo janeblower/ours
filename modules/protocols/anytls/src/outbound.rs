@@ -1,6 +1,7 @@
 //! The `anytls` outbound (`protocol/anytls/outbound.go` in sing-box 1.14.4): sessions over TLS
 //! that are kept after their stream ends and reused newest first.
 
+use ours_api::lock;
 use ours_config::dial::DialerContext;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -44,9 +45,7 @@ struct Pool {
 
 impl Pool {
     fn sessions(&self) -> MutexGuard<'_, Sessions> {
-        self.sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.sessions)
     }
 
     /// The newest idle session whose tasks run on `shard`: a stream relayed on another shard

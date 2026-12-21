@@ -2,6 +2,7 @@
 //! `check --fetch`. The servers, their store and their downloads are the subscriptions' module's,
 //! kept by the instance that runs.
 
+use ours_api::lock;
 use ours_mod_subscriptions::config::Subscription;
 
 /// What the binary loads its configurations with: the subscriptions of the instance it runs,
@@ -12,11 +13,7 @@ static HELD: std::sync::Mutex<Option<std::sync::Arc<ours_mod_subscriptions::runt
 
 #[cfg(feature = "subscriptions")]
 fn held() -> std::sync::Arc<ours_mod_subscriptions::runtime::Manager> {
-    std::sync::Arc::clone(
-        HELD.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_or_insert_default(),
-    )
+    std::sync::Arc::clone(lock(&HELD).get_or_insert_default())
 }
 
 /// Has loads read what the subscriptions of `instance` hold, which takes over what was read
@@ -25,7 +22,7 @@ pub fn attach(instance: &ours_kernel::Instance) {
     #[cfg(feature = "subscriptions")]
     if let Some(manager) = instance.service::<ours_mod_subscriptions::runtime::Manager>() {
         manager.adopt(&held());
-        *HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(manager);
+        *lock(&HELD) = Some(manager);
     }
     #[cfg(not(feature = "subscriptions"))]
     let _ = instance;

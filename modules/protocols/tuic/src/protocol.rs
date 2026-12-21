@@ -1,13 +1,10 @@
 //! What goes on the wire (`sing-quic/tuic`, protocol version 5): commands, addresses and UDP
 //! messages, and putting fragmented messages back together.
 
-use std::borrow::Cow;
 use std::io;
-use std::time::Instant;
 
 use ours_api::Destination;
 use ours_wire::addr::{Error, Variant};
-use ours_wire::frag::{self, Fragment};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub const VERSION: u8 = 5;
@@ -73,156 +70,87 @@ pub fn address_error(error: Error) -> io::Error {
     }
 }
 
-/// A UDP packet or a fragment of one. Only the first fragment carries the destination.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Message {
-    pub session: u16,
-    pub packet: u16,
-    pub fragments: u8,
-    pub fragment: u8,
-    pub destination: Option<Destination>,
-    pub data: Vec<u8>,
-}
+pub use ours_quic::udp::Message;
 
-impl Message {
-    /// Version and command, session, packet, fragment count and index, length and address.
-    fn header_size(&self) -> usize {
-        10 + Destination::written_len_optional(self.destination.as_ref(), Variant::TUIC)
-    }
+/// A UDP message with its version and command: only the first fragment carries the
+/// destination.
+pub struct Codec;
 
-    /// The message with its version and command.
-    pub fn encode(&self) -> io::Result<Vec<u8>> {
-        let length = u16::try_from(self.data.len())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "packet too large"))?;
-        let mut bytes = Vec::with_capacity(self.header_size() + self.data.len());
+impl ours_quic::udp::Codec for Codec {
+    const MAX_PACKET: usize = u16::MAX as usize;
+
+    fn encode(message: &Message<&[u8]>) -> io::Result<Vec<u8>> {
+        let destination = message
+            .destination
+            .as_ref()
+            .filter(|_| message.fragment == 0);
+        let mut bytes = Vec::with_capacity(
+            10 + Destination::written_len_optional(destination, Variant::TUIC) + message.data.len(),
+        );
         bytes.extend_from_slice(&[VERSION, PACKET]);
-        bytes.extend_from_slice(&self.session.to_be_bytes());
-        bytes.extend_from_slice(&self.packet.to_be_bytes());
-        bytes.push(self.fragments);
-        bytes.push(self.fragment);
-        bytes.extend_from_slice(&length.to_be_bytes());
-        Destination::write_optional(self.destination.as_ref(), Variant::TUIC, &mut bytes)
+        bytes.extend_from_slice(&(message.session as u16).to_be_bytes());
+        bytes.extend_from_slice(&message.packet.to_be_bytes());
+        bytes.push(message.fragments);
+        bytes.push(message.fragment);
+        bytes.extend_from_slice(&(message.data.len() as u16).to_be_bytes());
+        Destination::write_optional(destination, Variant::TUIC, &mut bytes)
             .map_err(address_error)?;
-        bytes.extend_from_slice(&self.data);
+        bytes.extend_from_slice(message.data);
         Ok(bytes)
     }
 
-    /// A datagram's message past its version and command: the length must be what is left.
-    pub fn decode(bytes: &[u8]) -> io::Result<Message> {
-        let header = bytes
-            .get(..8)
-            .ok_or_else(|| invalid("truncated UDP message"))?;
-        let (destination, used) = Destination::read_optional(Variant::TUIC, &bytes[8..])
-            .map_err(address_error)?
-            .ok_or_else(|| invalid("truncated address"))?;
-        let data = &bytes[8 + used..];
-        if data.len() != usize::from(u16::from_be_bytes([header[6], header[7]])) {
-            return Err(io::ErrorKind::UnexpectedEof.into());
+    fn decode(datagram: &[u8]) -> io::Result<Option<Message>> {
+        match datagram.get(..2) {
+            Some([VERSION, PACKET]) => decode(&datagram[2..]).map(Some),
+            Some([VERSION, HEARTBEAT]) => Ok(None),
+            _ => Err(invalid("unknown message")),
         }
-        Ok(Message {
-            session: u16::from_be_bytes([header[0], header[1]]),
-            packet: u16::from_be_bytes([header[2], header[3]]),
-            fragments: header[4],
-            fragment: header[5],
-            destination,
-            data: data.to_vec(),
-        })
-    }
-
-    /// A stream's message past its version and command.
-    pub async fn read<R: AsyncRead + Unpin>(stream: &mut R) -> io::Result<Message> {
-        let mut header = [0; 8];
-        stream.read_exact(&mut header).await?;
-        let destination =
-            Destination::read_optional_from(Variant::TUIC, stream, address_error).await?;
-        let mut data = vec![0; usize::from(u16::from_be_bytes([header[6], header[7]]))];
-        stream.read_exact(&mut data).await?;
-        Ok(Message {
-            session: u16::from_be_bytes([header[0], header[1]]),
-            packet: u16::from_be_bytes([header[2], header[3]]),
-            fragments: header[4],
-            fragment: header[5],
-            destination,
-            data,
-        })
-    }
-
-    /// This message as messages of at most `limit` bytes each (`fragUDPMessage`): itself when
-    /// it fits or when no data fits beside the header.
-    pub fn split(self, limit: usize) -> Vec<Message> {
-        if let Some(fragments) = self.fragments(limit) {
-            return fragments.collect();
-        }
-        vec![self]
-    }
-
-    /// Borrows an intact message and builds fragments only as the sender needs them.
-    pub(crate) fn datagrams(&self, limit: usize) -> impl Iterator<Item = Cow<'_, Self>> {
-        let fragments = self.fragments(limit);
-        let whole = fragments.is_none().then_some(self);
-        whole
-            .into_iter()
-            .map(Cow::Borrowed)
-            .chain(fragments.into_iter().flatten().map(Cow::Owned))
-    }
-
-    fn fragments(&self, limit: usize) -> Option<impl Iterator<Item = Self> + '_> {
-        let pieces = frag::pieces(&self.data, self.header_size(), limit)?;
-        Some(pieces.enumerate().map(move |(at, piece)| Message {
-            session: self.session,
-            packet: self.packet,
-            fragments: piece.count,
-            fragment: piece.index,
-            destination: if at == 0 {
-                self.destination.clone()
-            } else {
-                None
-            },
-            data: piece.data.to_vec(),
-        }))
     }
 }
 
-/// Puts fragments back together, by session and packet. A packet whose fragments stop
-/// arriving is forgotten.
-pub struct Defragger(frag::Defragger<(u16, u16), Option<Destination>>);
-
-impl Default for Defragger {
-    fn default() -> Self {
-        Defragger(frag::Defragger::new(frag::TUIC))
+/// A datagram's message past its version and command: the length must be what is left.
+pub fn decode(bytes: &[u8]) -> io::Result<Message> {
+    let header = bytes
+        .get(..8)
+        .ok_or_else(|| invalid("truncated UDP message"))?;
+    let (destination, used) = Destination::read_optional(Variant::TUIC, &bytes[8..])
+        .map_err(address_error)?
+        .ok_or_else(|| invalid("truncated address"))?;
+    let data = &bytes[8 + used..];
+    if data.len() != usize::from(u16::from_be_bytes([header[6], header[7]])) {
+        return Err(io::ErrorKind::UnexpectedEof.into());
     }
+    Ok(Message {
+        session: u32::from(u16::from_be_bytes([header[0], header[1]])),
+        packet: u16::from_be_bytes([header[2], header[3]]),
+        fragments: header[4],
+        fragment: header[5],
+        destination,
+        data: data.to_vec(),
+    })
 }
 
-impl Defragger {
-    /// The packet `message` completes, if it does.
-    pub fn feed(&mut self, message: Message) -> Option<Message> {
-        if message.fragments <= 1 {
-            return Some(message);
-        }
-        let (session, packet) = (message.session, message.packet);
-        let (destination, data) = self.0.feed(
-            Instant::now(),
-            (session, packet),
-            Fragment {
-                index: message.fragment,
-                count: message.fragments,
-                meta: message.destination,
-                data: message.data,
-            },
-        )?;
-        Some(Message {
-            session,
-            packet,
-            fragments: 1,
-            fragment: 0,
-            destination,
-            data,
-        })
-    }
+/// A stream's message past its version and command.
+pub async fn read<R: AsyncRead + Unpin>(stream: &mut R) -> io::Result<Message> {
+    let mut header = [0; 8];
+    stream.read_exact(&mut header).await?;
+    let destination = Destination::read_optional_from(Variant::TUIC, stream, address_error).await?;
+    let mut data = vec![0; usize::from(u16::from_be_bytes([header[6], header[7]]))];
+    stream.read_exact(&mut data).await?;
+    Ok(Message {
+        session: u32::from(u16::from_be_bytes([header[0], header[1]])),
+        packet: u16::from_be_bytes([header[2], header[3]]),
+        fragments: header[4],
+        fragment: header[5],
+        destination,
+        data,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use ours_quic::udp::{Codec as _, Defragger, split};
+
     use super::*;
 
     fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -242,15 +170,19 @@ mod tests {
             fragments: 3,
             fragment: 1,
             destination: Some(Destination::Domain("example.com".into(), 53)),
-            data: b"payload".to_vec(),
+            data: &b"payload"[..],
         };
-        let encoded = message.encode().unwrap();
+        let encoded = Codec::encode(&Message {
+            fragment: 0,
+            ..message
+        })
+        .unwrap();
         let mut defragger = Defragger::default();
         ours_testkit::hostile_inputs(&encoded[2..], |bytes| {
-            if let Ok(message) = Message::decode(bytes) {
+            if let Ok(message) = decode(bytes) {
                 defragger.feed(message);
             }
-            let _ = block_on(Message::read(&mut &bytes[..]));
+            let _ = block_on(read(&mut &bytes[..]));
         });
         for destination in [
             Destination::Socket("[2001:db8::1]:443".parse().unwrap()),
@@ -326,17 +258,21 @@ mod tests {
             destination: Some(Destination::Domain("example.com".into(), 53)),
             data: (0..3000u32).map(|i| i as u8).collect(),
         };
-        let encoded = message.encode().unwrap();
-        assert_eq!(Message::decode(&encoded[2..]).unwrap(), message);
-        assert_eq!(Message::read(&mut &encoded[2..]).await.unwrap(), message);
-        assert!(Message::decode(&encoded[2..encoded.len() - 1]).is_err());
-        let mut fragments = message.clone().split(1197);
+        let encoded = split::<Codec>(&message, 4096).unwrap();
+        assert_eq!(encoded.len(), 1);
+        let encoded = &encoded[0];
+        assert_eq!(Codec::decode(encoded).unwrap(), Some(message.clone()));
+        assert_eq!(read(&mut &encoded[2..]).await.unwrap(), message);
+        assert!(decode(&encoded[2..encoded.len() - 1]).is_err());
+        let mut fragments: Vec<Message> = split::<Codec>(&message, 1197)
+            .unwrap()
+            .iter()
+            .map(|fragment| {
+                assert!(fragment.len() <= 1197);
+                Codec::decode(fragment).unwrap().unwrap()
+            })
+            .collect();
         assert_eq!(fragments.len(), 3);
-        assert!(
-            fragments
-                .iter()
-                .all(|fragment| fragment.encode().unwrap().len() <= 1197)
-        );
         assert!(
             fragments[1..]
                 .iter()
@@ -346,9 +282,8 @@ mod tests {
         let mut defragger = Defragger::default();
         let mut whole = None;
         for fragment in fragments {
-            whole = defragger.feed(Message::decode(&fragment.encode().unwrap()[2..]).unwrap());
+            whole = defragger.feed(fragment);
         }
         assert_eq!(whole.unwrap(), message);
-        assert_eq!(message.clone().split(4096), [message]);
     }
 }

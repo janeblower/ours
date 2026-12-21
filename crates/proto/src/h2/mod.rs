@@ -4,6 +4,7 @@ pub mod keepalive;
 pub mod tunnel;
 use crate::http1::{self, Prefixed, bad};
 use getrandom::SysRng;
+use ours_api::lock;
 use ours_api::{BoxFuture, Stream};
 use ours_transport_api::{
     ClientTransport, Connection, Driver, Incoming, Request, ServerTransport, Setup,
@@ -474,13 +475,7 @@ impl Client {
     ) -> io::Result<Option<Connection>> {
         let mode = self.options.session_mode;
         let key = (mode == SessionMode::PerShard).then(|| std::thread::current().id());
-        let slot = Arc::clone(
-            self.sessions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entry(key)
-                .or_default(),
-        );
+        let slot = Arc::clone(lock(&self.sessions).entry(key).or_default());
         let mut pooled = slot.lock().await;
         let most = if mode == SessionMode::PerStream {
             1

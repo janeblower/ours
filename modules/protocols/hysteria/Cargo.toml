@@ -20,7 +20,7 @@ ours-quic.workspace = true
 ours-proto = { workspace = true, features = ["users"] }
 ours-quinn-ext.workspace = true
 ours-tls-options.workspace = true
-ours-wire = { workspace = true, features = ["addr", "frag"] }
+ours-wire = { workspace = true, features = ["addr"] }
 tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }
 

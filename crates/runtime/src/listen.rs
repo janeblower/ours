@@ -2,6 +2,7 @@
 //! from the inbound it replaces on a reload, the accept loop and the tasks `close` stops. Policy
 //! that applies to every accepted connection belongs in [`accept`], so no protocol has to repeat it.
 
+use ours_api::lock;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::future::Future;
@@ -226,9 +227,7 @@ fn handshake_limit(name: &Arc<str>, max: usize) -> Arc<Semaphore> {
     /// Each inbound's limit and the semaphore that keeps it, while one of its loops holds it.
     type Limits = HashMap<Arc<str>, (usize, Weak<Semaphore>)>;
     static LIMITS: LazyLock<Mutex<Limits>> = LazyLock::new(Default::default);
-    let mut limits = LIMITS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut limits = lock(&LIMITS);
     limits.retain(|_, (_, limit)| limit.strong_count() > 0);
     if let Some((kept, limit)) = limits.get(name)
         && *kept == max
@@ -300,9 +299,7 @@ pub fn refused(name: &str, source: SocketAddr, error: &dyn std::fmt::Display) {
         .rsplit_once('[')
         .map_or(name, |(_, tag)| tag.trim_end_matches(']'));
     ours_metrics::add("inbound_refused", tag, 1);
-    let mut refused = REFUSED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut refused = lock(&REFUSED);
     let since = match refused.get_mut(name) {
         Some((logged, since)) if logged.elapsed() < EVERY => return *since += 1,
         Some((_, since)) => *since,
@@ -345,20 +342,12 @@ pub struct Tasks(Mutex<Vec<JoinHandle<()>>>);
 impl Tasks {
     pub fn spawn<T: Future<Output = ()> + Send + 'static>(&self, task: T) {
         let task = ours_api::task::spawn(task);
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(task);
+        lock(&self.0).push(task);
     }
 
     /// Stops them all; resolves once they are gone, and with them the sockets they held.
     pub fn close(&self) -> BoxFuture<'static, ()> {
-        let tasks: Vec<_> = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain(..)
-            .collect();
+        let tasks: Vec<_> = lock(&self.0).drain(..).collect();
         tasks.iter().for_each(JoinHandle::abort);
         Box::pin(async move {
             for task in tasks {

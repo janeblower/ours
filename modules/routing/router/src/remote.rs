@@ -2,6 +2,7 @@
 //! outbound when they start, unless the cache file or `initial_path` holds them, then again every
 //! `update_interval`, asking the server whether they changed since by their ETag.
 
+use ours_api::lock;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -102,19 +103,13 @@ impl Remote {
     }
 
     fn cache(&self) -> Option<Arc<dyn Cache>> {
-        self.cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        lock(&self.cache).clone()
     }
 
     /// Saves the rules in `cache` from now on; a reload that changed the cache file has the
     /// saved rules move there.
     pub fn attach_cache(&self, tag: &str, cache: Option<&Arc<dyn Cache>>) {
-        let mut current = self
-            .cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut current = lock(&self.cache);
         if current.as_ref().map(|c| Arc::as_ptr(c).cast::<()>())
             == cache.map(|c| Arc::as_ptr(c).cast::<()>())
         {
@@ -143,10 +138,7 @@ impl Remote {
                 match Content::load(&saved.content, &self.format, &self.foreign) {
                     Ok(content) => {
                         self.loaded(&saved.content);
-                        *self
-                            .etag
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = saved.etag;
+                        *lock(&self.etag) = saved.etag;
                         return Ok((content, Some(saved.updated)));
                     }
                     Err(error) => warn!("restore cached rule-set, will refetch: {error}"),
@@ -176,11 +168,7 @@ impl Remote {
     /// Downloads the rules; `None` when they have not changed.
     pub async fn fetch(&self, tag: &str, client: &Client) -> Result<Option<Content>, String> {
         debug!("updating rule-set {tag} from URL: {}", self.url);
-        let etag = self
-            .etag
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let etag = lock(&self.etag).clone();
         let headers: &[(&str, &str)] = if etag.is_empty() {
             &[]
         } else {
@@ -222,10 +210,7 @@ impl Remote {
             self.loaded(&response.body);
             Some(content)
         };
-        let mut etag = self
-            .etag
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut etag = lock(&self.etag);
         if let Some(header) = response.header("Etag").filter(|etag| !etag.is_empty()) {
             *etag = header.to_string();
         }
@@ -250,17 +235,11 @@ impl Remote {
     }
 
     fn digest(&self) -> Option<u64> {
-        *self
-            .digest
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *lock(&self.digest)
     }
 
     fn loaded(&self, rules: &[u8]) {
-        *self
-            .digest
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(hash(rules));
+        *lock(&self.digest) = Some(hash(rules));
     }
 }
 

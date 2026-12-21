@@ -15,13 +15,13 @@ use ours_api::shard::Handover;
 use ours_api::{
     BoxFuture, Destination, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity,
 };
-use ours_quic::server::{Listen, Running};
-use ours_quic::{Connection, Endpoint, RecvStream, SendStream};
-use ours_quinn_ext::{BiStream, Obfs};
+use ours_quic::server::{Listen, Server};
+use ours_quic::udp::{self, Sessions};
+use ours_quic::{Connection, RecvStream, SendStream};
+use ours_quinn_ext::BiStream;
 use tracing::{debug, error, info};
 
-use crate::protocol::{self, ClientHello, Message, ServerHello};
-use crate::udp::{Flow, Sessions};
+use crate::protocol::{self, ClientHello, Codec, ServerHello};
 use crate::{HANDSHAKE_TIMEOUT, PROTOCOL_TIMEOUT};
 
 const TYPE: &str = "hysteria";
@@ -53,12 +53,8 @@ struct Settings {
 }
 
 pub struct HysteriaInbound {
-    id: ComponentId,
-    listen: Listen,
-    config: ours_quic::ServerConfig,
-    obfs: Option<Arc<dyn Obfs>>,
+    server: Server,
     settings: Arc<Settings>,
-    running: Running,
 }
 
 pub fn build(
@@ -87,30 +83,34 @@ pub fn build(
         max_streams: options.max_conn_client,
         disable_mtu_discovery: options.disable_mtu_discovery,
     };
+    let config = tls.config(crate::transport(
+        &options.quic,
+        legacy,
+        true,
+        &ours_quic::window_budget(services),
+    )?)?;
+    let udp_timeout = listen.udp_timeout;
     Ok(Arc::new(HysteriaInbound {
-        id: ComponentId::new(ComponentKind::Inbound, tag),
-        config: tls.config(crate::transport(
-            &options.quic,
-            legacy,
-            true,
-            &ours_quic::window_budget(services),
-        )?)?,
-        obfs: crate::obfs(&options.obfs),
+        server: Server::new(
+            ComponentId::new(ComponentKind::Inbound, tag),
+            format!("inbound/{TYPE}[{tag}]"),
+            listen,
+            config,
+            crate::obfs(&options.obfs),
+        ),
         settings: Arc::new(Settings {
             tag: tag.into(),
             users: Users::new(users_of(options)),
             send_bps,
             receive_bps,
-            udp_timeout: listen.udp_timeout,
+            udp_timeout,
         }),
-        listen,
-        running: Running::default(),
     }))
 }
 
 impl Inbound for HysteriaInbound {
     fn socket_identity(&self) -> Option<SocketIdentity> {
-        self.listen.identity.clone()
+        self.server.socket_identity()
     }
 
     fn networks(&self) -> ours_api::Networks {
@@ -118,7 +118,7 @@ impl Inbound for HysteriaInbound {
     }
 
     fn udp_listener_fragmentation(&self) -> Option<bool> {
-        Some(self.listen.socket.udp_fragment)
+        self.server.udp_listener_fragmentation()
     }
 
     fn start(
@@ -127,23 +127,31 @@ impl Inbound for HysteriaInbound {
         shard: &ShardInfo,
         sockets: &Handover,
     ) -> io::Result<()> {
-        let udp = self.listen.bind(&self.id, shard, sockets)?;
-        if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: udp server started at {}",
-                self.settings.tag,
-                udp.local_addr()?
-            );
-        }
-        let endpoint = ours_quic::listen(udp, self.config.clone(), self.obfs.clone())?;
-        let task = ours_api::task::spawn(accept(
-            endpoint.clone(),
-            self.listen.socket.max_handshakes,
-            Arc::clone(&self.settings),
-            ours_api::detour::detour(dispatcher, &self.listen.detour),
-        ));
-        self.running.push(endpoint, task);
-        Ok(())
+        let settings = Arc::clone(&self.settings);
+        self.server.start(
+            dispatcher,
+            shard,
+            sockets,
+            HANDSHAKE_TIMEOUT,
+            move |connection, source, dispatcher| {
+                let settings = Arc::clone(&settings);
+                async move {
+                    let (tag, flows) = (Arc::clone(&settings.tag), Sessions::new(false));
+                    let session = Session {
+                        connection,
+                        source,
+                        settings,
+                        dispatcher,
+                        flows: flows.clone(),
+                        next_flow: AtomicU32::new(0),
+                    };
+                    if let Err(error) = session.serve().await {
+                        debug!("inbound/{TYPE}[{tag}]: connection from {source} failed: {error}");
+                    }
+                    flows.clear();
+                }
+            },
+        )
     }
 
     /// Users change without touching the socket: connections greeted after the reload are
@@ -155,42 +163,8 @@ impl Inbound for HysteriaInbound {
     }
 
     fn close(&self) -> BoxFuture<'static, ()> {
-        self.running.close()
+        self.server.close()
     }
-}
-
-async fn accept(
-    endpoint: Endpoint,
-    max_handshakes: Option<usize>,
-    settings: Arc<Settings>,
-    dispatcher: Arc<dyn Dispatch>,
-) {
-    let name = format!("inbound/{TYPE}[{}]", settings.tag);
-    ours_quic::accept(
-        endpoint,
-        name,
-        HANDSHAKE_TIMEOUT,
-        max_handshakes,
-        move |connection, source| {
-            let (settings, dispatcher) = (Arc::clone(&settings), Arc::clone(&dispatcher));
-            async move {
-                let (tag, flows) = (Arc::clone(&settings.tag), Sessions::default());
-                let session = Session {
-                    connection,
-                    source,
-                    settings,
-                    dispatcher,
-                    flows: flows.clone(),
-                    next_flow: AtomicU32::new(0),
-                };
-                if let Err(error) = session.serve().await {
-                    debug!("inbound/{TYPE}[{tag}]: connection from {source} failed: {error}");
-                }
-                flows.clear();
-            }
-        },
-    )
-    .await;
 }
 
 struct Session {
@@ -340,7 +314,7 @@ impl Session {
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
         send.write_all(&protocol::response(true, id, "")).await?;
-        let flow = Flow::new(
+        let flow = crate::udp::flow(
             self.connection.clone(),
             self.flows.clone(),
             id,
@@ -362,19 +336,12 @@ impl Session {
     }
 
     async fn datagrams(self: Arc<Self>) {
-        while let Ok(datagram) = self.connection.read_datagram().await {
-            match Message::decode(&datagram) {
-                Ok(message) => self.flows.deliver(message),
-                Err(error) => {
-                    debug!(
-                        "inbound/{TYPE}[{}]: decode UDP message: {error}",
-                        self.settings.tag
-                    );
-                    self.connection.close(0u32.into(), b"");
-                    break;
-                }
-            }
+        let delivered = |message| drop(self.flows.deliver(message));
+        if let Err(error) = udp::receive::<Codec>(&self.connection, &self.flows, delivered).await {
+            debug!(
+                "inbound/{TYPE}[{}]: decode UDP message: {error}",
+                self.settings.tag
+            );
         }
-        self.flows.clear();
     }
 }

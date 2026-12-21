@@ -11,6 +11,7 @@
 //! a table of the process, so the new endpoint takes the running interface over and changes only
 //! what differs, and the previous one leaves it be when it closes.
 
+use ours_api::lock;
 use std::collections::HashMap;
 use std::io;
 use std::net::IpAddr;
@@ -108,9 +109,7 @@ struct Links {
 static LINKS: Mutex<Option<Links>> = Mutex::new(None);
 
 fn links() -> MutexGuard<'static, Option<Links>> {
-    LINKS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    lock(&LINKS)
 }
 
 /// An endpoint's hold on its interface; the last one released deletes it.

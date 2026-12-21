@@ -2,6 +2,7 @@
 //! them, and the reload that moves it to another configuration.
 
 use crate::plan::PlanBetween;
+use ours_api::lock;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -230,12 +231,7 @@ impl Instance {
         }
         // As sing-box starts its services after DNS and before the inbounds: an NTP server may be
         // a domain, and the clock is right before anything that depends on it opens.
-        let pending = std::mem::take(
-            &mut *self
-                .pending
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        );
+        let pending = std::mem::take(&mut *lock(&self.pending));
         for stage in pending {
             runtime.shards()[0].enter(|| stage.commit());
         }

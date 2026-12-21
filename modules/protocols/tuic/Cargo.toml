@@ -16,7 +16,7 @@ ours-codec.workspace = true
 ours-json.workspace = true
 bytes.workspace = true
 ours-api.workspace = true
-ours-wire = { workspace = true, features = ["addr", "frag", "uuid"] }
+ours-wire = { workspace = true, features = ["addr", "uuid"] }
 ours-bufpool.workspace = true
 ours-uot.workspace = true
 ours-quic.workspace = true

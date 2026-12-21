@@ -26,7 +26,9 @@ ours-net-sys.workspace = true
 ours-quinn-ext.workspace = true
 ours-tls13 = { workspace = true, features = ["implementation"] }
 ours-tls-options.workspace = true
+ours-wire = { workspace = true, features = ["frag"] }
 tokio.workspace = true
+tracing = { workspace = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread"] }

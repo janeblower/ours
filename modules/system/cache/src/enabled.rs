@@ -237,11 +237,7 @@ impl CacheFile {
             _flusher: flusher,
         });
         if let Some(journal) = built.preferences.journal.get() {
-            built
-                .journals
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(Arc::downgrade(journal));
+            ours_api::lock(&built.journals).push(Arc::downgrade(journal));
         } else {
             let owner: Arc<dyn Snapshot> = Arc::clone(&built.preferences) as _;
             if let Some(journal) = built.open_journal(
@@ -285,10 +281,7 @@ impl CacheFile {
             Ok(journal) => {
                 journal.set_snapshot(move || owner.upgrade().map(|owner| owner.snapshot()));
                 let journal = Arc::new(Written(journal));
-                let mut journals = self
-                    .journals
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut journals = ours_api::lock(&self.journals);
                 journals.retain(|journal| journal.strong_count() > 0);
                 journals.push(Arc::downgrade(&journal));
                 Some(journal)
@@ -385,9 +378,7 @@ impl Cache for CacheFile {
 }
 
 fn live(journals: &Mutex<Vec<Weak<Written>>>) -> Vec<Arc<Written>> {
-    journals
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    ours_api::lock(journals)
         .iter()
         .filter_map(Weak::upgrade)
         .collect()

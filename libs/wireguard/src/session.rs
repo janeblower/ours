@@ -1,6 +1,7 @@
 //! A session's keys in use: sealing and opening transport messages in place, counters and the
 //! replay window.
 
+use crate::lock;
 use ours_atomic64::AtomicU64;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -133,10 +134,7 @@ impl Keypair {
 
     /// Whether `counter` is new to this session; marks it seen.
     pub fn accept(&self, counter: u64) -> bool {
-        self.window
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .accept(counter)
+        lock(&self.window).accept(counter)
     }
 }
 

@@ -1,5 +1,6 @@
 //! Opt-in, bounded diagnostics. No payloads or protocol secrets are collected.
 use ours_api::Metadata;
+use ours_api::lock;
 use ours_api::route::Traced;
 use ours_atomic64::AtomicU64;
 use std::{
@@ -55,7 +56,7 @@ pub struct Monitor {
 }
 impl Monitor {
     pub fn register(&self, metadata: Arc<Metadata>) {
-        let mut records = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = lock(&self.records);
         if records.active.len() >= ACTIVE {
             self.omitted.fetch_add(1, Ordering::Relaxed);
             return;
@@ -77,7 +78,7 @@ impl Monitor {
         );
     }
     pub fn update(&self, id: usize, f: impl FnOnce(&mut Sample)) {
-        let mut records = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = lock(&self.records);
         let budget = records.trace_bytes;
         if let Some(record) = records.active.get_mut(&id) {
             let old = trace_bytes(&record.trace);
@@ -91,15 +92,13 @@ impl Monitor {
         }
     }
     pub fn counters(&self, id: usize) -> Option<Arc<Counters>> {
-        self.records
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        lock(&self.records)
             .active
             .get(&id)
             .map(|s| Arc::clone(&s.up))
     }
     pub fn finish(&self, id: usize) {
-        let mut records = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = lock(&self.records);
         if let Some(mut record) = records.active.remove(&id) {
             records.finished.0 += record.up.up.load(Ordering::Relaxed);
             records.finished.1 += record.up.down.load(Ordering::Relaxed);
@@ -118,7 +117,7 @@ impl Monitor {
     }
     /// The connections a snapshot holds, and the bytes up and down of every tracked one so far.
     pub fn summary(&self) -> (usize, u64, u64) {
-        let records = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        let records = lock(&self.records);
         let (mut up, mut down) = records.finished;
         for sample in records.active.values() {
             up += sample.up.up.load(Ordering::Relaxed);
@@ -127,7 +126,7 @@ impl Monitor {
         (records.active.len() + records.history.len(), up, down)
     }
     pub fn snapshot(&self) -> Vec<Sample> {
-        let records = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        let records = lock(&self.records);
         let mut samples: Vec<_> = records
             .active
             .values()
@@ -226,14 +225,7 @@ mod tests {
             monitor.update(id, |s| s.trace = vec![step.clone(); TRACE_LIMIT]);
         }
         assert!(monitor.snapshot().iter().any(|s| s.trace_truncated));
-        assert!(
-            monitor
-                .records
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .trace_bytes
-                <= TRACE_BYTES
-        );
+        assert!(lock(&monitor.records).trace_bytes <= TRACE_BYTES);
         for id in 0..200 {
             monitor.finish(id);
         }
@@ -241,14 +233,7 @@ mod tests {
             monitor.register(metadata(id));
             monitor.finish(id);
         }
-        assert_eq!(
-            monitor
-                .records
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .trace_bytes,
-            0
-        );
+        assert_eq!(lock(&monitor.records).trace_bytes, 0);
         monitor.register(metadata(1000));
         monitor.update(1000, |s| s.trace = vec![step]);
         assert_eq!(

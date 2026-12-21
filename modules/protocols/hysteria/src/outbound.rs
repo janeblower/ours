@@ -9,12 +9,13 @@ use std::time::Duration;
 
 use crate::options::HysteriaOutboundOptions;
 use ours_api::{BoxFuture, Context, Destination, Metadata, Network, Outbound, PacketConn, Stream};
+use ours_quic::pool::{Pool, Pooled};
+use ours_quic::udp::{self, Sessions};
 use ours_quic::{Connection, Endpoint, SendStream, TransportConfig};
 use ours_quinn_ext::{BiStream, Obfs};
 use tracing::debug;
 
-use crate::protocol::{self, ClientHello, Message, ServerHello};
-use crate::udp::{Flow, Sessions};
+use crate::protocol::{self, ClientHello, Codec, ServerHello};
 use crate::{HANDSHAKE_TIMEOUT, PROTOCOL_TIMEOUT};
 
 struct Session {
@@ -23,11 +24,22 @@ struct Session {
     /// The stream the hellos went on, which the connection keeps open.
     _control: SendStream,
     flows: Sessions,
+    load: ours_quic::Load,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         self.connection.close(0u32.into(), b"");
+    }
+}
+
+impl Pooled for Session {
+    fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    fn load(&self) -> &ours_quic::Load {
+        &self.load
     }
 }
 
@@ -45,7 +57,7 @@ pub struct HysteriaOutbound {
     receive_bps: u64,
     tcp: bool,
     udp: bool,
-    session: tokio::sync::Mutex<Option<Arc<Session>>>,
+    session: Pool<Session>,
 }
 
 pub fn build(
@@ -118,32 +130,11 @@ pub fn build(
         receive_bps,
         tcp: networks.contains(&"tcp"),
         udp: networks.contains(&"udp"),
-        session: tokio::sync::Mutex::new(None),
+        session: Pool::shared(HANDSHAKE_TIMEOUT),
     }))
 }
 
 impl HysteriaOutbound {
-    /// The connection every stream shares, dialed and greeted if there is none alive.
-    async fn session(&self, metadata: &Metadata) -> io::Result<Arc<Session>> {
-        let mut current = self.session.lock().await;
-        if let Some(session) = current
-            .as_ref()
-            .filter(|session| session.connection.close_reason().is_none())
-        {
-            return Ok(Arc::clone(session));
-        }
-        *current = None;
-        let session = Arc::new(
-            tokio::time::timeout(HANDSHAKE_TIMEOUT, self.connect(metadata))
-                .await
-                .map_err(|_| {
-                    io::Error::new(io::ErrorKind::TimedOut, "QUIC handshake: timed out")
-                })??,
-        );
-        *current = Some(Arc::clone(&session));
-        Ok(session)
-    }
-
     async fn connect(&self, metadata: &Metadata) -> io::Result<Session> {
         let to_server = metadata.to_server(Network::Udp, &self.server);
         let dialed = ours_quic::dial(&*self.dialer, &to_server, self.obfs.clone()).await?;
@@ -195,32 +186,24 @@ impl HysteriaOutbound {
         }
         ours_quinn_ext::congestion::set_rate(&connection, hello.receive_bps.min(self.send_bps));
 
-        let flows = Sessions::default();
+        let flows = Sessions::new(false);
         if self.udp {
-            ours_api::task::spawn(receive_datagrams(connection.clone(), flows.clone()));
+            let (connection, flows) = (connection.clone(), flows.clone());
+            ours_api::task::spawn(async move {
+                let delivered = |message| drop(flows.deliver(message));
+                if let Err(error) = udp::receive::<Codec>(&connection, &flows, delivered).await {
+                    debug!("hysteria: decode UDP message: {error}");
+                }
+            });
         }
         Ok(Session {
             _endpoint: endpoint,
             connection,
             _control: control,
             flows,
+            load: ours_quic::Load::default(),
         })
     }
-}
-
-/// Gives each datagram to its flow until the connection ends, then ends the flows.
-async fn receive_datagrams(connection: Connection, flows: Sessions) {
-    while let Ok(datagram) = connection.read_datagram().await {
-        match Message::decode(&datagram) {
-            Ok(message) => flows.deliver(message),
-            Err(error) => {
-                debug!("hysteria: decode UDP message: {error}");
-                connection.close(0u32.into(), b"");
-                break;
-            }
-        }
-    }
-    flows.clear();
 }
 
 impl Outbound for HysteriaOutbound {
@@ -253,7 +236,7 @@ impl Outbound for HysteriaOutbound {
             if !self.tcp {
                 return Err(ours_api::Network::Tcp.unsupported());
             }
-            let session = self.session(metadata).await?;
+            let (session, _) = self.session.get(self.connect(metadata)).await?;
             let (mut send, mut receive) = session
                 .connection
                 .open_bi()
@@ -274,7 +257,7 @@ impl Outbound for HysteriaOutbound {
             if !self.udp {
                 return Err(ours_api::Network::Udp.unsupported());
             }
-            let session = self.session(metadata).await?;
+            let (session, _) = self.session.get(self.connect(metadata)).await?;
             if session.connection.max_datagram_size().is_none() {
                 return Err(io::Error::other("UDP disabled by server"));
             }
@@ -286,7 +269,7 @@ impl Outbound for HysteriaOutbound {
             send.write_all(&protocol::request(true, &metadata.destination))
                 .await?;
             let id = protocol::read_response(&mut receive).await?;
-            Ok(Box::new(Flow::new(
+            Ok(Box::new(crate::udp::flow(
                 session.connection.clone(),
                 session.flows.clone(),
                 id,

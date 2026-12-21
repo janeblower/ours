@@ -15,8 +15,9 @@ use ours_api::shard::Handover;
 use ours_api::{
     BoxFuture, Destination, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity,
 };
-use ours_quic::server::{Listen, Running};
-use ours_quic::{Connection, Endpoint, RecvStream};
+use ours_quic::server::{Listen, Server};
+use ours_quic::udp::{self, Sessions};
+use ours_quic::{Connection, RecvStream};
 use ours_quinn_ext::BiStream;
 use ours_uot as uot;
 use ours_wire::addr::Variant;
@@ -24,8 +25,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 use tracing::{debug, error, info};
 
-use crate::protocol::{self, Message};
-use crate::udp::{Flow, Sessions};
+use crate::protocol::{self, Codec, Message};
 use crate::{HANDSHAKE_TIMEOUT, HEARTBEAT};
 
 const TYPE: &str = "tuic";
@@ -58,11 +58,8 @@ struct Settings {
 }
 
 pub struct TUICInbound {
-    id: ComponentId,
-    listen: Listen,
-    config: ours_quic::ServerConfig,
+    server: Server,
     settings: Arc<Settings>,
-    running: Running,
 }
 
 pub fn build(
@@ -80,29 +77,34 @@ pub fn build(
     if !options.zero_rtt_handshake {
         tls = tls.without_early_data();
     }
+    let config = tls.config(crate::transport(
+        &options.congestion_control,
+        &options.quic,
+        true,
+        &ours_quic::window_budget(services),
+    )?)?;
+    let udp_timeout = listen.udp_timeout;
     Ok(Arc::new(TUICInbound {
-        id: ComponentId::new(ComponentKind::Inbound, tag),
-        config: tls.config(crate::transport(
-            &options.congestion_control,
-            &options.quic,
-            true,
-            &ours_quic::window_budget(services),
-        )?)?,
+        server: Server::new(
+            ComponentId::new(ComponentKind::Inbound, tag),
+            format!("inbound/{TYPE}[{tag}]"),
+            listen,
+            config,
+            None,
+        ),
         settings: Arc::new(Settings {
             tag: tag.into(),
             users: Users::new(users_of(options)?),
             auth_timeout: crate::duration(options.auth_timeout).unwrap_or(AUTH_TIMEOUT),
             heartbeat: crate::duration(options.heartbeat).unwrap_or(HEARTBEAT),
-            udp_timeout: listen.udp_timeout,
+            udp_timeout,
         }),
-        listen,
-        running: Running::default(),
     }))
 }
 
 impl Inbound for TUICInbound {
     fn socket_identity(&self) -> Option<SocketIdentity> {
-        self.listen.identity.clone()
+        self.server.socket_identity()
     }
 
     fn networks(&self) -> ours_api::Networks {
@@ -110,7 +112,7 @@ impl Inbound for TUICInbound {
     }
 
     fn udp_listener_fragmentation(&self) -> Option<bool> {
-        Some(self.listen.socket.udp_fragment)
+        self.server.udp_listener_fragmentation()
     }
 
     fn start(
@@ -119,23 +121,28 @@ impl Inbound for TUICInbound {
         shard: &ShardInfo,
         sockets: &Handover,
     ) -> io::Result<()> {
-        let udp = self.listen.bind(&self.id, shard, sockets)?;
-        if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: udp server started at {}",
-                self.settings.tag,
-                udp.local_addr()?
-            );
-        }
-        let endpoint = ours_quic::listen(udp, self.config.clone(), None)?;
-        let task = ours_api::task::spawn(accept(
-            endpoint.clone(),
-            self.listen.socket.max_handshakes,
-            Arc::clone(&self.settings),
-            ours_api::detour::detour(dispatcher, &self.listen.detour),
-        ));
-        self.running.push(endpoint, task);
-        Ok(())
+        let settings = Arc::clone(&self.settings);
+        self.server.start(
+            dispatcher,
+            shard,
+            sockets,
+            HANDSHAKE_TIMEOUT,
+            move |connection, source, dispatcher| {
+                let settings = Arc::clone(&settings);
+                async move {
+                    let (auth, _) = watch::channel(None);
+                    let session = Arc::new(Session {
+                        connection,
+                        source,
+                        settings,
+                        dispatcher,
+                        flows: Sessions::new(true),
+                        auth,
+                    });
+                    session.serve().await;
+                }
+            },
+        )
     }
 
     /// Users change without touching the socket: connections that authenticate after the reload
@@ -153,39 +160,8 @@ impl Inbound for TUICInbound {
     }
 
     fn close(&self) -> BoxFuture<'static, ()> {
-        self.running.close()
+        self.server.close()
     }
-}
-
-async fn accept(
-    endpoint: Endpoint,
-    max_handshakes: Option<usize>,
-    settings: Arc<Settings>,
-    dispatcher: Arc<dyn Dispatch>,
-) {
-    let name = format!("inbound/{TYPE}[{}]", settings.tag);
-    ours_quic::accept(
-        endpoint,
-        name,
-        HANDSHAKE_TIMEOUT,
-        max_handshakes,
-        move |connection, source| {
-            let (settings, dispatcher) = (Arc::clone(&settings), Arc::clone(&dispatcher));
-            async move {
-                let (auth, _) = watch::channel(None);
-                let session = Arc::new(Session {
-                    connection,
-                    source,
-                    settings,
-                    dispatcher,
-                    flows: Sessions::default(),
-                    auth,
-                });
-                session.serve().await;
-            }
-        },
-    )
-    .await;
 }
 
 /// A client's connection.
@@ -379,14 +355,14 @@ impl Session {
             }
             protocol::PACKET => {
                 let user = self.user().await?;
-                let message = Message::read(&mut stream).await?;
+                let message = protocol::read(&mut stream).await?;
                 self.packet(message, true, &user);
                 Ok(())
             }
             protocol::DISSOCIATE => {
                 self.user().await?;
                 let session = AsyncReadExt::read_u16(&mut stream).await?;
-                self.flows.remove(session);
+                self.flows.remove(u32::from(session));
                 Ok(())
             }
             command => Err(io::Error::new(
@@ -398,28 +374,10 @@ impl Session {
 
     async fn datagrams(self: Arc<Self>) {
         let Ok(user) = self.user().await else { return };
-        while let Ok(datagram) = self.connection.read_datagram().await {
-            match datagram.get(..2) {
-                Some([protocol::VERSION, protocol::PACKET]) => {
-                    match Message::decode(&datagram[2..]) {
-                        Ok(message) => self.packet(message, false, &user),
-                        Err(error) => {
-                            self.fail(&error);
-                            break;
-                        }
-                    }
-                }
-                Some([protocol::VERSION, protocol::HEARTBEAT]) => {}
-                _ => {
-                    self.fail(&io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "unknown message",
-                    ));
-                    break;
-                }
-            }
+        let opened = |message| self.packet(message, false, &user);
+        if let Err(error) = udp::receive::<Codec>(&self.connection, &self.flows, opened).await {
+            self.fail(&error);
         }
-        self.flows.clear();
     }
 
     /// Gives a packet to its flow, opening one for a session not seen before. The flow answers
@@ -431,14 +389,14 @@ impl Session {
         let Some(destination) = message.destination.clone() else {
             return;
         };
-        let mut flow = Flow::new(
+        let flow = crate::udp::flow(
             self.connection.clone(),
             self.flows.clone(),
-            message.session,
+            message.session as u16,
             over_stream,
             false,
         );
-        flow.first(message);
+        let _ = self.flows.deliver(message);
         let tag = &self.settings.tag;
         match user.is_empty() {
             true => info!("inbound/{TYPE}[{tag}]: inbound packet connection to {destination}"),

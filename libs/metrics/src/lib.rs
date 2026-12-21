@@ -9,7 +9,7 @@ use ours_atomic64::AtomicU64;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// What is counted: the key it is counted under, the metric it is shown as, the label the
 /// counted name goes in and the labels it adds, and its help.
@@ -113,9 +113,9 @@ struct Local(Arc<Mutex<Table>>);
 
 impl Drop for Local {
     fn drop(&mut self) {
-        let mut tables = TABLES.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut tables = lock(&TABLES);
         tables.0.retain(|table| !Arc::ptr_eq(table, &self.0));
-        let ended = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        let ended = std::mem::take(&mut *lock(&self.0));
         for (key, counted) in ended {
             let kept = tables.1.entry(key).or_default();
             for (name, value) in counted {
@@ -128,7 +128,7 @@ impl Drop for Local {
 thread_local! {
     static LOCAL: Local = {
         let table = Arc::new(Mutex::new(Table::new()));
-        TABLES.lock().unwrap_or_else(PoisonError::into_inner).0.push(Arc::clone(&table));
+        lock(&TABLES).0.push(Arc::clone(&table));
         Local(table)
     };
 }
@@ -153,7 +153,7 @@ pub fn add(key: &'static str, name: &str, value: u64) {
         return;
     }
     let _ = LOCAL.try_with(|local| {
-        let mut table = local.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut table = lock(&local.0);
         let counted = table.entry(key).or_default();
         match counted.get_mut(name) {
             Some(counted) => *counted += value,
@@ -168,7 +168,7 @@ pub fn add(key: &'static str, name: &str, value: u64) {
 pub fn render(live: u64) -> String {
     let mut sums: BTreeMap<(&'static str, Box<str>), u64> = BTreeMap::new();
     {
-        let tables = TABLES.lock().unwrap_or_else(PoisonError::into_inner);
+        let tables = lock(&TABLES);
         let mut add = |table: &Table| {
             for (key, counted) in table {
                 for (name, value) in counted {
@@ -178,7 +178,7 @@ pub fn render(live: u64) -> String {
         };
         add(&tables.1);
         for table in &tables.0 {
-            add(&table.lock().unwrap_or_else(PoisonError::into_inner));
+            add(&lock(table));
         }
     }
     let mut text = String::new();
@@ -225,6 +225,13 @@ fn escape(value: &str) -> String {
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
+}
+
+/// Locks `mutex`, taking the data of a holder that panicked: nothing here leaves it torn.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

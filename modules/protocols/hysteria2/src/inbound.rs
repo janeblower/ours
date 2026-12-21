@@ -12,14 +12,14 @@ use crate::options::Hysteria2InboundOptions;
 use ours_api::component::{ComponentId, ComponentKind};
 use ours_api::shard::Handover;
 use ours_api::{BoxFuture, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity};
-use ours_quic::server::{Listen, Running};
-use ours_quic::{Connection, Endpoint, RecvStream, SendStream};
-use ours_quinn_ext::{BiStream, Obfs, h3, varint};
+use ours_quic::server::{Listen, Server};
+use ours_quic::udp::{self, Flow, Sessions};
+use ours_quic::{Connection, RecvStream, SendStream};
+use ours_quinn_ext::{BiStream, h3, varint};
 use tracing::{debug, error, info};
 
 use crate::masquerade::Masquerade;
-use crate::protocol::{self, Message};
-use crate::udp::{Flow, Sessions};
+use crate::protocol::{self, Codec};
 use crate::{HANDSHAKE_TIMEOUT, MBPS};
 
 const TYPE: &str = "hysteria2";
@@ -51,12 +51,8 @@ struct Settings {
 }
 
 pub struct Hysteria2Inbound {
-    id: ComponentId,
-    listen: Listen,
-    config: ours_quic::ServerConfig,
-    obfs: Option<Arc<dyn Obfs>>,
+    server: Server,
     settings: Arc<Settings>,
-    running: Running,
 }
 
 pub fn build(
@@ -65,7 +61,7 @@ pub fn build(
     blocks: &ours_api::config::Blocks,
     services: &ours_api::Services,
 ) -> Result<Arc<dyn Inbound>, String> {
-    let listen = ours_quic::server::Listen::new(&options.listen, services)?;
+    let listen = Listen::new(&options.listen, services)?;
     if options.realm.is_some() {
         return Err("realm: not implemented".to_string());
     }
@@ -74,19 +70,25 @@ pub fn build(
         .filter(|tls| tls.enabled)
         .ok_or("a `tls` block is required")?;
     let tls = ours_quic::tls::Factory::of(services)?.server(tls_options, &["h3"])?;
+    let config = tls.config(crate::transport(
+        &options.quic,
+        true,
+        &options.bbr_profile,
+        options
+            .brutal_debug
+            .then(|| format!("inbound/{TYPE}[{tag}]"))
+            .as_deref(),
+        &ours_quic::window_budget(services),
+    )?)?;
+    let udp_timeout = listen.udp_timeout;
     Ok(Arc::new(Hysteria2Inbound {
-        id: ComponentId::new(ComponentKind::Inbound, tag),
-        config: tls.config(crate::transport(
-            &options.quic,
-            true,
-            &options.bbr_profile,
-            options
-                .brutal_debug
-                .then(|| format!("inbound/{TYPE}[{tag}]"))
-                .as_deref(),
-            &ours_quic::window_budget(services),
-        )?)?,
-        obfs: crate::obfs(options.obfs.as_ref())?,
+        server: Server::new(
+            ComponentId::new(ComponentKind::Inbound, tag),
+            format!("inbound/{TYPE}[{tag}]"),
+            listen,
+            config,
+            crate::obfs(options.obfs.as_ref())?,
+        ),
         settings: Arc::new(Settings {
             tag: tag.into(),
             users: Users::new(users_of(options)),
@@ -95,16 +97,14 @@ pub fn build(
             ignore_client_bandwidth: options.ignore_client_bandwidth,
             masquerade: Masquerade::new(options, services)?,
             clock: ours_config::options::clock(services),
-            udp_timeout: listen.udp_timeout,
+            udp_timeout,
         }),
-        listen,
-        running: Running::default(),
     }))
 }
 
 impl Inbound for Hysteria2Inbound {
     fn socket_identity(&self) -> Option<SocketIdentity> {
-        self.listen.identity.clone()
+        self.server.socket_identity()
     }
 
     fn networks(&self) -> ours_api::Networks {
@@ -112,7 +112,7 @@ impl Inbound for Hysteria2Inbound {
     }
 
     fn udp_listener_fragmentation(&self) -> Option<bool> {
-        Some(self.listen.socket.udp_fragment)
+        self.server.udp_listener_fragmentation()
     }
 
     fn start(
@@ -121,23 +121,25 @@ impl Inbound for Hysteria2Inbound {
         shard: &ShardInfo,
         sockets: &Handover,
     ) -> io::Result<()> {
-        let udp = self.listen.bind(&self.id, shard, sockets)?;
-        if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: udp server started at {}",
-                self.settings.tag,
-                udp.local_addr()?
-            );
-        }
-        let endpoint = ours_quic::listen(udp, self.config.clone(), self.obfs.clone())?;
-        let task = ours_api::task::spawn(accept(
-            endpoint.clone(),
-            self.listen.socket.max_handshakes,
-            Arc::clone(&self.settings),
-            ours_api::detour::detour(dispatcher, &self.listen.detour),
-        ));
-        self.running.push(endpoint, task);
-        Ok(())
+        let settings = Arc::clone(&self.settings);
+        self.server.start(
+            dispatcher,
+            shard,
+            sockets,
+            HANDSHAKE_TIMEOUT,
+            move |connection, source, dispatcher| {
+                let settings = Arc::clone(&settings);
+                async move {
+                    if let Err(error) = serve(&connection, source, &settings, &dispatcher).await {
+                        debug!(
+                            "inbound/{TYPE}[{}]: connection from {source} closed: {error}",
+                            settings.tag
+                        );
+                    }
+                    connection.close(0u32.into(), b"");
+                }
+            },
+        )
     }
 
     /// Users change without touching the socket: connections that authenticate after the reload
@@ -149,36 +151,8 @@ impl Inbound for Hysteria2Inbound {
     }
 
     fn close(&self) -> BoxFuture<'static, ()> {
-        self.running.close()
+        self.server.close()
     }
-}
-
-async fn accept(
-    endpoint: Endpoint,
-    max_handshakes: Option<usize>,
-    settings: Arc<Settings>,
-    dispatcher: Arc<dyn Dispatch>,
-) {
-    let name = format!("inbound/{TYPE}[{}]", settings.tag);
-    ours_quic::accept(
-        endpoint,
-        name,
-        HANDSHAKE_TIMEOUT,
-        max_handshakes,
-        move |connection, source| {
-            let (settings, dispatcher) = (Arc::clone(&settings), Arc::clone(&dispatcher));
-            async move {
-                if let Err(error) = serve(&connection, source, &settings, &dispatcher).await {
-                    debug!(
-                        "inbound/{TYPE}[{}]: connection from {source} closed: {error}",
-                        settings.tag
-                    );
-                }
-                connection.close(0u32.into(), b"");
-            }
-        },
-    )
-    .await;
 }
 
 async fn serve(
@@ -424,26 +398,15 @@ async fn datagrams(
     settings: Arc<Settings>,
     dispatcher: Arc<dyn Dispatch>,
 ) {
-    let flows = Sessions::default();
-    while let Ok(datagram) = connection.read_datagram().await {
-        let message = match Message::decode(&datagram) {
-            Ok(message) => message,
-            Err(error) => {
-                debug!(
-                    "inbound/{TYPE}[{}]: decode UDP message: {error}",
-                    settings.tag
-                );
-                connection.close(0u32.into(), b"");
-                break;
-            }
+    let flows = Sessions::new(true);
+    let opened = |message| {
+        let Some(message) = flows.deliver(message) else {
+            return;
         };
-        let Err(message) = flows.deliver(message) else {
-            continue;
+        let Some(destination) = message.destination.clone() else {
+            return;
         };
-        let Ok(destination) = protocol::destination(&message.destination) else {
-            continue;
-        };
-        let flow = Flow::new(connection.clone(), flows.clone(), message.session);
+        let flow = Flow::<Codec>::new(connection.clone(), flows.clone(), message.session, false);
         let _ = flows.deliver(message);
         match user.is_empty() {
             true => info!(
@@ -460,6 +423,11 @@ async fn datagrams(
             metadata(&settings, &user, Network::Udp, source, destination),
             settings.udp_timeout,
         );
+    };
+    if let Err(error) = udp::receive::<Codec>(&connection, &flows, opened).await {
+        debug!(
+            "inbound/{TYPE}[{}]: decode UDP message: {error}",
+            settings.tag
+        );
     }
-    flows.clear();
 }

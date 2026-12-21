@@ -12,6 +12,7 @@ pub use namespace::{
     DefaultNetworkNamespaceOptions, NetworkNamespace, UnshareNetworkNamespaceOptions,
 };
 
+use ours_api::{read, write};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Weak};
@@ -149,10 +150,7 @@ impl Dialer {
     /// instance has built them, and again on reload, so a detour tag always means the outbound
     /// of the configuration in force.
     pub fn set_table(&self, table: &Arc<DialTable>) {
-        *self
-            .table
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::downgrade(table);
+        *write(&self.table) = Arc::downgrade(table);
     }
 
     pub fn host_cell(&self) -> &ours_api::host::HostCell {
@@ -167,17 +165,12 @@ impl Dialer {
         if self.options.detour.is_empty() {
             return Ok(None);
         }
-        let table = self
-            .table
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .upgrade()
-            .ok_or_else(|| {
-                io::Error::other(format!(
-                    "outbound detour `{}`: the outbound table is not installed",
-                    self.options.detour
-                ))
-            })?;
+        let table = read(&self.table).upgrade().ok_or_else(|| {
+            io::Error::other(format!(
+                "outbound detour `{}`: the outbound table is not installed",
+                self.options.detour
+            ))
+        })?;
         table.get(&self.options.detour).map(Some).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,

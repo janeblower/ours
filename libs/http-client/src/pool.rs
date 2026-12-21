@@ -10,6 +10,7 @@
 //! Closing an idle connection is this crate's own addition — x/net never does it — but it is what
 //! keeps an abandoned pool from holding a socket.
 
+use crate::lock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -55,9 +56,7 @@ impl Reads {
 type SharedReads = Arc<Mutex<Reads>>;
 
 fn reads(shared: &SharedReads) -> std::sync::MutexGuard<'_, Reads> {
-    shared
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    lock(shared)
 }
 
 /// One HTTP/2 connection and what keeps it running.
@@ -92,11 +91,7 @@ impl Conn {
     }
 
     pub fn sender(&self) -> Result<SendRequest, Error> {
-        self.sender
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-            .ok_or_else(closed)
+        lock(&self.sender).clone().ok_or_else(closed)
     }
 
     /// Waits until the server's `MAX_CONCURRENT_STREAMS` allows another stream.
@@ -123,16 +118,10 @@ impl Conn {
     }
 
     fn goaway_reason(&self) -> Option<Reason> {
-        let sender = self
-            .sender
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        let sender = lock(&self.sender)
             .as_ref()
             .and_then(SendRequest::goaway_reason);
-        sender.or(*self
-            .goaway
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()))
+        sender.or(*lock(&self.goaway))
     }
 
     /// What a failure on this connection means to the caller: a server that sent GOAWAY with
@@ -147,10 +136,7 @@ impl Conn {
     /// Counts a stream as open until the returned slot is dropped, unless the connection closed
     /// first: a request that loses the race opens another connection instead of using a dead one.
     pub fn try_slot(self: &Arc<Self>) -> Option<Slot> {
-        let _gate = self
-            .gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _gate = lock(&self.gate);
         if self.is_closed() {
             return None;
         }
@@ -181,15 +167,9 @@ impl Conn {
     /// one as it gets: no new streams, and the socket closes when the last one ends.
     fn retire(self: &Arc<Self>) {
         {
-            let _gate = self
-                .gate
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _gate = lock(&self.gate);
             self.closed.store(true, Ordering::Release);
-            self.sender
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
+            lock(&self.sender).take();
             self.close_streams();
         }
         // Out of the gate: waking a waiter must not run its continuation under the lock.
@@ -218,18 +198,12 @@ impl Conn {
     /// Closes the connection only if no stream is open, under the gate [`Conn::try_slot`] takes:
     /// a request that took the connection first is not cut.
     fn close_if_idle(&self) -> bool {
-        let _gate = self
-            .gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _gate = lock(&self.gate);
         if self.closed.load(Ordering::Acquire) || self.streams.load(Ordering::Acquire) != 0 {
             return false;
         }
         self.closed.store(true, Ordering::Release);
-        self.sender
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        lock(&self.sender).take();
         self.close_streams();
         self.abort_task();
         true
@@ -237,15 +211,9 @@ impl Conn {
 
     /// Closes the connection, cutting the streams still open.
     fn close(&self) {
-        let _gate = self
-            .gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _gate = lock(&self.gate);
         self.closed.store(true, Ordering::Release);
-        self.sender
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        lock(&self.sender).take();
         self.close_streams();
         self.abort_task();
     }
@@ -259,11 +227,7 @@ impl Conn {
     }
 
     fn abort_task(&self) {
-        let task = self
-            .task
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let task = lock(&self.task).take();
         if let Some(task) = task {
             task.abort();
         }
@@ -332,10 +296,7 @@ impl Pool {
         }
         let conn = self.connect().await?;
         let existing = {
-            let mut current = self
-                .current
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut current = lock(&self.current);
             match current.as_ref().filter(|existing| !existing.is_closed()) {
                 // Another request opened one first; use that one and let this go.
                 Some(existing) => Some(Arc::clone(existing)),
@@ -361,10 +322,7 @@ impl Pool {
     }
 
     fn take_existing(&self) -> Option<(Arc<Conn>, Slot)> {
-        let mut current = self
-            .current
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut current = lock(&self.current);
         let conn = current.as_ref()?;
         if conn.is_closed() {
             current.take();
@@ -425,17 +383,11 @@ impl Pool {
             let _outcome = connection.await;
             if let Some(conn) = driven.upgrade() {
                 let reason = conn.goaway_reason();
-                *conn
-                    .goaway
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = reason;
+                *lock(&conn.goaway) = reason;
                 conn.close();
             }
         });
-        *conn
-            .task
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(task);
+        *lock(&conn.task) = Some(task);
         start_idle(Arc::downgrade(&conn));
         Ok(conn)
     }
@@ -443,20 +395,14 @@ impl Pool {
     /// Whether the pool's connection closed, so the client may drop its entry. A pool that has
     /// not dialled yet is not closed.
     pub fn is_closed(&self) -> bool {
-        self.current
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.current)
             .as_ref()
             .is_some_and(|conn| conn.is_closed())
     }
 
     /// Forgets the connection without cutting it: its streams, if any, read on to their end.
     pub fn retire(&self) {
-        let conn = self
-            .current
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let conn = lock(&self.current).take();
         if let Some(conn) = conn {
             conn.retire();
         }

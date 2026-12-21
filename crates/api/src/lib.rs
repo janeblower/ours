@@ -49,5 +49,5 @@ pub use network::{NetworkOptions, Selection};
 pub use plan::{Change, Plan};
 pub use services::Services;
 pub use session::{Destination, Learned, Metadata, Network, Override, Process};
-pub use shard::{Handover, ShardInfo, lock};
+pub use shard::{Handover, ShardInfo, lock, read, write};
 pub use stream::{PacketConn, Stream};

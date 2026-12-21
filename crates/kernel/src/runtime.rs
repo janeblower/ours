@@ -10,6 +10,7 @@
 //! packet processing and relaying on one core; but without several NIC queues or RPS everything
 //! arrives on one CPU, and so would land on one shard.
 
+use ours_api::lock;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
@@ -265,20 +266,14 @@ impl Runtime {
     }
 
     pub fn layout(&self) -> Layout {
-        self.layout
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        lock(&self.layout).clone()
     }
 
     /// Moves the running shards onto the CPUs of `layout`. Their number is fixed at start: a
     /// different one is reported, to take effect after a restart.
     pub fn apply(&self, layout: &Layout) -> Vec<String> {
         let mut warnings = Vec::new();
-        let mut current = self
-            .layout
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut current = lock(&self.layout);
         if layout.shards != current.shards {
             warnings.push(format!(
                 "runtime.shards: {} running, {} configured: restart to change it",
@@ -354,10 +349,7 @@ fn monitor(
         let now = Instant::now();
         let elapsed = now - last;
         last = now;
-        let layout = layout
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let layout = lock(layout).clone();
         let pinned = layout.affinity == CpuAffinity::Pin && !layout.cpus.is_empty();
         if pinned && let Some(cores) = &mut cores {
             cores.sample();

@@ -1,6 +1,7 @@
 //! A connection: the state its streams share, and the driver that does its I/O.
 use crate::fields::{self, Fields, Kind};
 use crate::frame::{self, HEADER_LEN, Head, Reason, Settings};
+use crate::lock;
 use crate::{Error, hpack};
 use bytes::{Buf as _, Bytes, BytesMut};
 use ours_bufpool::{Buf, BufPool, RecordRoom};
@@ -268,9 +269,7 @@ pub(crate) struct Shared {
 
 impl Shared {
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.state)
     }
 }
 

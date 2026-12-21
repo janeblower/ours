@@ -1,9 +1,10 @@
 //! The frames a smux or yamux session sends: its streams queue them, one task writes them out
 //! in batches, so a stream does not wait for the connection between frames.
 
+use ours_api::lock;
 use std::collections::VecDeque;
 use std::io::{self, IoSlice};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
 use bytes::Bytes;
@@ -84,7 +85,7 @@ pub(crate) struct Outbox {
 
 impl Outbox {
     fn lock(&self) -> MutexGuard<'_, Queue> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.queue)
     }
 
     /// Queues `frame` however much waits already, as control frames go; its number, `None`

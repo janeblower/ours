@@ -4,22 +4,22 @@
 //! each dialed again once it is gone.
 
 use ours_config::dial::DialerContext;
-use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::thread::ThreadId;
 use std::time::Duration;
 
 use crate::options::TUICOutboundOptions;
 use ours_api::{BoxFuture, Context, Destination, Metadata, Network, Outbound, PacketConn, Stream};
+use ours_quic::pool::{Pool, Pooled};
+use ours_quic::udp::{self as quic_udp, Sessions};
 use ours_quic::{Connection, Endpoint, TransportConfig};
 use ours_quinn_ext::BiStream;
 use ours_uot as uot;
 use tracing::debug;
 
-use crate::protocol::{self, Message};
-use crate::udp::{self, Flow, Sessions};
+use crate::protocol::{self, Codec};
+use crate::udp;
 use crate::{HANDSHAKE_TIMEOUT, HEARTBEAT};
 
 struct Session {
@@ -33,6 +33,16 @@ struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.connection.close(0u32.into(), b"");
+    }
+}
+
+impl Pooled for Session {
+    fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    fn load(&self) -> &ours_quic::Load {
+        &self.load
     }
 }
 
@@ -59,9 +69,7 @@ pub struct TUICOutbound {
     heartbeat: Duration,
     tcp: bool,
     udp: bool,
-    /// One connection per runtime thread: quinn drives a connection on the thread that opened it,
-    /// so a single shared one caps every stream at one core.
-    sessions: tokio::sync::Mutex<HashMap<(ThreadId, usize), Arc<Session>>>,
+    sessions: Pool<Session>,
 }
 
 pub fn build(
@@ -112,43 +120,11 @@ pub fn build(
         heartbeat: crate::duration(options.heartbeat).unwrap_or(HEARTBEAT),
         tcp: networks.contains(&"tcp"),
         udp: networks.contains(&"udp"),
-        sessions: tokio::sync::Mutex::new(HashMap::new()),
+        sessions: Pool::per_thread(HANDSHAKE_TIMEOUT),
     }))
 }
 
 impl TUICOutbound {
-    /// The one of this thread's connections with the fewest streams, dialed and authenticated if
-    /// it is not alive, with a stream counted on it.
-    async fn session(&self, metadata: &Metadata) -> io::Result<(Arc<Session>, ours_quic::Held)> {
-        let thread = std::thread::current().id();
-        let mut sessions = self.sessions.lock().await;
-        let alive = |slot: usize| {
-            sessions
-                .get(&(thread, slot))
-                .filter(|session| session.connection.close_reason().is_none())
-        };
-        // A connection to dial costs a handshake, so an idle one that is alive comes first.
-        let slot = (0..ours_quic::CONNECTIONS_PER_THREAD)
-            .min_by_key(|&slot| {
-                alive(slot).map_or((0, true), |session| (session.load.streams(), false))
-            })
-            .unwrap_or(0);
-        if let Some(session) = alive(slot) {
-            return Ok((Arc::clone(session), session.load.hold()));
-        }
-        sessions.remove(&(thread, slot));
-        let session = Arc::new(
-            tokio::time::timeout(HANDSHAKE_TIMEOUT, self.connect(metadata))
-                .await
-                .map_err(|_| {
-                    io::Error::new(io::ErrorKind::TimedOut, "QUIC handshake: timed out")
-                })??,
-        );
-        sessions.insert((thread, slot), Arc::clone(&session));
-        let held = session.load.hold();
-        Ok((session, held))
-    }
-
     async fn connect(&self, metadata: &Metadata) -> io::Result<Session> {
         let to_server = metadata.to_server(Network::Udp, &self.server);
         let dialed = ours_quic::dial(&*self.dialer, &to_server, None).await?;
@@ -176,7 +152,7 @@ impl TUICOutbound {
             }
         });
         ours_api::task::spawn(heartbeat(connection.clone(), self.heartbeat));
-        let flows = Sessions::default();
+        let flows = Sessions::new(false);
         if self.udp && self.relay != Relay::Stream {
             ours_api::task::spawn(receive_datagrams(connection.clone(), flows.clone()));
             ours_api::task::spawn(receive_streams(connection.clone(), flows.clone()));
@@ -195,7 +171,7 @@ impl TUICOutbound {
         metadata: &Metadata,
         destination: &Destination,
     ) -> io::Result<(BiStream, ours_quic::Held)> {
-        let (session, held) = self.session(metadata).await?;
+        let (session, held) = self.sessions.get(self.connect(metadata)).await?;
         let (mut send, receive) = session
             .connection
             .open_bi()
@@ -242,25 +218,10 @@ pub(crate) async fn heartbeat(connection: Connection, interval: Duration) {
 
 /// Gives each datagram's packet to its flow until the connection ends, then ends the flows.
 async fn receive_datagrams(connection: Connection, flows: Sessions) {
-    while let Ok(datagram) = connection.read_datagram().await {
-        let message = match datagram.get(..2) {
-            Some([protocol::VERSION, protocol::PACKET]) => Message::decode(&datagram[2..]),
-            Some([protocol::VERSION, protocol::HEARTBEAT]) => continue,
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unknown message",
-            )),
-        };
-        match message {
-            Ok(message) => drop(flows.deliver(message)),
-            Err(error) => {
-                debug!("tuic: handle message: {error}");
-                connection.close(0u32.into(), b"");
-                break;
-            }
-        }
+    let delivered = |message| drop(flows.deliver(message));
+    if let Err(error) = quic_udp::receive::<Codec>(&connection, &flows, delivered).await {
+        debug!("tuic: handle message: {error}");
     }
-    flows.clear();
 }
 
 /// Gives the packet of each unidirectional stream to its flow.
@@ -333,9 +294,9 @@ impl Outbound for TUICOutbound {
                 .await?;
                 return Ok(Box::new(uot::PacketStream::new(stream)) as Box<dyn PacketConn>);
             }
-            let (session, _) = self.session(metadata).await?;
+            let (session, _) = self.sessions.get(self.connect(metadata)).await?;
             let flow = session.next_flow.fetch_add(1, Ordering::Relaxed);
-            Ok(Box::new(Flow::new(
+            Ok(Box::new(udp::flow(
                 session.connection.clone(),
                 session.flows.clone(),
                 flow,

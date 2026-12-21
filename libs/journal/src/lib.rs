@@ -6,3 +6,10 @@ pub mod journal;
 
 pub use codec::{Decoder, Encoder};
 pub use journal::{Journal, Kind};
+
+/// Locks `mutex`, taking the data of a holder that panicked: nothing here leaves it torn.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

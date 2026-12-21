@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+ours-quic = { path = "../../../../crates/quic" }
 ours-mod-hysteria2 = { path = ".." }
 tokio = { version = "1.54", features = ["rt", "io-util"] }
 ours-quinn-ext = { path = "../../../../libs/quinn-ext" }

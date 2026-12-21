@@ -10,6 +10,7 @@ pub mod route;
 pub mod settings;
 mod stack;
 
+use ours_api::lock;
 use ours_atomic64::AtomicU64;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -52,9 +53,7 @@ enum Slot {
 /// must keep the first one's close from deleting what it now holds.
 fn owners() -> MutexGuard<'static, Vec<(Slot, u64)>> {
     static OWNERS: Mutex<Vec<(Slot, u64)>> = Mutex::new(Vec::new());
-    OWNERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    lock(&OWNERS)
 }
 
 fn claim(slot: Slot, id: u64) {
@@ -203,9 +202,7 @@ pub fn build(
 
 impl Tun {
     fn running(&self) -> MutexGuard<'_, Running> {
-        self.running
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.running)
     }
 
     fn label(&self) -> String {
@@ -375,11 +372,7 @@ impl Tun {
         }
         running.owner = false;
         if let Some(redirect) = running.redirect.take() {
-            redirect
-                .routes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove();
+            lock(&redirect.routes).remove();
             if give_up(Slot::Table, self.id) {
                 let _ = redirect::delete_table();
                 if redirect.openwrt
@@ -426,10 +419,7 @@ async fn watch(
             Err(error) => warn!("{label}: read the host's addresses: {error}"),
         }
         let name = plan.name.clone();
-        let result = routes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .reconcile(&name, v4, v6);
+        let result = lock(&routes).reconcile(&name, v4, v6);
         if let Err(error) = result {
             warn!("{label}: update the redirect routes: {error}");
         }

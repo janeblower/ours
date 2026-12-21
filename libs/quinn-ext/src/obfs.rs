@@ -1,6 +1,7 @@
 //! UDP sockets for quinn when the plain one will not do: datagrams under a protocol's
 //! obfuscation, and a server port that changes.
 
+use crate::lock;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
@@ -283,10 +284,7 @@ impl Gecko {
         total: u8,
         payload: &[u8],
     ) -> Option<Vec<u8>> {
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pending = lock(&self.pending);
         let now = Instant::now();
         if now.saturating_duration_since(pending.swept) >= GECKO_TTL / 2 {
             pending.sweep(now);
@@ -832,14 +830,7 @@ mod tests {
                 "round {round}: the joined packet differs"
             );
         }
-        assert!(
-            gecko
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .messages
-                .is_empty()
-        );
+        assert!(lock(&gecko.pending).messages.is_empty());
     }
 
     #[test]
@@ -858,14 +849,6 @@ mod tests {
             let datagrams = sealed(&gecko, &packet);
             assert!(opened(&gecko, &datagrams[0]).is_none());
         }
-        assert_eq!(
-            gecko
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .messages
-                .len(),
-            GECKO_MAX_PER_SOURCE
-        );
+        assert_eq!(lock(&gecko.pending).messages.len(), GECKO_MAX_PER_SOURCE);
     }
 }

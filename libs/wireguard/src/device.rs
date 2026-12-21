@@ -1,11 +1,12 @@
 //! A WireGuard interface without its I/O: peers, handshakes, the sessions they derive, the index
 //! table and the timers of the whitepaper's section 6, as wireguard-go runs them.
 
+use crate::{lock, read, write};
 use ours_atomic64::AtomicU64;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use arc_swap::ArcSwapOption;
@@ -135,12 +136,6 @@ struct PeerState {
     jar: Jar,
     staged: VecDeque<Vec<u8>>,
     sent_last_minute: bool,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Peer {
@@ -357,12 +352,7 @@ impl Device {
 
     /// The peer and session a transport message is addressed to.
     pub fn transport(&self, index: u32) -> Option<(Arc<Peer>, Arc<Keypair>)> {
-        match self
-            .indices
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&index)?
-        {
+        match read(&self.indices).get(&index)? {
             Slot::Keypair(peer, keypair) => {
                 Some((Arc::clone(&self.peers[*peer]), Arc::clone(keypair)))
             }
@@ -371,10 +361,7 @@ impl Device {
     }
 
     fn register(&self, slot: impl FnOnce(u32) -> Slot) -> u32 {
-        let mut indices = self
-            .indices
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut indices = write(&self.indices);
         loop {
             let index = noise::random_index();
             if let std::collections::hash_map::Entry::Vacant(entry) = indices.entry(index) {
@@ -385,10 +372,7 @@ impl Device {
     }
 
     fn unregister(&self, index: u32) {
-        self.indices
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&index);
+        write(&self.indices).remove(&index);
     }
 
     fn drop_keypair(&self, keypair: Option<Arc<Keypair>>) {
@@ -478,12 +462,7 @@ impl Device {
                     return Handled::default();
                 };
                 let receiver = cookie_receiver(reply);
-                let peer = match self
-                    .indices
-                    .read()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .get(&receiver)
-                {
+                let peer = match read(&self.indices).get(&receiver) {
                     Some(Slot::Handshake(peer)) => *peer,
                     _ => return Handled::default(),
                 };
@@ -567,10 +546,7 @@ impl Device {
         let keypair = Arc::new(Keypair::new(&session));
         let derived = Some((id, session.algorithm));
         {
-            let mut indices = self
-                .indices
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut indices = write(&self.indices);
             indices.remove(&reserved);
             if indices.contains_key(&keypair.local_index) {
                 return Handled::default();
@@ -601,12 +577,7 @@ impl Device {
             return Handled::default();
         };
         let receiver = noise::response_receiver(message);
-        let id = match self
-            .indices
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&receiver)
-        {
+        let id = match read(&self.indices).get(&receiver) {
             Some(Slot::Handshake(peer)) => *peer,
             _ => return Handled::default(),
         };
@@ -633,10 +604,7 @@ impl Device {
         state.sent_last_minute = false;
         let keypair = Arc::new(Keypair::new(&session));
         let derived = Some((id, session.algorithm));
-        self.indices
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(receiver, Slot::Keypair(id, Arc::clone(&keypair)));
+        write(&self.indices).insert(receiver, Slot::Keypair(id, Arc::clone(&keypair)));
         let (dropped, previous) = match state.next.take() {
             Some(next) => (state.current.take(), Some(next)),
             None => (None, state.current.take()),
@@ -1182,13 +1150,7 @@ mod tests {
                 b"back"
             );
         }
-        assert!(
-            one.indices
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .len()
-                <= 3
-        );
+        assert!(read(&one.indices).len() <= 3);
     }
 
     #[cfg(feature = "ciphers")]
