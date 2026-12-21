@@ -160,7 +160,7 @@ impl Server {
     ) -> io::Result<ServerStream<TcpStream>> {
         match self.own_accept(tcp, (tx, rx)).await? {
             (TcpTls::Own(stream), server_name) => Ok(ServerStream::Own(stream, server_name)),
-            (TcpTls::Other(_), _) => unreachable!("kernel TLS is TLS 1.3"),
+            (TcpTls::Other(..), _) => unreachable!("kernel TLS is TLS 1.3"),
         }
     }
 
@@ -240,7 +240,8 @@ impl Server {
                         .server_name()
                         .unwrap_or_default()
                         .to_string();
-                    return Ok((TcpTls::Other(Box::new(stream)), server_name));
+                    let alpn = stream.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+                    return Ok((TcpTls::Other(Box::new(stream), alpn), server_name));
                 }
                 crate::ktls::server_own(stream, &self.secrets).await?
             }

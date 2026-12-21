@@ -56,8 +56,20 @@ pub async fn close(mut stream: Stream) {
 /// Whether an inbound on `listen` answers other hosts' probes with [`answer`]: it has TLS, and
 /// neither `fallbacks` nor REALITY hand them a real site.
 pub fn exposed(listen: SocketAddr, tls: &InboundTLSOptions, fallbacks: bool) -> bool {
+    answers(tls, fallbacks) && !listen.ip().to_canonical().is_loopback()
+}
+
+/// Offers Caddy's ALPN, `h2` then `http/1.1`, on an inbound whose probes [`answer`] takes, unless
+/// the options or a transport name protocols: without it no client gets the HTTP/2 answer.
+pub fn offer_alpn(tls: &mut InboundTLSOptions, fallbacks: bool) {
+    if tls.alpn.is_empty() && answers(tls, fallbacks) {
+        tls.alpn.0 = vec!["h2".to_string(), "http/1.1".to_string()];
+    }
+}
+
+fn answers(tls: &InboundTLSOptions, fallbacks: bool) -> bool {
     let reality = tls.reality.as_ref().is_some_and(|reality| reality.enabled);
-    tls.enabled && !reality && !fallbacks && !listen.ip().to_canonical().is_loopback()
+    tls.enabled && !reality && !fallbacks
 }
 
 /// The warning an [`exposed`] inbound starts with.

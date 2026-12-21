@@ -805,6 +805,41 @@ async fn a_prober_gets_what_caddy_answers() {
     pair.server.close(&pair._runtime).await;
 }
 
+/// Without fallbacks the server agrees on ALPN as Caddy does, so a prober offering `h2` gets
+/// HTTP/2, its SETTINGS first, over TLS 1.3 and 1.2 alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prober_offering_h2_gets_http2() {
+    let pair = pair().await;
+    for version in ["1.3", "1.2"] {
+        for (offer, agreed) in [
+            (&["h2", "http/1.1"][..], "h2"),
+            (&["http/1.1"][..], "http/1.1"),
+        ] {
+            let probe = prober_with(pair.port, offer, version).await;
+            assert_eq!(
+                probe.alpn_protocol(),
+                Some(agreed.as_bytes()),
+                "TLS {version}, offered {offer:?}"
+            );
+        }
+        let mut probe = prober_with(pair.port, &["h2"], version).await;
+        probe
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0")
+            .await
+            .unwrap();
+        let mut head = [0u8; 9];
+        tokio::time::timeout(Duration::from_secs(5), probe.read_exact(&mut head))
+            .await
+            .expect("no answer")
+            .unwrap();
+        assert_eq!(
+            head[3], 4,
+            "TLS {version}: the first frame is SETTINGS: {head:?}"
+        );
+    }
+    pair.server.close(&pair._runtime).await;
+}
+
 fn context<'a>(
     dns: &'a Arc<ours_api::DnsCell>,
     services: &'a ours_api::Services,

@@ -722,7 +722,8 @@ impl Client {
                         stream.get_ref().0.io.set_nodelay(old)?;
                     }
                     stream.get_mut().0.stop_keeping();
-                    return Ok(TcpTls::Other(Box::new(stream)));
+                    let alpn = stream.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+                    return Ok(TcpTls::Other(Box::new(stream), alpn));
                 }
                 crate::ktls::client_own(stream, &self.secrets).await?
             }

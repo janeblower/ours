@@ -48,6 +48,8 @@ proxy by it. An intentional difference: the code is `crates/proto/src/decoy.rs`,
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
+| ALPN | **present**: without `alpn` and a transport the inbound offers `h2, http/1.1`, as Caddy; a client offering only other protocols fails the handshake, as with Go | `decoy.rs` (`offer_alpn`) | — |
+| The TLS handshake | **different**: the stack is rustls, not Go's `crypto/tls`: the server's flight from EncryptedExtensions to Finished goes in one record (Go writes one per message); the cipher suite follows the client's order (Go, for a client with AES, takes its own, `TLS_AES_128_GCM_SHA256` first); the session tickets are rustls' and were not compared with Go's. Seen passively in every connection, `fallbacks` or not | `modules/system/tls/src/server.rs` | — |
 | An HTTP/1 request | **present**: an empty `200`, `Server: Caddy`, `Date`, `Content-Length: 0`, keep-alive; checked against Caddy 2.11.9 | `decoy.rs` (`http`) | — |
 | Not HTTP | **present**: Go `net/http`'s `400 Bad Request`: at the end of the first line, at the end of the connection or when the time for a request runs out; then `close_notify` and FIN, on TLS 1.3 and 1.2 | `decoy.rs` (`read_head`) | — |
 | `Alt-Svc: h3=":443"` | **no**: Caddy sends it by default, but there is no HTTP/3 on this port; this is how Caddy with `protocols h1 h2` answers | `decoy.rs` | — |
@@ -85,7 +87,6 @@ holds for the legacy AEAD methods. The code is `modules/protocols/shadowsocks/sr
 | `shadowsocks` inbound | `destinations` (relay) | **no**: ``destinations: relay is not implemented yet`` | the same place | rarely needed |
 | `shadowsocks` inbound and outbound | `method: aes-192-gcm` | **no**: ``unsupported method: aes-192-gcm``; `ring` has no AES-192, and keeping it would need a second, slower AES-GCM for a method nobody picks over `aes-128-gcm`/`aes-256-gcm` | `modules/protocols/shadowsocks/src/method.rs` | — |
 | `trojan`, `vless` inbound | `fallbacks` (Xray), `fallback`/`fallback_for_alpn` (sing-box, trojan) | **different**: one set of Xray rules (`name`, `alpn`, `path`, `xver`) for both inbounds, in YAML — `fallbacks`; the connection goes through routing, as in sing-box (Xray dials `dest` itself), so `dest` is only `host:port` or a port, there are no unix sockets and no `serve-ws-none`; an ALPN without its own rule goes to the rule without `alpn` (sing-box closes the connection for trojan) | `crates/proto/src/fallback.rs`, `modules/protocols/{trojan,vless}/src/inbound.rs` | — |
-| `trojan`, `vless` inbound | fallback by ALPN under TLS 1.2 | **no**: the negotiated ALPN is visible only with TLS 1.3, under 1.2 the rules without `alpn` apply | `modules/system/tls/src/lib.rs` (`TcpTls::alpn_protocol`) | rarely needed |
 | `vless` inbound/outbound | Vision over a transport without VLESS Encryption | **no** (as in Xray) | `modules/protocols/vless/src/inbound.rs`, `outbound.rs` | — |
 | `vless` | `packetaddr` with a domain destination | **no** (as in the reference) | `modules/protocols/vless/src/packet.rs`, `outbound.rs` | — |
 | `vless` outbound | `encryption.cipher` other than `aes-256-gcm`/`chacha20-poly1305` | **no** | `modules/protocols/vless/src/outbound.rs` | — |

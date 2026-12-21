@@ -48,6 +48,8 @@ TLS, но не оказалось их клиентом, как Caddy 2 без �
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
+| ALPN | **есть**: без `alpn` и транспорта вход предлагает `h2, http/1.1`, как Caddy; клиент, предлагающий только другие протоколы, не проходит рукопожатие, как и у Go | `decoy.rs` (`offer_alpn`) | — |
+| Рукопожатие TLS | **иначе**: стек — rustls, а не Go `crypto/tls`: полёт сервера от EncryptedExtensions до Finished идёт одной записью (Go пишет запись на сообщение); шифр выбирается по порядку клиента (Go для клиента с AES берёт свой, первым `TLS_AES_128_GCM_SHA256`); тикеты сессии — rustls, с Go не сверялись. Видно пассивно в каждом соединении, с `fallbacks` и без | `modules/system/tls/src/server.rs` | — |
 | HTTP/1-запрос | **есть**: пустой `200`, `Server: Caddy`, `Date`, `Content-Length: 0`, keep-alive; сверено с Caddy 2.11.9 | `decoy.rs` (`http`) | — |
 | Не HTTP | **есть**: `400 Bad Request` Go `net/http`: на конце первой строки, конце соединения или по истечении времени на запрос; затем `close_notify` и FIN, на TLS 1.3 и 1.2 | `decoy.rs` (`read_head`) | — |
 | `Alt-Svc: h3=":443"` | **нет**: Caddy по умолчанию шлёт его, но HTTP/3 на этом порту нет; так отвечает Caddy с `protocols h1 h2` | `decoy.rs` | — |
@@ -86,7 +88,6 @@ TCP-сегменты, отвергается, а любой мусор сбра�
 | `shadowsocks` вход | `destinations` (relay) | **нет**: ``destinations: relay is not implemented yet`` | там же | редко нужно |
 | `shadowsocks` вход и выход | `method: aes-192-gcm` | **нет**: ``unsupported method: aes-192-gcm``; в `ring` нет AES-192, а ради метода, который никто не выбирает вместо `aes-128-gcm`/`aes-256-gcm`, пришлось бы держать второй, более медленный AES-GCM | `modules/protocols/shadowsocks/src/method.rs` | — |
 | `trojan`, `vless` вход | `fallbacks` (Xray), `fallback`/`fallback_for_alpn` (sing-box, trojan) | **иначе**: одни правила Xray (`name`, `alpn`, `path`, `xver`) у обоих входов, в YAML — `fallbacks`; соединение идёт через маршрутизацию, как в sing-box (Xray набирает `dest` сам), поэтому `dest` — только `host:port` или порт, unix-сокетов и `serve-ws-none` нет; ALPN без своего правила идёт к правилу без `alpn` (sing-box у trojan закрывает соединение) | `crates/proto/src/fallback.rs`, `modules/protocols/{trojan,vless}/src/inbound.rs` | — |
-| `trojan`, `vless` вход | fallback по ALPN под TLS 1.2 | **нет**: согласованный ALPN виден только у TLS 1.3, под 1.2 действуют правила без `alpn` | `modules/system/tls/src/lib.rs` (`TcpTls::alpn_protocol`) | редко нужно |
 | `vless` вход/выход | Vision поверх транспорта без VLESS Encryption | **нет** (как в Xray) | `modules/protocols/vless/src/inbound.rs`, `outbound.rs` | — |
 | `vless` | `packetaddr` с доменным назначением | **нет** (как в эталоне) | `modules/protocols/vless/src/packet.rs`, `outbound.rs` | — |
 | `vless` выход | `encryption.cipher` кроме `aes-256-gcm`/`chacha20-poly1305` | **нет** | `modules/protocols/vless/src/outbound.rs` | — |

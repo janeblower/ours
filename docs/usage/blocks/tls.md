@@ -111,7 +111,7 @@ error. Over QUIC it is an error.
 | `key`, `key_path` | PEM / path | required (without REALITY) | The private key |
 | `insecure` | bool | `false` | Without `certificate` and `key`, serve a self-signed certificate (for tests) |
 | `sni` | string | — | The server name; for REALITY, the name that is accepted |
-| `alpn` | list | from the transport | The server's ALPN |
+| `alpn` | list | from the transport; without one, on an inbound giving the [built-in answer](#built-in-answer-to-a-foreign-client), `h2, http/1.1` | The server's ALPN |
 | `min_version`, `max_version`, `cipher_suites`, `curve_preferences` | | | As for the client |
 | `client_auth` | block | — | Verification of client certificates, see below |
 | `ktls` | block | — | kTLS, as for the client |

@@ -79,7 +79,11 @@ pub fn build(
     let listen_at = SocketAddr::new(address, listen.listen_port);
     let exposed = tls_block.is_some_and(|tls| ours_proto::decoy::exposed(listen_at, tls, false));
     let tls = match tls_block.filter(|tls| tls.enabled) {
-        Some(tls) => Some(ours_tls_options::Tls::of(services)?.server(tls)?),
+        Some(tls) => {
+            let mut tls = tls.clone();
+            ours_proto::decoy::offer_alpn(&mut tls, false);
+            Some(ours_tls_options::Tls::of(services)?.server(&tls)?)
+        }
         None => None,
     };
     let scheme = match options.padding_scheme.0.is_empty() {
