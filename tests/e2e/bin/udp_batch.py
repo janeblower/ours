@@ -55,6 +55,26 @@ def main():
                 earlier.update(packets)
         if lost * 50 > sent:
             raise RuntimeError(f'client {index}: {lost} of {sent} datagrams lost')
+    def start(index):
+        # A burst on a flow nobody opened: what reaches it while its session opens must not be lost.
+        packets = [bytes([index, i]) * 600 for i in range(8)]
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
+            peer.settimeout(2)
+            peer.connect(address)
+            for packet in packets:
+                peer.send(packet)
+            expected = set(packets)
+            while expected:
+                try:
+                    expected.discard(peer.recv(65535))
+                except socket.timeout:
+                    break
+        return packets[0] not in expected, len(packets) - len(expected)
+    if mode == 'start':
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+            flows = list(executor.map(start, range(8)))
+        print(f'first={sum(first for first, _ in flows)}/8 burst={sum(got for _, got in flows)}/64')
+        return
     for clients in [1, 8]:
         with concurrent.futures.ThreadPoolExecutor(max_workers=clients) as executor:
             list(executor.map(flow, range(clients)))

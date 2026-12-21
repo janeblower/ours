@@ -59,6 +59,8 @@ The `run.sh` helpers:
 
 - `on <service> <command…>` — run in a container;
 - `expect <name> <expectation> <service> <command…>` — the command's output equals the expectation exactly;
+- `expect_udp_start <name>` — eight new UDP flows each get a burst of eight datagrams back in
+  full; only for ours, the reference is skipped (see [differences](../differences/protocols.md));
 - `expect_log <name> <service> <text>` — the service's log has a line with the text (this is how
   it is proven that the traffic went through the protocol and not through `direct`).
 

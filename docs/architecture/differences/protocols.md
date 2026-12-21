@@ -35,6 +35,7 @@ module is the error ``unknown inbound type `x` ``.
 | `detour`: an inbound that accepts someone else's connection | **partial**: `shadowsocks`, `socks`, `trojan`, `vless`; the reference also has `http`, `mixed` (`TCPInjectableInbound`), ours — ``this inbound cannot be a detour`` | `Inbound::inject` in `modules/protocols/*/src/inbound.rs`, `crates/proto/src/socks/inbound.rs` | missing |
 | `detour` of a UDP flow | **different**: the reference has no `UDPInjectableInbound` and drops the flow (``inbound detour is not UDP injectable``); ours hands it to `shadowsocks` and `direct`, the others say ``this inbound cannot be a UDP detour`` | `Inbound::inject_packet`; `tests/e2e/scenarios/detour` (ours only) | — |
 | `netns` on `tproxy` | **different**: every UDP reply socket (one per flow destination address) is created by a separate thread that entered the namespace; `auto_nft` with `netns` is an error: the rules are installed in the process's own namespace | `libs/net-sys/src/tproxy.rs`, `crates/relay/src/tproxy.rs` | — |
+| Packets that reach a new UDP flow before its outbound session opens | **different**: they wait in the flow's queue (up to 256 packets and 256 KiB) and leave once it opens; the reference (`udpnat2` in sing) may drop them | `crates/relay/src/udpnat.rs`; `expect_udp_start` in `tests/e2e/run.sh` (ours only) | — |
 
 ## Answering a foreign client on inbounds with TLS
 

@@ -19,6 +19,7 @@ expect "a non-TLS client is refused" refused client sh -c \
 	'printf "not a TLS record" | timeout 5 socat -T3 - TCP4:10.200.1.254:8443 2>/dev/null | grep -q "HTTP/1.1 200" && echo answered || echo refused'
 
 expect "UDP burst boundaries, 1/8 clients" verified client python3 /e2e/bin/udp_batch.py client 203.0.113.10 9001
+expect_udp_start "UDP flow start, 8 clients"
 # No password in the first read, or the password of no user, is no client's: it gets what Caddy
 # answers, then close_notify and FIN. sing-box resets it: an intended difference.
 if [ "$PROXY" = ours ]; then

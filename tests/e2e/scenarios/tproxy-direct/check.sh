@@ -10,3 +10,4 @@ expect_log "proxy saw tcp" proxy 203.0.113.10:8080
 expect_log "proxy saw udp" proxy 203.0.113.10:9000
 
 expect "UDP burst boundaries, 1/8 clients" verified client python3 /e2e/bin/udp_batch.py client 203.0.113.10 9001
+expect_udp_start "UDP flow start, 8 clients"
