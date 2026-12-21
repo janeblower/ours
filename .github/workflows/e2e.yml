@@ -1,0 +1,67 @@
+# The end-to-end scenarios in Docker, on ours and on the reference. CI calls this for a change
+# that can reach them; the `e2e` label added to a pull request later runs it alone.
+
+name: e2e
+
+on:
+  workflow_call:
+    inputs:
+      # A called run inherits the caller's event, which may be a pull request too.
+      called:
+        type: boolean
+        default: true
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_WARNINGS: deny
+  OURS_SWEEP: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  e2e:
+    name: e2e (${{ matrix.proxy }})
+    if: inputs.called || github.event.label.name == 'e2e'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # ours, and the reference: a check that fails on sing-box is a wrong check.
+        proxy: [ours, sing-box]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # PROXY=ours builds ours for musl; with either proxy the dns-quic scenario builds its musl
+      # QUIC endpoint, whose ring needs a musl C compiler.
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      # compose.yaml names interfaces (interface_name), which needs Docker Engine 28.1; the
+      # runner image ships an older one.
+      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
+        with:
+          version: v28.5.2
+      # A release runs the scenarios on the binary it publishes: dist/build.py's, not a dev build.
+      - if: matrix.proxy == 'ours' && github.ref_type == 'tag'
+        run: |
+          python3 dist/build.py --profile dist --target x86_64-unknown-linux-musl
+          echo "OURS_BIN=$GITHUB_WORKSPACE/target/x86_64-unknown-linux-musl/dist/ours" >> "$GITHUB_ENV"
+      # run.sh loads the nftables modules the containers share with the host itself.
+      - run: tests/e2e/run.sh
+        env:
+          PROXY: ${{ matrix.proxy }}
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-logs-${{ matrix.proxy }}
+          path: /tmp/ours-check-*.log

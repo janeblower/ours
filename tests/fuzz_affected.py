@@ -12,7 +12,8 @@ import sys
 import tomllib
 from pathlib import PurePosixPath
 
-EVERYTHING = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/", ".github/workflows/ci.yml")
+EVERYTHING = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/", ".github/workflows/ci.yml",
+              "tests/fuzz_run.sh", "tests/fuzz_affected.py")
 
 
 def git(*args):

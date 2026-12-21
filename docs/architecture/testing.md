@@ -82,9 +82,15 @@ A pull request or a push to `master` does not fuzz: a short run finds next to no
 hours did not. It runs each target of the fuzz crates whose code or workspace dependencies the change touches
 (`tests/fuzz_affected.py`) once over its saved inputs, the past failures (`fuzz/regressions/`) and the
 campaigns' minimized corpora (`fuzz/seeds/`), which also keeps the targets building. A change to
-`Cargo.lock`, the root `Cargo.toml`, the toolchain or CI, and a manual run, take every fuzz crate. A release
-tag replays every target and then fuzzes each for 60 seconds, starting from the corpus the previous release
-left (the `fuzz-corpus` artifact of a release tag run, kept 90 days; its regular files only) and leaving
-its own. Finding bugs is the campaigns' job. The
-nightly is pinned in `ci.yml` (`FUZZ_TOOLCHAIN`) so that the cache of sanitized third-party dependencies,
-saved by `master` runs that built every fuzz crate, stays valid.
+`Cargo.lock`, the root `Cargo.toml`, the toolchain, CI or the fuzz scripts, and a manual run, take every
+fuzz crate. Finding bugs is the campaigns' job: `.github/workflows/fuzz.yml` fuzzes every target for ten
+minutes each week, in six shards, starting from the corpus its previous run left (the `fuzz-corpus-*`
+artifacts, kept 30 days; `tests/fuzz_corpus.sh` takes their regular files only). A release tag replays every
+target and then fuzzes each for 60 seconds from the last campaign's corpus. The nightly is pinned
+(`FUZZ_TOOLCHAIN`) so that the cache of sanitized third-party dependencies, saved once per `Cargo.lock` by a
+`master` run that built every fuzz crate, stays valid.
+
+`dependencies (cargo deny)` checks advisories on pushes, tags and pull requests that change `Cargo.lock`;
+`deny.yml` checks them weekly, along with a build on the newest stable Rust. While `rust-version` is the pinned
+toolchain, the `oldest supported Rust` job builds nothing. The `e2e` label added to a pull request later runs
+`e2e.yml` alone.

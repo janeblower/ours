@@ -20,7 +20,8 @@ INERT_FILES = {
     ".github/dependabot.yml", ".github/pull_request_template.md",
     "tests/features.py", "tests/layers.py", "tests/tracked.py", "tests/size.py",
     "tests/size.toml", "tests/size-router.toml", "tests/fuzz_affected.py", "tests/fuzz_run.sh",
-    "tests/release_smoke.sh", "tests/git_advisories.py",
+    "tests/release_smoke.sh", "tests/git_advisories.py", "tests/fuzz_corpus.sh",
+    ".github/workflows/fuzz.yml", ".github/workflows/deny.yml",
 }
 
 

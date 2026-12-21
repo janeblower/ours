@@ -28,3 +28,11 @@ updates:
     groups:
       docker:
         patterns: ["*"]
+  # The dashboard's build: its output in app/ui/assets goes into the binary.
+  - package-ecosystem: npm
+    directory: /app/ui/web
+    schedule:
+      interval: monthly
+    groups:
+      dashboard:
+        patterns: ["*"]
