@@ -278,7 +278,7 @@ impl Server {
         let mut early = Vec::new();
         let (request, mut stream) = http1::serve(stream, &self.setup.clock(), |request| {
             let head = handshake::Head::from(request);
-            let (path, raw_path) = split_target(&head.target);
+            let (path, raw_path) = split_target(http1::origin(&head.target));
             early = self
                 .early_data(&head, path, raw_path)
                 .map_err(|(status, why)| http1::Refusal::Status(status, Vec::new(), why))?;
