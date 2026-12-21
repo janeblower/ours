@@ -79,7 +79,7 @@ For every connection:
      stays in the socket for splice; other streams are read and the data is put back in front
      (`Prefixed`), packets accumulate in a queue (`Queued`). The default timeout is 300 ms;
    - `Step::Resolve` — `Dns::lookup` of the destination domain for the following rules;
-   - `route-options` change the metadata (address/port override, `udp_timeout`, reload policy,
+   - `route-options` change the metadata (address/port override, `udp.timeout`, reload policy,
      network strategy) and the walk continues; `route`, `reject`, `hijack-dns` end it; with no
      decision — `Decision::Default` (`route.final` or the first outbound).
 5. `Routing::outbound` takes the outbound by tag and calls `Outbound::resolve_group`: a group
@@ -131,7 +131,7 @@ a magic destination; used by the socks inbound/outbound.
   `Moved`: reload may send a new outbound through `Redirect` (`ours-tracker`), and the stream opens
   a connection through it and continues, keeping the NAT entry and the client.
 
-The UDP stream timeout: `udp.timeout` from a rule (`udp_timeout` in the options), otherwise the sing-box timeout for the protocol
+The UDP stream timeout: `udp.timeout` from a rule (the options' `udp.timeout`), otherwise the sing-box timeout for the protocol
 (sniffed or guessed from the port), but no more than `idle` from the inbound (`walk::udp_timeout`).
 
 ## Tracker

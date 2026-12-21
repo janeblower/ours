@@ -48,9 +48,8 @@ Protocol modules usually use the `ours_config` helpers (`crates/config`):
   the error "`x` is not an inbound field: …" with a hint (`LISTEN_REMOVED`);
 - `listener_with_users::<T>(node)` — the same, and in addition it moves `users` out of the cold form
   (`Decoded::cold`): the inbound applies a change of users without a rebuild (`hot_changed`);
-- `dialer::<T>(node)` — for an outbound: `server: host:port`, `udp_over_tcp` is enabled by
-  presence (`enable`: writes in `enabled: true`, an explicit `enabled` is an error), the
-  `DialerOptions` fields are the error "belongs in the `dial` block".
+- `dialer::<T>(node)` — for an outbound: `server: host:port`, the `DialerOptions` fields are the
+  error "belongs in the `dial` block".
 
 Both decode into the protocol's options type (`T`) with the exact field names (`Decoded::of`).
 
@@ -61,13 +60,13 @@ error "`bind_interface` is `interface` here") and puts it among the protocol's m
 decoding: every protocol's options type carries `ListenOptions`, whose `listener` member is the block, so the
 protocol decoders know nothing about it. The rules of form — [Nesting and shared blocks](nesting.md).
 
-A protocol that has fields that make sense only together writes its own decoder from parts:
-`listener_members`/`dialer_members`, then `ungroup(members, block, fields, shorthand)` —
-expands a block (`hop: {ports, interval}` in hysteria*, `encryption: {key, cipher}` in VLESS) into
-flat option names and rejects flat names next to it (`` `hop_interval` is `hop.interval` ``);
-`unkind(members, key)` — the kind as a key (`obfs: {salamander: {password}}` → `{type: salamander, …}`);
-`decode_members::<T>` and, for an inbound, `hot_users`. Their schema is adjusted by `schema::grouped` and
-`schema::kinded`.
+Fields that make sense only together are a nested type of the protocol's options (`hop: {ports,
+interval}` in hysteria*, `encryption: {key, cipher}` in VLESS, `idle_session` in AnyTLS), and a
+block selected by its kind decodes the kind from its key (`obfs: {salamander: {password}}`). Such a
+protocol writes its own decoder from parts: `listener_members`/`dialer_members`, then
+`nested(members, block, fields)` refuses sing-box's flat names beside the block
+(`` `hop_interval` is `hop.interval` ``), `decode_members::<T>` and, for an inbound, `hot_users`.
+The schema replaces the block's member with its own (`schema::replaced`).
 
 ## Other blocks
 

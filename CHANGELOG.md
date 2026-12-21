@@ -19,6 +19,29 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
+### Changed
+
+- `http_clients.<name>.tls` (and an `http_client` written in place in a rule-set) is the outbound
+  `tls` block and is checked as one: `sni`, `utls`, `ktls` and `fragment` now take effect, and
+  sing-box's flat names, which were ignored, are an error. Write `sni` for `server_name`,
+  `ktls: {tx: true}` for `kernel_tx`, and so on, as the error says.
+- `ntp.dial` reads the outbound `dial` block: the blocks `tcp`, `bind`, `interfaces` work, and
+  sing-box's flat names (`tcp_fast_open`, `bind_interface`, `routing_mark` …) are an error. Write
+  `tcp: {fast_open: true}`, `interface`, `fwmark` and so on.
+- In the `tcp` block of `dial` and `listener`, `disable_tcp_keep_alive`, `tcp_keep_alive` and
+  `tcp_keep_alive_interval` are an error. Write `keep_alive: false`, or
+  `keep_alive: {idle: 30s, interval: 10s}`.
+- `http_clients` take only `detour` of the dial options: `interface`, `tcp` and the others, which
+  loaded and then failed the rule-set's download, are an error when the configuration loads.
+  Remove them, or set `detour` to an outbound whose `dial` has them.
+- A DNS upstream with `detour` or a dial option (`interface`, `fwmark` …) beside its kind is an
+  error; they were taken as sing-box's flat names. Write `via: <outbound>`, and the others in the
+  upstream's `dial` block.
+- The configuration as decoded (`ours check --view`, `GET /api/v1/config`) uses the native names
+  and blocks: `tls`, `dial`, an inbound's `listener`, `route.dial`, `quic`, `hop`, `obfs`,
+  `encryption`, `idle_session`, the `xhttp` blocks, a rule's `options`, a group's `members` and a
+  DNS server's `dial`.
+
 ### Fixed
 
 - `ours` ends quietly instead of panicking when the reader of its output leaves early

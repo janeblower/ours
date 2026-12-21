@@ -79,7 +79,7 @@ group patterns, subscriptions and `final` turned into. Secrets are redacted unle
 is given.
 
 Example: a group `members: [direct-out, {match: "direct-*"}]` gives in the runtime view
-`"group": {"outbounds": ["direct-out"]}` — the duplicate is dropped, the pattern is resolved; `dial: {fwmark: 1}`
+`"group": {"members": ["direct-out"]}` — the duplicate is dropped, the pattern is resolved; `dial: {fwmark: 1}`
 from `defaults` — `"dial": {"fwmark": "0x1"}` on every outbound.
 
 ## Other commands

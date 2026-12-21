@@ -44,8 +44,7 @@ An entity's protocol block is decoded by the ready functions of `ours_config`
 - `listener_with_users::<T>` — the same for an inbound with `users` that it can change on the fly
   (`hot_changed`): `users` are not part of the cold form, and changing them does not rebuild the inbound;
 - `dialer::<T>` — for an outbound: `server: host:port` → `server` + `server_port`,
-  `udp_over_tcp` is enabled by presence, dialer members are forbidden in the protocol block (their
-  place is the `dial` block).
+  dialer members are forbidden in the protocol block (their place is the `dial` block).
 
 ## 3. Building the component
 

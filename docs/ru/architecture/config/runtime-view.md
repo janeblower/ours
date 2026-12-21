@@ -79,7 +79,7 @@ ours check -c config.yaml --view
 `--secrets`.
 
 Пример: группа `members: [direct-out, {match: "direct-*"}]` даёт в runtime-виде
-`"group": {"outbounds": ["direct-out"]}` — дубликат выброшен, шаблон разрешён; `dial: {fwmark: 1}`
+`"group": {"members": ["direct-out"]}` — дубликат выброшен, шаблон разрешён; `dial: {fwmark: 1}`
 из `defaults` — `"dial": {"fwmark": "0x1"}` у каждого outbound'а.
 
 ## Прочие команды

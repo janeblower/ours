@@ -27,7 +27,8 @@
 
 Где блок выбирает вариант, вариант — ключ блока, без поля `type`: `transport: {ws: …}`,
 `obfs: {salamander: {password}}`, `mux: {smux: …}`. Поле `type` внутри — ошибка
-(`` the kind is the key, no `type` ``). Разбор — `config::unkind`, `variant_block`.
+(`` the kind is the key, no `type` ``). Разбор — декодер типа блока (`Hysteria2Obfs`),
+`variant_block`.
 
 ## Общие блоки зависят от стороны, но не от протокола
 
@@ -72,14 +73,13 @@
 
 ## Код
 
-- `ours_config` (`crates/config`): `ungroup` (блок протокола → плоские имена опций, отказ на
-  плоские имена), `unkind`, `override_address`, `cache`, таблицы `INTERFACES` (опции правила) и
-  `QUIC`; `dial_members`, `listener_block`, `route_dial` и `flat` отвергают плоские имена sing-box
+- `ours_config` (`crates/config`): `nested` (отказ на плоские имена блока рядом с ним),
+  `override_address`, `cache`, таблицы `INTERFACES` (опции правила) и `QUIC`; `dial_members`, `listener_block`, `route_dial` и `flat` отвергают плоские имена sing-box
   общих блоков (`DIAL_FLAT` и подобные в `blocks.rs`).
 - `ours_config::options`: типы общих блоков — `Tcp`, `KeepAlive`, `Interfaces`, `Bind`,
   `Listener`, `RouteDial`; `ours_tls_options`: `Fragment`, `Ktls`, `Spoof`, `ClientCertificate`,
   `ClientAuth`.
-- `ours_config::schema`: `grouped`, `kinded`, `replaced`, `dial`, `listener_block`, `tcp`,
+- `ours_config::schema`: `replaced`, `quic`, `dial`, `listener_block`, `tcp`,
   `route_dial`, `cache` — та же форма в JSON Schema, по этим типам.
 - `crates/native-config/src/entity.rs`: `split_entity` (блоки внутри протокола), `listener`
   (блок `listener` входа).

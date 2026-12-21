@@ -27,7 +27,8 @@ blocks are decoded as written; the hints are tables of the flat names alone.
 
 Where a block selects a variant, the variant is the block's key, without a `type` field: `transport: {ws: …}`,
 `obfs: {salamander: {password}}`, `mux: {smux: …}`. A `type` field inside is an error
-(`` the kind is the key, no `type` ``). Parsing — `config::unkind`, `variant_block`.
+(`` the kind is the key, no `type` ``). Parsing — the decoder of the block's type
+(`Hysteria2Obfs`), `variant_block`.
 
 ## Shared blocks depend on the side, but not on the protocol
 
@@ -72,14 +73,14 @@ The merge rules of `outbounds.defaults` — [entities](entities.md#outboundsdefa
 
 ## Code
 
-- `ours_config` (`crates/config`): `ungroup` (a protocol's block → flat option names, refusing flat
-  names), `unkind`, `override_address`, `cache`, the tables `INTERFACES` (rule options) and `QUIC`;
+- `ours_config` (`crates/config`): `nested` (refuses a block's flat names beside it),
+  `override_address`, `cache`, the tables `INTERFACES` (rule options) and `QUIC`;
   `dial_members`, `listener_block`, `route_dial` and `flat` refuse sing-box's flat names of the shared
   blocks (`DIAL_FLAT` and the like in `blocks.rs`).
 - `ours_config::options`: the shared blocks' types — `Tcp`, `KeepAlive`, `Interfaces`, `Bind`,
   `Listener`, `RouteDial`; `ours_tls_options`: `Fragment`, `Ktls`, `Spoof`, `ClientCertificate`,
   `ClientAuth`.
-- `ours_config::schema`: `grouped`, `kinded`, `replaced`, `dial`, `listener_block`, `tcp`,
+- `ours_config::schema`: `replaced`, `quic`, `dial`, `listener_block`, `tcp`,
   `route_dial`, `cache` — the same form in JSON Schema, from those types.
 - `crates/native-config/src/entity.rs`: `split_entity` (blocks inside the protocol), `listener`
   (an inbound's `listener` block).

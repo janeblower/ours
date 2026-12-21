@@ -25,8 +25,9 @@ option types (`Rule`, `DNSRule`, `HeadlessRule`) with `default`/`logical` logic.
 - `do` — an intermediate one: `sniff` (`protocols` → `sniffer`), `resolve` (without `server`: the upstream
   is chosen by `dns.rules`), `options` (→ `route-options`). The options are read by `route_options` in
   `router/src/syntax.rs`: `override: host:port` (`split_address`), the blocks `interfaces`
-  (`INTERFACES`, as in `dial`), `udp` and `tls: {fragment, spoof}` are expanded by `ungroup` into
-  flat sing-box names, `fallback_delay` is a duration converted to milliseconds.
+  (`INTERFACES`, as in `dial`), `udp` and `tls: {fragment, spoof}` are members of the action's
+  options type (sing-box's flat names of them are refused), `fallback_delay` is a duration
+  converted to milliseconds.
 - `do: options` + a following rule with the same `match` and a `to` are one rule: the route options
   are attached to `to` (`fuse_options`, comparing `match` without positions — `same`). Such a
   rule takes two list elements; `Decoded::written` stores the span of the first one.

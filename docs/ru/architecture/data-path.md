@@ -79,7 +79,7 @@ relay освобождает на своём шарде, и они возвра�
      остаться в сокете для splice; иные потоки читаются и данные возвращаются в начало
      (`Prefixed`), пакеты копятся в очереди (`Queued`). Таймаут по умолчанию 300 мс;
    - `Step::Resolve` — `Dns::lookup` домена назначения для следующих правил;
-   - `route-options` меняют метаданные (override адреса/порта, `udp_timeout`, политика reload,
+   - `route-options` меняют метаданные (override адреса/порта, `udp.timeout`, политика reload,
      сетевая стратегия) и обход продолжается; `route`, `reject`, `hijack-dns` его завершают; без
      решения — `Decision::Default` (`route.final` или первый outbound).
 5. `Routing::outbound` берёт outbound по тегу и вызывает `Outbound::resolve_group`: группа
@@ -131,7 +131,7 @@ UDP-over-TCP (`crates/uot`) — кадрирование sing v1/v2 для пр�
   `Moved`: reload может прислать через `Redirect` (`ours-tracker`) новый outbound, поток откроет
   соединение через него и продолжит, сохранив NAT-запись и клиента.
 
-Таймаут UDP-потока: `udp.timeout` из правила (`udp_timeout` в опциях), иначе таймаут sing-box для протокола
+Таймаут UDP-потока: `udp.timeout` из правила (`udp.timeout` в опциях), иначе таймаут sing-box для протокола
 (сниффанного или угаданного по порту), но не больше `idle` от inbound (`walk::udp_timeout`).
 
 ## Tracker
