@@ -279,7 +279,7 @@ impl Server {
     /// Builds the configuration again whenever one of its files changes; called inside a
     /// runtime, until [`Server::stop`].
     pub fn watch(self: &Arc<Self>) {
-        self.stop();
+        self.unwatch();
         let options = &self.options;
         let mut paths: Vec<&String> = [&options.certificate_path, &options.key_path]
             .into_iter()
@@ -301,7 +301,15 @@ impl Server {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = handles;
     }
 
+    /// Stops watching the files and ends the visitors a REALITY server passed to the site.
     pub fn stop(&self) {
+        if let Mode::Reality(reality) = &self.mode {
+            reality.stop();
+        }
+        self.unwatch();
+    }
+
+    fn unwatch(&self) {
         for handle in self
             .watching
             .lock()
@@ -571,6 +579,7 @@ fn reality_server(
         dest: (server.server.clone(), server.server_port),
         dial,
         mldsa65,
+        forwards: Default::default(),
     })
 }
 
