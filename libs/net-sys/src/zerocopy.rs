@@ -3,7 +3,7 @@
 use crate::cmsg;
 use crate::lock;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::{self, IoSlice},
     net::SocketAddr,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
@@ -181,8 +181,8 @@ struct Entry {
 struct State {
     socket: OwnedFd,
     cookie: u64,
-    /// A TCP socket has one writer, which keeps one `Cache` for as long as it writes: no later
-    /// flow takes over its ID sequence, so its identity goes with the state.
+    /// A TCP socket's identity is retired with its state: kept for a later writer of the same
+    /// socket, which goes on from the kernel's count, until new sockets need the room.
     stream: bool,
     pending: BTreeMap<u32, Pending>,
     identity: Arc<Identity>,
@@ -193,12 +193,27 @@ impl Drop for State {
     fn drop(&mut self) {
         if self.stream {
             let mut registry = registry();
-            if registry
-                .get(&self.cookie)
-                .is_some_and(|entry| entry.state.strong_count() == 0)
-            {
-                registry.remove(&self.cookie);
+            let mut retired = lock(retired());
+            retired.push_back(self.cookie);
+            if retired.len() > MAX_IDENTITIES {
+                forget_retired(&mut registry, &mut retired, 1);
             }
+        }
+    }
+}
+/// The cookies of TCP sockets whose state is gone, oldest first.
+fn retired() -> &'static Mutex<VecDeque<u64>> {
+    static RETIRED: OnceLock<Mutex<VecDeque<u64>>> = OnceLock::new();
+    RETIRED.get_or_init(Default::default)
+}
+/// Drops the identities of the `count` oldest retired sockets that no sender took up again.
+fn forget_retired(registry: &mut HashMap<u64, Entry>, retired: &mut VecDeque<u64>, count: usize) {
+    for cookie in retired.drain(..count.min(retired.len())) {
+        if registry
+            .get(&cookie)
+            .is_some_and(|entry| entry.state.strong_count() == 0)
+        {
+            registry.remove(&cookie);
         }
     }
 }
@@ -324,10 +339,22 @@ fn state(socket: &impl AsFd) -> io::Result<Shared> {
     // counter belongs to the socket, which may outlive a flow (e.g. Shadowsocks replies).
     // Never evict an identity and restart its ID sequence on a still-live socket.
     if !registry.contains_key(&cookie) && registry.len() >= MAX_IDENTITIES {
-        forget_closed(&mut registry);
+        let mut retired = lock(retired());
+        while registry.len() >= MAX_IDENTITIES && !retired.is_empty() {
+            forget_retired(&mut registry, &mut retired, 1);
+        }
+        drop(retired);
+        if registry.len() >= MAX_IDENTITIES {
+            forget_closed(&mut registry);
+        }
     }
     let identity = match registry.get(&cookie) {
         Some(entry) => Arc::clone(&entry.identity),
+        // A socket that sent with zerocopy under an identity since forgotten has a count of
+        // sends the kernel goes on from: completions numbered from 0 would never match.
+        None if crate::int(socket, libc::SOL_SOCKET, libc::SO_ZEROCOPY)? != 0 => {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         None if registry.len() < MAX_IDENTITIES => Arc::new(Identity {
             next: AtomicU32::new(0),
             enabled: AtomicBool::new(true),
@@ -676,9 +703,11 @@ impl Writable {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Cache, Entry, Env, Extent, Identity, MAX_IDENTITIES, cookie, parse_env, registry};
+    use super::{
+        Cache, Entry, Env, Extent, Identity, MAX_IDENTITIES, cookie, lock, parse_env, registry,
+    };
     use std::ffi::OsStr;
-    use std::sync::{Arc, Weak, atomic::AtomicBool, atomic::AtomicU32};
+    use std::sync::{Arc, Weak, atomic::AtomicBool, atomic::AtomicU32, atomic::Ordering};
 
     #[test]
     fn identities_of_closed_sockets_give_way_to_new_ones() {
@@ -715,6 +744,37 @@ mod tests {
         assert!(
             !registry.contains_key(&u64::MAX),
             "a closed socket kept its identity"
+        );
+    }
+
+    /// A TCP socket's second writer goes on from its first one's send IDs, and one whose
+    /// identity was given up copies rather than start them over.
+    #[test]
+    fn a_stream_keeps_its_send_ids_for_its_next_writer() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _peer = listener.accept().unwrap();
+        let mut first = Cache::default();
+        if !first.prepare(&stream) {
+            eprintln!("MSG_ZEROCOPY unavailable");
+            return;
+        }
+        let identity = Arc::clone(&lock(first.state.as_ref().unwrap()).identity);
+        identity.next.store(7, Ordering::Relaxed);
+        drop(first);
+        let mut second = Cache::default();
+        assert!(second.prepare(&stream), "the next writer was refused");
+        let taken = Arc::clone(&lock(second.state.as_ref().unwrap()).identity);
+        assert!(
+            Arc::ptr_eq(&identity, &taken),
+            "the next writer started over"
+        );
+        drop(second);
+        let key = cookie(&stream).unwrap();
+        registry().remove(&key);
+        assert!(
+            !Cache::default().prepare(&stream),
+            "a writer started the socket's send IDs over"
         );
     }
 
