@@ -480,6 +480,19 @@ impl Shared {
     fn send_control(&self, msg_type: u8, flags: u16, sid: u32, length: u32) {
         let _ = self.outbox.push(control(msg_type, flags, sid, length));
     }
+
+    /// Queues an answer to the peer's frame; false when the peer reads too few of them and the
+    /// session is closed instead.
+    fn reply(&self, msg_type: u8, flags: u16, sid: u32, length: u32) -> bool {
+        if self
+            .outbox
+            .push_reply(control(msg_type, flags, sid, length))
+        {
+            return true;
+        }
+        self.close_with(io::ErrorKind::InvalidData, "yamux: peer reads no replies");
+        false
+    }
 }
 
 /// A frame without payload; `length` is a window, a ping id or a go-away code.
@@ -569,7 +582,9 @@ async fn read_loop<R: AsyncRead + Unpin>(
             }
             TYPE_PING => {
                 if flags & FLAG_SYN != 0 {
-                    shared.send_control(TYPE_PING, FLAG_ACK, 0, length);
+                    if !shared.reply(TYPE_PING, FLAG_ACK, 0, length) {
+                        return;
+                    }
                 } else {
                     let reply = shared
                         .pings
@@ -642,7 +657,9 @@ async fn handle_stream_frame<R: AsyncRead + Unpin>(
         shared.num_streams.fetch_add(1, Ordering::SeqCst);
         permit.send(Stream::new(Arc::clone(shared), Arc::clone(&stream)));
         // The peer's stream opens once this side answers; yamux answers from its accept call.
-        shared.send_control(TYPE_WINDOW_UPDATE, FLAG_ACK, sid, 0);
+        if !shared.reply(TYPE_WINDOW_UPDATE, FLAG_ACK, sid, 0) {
+            return false;
+        }
         state = Some(stream);
     }
     let stream = match state {
@@ -719,8 +736,8 @@ async fn reject_stream<R: AsyncRead + Unpin>(
     sid: u32,
     length: u32,
 ) -> bool {
-    shared.send_control(TYPE_WINDOW_UPDATE, FLAG_RST, sid, 0);
-    drain_frame(shared, reader, msg_type, length).await
+    shared.reply(TYPE_WINDOW_UPDATE, FLAG_RST, sid, 0)
+        && drain_frame(shared, reader, msg_type, length).await
 }
 
 /// Reads and drops the payload of a data frame; a short read ends the session.
@@ -1353,6 +1370,41 @@ mod tests {
             "an open whose SYN never left kept its slot"
         );
         session.close();
+    }
+
+    /// A peer that sends frames the session answers and reads none of the answers: what the
+    /// session holds for it stays bounded, and the session ends.
+    #[tokio::test]
+    async fn a_peer_that_does_not_read_its_replies_is_cut_off() {
+        let cases = [
+            ("PING", yamux::encode(TYPE_PING, FLAG_SYN, 0, 7)),
+            (
+                "SYN of the wrong parity",
+                yamux::encode(TYPE_WINDOW_UPDATE, FLAG_SYN, 2, 0),
+            ),
+        ];
+        const FRAMES: usize = 100_000;
+        for (case, frame) in cases {
+            let (mut peer, conn) = tokio::io::duplex(1024);
+            let (session, shared) = test_session(conn, false);
+            let flood = frame.repeat(FRAMES);
+            // The session stops reading once it gives up on the peer.
+            for chunk in flood.chunks(4096) {
+                let write = peer.write_all(chunk);
+                if tokio::time::timeout(Duration::from_millis(500), write)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            let queued = shared.outbox.queued();
+            assert!(
+                queued <= crate::outbox::MAX_REPLIES,
+                "{case}: {queued} frames queued for {FRAMES} sent"
+            );
+            assert!(session.is_closed(), "{case}: session still open");
+        }
     }
 
     /// Waits until `check` holds, or fails with `what` after a second.
