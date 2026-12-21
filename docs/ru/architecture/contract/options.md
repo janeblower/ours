@@ -37,8 +37,6 @@
 
 - опции TLS (`InboundTLSOptions`, `OutboundTLSOptions` и их блоки, REALITY, ECH, uTLS,
   `CurvePreference`, `ClientAuthType`): `ours_tls_options` (`crates/tls-options`);
-- опции транспортов (`V2RayTransportOptions` и варианты, `XHTTPMuxOptions`):
-  `ours_transport_api::options` (`crates/transport-api/src/options.rs`);
 - `HTTPClient`, `HTTPClientOptions` (тег или опции на месте): `ours_http_config`
   (`crates/http-config`);
 - `DomainStrategy`, `DNSQueryType`, `UDPNATBehavior`: `ours_api::options`.

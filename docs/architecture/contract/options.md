@@ -37,8 +37,6 @@ In shared crates:
 
 - TLS options (`InboundTLSOptions`, `OutboundTLSOptions` and their blocks, REALITY, ECH, uTLS,
   `CurvePreference`, `ClientAuthType`): `ours_tls_options` (`crates/tls-options`);
-- transport options (`V2RayTransportOptions` and its variants, `XHTTPMuxOptions`):
-  `ours_transport_api::options` (`crates/transport-api/src/options.rs`);
 - `HTTPClient`, `HTTPClientOptions` (a tag or inline options): `ours_http_config`
   (`crates/http-config`);
 - `DomainStrategy`, `DNSQueryType`, `UDPNATBehavior`: `ours_api::options`.
