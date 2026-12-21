@@ -5,6 +5,7 @@
 //! padded so that every record is as long as the site's; anyone else is passed through to the
 //! site untouched, so the server looks like the site to whoever probes it.
 
+use crate::lock;
 use std::collections::HashSet;
 use std::io;
 use std::pin::Pin;
@@ -207,10 +208,7 @@ impl RealityServer {
 impl RealityServer {
     /// Ends the visitors passed through to the site.
     pub fn stop(&self) {
-        self.forwards
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .abort_all();
+        lock(&self.forwards).abort_all();
     }
 
     /// Passes the connection through to the site, after what the site already sent, until
@@ -225,10 +223,7 @@ impl RealityServer {
     ) -> Accepted<S> {
         let relay = relay(client, site, saved);
         {
-            let mut forwards = self
-                .forwards
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut forwards = lock(&self.forwards);
             while forwards.try_join_next().is_some() {}
             if forwards.len() < FORWARDS {
                 forwards.spawn(relay);
