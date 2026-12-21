@@ -19,6 +19,60 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
+### Fixed
+
+- `ours` ends quietly instead of panicking when the reader of its output leaves early
+  (`ours version | head -1`).
+
+## [0.1.3] - 2026-12-20
+
+### Added
+
+- Dashboard: a Filters menu on the connections list (network, protocol, inbound, outbound, failed
+  only); DNS queries are hidden by default.
+
+### Changed
+
+- The rules added for a DNS listener sniff first: only what is recognized as a DNS query goes to
+  `hijack-dns`, anything else is blocked.
+- Fake-ip answers take the `rewrite_ttl` of the rules' `options`, as real answers do.
+
+### Fixed
+
+- OpenWrt: stopping the service waits for the instance to exit before cleaning up after it.
+
+## [0.1.2] - 2026-12-19
+
+### Added
+
+- Dashboard: the state of WireGuard peers (last handshake, traffic); endpoints are drawn as
+  exits in the graph.
+
+### Changed
+
+- The oldest supported Rust (`rust-version`) is 1.100.1.
+- `domain_keyword` rules are matched with Aho-Corasick: one pass however many keywords there are.
+- Dashboard: each list is fetched only on the page that shows it.
+
+### Fixed
+
+- WireGuard: padding goes no further than the MTU.
+- OpenWrt: procd gets both `nofile` limits; auto-nft names the conntrack module it needs.
+
+### Removed
+
+- `allocator.kind: mimalloc` in `build.toml` and `dist/build.py`: use `jemalloc` or `system`.
+
+## [0.1.1] - 2026-12-09
+
+### Changed
+
+- WireGuard: a peer given by domain is looked up again whenever a handshake starts, so an
+  address change (DDNS) is picked up without a reload.
+- yamux grows the windows of busy streams within a memory budget.
+
+## [0.1.0] - 2026-12-02
+
 ### Added
 
 - Linux proxy platform speaking the protocols of sing-box and Xray: VLESS (Vision, REALITY,
@@ -39,10 +93,6 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - Oldest supported Rust: 1.99.
 - Release binaries for x86_64 and aarch64 (static musl, plain and UPX-packed) built from
   `build.toml` by a GitHub Actions workflow that a fork can run for its own feature set.
-
-### Changed
-
-- The oldest supported Rust (`rust-version`) is 1.100.1.
 
 ### Removed
 

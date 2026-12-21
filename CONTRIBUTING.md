@@ -59,7 +59,8 @@ A new dependency has to pass `cargo deny check` (see `deny.toml`).
 - Follow the formatting of the code around the change.
 - User-visible changes get a line under "Unreleased" in [CHANGELOG.md](CHANGELOG.md); a change to
   the configuration format also gets a note in
-  [docs/usage/migration.md](docs/usage/migration.md).
+  [docs/usage/migration.md](docs/usage/migration.md). The release commit renames "Unreleased"
+  to the version and date.
 
 ## Commit messages
 
