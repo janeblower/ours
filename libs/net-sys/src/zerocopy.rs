@@ -2,7 +2,7 @@
 //! until Linux releases them. Shared UDP sockets share one ID sequence via SO_COOKIE.
 use crate::cmsg;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{self, IoSlice},
     net::SocketAddr,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
@@ -12,7 +12,7 @@ use std::{
         mpsc,
     },
     task::{Context, Poll, ready},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
@@ -174,6 +174,8 @@ struct Identity {
 struct Entry {
     state: Weak<Mutex<State>>,
     identity: Arc<Identity>,
+    /// The socket's inode, by which `/proc/self/fd` tells whether it is still open.
+    inode: u64,
 }
 struct State {
     socket: OwnedFd,
@@ -323,13 +325,24 @@ fn state(socket: &impl AsFd) -> io::Result<Shared> {
     // Keep a bounded identity/counter after the last sender disappears: SO_ZEROCOPY's
     // counter belongs to the socket, which may outlive a flow (e.g. Shadowsocks replies).
     // Never evict an identity and restart its ID sequence on a still-live socket.
+    if !registry.contains_key(&cookie) && registry.len() >= MAX_IDENTITIES {
+        forget_closed(&mut registry);
+    }
     let identity = match registry.get(&cookie) {
         Some(entry) => Arc::clone(&entry.identity),
         None if registry.len() < MAX_IDENTITIES => Arc::new(Identity {
             next: AtomicU32::new(0),
             enabled: AtomicBool::new(true),
         }),
-        None => return Err(io::ErrorKind::Unsupported.into()),
+        None => {
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "zerocopy: {MAX_IDENTITIES} sockets open with it; new sockets copy instead"
+                );
+            }
+            return Err(io::ErrorKind::Unsupported.into());
+        }
     };
     if !identity.enabled.load(Ordering::Relaxed) {
         return Err(io::ErrorKind::Unsupported.into());
@@ -346,14 +359,45 @@ fn state(socket: &impl AsFd) -> io::Result<Shared> {
         listed: false,
         stats: Stats::default(),
     }));
+    let inode = rustix::fs::fstat(socket)?.st_ino;
     registry.insert(
         cookie,
         Entry {
             state: Arc::downgrade(&shared),
             identity,
+            inode,
         },
     );
     Ok(shared)
+}
+/// Drops the identities of sockets no longer open in the process: a UDP socket's outlives its
+/// last sender, and a cookie is never reused, so a closed one's would hold its slot for good.
+/// At most once a second, as a registry full of open sockets would walk every descriptor on
+/// each new one.
+fn forget_closed(registry: &mut HashMap<u64, Entry>) {
+    static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
+    let now = Instant::now();
+    let mut next = NEXT.lock().unwrap_or_else(|p| p.into_inner());
+    if next.is_some_and(|next| now < next) {
+        return;
+    }
+    *next = Some(now + Duration::from_secs(1));
+    let Ok(descriptors) = std::fs::read_dir("/proc/self/fd") else {
+        return;
+    };
+    let open: HashSet<u64> = descriptors
+        .flatten()
+        .filter_map(|descriptor| std::fs::read_link(descriptor.path()).ok())
+        .filter_map(|target| {
+            target
+                .to_str()?
+                .strip_prefix("socket:[")?
+                .strip_suffix(']')?
+                .parse()
+                .ok()
+        })
+        .collect();
+    registry.retain(|_, entry| entry.state.strong_count() > 0 || open.contains(&entry.inode));
 }
 /// The socket's cookie, by which [`stats`] finds it once the socket has been handed on.
 pub fn cookie(socket: &impl AsFd) -> io::Result<u64> {
@@ -639,8 +683,47 @@ impl Writable {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Env, Extent, parse_env};
+    use super::{Cache, Entry, Env, Extent, Identity, MAX_IDENTITIES, cookie, parse_env, registry};
     use std::ffi::OsStr;
+    use std::sync::{Arc, Weak, atomic::AtomicBool, atomic::AtomicU32};
+
+    #[test]
+    fn identities_of_closed_sockets_give_way_to_new_ones() {
+        let open = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        if !Cache::default().prepare(&open) {
+            eprintln!("MSG_ZEROCOPY unavailable");
+            return;
+        }
+        let kept = cookie(&open).unwrap();
+        {
+            let mut registry = registry();
+            for closed in (0..MAX_IDENTITIES as u64).map(|n| u64::MAX - n) {
+                registry.insert(
+                    closed,
+                    Entry {
+                        state: Weak::new(),
+                        identity: Arc::new(Identity {
+                            next: AtomicU32::new(0),
+                            enabled: AtomicBool::new(true),
+                        }),
+                        // No socket has inode 0.
+                        inode: 0,
+                    },
+                );
+            }
+        }
+        let fresh = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        assert!(Cache::default().prepare(&fresh), "a new socket was refused");
+        let registry = registry();
+        assert!(
+            registry.contains_key(&kept),
+            "an open socket lost its identity"
+        );
+        assert!(
+            !registry.contains_key(&u64::MAX),
+            "a closed socket kept its identity"
+        );
+    }
 
     #[test]
     fn the_variable_overrides_the_extent_or_forces_zerocopy() {
