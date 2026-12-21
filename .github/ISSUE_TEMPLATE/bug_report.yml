@@ -27,9 +27,10 @@ body:
     attributes:
       label: Configuration without secrets
       description: |
-        The output of `ours check -c config.yaml --view`: passwords, UUIDs, keys and URL paths
-        are replaced by REDACTED there. Include only the relevant sections and review them for
-        private addresses, hostnames, usernames and any remaining credentials.
+        The output of `ours check -c config.yaml --view`: passwords, UUIDs, keys, header values
+        and subscription URL paths are replaced by REDACTED there. Include only the relevant sections
+        and review them for transport paths, private addresses, hostnames, usernames and any
+        remaining credentials.
       render: json
     validations:
       required: true

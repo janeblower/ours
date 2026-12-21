@@ -399,16 +399,18 @@ fn run() -> Result<(), String> {
                 // The runtime's options as the dashboard draws them, and where each is written.
                 let options = native_options(&loaded)?;
                 let source = String::from_utf8_lossy(&loaded[0].source);
-                let objects = ours_native_config::objects(&source, &modules::get().decoders())
+                let mut objects = ours_native_config::objects(&source, &modules::get().decoders())
                     .map_err(|error| error.located(source.as_bytes()))?;
-                let mut view = ours_json::Value::Object(vec![
-                    ours_json::Member::new("config", ours_native_config::runtime(&options)),
-                    ours_json::Member::new("objects", objects),
-                ]);
+                let mut config = ours_native_config::runtime(&options);
                 // An issue asks for the configuration; what is printed can go there as it is.
                 if !args.secrets {
-                    redact::json(&mut view);
+                    redact::json(&mut config);
+                    redact::objects(&mut objects);
                 }
+                let view = ours_json::Value::Object(vec![
+                    ours_json::Member::new("config", config),
+                    ours_json::Member::new("objects", objects),
+                ]);
                 std::io::stdout()
                     .write_all(ours_json::to_string_pretty(&view).as_bytes())
                     .map_err(|error| error.to_string())

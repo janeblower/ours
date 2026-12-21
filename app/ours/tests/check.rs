@@ -571,12 +571,14 @@ fn check_view_leaves_the_secrets_out_unless_asked() {
         "WOmdL6BqBzE3Wvxv2UGJs46oooZ6xqEGH07IaW_T9mM",
         "0123456789abcdef",
         "8JCsPssfgS8tiRwiMlhARg==",
+        "tail-41d2",
+        "TOKEN-9c1e",
     ];
     std::fs::write(
         &path,
         format!(
-            "inbounds:\n  trojan-in:\n    trojan:\n      listen: 127.0.0.1:28443\n      users:\n        - name: alice\n          password: {}\n  vless-in:\n    vless:\n      listen: 127.0.0.1:28446\n      users:\n        - name: bob\n          uuid: {}\n      tls:\n        sni: example.com\n        reality:\n          handshake:\n            server: 127.0.0.1:28447\n          private_key: {}\n          short_id: [\"{}\"]\n  ss-in:\n    shadowsocks:\n      listen: 127.0.0.1:28388\n      method: 2022-blake3-aes-128-gcm\n      password: {}\n{DIRECT}",
-            secrets[0], secrets[1], secrets[2], secrets[3], secrets[4]
+            "inbounds:\n  trojan-in:\n    trojan:\n      listen: 127.0.0.1:28443\n      users:\n        - name: alice\n          password: {}\n  vless-in:\n    vless:\n      listen: 127.0.0.1:28446\n      users:\n        - name: bob\n          uuid: {}\n      tls:\n        sni: example.com\n        reality:\n          handshake:\n            server: 127.0.0.1:28447\n          private_key: {}\n          short_id: [\"{}\"]\n  ss-in:\n    shadowsocks:\n      listen: 127.0.0.1:28388\n      method: 2022-blake3-aes-128-gcm\n      password: {}\n  socks-in:\n    socks:\n      listen: 127.0.0.1:28389\n      users: [{{username: u, password: \"head,{}\"}}]\nsubscriptions:\n  work:\n    remote: https://panel.example.com/sub/{}\n{DIRECT}",
+            secrets[0], secrets[1], secrets[2], secrets[3], secrets[4], secrets[5], secrets[6]
         ),
     )
     .unwrap();

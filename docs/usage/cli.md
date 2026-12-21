@@ -99,7 +99,7 @@ lacks the capability needed by that listener.
 | Flag | What it prints |
 |---|---|
 | `--diff <file>` | What a reload from the `-c` configuration to `<file>` would change: which components are rebuilt, removed, kept; how the configured choice of groups changes |
-| `--view` | The configuration as the dashboard sees it: JSON with the parsed sections (`config`) and the place of each object in the YAML (`objects`). Passwords, UUIDs, keys, `short_id`, `*_seed`, tokens, and URL paths and queries are replaced with `REDACTED`, so the output can be attached to an issue |
+| `--view` | The configuration as the dashboard sees it: JSON with the parsed sections (`config`) and the place of each object in the YAML (`objects`). Passwords, UUIDs, keys, `short_id`, `*_seed`, tokens, VLESS `encryption`/`decryption`, `headers` and `hwid` values, and the paths and queries of `url` and subscription `remote` are replaced with `REDACTED`, so the output can be attached to an issue. Transport paths (`ws`, `xhttp` …) and server names stay: look them over first |
 | `--view --secrets` | The same with the secrets |
 | `--fetch` | Downloads each subscription and prints what is in it: the number of servers, the format, the names, the provider's groups, what was skipped and why |
 
