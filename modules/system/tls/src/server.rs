@@ -19,7 +19,7 @@ use rustls::sign::CertifiedKey;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::task::AbortHandle;
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::LazyConfigAcceptor;
 use tracing::{error, info, warn};
 
 use crate::TcpTls;
@@ -109,8 +109,8 @@ impl Server {
         }
         match &self.mode {
             Mode::Rustls(config) => {
-                let acceptor = TlsAcceptor::from(config.load_full());
-                match tokio::time::timeout(self.handshake_timeout, acceptor.accept(stream)).await {
+                let accepting = rustls_accept(config.load_full(), stream);
+                match tokio::time::timeout(self.handshake_timeout, accepting).await {
                     Ok(result) => result
                         .map(|stream| ServerStream::Rustls(Box::new(stream)))
                         .map_err(crate::handshake_error),
@@ -215,8 +215,10 @@ impl Server {
     ) -> io::Result<(TcpTls, String)> {
         let (stream, server_name) = match &self.mode {
             Mode::Rustls(config) => {
-                let acceptor = TlsAcceptor::from(config.load_full());
-                let accepting = acceptor.accept(crate::ktls::Boundary::new(tcp).keeping());
+                let accepting = rustls_accept(
+                    config.load_full(),
+                    crate::ktls::Boundary::new(tcp).keeping(),
+                );
                 let mut stream = match tokio::time::timeout(self.handshake_timeout, accepting).await
                 {
                     Ok(result) => result.map_err(crate::handshake_error)?,
@@ -328,6 +330,35 @@ async fn rebuild(server: Weak<Server>, mut watcher: Watcher) {
             Err(error) => error!("reload certificate: {error}"),
         }
     }
+}
+
+/// rustls refuses a client with no protocol in common. Go lets one that offers `http/1.1` to a
+/// server with `h2` in without ALPN (golang/go#46310), and so does this.
+async fn rustls_accept<S: AsyncRead + AsyncWrite + Unpin>(
+    config: Arc<ServerConfig>,
+    stream: S,
+) -> io::Result<tokio_rustls::server::TlsStream<S>> {
+    let start = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream).await?;
+    let fallback = start.client_hello().alpn().is_some_and(|offered| {
+        http11_fallback(&config.alpn_protocols, &offered.collect::<Vec<_>>())
+    });
+    let config = if fallback {
+        let mut config = ServerConfig::clone(&config);
+        config.alpn_protocols.clear();
+        Arc::new(config)
+    } else {
+        config
+    };
+    start.into_stream(config).await
+}
+
+/// Go's `negotiateALPN`: no protocol in common, `h2` ours and `http/1.1` theirs.
+fn http11_fallback(ours: &[Vec<u8>], offered: &[&[u8]]) -> bool {
+    !ours
+        .iter()
+        .any(|protocol| offered.contains(&protocol.as_slice()))
+        && ours.iter().any(|protocol| protocol == b"h2")
+        && offered.contains(&&b"http/1.1"[..])
 }
 
 fn build(
