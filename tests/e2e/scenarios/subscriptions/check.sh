@@ -8,5 +8,8 @@ if [ "$PROXY" != ours ]; then
 fi
 
 expect "tcp through the subscription's server" ok client curl -fsS --max-time 5 http://203.0.113.10:8080/
-expect_log "the group took the server" proxy "outbound/socks[work/local]: outbound connection to 203.0.113.10:8080"
+# The group logs the connection under its own name; the socks inbound behind the server is the
+# proof that it went through the subscription's server rather than `direct`.
+expect_log "the group took it" proxy "outbound/manual[work]: outbound connection to 203.0.113.10:8080"
+expect_log "the subscription's server carried it" proxy "inbound/socks[socks-in]: [u] inbound connection to 203.0.113.10:8080"
 expect_log "the server that does not build is left out" proxy "subscription \`work\`: \`work/broken\` is left out"

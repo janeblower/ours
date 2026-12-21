@@ -18,7 +18,7 @@ outbounds:
 
 subscriptions:
   work:
-    file: servers.txt
+    file: /run/proxy/servers.txt
 
 route:
   rules:
