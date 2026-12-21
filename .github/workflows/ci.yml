@@ -99,6 +99,8 @@ jobs:
       - run: python3 tests/run.py -- cargo test -p ours-mod-tls -p ours-tls13 -p ours-relay -p ours-mod-vless -p ours-mod-http --features unstable-ktls
         env:
           OURS_EXPECT: ktls,zerocopy
+      # Reads the kernel's global TLS counters, so it runs alone.
+      - run: python3 tests/run.py -- cargo test -p ours-mod-http --features unstable-ktls --test inbound -- --ignored --exact the_inbound_honors_kernel_tls_options
       - run: python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
