@@ -1492,10 +1492,22 @@ fn connection_kind(metadata: &Metadata) -> &'static str {
     }
 }
 
+/// How long an outbound may take to open a connection, its own handshake with a proxy included:
+/// a proxy that accepts and stays silent must not hold the inbound connection forever.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Connects where `metadata` was routed to, logging it. `Err` when the outbound could not.
 async fn connect(metadata: &Metadata, outbound: &dyn Outbound) -> Result<Stream, ()> {
     log_outbound(metadata, outbound);
-    match outbound.connect_stream(metadata).await {
+    let connected = tokio::time::timeout(CONNECT_TIMEOUT, outbound.connect_stream(metadata))
+        .await
+        .unwrap_or_else(|_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the outbound did not open in time",
+            ))
+        });
+    match connected {
         Ok(remote) => Ok(remote),
         Err(error) => {
             log_error(metadata, outbound, &error);
@@ -2124,6 +2136,63 @@ mod fake_hold_tests {
         })
         .await
         .expect("the hold is released once the relay ends");
+    }
+
+    struct Silent;
+    impl Outbound for Silent {
+        fn kind(&self) -> &'static str {
+            "silent"
+        }
+        fn tag(&self) -> &str {
+            "silent"
+        }
+        fn connect_stream<'a>(&'a self, _: &'a Metadata) -> BoxFuture<'a, std::io::Result<Stream>> {
+            Box::pin(std::future::pending())
+        }
+        fn connect_packet<'a>(
+            &'a self,
+            _: &'a Metadata,
+        ) -> BoxFuture<'a, std::io::Result<Box<dyn PacketConn>>> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_outbound_that_never_opens_is_given_up() {
+        let dispatcher = Dispatcher::new(Routing {
+            rules: Arc::new(NoRules),
+            outbounds: Default::default(),
+            default: Arc::new(Silent),
+            policies: Default::default(),
+            dns: Arc::new(Pool(Arc::new(AtomicUsize::new(0)))),
+            host: None,
+            inbounds: Default::default(),
+            veto: None,
+            half_close_timeout: ours_api::dispatch::HALF_CLOSE_TIMEOUT,
+        });
+        let (mut client, inbound) = tokio::io::duplex(64);
+        let metadata = Metadata::new(
+            "in".into(),
+            "tproxy",
+            Network::Tcp,
+            "192.0.2.1:1000".parse().unwrap(),
+            Destination::Socket("203.0.113.7:443".parse().unwrap()),
+        );
+        let started = Instant::now();
+        dispatcher.route_stream(Stream::Boxed(Box::new(inbound)), metadata);
+        let mut byte = [0u8; 1];
+        let read = tokio::time::timeout(2 * CONNECT_TIMEOUT, client.read(&mut byte))
+            .await
+            .expect("the inbound connection is not left open");
+        assert!(
+            matches!(read, Ok(0) | Err(_)),
+            "the inbound connection is closed, got {read:?}"
+        );
+        assert!(
+            started.elapsed() >= CONNECT_TIMEOUT,
+            "closed after {:?}, before the deadline",
+            started.elapsed()
+        );
     }
 
     struct Named {
