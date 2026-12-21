@@ -35,7 +35,7 @@ await send('Fetch.enable',{patterns:[{urlPattern:'*/api/v1/connections',requestS
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
-await evaluate('paused=true;tab("connections")');
+await evaluate('paused=true;tab("connections")');await until('state.connections.length>0');
 await check('a long live connection is present','state.connections.some(c=>!c.closed&&(c.destination.length>=60||c.chain.join(" → ").length>=60))');
 await check('1280 px: traffic and time stay inside the panel',fits);
 await capture('connections-1280');
