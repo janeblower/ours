@@ -135,8 +135,10 @@ impl Keys {
     /// Whether `secret` is the traffic secret these keys were made from. Keys taken from rustls
     /// come without it, and only a secret that derives the same key and IV belongs to them.
     pub fn derives(&self, secret: &[u8]) -> bool {
-        let derived = Keys::new(self.suite, secret.to_vec());
-        derived.raw_key() == self.raw_key() && derived.iv == self.iv
+        // The IV first: one expansion for each secret that is not this one.
+        let hash = self.suite.hash;
+        hash.expand_label(secret, "iv", &[], 12) == self.iv
+            && hash.expand_label(secret, "key", &[], self.suite.aead.key_len()) == *self.raw_key()
     }
 
     fn nonce(&self) -> Nonce {

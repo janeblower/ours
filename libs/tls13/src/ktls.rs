@@ -336,6 +336,10 @@ pub struct Secrets(Mutex<std::collections::VecDeque<(std::time::Instant, Vec<u8>
 /// secrets too.
 const SECRET_AGE: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// How many logged secrets wait at most, oldest dropped first: a connection's own secret is lost
+/// only if half as many handshakes end within its round trip, about 1.5 MiB when full.
+const MAX_SECRETS: usize = 16384;
+
 impl Secrets {
     /// The secret, among those logged, that `keys` were made from, if any.
     fn matching(&self, keys: &Keys) -> Option<Vec<u8>> {
@@ -347,8 +351,8 @@ impl Secrets {
         logged.remove(index).map(|(_, secret)| secret)
     }
 
-    /// Logs `secret` at `now`, forgetting those past [`SECRET_AGE`]; the cap bounds what a busy
-    /// server keeps within that age.
+    /// Logs `secret` at `now`, forgetting those past [`SECRET_AGE`]; [`MAX_SECRETS`] bounds what
+    /// a busy server keeps within that age.
     fn keep(&self, now: std::time::Instant, secret: &[u8]) {
         let mut logged = lock(&self.0);
         while logged
@@ -357,10 +361,15 @@ impl Secrets {
         {
             logged.pop_front();
         }
-        if logged.len() >= 1024 {
+        if logged.len() >= MAX_SECRETS {
             logged.pop_front();
         }
         logged.push_back((now, secret.to_vec()));
+    }
+
+    /// How many logged secrets wait for their connection.
+    pub fn waiting(&self) -> usize {
+        lock(&self.0).len()
     }
 
     /// The keys of a connection, with the secret a KeyUpdate moves on from. A secret that was
@@ -570,6 +579,27 @@ mod tests {
         assert_eq!(
             secrets.matching(&Keys::new(suite, secret(3))),
             Some(secret(3))
+        );
+    }
+
+    /// A burst of handshakes that end while a connection's own does leaves its secret logged.
+    #[test]
+    fn a_secret_outlasts_a_burst_of_others() {
+        let suite = SUITES[0];
+        let secret = |n: u16| {
+            let mut secret = vec![0; suite.hash.len()];
+            secret[..2].copy_from_slice(&n.to_be_bytes());
+            secret
+        };
+        let secrets = Secrets::default();
+        let now = Instant::now();
+        secrets.keep(now, &secret(0));
+        for n in 1..=4096 {
+            secrets.keep(now, &secret(n));
+        }
+        assert_eq!(
+            secrets.matching(&Keys::new(suite, secret(0))),
+            Some(secret(0))
         );
     }
 }
