@@ -591,10 +591,9 @@ fn rule_options_are_blocks() {
     for expected in [
         r#""override_address":"1.1.1.1""#,
         r#""override_port":53"#,
-        r#""network_strategy":"hybrid""#,
+        r#""interfaces":{"strategy":"hybrid"}"#,
         r#""fallback_delay":300"#,
-        r#""udp_timeout":"1m0s""#,
-        r#""udp_connect":true"#,
+        r#""udp":{"connect":true,"timeout":"1m0s"}"#,
     ] {
         assert!(json.contains(expected), "{expected}: {json}");
     }

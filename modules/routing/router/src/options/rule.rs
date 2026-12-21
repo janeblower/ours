@@ -83,28 +83,32 @@ impl Rule {
             .rule_action
             .route_options
             .route_options
-            .network_type
+            .interfaces
+            .types
             .to_vec();
         self.host.action.fallback_network_type = self
             .default_options
             .rule_action
             .route_options
             .route_options
-            .fallback_network_type
+            .interfaces
+            .fallback
             .to_vec();
         self.host.action.network_strategy = self
             .default_options
             .rule_action
             .route_options
             .route_options
-            .network_strategy;
+            .interfaces
+            .strategy;
         for rule in self.logical_options.raw.rules.iter_mut() {
             rule.host.action.network_type = self
                 .default_options
                 .rule_action
                 .route_options
                 .route_options
-                .network_type
+                .interfaces
+                .types
                 .to_vec();
             rule.attach_host(network_type);
         }
