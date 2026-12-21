@@ -12,7 +12,7 @@ pub struct SOCKSOutboundOptions {
     pub username: String,
     pub password: String,
     pub network: NetworkList,
-    pub udp_over_tcp: Option<UDPOverTCPOptions>,
+    pub udp_over_tcp: UDPOverTCPOptions,
 }
 
 /// `version`: `4`, `4a` or `5`. YAML reads a bare `4` or `5` as a number, so a number is taken too.

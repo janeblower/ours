@@ -201,6 +201,10 @@ pub fn options(json: impl AsRef<str>) -> Config {
         sections.insert("ntp", Decoded::new(ntp).whole(ComponentKind::Ntp));
     }
     if let Some(cache) = section::<Option<ours_config::options::CacheFileOptions>>(json, "cache") {
+        let cache = ours_config::options::CacheFileOptions {
+            enabled: true,
+            ..cache
+        };
         sections.insert("cache", Decoded::new(cache).whole(ComponentKind::Cache));
     }
     sections.insert(

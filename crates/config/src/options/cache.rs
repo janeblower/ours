@@ -4,6 +4,8 @@ use ours_codec::types::Duration;
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct CacheFileOptions {
+    /// The section is there: the cache file is on by its presence.
+    #[config(skip)]
     pub enabled: bool,
     pub path: String,
     pub cache_id: String,

@@ -5,7 +5,7 @@ use ours_api::config::Decoded;
 use ours_codec::{Decode, Encode, References, Result};
 use ours_json::{Member, Node, Value};
 
-use crate::{address, enable, error, flat, members, refuse, split_address};
+use crate::{address, error, flat, members, refuse, split_address};
 
 /// The members of an inbound's `listener` block.
 pub const LISTENER: &[&str] = &[
@@ -301,12 +301,11 @@ pub fn hot_users(mut decoded: Decoded) -> Decoded {
 }
 
 /// The members of an outbound's protocol block as its option type has them: `server: host:port`
-/// apart, `udp_over_tcp` on by its presence, nothing of the `dial` block.
+/// apart, nothing of the `dial` block.
 pub fn dialer_members(node: &Node, what: &str) -> Result<Vec<Member>> {
     use ours_codec::Fields;
     let mut members = members(node, what)?;
     split_address(&mut members, "server", "server_port", true)?;
-    enable(&mut members, "udp_over_tcp")?;
     refuse(&members, SHARED_BLOCKS)?;
     let dial = crate::options::DialerOptions::field_table();
     for member in &members {

@@ -217,7 +217,6 @@ fn route_defaults_that_match_the_runtime_are_accepted() {
         )
         .is_ok()
     );
-    assert!(instance(r#"{"cache": {"enabled": false}}"#).is_ok());
     // `prefer_go` has no cgo to switch to and is passed over quietly; the failure here is only
     // that this build has no DNS.
     let dns = instance(r#"{"dns": {"servers": [{"type": "local", "prefer_go": true}]}}"#)

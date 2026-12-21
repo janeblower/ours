@@ -120,7 +120,7 @@ pub fn outbound<T: Fields>() -> Value {
     let blocks = if names.iter().any(|name| name == "udp_over_tcp") {
         vec![(
             "udp_over_tcp",
-            block(fields_of::<crate::options::UDPOverTCPOptions>(&["enabled"])),
+            block(fields_of::<crate::options::UDPOverTCPOptions>(&[])),
         )]
     } else {
         Vec::new()
