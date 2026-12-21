@@ -653,6 +653,10 @@ impl<S> TlsStream<S> {
                     if requested.is_none_or(|value| value > 1) {
                         return Err(protocol("malformed key update"));
                     }
+                    // What follows it in its record was sealed under the old keys (RFC 8446 §5.1).
+                    if self.messages.len() > 4 + length {
+                        return Err(protocol("key update not at the end of its record"));
+                    }
                     let next = self
                         .read
                         .next()
@@ -692,11 +696,22 @@ impl<S> TlsStream<S> {
         Ok(())
     }
 
+    /// Data may not split a handshake message (RFC 8446 §5.1).
+    fn data_allowed(&self) -> io::Result<()> {
+        match self.messages.is_empty() {
+            true => Ok(()),
+            false => Err(protocol("data inside a handshake message")),
+        }
+    }
+
     /// Takes in a record of `kind` with its plaintext: data is left for reading, the rest
     /// handled.
     fn record(&mut self, kind: u8, plaintext: &[u8]) -> io::Result<Option<Range<usize>>> {
         match kind {
-            APPLICATION_DATA => return Ok(Some(0..plaintext.len())),
+            APPLICATION_DATA => {
+                self.data_allowed()?;
+                return Ok(Some(0..plaintext.len()));
+            }
             HANDSHAKE => {
                 self.messages.extend_from_slice(plaintext);
                 self.post_handshake()?;
@@ -736,6 +751,7 @@ impl<S> TlsStream<S> {
             .open(&header, self.incoming.payload(range))
             .map_err(|_| protocol("bad record MAC"))?;
         if kind == APPLICATION_DATA {
+            self.data_allowed()?;
             self.plain = start..start + length;
             return Ok(true);
         }
@@ -1128,6 +1144,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
         let mut scratch = Scratch::new();
         let (kind, length) = ready!((kernel.ops.recv)(&self.io, cx, &mut scratch.0))?;
         if kind == APPLICATION_DATA {
+            self.data_allowed()?;
             return Poll::Ready(Ok(if length == 0 {
                 Record::End
             } else {
@@ -1179,6 +1196,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
             };
             let (kind, length) = ready!((kernel.ops.recv)(&self.io, cx, target))?;
             if kind == APPLICATION_DATA {
+                self.data_allowed()?;
                 if length == 0 {
                     self.read_closed = true;
                     continue;
@@ -1325,6 +1343,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
                     .open(&header, &mut buf[payload.clone()])
                     .map_err(|_| protocol("bad record MAC"))?;
                 if kind == APPLICATION_DATA {
+                    self.data_allowed()?;
                     if plain > 0 {
                         data.push(payload.start..payload.start + plain);
                     }
@@ -1460,6 +1479,33 @@ mod tests {
             peer_limit,
             pending: Vec::new(),
             verified: true,
+        }
+    }
+
+    /// Records that cut through a key change or a handshake message end the connection.
+    #[tokio::test]
+    async fn handshake_messages_keep_to_their_records() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let suite = SUITES[0];
+        let cases: [&[(u8, &[u8])]; 2] = [
+            &[(HANDSHAKE, &[KEY_UPDATE, 0, 0, 1, 0, NEW_SESSION_TICKET, 0])],
+            &[
+                (HANDSHAKE, &[NEW_SESSION_TICKET, 0, 0, 8, 1]),
+                (APPLICATION_DATA, b"data"),
+            ],
+        ];
+        for (index, records) in cases.into_iter().enumerate() {
+            let (io, mut peer) = tokio::io::duplex(8 * 1024);
+            let mut stream = TlsStream::new(io, Incoming::default(), done(false, MAX_PLAINTEXT));
+            let mut keys = Keys::new(suite, vec![1; suite.hash.len()]);
+            let mut wire = Vec::new();
+            for (kind, plaintext) in records {
+                keys.seal(*kind, plaintext, &mut wire);
+            }
+            peer.write_all(&wire).await.unwrap();
+            let mut buf = [0u8; 64];
+            let read = stream.read(&mut buf).await;
+            assert!(read.is_err(), "case {index}: got {read:?}");
         }
     }
 
