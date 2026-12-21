@@ -515,7 +515,7 @@ mod tests {
     }
 
     fn stream(encoding: Encoding, destination: &str) -> PacketStream {
-        let conn = crate::conn::Conn::Other(Box::new(tokio::io::empty()));
+        let conn = crate::conn::Conn::from(ours_api::Stream::Boxed(Box::new(tokio::io::empty())));
         PacketStream::new(
             VlessStream::server(conn, None, Vec::new()),
             encoding,

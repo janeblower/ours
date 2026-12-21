@@ -9,20 +9,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::options::TrojanInboundOptions;
-use ours_api::component::{ComponentId, ComponentKind};
 use ours_api::dispatch::UDP_TIMEOUT;
 use ours_api::session::unmap;
 use ours_api::shard::Handover;
 use ours_api::tls::TlsServer;
-use ours_api::{
-    BoxFuture, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity, Stream,
-};
-use ours_net_sys::SocketOptions;
-use ours_runtime::listen::{self, Binding, Tasks};
-use tokio::net::{TcpListener, TcpStream};
+use ours_api::{BoxFuture, Dispatch, Inbound, Network, ShardInfo, SocketIdentity, Stream};
+use ours_proto::carrier::{Front, Peer};
+use ours_runtime::listen;
+use tokio::net::TcpStream;
 use tracing::info;
 
-use crate::conn::{Conn, read_request_after, read_some};
+use crate::conn::{Conn, into_stream, read_request_after, read_some};
 use crate::protocol::{COMMAND_TCP, COMMAND_UDP, KEY_LENGTH, Key, Request};
 use crate::replay::ReplayFilter;
 use crate::udp;
@@ -43,29 +40,21 @@ type Table = HashMap<Key, Arc<User>>;
 type Users = ours_proto::users::Users<Key, Arc<User>>;
 
 pub struct TrojanInbound {
-    id: ComponentId,
-    tag: Arc<str>,
-    listen: SocketAddr,
-    socket: SocketOptions,
+    front: Arc<Front>,
     identity: Option<SocketIdentity>,
     users: Users,
     tls: Arc<dyn TlsServer>,
-    transport: Option<Arc<dyn ours_transport_api::ServerTransport>>,
-    enforce_alpn: bool,
     replay: Arc<ReplayFilter>,
     anti_replay: bool,
     handshake_timeout: Duration,
     udp_timeout: Duration,
     detour: String,
     fallbacks: Option<Arc<Fallbacks>>,
-    exposed: bool,
-    clock: ours_clock::Clock,
     #[cfg(feature = "mux")]
     multiplex: Option<Arc<dyn ours_api::mux::MuxServer>>,
     /// trojan-go's multiplexing, if the build has it.
     #[cfg(feature = "mux-smux")]
     smux: Option<ours_api::mux::SessionServer>,
-    tasks: Tasks,
 }
 
 fn users_of(options: &TrojanInboundOptions) -> Result<Table, String> {
@@ -173,21 +162,26 @@ pub fn build_with(
         .ok()
         .filter(|&nanos| nanos > 0);
     let listen_at = SocketAddr::new(address, listen.listen_port);
-    Ok(Arc::new(TrojanInbound {
-        id: ComponentId::new(ComponentKind::Inbound, tag),
-        tag: tag.into(),
-        listen: listen_at,
-        socket: listen.socket_options(services)?,
-        identity: listen.socket_identity(),
-        users: Users::new(users),
-        tls,
+    let front = Front {
         exposed: ours_proto::decoy::exposed(listen_at, &tls_options, fallbacks.is_some()),
-        clock,
         enforce_alpn: ours_proto::decoy::enforces_alpn(
             transport.as_ref().map(|transport| transport.kind()),
             &tls_options,
         ),
         transport,
+        ..Front::new(
+            TYPE,
+            tag,
+            listen_at,
+            listen.socket_options(services)?,
+            clock,
+        )
+    };
+    Ok(Arc::new(TrojanInbound {
+        front: Arc::new(front),
+        identity: listen.socket_identity(),
+        users: Users::new(users),
+        tls,
         handshake_timeout: crate::handshake_timeout(&tls_options),
         replay: Arc::new(ReplayFilter::new()),
         anti_replay,
@@ -198,7 +192,6 @@ pub fn build_with(
         multiplex,
         #[cfg(feature = "mux-smux")]
         smux: crate::mux::server(services),
-        tasks: Tasks::default(),
     }))
 }
 
@@ -234,26 +227,15 @@ impl Inbound for TrojanInbound {
         shard: &ShardInfo,
         sockets: &Handover,
     ) -> io::Result<()> {
-        let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
-        if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: tcp server started at {}",
-                self.tag,
-                listener.local_addr()?
-            );
-            if self.exposed {
-                ours_proto::decoy::warn_exposed(
-                    &format!("inbound/{TYPE}[{}]", self.tag),
-                    self.listen,
-                );
-            }
-            Arc::clone(&self.tls).watch();
-        }
-        let shared = self.shared(dispatcher);
-        binding.keep();
-        self.tasks.spawn(accept(listener, Arc::new(shared)));
-        Ok(())
+        let shared = Arc::new(self.shared(dispatcher));
+        self.front
+            .start(Some(&self.tls), shard, sockets, move |stream, source| {
+                // As sing-box's listener logs it: every accepted connection, before Trojan knows
+                // anything about it. What the request then says is logged separately, with the
+                // user.
+                info!("{}: inbound connection from {source}", shared.front.name);
+                serve(stream, source, Arc::clone(&shared))
+            })
     }
 
     fn inject(
@@ -263,15 +245,7 @@ impl Inbound for TrojanInbound {
         source: SocketAddr,
     ) -> io::Result<()> {
         let shared = Arc::new(self.shared(Arc::clone(dispatcher)));
-        listen::serve_injected(&self.socket, async move {
-            if let Err(error) = serve(stream, source, Arc::clone(&shared)).await {
-                ours_runtime::listen::refused(
-                    &format!("inbound/{TYPE}[{}]", shared.tag),
-                    source,
-                    &error,
-                );
-            }
-        });
+        self.front.inject(source, serve(stream, source, shared));
         Ok(())
     }
 
@@ -291,19 +265,16 @@ impl Inbound for TrojanInbound {
 
     fn close(&self) -> BoxFuture<'static, ()> {
         self.tls.stop();
-        self.tasks.close()
+        self.front.tasks.close()
     }
 }
 
 impl TrojanInbound {
     fn shared(&self, dispatcher: Arc<dyn Dispatch>) -> Shared {
         Shared {
-            tag: Arc::clone(&self.tag),
-            listen: self.listen,
+            front: Arc::clone(&self.front),
             users: self.users.clone(),
             tls: Arc::clone(&self.tls),
-            transport: self.transport.clone(),
-            enforce_alpn: self.enforce_alpn,
             replay: Arc::clone(&self.replay),
             anti_replay: self.anti_replay,
             udp_timeout: self.udp_timeout,
@@ -313,23 +284,16 @@ impl TrojanInbound {
             #[cfg(feature = "mux-smux")]
             smux: self.smux,
             dispatcher: ours_api::detour::detour(dispatcher, &self.detour),
-            options: self.socket.clone(),
             fallbacks: self.fallbacks.clone(),
-            clock: self.clock.clone(),
         }
     }
 }
 
 /// What the connections of one shard share.
 struct Shared {
-    tag: Arc<str>,
-    /// Where a connection that is not a socket is taken to have come to.
-    listen: SocketAddr,
+    front: Arc<Front>,
     users: Users,
     tls: Arc<dyn TlsServer>,
-    transport: Option<Arc<dyn ours_transport_api::ServerTransport>>,
-    /// A connection that agreed on no ALPN is closed before the transport sees it.
-    enforce_alpn: bool,
     replay: Arc<ReplayFilter>,
     anti_replay: bool,
     udp_timeout: Duration,
@@ -339,49 +303,12 @@ struct Shared {
     #[cfg(feature = "mux-smux")]
     smux: Option<ours_api::mux::SessionServer>,
     dispatcher: Arc<dyn Dispatch>,
-    options: SocketOptions,
     fallbacks: Option<Arc<Fallbacks>>,
-    clock: ours_clock::Clock,
-}
-
-/// What a fallback needs of a connection: who it is from, where it came to, and what TLS
-/// learned of it.
-#[derive(Clone)]
-struct Peer {
-    source: SocketAddr,
-    local: SocketAddr,
-    server_name: String,
-    alpn: String,
-}
-
-async fn accept(listener: TcpListener, shared: Arc<Shared>) {
-    let name = Arc::from(format!("inbound/{TYPE}[{}]", shared.tag));
-    let options = shared.options.clone();
-    listen::accept(listener, name, options, move |stream, source| {
-        let shared = Arc::clone(&shared);
-        let source = unmap(source);
-        // As sing-box's listener logs it: every accepted connection, before Trojan knows anything
-        // about it. What the request then says is logged separately, with the user.
-        info!(
-            "inbound/{TYPE}[{}]: inbound connection from {source}",
-            shared.tag
-        );
-        async move {
-            if let Err(error) = serve(Stream::Tcp(stream), source, Arc::clone(&shared)).await {
-                ours_runtime::listen::refused(
-                    &format!("inbound/{TYPE}[{}]", shared.tag),
-                    source,
-                    &error,
-                );
-            }
-        }
-    })
-    .await
 }
 
 async fn serve(stream: Stream, source: SocketAddr, shared: Arc<Shared>) -> io::Result<()> {
-    let (conn, local, server_name, alpn) = match stream {
-        Stream::Tcp(tcp) => handshake_tcp(tcp, &shared).await?,
+    let (stream, peer) = match stream {
+        Stream::Tcp(tcp) => handshake_tcp(tcp, source, &shared).await?,
         // A connection another inbound hands over need not be a socket: there is nothing to peek
         // at before TLS, and nothing for the kernel to take.
         stream => {
@@ -391,61 +318,24 @@ async fn serve(stream: Stream, source: SocketAddr, shared: Arc<Shared>) -> io::R
                     "anti-replay needs a TCP connection",
                 ));
             }
+            let mut peer = Peer::new(source, shared.front.listen);
             let accepted = listen::handshake(shared.tls.accept_stream(stream)).await?;
-            (
-                Conn::from(accepted.stream),
-                shared.listen,
-                accepted.server_name,
-                accepted.alpn,
-            )
+            (peer.accepted(accepted), peer)
         }
     };
-    let peer = Peer {
-        source,
-        local,
-        server_name,
-        alpn,
-    };
-    if shared.enforce_alpn && peer.alpn.is_empty() {
-        ours_proto::decoy::close(conn.into_stream(Vec::new())).await;
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "gRPC: no ALPN agreed",
-        ));
-    }
-    if let Some(transport) = &shared.transport {
-        let incoming =
-            listen::handshake(transport.accept_session(conn.into_stream(Vec::new()), source))
-                .await?;
-        listen::handshake_done();
-        return incoming
-            .serve(listen::handshake_timeout(&shared.options), |connection| {
-                let shared = Arc::clone(&shared);
-                let peer = Peer {
-                    source: connection.remote.unwrap_or(source),
-                    ..peer.clone()
-                };
-                async move {
-                    if let Err(error) =
-                        serve_protocol(Conn::from(connection.stream), &peer, &shared).await
-                    {
-                        ours_runtime::listen::refused(
-                            &format!("inbound/{TYPE}[{}]", shared.tag),
-                            peer.source,
-                            &error,
-                        );
-                    }
-                }
-            })
-            .await;
-    }
-    serve_protocol(conn, &peer, &shared).await
+    let front = Arc::clone(&shared.front);
+    front
+        .carry(stream, peer, |stream, peer| {
+            serve_protocol(Conn::from(stream), peer, Arc::clone(&shared))
+        })
+        .await
 }
 
 async fn handshake_tcp(
     tcp: TcpStream,
+    source: SocketAddr,
     shared: &Shared,
-) -> io::Result<(Conn, SocketAddr, String, String)> {
+) -> io::Result<(Stream, Peer)> {
     // Off by default: sing-box 1.14.4 has no Trojan anti-replay, so a configuration that does not
     // ask for it behaves exactly as the reference does. On, the connection is read before it is
     // handed to TLS: a replayed handshake would otherwise be a second connection a peer could
@@ -466,30 +356,29 @@ async fn handshake_tcp(
     if random.is_some_and(|random| shared.replay.seen(&random)) {
         return Err(replayed());
     }
-    let local = tcp.local_addr().map(unmap)?;
+    let mut peer = Peer::new(source, tcp.local_addr().map(unmap)?);
     let accepted = listen::handshake(shared.tls.accept_tcp(tcp, true)).await?;
     if random.is_some_and(|random| !shared.replay.check(&random)) {
         return Err(replayed());
     }
-    Ok((
-        Conn::from(accepted.stream),
-        local,
-        accepted.server_name,
-        accepted.alpn,
-    ))
+    Ok((peer.accepted(accepted), peer))
 }
 
-async fn serve_protocol(mut conn: Conn, peer: &Peer, shared: &Shared) -> io::Result<()> {
-    match read_head(&mut conn, peer, shared).await {
+async fn serve_protocol(mut conn: Conn, peer: Peer, shared: Arc<Shared>) -> io::Result<()> {
+    match read_head(&mut conn, &peer, &shared).await {
         Ok(Head::Trojan(request, pending, user)) => {
-            route(conn, request, pending, &user, peer.source, shared).await
+            route(conn, request, pending, &user, peer.source, &shared).await
         }
         Ok(Head::Fallback(first, target)) => {
-            fallback(conn, first, peer, target, shared);
+            shared
+                .front
+                .fallback(&*shared.dispatcher, &peer, target, first, |prefix| {
+                    into_stream(conn, prefix)
+                });
             Ok(())
         }
         Err((error, read)) => {
-            conn.refuse(read, &peer.alpn, &shared.clock).await;
+            conn.refuse(read, &peer.alpn, &shared.front.clock).await;
             Err(error)
         }
     }
@@ -545,33 +434,6 @@ async fn read_head<'a>(
     Ok(Head::Trojan(request, pending, user))
 }
 
-/// Hands a connection that is not Trojan to the rule's server through routing, as sing-box
-/// does, with what was read of it and the PROXY header the rule asks for in front.
-fn fallback(
-    conn: Conn,
-    first: Vec<u8>,
-    peer: &Peer,
-    target: &ours_proto::fallback::Target,
-    shared: &Shared,
-) {
-    info!(
-        "inbound/{TYPE}[{}]: fallback connection to {}",
-        shared.tag, target.destination
-    );
-    let mut pending = ours_proto::fallback::proxy_header(target.xver, peer.source, peer.local);
-    pending.extend_from_slice(&first);
-    let metadata = Metadata::new(
-        Arc::clone(&shared.tag),
-        TYPE,
-        Network::Tcp,
-        peer.source,
-        target.destination.clone(),
-    );
-    shared
-        .dispatcher
-        .route_stream(conn.into_stream(pending), metadata);
-}
-
 async fn route(
     conn: Conn,
     request: Request,
@@ -594,29 +456,29 @@ async fn route(
             let socket = if config.socket() { conn.socket() } else { None };
             let route = ours_api::mux::Route {
                 dispatcher: Arc::clone(&shared.dispatcher),
-                tag: Arc::clone(&shared.tag),
+                tag: Arc::clone(&shared.front.tag),
                 kind: TYPE,
                 user: user.named.then(|| Arc::clone(&user.label)),
                 source,
                 udp_timeout: shared.udp_timeout,
             };
             return config
-                .serve(Box::new(conn.into_stream(pending)), socket, route)
+                .serve(Box::new(into_stream(conn, pending)), socket, route)
                 .await;
         }
         COMMAND_TCP => {
-            let stream = conn.into_stream(pending);
+            let stream = into_stream(conn, pending);
             info!(
-                "inbound/{TYPE}[{}]: [{label}] inbound connection to {destination}",
-                shared.tag
+                "{}: [{label}] inbound connection to {destination}",
+                shared.front.name
             );
             let metadata = metadata(shared, user, Network::Tcp, source, destination);
             shared.dispatcher.route_stream(stream, metadata);
         }
         COMMAND_UDP => {
             info!(
-                "inbound/{TYPE}[{}]: [{label}] inbound packet connection to {destination}",
-                shared.tag
+                "{}: [{label}] inbound packet connection to {destination}",
+                shared.front.name
             );
             let conn = udp::PacketConn::server(conn, pending, destination.clone());
             let metadata = metadata(shared, user, Network::Udp, source, destination);
@@ -628,12 +490,12 @@ async fn route(
         crate::protocol::COMMAND_MUX if let Some(server) = shared.smux => {
             let router = crate::mux::Router {
                 dispatcher: Arc::clone(&shared.dispatcher),
-                tag: Arc::clone(&shared.tag),
+                tag: Arc::clone(&shared.front.tag),
                 user: user.named.then(|| Arc::clone(&user.label)),
                 source,
                 udp_timeout: shared.udp_timeout,
             };
-            return crate::mux::serve(server, conn.into_stream(pending), router).await;
+            return crate::mux::serve(server, into_stream(conn, pending), router).await;
         }
         command => {
             return Err(crate::protocol::invalid(format!(
@@ -650,10 +512,7 @@ fn metadata(
     network: Network,
     source: SocketAddr,
     destination: ours_api::Destination,
-) -> Metadata {
-    let mut metadata = Metadata::new(Arc::clone(&shared.tag), TYPE, network, source, destination);
-    if user.named {
-        metadata.learn().user = Some(Arc::clone(&user.label));
-    }
-    metadata
+) -> ours_api::Metadata {
+    let user = user.named.then_some(&user.label);
+    shared.front.metadata(network, source, destination, user)
 }

@@ -5,7 +5,7 @@ use std::io;
 use std::sync::Arc;
 
 use crate::options::VLESSOutboundOptions;
-use ours_api::{BoxFuture, Context, Destination, Metadata, Network, Outbound, PacketConn, Stream};
+use ours_api::{BoxFuture, Context, Destination, Metadata, Outbound, PacketConn, Stream};
 
 use crate::conn::{Conn, VlessStream};
 use crate::packet::{Encoding, PacketStream};
@@ -163,41 +163,16 @@ impl VlessOutbound {
     /// unless Vision will need the TCP connection under it; then only a direction where Vision
     /// ends padding without going direct, later.
     async fn connect(&self, metadata: &Metadata, vision: bool) -> io::Result<Conn> {
-        let to_server = || metadata.to_server(Network::Tcp, &self.server);
-        let conn = if let Some(transport) = &self.transport {
-            let stream = ours_transport_api::connect_client(
-                transport.as_ref(),
-                ours_transport_api::Request::new(self.server.clone()),
-                async || {
-                    Ok(self
-                        .connect_server(&to_server(), vision)
-                        .await?
-                        .into_stream())
-                },
-                || {
-                    let dialer = Arc::clone(&self.dialer);
-                    let tls = self.tls.clone();
-                    let metadata = to_server();
-                    Arc::new(move || {
-                        let dialer = Arc::clone(&dialer);
-                        let tls = tls.clone();
-                        let metadata = metadata.clone();
-                        Box::pin(async move {
-                            match (&tls, dialer.stream(&metadata).await?) {
-                                (Some(tls), Stream::Tcp(tcp)) => tls.connect_tcp(tcp, true).await,
-                                (Some(tls), stream) => tls.connect(stream).await,
-                                (None, stream) => Ok(stream),
-                            }
-                        })
-                    })
-                },
-            )
-            .await?;
-            Conn::from(stream)
-        } else {
-            self.connect_server(&to_server(), vision).await?
-        };
-        let conn = self.encrypt(conn).await?;
+        let stream = ours_proto::carrier::connect(
+            &self.dialer,
+            self.tls.as_ref(),
+            self.transport.as_ref(),
+            &self.server,
+            metadata,
+            !vision,
+        )
+        .await?;
+        let conn = self.encrypt(Conn::from(stream)).await?;
         if vision && !conn.supports_vision() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -205,18 +180,6 @@ impl VlessOutbound {
             ));
         }
         Ok(conn)
-    }
-
-    // A detour can return an arbitrary stream. Only our own TLS takes a plain TCP socket.
-    async fn connect_server(&self, metadata: &Metadata, vision: bool) -> io::Result<Conn> {
-        let stream = self.dialer.stream(metadata).await?;
-        Ok(match &self.tls {
-            Some(tls) => match stream {
-                Stream::Tcp(tcp) => Conn::from(tls.connect_tcp(tcp, !vision).await?),
-                other => Conn::from(tls.connect(other).await?),
-            },
-            None => Conn::from(stream),
-        })
     }
 
     async fn encrypt(&self, conn: Conn) -> io::Result<Conn> {

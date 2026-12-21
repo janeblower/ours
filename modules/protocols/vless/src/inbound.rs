@@ -8,17 +8,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::options::VLESSInboundOptions;
-use ours_api::component::{ComponentId, ComponentKind};
 use ours_api::dispatch::UDP_TIMEOUT;
 use ours_api::session::unmap;
 use ours_api::shard::Handover;
-use ours_api::{
-    BoxFuture, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity, Stream,
-};
-use ours_net_sys::SocketOptions;
-use ours_runtime::listen::{self, Binding, Tasks};
+use ours_api::{BoxFuture, Dispatch, Inbound, Network, ShardInfo, SocketIdentity, Stream};
+use ours_proto::carrier::{Front, Peer};
+use ours_runtime::listen;
 use tokio::io::AsyncReadExt;
-use tokio::net::TcpListener;
 use tracing::{error, info};
 
 use crate::conn::{Conn, VlessStream};
@@ -45,25 +41,17 @@ type Table = HashMap<[u8; 16], Arc<User>>;
 type Users = ours_proto::users::Users<[u8; 16], Arc<User>>;
 
 pub struct VlessInbound {
-    id: ComponentId,
-    tag: Arc<str>,
-    listen: SocketAddr,
-    socket: SocketOptions,
+    front: Arc<Front>,
     identity: Option<SocketIdentity>,
     users: Users,
     tls: Option<Arc<dyn ours_api::tls::TlsServer>>,
     #[cfg(feature = "vlessenc")]
     encryption: Option<Arc<ours_vlessenc::Server>>,
-    transport: Option<Arc<dyn ours_transport_api::ServerTransport>>,
-    enforce_alpn: bool,
     udp_timeout: Duration,
     #[cfg(feature = "mux")]
     multiplex: Option<Arc<dyn ours_api::mux::MuxServer>>,
     detour: String,
     fallbacks: Option<Arc<Fallbacks>>,
-    exposed: bool,
-    clock: ours_clock::Clock,
-    tasks: Tasks,
     /// A transport over QUIC listens on UDP instead of TCP.
     quic: Option<Box<dyn ours_transport_api::QuicListener>>,
 }
@@ -185,28 +173,32 @@ pub fn build(
         }
         None => None,
     };
+    let front = Front {
+        exposed,
+        enforce_alpn: tls_options.as_ref().is_some_and(|tls| {
+            ours_proto::decoy::enforces_alpn(transport.as_ref().map(|t| t.kind()), tls)
+        }),
+        transport,
+        ..Front::new(
+            TYPE,
+            tag,
+            listen_at,
+            listen.socket_options(services)?,
+            clock,
+        )
+    };
     Ok(Arc::new(VlessInbound {
-        id: ComponentId::new(ComponentKind::Inbound, tag),
-        tag: tag.into(),
-        listen: listen_at,
-        socket: listen.socket_options(services)?,
+        front: Arc::new(front),
         identity: listen.socket_identity(),
         users: Users::new(users),
         tls,
         #[cfg(feature = "vlessenc")]
         encryption: ours_vlessenc::Server::new(&options.decryption)?.map(Arc::new),
-        enforce_alpn: tls_options.as_ref().is_some_and(|tls| {
-            ours_proto::decoy::enforces_alpn(transport.as_ref().map(|t| t.kind()), tls)
-        }),
-        transport,
         udp_timeout: udp_timeout.map_or(UDP_TIMEOUT, Duration::from_nanos),
         #[cfg(feature = "mux")]
         multiplex,
         detour: listen.detour.clone(),
         fallbacks,
-        exposed,
-        clock,
-        tasks: Tasks::default(),
         quic,
     }))
 }
@@ -230,50 +222,25 @@ impl Inbound for VlessInbound {
         shard: &ShardInfo,
         sockets: &Handover,
     ) -> io::Result<()> {
+        let shared = Arc::new(self.shared(dispatcher));
         if let Some(quic) = &self.quic {
-            let shared = Arc::new(self.shared(dispatcher));
-            let name = Arc::from(format!("inbound/{TYPE}[{}]", self.tag));
             return quic.start(
-                &self.id,
+                &self.front.id,
                 shard,
                 sockets,
-                name,
+                Arc::clone(&self.front.name),
                 Arc::new(move |connection, source, local| {
-                    let shared = Arc::clone(&shared);
-                    Box::pin(async move {
-                        let peer = Peer {
-                            source,
-                            local,
-                            server_name: String::new(),
-                            alpn: String::new(),
-                        };
-                        serve_transport_stream(connection.stream, peer, shared).await;
-                    })
+                    let peer = Peer::new(source, local);
+                    let serve =
+                        serve_protocol(Conn::from(connection.stream), peer, Arc::clone(&shared));
+                    Box::pin(shared.front.refusing(source, serve))
                 }),
             );
         }
-        let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
-        if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: tcp server started at {}",
-                self.tag,
-                listener.local_addr()?
-            );
-            if self.exposed {
-                ours_proto::decoy::warn_exposed(
-                    &format!("inbound/{TYPE}[{}]", self.tag),
-                    self.listen,
-                );
-            }
-            if let Some(tls) = &self.tls {
-                Arc::clone(tls).watch();
-            }
-        }
-        let shared = self.shared(dispatcher);
-        binding.keep();
-        self.tasks.spawn(accept(listener, Arc::new(shared)));
-        Ok(())
+        self.front
+            .start(self.tls.as_ref(), shard, sockets, move |stream, source| {
+                serve(stream, source, Arc::clone(&shared))
+            })
     }
 
     fn inject(
@@ -289,15 +256,7 @@ impl Inbound for VlessInbound {
             ));
         }
         let shared = Arc::new(self.shared(Arc::clone(dispatcher)));
-        listen::serve_injected(&self.socket, async move {
-            if let Err(error) = serve(stream, source, Arc::clone(&shared)).await {
-                ours_runtime::listen::refused(
-                    &format!("inbound/{TYPE}[{}]", shared.tag),
-                    source,
-                    &error,
-                );
-            }
-        });
+        self.front.inject(source, serve(stream, source, shared));
         Ok(())
     }
 
@@ -331,7 +290,7 @@ impl Inbound for VlessInbound {
             tls.stop();
         }
         let quic = self.quic.as_ref().map(|quic| quic.close());
-        let tasks = self.tasks.close();
+        let tasks = self.front.tasks.close();
         Box::pin(async move {
             tasks.await;
             if let Some(quic) = quic {
@@ -344,21 +303,16 @@ impl Inbound for VlessInbound {
 impl VlessInbound {
     fn shared(&self, dispatcher: Arc<dyn Dispatch>) -> Shared {
         Shared {
-            tag: Arc::clone(&self.tag),
-            listen: self.listen,
+            front: Arc::clone(&self.front),
             users: self.users.clone(),
             tls: self.tls.clone(),
             #[cfg(feature = "vlessenc")]
             encryption: self.encryption.clone(),
-            transport: self.transport.clone(),
-            enforce_alpn: self.enforce_alpn,
             udp_timeout: self.udp_timeout,
             #[cfg(feature = "mux")]
             multiplex: self.multiplex.clone(),
             dispatcher: ours_api::detour::detour(dispatcher, &self.detour),
-            options: self.socket.clone(),
             fallbacks: self.fallbacks.clone(),
-            clock: self.clock.clone(),
         }
     }
 }
@@ -367,117 +321,40 @@ impl VlessInbound {
 struct Shared {
     #[cfg(feature = "mux")]
     multiplex: Option<Arc<dyn ours_api::mux::MuxServer>>,
-    tag: Arc<str>,
-    /// Where a connection that is not a socket is taken to have come to.
-    listen: SocketAddr,
+    front: Arc<Front>,
     users: Users,
     tls: Option<Arc<dyn ours_api::tls::TlsServer>>,
     #[cfg(feature = "vlessenc")]
     encryption: Option<Arc<ours_vlessenc::Server>>,
-    transport: Option<Arc<dyn ours_transport_api::ServerTransport>>,
-    /// A TLS connection that agreed on no ALPN is closed before the transport sees it.
-    enforce_alpn: bool,
     udp_timeout: Duration,
     dispatcher: Arc<dyn Dispatch>,
-    options: SocketOptions,
     fallbacks: Option<Arc<Fallbacks>>,
-    clock: ours_clock::Clock,
-}
-
-/// What a fallback needs of a connection: who it is from, where it came to, and what TLS
-/// learned of it.
-#[derive(Clone)]
-struct Peer {
-    source: SocketAddr,
-    local: SocketAddr,
-    server_name: String,
-    alpn: String,
-}
-
-async fn accept(listener: TcpListener, shared: Arc<Shared>) {
-    let name = Arc::from(format!("inbound/{TYPE}[{}]", shared.tag));
-    let options = shared.options.clone();
-    listen::accept(listener, name, options, move |stream, source| {
-        let shared = Arc::clone(&shared);
-        let source = unmap(source);
-        async move {
-            if let Err(error) = serve(Stream::Tcp(stream), source, Arc::clone(&shared)).await {
-                ours_runtime::listen::refused(
-                    &format!("inbound/{TYPE}[{}]", shared.tag),
-                    source,
-                    &error,
-                );
-            }
-        }
-    })
-    .await
 }
 
 async fn serve(stream: Stream, source: SocketAddr, shared: Arc<Shared>) -> io::Result<()> {
-    let mut peer = Peer {
-        source,
-        local: shared.listen,
-        server_name: String::new(),
-        alpn: String::new(),
-    };
-    let conn = match (stream, &shared.tls) {
+    let mut peer = Peer::new(source, shared.front.listen);
+    let stream = match (stream, &shared.tls) {
         (Stream::Tcp(tcp), tls) => {
             peer.local = tcp.local_addr().map(unmap)?;
             match tls {
-                Some(tls) => {
-                    let accepted = listen::handshake(tls.accept_tcp(tcp, false)).await?;
-                    peer.server_name = accepted.server_name;
-                    peer.alpn = accepted.alpn;
-                    Conn::from(accepted.stream)
-                }
-                None => Conn::Tcp(tcp),
+                Some(tls) => peer.accepted(listen::handshake(tls.accept_tcp(tcp, false)).await?),
+                None => Stream::Tcp(tcp),
             }
         }
         // A connection another inbound hands over, which need not be a socket.
-        (stream, Some(tls)) => {
-            let accepted = listen::handshake(tls.accept_stream(stream)).await?;
-            peer.server_name = accepted.server_name;
-            peer.alpn = accepted.alpn;
-            Conn::from(accepted.stream)
-        }
-        (stream, None) => Conn::from(stream),
+        (stream, Some(tls)) => peer.accepted(listen::handshake(tls.accept_stream(stream)).await?),
+        (stream, None) => stream,
     };
-    if shared.enforce_alpn && peer.alpn.is_empty() {
-        ours_proto::decoy::close(conn.into_stream()).await;
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "gRPC: no ALPN agreed",
-        ));
-    }
-    if let Some(transport) = &shared.transport {
-        let incoming =
-            listen::handshake(transport.accept_session(conn.into_stream(), source)).await?;
-        listen::handshake_done();
-        incoming
-            .serve(listen::handshake_timeout(&shared.options), |connection| {
-                let peer = Peer {
-                    source: connection.remote.unwrap_or(source),
-                    ..peer.clone()
-                };
-                serve_transport_stream(connection.stream, peer, Arc::clone(&shared))
-            })
-            .await
-    } else {
-        serve_protocol(conn, &peer, &shared).await
-    }
+    let front = Arc::clone(&shared.front);
+    front
+        .carry(stream, peer, |stream, peer| {
+            serve_protocol(Conn::from(stream), peer, Arc::clone(&shared))
+        })
+        .await
 }
 
-async fn serve_transport_stream(stream: Stream, peer: Peer, shared: Arc<Shared>) {
-    if let Err(error) = serve_protocol(Conn::from(stream), &peer, &shared).await {
-        ours_runtime::listen::refused(
-            &format!("inbound/{TYPE}[{}]", shared.tag),
-            peer.source,
-            &error,
-        );
-    }
-}
-
-async fn serve_protocol(mut conn: Conn, peer: &Peer, shared: &Shared) -> io::Result<()> {
+async fn serve_protocol(mut conn: Conn, peer: Peer, shared: Arc<Shared>) -> io::Result<()> {
+    let (peer, shared) = (&peer, &*shared);
     let source = peer.source;
     #[cfg(feature = "vlessenc")]
     if let Some(e) = &shared.encryption {
@@ -488,11 +365,18 @@ async fn serve_protocol(mut conn: Conn, peer: &Peer, shared: &Shared) -> io::Res
     let (request, read, user, vision) = match read_head(&mut conn, peer, shared).await {
         Ok(Head::Vless(request, read, user, vision)) => (request, read, user, vision),
         Ok(Head::Fallback(first, target)) => {
-            fallback(conn, first, peer, target, shared);
+            shared
+                .front
+                .fallback(&*shared.dispatcher, peer, target, first, |prefix| {
+                    Stream::Boxed(Box::new(ours_api::stream::Prefixed::new(
+                        prefix,
+                        Box::new(conn.into_stream()),
+                    )))
+                });
             return Ok(());
         }
         Err((error, read)) => {
-            conn.refuse(read, &peer.alpn, &shared.clock).await;
+            conn.refuse(read, &peer.alpn, &shared.front.clock).await;
             return Err(error);
         }
     };
@@ -502,13 +386,12 @@ async fn serve_protocol(mut conn: Conn, peer: &Peer, shared: &Shared) -> io::Res
         .tls
         .as_ref()
         .map_or((false, false), |tls| tls.kernel());
-    let conn = match conn {
-        Conn::Tls(mut stream) if (tx || rx) && !vision => {
-            std::future::poll_fn(|cx| stream.poll_kernel(cx, tx, rx)).await?;
-            Conn::Tls(stream)
-        }
-        conn => conn,
-    };
+    if (tx || rx)
+        && !vision
+        && let Some(tls) = conn.tls_mut()
+    {
+        std::future::poll_fn(|cx| tls.poll_kernel(cx, tx, rx)).await?;
+    }
     #[cfg(feature = "mux")]
     let socket = shared
         .multiplex
@@ -541,7 +424,7 @@ async fn serve_protocol(mut conn: Conn, peer: &Peer, shared: &Shared) -> io::Res
                         .ok_or_else(|| invalid("multiplex is disabled".into()))?;
                     let route = ours_api::mux::Route {
                         dispatcher: Arc::clone(&shared.dispatcher),
-                        tag: Arc::clone(&shared.tag),
+                        tag: Arc::clone(&shared.front.tag),
                         kind: TYPE,
                         user: user.named.then(|| Arc::clone(&user.label)),
                         source,
@@ -551,8 +434,8 @@ async fn serve_protocol(mut conn: Conn, peer: &Peer, shared: &Shared) -> io::Res
                 }
             }
             info!(
-                "inbound/{TYPE}[{}]: [{label}] inbound connection to {destination}",
-                shared.tag
+                "{}: [{label}] inbound connection to {destination}",
+                shared.front.name
             );
             let metadata = metadata(shared, &user, network, source, destination);
             shared
@@ -575,8 +458,8 @@ async fn serve_protocol(mut conn: Conn, peer: &Peer, shared: &Shared) -> io::Res
                 destination = conn.first_destination().await?;
             }
             info!(
-                "inbound/{TYPE}[{}]: [{label}] inbound packet connection to {destination}",
-                shared.tag
+                "{}: [{label}] inbound packet connection to {destination}",
+                shared.front.name
             );
             let metadata = metadata(shared, &user, network, source, destination);
             shared
@@ -592,7 +475,7 @@ async fn serve_protocol(mut conn: Conn, peer: &Peer, shared: &Shared) -> io::Res
             return crate::mux::serve(
                 stream,
                 Arc::clone(&shared.dispatcher),
-                Arc::clone(&shared.tag),
+                Arc::clone(&shared.front.tag),
                 user.named.then(|| Arc::clone(&user.label)),
                 source,
                 shared.udp_timeout,
@@ -604,16 +487,15 @@ async fn serve_protocol(mut conn: Conn, peer: &Peer, shared: &Shared) -> io::Res
     Ok(())
 }
 
-/// The socket under the connection, for TCP Brutal; none under a transport or old TLS.
+/// The socket under the connection, for TCP Brutal; none under a transport, old TLS or
+/// encryption.
 #[cfg(feature = "mux")]
 fn brutal_socket(conn: &Conn) -> Option<std::os::fd::OwnedFd> {
-    use std::os::fd::AsFd;
-    let socket = match conn {
-        Conn::Tcp(tcp) => tcp,
-        Conn::Tls(tls) => tls.get_ref(),
-        _ => return None,
-    };
-    socket.as_fd().try_clone_to_owned().ok()
+    match conn {
+        Conn::Plain(conn) => conn.socket(),
+        #[cfg(feature = "vlessenc")]
+        Conn::Encrypted(_) => None,
+    }
 }
 
 fn metadata(
@@ -622,12 +504,9 @@ fn metadata(
     network: Network,
     source: SocketAddr,
     destination: ours_api::Destination,
-) -> Metadata {
-    let mut metadata = Metadata::new(Arc::clone(&shared.tag), TYPE, network, source, destination);
-    if user.named {
-        metadata.learn().user = Some(Arc::clone(&user.label));
-    }
-    metadata
+) -> ours_api::Metadata {
+    let user = user.named.then_some(&user.label);
+    shared.front.metadata(network, source, destination, user)
 }
 
 enum Head<'a> {
@@ -715,35 +594,6 @@ fn authorize<'a>(
         ));
     }
     Ok(Head::Vless(request, read, user, vision))
-}
-
-/// Hands a connection that is not VLESS to the rule's server through routing, with what was
-/// read of it and the PROXY header the rule asks for in front.
-fn fallback(
-    conn: Conn,
-    first: Vec<u8>,
-    peer: &Peer,
-    target: &ours_proto::fallback::Target,
-    shared: &Shared,
-) {
-    info!(
-        "inbound/{TYPE}[{}]: fallback connection to {}",
-        shared.tag, target.destination
-    );
-    let mut prefix = ours_proto::fallback::proxy_header(target.xver, peer.source, peer.local);
-    prefix.extend_from_slice(&first);
-    let stream = Stream::Boxed(Box::new(ours_api::stream::Prefixed::new(
-        prefix,
-        Box::new(conn.into_stream()),
-    )));
-    let metadata = Metadata::new(
-        Arc::clone(&shared.tag),
-        TYPE,
-        Network::Tcp,
-        peer.source,
-        target.destination.clone(),
-    );
-    shared.dispatcher.route_stream(stream, metadata);
 }
 
 /// Reads up to the end of the request, after `data` that was read already; gives what came
