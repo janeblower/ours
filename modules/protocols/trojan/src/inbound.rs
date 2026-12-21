@@ -163,6 +163,7 @@ pub fn build_with(
         tls_options.alpn =
             ours_codec::types::Listable(transport.alpn().iter().map(|v| v.to_string()).collect());
     }
+    ours_proto::decoy::offer_alpn(&mut tls_options, fallbacks.is_some());
 
     let tls = ours_tls_options::Tls::of(services)?.server(&tls_options)?;
     let address = match &listen.listen {

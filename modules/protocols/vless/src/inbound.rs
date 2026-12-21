@@ -160,6 +160,7 @@ pub fn build(
                 transport.alpn().iter().map(|v| v.to_string()).collect(),
             );
         }
+        ours_proto::decoy::offer_alpn(&mut tls, fallbacks.is_some());
         tls
     });
     let tls = match &tls_options {
