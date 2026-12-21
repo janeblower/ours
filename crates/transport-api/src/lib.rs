@@ -64,8 +64,8 @@
 //! A connection can tell the protocol something its bytes do not: [`Connection::remote`], the
 //! address at the other end as the transport learned it. On the server side that is the client,
 //! which an inbound records as the connection's source; an HTTP transport takes it from
-//! `X-Forwarded-For` when a proxy in front sent one, through [`forwarded_source`], as sing-box's
-//! `badhttp.SourceAddress` does (including its unmapping of IPv4-mapped IPv6). A transport also
+//! `X-Forwarded-For` when a proxy in front on the same host sent one, through
+//! [`forwarded_source`] (with sing-box's unmapping of IPv4-mapped IPv6). A transport also
 //! says whether one of its connections carries several protocol streams
 //! ([`ClientTransport::multiplex`]) and which ALPN it speaks ([`ClientTransport::alpn`]).
 //!
@@ -665,8 +665,10 @@ pub trait ServerTransport: Send + Sync {
     }
 }
 
-/// The source an HTTP transport reports: `peer`, unless one of `forwarded` names an address
-/// first, in which case that one and `peer`'s port, as sing-box's `badhttp.SourceAddress` does.
+/// The source an HTTP transport reports: `peer`, unless `peer` is a loopback address and one of
+/// `forwarded` names an address first, in which case that one and `peer`'s port. sing-box's
+/// `badhttp.SourceAddress` takes the header from any peer, which lets a client choose the source
+/// `source_ip_cidr` rules see; a proxy in front of ours on the same host is the one to trust.
 ///
 /// `forwarded` is the request's `X-Forwarded-For` header values in order; each may name several
 /// addresses separated by commas. An address is taken as sing-box takes it: surrounding `[...]`
@@ -680,6 +682,10 @@ pub fn forwarded_source<'a>(
     forwarded: impl IntoIterator<Item = &'a str>,
     peer: SocketAddr,
 ) -> SocketAddr {
+    let peer = ours_api::session::unmap(peer);
+    if !peer.ip().is_loopback() {
+        return peer;
+    }
     for value in forwarded {
         for from in value.split(',') {
             if let Ok(ip) = IpAddr::from_str(unwrap_brackets(from.trim())) {
@@ -687,7 +693,7 @@ pub fn forwarded_source<'a>(
             }
         }
     }
-    ours_api::session::unmap(peer)
+    peer
 }
 
 /// Strips the brackets an IPv6 literal may wear, as sing-box's `unwrapIPv6Address` does.
@@ -763,7 +769,7 @@ mod tests {
 
     #[test]
     fn forwarded_source_takes_the_first_address() {
-        let peer: SocketAddr = "192.0.2.1:1234".parse().unwrap();
+        let peer: SocketAddr = "127.0.0.1:1234".parse().unwrap();
 
         assert_eq!(forwarded_source([], peer), peer);
         assert_eq!(
@@ -783,7 +789,7 @@ mod tests {
 
     #[test]
     fn forwarded_source_unmaps_and_unbrackets_as_the_reference_does() {
-        let peer: SocketAddr = "192.0.2.1:1234".parse().unwrap();
+        let peer: SocketAddr = "[::1]:1234".parse().unwrap();
 
         // `Socksaddr.Unwrap` turns a dual-stack peer's `::ffff:a.b.c.d` back into IPv4.
         assert_eq!(
@@ -809,6 +815,14 @@ mod tests {
             "198.51.100.7:1234".parse().unwrap()
         );
         assert_eq!(forwarded_source(["[]"], peer), peer);
+    }
+
+    #[test]
+    fn forwarded_source_is_trusted_from_loopback_only() {
+        let peer: SocketAddr = "192.0.2.1:1234".parse().unwrap();
+        assert_eq!(forwarded_source(["10.0.0.1"], peer), peer);
+        let mapped: SocketAddr = "[::ffff:192.0.2.1]:1234".parse().unwrap();
+        assert_eq!(forwarded_source(["10.0.0.1"], mapped), peer);
     }
 
     #[test]
