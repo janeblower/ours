@@ -1,0 +1,33 @@
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+  socks-in:
+    socks:
+      listen: 127.0.0.1:1080
+      users:
+        - username: u
+          password: p
+
+outbounds:
+  direct:
+    direct:
+
+subscriptions:
+  work:
+    file: servers.txt
+
+route:
+  rules:
+    - match:
+        inbound: socks-in
+      to:
+        outbound: direct
+  final:
+    group: work
+
+reload:
+  connections: reroute_changed

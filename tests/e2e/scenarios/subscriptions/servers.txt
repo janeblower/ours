@@ -1,0 +1,2 @@
+socks://dTpw@127.0.0.1:1080#local
+tuic://not-a-uuid:p@t.example:443#broken
