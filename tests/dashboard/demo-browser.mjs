@@ -23,7 +23,7 @@ await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{so
 await send('Emulation.setDeviceMetricsOverride',{width:1800,height:1100,deviceScaleFactor:1,mobile:false});
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
-await check('demo visibly labelled / synthetic records only','state.demo && !!document.querySelector(".view:not([hidden]) .demo-chip") && state.connections.length===10 && state.connections.every(c=>c.synthetic&&c.trace.length)');
+await check('demo visibly labelled','state.demo && !!document.querySelector(".view:not([hidden]) .demo-chip")');
 await evaluate('tab("config");selectObject("route")');await delay(100);
 await check('configured DNS shown as a rule block, no phantom DNS/log nodes','draftGraph.some(n=>n.id==="dns") && !draftGraph.some(n=>n.id==="log") && document.querySelector(".gb-dns") && !document.querySelector("[data-node=dns]") && !document.querySelector("[data-node=log]")');
 await check('TPROXY inbound and five rule sets visible','[...document.querySelectorAll("[data-node]")].some(n=>n.dataset.node==="inbound[transparent]"&&n.textContent.includes("tproxy")) && draftGraph.filter(n=>n.kind==="rule-set").length===5');
@@ -31,7 +31,9 @@ await evaluate(installGraphChecks);await check('blocks and cards laid out withou
 await check('demo changes disabled','off("apply")&&off("preview")&&off("save")&&off("rollback")&&$("source").readOnly');
 await capture('demo-graph-desktop');
 await evaluate('selectObject("rule-set[claude]")');await check('remote rule set opens route configuration','$("object-title").textContent==="rule-set[claude]" && $("object-source").value.includes("rules.example.com")');
-await evaluate('tab("connections")');await check('ten rows and no close buttons for fake connections','document.querySelectorAll("[data-detail]").length===10&&!document.querySelector("[data-close]")');
+await evaluate('tab("connections")');await until('state.connections.length>0');
+await check('synthetic records only','state.connections.length===10 && state.connections.every(c=>c.synthetic&&c.trace.length)');
+await check('a row for each but DNS, hidden by default, and no close buttons for fake connections','document.querySelectorAll("[data-detail]").length===state.connections.filter(c=>c.protocol!=="dns").length&&!document.querySelector("[data-close]")');
 await evaluate('selectedId="demo-01";renderDetail()');await check('AI trace calculated by explain','$("connection-detail").textContent.includes("симуляция explain")&&$("connection-detail").textContent.includes("ai → america")');
 await evaluate('selectedId="demo-05";renderDetail()');await check('trace graph keeps only blocks that routed the connection','(()=>{const g=document.querySelector("#connection-trace .tgraph"),chain=[...g.querySelectorAll("[data-chain]")].map(n=>n.textContent);return g.querySelector("[data-in]").textContent.includes("transparent")&&chain.length===3&&chain[0].includes("media")&&chain[2].includes("europe")&&g.querySelector(".grow.skip")&&g.querySelector(".grow.decision").textContent.includes("telegram")&&g.querySelectorAll(".edge-line").length===5&&g.querySelector("[data-step]")})()');
 await evaluate('document.querySelector("#connection-trace [data-expand]").click()');await check('collapsed misses expand to every evaluated rule','document.querySelectorAll("#connection-trace .tgraph .grow").length===state.connections.find(c=>c.id==="demo-05").trace.length');
