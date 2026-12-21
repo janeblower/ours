@@ -183,7 +183,7 @@ fn an_ipv4_mapped_destination_is_its_ipv4_address() {
 fn suffixes_and_keywords_as_sing_box_reads_them() {
     let rules = rules(
         r#"[{"domain": "exact.example", "domain_suffix": [".sub.example", "Upper.Example"], "outbound": "a"},
-            {"domain_keyword": "tube", "outbound": "b"},
+            {"domain_keyword": "Tube", "outbound": "b"},
             {"domain_regex": "^ads?\\.", "outbound": "c"}]"#,
     );
     assert_eq!(Connection::to("exact.example:80").route(&rules), to("a"));
@@ -195,9 +195,10 @@ fn suffixes_and_keywords_as_sing_box_reads_them() {
     assert_eq!(Connection::to("a.sub.example:80").route(&rules), to("a"));
     assert_eq!(
         Connection::to("upper.example:80").route(&rules),
-        Decision::Default,
-        "entries are not lowercased"
+        to("a"),
+        "entries are lowercased, as the name they are matched against"
     );
+    assert_eq!(Connection::to("www.YouTube.com:443").route(&rules), to("b"));
     assert_eq!(Connection::to("www.youtube.com:443").route(&rules), to("b"));
     assert_eq!(Connection::to("ad.example:443").route(&rules), to("c"));
 }
@@ -206,7 +207,7 @@ fn suffixes_and_keywords_as_sing_box_reads_them() {
 fn a_fully_qualified_name_matches_as_the_name() {
     let rules = rules(
         r#"[{"domain": "exact.example", "domain_suffix": "sub.example", "outbound": "a"},
-            {"domain_keyword": "tube", "outbound": "b"},
+            {"domain_keyword": "Tube", "outbound": "b"},
             {"domain_regex": "example$", "outbound": "c"}]"#,
     );
     assert_eq!(Connection::to("exact.example.:80").route(&rules), to("a"));
