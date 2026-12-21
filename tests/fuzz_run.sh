@@ -17,6 +17,9 @@ empty=$(mktemp -d)
 
 for fuzz in $(cat "$crates"); do
 	cd "$root/$(dirname "$fuzz")"
+	# A fuzz crate is outside the workspace: started from the workspace's lock, it resolves the
+	# dependencies they share to the versions the binary is built with, not to the newest.
+	cp "$root/Cargo.lock" fuzz/Cargo.lock
 	for target in $(cargo +"$toolchain" fuzz list); do
 		inputs=()
 		if [ -d "fuzz/regressions/$target" ]; then inputs+=("fuzz/regressions/$target"); fi
