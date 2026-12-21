@@ -128,7 +128,7 @@ impl Body {
         }
     }
     /// The connection, with what was read past the body in front of it.
-    fn into_io(self) -> Stream {
+    pub fn into_io(self) -> Stream {
         let rest = self.buffered[self.start..].to_vec();
         ours_proto::http1::Prefixed::wrap(self.io, rest)
     }

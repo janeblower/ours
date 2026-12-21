@@ -32,6 +32,10 @@ Limits: `posts.max_bytes` ≤ 16 MiB, `posts.max_buffered` ≤ 1024, their produ
 `padding` ≤ 8192; going over any of them gives `XHTTP buffering/header limits exceeded`. Xray
 names with prefixes (`sc_*`, `x_padding_bytes`, `c_*`, `h_*`) are an error with a hint.
 
+The server holds up to 64 MiB of uploaded packets per inbound, counting only bytes that arrived;
+when they are all taken, new packets wait unread. Up to 1024 sessions per inbound may wait for
+their download request at once; sessions with a download are not limited in number.
+
 ### Modes
 
 | `mode` | Download | Upload |
