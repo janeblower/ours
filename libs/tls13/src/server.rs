@@ -373,7 +373,9 @@ async fn learn_site(
             let index = lengths.len();
             let done = index >= 3 && (lengths[2] > COALESCED || index == 6);
             if done {
-                let ticket = (rest.len() >= HEADER && rest[0] == APPLICATION_DATA)
+                // Xray looks for a ticket only after a split handshake; `rest` still points at
+                // the coalesced record itself.
+                let ticket = (index == 6 && rest.len() >= HEADER && rest[0] == APPLICATION_DATA)
                     .then(|| HEADER + usize::from(u16::from_be_bytes([rest[3], rest[4]])));
                 let mut answer = answer.take().expect("server hello read");
                 answer.records = lengths[2..].to_vec();
@@ -697,6 +699,29 @@ mod tests {
         crate::hostile::hostile_inputs(&records, |records| {
             parse_records(records);
         });
+    }
+
+    #[tokio::test]
+    async fn a_coalesced_handshake_has_no_ticket() {
+        let mut hello = vec![2, 0, 0, 118, 3, 3];
+        hello.extend_from_slice(&[1; 32]);
+        hello.push(32);
+        hello.extend_from_slice(&[2; 32]);
+        hello.extend_from_slice(&[0x13, 1, 0, 0, 46, 0, 0x2b, 0, 2, 3, 4]);
+        hello.extend_from_slice(&[0, 0x33, 0, 36, 0, 0x1d, 0, 32]);
+        hello.extend_from_slice(&[3; 32]);
+        let mut answer = record::plain(HANDSHAKE, 0x0303, &hello);
+        answer.extend(record::plain(CHANGE_CIPHER_SPEC, 0x0303, &[1]));
+        answer.extend(record::plain(APPLICATION_DATA, 0x0303, &[9; 2995]));
+        let (ours, mut theirs) = tokio::io::duplex(1 << 16);
+        theirs.write_all(&answer).await.unwrap();
+        let mut site: Box<dyn Site> = Box::new(ours);
+        let learned = learn_site(&mut site, &mut Vec::new())
+            .await
+            .unwrap()
+            .expect("a TLS 1.3 answer");
+        assert_eq!(learned.records, [3000]);
+        assert_eq!(learned.ticket, None);
     }
 
     #[tokio::test]
