@@ -375,6 +375,55 @@ async fn the_server_greets_and_closes_on_http1_as_grpc_go_does() {
     .unwrap();
 }
 
+/// Like grpc-go, the server announces no stream limit, yet refuses a 251st open stream.
+#[tokio::test]
+async fn the_server_refuses_streams_past_250_unannounced() {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let server = options::server(
+            &Config {
+                service_name: "svc".into(),
+                ..Default::default()
+            },
+            &Setup::default(),
+        )
+        .unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
+        let (c, s) = (c.unwrap(), Stream::Tcp(s.unwrap().0));
+        tokio::spawn(async move {
+            let mut incoming = server
+                .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                .await
+                .unwrap();
+            while let Some(Ok(conn)) = incoming.receiver.recv().await {
+                tokio::spawn(echo(conn.stream));
+            }
+        });
+        let (sender, driver) = ours_h2::client::handshake(c, ours_h2::Config::default());
+        tokio::spawn(driver);
+        let mut open = Vec::new();
+        for _ in 0..250 {
+            open.push(sender.send_request(&call("/svc/Tun"), false).unwrap());
+        }
+        let (refused, _stream) = sender.send_request(&call("/svc/Tun"), false).unwrap();
+        assert!(
+            matches!(
+                refused.await,
+                Err(ours_h2::Error::Stream(ours_h2::Reason::REFUSED_STREAM))
+            ),
+            "stream 251 not refused"
+        );
+        let (first, mut stream) = open.swap_remove(0);
+        stream.start_send(bytes::Bytes::from_static(&[
+            0, 0, 0, 0, 4, 10, 2, b'a', b'b',
+        ]));
+        assert_eq!(first.await.unwrap().status(), Some(200));
+        assert_eq!(sender.max_send_streams(), u32::MAX as usize);
+    })
+    .await
+    .unwrap();
+}
+
 /// A status other than OK in the server's trailers fails our client's read.
 #[tokio::test]
 async fn a_failed_status_fails_the_client() {
