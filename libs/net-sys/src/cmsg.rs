@@ -1,6 +1,9 @@
 //! Control messages in the bytes `recvmsg` fills and `sendmsg` reads, laid out as Linux does:
 //! `cmsghdr { cmsg_len: usize, cmsg_level: i32, cmsg_type: i32 }` and its data, each message
 //! starting at a multiple of `usize`.
+//!
+//! Written after the control messages of the nix crate: Copyright (c) 2015 Carl Lerche + nix-rust
+//! Authors; MIT, see `LICENSES/nix.txt` and `NOTICE`.
 
 const ALIGN: usize = size_of::<usize>();
 const HEADER: usize = align(size_of::<usize>() + 8);

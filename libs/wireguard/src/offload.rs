@@ -2,6 +2,9 @@
 //! `tun_offload_linux.go` does it: what the kernel hands over as one TCP or UDP super-packet is
 //! split into segments with their checksums before sealing, and opened TCP segments of one flow
 //! are joined back into one super-packet the kernel takes in a single write.
+//!
+//! A port of wireguard-go: Copyright (C) 2017-2025 WireGuard LLC; MIT, see
+//! `LICENSES/wireguard-go.txt` and `NOTICE`.
 
 /// `struct virtio_net_hdr`, as the kernel writes it before every packet.
 pub const VNET_HDR_LEN: usize = 10;

@@ -2,6 +2,9 @@
 //! options by level and name, `recvmsg` and `recvmmsg` with control messages, and the CPU clock of
 //! another thread of this process. Everything that reads what the kernel wrote — addresses,
 //! control messages, option values — is safe code over bytes.
+//!
+//! The socket option and `recvmsg`/`recvmmsg` calls replace what ours took from the nix crate:
+//! Copyright (c) 2015 Carl Lerche + nix-rust Authors; MIT, see `LICENSES/nix.txt` and `NOTICE`.
 
 use std::io::{self, IoSliceMut};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
