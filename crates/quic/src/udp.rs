@@ -17,7 +17,7 @@ use ours_wire::frag::{self, Fragment};
 use quinn::{Connection, SendDatagramError};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
-/// What a message is cut to before the connection says what it can carry.
+/// What a message is cut to when the connection does not say what it carries.
 const UDP_MTU: usize = 1200 - 3;
 /// Packets a flow holds unread before more are dropped.
 const QUEUE: usize = 64;
@@ -260,7 +260,7 @@ pub struct Flow<C> {
     session: u32,
     receiver: mpsc::Receiver<Packet>,
     packet: u32,
-    /// What a message is cut to.
+    /// What a datagram carries, as the connection last said.
     mtu: usize,
     over_stream: bool,
     /// What else the flow holds while it lasts.
@@ -279,7 +279,7 @@ impl<C: Codec> Flow<C> {
         let (sender, receiver) = mpsc::channel(QUEUE);
         sessions.lock().flows.insert(session, sender);
         Flow {
-            mtu: UDP_MTU,
+            mtu: connection.max_datagram_size().unwrap_or(UDP_MTU),
             connection,
             sessions,
             session,
@@ -302,6 +302,13 @@ impl<C: Codec> Flow<C> {
         message: &Message<&[u8]>,
     ) -> io::Result<Result<(), SendDatagramError>> {
         let whole = C::encode(message)?;
+        // The path may carry more than when the flow last asked: a packet past that asks again,
+        // so that it is not cut when it need not be.
+        if whole.len() > self.mtu
+            && let Some(limit) = self.connection.max_datagram_size()
+        {
+            self.mtu = limit;
+        }
         let connection = &self.connection;
         datagrams::<C>(message, whole, self.mtu, |datagram| {
             connection.send_datagram(Bytes::from(datagram))
@@ -362,8 +369,8 @@ impl<C: Codec> PacketConn for Flow<C> {
             Ok(()) => Ok(()),
             // The path carries less than was assumed: cut to what it carries from now on.
             Err(SendDatagramError::TooLarge) => match self.connection.max_datagram_size() {
-                Some(limit) if limit > 3 && limit - 3 < self.mtu => {
-                    self.mtu = limit - 3;
+                Some(limit) if limit < self.mtu => {
+                    self.mtu = limit;
                     self.send_datagrams(&message)?.map_err(io::Error::other)
                 }
                 _ => Err(io::Error::other(SendDatagramError::TooLarge)),
