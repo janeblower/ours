@@ -805,6 +805,20 @@ async fn tcp_gets_through() {
     }
 }
 
+/// Each way goes on after the other ended, also when the target ends before it sent anything:
+/// the server then has to send its response with the end, or the client takes it for a failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on() {
+    for case in cases() {
+        let pair = pair(case).await;
+        ours_testkit::transport::half_close(&format!("{case:?}"), true, async |target| {
+            pair.connect(target).await
+        })
+        .await;
+        pair.server.close(&pair._runtime).await;
+    }
+}
+
 /// TLS 1.3 inside: Vision goes direct both ways, and the data still arrives whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg(feature = "tls")]
