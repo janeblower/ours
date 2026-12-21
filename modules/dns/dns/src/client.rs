@@ -1119,9 +1119,19 @@ fn prefix(id: usize) -> String {
 }
 
 fn log_records(id: usize, what: &str, response: &Message) {
-    for record in response.records() {
+    for record in &response.answers {
         info!(
             "{}{what} {} {}",
+            prefix(id),
+            type_name(record.rtype),
+            record_text(record)
+        );
+    }
+    // The SOA of a negative answer and the like are not what was asked: at info they read as
+    // answers to a query for them.
+    for record in response.authorities.iter().chain(&response.additionals) {
+        debug!(
+            "{}{what} (authority or additional) {} {}",
             prefix(id),
             type_name(record.rtype),
             record_text(record)
