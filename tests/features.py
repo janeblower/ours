@@ -82,6 +82,8 @@ def main():
     scratch = Path(os.environ.get("CARGO_TARGET_DIR", root / "target")) / "features-tmp"
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     os.environ["CARGO_TARGET_DIR"] = str(scratch)
+    # As in CI: a warning in any combination fails it.
+    os.environ["CARGO_BUILD_WARNINGS"] = "deny"
     try:
         return run()
     finally:
