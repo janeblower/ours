@@ -95,7 +95,8 @@ if [ "$UNINSTALL" = 1 ]; then
 		if command -v systemctl >/dev/null 2>&1; then
 			systemctl disable --now ours 2>/dev/null || true
 		fi
-		rm -f /etc/systemd/system/ours.service
+		rm -f /etc/systemd/system/ours.service /etc/systemd/system/ours.service.d/netns.conf
+		rmdir /etc/systemd/system/ours.service.d 2>/dev/null || true
 		if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload 2>/dev/null || true; fi
 	fi
 	rm -f "$BIN"
@@ -239,6 +240,13 @@ if [ "$SERVICE" = y ]; then
 		/etc/init.d/ours restart
 	else
 		service_file ours.service dist/systemd
+		# netns needs CAP_SYS_ADMIN, which the unit leaves out; a drop-in outlives updates.
+		dropin=/etc/systemd/system/ours.service.d/netns.conf
+		if [ ! -e "$dropin" ] && grep -q netns "$CONF"; then
+			mkdir -p "${dropin%/*}"
+			printf '[Service]\nCapabilityBoundingSet=CAP_SYS_ADMIN\n' >"$dropin"
+			echo "Added $dropin: the configuration uses netns, which needs CAP_SYS_ADMIN"
+		fi
 		sed -e "s|/usr/local/bin/ours|$BIN|g" -e "s|/etc/ours/config.yaml|$CONF|g" \
 			-e "s|^ReadWritePaths=/etc/ours\$|ReadWritePaths=$CONFDIR|" \
 			"$tmp/ours.service" >/etc/systemd/system/ours.service

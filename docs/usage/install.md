@@ -25,8 +25,9 @@ accepts all defaults.
 The installer downloads the binary from the GitHub release, checks it against `SHA256SUMS`, and
 installs the [systemd unit](#running-as-a-service) or the procd script
 [`dist/openwrt/ours.init`](../../dist/openwrt/ours.init) of the same release, checked the same
-way. An existing configuration is never overwritten; the new binary checks it first, and if it
-refuses it, nothing is replaced (`--force` installs anyway). If there is none, the installer
+way. An existing configuration is never overwritten; the new binary checks it first, with the
+environment of the running service (where `${NAME}` values come from), and if it refuses it,
+nothing is replaced (`--force` installs anyway). If there is none, the installer
 writes the one from [First run](#first-run), readable by root only, and checks it with
 `ours check`. Without `systemctl` (Alpine, Void) it asks for `--no-service`.
 
@@ -209,6 +210,20 @@ to the capabilities a proxy needs (the network ones, the owner of a file it rewr
 processes for process rules), without new privileges, with `/usr`, `/boot` and `/etc` read-only
 except the configuration directory, and files created readable by root only. A configuration that
 writes elsewhere under `/etc` needs that path in `ReadWritePaths=`.
+
+`netns` in [`dial`](blocks/dial.md) or [`listener`](blocks/listen.md) needs `CAP_SYS_ADMIN` too,
+which the unit leaves out: with it the process could mount over what the unit keeps read-only. The
+installer adds it in a drop-in when the configuration mentions `netns`; otherwise add it yourself:
+
+```sh
+mkdir -p /etc/systemd/system/ours.service.d
+printf '[Service]\nCapabilityBoundingSet=CAP_SYS_ADMIN\n' >/etc/systemd/system/ours.service.d/netns.conf
+systemctl daemon-reload && systemctl restart ours
+```
+
+The capabilities of a drop-in add to those of the unit. The installer writes the unit anew on each
+update, and leaves drop-ins alone: keep changes there (`systemctl edit ours`) — `ReadWritePaths=`,
+and `Environment=` or `EnvironmentFile=` for the `${NAME}` values of the configuration.
 
 ## Server and client
 
