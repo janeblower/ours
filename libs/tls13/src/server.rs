@@ -611,7 +611,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                 .ok_or_else(|| bad("invalid key share"))?;
             let mut share = ciphertext.to_vec();
             share.extend_from_slice(PublicKey::from(&ours).as_bytes());
-            (share, [mlkem.to_vec(), classic].concat())
+            (share, kx::hybrid_secret(mlkem, &classic))
         }
     };
     // Go marshals the site's ServerHello again, its extensions in Go's order.

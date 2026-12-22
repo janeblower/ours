@@ -2,6 +2,7 @@
 //! what takes over the connection later: kTLS, REALITY.
 
 use ring::{aead, digest, hmac};
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hash {
@@ -75,18 +76,19 @@ impl Hash {
     pub fn expand(self, secret: &[u8], info: &[u8], length: usize) -> Vec<u8> {
         let key = hmac::Key::new(self.hmac(), secret);
         let mut out = Vec::with_capacity(length);
-        let mut previous: Vec<u8> = Vec::new();
+        let mut previous = Zeroizing::new(Vec::new());
         let mut counter = 1u8;
         while out.len() < length {
             let mut context = hmac::Context::with_key(&key);
             context.update(&previous);
             context.update(info);
             context.update(&[counter]);
-            previous = context.sign().as_ref().to_vec();
-            out.extend_from_slice(&previous);
+            previous = Zeroizing::new(context.sign().as_ref().to_vec());
+            // Not a byte past `length`: a buffer that grows leaves a copy behind.
+            let needed = previous.len().min(length - out.len());
+            out.extend_from_slice(&previous[..needed]);
             counter += 1;
         }
-        out.truncate(length);
         out
     }
 

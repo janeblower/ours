@@ -776,7 +776,7 @@ fn chosen_suite(server_hello: &ServerHello, hello: &Hello) -> Result<Suite, Fail
 }
 
 /// The shared secret of the key share the server answered, which leaves `hello`.
-fn agree(hello: &mut Hello, share: Option<(u16, Vec<u8>)>) -> Result<Vec<u8>, Failure> {
+fn agree(hello: &mut Hello, share: Option<(u16, Vec<u8>)>) -> Result<Zeroizing<Vec<u8>>, Failure> {
     let (group, data) =
         share.ok_or_else(|| fail(Alert::HandshakeFailure, "server sent no key share"))?;
     let index = (hello.shares.iter().position(|share| share.group == group))

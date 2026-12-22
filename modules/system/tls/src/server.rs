@@ -385,7 +385,8 @@ async fn rebuild(server: Weak<Server>, mut watcher: Watcher) {
         };
         match build(&server.options, Arc::clone(&server.secrets), &server.clock) {
             Ok(mut config) => {
-                // As with Go, the tickets given out stay good.
+                // As with Go, the tickets given out stay good; our rustls fork checks the client
+                // certificate of a session again before resuming it.
                 config.ticketer = Arc::clone(&current.load().ticketer);
                 current.store(Arc::new(config));
                 info!("reloaded TLS certificate");
@@ -555,11 +556,11 @@ impl rustls::server::ProducesTickets for GoTickets {
 
     /// Pads `plain` with 0x80 and zeros.
     fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
-        let mut padded = zeroize::Zeroizing::new(plain.to_vec());
-        padded.push(0x80);
         let go = GoTickets::go_len(plain).unwrap_or(0);
-        let len = padded.len().max(go.saturating_sub(SEALED));
-        padded.resize(len, 0);
+        let len = (plain.len() + 1).max(go.saturating_sub(SEALED));
+        let mut padded = zeroize::Zeroizing::new(vec![0; len]);
+        padded[..plain.len()].copy_from_slice(plain);
+        padded[plain.len()] = 0x80;
         let mut keys = lock(&self.keys);
         if keys
             .first()
@@ -1277,6 +1278,15 @@ mod tests {
         client: &Arc<rustls::ClientConfig>,
         server: &Arc<ServerConfig>,
     ) -> (rustls::ClientConnection, Vec<Vec<u8>>) {
+        try_drive_to(name, client, server).unwrap()
+    }
+
+    /// As `drive_to`; the server's error if it refuses the client.
+    fn try_drive_to(
+        name: &str,
+        client: &Arc<rustls::ClientConfig>,
+        server: &Arc<ServerConfig>,
+    ) -> Result<(rustls::ClientConnection, Vec<Vec<u8>>), rustls::Error> {
         let name = rustls::pki_types::ServerName::try_from(name.to_string()).unwrap();
         let mut client = rustls::ClientConnection::new(Arc::clone(client), name).unwrap();
         let mut server = rustls::ServerConnection::new(Arc::clone(server)).unwrap();
@@ -1285,14 +1295,14 @@ mod tests {
             let mut flight = Vec::new();
             client.write_tls(&mut flight).unwrap();
             server.read_tls(&mut flight.as_slice()).unwrap();
-            server.process_new_packets().unwrap();
+            server.process_new_packets()?;
             let mut flight = Vec::new();
             server.write_tls(&mut flight).unwrap();
             client.read_tls(&mut flight.as_slice()).unwrap();
             client.process_new_packets().unwrap();
             flights.push(flight);
         }
-        (client, flights)
+        Ok((client, flights))
     }
 
     fn handshake(
@@ -1409,12 +1419,38 @@ mod tests {
         assert_eq!(lock(&tickets.keys).len(), 2, "the oldest key dropped");
     }
 
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ours-tls-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The configuration `server` builds once `contents` are written to `path`, which it watches.
+    async fn reloaded(
+        server: &Server,
+        path: &std::path::Path,
+        contents: &[u8],
+    ) -> Arc<ServerConfig> {
+        let Mode::Rustls(config) = &server.mode else {
+            unreachable!()
+        };
+        let before = config.load_full();
+        std::fs::write(path, contents).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while Arc::ptr_eq(&before, &config.load_full()) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the file read again");
+        config.load_full()
+    }
+
     /// Tickets given out before the certificate is read again resume after it.
     #[tokio::test]
     async fn a_reloaded_certificate_keeps_the_tickets() {
-        let dir = std::env::temp_dir().join(format!("ours-tls-tickets-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch("tickets");
         let (certificate, key) = (dir.join("cert.pem"), dir.join("cert.key"));
         std::fs::copy(format!("{GO}../server.pem"), &certificate).unwrap();
         std::fs::copy(format!("{GO}../server.key"), &key).unwrap();
@@ -1428,25 +1464,125 @@ mod tests {
         let Mode::Rustls(config) = &server.mode else {
             unreachable!()
         };
-        let before = config.load_full();
         let client = client(&[TLS13_AES_128_GCM_SHA256]);
-        drive(&client, &before);
+        drive(&client, &config.load_full());
 
-        std::fs::copy(format!("{GO}../server.pem"), &certificate).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while Arc::ptr_eq(&before, &config.load_full()) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the certificate read again");
-        let (resumed, _) = drive(&client, &config.load_full());
+        let after = reloaded(&server, &certificate, &read("../server.pem")).await;
+        let (resumed, _) = drive(&client, &after);
         server.stop();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             resumed.handshake_kind(),
             Some(rustls::HandshakeKind::Resumed)
         );
+    }
+
+    /// `client` with the test client certificate.
+    fn certified(suite: rustls::CipherSuite) -> Arc<rustls::ClientConfig> {
+        let mut config = rustls::ClientConfig::clone(&client(&[suite]));
+        let (chain, key) = crate::key_pair(&read("../client.pem"), &read("../client.key")).unwrap();
+        let key = CertifiedKey::from_der(chain, key, config.crypto_provider()).unwrap();
+        config.client_auth_cert_resolver = Arc::new(rustls::sign::SingleCertAndKey::from(key));
+        Arc::new(config)
+    }
+
+    fn enter(
+        client: &Arc<rustls::ClientConfig>,
+        server: &Arc<ServerConfig>,
+    ) -> Result<rustls::HandshakeKind, rustls::Error> {
+        let (client, _) = try_drive_to("example.com", client, server)?;
+        Ok(client.handshake_kind().unwrap())
+    }
+
+    /// A server that wants a certificate of the CA in `ca`.
+    fn authenticating(ca: &std::path::Path, clock: &Clock) -> Arc<Server> {
+        let text = |name| String::from_utf8(read(name)).unwrap();
+        let mut options = InboundTLSOptions {
+            certificate: Listable(vec![text("../server.pem")]),
+            key: Listable(vec![text("../server.key")]),
+            ..Default::default()
+        };
+        options.client_auth.certificate_path = Listable(vec![ca.to_string_lossy().into_owned()]);
+        Server::timed(&options, clock.clone(), None).unwrap()
+    }
+
+    const ONE_OF_EACH_VERSION: [rustls::CipherSuite; 2] = [
+        TLS13_AES_128_GCM_SHA256,
+        TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    ];
+
+    /// A ticket lets a client in no longer than its CA is in the file.
+    #[tokio::test]
+    async fn a_ticket_does_not_outlive_the_clients_ca() {
+        use rustls::HandshakeKind::{Full, Resumed};
+        let dir = scratch("client-ca");
+        let path = dir.join("ca.pem");
+        let ca = read("../ca.pem");
+        // Any other certificate will do for a CA the client is not of.
+        let other = read("../server.pem");
+        std::fs::write(&path, &ca).unwrap();
+        let server = authenticating(&path, &Clock::default());
+        server.watch();
+        let Mode::Rustls(config) = &server.mode else {
+            unreachable!()
+        };
+        let clients = ONE_OF_EACH_VERSION.map(certified);
+        for client in &clients {
+            assert_eq!(enter(client, &config.load_full()), Ok(Full));
+        }
+        let both = reloaded(&server, &path, &[&other[..], &ca].concat()).await;
+        for client in &clients {
+            assert_eq!(enter(client, &both), Ok(Resumed), "the CA is still there");
+        }
+        let without = reloaded(&server, &path, &other).await;
+        for client in &clients {
+            assert_eq!(
+                enter(client, &without),
+                Err(rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::UnknownIssuer
+                ))
+            );
+        }
+        server.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_ticket_does_not_outlive_the_clients_certificate() {
+        use rustls::CertificateError::ExpiredContext;
+        use rustls::Error::InvalidCertificate;
+        use rustls::HandshakeKind::{Full, Resumed};
+        let clock = Clock::default();
+        let ca = std::path::PathBuf::from(format!("{GO}../ca.pem"));
+        let server = authenticating(&ca, &clock);
+        let Mode::Rustls(config) = &server.mode else {
+            unreachable!()
+        };
+        let config = config.load_full();
+        let start = clock.now();
+        let at = |time: SystemTime| {
+            let ahead = time.duration_since(start).unwrap();
+            clock.set_offset(ours_clock::ClockOffset::from_nanos(ahead.as_nanos() as i128));
+        };
+        let hour = Duration::from_secs(60 * 60);
+        for client in ONE_OF_EACH_VERSION.map(certified) {
+            at(start + 200 * 365 * 24 * hour);
+            let expires = match enter(&client, &config) {
+                Err(InvalidCertificate(ExpiredContext { not_after, .. })) => {
+                    SystemTime::UNIX_EPOCH + Duration::from_secs(not_after.as_secs())
+                }
+                other => panic!("an expired certificate: {other:?}"),
+            };
+            at(expires - hour);
+            assert_eq!(enter(&client, &config), Ok(Full));
+            assert_eq!(enter(&client, &config), Ok(Resumed));
+            at(expires + hour);
+            let late = enter(&client, &config);
+            assert!(
+                matches!(late, Err(InvalidCertificate(ExpiredContext { .. }))),
+                "{late:?}"
+            );
+        }
     }
 
     #[test]
