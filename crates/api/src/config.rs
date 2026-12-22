@@ -10,6 +10,7 @@ use ours_json::{Member, Node, Value};
 use ours_codec::{Cx, Decode, Encode, Error, Reference, References, Result};
 
 use crate::component::ComponentKind;
+use crate::module::Provide;
 
 /// A block as its module decoded it, and the value it was decoded from without positions, which
 /// equal options give however they were written.
@@ -341,14 +342,6 @@ impl Decoders {
         self
     }
 
-    pub fn with_extensions(
-        mut self,
-        extensions: Vec<(&'static str, &'static str, &'static (dyn Any + Sync))>,
-    ) -> Decoders {
-        self.extensions = extensions;
-        self
-    }
-
     /// Variant `key` of `point`, as the module that adds it gave it.
     pub fn extension(&self, point: &str, key: &str) -> Option<&'static (dyn Any + Sync)> {
         self.extensions
@@ -376,11 +369,24 @@ impl Decoders {
             .map(|(_, _, module)| *module)
     }
 
-    pub fn with_sections(
+    /// Adds what `provides` gives the loader besides the blocks of entities: the variants of
+    /// points, the sections, the rule-set sources, the checks, the sources of entities and the
+    /// parts of the schema.
+    pub fn with_provides(
         mut self,
-        sections: Vec<(&'static str, Option<ComponentKind>, SectionDecoder)>,
+        provides: impl IntoIterator<Item = &'static Provide>,
     ) -> Decoders {
-        self.sections.extend(sections);
+        for provide in provides {
+            self.extensions.extend(provide.extension());
+            match *provide {
+                Provide::Section { key, kind, decode } => self.sections.push((key, kind, decode)),
+                Provide::RuleSet { key, decode } => self.rule_sets.push((key, decode)),
+                Provide::Check(check) => self.checks.push(check),
+                Provide::Source { section, expand } => self.sources.push((section, expand)),
+                Provide::Schema { name, schema } => self.schemas.push((name, schema)),
+                _ => {}
+            }
+        }
         self
     }
 
@@ -403,21 +409,6 @@ impl Decoders {
         decode: BlockDecoder,
     ) -> Decoders {
         self.entries.push((block, key, decode));
-        self
-    }
-
-    pub fn with_sources(mut self, sources: Vec<(&'static str, Expand)>) -> Decoders {
-        self.sources = sources;
-        self
-    }
-
-    pub fn with_checks(mut self, checks: Vec<Check>) -> Decoders {
-        self.checks = checks;
-        self
-    }
-
-    pub fn with_schemas(mut self, schemas: Vec<(&'static str, SchemaPart)>) -> Decoders {
-        self.schemas = schemas;
         self
     }
 
@@ -464,11 +455,6 @@ impl Decoders {
         }
     }
 
-    pub fn with_rule_sets(mut self, rule_sets: Vec<(&'static str, SectionDecoder)>) -> Decoders {
-        self.rule_sets = rule_sets;
-        self
-    }
-
     /// Decodes a rule-set kept at source `key` (`remote`, `file`, `inline`).
     pub fn decode_rule_set(
         &self,
@@ -480,12 +466,8 @@ impl Decoders {
         match self.rule_sets.iter().find(|(k, _)| *k == key) {
             Some((_, decode)) => decode(node, scope),
             None => {
-                let message = match self
-                    .known
-                    .iter()
-                    .find(|(p, k, _)| *p == "rule_sets" && *k == key)
-                {
-                    Some((_, _, module)) => {
+                let message = match self.left_out("rule_sets", key) {
+                    Some(module) => {
                         format!("rule-set source `{key}` is not built in (feature `{module}`)")
                     }
                     None => format!("unknown rule-set source `{key}`"),
@@ -506,11 +488,7 @@ impl Decoders {
 
     /// Whether `key` is a section of a module of the workspace, built in or not.
     pub fn knows_section(&self, key: &str) -> bool {
-        self.has_section(key)
-            || self
-                .known
-                .iter()
-                .any(|(point, known, _)| *point == "sections" && *known == key)
+        self.has_section(key) || self.left_out("sections", key).is_some()
     }
 
     /// Decodes the top-level section `key` by the module that owns it.
@@ -530,12 +508,8 @@ impl Decoders {
                 })
             }
             None => {
-                let message = match self
-                    .known
-                    .iter()
-                    .find(|(p, k, _)| *p == "sections" && *k == key)
-                {
-                    Some((_, _, module)) => format!("`{key}` is not built in (feature `{module}`)"),
+                let message = match self.left_out("sections", key) {
+                    Some(module) => format!("`{key}` is not built in (feature `{module}`)"),
                     None => format!("unknown `{key}`"),
                 };
                 Err(Error {
@@ -621,8 +595,8 @@ impl Decoders {
                 } else {
                     available.join(", ")
                 };
-                let message = match self.known.iter().find(|(b, k, _)| *b == block && *k == key) {
-                    Some((_, _, module)) => format!(
+                let message = match self.left_out(block, key) {
+                    Some(module) => format!(
                         "{name} is not built in (feature `{module}`); available: {available}"
                     ),
                     None => format!("unknown {name}; available: {available}"),
