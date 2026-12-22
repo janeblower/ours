@@ -1,9 +1,12 @@
 """Starts sing-box as three clients of the endpoint, each with a mixed inbound: the one `ours
 client add` printed on 1081, and with its settings but their own keys and addresses, and no pre-shared
-key, the laptop on 1082 and the removed tablet on 1083."""
+key, the laptop on 1082 and the removed tablet on 1083. Returns once all three listen."""
 
 import json
+import socket
 import subprocess
+import sys
+import time
 
 with open("/run/proxy/new.json") as file:
     added = json.load(file)
@@ -24,3 +27,13 @@ for port, own in clients:
         }, file)
     with open(f"{path}.log", "w") as log:
         subprocess.Popen(["sing-box", "run", "-c", f"{path}.json"], stdout=log, stderr=log)
+deadline = time.monotonic() + 10
+for port, _ in clients:
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port)).close()
+            break
+        except ConnectionRefusedError:
+            if time.monotonic() > deadline:
+                sys.exit(f"sing-box does not listen on {port}, see /run/proxy/peer-{port}.log")
+            time.sleep(0.1)
