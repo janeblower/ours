@@ -580,7 +580,7 @@ async fn a_peer_that_reads_no_answers_holds_few_files() {
         send.write_all(&frame).await.unwrap();
         send.finish().unwrap();
         streams.push(send);
-        heads.spawn(async move {
+        ours_api::task::spawn_in(&mut heads, async move {
             let head = ours_quinn_ext::h3::read_headers(&mut receive, None).await;
             (head.is_ok(), receive)
         });

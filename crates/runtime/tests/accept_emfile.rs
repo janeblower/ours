@@ -77,7 +77,7 @@ fn accept_out_of_descriptors_waits_quietly_and_recovers() {
         .unwrap();
     let address = listener.local_addr().unwrap();
     let _guard = runtime.enter();
-    runtime.spawn(ours_runtime::listen::accept(
+    ours_api::task::spawn(ours_runtime::listen::accept(
         listener,
         "test".into(),
         Default::default(),

@@ -2,4 +2,7 @@ disallowed-methods = [
     { path = "std::time::SystemTime::now", reason = "use the instance Clock (ours_clock::Clock): it is NTP-corrected" },
     { path = "tokio::spawn", reason = "spawn through ours_api::task: spawn_isolated for what serves a connection, so its panic ends only it; spawn for the core" },
     { path = "tokio::task::spawn", reason = "spawn through ours_api::task: spawn_isolated for what serves a connection, so its panic ends only it; spawn for the core" },
+    { path = "tokio::task::JoinSet::spawn", reason = "spawn through ours_api::task::spawn_in, the task isolated if it serves a connection, so its panic ends only it" },
+    { path = "tokio::runtime::Handle::spawn", reason = "spawn through ours_api::task: spawn_isolated for what serves a connection, so its panic ends only it; spawn for the core" },
+    { path = "tokio::runtime::Runtime::spawn", reason = "spawn through ours_api::task: spawn_isolated for what serves a connection, so its panic ends only it; spawn for the core" },
 ]

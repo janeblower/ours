@@ -215,7 +215,10 @@ impl Runtime {
                         Err(error) => return drop(handle_sender.send(Err(error))),
                     };
                     let handed = balancer.enter(index);
-                    shard_runtime.spawn(trim_caches());
+                    {
+                        let _entered = shard_runtime.enter();
+                        ours_api::task::spawn(trim_caches());
+                    }
                     let _ = handle_sender.send(Ok((
                         shard_runtime.handle().clone(),
                         ours_net_sys::current_thread_id(),

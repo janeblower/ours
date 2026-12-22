@@ -847,12 +847,12 @@ impl Drop for Stream {
         // Only the peer's half is left and nothing here reads it: as yamux, give its FIN a
         // grace period, then reset.
         let timeout = self.shared.config.stream_close_timeout;
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        if tokio::runtime::Handle::try_current().is_err() {
             state.reset(&self.shared);
             return;
-        };
+        }
         let shared = Arc::downgrade(&self.shared);
-        runtime.spawn(async move {
+        ours_api::task::spawn(async move {
             tokio::time::sleep(timeout).await;
             if let Some(shared) = shared.upgrade() {
                 state.reset(&shared);
