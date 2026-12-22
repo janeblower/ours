@@ -2469,7 +2469,7 @@ dependencies = [
 [[package]]
 name = "rustls"
 version = "0.23.49"
-source = "git+https://github.com/janeblower/rustls?rev=537d5ac1dc2903b48c322021e7e801a92d70655d#537d5ac1dc2903b48c322021e7e801a92d70655d"
+source = "git+https://github.com/janeblower/rustls?rev=3c72527ccc47c27587e041248382d18967125342#3c72527ccc47c27587e041248382d18967125342"
 dependencies = [
  "brotli",
  "brotli-decompressor 5.0.3",

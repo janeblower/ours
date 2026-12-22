@@ -274,7 +274,7 @@ own API (`WindowBudget`, the Chrome mimicry) is called by `ours-quic` alone.
 Every rustls connection — TLS over TCP, QUIC, inbounds and outbounds without `utls` — goes through
 `rustls` 0.23.49 from the fork `github.com/janeblower/rustls`: `[patch.crates-io]` in the root
 `Cargo.toml`, branch `ours/0.23.49`, the commit pinned with `rev`. The base is the release tag
-`v/0.23.49`; on top, six small commits make a rustls server's handshake look like one of Go's
+`v/0.23.49`; on top, small commits make a rustls server's handshake look like one of Go's
 `crypto/tls` (1.26), which sing-box and Caddy servers are built on:
 
 - ServerHello, HelloRetryRequest and EncryptedExtensions list their extensions in Go's order
@@ -288,7 +288,10 @@ Every rustls connection — TLS over TCP, QUIC, inbounds and outbounds without `
   order, ChaCha20 first unless the CPU has AES-GCM and the client's first known suite is AES-GCM;
   and the TLS 1.3 key exchange group: post-quantum first, then one the client sent a share for
   (rustls 0.23.49 would rather send a HelloRetryRequest for P-384), then its own order;
-- the first TLS 1.3 session ticket has an empty nonce and a TLS 1.2 ticket no lifetime hint.
+- the first TLS 1.3 session ticket has an empty nonce and a TLS 1.2 ticket no lifetime hint;
+- a session is resumed only while its client certificate passes the current verifier at the current
+  time; otherwise the handshake is a full one (rustls takes the certificate from the ticket
+  unchecked).
 
 The rest is set in `modules/system/tls/src/server.rs` without the fork: Go's suite order, one
 session ticket per connection, carrying the session in Go's length with Go's lifetime (no TLS 1.2

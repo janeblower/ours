@@ -203,6 +203,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   half-open connection.
 - TLS session tickets of a server have the same length whatever the client's server name and ALPN
   protocol, as Go's; they grew with them.
+- TLS and QUIC inbounds with `client_auth` check a resuming client's certificate again: one that
+  has expired no longer lets the client in for as long as it keeps resuming.
 - An XHTTP client reusing a connection reports a failed download leg as an error instead of dialing
   a new connection unnoticed.
 - AnyTLS: with a v1 server, which sends no settings, a stream closed for writing ends after 3 s
