@@ -52,11 +52,6 @@
   --vp-local-nav-bg-color: var(--ours-bg);
 }
 
-.VPNavBarTitle .title {
-  font-family: var(--vp-font-family-mono);
-  letter-spacing: -0.02em;
-}
-
 /* Typography. */
 .vp-doc h1 {
   font-weight: 600;

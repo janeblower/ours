@@ -17,6 +17,6 @@ python3 /e2e/bin/hold.py serve 203.0.113.10 7000 &
 socat TCP4-LISTEN:2222,bind=203.0.113.10,reuseaddr,fork SYSTEM:'echo banner' &
 python3 /e2e/bin/dns.py serve 203.0.113.10 &
 python3 /e2e/bin/udp_batch.py echo 203.0.113.10 9001 &
-# UDP4-LISTEN gives each client its own connected socket; with UDP4-RECVFROM every forked child
-# shares the listening socket and may answer another client.
-exec socat -T 10 UDP4-LISTEN:9000,bind=203.0.113.10,reuseaddr,fork EXEC:cat
+# Not a forking socat: the empty datagram a socat client sends at its end of input may reach a
+# second child, whose empty echo then overtakes the data and ends the client before it.
+exec python3 /e2e/bin/udp_batch.py echo 203.0.113.10 9000
