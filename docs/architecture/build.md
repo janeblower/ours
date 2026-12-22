@@ -289,6 +289,9 @@ Every rustls connection — TLS over TCP, QUIC, inbounds and outbounds without `
   and the TLS 1.3 key exchange group: post-quantum first, then one the client sent a share for
   (rustls 0.23.49 would rather send a HelloRetryRequest for P-384), then its own order;
 - the first TLS 1.3 session ticket has an empty nonce and a TLS 1.2 ticket no lifetime hint;
+- TLS 1.3 tickets over TCP go right after the server's Finished, before the client answers (rustls
+  sent them after the client's Finished); after the client's Finished still if the server asked for
+  a certificate or took early data, and in QUIC. The client's Finished is checked as before;
 - a session is resumed only while its client certificate passes the current verifier at the current
   time; otherwise the handshake is a full one (rustls takes the certificate from the ticket
   unchecked).
@@ -296,7 +299,8 @@ Every rustls connection — TLS over TCP, QUIC, inbounds and outbounds without `
 The rest is set in `modules/system/tls/src/server.rs` without the fork: Go's suite order, one
 session ticket per connection, carrying the session in Go's length with Go's lifetime (no TLS 1.2
 session IDs); QUIC keeps rustls' stored sessions, which its early data needs. `server::tests` of
-`ours-mod-tls` compares our flight message by message with a Go 1.26 capture
+`ours-mod-tls` compares our flight message by message, and the number of records in each flight
+(full, resumed, after a HelloRetryRequest, with a client certificate), with a Go 1.26 capture
 (`tests/data/go/capture.go`).
 
 Why a fork: rustls has no settings for these, and the order of extensions is fixed by its code; a

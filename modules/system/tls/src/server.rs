@@ -1054,16 +1054,20 @@ mod tests {
             .unwrap()
     }
 
-    /// Ours with Go's certificate and ALPN, its secrets going to `secrets`.
-    fn config(secrets: &Arc<Secrets>) -> Arc<ServerConfig> {
+    /// Ours with Go's certificate and ALPN.
+    fn options() -> InboundTLSOptions {
         let pem = |name| std::fs::read_to_string(format!("{GO}../{name}")).unwrap();
-        let options = InboundTLSOptions {
+        InboundTLSOptions {
             certificate: Listable(vec![pem("server.pem")]),
             key: Listable(vec![pem("server.key")]),
             alpn: Listable(vec!["h2".into(), "http/1.1".into()]),
             ..Default::default()
-        };
-        let mut config = build(&options, Arc::default(), &Clock::default()).unwrap();
+        }
+    }
+
+    /// The server of [`options`], its secrets going to `secrets`.
+    fn config(secrets: &Arc<Secrets>) -> Arc<ServerConfig> {
+        let mut config = build(&options(), Arc::default(), &Clock::default()).unwrap();
         config.key_log = Arc::clone(secrets) as _;
         Arc::new(config)
     }
@@ -1112,16 +1116,21 @@ mod tests {
         body
     }
 
-    /// The messages of `flight` up to `last` (a handshake type), each with its record's type;
-    /// TLS 1.3 records are opened with `secret`. Every record must carry exactly one message.
-    fn messages(flight: &[u8], secret: Option<&[u8]>, last: u8) -> Vec<(u8, Vec<u8>)> {
+    /// The messages of `flight` up to `last` (a handshake type) if given, each with its record's
+    /// type; TLS 1.3 records are opened with the first of `secrets`, those after Finished with
+    /// the second. Every record must carry exactly one message.
+    fn messages(flight: &[u8], secrets: &[Vec<u8>], last: Option<u8>) -> Vec<(u8, Vec<u8>)> {
         let mut out: Vec<(u8, Vec<u8>)> = Vec::new();
-        let mut sequence = 0;
+        let (mut epoch, mut sequence) = (0, 0);
         for record in records(flight) {
             let body = match record[0] {
                 23 => {
+                    let body = open(&secrets[epoch], sequence, record);
                     sequence += 1;
-                    open(secret.unwrap(), sequence - 1, record)
+                    if body[0] == 20 {
+                        (epoch, sequence) = (epoch + 1, 0);
+                    }
+                    body
                 }
                 _ => record[5..].to_vec(),
             };
@@ -1130,7 +1139,7 @@ mod tests {
                 assert_eq!(body.len(), len, "one message in record {}", out.len());
             }
             out.push((record[0], body));
-            if out.last().unwrap().1[0] == last {
+            if last == Some(out.last().unwrap().1[0]) {
                 break;
             }
         }
@@ -1223,11 +1232,54 @@ mod tests {
         ignore = "captured where Go prefers AES-GCM"
     )]
     fn the_tls13_flight_is_gos() {
-        let (flight, secrets) = answer(&read("hello13.bin"));
-        let secret = lock(&secrets.0)["SERVER_HANDSHAKE_TRAFFIC_SECRET"].clone();
-        let go = go_secret("SERVER_HANDSHAKE_TRAFFIC_SECRET");
-        let go = messages(&read("flight13.bin"), Some(&go), 20);
-        assert_same("TLS 1.3", messages(&flight, Some(&secret), 20), go);
+        const LABELS: [&str; 2] = ["SERVER_HANDSHAKE_TRAFFIC_SECRET", "SERVER_TRAFFIC_SECRET_0"];
+        let ours = |hello: &[u8]| {
+            let (flight, secrets) = answer(hello);
+            let secrets = LABELS.map(|label| lock(&secrets.0)[label].clone());
+            messages(&flight, &secrets, None)
+        };
+        let mut go = messages(&read("flight13.bin"), &LABELS.map(go_secret), None);
+        assert_eq!(go.last().unwrap().1[0], 4, "Go's ticket is in the flight");
+        let mut hello = read("hello13.bin");
+        assert_same("TLS 1.3", ours(&hello), go.clone());
+
+        // psk_key_exchange_modes: psk_dhe_ke turned to psk_ke, for which Go has no tickets.
+        let modes = [0, 45, 0, 2, 1, 1];
+        let at = hello.windows(6).position(|bytes| bytes == modes).unwrap();
+        hello[at + 5] = 0;
+        go.pop();
+        assert_same("TLS 1.3 without psk_dhe_ke", ours(&hello), go);
+    }
+
+    /// The ticket comes before the client's second flight, or after it if the server asked for a
+    /// certificate.
+    #[test]
+    fn records_go_in_the_flights_of_gos() {
+        let build = |options| Arc::new(build(&options, Arc::default(), &Clock::default()).unwrap());
+        let suite = TLS13_AES_128_GCM_SHA256;
+        let mut retrying = options();
+        retrying.curve_preferences = Listable(vec![ours_tls_options::CurvePreference::P256]);
+        let mut asking = options();
+        asking.client_auth.certificate_path = Listable(vec![format!("{GO}../ca.pem")]);
+        let mut ours = String::new();
+        let both = &["full", "resumed"][..];
+        // The second time a rustls client knows the server's group, and is not retried.
+        for (name, server, client, kinds) in [
+            ("plain", build(options()), client(&[suite]), both),
+            ("retried", build(retrying), client(&[suite]), &["full"]),
+            ("certified", build(asking), certified(suite), both),
+        ] {
+            for kind in kinds {
+                ours += &format!("{name} {kind}");
+                for flight in drive(&client, &server).1 {
+                    if !flight.is_empty() {
+                        ours += &format!(" {}", records(&flight).len());
+                    }
+                }
+                ours += "\n";
+            }
+        }
+        assert_eq!(ours, String::from_utf8(read("flights13.txt")).unwrap());
     }
 
     #[test]
@@ -1237,8 +1289,8 @@ mod tests {
     )]
     fn the_tls12_flight_is_gos() {
         let (flight, _) = answer(&read("hello12.bin"));
-        let go = messages(&read("flight12.bin"), None, 14);
-        assert_same("TLS 1.2", messages(&flight, None, 14), go);
+        let go = messages(&read("flight12.bin"), &[], Some(14));
+        assert_same("TLS 1.2", messages(&flight, &[], Some(14)), go);
     }
 
     /// A rustls client offering `suites` in this order.
@@ -1379,10 +1431,8 @@ mod tests {
             let (client, flights) = drive_to(name, &client, &config(&secrets));
             assert_eq!(client.tls13_tickets_received(), 1, "{case}");
             let secret = lock(&secrets.0)["SERVER_TRAFFIC_SECRET_0"].clone();
-            let ours = records(&flights[1])
-                .iter()
-                .map(|record| (23, open(&secret, 0, record)))
-                .collect();
+            let ours = open(&secret, 0, records(&flights[0]).last().unwrap());
+            let ours = vec![(23, ours)];
             assert_same(&format!("TLS 1.3 {case}"), ours, go.clone());
 
             let client = any_name(&[TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256], alpn);
