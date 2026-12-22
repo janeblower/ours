@@ -183,7 +183,7 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - A QUIC inbound checks `listener.tcp.congestion` as TCP inbounds do (it was not checked).
 - Trojan UDP queues up to 1 MiB of packets per connection and stops reading at 256 KiB (was a soft
   1 MiB, with no hard bound); UDP over TCP queues and batches as sing-mux does and reads 64 KiB at a
-  time.
+  time, into a buffer each stream keeps while it is open.
 - The deprecated `session_per_shard` and `share_session` of the `http` and `grpc` transports no
   longer have any effect: a configuration with them still loads, with a warning; write
   `session_mode: per_shard` or `session_mode: shared` instead.
@@ -211,6 +211,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   or proxy session expired without an ICMP error) is reopened.
 - WireGuard drops data of a session older than 180 s (`REJECT_AFTER_TIME`) and no longer
   starts handshakes towards a silent peer with nothing to send.
+- `ours client add` adds to an endpoint whose list of peers is empty and written inline (`peers: []`).
+- Adblock: a pause longer than a week is refused; a huge number of minutes overflowed.
 - A group's prober is tried again after a failed start; a sticky group forgets only its oldest
   choice when full.
 
