@@ -79,6 +79,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: python3 tests/layers.py
       - run: python3 tests/tracked.py
+      - run: python3 tests/links.py
       - run: python3 -m unittest discover -s tests -p 'test_*.py'
         env:
           PYTHONDONTWRITEBYTECODE: "1"
