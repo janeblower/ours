@@ -107,8 +107,9 @@ fn plain(data: &[u8]) {
     let _ = http1::target(&text);
     let _ = http1::path(&text);
     http1::canonical(&text);
-    let escaped = http1::escape_path(&text);
-    assert_eq!(http1::path(&escaped).unwrap(), text);
+    let path = format!("/{text}");
+    let escaped = http1::escape_path(&path);
+    assert_eq!(http1::path(&escaped).unwrap(), path);
 }
 
 fuzz_target!(|data: &[u8]| {
