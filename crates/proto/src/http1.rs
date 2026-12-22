@@ -359,7 +359,8 @@ pub async fn read_request(stream: Stream) -> io::Result<(Head, Stream)> {
     Err(bad("malformed HTTP request"))
 }
 
-fn has_token(head: &Head, name: &str, token: &str) -> bool {
+/// Whether `token` is in the comma-separated lists of the fields `name`.
+pub fn has_token(head: &Head, name: &str, token: &str) -> bool {
     head.headers
         .get_all(name)
         .iter()

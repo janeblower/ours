@@ -1092,6 +1092,19 @@ impl ServerTransport for Server {
         })
     }
 }
+/// [`go::refuse`], whose answer and skipped body the peer has `timeout` for.
+async fn refuse(
+    io: Stream,
+    head: &go::Head,
+    code: u16,
+    extra: &[(String, String)],
+    clock: &ours_clock::Clock,
+    timeout: Duration,
+) -> io::Result<Option<Stream>> {
+    tokio::time::timeout(timeout, go::refuse(io, head, code, extra, clock))
+        .await
+        .map_err(|_| bad("XHTTP refused request timeout"))?
+}
 async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io::Result<()> {
     let mut kept = false;
     let clock = handler.options.setup.clock();
@@ -1123,7 +1136,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
         let extra = handler.options.shape.response(&view);
         let (call, id) = match handler.options.classify(&view, head.get("host")) {
             Ok((Call::Preflight, _)) => {
-                match go::refuse(io, &head, 200, &extra, &clock).await? {
+                match refuse(io, &head, 200, &extra, &clock, timeout).await? {
                     Some(kept) => io = kept,
                     None => return Ok(()),
                 }
@@ -1133,17 +1146,25 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
             Err(code) => {
                 // Xray checks the host and the path before it writes any header of its own.
                 let extra = if code == 404 { Vec::new() } else { extra };
-                match go::refuse(io, &head, code, &extra, &clock).await? {
+                match refuse(io, &head, code, &extra, &clock, timeout).await? {
                     Some(kept) => io = kept,
                     None => return Err(bad("invalid XHTTP request")),
                 }
                 continue;
             }
         };
+        // A front end that goes by the length would have us read another client's request as the
+        // rest of this body: RFC 9112, section 6.1.
+        if head.headers.contains_key("transfer-encoding")
+            && head.headers.contains_key("content-length")
+        {
+            refuse(io, &head, 400, &extra, &clock, timeout).await?;
+            return Err(bad("ambiguous HTTP framing"));
+        }
         let framing = http1::framing(&head, false)?;
         if let Call::Packet(seq) = call {
             let Some(placed) = handler.options.shape.packet_data(&view) else {
-                match go::refuse(io, &head, 400, &extra, &clock).await? {
+                match refuse(io, &head, 400, &extra, &clock, timeout).await? {
                     Some(kept) => io = kept,
                     None => return Err(bad("invalid XHTTP packet")),
                 }
@@ -1156,7 +1177,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 .admit(seq, handler.options.buffered, handler.held())
                 .await
             {
-                go::refuse(io, &head, 409, &extra, &clock).await?;
+                refuse(io, &head, 409, &extra, &clock, timeout).await?;
                 return Err(error);
             }
             let mut reservation = handler.reservation();
@@ -1206,11 +1227,8 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 if !body {
                     extra.push(("cache-control".into(), "no-store".into()));
                 }
-                // A front end may have framed this body by the field ignored here, and what
-                // follows would be read as the next request: RFC 9112, section 6.1.
                 let close = head.first.ends_with(" HTTP/1.0")
-                    || head.headers.contains_key("transfer-encoding")
-                        && head.headers.contains_key("content-length");
+                    || go::has_token(&head, "connection", "close");
                 let tail = if close {
                     "Content-Length: 0\r\nConnection: close\r\n"
                 } else {
@@ -1232,7 +1250,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
             let session = match handler.open(call, &id, remote) {
                 Ok(session) => session,
                 Err(error) => {
-                    go::refuse(io, &head, 409, &extra, &clock).await?;
+                    refuse(io, &head, 409, &extra, &clock, timeout).await?;
                     return Err(error);
                 }
             };
@@ -1751,11 +1769,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_packet_framed_two_ways_is_the_last_on_its_connection() {
-        let chunked = "Transfer-Encoding: chunked\r\n";
+    async fn a_packet_may_be_the_last_on_its_connection() {
         for (version, headers, len) in [
-            ("1.0", chunked.to_string(), 0),
-            ("1.1", format!("{chunked}Content-Length: 15\r\n"), 5),
+            ("1.0", "Transfer-Encoding: chunked\r\n", 0),
+            (
+                "1.1",
+                "Transfer-Encoding: chunked\r\nConnection: close\r\n",
+                5,
+            ),
         ] {
             let handler = budgeted(POST);
             let session = handler.session("s", None).unwrap();
@@ -1777,6 +1798,42 @@ mod tests {
             assert!(answer.contains("\r\nConnection: close\r\n"), "{answer:?}");
             assert_eq!(answer.matches("HTTP/1.").count(), 1, "{answer:?}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_framed_two_ways_is_refused() {
+        for (method, path, version) in [
+            ("POST", "s/0", "1.1"),
+            ("POST", "s/0", "1.0"),
+            ("POST", "s", "1.1"),
+            ("POST", "", "1.1"),
+            ("GET", "s", "1.1"),
+        ] {
+            let handler = budgeted(POST);
+            let request = format!(
+                "{method} /x/{path}?x_padding=XXXXXXXXXXXXXXXX HTTP/{version}\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 15\r\n\r\n5\r\nhello\r\n0\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n"
+            );
+            let answer = answered(&handler, &request).await;
+            let status = format!("HTTP/{version} 400 Bad Request\r\n");
+            assert!(answer.starts_with(&status), "{request:?}: {answer:?}");
+            assert_eq!(answer.matches("HTTP/1.").count(), 1, "{answer:?}");
+            let sessions = handler.sessions.lock().unwrap().map.len();
+            assert_eq!(sessions, 0, "{request:?}: sessions opened");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_body_is_not_waited_for_forever() {
+        let handler = budgeted(POST);
+        let (mut client, server) = tokio::io::duplex(1024);
+        let server = Stream::Boxed(Box::new(server));
+        let serving = h1_loop(server, handler, Duration::from_secs(1));
+        client
+            .write_all(b"POST /other HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhel")
+            .await
+            .unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(5), serving).await;
+        assert!(ended.is_ok(), "the connection waits for the rest");
     }
 
     #[tokio::test(start_paused = true)]

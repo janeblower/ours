@@ -208,9 +208,10 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   both ignore `Transfer-Encoding` in an HTTP/1.0 head. The client also refuses a space before a
   chunk extension, repeated lengths that differ and a transfer coding other than one `chunked`;
   a wrong length is refused beside `chunked` and in a response without a body too.
-  XHTTP no longer drops a request with a length repeated alike or sent beside `chunked`, which
-  overrides it, but closes the connection after answering the latter, and after a packet sent over
-  HTTP/1.0.
+  XHTTP no longer drops a request with a length repeated alike, answers `400` to one with a length
+  beside `chunked` before closing the connection (it closed without an answer), and closes the
+  connection after a packet sent over HTTP/1.0 or with `Connection: close`. A peer that does not
+  finish the body of a refused request is disconnected at the handshake timeout.
 - Header fields of HTTP/1 are trimmed of spaces and tabs only and refused with other control
   characters, as Go does. In responses the HTTP client and the HTTP proxy read, a space before the
   colon no longer makes `Transfer-Encoding` or `Content-Length` count, and a folded line continues
