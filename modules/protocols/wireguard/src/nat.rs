@@ -93,20 +93,20 @@ fn tcp_flags(packet: &[u8], parsed: &Parsed) -> u8 {
     }
 }
 
-type Fast<K, V> = HashMap<K, V, BuildHasherDefault<Fnv>>;
-
 /// The pieces of one datagram: its identification, protocol and ends as it was sent.
 type Datagram = (u32, u8, IpAddr, IpAddr);
 
 #[derive(Default)]
 struct Table {
-    ports: Fast<(u8, u16), Entry>,
-    flows: Fast<(u8, SocketAddr, SocketAddr), u16>,
+    ports: HashMap<(u8, u16), Entry, BuildHasherDefault<Fnv>>,
+    /// Its keys, as those of `held` and `fragments`, are the peer's to pick: hashed without a
+    /// secret, they could be made to collide.
+    flows: HashMap<(u8, SocketAddr, SocketAddr), u16>,
     /// The ports each protocol has given out, all and by source address.
-    held: Fast<(u8, Option<IpAddr>), u32>,
+    held: HashMap<(u8, Option<IpAddr>), u32>,
     next: u16,
     /// The ends a datagram's first piece was rewritten to, for the pieces after it.
-    fragments: Fast<Datagram, (IpAddr, IpAddr, Instant)>,
+    fragments: HashMap<Datagram, (IpAddr, IpAddr, Instant)>,
 }
 
 impl Table {
@@ -581,6 +581,23 @@ mod tests {
 
     /// One source walking its ports takes its share of the table, not all of it, and is refused
     /// past it without a walk over the table.
+    #[test]
+    fn what_a_peer_picks_is_hashed_with_a_secret() {
+        use std::hash::BuildHasher;
+        let source = IpAddr::from([10, 8, 0, 2]);
+        let end = SocketAddr::new(source, 5000);
+        let hashes = || {
+            let table = Table::default();
+            [
+                table.flows.hasher().hash_one((UDP, end, end)),
+                table.held.hasher().hash_one((UDP, Some(source))),
+                table.fragments.hasher().hash_one((1, UDP, source, source)),
+            ]
+        };
+        let (one, other) = (hashes(), hashes());
+        assert!(one.iter().zip(&other).all(|(one, other)| one != other));
+    }
+
     #[test]
     fn a_source_holds_no_more_than_its_share_of_ports() {
         let nat = Nat::new(vec!["10.0.0.1".parse().unwrap()], Duration::from_secs(60));
