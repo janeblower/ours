@@ -30,6 +30,9 @@ const BUDGET: usize = 64 * 1024 * 1024;
 /// of the packets the budget holds: neither is counted per connection, as a client that knows
 /// the path opens as many connections as it likes.
 const SHARES: usize = 8;
+/// Clients nobody knows take at most this part of the packets the budget holds, whatever
+/// addresses they come from: the rest is left to the clients the inbound authenticated.
+const UNKNOWN: usize = 2;
 /// What one peer address holds of an inbound's waiting sessions and packets.
 struct Share {
     /// Its sessions that wait for their download.
@@ -37,6 +40,8 @@ struct Share {
     /// Places of its packets that are read, or wait for a packet before them, or for a
     /// download: the reader takes them only once those come.
     packets: Arc<tokio::sync::Semaphore>,
+    /// The places all clients nobody knows share, of which each of its packets takes one too.
+    unknown: Arc<tokio::sync::Semaphore>,
     key: IpAddr,
     shares: Weak<std::sync::Mutex<HashMap<IpAddr, Weak<Share>>>>,
 }
@@ -51,8 +56,13 @@ impl Drop for Share {
     }
 }
 type Shares = Arc<std::sync::Mutex<HashMap<IpAddr, Weak<Share>>>>;
-/// The share of `peer`'s address, with `packets` places.
-fn share(shares: &Shares, peer: SocketAddr, packets: usize) -> Arc<Share> {
+/// The share of `peer`'s address, with `packets` places, in `unknown`.
+fn share(
+    shares: &Shares,
+    peer: SocketAddr,
+    packets: usize,
+    unknown: &Arc<tokio::sync::Semaphore>,
+) -> Arc<Share> {
     let key = match peer.ip().to_canonical() {
         IpAddr::V6(ip) => IpAddr::V6((u128::from(ip) & (u128::MAX << 64)).into()),
         ip => ip,
@@ -64,6 +74,7 @@ fn share(shares: &Shares, peer: SocketAddr, packets: usize) -> Arc<Share> {
     let share = Arc::new(Share {
         waiting: AtomicUsize::new(0),
         packets: Arc::new(tokio::sync::Semaphore::new(packets)),
+        unknown: Arc::clone(unknown),
         key,
         shares: Arc::downgrade(shares),
     });
@@ -83,7 +94,7 @@ struct Packet {
     chunks: VecDeque<Bytes>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     /// The share is kept with the place: were it dropped, its address would get a new one.
-    slot: Option<(Arc<Share>, tokio::sync::OwnedSemaphorePermit)>,
+    slot: Option<(Arc<Share>, [tokio::sync::OwnedSemaphorePermit; 2])>,
 }
 struct Upload {
     next: u64,
@@ -210,12 +221,20 @@ impl Session {
     /// Gives packet `seq` its place among `share`'s packets. The packet the reader waits
     /// for goes without one when later packets of the session hold some: they wait for it.
     async fn slot(&self, seq: u64, share: &Arc<Share>) {
+        let both = async {
+            let own = Arc::clone(&share.packets).acquire_owned().await;
+            let all = Arc::clone(&share.unknown).acquire_owned().await;
+            [own, all].map(|slot| slot.expect("a share is never closed"))
+        };
+        tokio::pin!(both);
         let slot = loop {
             let room = self.room.notified();
             tokio::pin!(room);
             room.as_mut().enable();
-            if let Ok(slot) = Arc::clone(&share.packets).try_acquire_owned() {
-                break slot;
+            if let Ok(own) = Arc::clone(&share.packets).try_acquire_owned()
+                && let Ok(all) = Arc::clone(&share.unknown).try_acquire_owned()
+            {
+                break [own, all];
             }
             {
                 let state = lock(&self.state);
@@ -227,9 +246,7 @@ impl Session {
                 }
             }
             tokio::select! {
-                slot = Arc::clone(&share.packets).acquire_owned() => {
-                    break slot.expect("a share is never closed");
-                }
+                slot = &mut both => break slot,
                 _ = room => {}
             }
         };
@@ -340,14 +357,18 @@ pub struct Server {
     sessions: Sessions,
     budget: Arc<tokio::sync::Semaphore>,
     shares: Shares,
+    unknown: Arc<tokio::sync::Semaphore>,
 }
 impl Server {
     pub fn new(o: &crate::Config, s: &Setup) -> Result<Self, String> {
+        let options = Options::new(o, s)?;
+        let unknown = (BUDGET / options.post / UNKNOWN).max(1);
         Ok(Self {
-            options: Options::new(o, s)?,
+            options,
             sessions: Sessions::default(),
             budget: Arc::new(tokio::sync::Semaphore::new(BUDGET)),
             shares: Shares::default(),
+            unknown: Arc::new(tokio::sync::Semaphore::new(unknown)),
         })
     }
     fn places(&self) -> usize {
@@ -539,6 +560,7 @@ struct Handler {
     share: Arc<Share>,
     shares: Shares,
     places: usize,
+    unknown: Arc<tokio::sync::Semaphore>,
 }
 impl Handler {
     /// The share of `remote`, the client a request comes from: behind a trusted proxy that is
@@ -547,7 +569,7 @@ impl Handler {
         if remote == self.peer {
             return Arc::clone(&self.share);
         }
-        share(&self.shares, remote, self.places)
+        share(&self.shares, remote, self.places, &self.unknown)
     }
     /// The client a request comes from.
     fn remote(&self, view: &meta::View<'_>) -> SocketAddr {
@@ -906,9 +928,10 @@ impl ServerTransport for Server {
                 tx,
                 peer,
                 budget: Arc::clone(&self.budget),
-                share: share(&self.shares, peer, self.places()),
+                share: share(&self.shares, peer, self.places(), &self.unknown),
                 shares: Arc::clone(&self.shares),
                 places: self.places(),
+                unknown: Arc::clone(&self.unknown),
             });
             let (guard, mut stop) = Driver::channel();
             let timeout = self.options.setup.handshake_timeout;
@@ -988,9 +1011,10 @@ impl ServerTransport for Server {
                 tx,
                 peer,
                 budget: Arc::clone(&self.budget),
-                share: share(&self.shares, peer, self.places()),
+                share: share(&self.shares, peer, self.places(), &self.unknown),
                 shares: Arc::clone(&self.shares),
                 places: self.places(),
+                unknown: Arc::clone(&self.unknown),
             });
             let (guard, mut stop) = Driver::channel();
             let keep = Arc::downgrade(&guard);
@@ -1247,9 +1271,15 @@ mod tests {
             tx,
             peer: "127.0.0.1:1".parse().unwrap(),
             budget: Arc::new(tokio::sync::Semaphore::new(16)),
-            share: share(&Shares::default(), "127.0.0.1:1".parse().unwrap(), 4),
+            share: share(
+                &Shares::default(),
+                "127.0.0.1:1".parse().unwrap(),
+                4,
+                &unlimited(),
+            ),
             shares: Shares::default(),
             places: 4,
+            unknown: unlimited(),
         };
         let session = handler.session("id", Some(&handler.share)).unwrap();
         let post = |seq: u64, data: &'static [u8]| -> io::Result<bool> {
@@ -1448,6 +1478,53 @@ mod tests {
         );
     }
 
+    /// Clients nobody knows, from however many addresses, leave places to those it knows.
+    #[tokio::test(start_paused = true)]
+    async fn clients_nobody_knows_leave_places_to_known_ones() {
+        let mut handler = Arc::into_inner(budgeted(64 * POST)).unwrap();
+        handler.unknown = Arc::new(tokio::sync::Semaphore::new(3));
+        let handler = Arc::new(handler);
+        let budget = || handler.budget.available_permits();
+        let shares = Shares::default();
+        let (a, b) = (
+            at(&handler, &shares, "10.0.0.1:1"),
+            at(&handler, &shares, "10.0.0.2:1"),
+        );
+        let session = |from: &Arc<Handler>, id: &str| {
+            let session = from.session(id, Some(&from.share)).unwrap();
+            session.claimed.store(true, Ordering::Release);
+            lock(&session.state).waiting = None;
+            session
+        };
+        let mut held = Vec::new();
+        let first = session(&a, "a1");
+        for (from, id) in [(&a, "a1"), (&a, "a2"), (&b, "b1"), (&b, "b2")] {
+            if id != "a1" {
+                session(from, id);
+            }
+            held.push(post(from, id, POST, &[1; 100]).await);
+        }
+        assert_eq!(
+            budget(),
+            64 * POST - 300,
+            "clients nobody knows were read past the places they all share"
+        );
+        first.authenticate();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            budget(),
+            64 * POST - 400,
+            "an authenticated client kept its place"
+        );
+        session(&b, "known").authenticate();
+        held.push(post(&b, "known", POST, &[2; 100]).await);
+        assert_eq!(
+            budget(),
+            64 * POST - 500,
+            "a known client waited for the places of those nobody knows"
+        );
+    }
+
     const POST: usize = 1000;
 
     fn budgeted(budget: usize) -> Arc<Handler> {
@@ -1471,9 +1548,15 @@ mod tests {
             tx,
             peer: "127.0.0.1:1".parse().unwrap(),
             budget: Arc::new(tokio::sync::Semaphore::new(budget)),
-            share: share(&Shares::default(), "127.0.0.1:1".parse().unwrap(), 2),
+            share: share(
+                &Shares::default(),
+                "127.0.0.1:1".parse().unwrap(),
+                2,
+                &unlimited(),
+            ),
             shares: Shares::default(),
             places: 2,
+            unknown: unlimited(),
         })
     }
 
@@ -1486,10 +1569,15 @@ mod tests {
             tx: handler.tx.clone(),
             peer,
             budget: Arc::clone(&handler.budget),
-            share: share(shares, peer, 2),
+            share: share(shares, peer, 2, &handler.unknown),
             shares: Arc::clone(shares),
             places: 2,
+            unknown: Arc::clone(&handler.unknown),
         })
+    }
+
+    fn unlimited() -> Arc<tokio::sync::Semaphore> {
+        Arc::new(tokio::sync::Semaphore::new(1 << 20))
     }
 
     /// A connection that announced packet 0 of session `id`, `length` bytes long, and sent
@@ -1549,9 +1637,15 @@ mod tests {
             tx,
             peer: "173.245.49.1:443".parse().unwrap(),
             budget: Arc::new(tokio::sync::Semaphore::new(64 * POST)),
-            share: share(&shares, "173.245.49.1:443".parse().unwrap(), 2),
+            share: share(
+                &shares,
+                "173.245.49.1:443".parse().unwrap(),
+                2,
+                &unlimited(),
+            ),
             shares: Arc::clone(&shares),
             places: 2,
+            unknown: unlimited(),
         });
         let from = |client: &str| format!("X-Forwarded-For: 6.6.6.6, {client}\r\n");
         let accepted = |handler: &Handler, id: &str| lock(&handler.sessions).map.contains_key(id);
