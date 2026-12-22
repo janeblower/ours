@@ -39,6 +39,6 @@ doc = false
 bench = false
 
 [patch.crates-io]
-quinn = { git = "https://github.com/janeblower/quinn", rev = "26f6e171476ad8dc70332c339f574ab38cecc926" }
-quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "26f6e171476ad8dc70332c339f574ab38cecc926" }
-quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "26f6e171476ad8dc70332c339f574ab38cecc926" }
+quinn = { git = "https://github.com/janeblower/quinn", rev = "04d1d2cb9916fdbbd351f3f7975d0c5d3e76834f" }
+quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "04d1d2cb9916fdbbd351f3f7975d0c5d3e76834f" }
+quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "04d1d2cb9916fdbbd351f3f7975d0c5d3e76834f" }
