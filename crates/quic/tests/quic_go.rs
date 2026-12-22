@@ -294,6 +294,10 @@ async fn ours() -> Flight {
     provider
         .kx_groups
         .insert(0, ours_tls13::RUSTLS_X25519MLKEM768);
+    // And their suite order, Go's: our rustls fork picks it for an AES-first client.
+    provider
+        .cipher_suites
+        .sort_by_key(|suite| suite.suite() != rustls::CipherSuite::TLS13_AES_128_GCM_SHA256);
     let provider = Arc::new(provider);
     let mut tls = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
