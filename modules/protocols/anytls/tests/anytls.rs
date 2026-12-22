@@ -6,6 +6,7 @@ use ours_testkit::transport::{echo_server, round_trip};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use std::sync::LazyLock;
@@ -127,6 +128,26 @@ struct Pair {
     server: Instance,
     client: Instance,
     port: u16,
+    /// Connections the client opened to the server, each one session
+    sessions: Arc<AtomicUsize>,
+}
+
+/// A relay to `port` on loopback that counts the connections it takes.
+async fn counting_relay(port: u16) -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = listener.local_addr().unwrap().port();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counting = Arc::clone(&count);
+    tokio::spawn(async move {
+        while let Ok((mut accepted, _)) = listener.accept().await {
+            counting.fetch_add(1, Ordering::Relaxed);
+            tokio::spawn(async move {
+                let mut server = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut accepted, &mut server).await;
+            });
+        }
+    });
+    (relay, count)
 }
 
 async fn pair(password: &str, scheme: &str) -> Pair {
@@ -139,8 +160,9 @@ async fn pair(password: &str, scheme: &str) -> Pair {
         cert = text("server.pem"),
         key = text("server.key"),
     );
+    let (relay, sessions) = counting_relay(port).await;
     let client = format!(
-        r#"{{"outbounds": {{"proxy": {{"anytls": {{"server": "127.0.0.1:{port}", "password": {password:?}, "tls": {{"sni": "example.com", "insecure": true}}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#
+        r#"{{"outbounds": {{"proxy": {{"anytls": {{"server": "127.0.0.1:{relay}", "password": {password:?}, "tls": {{"sni": "example.com", "insecure": true}}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#
     );
     let server = Instance::new(&native(&server), &REGISTRY).unwrap();
     let runtime = Runtime::new(&[]).unwrap();
@@ -151,6 +173,7 @@ async fn pair(password: &str, scheme: &str) -> Pair {
         server,
         client,
         port,
+        sessions,
     }
 }
 
@@ -186,8 +209,14 @@ async fn tcp_gets_through_and_the_session_is_used_again() {
         let mut stream = pair.connect(target).await;
         round_trip(&mut stream, size).await;
         drop(stream);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // No signal tells the test when the session is back in the pool.
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
+    assert_eq!(
+        pair.sessions.load(Ordering::Relaxed),
+        1,
+        "four connections in turn, one session"
+    );
     let (first, second) = tokio::join!(pair.connect(target), pair.connect(target));
     let (mut first, mut second) = (first, second);
     tokio::join!(

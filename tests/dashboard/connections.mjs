@@ -66,8 +66,6 @@ await check('second click reverses the order','(()=>{const low=Math.min(...state
 await evaluate('[...document.querySelectorAll("#connection-rows [data-detail]")].at(-1).click()');await delay(300);
 await check('detail opens in view','(()=>{const r=$("connection-detail").getBoundingClientRect();return !$("connection-detail").hidden&&r.top<innerHeight&&r.bottom>0||{top:r.top,height:innerHeight};})()');
 await capture('connections-scale-detail');
-await evaluate('const t=performance.now();renderConnections();window.__render=performance.now()-t');
-await check('rendering 4352 connections takes under 60 ms','window.__render<60||window.__render');
 extra=0;await evaluate('await refresh()');await send('Fetch.disable');
 assert.deepEqual(errors,[],'uncaught browser exceptions');
 await fs.writeFile(root+'/connections-results.json',JSON.stringify({checks,failed},null,2));

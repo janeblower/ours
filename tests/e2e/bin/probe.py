@@ -4,6 +4,10 @@
                                                 reset, "answered" if anything else came back
   probe.py stream <address> <port> <hex>        sends bytes: "answered" if data came back,
                                                 "closed" if the connection was reset or closed
+  probe.py refused <address> <port> <hex>       sends bytes and reads to the end: "refused" if the
+                                                connection ended with nothing but TLS alerts,
+                                                "answered" if anything else came back, "open" if
+                                                it did not end
   probe.py udp <address> <port> <hex>           sends a datagram: "echoed" or "silent"
 """
 
@@ -35,6 +39,22 @@ def stream(address, port, data):
             return "closed"
 
 
+def refused(address, port, data):
+    reply = b""
+    with socket.create_connection((address, int(port)), timeout=3) as sock:
+        try:
+            sock.sendall(bytes.fromhex(data))
+            while chunk := sock.recv(4096):
+                reply += chunk
+        except (ConnectionResetError, BrokenPipeError):
+            pass
+        except socket.timeout:
+            return "open"
+    while reply[:1] == b"\x15" and len(reply) >= 5:
+        reply = reply[5 + int.from_bytes(reply[3:5], "big"):]
+    return "refused" if not reply else "answered"
+
+
 def udp(address, port, data):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(1)
@@ -48,4 +68,4 @@ def udp(address, port, data):
 
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
-    print({"tls": tls, "stream": stream, "udp": udp}[command](*args))
+    print({"tls": tls, "stream": stream, "refused": refused, "udp": udp}[command](*args))
