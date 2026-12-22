@@ -353,13 +353,15 @@ impl Visit for TextFields<'_> {
 }
 
 /// Writes control characters escaped: a value from the network must not end the line, start a
-/// forged one or drive the terminal of whoever reads the log.
+/// forged one, drive the terminal of whoever reads the log or, with a bidi override, show a
+/// name reversed.
 struct Escaped<'a>(&'a mut String);
 
 impl std::fmt::Write for Escaped<'_> {
     fn write_str(&mut self, text: &str) -> std::fmt::Result {
         for c in text.chars() {
-            match c.is_control() && c != '\t' {
+            let bidi = matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            match (c.is_control() && c != '\t') || bidi {
                 true => self.0.extend(c.escape_default()),
                 false => self.0.push(c),
             }
@@ -818,7 +820,7 @@ mod tests {
             }),
         );
         tracing::subscriber::with_default(Subscriber, || {
-            let user = "eve\nINFO [1] forged\x1b[2K\u{9b}";
+            let user = "eve\nINFO [1] forged\x1b[2K\u{9b}\u{202e}";
             tracing::info!("[{user}] x");
             tracing::info!(peer = format_args!("{user}"), "y\tz");
         });
@@ -828,8 +830,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(
             written,
-            " INFO [eve\\nINFO [1] forged\\u{1b}[2K\\u{9b}] x\n \
-             INFO y\tz peer=eve\\nINFO [1] forged\\u{1b}[2K\\u{9b}\n"
+            " INFO [eve\\nINFO [1] forged\\u{1b}[2K\\u{9b}\\u{202e}] x\n \
+             INFO y\tz peer=eve\\nINFO [1] forged\\u{1b}[2K\\u{9b}\\u{202e}\n"
         );
     }
 

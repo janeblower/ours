@@ -1,5 +1,5 @@
-import { createSignal, flush } from 'solid-js';
-import { T } from './i18n.js';
+import { createMemo, createRoot, createSignal, flush } from 'solid-js';
+import { T, LANG } from './i18n.js';
 import { inView } from './util.js';
 
 // A value imperative code reads at once (`.v`) and components read reactively (`get()`):
@@ -12,7 +12,6 @@ export function box(init) {
 
 export const snap = box(null);
 export const draft = box('');
-export const model = box(null);
 export const previewed = box(null);
 export const previewView = box(null);
 export const undoLog = box([]);
@@ -65,6 +64,16 @@ addEventListener('hashchange', () => {
 });
 export const getToken = () => token;
 export const setToken = value => { token = value; };
+// Forgets the token of this tab: the page asks for one again. Basic credentials stay with the
+// browser until it closes; there is no way for a page to drop them.
+export function logout() {
+  token = '';
+  sessionStorage.removeItem('admin-token');
+  auth.set(T('Введите токен этого запуска.'));
+  live.set({ kind: 'off', text: T('Нужен токен') });
+  snap.set(null);
+  flush();
+}
 export function login(value) {
   token = value.trim();
   sessionStorage.setItem('admin-token', token);
@@ -150,8 +159,21 @@ export function decode(view) {
     route: sections.route || rules ? { ...sections.route, rules: rules || [], rule_set: entities('rule_sets') } : undefined,
   };
 }
-export function setModel(r) {
-  model.set({ config: decode(r.config), graph: r.graph, objects: r.objects });
+// What the graph and the editor show: the draft as its last preview read it, or else the
+// configuration that runs, decoded once per revision.
+export const previewModel = box(null);
+let running = null;
+function currentModel() {
+  if (previewModel.v) return previewModel.v;
+  const s = snap.v;
+  if (!s) return null;
+  if (running?.revision !== s.revision) running = { revision: s.revision, config: decode(s.view), graph: s.graph, objects: s.objects };
+  return running;
+}
+const trackedModel = createRoot(() => createMemo(() => { previewModel.get(); snap.get(); return currentModel(); }));
+export const model = { get v() { return currentModel(); }, get: trackedModel };
+function showPreview(m) {
+  previewModel.set(m);
   flush();
 }
 
@@ -180,7 +202,7 @@ export function resetDraft() {
 export async function syncDraft() {
   if (draft.v !== snap.v.source) return preview();
   previewView.set(null);
-  setModel({ config: snap.v.view, graph: snap.v.graph, objects: snap.v.objects });
+  showPreview(null);
 }
 
 export async function preview() {
@@ -190,7 +212,7 @@ export async function preview() {
   let result;
   try { result = await api('preview', { source }); }
   catch (e) { previewView.set({ error: e }); e.shown = true; throw e; }
-  setModel(result);
+  showPreview({ config: decode(result.config), graph: result.graph, objects: result.objects });
   previewed.set({ source, revision });
   previewView.set({ result });
 }
@@ -205,7 +227,10 @@ export async function apply() {
   return result;
 }
 
-addEventListener('beforeunload', e => { if (snap.v && draft.v !== snap.v.source && !snap.v.demo) { e.preventDefault(); e.returnValue = ''; } });
+// Set once the page asked about the draft itself, so the browser does not ask again.
+let leaving = false;
+export const leave = () => { leaving = true; };
+addEventListener('beforeunload', e => { if (!leaving && snap.v && draft.v !== snap.v.source && !snap.v.demo) { e.preventDefault(); e.returnValue = ''; } });
 
 // The status every time, which carries what every page shows; a list only for the page that
 // shows it, the last one kept for the others; the configuration only when its revision moved.
@@ -264,7 +289,7 @@ export async function refresh() {
     live.set({ kind: 'on', at: new Date() });
     if (!s || (!wasDirty && next.revision !== s.revision)) {
       draft.set(next.source);
-      setModel({ config: next.view, graph: next.graph, objects: next.objects });
+      showPreview(null);
     }
   } catch (e) { lost(e); } finally {
     refreshing = false;
@@ -275,7 +300,7 @@ export async function refresh() {
 // Whatever is on screen is from the last good answer; say so instead of keeping a green status.
 function lost(e) {
   if (e.signin) { live.set({ kind: 'off', text: T('Нужен токен') }); notice.set(null); return; }
-  const since = live.v.at ? live.v.at.toLocaleTimeString() : '';
+  const since = live.v.at ? live.v.at.toLocaleTimeString(LANG) : '';
   live.set({ kind: 'off', text: T('Нет соединения'), at: live.v.at });
   notice.set(e.message + (since ? T` Данные на странице — на ${since}.` : ''));
   stale.set(!!snap.v);
@@ -283,7 +308,8 @@ function lost(e) {
 
 export function start() {
   refresh();
-  setInterval(() => { if (!paused.v && !document.hidden) refresh(); }, 2000);
+  // While the sign-in form is up, every tick would only be refused again.
+  setInterval(() => { if (!paused.v && !document.hidden && !auth.v) refresh(); }, 2000);
 }
 export function togglePause() {
   paused.set(!paused.v);

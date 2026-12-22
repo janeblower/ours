@@ -91,8 +91,18 @@ pub trait Host {
         options: &Config,
         source: &str,
     ) -> Result<Clients, String>;
-    /// Checks the log section of `next`; the returned commit installs it once a reload succeeded.
-    fn prepare_log<'a>(&'a self, next: &Config) -> Result<Box<dyn FnOnce() + 'a>, String>;
-    /// Called once `instance` runs `next`, for what follows the configuration outside it.
-    fn reloaded(&self, next: &Config, instance: &ours_kernel::Instance);
+    /// Switches `instance` to `next` together with what follows the configuration outside it;
+    /// on an error what ran keeps running.
+    fn apply<'a>(
+        &'a self,
+        next: &'a Config,
+        instance: &'a mut ours_kernel::Instance,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<ours_kernel::Reloaded, String>> + 'a>>;
+}
+
+/// The configuration that runs and the YAML it was loaded from.
+#[derive(Clone)]
+pub struct Running {
+    pub options: Config,
+    pub source: String,
 }

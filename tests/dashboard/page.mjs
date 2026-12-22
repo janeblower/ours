@@ -2,10 +2,11 @@
 // as `window.ours`. Installed before the page loads (Page.addScriptToEvaluateOnNewDocument);
 // every write and render call flushes, so the DOM is current when the next check reads it.
 export const pageNames = `(() => {
+  window.oursChecks = true;
   try { if (!localStorage.getItem('dashboard-lang')) localStorage.setItem('dashboard-lang', 'ru'); } catch {}
   const o = () => window.ours, s = () => o().store, g = () => o().graph, flush = () => o().flush();
   const model = () => s().model.v || {};
-  const setModel = patch => { s().model.set({ ...model(), ...patch }); flush(); };
+  const setModel = patch => { s().previewModel.set({ ...model(), ...patch }); flush(); };
   const names = {
     state: [() => s().snap.v],
     draftConfig: [() => model().config, v => setModel({ config: v })],

@@ -569,13 +569,13 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
                 for warning in loaded[0].warnings.iter().cloned().chain(layout.warnings()) {
                     tracing::warn!("{warning}");
                 }
-                let mut active = String::from_utf8_lossy(&loaded[0].source).into_owned();
+                let mut running = ui::Running { options: options.clone(), source: String::from_utf8_lossy(&loaded[0].source).into_owned() };
                 // The subscriptions' module follows them with each configuration; what it says here is
                 // that their servers changed.
                 let mut subscription_changes = subscriptions::changes(&instance);
                 let mut changed = changes(args)?;
                 let mut admin_requests = match &listening { Some(addr) => Some(ui::listen(addr, &admin_of(options).users).await?), None => None };
-                let mut dashboard = if listening.is_some() { Some(ui::State::new(options, &sources(loaded), saved_file(args), &instance)?) } else { None };
+                let mut dashboard = if listening.is_some() { Some(ui::State::new(&running, saved_file(args), &instance)?) } else { None };
                 info!("ours started ({:.2}s, {} threads)", started.elapsed().as_secs_f64(), runtime.shards().len());
                 notify_ready();
                 loop {
@@ -588,22 +588,33 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
                                 tracing::error!("reopen log: {error}");
                             }
                         },
-                        _ = hangup.recv() => { if let Some((options, loaded)) = match stoppable(reload(args, &mut instance, &runtime, &logger, &capture), &mut interrupt, &mut terminate).await { Ok(reloaded) => reloaded, Err(None) => break, Err(Some(panicked)) => return Err(panicked) } { active = String::from_utf8_lossy(&loaded[0].source).into_owned(); admin_reloaded(args, &mut admin_requests, &mut listening, &options).await; if let Some(state) = &mut dashboard { state.external_reload(options, &sources(&loaded)); } } },
+                        _ = hangup.recv() => {
+                            match stoppable(reload(args, &mut instance, &runtime, &logger, &capture, &mut running, &mut dashboard), &mut interrupt, &mut terminate).await {
+                                Ok(true) => admin_reloaded(args, &mut admin_requests, &mut listening, &running.options).await,
+                                Ok(false) => {}
+                                Err(None) => break,
+                                Err(Some(panicked)) => return Err(panicked),
+                            }
+                        },
                         // Never resolves without `--watch`. A file the dashboard saved already runs:
                         // reading it again would only move the revision.
                         Some(()) = received(&mut changed) => {
-                            if dashboard.as_ref().is_some_and(ui::State::on_disk) {
+                            if dashboard.as_ref().is_some_and(|state| state.on_disk(&running)) {
                                 continue;
                             }
-                            if let Some((options, loaded)) = match stoppable(reload(args, &mut instance, &runtime, &logger, &capture), &mut interrupt, &mut terminate).await { Ok(reloaded) => reloaded, Err(None) => break, Err(Some(panicked)) => return Err(panicked) } { active = String::from_utf8_lossy(&loaded[0].source).into_owned(); admin_reloaded(args, &mut admin_requests, &mut listening, &options).await; if let Some(state) = &mut dashboard { state.external_reload(options, &sources(&loaded)); } } },
+                            match stoppable(reload(args, &mut instance, &runtime, &logger, &capture, &mut running, &mut dashboard), &mut interrupt, &mut terminate).await {
+                                Ok(true) => admin_reloaded(args, &mut admin_requests, &mut listening, &running.options).await,
+                                Ok(false) => {}
+                                Err(None) => break,
+                                Err(Some(panicked)) => return Err(panicked),
+                            }
+                        },
                         Some(()) = subscription_changes.recv() => {
-                            let reloaded = match stoppable(reload_subscriptions(&active, &mut instance, &runtime), &mut interrupt, &mut terminate).await { Ok(reloaded) => reloaded, Err(None) => break, Err(Some(panicked)) => return Err(panicked) };
+                            let reloaded = match stoppable(reload_subscriptions(args, &mut instance, &runtime, &logger, &capture, &running.source), &mut interrupt, &mut terminate).await { Ok(reloaded) => reloaded, Err(None) => break, Err(Some(panicked)) => return Err(panicked) };
                             if let Some(options) = reloaded {
-                                if let Err(error) = capture.sync(&options, &instance) {
-                                    tracing::error!("auto_nft: {error}");
-                                }
+                                running.options = options;
                                 if let Some(state) = &mut dashboard {
-                                    state.refresh(options);
+                                    state.refresh();
                                 }
                             }
                         },
@@ -614,12 +625,13 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
                         },
                         Some(request) = next_admin(&mut admin_requests) => {
                             if let Some(state) = &mut dashboard {
-                                let served = stoppable(state.serve(request, &mut instance, &runtime, &Admin { args, logger: &logger, auto_nft: &capture, runtime: &runtime }), &mut interrupt, &mut terminate).await;
-                                match served { Ok(()) => {}, Err(None) => break, Err(Some(panicked)) => return Err(panicked) }
+                                let served = stoppable(state.serve(request, &mut running, &mut instance, &Admin { args, logger: &logger, auto_nft: &capture, runtime: &runtime }), &mut interrupt, &mut terminate).await;
                                 // The dashboard may have applied another configuration.
-                                if state.source() != active {
-                                    active = state.source().to_string();
-                                    admin_reloaded(args, &mut admin_requests, &mut listening, state.options()).await;
+                                match served {
+                                    Ok(true) => admin_reloaded(args, &mut admin_requests, &mut listening, &running.options).await,
+                                    Ok(false) => {}
+                                    Err(None) => break,
+                                    Err(Some(panicked)) => return Err(panicked),
                                 }
                             }
                         },
@@ -792,33 +804,51 @@ fn changes(args: &Args) -> Result<Option<tokio::sync::mpsc::Receiver<()>>, Strin
     Ok(Some(receiver))
 }
 
-/// Applies the configuration as it is now on disk; on any error the running one stays.
+/// Switches the instance to `next` with what follows the configuration outside it: the log,
+/// the shards and auto_nft. Every reload goes through here; on an error what ran keeps running.
+async fn apply(
+    args: &Args,
+    instance: &mut Instance,
+    runtime: &Runtime,
+    logger: &log::Logger,
+    capture: &auto_nft::AutoNft,
+    next: &Config,
+) -> Result<ours_kernel::Reloaded, String> {
+    let log = log::prepare(next.sections.get("log"))?;
+    let layout = layout(args, next)?;
+    let reloaded = instance.reload(next, modules::get(), runtime).await?;
+    logger.apply(log);
+    for warning in runtime.apply(&layout) {
+        tracing::warn!("{warning}");
+    }
+    if let Err(error) = capture.sync(next, instance) {
+        tracing::error!("auto_nft: {error}");
+    }
+    Ok(reloaded)
+}
+
+/// Applies the configuration as it is now on disk and makes it `running`; on any error the
+/// running one stays. True when it switched.
 async fn reload(
     args: &Args,
     instance: &mut Instance,
     runtime: &Runtime,
     logger: &log::Logger,
     capture: &auto_nft::AutoNft,
-) -> Option<(Config, Vec<Loaded>)> {
+    running: &mut ui::Running,
+    dashboard: &mut Option<ui::State>,
+) -> bool {
     let started = Instant::now();
     let result = async {
         let loaded = read_config(args)?;
         let options = native_options(&loaded)?;
-        let log = log::prepare(options.sections.get("log"))?;
-        let layout = layout(args, &options)?;
-        let reloaded = instance.reload(&options, modules::get(), runtime).await?;
-        logger.apply(log);
-        for warning in runtime.apply(&layout) {
-            tracing::warn!("{warning}");
-        }
-        Ok::<_, String>((reloaded, options, loaded))
+        let reloaded = apply(args, instance, runtime, logger, capture, &options).await?;
+        let source = String::from_utf8_lossy(&loaded[0].source).into_owned();
+        Ok::<_, String>((reloaded, ui::Running { options, source }))
     }
     .await;
     match result {
-        Ok((reloaded, options, loaded)) => {
-            if let Err(error) = capture.sync(&options, instance) {
-                tracing::error!("auto_nft: {error}");
-            }
+        Ok((reloaded, next)) => {
             info!(
                 "reloaded ({:.2}s): {} components changed{}, {} connections closed, {} kept",
                 started.elapsed().as_secs_f64(),
@@ -827,11 +857,15 @@ async fn reload(
                 reloaded.closed,
                 reloaded.kept
             );
-            Some((options, loaded))
+            let previous = std::mem::replace(running, next);
+            if let Some(state) = dashboard {
+                state.reloaded(previous, running);
+            }
+            true
         }
         Err(error) => {
             tracing::error!("reload: {error}");
-            None
+            false
         }
     }
 }
@@ -865,15 +899,16 @@ fn changed(plan: &ours_api::plan::Plan) -> String {
 
 /// Applies the configuration that runs with the servers its subscriptions hold now.
 async fn reload_subscriptions(
-    active: &str,
+    args: &Args,
     instance: &mut Instance,
     runtime: &Runtime,
+    logger: &log::Logger,
+    capture: &auto_nft::AutoNft,
+    source: &str,
 ) -> Option<Config> {
     let started = Instant::now();
-    let result = subscriptions::reload(active, async |loaded| {
-        instance
-            .reload(&loaded.config, modules::get(), runtime)
-            .await
+    let result = subscriptions::reload(source, async |loaded| {
+        apply(args, instance, runtime, logger, capture, &loaded.config).await
     })
     .await;
     match result {
@@ -951,10 +986,6 @@ async fn next_admin(requests: &mut Option<ui::Requests>) -> Option<ui::Request> 
     }
 }
 
-fn sources(loaded: &[Loaded]) -> Vec<Vec<u8>> {
-    loaded.iter().map(|l| l.source.clone()).collect()
-}
-
 /// The file the dashboard may save the active configuration to: only a single named file,
 /// never a merge of several or stdin.
 fn saved_file(args: &Args) -> Option<PathBuf> {
@@ -1011,22 +1042,19 @@ impl ui::Host for Admin<'_> {
     ) -> Result<ui::Clients, String> {
         clients::api(action, body, options, source)
     }
-    fn prepare_log<'a>(&'a self, next: &Config) -> Result<Box<dyn FnOnce() + 'a>, String> {
-        let prepared = log::prepare(next.sections.get("log"))?;
-        Ok(Box::new(move || self.logger.apply(prepared)))
-    }
-    fn reloaded(&self, next: &Config, instance: &Instance) {
-        if let Err(error) = self.auto_nft.sync(next, instance) {
-            tracing::error!("auto_nft: {error}");
-        }
-        match layout(self.args, next) {
-            Ok(layout) => self
-                .runtime
-                .apply(&layout)
-                .iter()
-                .for_each(|warning| tracing::warn!("{warning}")),
-            Err(error) => tracing::error!("{error}; the shards stay where they run"),
-        }
+    fn apply<'a>(
+        &'a self,
+        next: &'a Config,
+        instance: &'a mut Instance,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<ours_kernel::Reloaded, String>> + 'a>> {
+        Box::pin(apply(
+            self.args,
+            instance,
+            self.runtime,
+            self.logger,
+            self.auto_nft,
+            next,
+        ))
     }
 }
 

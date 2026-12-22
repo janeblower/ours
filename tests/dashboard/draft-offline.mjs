@@ -22,7 +22,7 @@ async function check(name,expression){const value=await evaluate(expression);if(
 async function capture(name){await delay(100);const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(root+'/'+name+'.png',Buffer.from(r.data,'base64'));}
 const offline=on=>send('Network.emulateNetworkConditions',{offline:on,latency:0,downloadThroughput:-1,uploadThroughput:-1});
 // The page reports the outage instead of the last good status.
-const stale=`(()=>{const l=$('live').textContent,n=$('notice')?.textContent||'';return $('live').classList.contains('off')&&/[а-я]/i.test(n)&&!n.includes('Failed to fetch')&&off('preview')&&off('apply')&&document.querySelector('main').classList.contains('stale')||{live:l,notice:n,main:document.querySelector('main').className};})()`;
+const stale=`(()=>{const l=$('live').textContent,n=$('notice')?.textContent||'';return $('live').classList.contains('off')&&/[а-я]/i.test(n)&&!/\\d [AP]M/.test(n)&&!n.includes('Failed to fetch')&&off('preview')&&off('apply')&&document.querySelector('main').classList.contains('stale')||{live:l,notice:n,main:document.querySelector('main').className};})()`;
 await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');await send('Network.enable');
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});

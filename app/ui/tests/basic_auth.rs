@@ -1,5 +1,6 @@
 //! The Admin API with `admin.users`: the browser is asked for credentials on every path, a
 //! metrics scraper reads the metrics only, and the token is no longer taken.
+#![cfg(feature = "api")]
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -23,6 +24,11 @@ fn user(name: &str, password: &str, role: AdminRole) -> AdminUser {
 
 /// The status line and headers of the answer to `GET path`.
 fn get(address: &str, path: &str, credentials: Option<&str>) -> String {
+    get_as(address, path, credentials, "")
+}
+
+/// The same, with headers of the client's own, each ending in CRLF.
+fn get_as(address: &str, path: &str, credentials: Option<&str>, headers: &str) -> String {
     let mut client = TcpStream::connect(address).unwrap();
     client
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -35,7 +41,8 @@ fn get(address: &str, path: &str, credentials: Option<&str>) -> String {
     });
     client
         .write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: {address}\r\n{authorization}\r\n").as_bytes(),
+            format!("GET {path} HTTP/1.1\r\nHost: {address}\r\n{authorization}{headers}\r\n")
+                .as_bytes(),
         )
         .unwrap();
     let mut reply = Vec::new();
@@ -96,6 +103,24 @@ fn users_sign_in_with_basic_authentication() {
         let head = get(&address, path, Some("prom:scrape"));
         assert_eq!(status(&head), "403", "metrics on {path}: {head}");
     }
+    // A browser that is refused the page is told why on a page, and still asked to sign in.
+    let browser = "Accept: text/html,application/xhtml+xml\r\n";
+    let head = get_as(&address, "/", None, browser);
+    assert_eq!(
+        status(&head),
+        "401",
+        "a browser without credentials: {head}"
+    );
+    assert!(
+        head.contains("Content-Type: text/html") && head.contains("WWW-Authenticate: Basic"),
+        "a browser without credentials: {head}"
+    );
+    let head = get_as(&address, "/", Some("prom:scrape"), browser);
+    assert_eq!(status(&head), "403", "metrics in a browser: {head}");
+    assert!(
+        head.contains("Content-Type: text/html"),
+        "metrics in a browser: {head}"
+    );
     let head = get(&address, "/api/v1/metrics", Some("prom:scrape"));
     assert_eq!(
         status(&head),

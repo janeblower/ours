@@ -3,7 +3,7 @@
   "info": {
     "title": "ours Admin API",
     "version": "1",
-    "description": "The Admin API of `ours run --dashboard` or `admin.listen`: loopback only, every request carries `Authorization: Bearer <token>`, or, once `admin.users` lists anyone, `Authorization: Basic` with a user's name and password instead (the token is then refused, and a user of role `metrics` reads only GET /metrics). Version 1 is served under /api/v1/; a change that breaks clients takes /api/v2/. Fields may be added to any answer within a version. See docs/usage/dashboard.md."
+    "description": "The Admin API of `ours run --dashboard` or `admin.listen`: loopback only, every request carries `Authorization: Bearer <token>`, or, once `admin.users` lists anyone, `Authorization: Basic` with a user's name and password instead (the token is then refused, and a user of role `metrics` reads only GET /metrics). Version 1 is served under /api/v1/; a change that breaks clients takes /api/v2/. Fields may be added to any answer within a version. Besides the answers each operation lists, any request may be answered 401 (with `WWW-Authenticate` once `admin.users` lists anyone), 403 (another `Host` or `Origin`, or a role that may not), 405, 408 (the request did not arrive within 5 s), 413, 431 or 503 (too many connections, or the API is busy), each with an Error body. A query string is ignored, except by the endpoints of modules. See docs/usage/dashboard.md."
   },
   "servers": [{ "url": "http://127.0.0.1:9090/api/v1" }],
   "security": [{ "token": [] }, { "basic": [] }],
@@ -32,6 +32,12 @@
         "responses": { "200": { "description": "Groups", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Group" } } } } } }
       }
     },
+    "/outbounds": {
+      "get": {
+        "summary": "The outbounds and endpoints that report a state of their own, such as a tunnel's peers",
+        "responses": { "200": { "description": "Outbounds", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "required": ["tag", "kind", "status"], "properties": { "tag": { "type": "string" }, "kind": { "type": "string" }, "status": { "type": "object" } } } } } } } }
+      }
+    },
     "/events": {
       "get": {
         "summary": "The last 256 log records, newest first",
@@ -53,7 +59,7 @@
     },
     "/subscriptions/update": {
       "post": {
-        "summary": "Downloads the subscriptions, or the one named, now; the download runs in the background",
+        "summary": "Downloads the subscriptions, or the one named, now; the download runs in the background. It carries no revision: a change it brings is applied to whatever runs",
         "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "name": { "type": "string" } } } } } },
         "responses": { "200": { "description": "Started", "content": { "application/json": { "schema": { "type": "object", "required": ["started"], "properties": { "started": { "type": "array", "items": { "type": "string" } } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
       }
@@ -143,7 +149,7 @@
     },
     "/clients/{action}": {
       "post": {
-        "summary": "add, remove or export a client; a change is applied, and saved when the running configuration was saved",
+        "summary": "add, remove or export a client; a change is applied, and saved when the running configuration was saved. It carries no revision: it edits whatever runs",
         "parameters": [{ "name": "action", "in": "path", "required": true, "schema": { "enum": ["add", "remove", "export"] } }],
         "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "tag": { "type": "string" }, "name": { "type": "string" }, "client": { "type": "string" }, "host": { "type": "string" } } } } } },
         "responses": { "200": { "description": "Done", "content": { "application/json": { "schema": { "type": "object" } } } }, "400": { "$ref": "#/components/responses/Error" } }
@@ -185,11 +191,12 @@
       "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" } } },
       "Status": {
         "type": "object",
-        "required": ["api", "version", "revision", "modules", "can_rollback", "can_save", "saved"],
+        "required": ["api", "version", "revision", "now_ms", "modules", "can_rollback", "can_save", "saved"],
         "properties": {
           "api": { "const": 1, "description": "The version of this API" },
           "version": { "type": "string", "description": "The build, as `ours version` prints it" },
           "revision": { "type": "string", "description": "Grows with each configuration that runs; the POSTs that change it carry it" },
+          "now_ms": { "type": "integer", "description": "The host's time, Unix ms: the age of a time another answer reports is measured against it, not against the browser's clock" },
           "modules": { "type": "array", "items": { "type": "string" }, "description": "Modules with endpoints of their own" },
           "can_rollback": { "type": "boolean" },
           "can_save": { "type": "boolean", "description": "The configuration came from one file it can be written back to" },

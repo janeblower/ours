@@ -27,9 +27,9 @@ export function ErrorText(props) {
   );
 }
 
-function Legend() {
+function Legend(props) {
   return (
-    <div class="legend" role="note">
+    <div class="legend" role="note" tabindex="-1" onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); props.close(); } }}>
       <p>{T('Вход → правила → выход. Правила проверяются сверху вниз, первое совпадение выбирает выход; ↓ — действие не завершает обработку.')}</p>
       <p>{T('Группы: сплошная стрелка — выбранный участник, пунктир — кандидаты.')}</p>
       <p>{T('Фон перемещается мышью и стрелками; колесо и щипок — масштаб. Порядок правил меняется перетаскиванием номера или кнопками «Выше» и «Ниже» в карточке правила.')}</p>
@@ -53,9 +53,10 @@ function GraphView() {
           <button type="button" id="graph-zoom-in" aria-label={T('Увеличить граф')} onClick={() => zoomGraph(1.2)}>+</button>
           <button type="button" id="graph-fit" onClick={fitGraph}>{T('Вписать')}</button>
           <button type="button" id="graph-max" aria-pressed={String(graphMax.get())} title={graphMax.get() ? T('Свернуть') : T('Развернуть')} aria-label={graphMax.get() ? T('Свернуть') : T('Развернуть')} onClick={() => maximizeGraph(!graphMax.v)}>{graphMax.get() ? '⤡' : '⤢'}</button>
-          <button type="button" aria-expanded={String(legend())} title={T('Обозначения и управление')} aria-label={T('Обозначения и управление')} onClick={() => setLegend(!legend())}>?</button>
+          <button type="button" id="graph-legend" aria-expanded={String(legend())} title={T('Обозначения и управление')} aria-label={T('Обозначения и управление')} onClick={() => setLegend(!legend())}
+            onKeyDown={e => { if (e.key === 'Escape' && legend()) { e.preventDefault(); setLegend(false); } }}>?</button>
         </div>
-        <Show when={legend()}><Legend /></Show>
+        <Show when={legend()}><Legend close={() => { setLegend(false); document.getElementById('graph-legend')?.focus(); }} /></Show>
       </div>
       <ObjectEditor />
     </div>
@@ -86,7 +87,7 @@ function ObjectEditor() {
       return (
         <div id="object-editor" class="card">
           <header>
-            <h3 id="object-title" class="mono">{node().id}</h3>
+            <h3 id="object-title" class="mono" tabindex="-1">{node().id}</h3>
             <span id="object-links" class="muted">
               {node().kind === 'rule' ? T('Условия → ') + node().action : node().kind === 'final' ? T('Маршрут по умолчанию') : node().kind === 'missing' ? T('Тег не найден в конфиге') : T('Зависит от: ') + (node().dependencies.join(', ') || T('нет'))}
               <For each={deps()}>{dep => <> <button type="button" class="link" onClick={() => selectObject(dep)}>{dep}</button></>}</For>
