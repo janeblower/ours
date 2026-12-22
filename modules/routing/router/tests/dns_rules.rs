@@ -503,6 +503,87 @@ fn rules_that_cannot_compile() {
     );
 }
 
+#[test]
+fn conditions_a_dns_rule_cannot_have_are_named_in_order() {
+    const WIFI: &str = "Wi-Fi state is only supported on Android, Apple platforms and Windows";
+    let conditions = [
+        (
+            r#""match_response": true"#,
+            "match_response",
+            "DNS rules do not match an evaluated answer",
+        ),
+        (
+            r#""clash_mode": "global""#,
+            "clash_mode",
+            "clash mode is not available until the clash API lands",
+        ),
+        (
+            r#""network_is_expensive": true"#,
+            "network_is_expensive",
+            "the host does not report metered networks",
+        ),
+        (
+            r#""network_is_constrained": true"#,
+            "network_is_constrained",
+            "the host does not report constrained networks",
+        ),
+        (r#""wifi_ssid": "home""#, "wifi_ssid", WIFI),
+        (r#""wifi_bssid": "02:00:00:00:00:01""#, "wifi_bssid", WIFI),
+        (
+            r#""interface_address": {"eth0": "192.0.2.0/24"}"#,
+            "interface_address",
+            "not implemented yet",
+        ),
+        (
+            r#""network_interface_address": {"wifi": "192.0.2.0/24"}"#,
+            "network_interface_address",
+            "not implemented yet",
+        ),
+        (
+            r#""default_interface_address": "192.0.2.0/24""#,
+            "default_interface_address",
+            "not implemented yet",
+        ),
+        (
+            r#""preferred_by": "wg""#,
+            "preferred_by",
+            "not implemented yet",
+        ),
+    ];
+    for (index, (_, name, reason)) in conditions.iter().enumerate() {
+        let rest: Vec<_> = conditions[index..]
+            .iter()
+            .rev()
+            .map(|(condition, ..)| *condition)
+            .collect();
+        assert_eq!(
+            compile("[]", &rule(&rest.join(", "))).err().unwrap(),
+            format!("parse dns rule[0]: {name}: {reason}")
+        );
+    }
+}
+
+#[test]
+fn errors_in_logical_rules_name_the_sub_rule() {
+    let error = |rules: &str, mode: &str| {
+        let rule = format!(
+            r#"[{{"type": "logical", "mode": "{mode}", "rules": {rules}, "server": "s"}}]"#
+        );
+        compile("[]", &rule).err().unwrap()
+    };
+    assert_eq!(
+        error(r#"[{"port_range": "80"}]"#, "xor"),
+        "parse dns rule[0]: unknown logical mode: xor"
+    );
+    assert_eq!(
+        error(
+            r#"[{"port": 1}, {"type": "logical", "mode": "and", "rules": [{"port_range": "80"}]}]"#,
+            "or"
+        ),
+        "parse dns rule[0]: sub rule[1]: sub rule[0]: port_range: bad port range: 80"
+    );
+}
+
 /// sing-box's `TestLocalRuleSetReloadRulesRejectsInvalidUpdateBeforeCommit`, through the rules
 /// that refer to the rule-set: an update that would take them out of the mode they run in is
 /// turned down, and the rule-set keeps its rules.
