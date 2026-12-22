@@ -9,8 +9,8 @@
 #     interface in kernel mode) is removed by `ours clean` or the next start, and a WireGuard
 #     interface ours did not make is neither taken over nor removed;
 #   - dist/install.sh checks a new binary against the existing configuration, with the
-#     environment of the running service, before it replaces anything, and writes a new
-#     configuration readable by its owner only.
+#     environment of the service its manager names and of no other process, before it replaces
+#     anything, and writes a new configuration readable by its owner only.
 # Needs nft, ip, socat, python3 and curl, the nft_tproxy, nf_tproxy_ipv4, nf_tproxy_ipv6,
 # nft_fib_inet modules and, for the WireGuard part, the wireguard module loaded.
 #
@@ -262,10 +262,19 @@ cp "$root/dist/systemd/ours.service" "$root/dist/openwrt/ours.init" "$release/"
 pids="$pids $!"
 sleep 0.5
 run_installer() {
-	OURS_BASE_URL=http://127.0.0.1:18741 sh "$root/dist/install.sh" --yes --version v0 \
+	PATH=$work/path:$PATH OURS_BASE_URL=http://127.0.0.1:18741 sh "$root/dist/install.sh" --yes --version v0 \
 		--arch x86_64 --plain --no-service --bin "$work/bin/ours" --conf-dir "$work/etc" "$@" \
 		>"$work/install.log" 2>&1
 }
+# The service manager, naming the PID in $work/mainpid; once only with $work/restarts.
+mkdir "$work/path"
+echo 0 >"$work/mainpid"
+cat >"$work/path/systemctl" <<EOF
+#!/bin/sh
+cat "$work/mainpid"
+[ ! -e "$work/restarts" ] || echo 0 >"$work/mainpid"
+EOF
+chmod 755 "$work/path/systemctl"
 run_installer || cat "$work/install.log"
 check "a new configuration is its owner's only" 600 "$(stat -c %a "$work/etc/config.yaml")"
 printf '#!/bin/sh\necho old\n' >"$work/bin/ours"
@@ -274,9 +283,6 @@ run_installer && status=0 || status=$?
 check "a binary that rejects the configuration is not installed" "1 old" "$status $("$work/bin/ours")"
 run_installer --force || cat "$work/install.log"
 check "unless forced" 0 "$("$work/bin/ours" version >/dev/null 2>&1; echo $?)"
-# The running service is found by its name; its environment holds the values of ${NAME}.
-mkdir -p "$work/service"
-cp "$(command -v sleep)" "$work/service/ours"
 # shellcheck disable=SC2016 # ${NAME} is for ours to read
 cat >"$work/etc/config.yaml" <<'CONFIG'
 outbounds:
@@ -295,14 +301,90 @@ CONFIG
 printf '#!/bin/sh\necho old\n' >"$work/bin/ours"
 run_installer && status=0 || status=$?
 check "without the service its variables are missed, and it says so" "1 old 1" \
-	"$status $("$work/bin/ours") $(grep -c 'ours is not running' "$work/install.log")"
+	"$status $("$work/bin/ours") $(grep -c 'the ours service is not running' "$work/install.log")"
 certificate=$("$OURS_BIN" generate tls-keypair example.com | sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p')
-OURS_E2E_FINAL=direct OURS_E2E_CERTIFICATE=$certificate "$work/service/ours" 60 &
-service=$!
-pids="$pids $service"
+# stand_in PATH [ENTRY...]: a process running PATH with exactly these entries for environment,
+# those without = too; its PID in $stand_in.
+cat >"$work/execve.py" <<'EOF'
+import ctypes, sys
+def strings(values):
+    return (ctypes.c_char_p * (len(values) + 1))(*[value.encode() for value in values], None)
+path, *environ = sys.argv[1:]
+ctypes.CDLL(None).execve(path.encode(), strings([path, "600"]), strings(environ))
+sys.exit("execve failed")
+EOF
+stand_in() {
+	mkdir -p "${1%/*}"
+	rm -f "$1"
+	cp "$(command -v sleep)" "$1"
+	python3 "$work/execve.py" "$@" 2>/dev/null &
+	stand_in=$!
+	pids="$pids $stand_in"
+	for _ in $(seq 100); do
+		[ "$(readlink "/proc/$stand_in/exe")" != "$1" ] || return 0
+		sleep 0.1
+	done
+	echo "  FAIL $1 did not start"
+	failed=1
+}
+stand_in "$work/bin/ours" OURS_E2E_FINAL=direct "OURS_E2E_CERTIFICATE=$certificate"
+echo "$stand_in" >"$work/mainpid"
 run_installer && status=0 || status=$?
 check "the check takes the environment of the running service" 0 "$status"
 check "after the update too" 0 "$(grep -c 'check failed' "$work/install.log" || true)"
-kill "$service"
+kill "$stand_in"
+
+# A release whose binary only notes the environment it is checked in.
+mkdir "$work/release/download/v1"
+cat >"$work/release/download/v1/ours-x86_64-linux" <<EOF
+#!/bin/sh
+[ "\$1" != check ] || { echo RUN; env; } >>"$work/seen"
+EOF
+(cd "$work/release/download/v1" && sha256sum ours-x86_64-linux >SHA256SUMS)
+printf '#!/bin/sh\n: >"%s"\n' "$work/evil-ran" >"$work/evil"
+chmod 755 "$work/evil"
+# seen: how often the binary was checked, with how many of the service's variables, how many for
+# the loader or a shell, and whether what the environment named as a command ran.
+seen() {
+	echo "$(grep -c '^RUN$' "$work/seen") $(grep -c '^OURS_E2E_BIG' "$work/seen")" \
+		"$(grep -cE '^(LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|BASH_ENV|ENV)=|^PATH=/evil' "$work/seen")" \
+		"$([ -e "$work/evil-ran" ] && echo ran || echo clean)"
+	rm -f "$work/seen" "$work/evil-ran"
+}
+# 200 KB, more than xargs gives one command by default.
+big=$(seq -f "OURS_E2E_BIG%g=$(printf '%01000d' 0)" 200)
+for shell in bash dash busybox; do
+	if ! command -v "$shell" >/dev/null 2>&1; then
+		echo "  skip no $shell"
+		continue
+	fi
+	tools='sh'
+	[ "$shell" != busybox ] || tools="sh xargs env grep head readlink cat"
+	for tool in $tools; do ln -sf "$(command -v "$shell")" "$work/path/$tool"; done
+	# shellcheck disable=SC2086 # an entry a word
+	set -- LD_PRELOAD=/evil.so LD_AUDIT=/evil.so LD_LIBRARY_PATH=/evil PATH=/evil \
+		"BASH_ENV=$work/evil" "ENV=$work/evil" $big "$work/evil"
+	echo 0 >"$work/mainpid"
+	stand_in "$work/other/ours" "$@"
+	run_installer --version v1 || cat "$work/install.log"
+	check "$shell: a process that only has the name is not the service" "2 0 0 clean" "$(seen)"
+	echo "$stand_in" >"$work/mainpid"
+	run_installer --version v1 || cat "$work/install.log"
+	check "$shell: nor is one that does not run the binary" "2 0 0 clean" "$(seen)"
+	kill "$stand_in"
+	stand_in "$work/bin/ours" "$@"
+	echo "$stand_in" >"$work/mainpid"
+	: >"$work/restarts"
+	run_installer --version v1 || cat "$work/install.log"
+	rm "$work/restarts"
+	check "$shell: nor one the service manager no longer names" "2 0 0 clean" "$(seen)"
+	kill "$stand_in"
+	stand_in "$work/bin/ours" "$@"
+	echo "$stand_in" >"$work/mainpid"
+	run_installer --version v1 || cat "$work/install.log"
+	check "$shell: the service's variables pass whole, but the loader's and a command" "2 400 0 clean" "$(seen)"
+	kill "$stand_in"
+	for tool in $tools; do rm "$work/path/$tool"; done
+done
 
 if [ $failed = 0 ]; then echo PASS; else echo FAIL; exit 1; fi
