@@ -110,10 +110,10 @@ static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST
 async fn echo_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut buf = vec![0u8; 65536];
                 while let Ok(read) = stream.read(&mut buf).await {
                     if read == 0 || stream.write_all(&buf[..read]).await.is_err() {
@@ -131,7 +131,7 @@ async fn echo_server() -> SocketAddr {
 async fn udp_echo_server() -> SocketAddr {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = socket.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut buf = vec![0u8; 65536];
         loop {
             let (read, from) = socket.recv_from(&mut buf).await.unwrap();
@@ -268,10 +268,10 @@ async fn socks5_connect_reaches_ipv4_ipv6_and_domain_targets() {
     let ipv6 = {
         let listener = TcpListener::bind("[::1]:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                tokio::spawn(async move {
+                ours_api::task::spawn(async move {
                     let mut buf = vec![0u8; 65536];
                     while let Ok(read) = stream.read(&mut buf).await {
                         if read == 0 || stream.write_all(&buf[..read]).await.is_err() {
@@ -335,7 +335,7 @@ async fn socks5_authentication_accepts_the_right_password_only() {
             .unwrap(),
         2
     );
-    let request = tokio::spawn(async move {
+    let request = ours_api::task::spawn(async move {
         let reply = connect5(&mut stream, "192.0.2.2:80").await.unwrap();
         (reply, stream)
     });
@@ -348,7 +348,7 @@ async fn socks5_authentication_accepts_the_right_password_only() {
             Some("alice")
         )
     );
-    tokio::spawn(echo(routed));
+    ours_api::task::spawn(echo(routed));
     let (reply, mut stream) = request.await.unwrap();
     assert_eq!(reply, 0);
     round_trip(&mut stream, 4096).await;
@@ -698,7 +698,7 @@ async fn udp_over_tcp_v1_and_v2_use_socks_connect_and_exchange_packets() {
     for version in [1, 2] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
+        let server = ours_api::task::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut greeting = [0; 3];
             stream.read_exact(&mut greeting).await.unwrap();
@@ -904,7 +904,7 @@ impl Mock {
         received.lock().await.extend_from_slice(&data);
         stream.write_all(&reply).await.unwrap();
         // Keep the connection up until the client is done with it.
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let mut sink = [0u8; 1024];
             while let Ok(read) = stream.read(&mut sink).await {
                 if read == 0 {

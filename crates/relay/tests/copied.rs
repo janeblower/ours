@@ -30,7 +30,7 @@ async fn a_route_that_copies_falls_back_to_writes() {
     }
     let cookie = zerocopy::cookie(&near).unwrap();
     let (inbound, client, _) = forms::stream(Reads::Copy, Writes::Copy, 64 * 1024);
-    let relay = tokio::spawn(ours_relay::relay_stream(inbound, Stream::Tcp(near)));
+    let relay = ours_api::task::spawn(ours_relay::relay_stream(inbound, Stream::Tcp(near)));
     let (mut client_read, mut client_write) = tokio::io::split(client);
     let data: Vec<u8> = (0..8 * 1024 * 1024)
         .map(|i: usize| (i * 7 / 3) as u8)

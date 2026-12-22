@@ -209,7 +209,7 @@ mod tests {
         hello.extend_from_slice(&body);
         for split in [1, 5, 6, 20] {
             let hello = hello.clone();
-            let client = tokio::spawn(async move {
+            let client = ours_api::task::spawn(async move {
                 let mut client = TcpStream::connect(address).await.unwrap();
                 client.set_nodelay(true).unwrap();
                 client.write_all(&hello[..split]).await.unwrap();

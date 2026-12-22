@@ -116,11 +116,11 @@ fn base64_url(data: &[u8]) -> String {
 async fn echo_server(tls: Option<Arc<ours_mod_tls::Server>>) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (tcp, _) = listener.accept().await.unwrap();
             let tls = tls.clone();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 match tls {
                     Some(tls) => {
                         if let Ok(stream) = tls.accept(tcp).await {
@@ -353,7 +353,7 @@ async fn mux_multiple_sessions_and_early_open() {
     let tcp_target = echo_server(None).await;
     let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let udp_target = udp.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut bytes = [0; 2048];
         while let Ok((len, source)) = udp.recv_from(&mut bytes).await {
             let _ = udp.send_to(&bytes[..len], source).await;
@@ -670,7 +670,7 @@ async fn configured_multiplex_udp_reaches_multiple_targets() {
     for _ in 0..2 {
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         targets.push(socket.local_addr().unwrap());
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let mut buf = vec![0; 65536];
             while let Ok((n, source)) = socket.recv_from(&mut buf).await {
                 socket.send_to(&buf[..n], source).await.unwrap();
@@ -783,7 +783,7 @@ async fn tcp_gets_through_in_memory() {
         (metadata.source, &metadata.destination, metadata.user()),
         (source, &destination, Some("alice"))
     );
-    tokio::spawn(echo(stream));
+    ours_api::task::spawn(echo(stream));
     let mut back = [0u8; 7];
     client.read_exact(&mut back).await.unwrap();
     assert_eq!(
@@ -903,7 +903,7 @@ async fn tls_shaped_bulk_goes_direct_inside_a_chunk() {
         let (mut reader, mut writer) = stream.into_split();
         let sent = data.clone();
         let handshake = handshake.clone();
-        let writing = tokio::spawn(async move {
+        let writing = ours_api::task::spawn(async move {
             // Vision reads the handshake off writes of their own, as the messages of a real one.
             for message in &handshake {
                 writer.write_all(message).await.unwrap();
@@ -931,7 +931,7 @@ async fn tls_shaped_bulk_goes_direct_inside_a_chunk() {
 async fn udp_gets_through() {
     let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let target_address = target.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut buf = [0u8; 65536];
         loop {
             let (read, from) = target.recv_from(&mut buf).await.unwrap();
@@ -987,7 +987,7 @@ async fn udp_gets_through() {
 async fn udp_burst_gets_through() {
     let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let target_address = target.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut buf = [0u8; 65536];
         loop {
             let (read, from) = target.recv_from(&mut buf).await.unwrap();
@@ -1271,10 +1271,10 @@ fn users_and_a_rotated_key_rebuild_nothing() {
 async fn named_server(name: &'static str) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut buf = [0u8; 1024];
                 if stream.read(&mut buf).await.is_ok_and(|read| read > 0) {
                     let _ = stream.write_all(name.as_bytes()).await;

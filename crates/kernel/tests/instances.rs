@@ -107,7 +107,7 @@ async fn two_instances_keep_their_marks_clocks_and_budgets() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let to = listener.local_addr().unwrap();
-    tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+    ours_api::task::spawn(async move { while listener.accept().await.is_ok() {} });
     one.own_mark().set(0x40);
     other.own_mark().set(0x80);
     match (mark(&one, to).await, mark(&other, to).await) {

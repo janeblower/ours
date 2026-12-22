@@ -114,7 +114,7 @@ async fn udp_and_boxed_control_both_use_the_detour() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    let server = tokio::spawn(async move {
+    let server = ours_api::task::spawn(async move {
         let (mut control, _) = listener.accept().await.unwrap();
         let mut greeting = [0; 3];
         control.read_exact(&mut greeting).await.unwrap();

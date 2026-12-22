@@ -32,7 +32,7 @@ async fn time_server() -> std::net::SocketAddr {
     use tokio::net::UdpSocket;
     let socket = UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
     let address = socket.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut buffer = [0; 48];
         while let Ok((length, from)) = socket.recv_from(&mut buffer).await {
             let request = Message::decode(&buffer[..length]).unwrap();

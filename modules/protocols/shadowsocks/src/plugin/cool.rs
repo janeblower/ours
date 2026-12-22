@@ -254,7 +254,7 @@ mod tests {
         let (client, mut server) = tokio::io::duplex(64);
         let destination = Destination::Socket("127.0.0.1:80".parse().unwrap());
         let mut client = Single::new(client, destination.clone());
-        let writer = tokio::spawn(async move {
+        let writer = ours_api::task::spawn(async move {
             client.write_all(b"hello").await.unwrap();
             client.write_all(b" world").await.unwrap();
             let mut answer = Vec::new();

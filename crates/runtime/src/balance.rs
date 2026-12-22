@@ -400,6 +400,10 @@ where
 /// it is measured taking a fair share of a saturated shard while another idles, it moves there
 /// ([`Balancer::choose_away`]). Its sockets stay with the reactor they were opened on, which then
 /// wakes it across threads. Off the shards it is plain `tokio::spawn`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a moving task is its own future type, isolated inside, and moves by being spawned anew"
+)]
 pub fn spawn_movable<T: Future<Output = ()> + Send + 'static>(task: T) {
     tokio::spawn(Moving(Some(Movable::new(
         Box::pin(ours_api::panic::isolate(task)),
@@ -459,11 +463,12 @@ impl Future for Moving {
         };
         // Moved between polls: its first poll there hands what it waits on the new task's waker.
         let Movable { task, home, .. } = this.0.take().expect("a task");
-        balancer.hand(
-            own,
-            target,
-            Box::new(move || drop(tokio::spawn(Moving(Some(Movable::new(task, home)))))),
-        );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the task moves as it was spawned, isolated inside"
+        )]
+        let respawn = move || drop(tokio::spawn(Moving(Some(Movable::new(task, home)))));
+        balancer.hand(own, target, Box::new(respawn));
         Poll::Ready(())
     }
 }
@@ -845,7 +850,7 @@ mod tests {
         );
         assert_eq!(balancer.in_flight(1), 1);
         assert!(balancer.score(1) >= IN_FLIGHT);
-        let serving = tokio::spawn(serve_one);
+        let serving = ours_api::task::spawn(serve_one);
         done.recv().await.unwrap();
         assert_eq!(balancer.in_flight(1), 0);
         serving.abort();

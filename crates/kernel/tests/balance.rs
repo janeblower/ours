@@ -18,7 +18,7 @@ fn accepted_connections_spread_over_the_shards() {
     let (served, serving) = mpsc::channel();
     runtime.shards()[0].enter(|| {
         let listener = TcpListener::from_std(listener).unwrap();
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let served = served.clone();
@@ -57,7 +57,7 @@ fn a_handed_connection_still_carries_data() {
     listener.set_nonblocking(true).unwrap();
     runtime.shards()[0].enter(|| {
         let listener = TcpListener::from_std(listener).unwrap();
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 ours_runtime::balance::spawn_accepted(stream, |mut stream| async move {
@@ -113,7 +113,7 @@ fn a_heavy_movable_task_leaves_a_saturated_shard() {
             }
         };
         runtime.shards()[0].enter(|| {
-            tokio::spawn(spin(Arc::clone(&stop), None));
+            ours_api::task::spawn(spin(Arc::clone(&stop), None));
             ours_runtime::balance::spawn_movable(spin(Arc::clone(&stop), Some(seen)));
         });
         let deadline = Instant::now()

@@ -32,7 +32,7 @@ fn yamux_pair() -> (Arc<yamux::Session>, Arc<yamux::Session>) {
 #[tokio::test]
 async fn smux_streams_carry_data_both_ways() {
     let (client, server) = smux_pair();
-    let accepting = tokio::spawn(async move {
+    let accepting = ours_api::task::spawn(async move {
         let mut stream = server.accept().await.unwrap();
         let mut received = [0u8; 10];
         stream.read_exact(&mut received).await.unwrap();
@@ -54,7 +54,7 @@ async fn smux_streams_carry_data_both_ways() {
 #[tokio::test]
 async fn yamux_streams_carry_data_both_ways() {
     let (client, server) = yamux_pair();
-    let accepting = tokio::spawn(async move {
+    let accepting = ours_api::task::spawn(async move {
         let mut stream = server.accept().await.unwrap();
         let mut received = [0u8; 11];
         stream.read_exact(&mut received).await.unwrap();
@@ -76,9 +76,9 @@ async fn yamux_streams_carry_data_both_ways() {
 #[tokio::test]
 async fn smux_carries_many_concurrent_streams() {
     let (client, server) = smux_pair();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         while let Ok(mut stream) = server.accept().await {
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut data = vec![0u8; 4096];
                 if stream.read_exact(&mut data).await.is_ok() {
                     let _ = stream.write_all(&data).await;
@@ -90,7 +90,7 @@ async fn smux_carries_many_concurrent_streams() {
     let mut tasks = Vec::new();
     for index in 0..32u8 {
         let client = Arc::clone(&client);
-        tasks.push(tokio::spawn(async move {
+        tasks.push(ours_api::task::spawn(async move {
             let mut stream = client.open().await.unwrap();
             let message = vec![index; 4096];
             stream.write_all(&message).await.unwrap();
@@ -109,9 +109,9 @@ async fn smux_carries_many_concurrent_streams() {
 #[tokio::test]
 async fn yamux_carries_many_concurrent_streams() {
     let (client, server) = yamux_pair();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         while let Ok(mut stream) = server.accept().await {
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut data = vec![0u8; 16 * 1024];
                 if stream.read_exact(&mut data).await.is_ok() {
                     let _ = stream.write_all(&data).await;
@@ -123,7 +123,7 @@ async fn yamux_carries_many_concurrent_streams() {
     let mut tasks = Vec::new();
     for index in 0..32u8 {
         let client = Arc::clone(&client);
-        tasks.push(tokio::spawn(async move {
+        tasks.push(ours_api::task::spawn(async move {
             let mut stream = client.open().await.unwrap();
             let message = vec![index; 16 * 1024];
             stream.write_all(&message).await.unwrap();
@@ -142,7 +142,7 @@ async fn yamux_carries_many_concurrent_streams() {
 #[tokio::test]
 async fn yamux_flow_control_carries_more_than_a_window() {
     let (client, server) = yamux_pair();
-    let accepting = tokio::spawn(async move {
+    let accepting = ours_api::task::spawn(async move {
         let mut stream = server.accept().await.unwrap();
         let mut received = Vec::new();
         stream.read_to_end(&mut received).await.unwrap();
@@ -172,7 +172,7 @@ async fn smux_peer_close_ends_the_read() {
 #[tokio::test]
 async fn yamux_half_close_leaves_the_read_open() {
     let (client, server) = yamux_pair();
-    let accepting = tokio::spawn(async move {
+    let accepting = ours_api::task::spawn(async move {
         let mut stream = server.accept().await.unwrap();
         let mut received = Vec::new();
         stream.read_to_end(&mut received).await.unwrap();
@@ -247,7 +247,7 @@ async fn padded_connection_round_trips_a_session() {
     let config = smux::Config::default();
     let client = smux::Session::client(padding::Padded::new(client_conn), config.clone()).unwrap();
     let server = smux::Session::server(padding::Padded::new(server_conn), config).unwrap();
-    let accepting = tokio::spawn(async move {
+    let accepting = ours_api::task::spawn(async move {
         let mut stream = server.accept().await.unwrap();
         let mut data = Vec::new();
         stream.read_to_end(&mut data).await.unwrap();
@@ -281,7 +281,7 @@ async fn the_client_opens_a_session_and_frames_the_request() {
     let counter = Arc::clone(&dialed);
     let (client_conn, server_conn) = duplex(1 << 20);
     let config = ServerConfig::default();
-    let server = tokio::spawn(async move {
+    let server = ours_api::task::spawn(async move {
         let session = accept_server(Box::new(server_conn) as Box<dyn AsyncStream>, &config)
             .await
             .unwrap();
@@ -294,7 +294,7 @@ async fn the_client_opens_a_session_and_frames_the_request() {
         request.destination
     });
     let shared_conn = Arc::new(tokio::sync::Mutex::new(Some(client_conn)));
-    let dialer: ours_mod_mux::client::Dialer = Arc::new(move || {
+    let dialer: ours_mod_mux::client::Dialer = Arc::new(move |_| {
         counter.fetch_add(1, Ordering::SeqCst);
         let shared_conn = Arc::clone(&shared_conn);
         Box::pin(async move {
@@ -309,7 +309,7 @@ async fn the_client_opens_a_session_and_frames_the_request() {
     };
     let client = Client::new(ClientConfig::new(options).unwrap(), dialer);
     let destination = Destination::Domain("example.com".into(), 443);
-    let mut stream = client.connect(destination.clone()).await.unwrap();
+    let mut stream = client.connect(&to(destination.clone())).await.unwrap();
     stream.write_all(b"through the pool").await.unwrap();
     let mut echoed = vec![0u8; 16];
     stream.read_exact(&mut echoed).await.unwrap();
@@ -447,7 +447,7 @@ async fn server_accepts_streams_with_their_requests() {
             mut stream: ServerStream<Box<dyn ours_api::stream::Splice>>,
         ) {
             self.seen.lock().unwrap().push((network, destination));
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut data = vec![0u8; 4];
                 match stream.read_exact(&mut data).await {
                     Ok(_) => {
@@ -468,7 +468,7 @@ async fn server_accepts_streams_with_their_requests() {
     let handler = Arc::new(Echoes {
         seen: StdMutex::new(Vec::new()),
     });
-    tokio::spawn(serve(Arc::clone(&any), Arc::clone(&handler) as _));
+    ours_api::task::spawn(serve(Arc::clone(&any), Arc::clone(&handler) as _));
 
     let client = smux::Session::client(client_conn, smux::Config::default()).unwrap();
     let mut stream = ClientStream::new(
@@ -546,7 +546,7 @@ async fn streams_carry_a_frame_a_connection_does_not_take_at_once() {
     let (client_conn, server_conn) = duplex(1 << 16);
     let server =
         smux::Session::server(Trickle { inner: server_conn }, smux::Config::default()).unwrap();
-    let accepting = tokio::spawn(async move {
+    let accepting = ours_api::task::spawn(async move {
         let mut stream = server.accept().await.unwrap();
         let mut data = vec![0u8; 8];
         stream.read_exact(&mut data).await.unwrap();
@@ -568,7 +568,7 @@ async fn a_padded_session_carries_streams() {
         padding_required: true,
         ..ServerConfig::default()
     };
-    let server = tokio::spawn(async move {
+    let server = ours_api::task::spawn(async move {
         let session = accept_server(
             Box::new(server_conn) as Box<dyn AsyncStream>,
             &server_config,
@@ -632,7 +632,7 @@ async fn an_unpadded_connection_is_refused_when_padding_is_required() {
 #[tokio::test]
 async fn padding_under_a_session_echoes() {
     let (client_conn, server_conn) = duplex(1 << 20);
-    let server = tokio::spawn(async move {
+    let server = ours_api::task::spawn(async move {
         let mut reader = padding::Padded::new(server_conn);
         let mut data = vec![0u8; 7];
         reader.read_exact(&mut data).await.unwrap();
@@ -651,7 +651,7 @@ fn dialer_over(
     let shared = Arc::new(tokio::sync::Mutex::new(conns));
     let dialed = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&dialed);
-    let dialer: ours_mod_mux::client::Dialer = Arc::new(move || {
+    let dialer: ours_mod_mux::client::Dialer = Arc::new(move |_| {
         counter.fetch_add(1, Ordering::SeqCst);
         let shared = Arc::clone(&shared);
         Box::pin(async move {
@@ -728,7 +728,7 @@ async fn a_closed_stream_returns_its_place_in_the_pool() {
     let destination = Destination::Domain("example.com".into(), 443);
     let mut streams = Vec::new();
     for _ in 0..3 {
-        streams.push(client.connect(destination.clone()).await.unwrap());
+        streams.push(client.connect(&to(destination.clone())).await.unwrap());
     }
     assert_eq!(client.num_streams(), 3);
     assert_eq!(
@@ -758,7 +758,7 @@ async fn close_idle_closes_a_session_that_emptied() {
     };
     let client = Client::new(config, dialer);
     let stream = client
-        .connect(Destination::Domain("example.com".into(), 443))
+        .connect(&to(Destination::Domain("example.com".into(), 443)))
         .await
         .unwrap();
     drop(stream);
@@ -852,7 +852,7 @@ async fn a_server_refusal_reaches_the_client_as_an_error() {
             _destination: Destination,
             stream: ServerStream<Box<dyn ours_api::stream::Splice>>,
         ) {
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let _ = stream.fail("no route to the destination").await;
             });
         }
@@ -860,7 +860,7 @@ async fn a_server_refusal_reaches_the_client_as_an_error() {
 
     let (client_conn, server_conn) = duplex(1 << 20);
     let server_session = smux::Session::server(server_conn, smux::Config::default()).unwrap();
-    tokio::spawn(serve(
+    ours_api::task::spawn(serve(
         Arc::new(AnySession::Smux(Arc::clone(&server_session))),
         Arc::new(Refuses),
     ));
@@ -890,7 +890,7 @@ async fn mux_reserves_pending_dials() {
     let dial = {
         let calls = Arc::clone(&calls);
         let peers = Arc::clone(&peers);
-        Arc::new(move || {
+        Arc::new(move |_: &ours_api::Metadata| {
             let calls = Arc::clone(&calls);
             let peers = Arc::clone(&peers);
             Box::pin(async move {
@@ -917,11 +917,23 @@ async fn mux_reserves_pending_dials() {
         .parse::<std::net::SocketAddr>()
         .unwrap()
         .into();
-    let (a, b) = tokio::join!(client.connect(dst.clone()), client.connect(dst));
+    let dst = to(dst);
+    let (a, b) = tokio::join!(client.connect(&dst), client.connect(&dst));
     assert!(a.is_ok() && b.is_ok());
     assert_eq!(
         calls.load(std::sync::atomic::Ordering::SeqCst),
         1,
         "max_connections=1 must include in-progress dials"
     );
+}
+
+/// A connection to `destination`, as the outbound hands it to the client.
+fn to(destination: Destination) -> ours_api::Metadata {
+    ours_api::Metadata::new(
+        "test".into(),
+        "test",
+        ours_api::Network::Tcp,
+        "127.0.0.1:1".parse().unwrap(),
+        destination,
+    )
 }

@@ -47,10 +47,10 @@ pub async fn exchange(mut stream: Stream, early: &[u8]) {
 pub async fn echo_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut buf = vec![0u8; 65536];
                 while let Ok(read) = stream.read(&mut buf).await {
                     if read == 0 || stream.write_all(&buf[..read]).await.is_err() {
@@ -164,10 +164,10 @@ async fn read_up_to<S: AsyncRead + Unpin>(
 async fn answering(to_end: bool) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut request = Vec::new();
                 let read = if to_end {
                     stream.read_to_end(&mut request).await.map(drop)
@@ -193,11 +193,11 @@ async fn greeter(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (sent, received) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             let sent = sent.clone();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let _ = stream.write_all(greeting).await;
                 let _ = stream.shutdown().await;
                 let mut upload = Vec::new();

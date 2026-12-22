@@ -60,7 +60,7 @@ async fn test_proxy_with(
         ..Seen::default()
     });
     let recorded = Arc::clone(&seen);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else {
                 return;
@@ -68,7 +68,7 @@ async fn test_proxy_with(
             let seen = Arc::clone(&recorded);
             let expected_auth = expected_auth.clone();
             let tls = tls.clone();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut stream: Box<dyn Streamish> = match tls {
                     Some(tls) => match tls.accept(tcp).await {
                         Ok(stream) => Box::new(stream),
@@ -174,12 +174,12 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> Streamish f
 async fn echo_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut buffer = vec![0u8; 65536];
                 while let Ok(read) = stream.read(&mut buffer).await {
                     if read == 0 || stream.write_all(&buffer[..read]).await.is_err() {

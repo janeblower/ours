@@ -239,9 +239,9 @@ async fn backend(tag: &str, http: bool, udp_supported: bool, delay: u64) -> Arc<
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tcp = listener.local_addr().unwrap();
     let marker = tag.as_bytes()[0];
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         while let Ok((mut s, _)) = listener.accept().await {
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 if http {
                     let mut head = Vec::new();
                     while !head.ends_with(b"\r\n\r\n") {
@@ -264,7 +264,7 @@ async fn backend(tag: &str, http: bool, udp_supported: bool, delay: u64) -> Arc<
     });
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let udp = socket.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut buf = [0; 4096];
         while let Ok((n, from)) = socket.recv_from(&mut buf).await {
             let mut data = vec![marker];
@@ -382,7 +382,8 @@ async fn selection_interrupts_idle_tcp_udp_and_an_inflight_dial() {
     let udp = metadata(Network::Udp);
     let mut packets = group.connect_packet(&udp).await.unwrap();
     assert_eq!(packet(&mut packets, b"old").await, b"Aold");
-    let blocked = tokio::spawn(async move { stream.read_u8().await.err().unwrap().kind() });
+    let blocked =
+        ours_api::task::spawn(async move { stream.read_u8().await.err().unwrap().kind() });
     tokio::task::yield_now().await;
     group.select("B").unwrap();
     assert_eq!(
@@ -403,7 +404,7 @@ async fn selection_interrupts_idle_tcp_udp_and_an_inflight_dial() {
     group.select("A").unwrap();
     a.delay.store(500, Ordering::Relaxed);
     let worker = Arc::clone(&group);
-    let pending = tokio::spawn(async move {
+    let pending = ours_api::task::spawn(async move {
         worker
             .connect_stream(&metadata(Network::Tcp))
             .await

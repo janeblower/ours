@@ -29,8 +29,12 @@ use crate::session::{AnySession, Options, SessionConfig};
 use crate::{AsyncStream, Protocol};
 
 /// Opens the connection a session runs over.
-pub type Dialer =
-    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = io::Result<Stream>> + Send>> + Send + Sync>;
+/// Opens the connection a session runs over, for the connection whose `Metadata` asked for it.
+pub type Dialer = Arc<
+    dyn Fn(&ours_api::Metadata) -> Pin<Box<dyn Future<Output = io::Result<Stream>> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// How the client behaves beyond the configuration.
 #[derive(Clone, Debug)]
@@ -98,40 +102,44 @@ impl Client {
     /// session's stream slot returns to the pool when the returned stream is dropped.
     pub async fn connect(
         self: &Arc<Self>,
-        destination: ours_api::Destination,
+        metadata: &ours_api::Metadata,
     ) -> io::Result<Box<dyn Splice>> {
-        self.connect_keeping(destination, false).await
+        self.connect_keeping(metadata, false).await
     }
 
     /// As [`Client::connect`], but the session is kept even when its stream count reaches zero.
     pub async fn connect_keeping(
         self: &Arc<Self>,
-        destination: ours_api::Destination,
+        metadata: &ours_api::Metadata,
         keep: bool,
     ) -> io::Result<Box<dyn Splice>> {
-        let stream = self.open_stream(keep).await?;
+        let stream = self.open_stream(metadata, keep).await?;
         Ok(Box::new(crate::session::ClientStream::new(
             stream,
-            destination,
+            metadata.destination.clone(),
         )))
     }
 
     /// Opens an address-carrying UDP stream, sharing the TCP session pool.
     pub async fn connect_packet(
         self: &Arc<Self>,
-        destination: ours_api::Destination,
+        metadata: &ours_api::Metadata,
     ) -> io::Result<Box<dyn AsyncStream>> {
-        let stream = self.open_stream(false).await?;
+        let stream = self.open_stream(metadata, false).await?;
         Ok(Box::new(crate::session::ClientStream::packet(
             stream,
-            destination,
+            metadata.destination.clone(),
         )))
     }
 
-    async fn open_stream(self: &Arc<Self>, keep: bool) -> io::Result<ReleasedStream> {
+    async fn open_stream(
+        self: &Arc<Self>,
+        metadata: &ours_api::Metadata,
+        keep: bool,
+    ) -> io::Result<ReleasedStream> {
         let mut last_error = None;
         for _ in 0..2 {
-            let session = self.offer().await?;
+            let session = self.offer(metadata).await?;
             match session.open().await {
                 Ok(stream) => {
                     return Ok(ReleasedStream::new(Arc::clone(self), session, stream, keep));
@@ -146,7 +154,7 @@ impl Client {
     }
 
     /// Picks a session with room, opening one when every session is full and another may open.
-    async fn offer(&self) -> io::Result<Arc<AnySession>> {
+    async fn offer(&self, metadata: &ours_api::Metadata) -> io::Result<Arc<AnySession>> {
         loop {
             // Reserve creation across the await; cancellation releases the guard too.
             let dialing = self.dialing.lock().await;
@@ -178,7 +186,7 @@ impl Client {
             };
             if chosen {
                 // Room for another connection, so open one outside the lock.
-                let session = self.open_session().await?;
+                let session = self.open_session(metadata).await?;
                 let mut sessions = lock(&self.sessions);
                 sessions.push(Entry {
                     session: Arc::clone(&session),
@@ -256,8 +264,8 @@ impl Client {
     }
 
     #[cfg_attr(not(feature = "brutal"), allow(unused_variables))]
-    async fn open_session(&self) -> io::Result<Arc<AnySession>> {
-        let (conn, socket) = ours_api::stream::capture_socket((self.dial)()).await;
+    async fn open_session(&self, metadata: &ours_api::Metadata) -> io::Result<Arc<AnySession>> {
+        let (conn, socket) = ours_api::stream::capture_socket((self.dial)(metadata)).await;
         let conn = conn?;
         let protocol = self.config.options.protocol();
         let padding = cfg!(feature = "padding") && self.config.options.padding;

@@ -179,7 +179,7 @@ async fn splice_carries_a_rustls_connection_both_ways() {
     let server = Server::new(&server_options((true, true))).unwrap();
     let (far, near) = pair().await;
     let size = 4 * 1024 * 1024;
-    let serving = tokio::spawn(async move {
+    let serving = ours_api::task::spawn(async move {
         let stream = server.accept(far).await.unwrap();
         assert_eq!(stream.kernel(), (true, true), "server");
         let mut tls = stream
@@ -257,7 +257,7 @@ async fn key_update_under_load() {
     let total = 4 * 1024 * 1024;
     let serving = {
         let chunk = chunk.clone();
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(config))
                 .accept(far)
                 .await
@@ -1029,8 +1029,10 @@ async fn a_record_begun_before_the_handover_reaches_the_new_stream() {
         let (client_side, near) = pair().await;
         let (client_read, mut client_write) = client_side.into_split();
         let (mut server_read, server_write) = server_side.into_split();
-        tokio::spawn(cut_records(client_read, server_write));
-        tokio::spawn(async move { tokio::io::copy(&mut server_read, &mut client_write).await });
+        ours_api::task::spawn(cut_records(client_read, server_write));
+        ours_api::task::spawn(
+            async move { tokio::io::copy(&mut server_read, &mut client_write).await },
+        );
         let serving = async {
             let (ours_mod_tls::TcpTls::Own(mut stream), _) =
                 server.accept_tcp(far, false).await.unwrap()

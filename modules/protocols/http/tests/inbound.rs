@@ -97,12 +97,12 @@ fn text(name: &str) -> String {
 async fn echo_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut buffer = vec![0u8; 65536];
                 while let Ok(read) = stream.read(&mut buffer).await {
                     if read == 0 || stream.write_all(&buffer[..read]).await.is_err() {
@@ -399,7 +399,7 @@ async fn origin_server(answer: Vec<u8>) -> (SocketAddr, Arc<std::sync::Mutex<Vec
     let address = listener.local_addr().unwrap();
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded = Arc::clone(&seen);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let Ok((mut stream, _)) = listener.accept().await else {
             return;
         };
@@ -744,13 +744,13 @@ async fn echo_origin() -> (SocketAddr, Arc<std::sync::Mutex<Vec<u8>>>) {
     let address = listener.local_addr().unwrap();
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded = Arc::clone(&seen);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
             let recorded = Arc::clone(&recorded);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 loop {
                     let mut head = Vec::new();
                     let mut byte = [0u8; 1];

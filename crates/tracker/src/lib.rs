@@ -384,7 +384,7 @@ mod tests {
             .routed(&tracked, metadata, Arc::new(Named("out")), || true)
             .unwrap();
         let registration = tracked.registration();
-        let task = tokio::spawn(async move {
+        let task = ours_api::task::spawn(async move {
             let _tracked = tracked;
             std::future::pending::<()>().await
         });

@@ -62,14 +62,14 @@ async fn endpoint_with_barrier(
         ..Default::default()
     })
     .unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (tcp, _) = listener.accept().await.unwrap();
             let tls = Arc::clone(&tls);
             let count = Arc::clone(&accepted);
             let kind = kind.clone();
             let barrier = barrier.clone();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let Ok(mut stream) = tls.accept(tcp).await else {
                     return;
                 };
@@ -89,7 +89,7 @@ async fn endpoint_with_barrier(
                 } else if kind == "h2" {
                     let mut conn = h2::server::handshake(stream).await.unwrap();
                     while let Some(Ok((request, mut respond))) = conn.accept().await {
-                        tokio::spawn(async move {
+                        ours_api::task::spawn(async move {
                             assert_eq!(request.headers()["x-test"], "present");
                             assert!(request.uri().path().starts_with("/custom"));
                             let raw = if request.method() == "GET" {
@@ -287,7 +287,7 @@ async fn udp_and_tcp_server_domains_use_bootstrap_without_the_host_resolver() {
         let addr = if kind == "udp" {
             let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
             let addr = socket.local_addr().unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut bytes = [0; 4096];
                 while let Ok((n, peer)) = socket.recv_from(&mut bytes).await {
                     let q = Message::parse(&bytes[..n]).unwrap();
@@ -298,9 +298,9 @@ async fn udp_and_tcp_server_domains_use_bootstrap_without_the_host_resolver() {
         } else {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 while let Ok((mut s, _)) = listener.accept().await {
-                    tokio::spawn(async move {
+                    ours_api::task::spawn(async move {
                         while let Ok(q) = transport::read_message(&mut s).await {
                             if transport::write_message(&mut s, &answer(&q)).await.is_err() {
                                 break;
@@ -496,7 +496,7 @@ async fn dot_reuses_all_warmed_connections_at_eight_query_concurrency() {
             let mut tasks = Vec::new();
             for id in 0..8 {
                 let dns = Arc::clone(&dns);
-                tasks.push(tokio::spawn(async move {
+                tasks.push(ours_api::task::spawn(async move {
                     let q = Message::query(Question::new(
                         Name::parse(&format!("wave{wave}-{id}.example")).unwrap(),
                         ours_mod_dns::message::TYPE_A,

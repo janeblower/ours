@@ -77,10 +77,10 @@ async fn failed_reload_never_starts_a_new_prober_or_changes_the_active_choice() 
     let address = listener.local_addr().unwrap();
     let probes = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&probes);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             seen.fetch_add(1, Ordering::SeqCst);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut b = [0; 2048];
                 let _ = stream.read(&mut b).await;
                 let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await;
@@ -184,9 +184,9 @@ fn grouped(
 async fn echo_target() -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let (mut r, mut w) = stream.split();
                 let _ = tokio::io::copy(&mut r, &mut w).await;
             });

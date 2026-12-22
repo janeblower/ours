@@ -322,7 +322,7 @@ async fn a_wrong_password_gets_nothing() {
 async fn udp_gets_through() {
     let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = target.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut buf = [0u8; 65536];
         loop {
             let (read, from) = target.recv_from(&mut buf).await.unwrap();
@@ -614,10 +614,10 @@ async fn a_peer_that_reads_no_answers_holds_few_files() {
 async fn site() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut request = Vec::new();
                 let mut buf = [0u8; 4096];
                 while !request.windows(4).any(|window| window == b"\r\n\r\n") {

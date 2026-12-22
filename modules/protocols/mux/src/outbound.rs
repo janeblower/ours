@@ -6,8 +6,6 @@ use std::sync::Arc;
 
 use ours_api::{BoxFuture, Destination, Metadata, Network, Outbound, PacketConn, Stream};
 
-tokio::task_local! { static DIAL_METADATA: Metadata; }
-
 /// Puts `base` behind a multiplexer; `tcp` and `udp` say what the outbound carries.
 pub fn wrap(
     base: Arc<dyn Outbound>,
@@ -17,12 +15,10 @@ pub fn wrap(
 ) -> Result<Arc<dyn Outbound>, String> {
     let config = crate::ClientConfig::new(config.options()?)?;
     let dial_base = Arc::clone(&base);
-    let dial: crate::client::Dialer = Arc::new(move || {
+    let dial: crate::client::Dialer = Arc::new(move |metadata| {
         let base = Arc::clone(&dial_base);
+        let mut metadata = metadata.clone();
         Box::pin(async move {
-            let mut metadata = DIAL_METADATA
-                .try_with(Clone::clone)
-                .map_err(io::Error::other)?;
             metadata.network = Network::Tcp;
             metadata.destination = Destination::Domain(crate::server::DESTINATION.into(), 444);
             metadata.learn().resolved.clear();
@@ -79,12 +75,7 @@ impl Outbound for Multiplex {
             if !self.tcp {
                 return Err(io::ErrorKind::Unsupported.into());
             }
-            let stream = DIAL_METADATA
-                .scope(
-                    metadata.clone(),
-                    self.client.connect(metadata.destination.clone()),
-                )
-                .await?;
+            let stream = self.client.connect(metadata).await?;
             Ok(Stream::Spliced(stream))
         })
     }
@@ -97,12 +88,7 @@ impl Outbound for Multiplex {
             if !self.udp {
                 return Err(io::ErrorKind::Unsupported.into());
             }
-            let stream = DIAL_METADATA
-                .scope(
-                    metadata.clone(),
-                    self.client.connect_packet(metadata.destination.clone()),
-                )
-                .await?;
+            let stream = self.client.connect_packet(metadata).await?;
             Ok(Box::new(crate::packet::MuxPacketConn::new(
                 stream,
                 true,

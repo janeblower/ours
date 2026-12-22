@@ -117,7 +117,7 @@ mod tests {
     #[tokio::test]
     async fn payload_is_read_whole_into_its_own_size() {
         let (mut near, mut far) = tokio::io::duplex(3);
-        let writer = tokio::spawn(async move {
+        let writer = ours_api::task::spawn(async move {
             tokio::io::AsyncWriteExt::write_all(&mut far, b"abcdefgh")
                 .await
                 .unwrap();

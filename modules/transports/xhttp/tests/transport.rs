@@ -28,16 +28,16 @@ async fn modes_versions_and_pool() {
             let server = Arc::new(
                 ours_mod_transport_xhttp::Server::new(&server_options, &Setup::default()).unwrap(),
             );
-            let task = tokio::spawn(async move {
+            let task = ours_api::task::spawn(async move {
                 loop {
                     let (io, peer) = listener.accept().await.unwrap();
                     let server = Arc::clone(&server);
-                    tokio::spawn(async move {
+                    ours_api::task::spawn(async move {
                         let mut incoming =
                             server.accept_session(Stream::Tcp(io), peer).await.unwrap();
                         while let Some(c) = incoming.receiver.recv().await {
                             let c = c.unwrap();
-                            tokio::spawn(async move {
+                            ours_api::task::spawn(async move {
                                 let (mut r, mut w) = tokio::io::split(c.stream);
                                 let _ = tokio::io::copy(&mut r, &mut w).await;
                                 let _ = w.shutdown().await;
@@ -107,14 +107,14 @@ async fn a_full_h2_carrier_rotates_without_closing_held_streams() {
     };
     let server =
         Arc::new(ours_mod_transport_xhttp::Server::new(&options, &Setup::default()).unwrap());
-    let accept = tokio::spawn(async move {
+    let accept = ours_api::task::spawn(async move {
         loop {
             let (io, peer) = listener.accept().await.unwrap();
             let server = Arc::clone(&server);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut incoming = server.accept_session(Stream::Tcp(io), peer).await.unwrap();
                 while let Some(Ok(c)) = incoming.receiver.recv().await {
-                    tokio::spawn(async move {
+                    ours_api::task::spawn(async move {
                         let (mut r, mut w) = tokio::io::split(c.stream);
                         let _ = tokio::io::copy(&mut r, &mut w).await;
                     });
@@ -194,14 +194,14 @@ async fn xmux_rotates_requests_and_bounds_concurrency() {
     let server = Arc::new(
         ours_mod_transport_xhttp::Server::new(&Config::default(), &Setup::default()).unwrap(),
     );
-    let accept = tokio::spawn(async move {
+    let accept = ours_api::task::spawn(async move {
         loop {
             let (io, peer) = listener.accept().await.unwrap();
             let server = Arc::clone(&server);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut incoming = server.accept_session(Stream::Tcp(io), peer).await.unwrap();
                 while let Some(Ok(c)) = incoming.receiver.recv().await {
-                    tokio::spawn(async move {
+                    ours_api::task::spawn(async move {
                         let (mut r, mut w) = tokio::io::split(c.stream);
                         let _ = tokio::io::copy(&mut r, &mut w).await;
                     });
@@ -298,10 +298,10 @@ async fn silent_http_preface_expires() {
 async fn relays_move_whole_buffers_in_every_mode() {
     let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let echo_addr = echo.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut io, _) = echo.accept().await.unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let (mut r, mut w) = io.split();
                 let _ = tokio::io::copy(&mut r, &mut w).await;
             });
@@ -324,15 +324,15 @@ async fn relays_move_whole_buffers_in_every_mode() {
             let server = Arc::new(
                 ours_mod_transport_xhttp::Server::new(&options, &Setup::default()).unwrap(),
             );
-            let task = tokio::spawn(async move {
+            let task = ours_api::task::spawn(async move {
                 loop {
                     let (io, peer) = listener.accept().await.unwrap();
                     let server = Arc::clone(&server);
-                    tokio::spawn(async move {
+                    ours_api::task::spawn(async move {
                         let mut incoming =
                             server.accept_session(Stream::Tcp(io), peer).await.unwrap();
                         while let Some(Ok(c)) = incoming.receiver.recv().await {
-                            tokio::spawn(async move {
+                            ours_api::task::spawn(async move {
                                 let target =
                                     tokio::net::TcpStream::connect(echo_addr).await.unwrap();
                                 let _ =
@@ -355,7 +355,7 @@ async fn relays_move_whole_buffers_in_every_mode() {
                 .await
                 .unwrap();
             let (app, near) = tokio::io::duplex(256 * 1024);
-            let relay = tokio::spawn(ours_relay::relay_stream(
+            let relay = ours_api::task::spawn(ours_relay::relay_stream(
                 Stream::Boxed(Box::new(near)),
                 c.stream,
             ));
@@ -419,11 +419,11 @@ async fn packet_session_with(
     };
     let server = Arc::new(ours_mod_transport_xhttp::Server::new(&options, server_setup).unwrap());
     let (tx, mut accepted) = tokio::sync::mpsc::channel(1);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (io, peer) = listener.accept().await.unwrap();
             let (server, tx) = (Arc::clone(&server), tx.clone());
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut incoming = server.accept_session(Stream::Tcp(io), peer).await.unwrap();
                 while let Some(Ok(c)) = incoming.receiver.recv().await {
                     let _ = tx.send(c).await;
@@ -505,7 +505,7 @@ async fn a_slow_reader_holds_the_upload_back_instead_of_breaking_it() {
         let payload: Vec<u8> = (0..24_000_001u32).map(|n| (n % 251) as u8).collect();
         let data = payload.clone();
         let (_r, mut w) = tokio::io::split(near.stream);
-        let send = tokio::spawn(async move {
+        let send = ours_api::task::spawn(async move {
             w.write_all(&data).await.unwrap();
             w.shutdown().await.unwrap();
             w
@@ -542,7 +542,7 @@ async fn a_busy_upload_does_not_wait_out_the_default_pause() {
         let (near, mut far, _client) = packet_session_with(version, &Setup::default(), 0).await;
         let total = 24_000_000;
         let (_r, mut w) = tokio::io::split(near.stream);
-        let send = tokio::spawn(async move {
+        let send = ours_api::task::spawn(async move {
             w.write_all(&vec![7u8; total]).await.unwrap();
             w
         });
@@ -688,15 +688,15 @@ async fn placements_methods_and_padding_modes_carry_a_connection() {
                 )
                 .unwrap(),
             );
-            let task = tokio::spawn(async move {
+            let task = ours_api::task::spawn(async move {
                 loop {
                     let (io, peer) = listener.accept().await.unwrap();
                     let server = Arc::clone(&server);
-                    tokio::spawn(async move {
+                    ours_api::task::spawn(async move {
                         let mut incoming =
                             server.accept_session(Stream::Tcp(io), peer).await.unwrap();
                         while let Some(Ok(c)) = incoming.receiver.recv().await {
-                            tokio::spawn(async move {
+                            ours_api::task::spawn(async move {
                                 let (mut r, mut w) = tokio::io::split(c.stream);
                                 let _ = tokio::io::copy(&mut r, &mut w).await;
                                 let _ = w.shutdown().await;
@@ -822,11 +822,11 @@ async fn forwarded_source_only_from_trusted_proxies() {
                     ours_mod_transport_xhttp::Server::new(&options, &Setup::default()).unwrap(),
                 );
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-                let accept = tokio::spawn(async move {
+                let accept = ours_api::task::spawn(async move {
                     loop {
                         let (io, _) = listener.accept().await.unwrap();
                         let (server, tx) = (Arc::clone(&server), tx.clone());
-                        tokio::spawn(async move {
+                        ours_api::task::spawn(async move {
                             let mut incoming =
                                 server.accept_session(Stream::Tcp(io), peer).await.unwrap();
                             while let Some(Ok(c)) = incoming.receiver.recv().await {
