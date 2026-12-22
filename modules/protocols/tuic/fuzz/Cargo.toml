@@ -27,3 +27,10 @@ bench = false
 quinn = { git = "https://github.com/janeblower/quinn", rev = "2fa13f44b38f940f6cfdf83e2d1b798f3b732463" }
 quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "2fa13f44b38f940f6cfdf83e2d1b798f3b732463" }
 quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "2fa13f44b38f940f6cfdf83e2d1b798f3b732463" }
+
+[[bin]]
+name = "connect"
+path = "fuzz_targets/connect.rs"
+test = false
+doc = false
+bench = false

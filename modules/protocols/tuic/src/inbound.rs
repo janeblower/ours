@@ -20,7 +20,6 @@ use ours_quic::udp::{self, Sessions};
 use ours_quic::{Connection, RecvStream};
 use ours_quinn_ext::BiStream;
 use ours_uot as uot;
-use ours_wire::addr::Variant;
 use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 use tracing::{debug, error, info};
@@ -247,30 +246,8 @@ impl Session {
 
     async fn stream(&self, send: ours_quic::SendStream, mut receive: RecvStream) -> io::Result<()> {
         let (destination, user) = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
-            let mut head = [0; 2];
-            AsyncReadExt::read_exact(&mut receive, &mut head).await?;
-            if head[0] != protocol::VERSION {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("unknown version {}", head[0]),
-                ));
-            }
-            if head[1] != protocol::CONNECT {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("unsupported stream command {}", head[1]),
-                ));
-            }
-            let destination = Destination::read_optional_from(
-                Variant::TUIC,
-                &mut receive,
-                protocol::address_error,
-            )
-            .await?
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "read request destination")
-            })?;
-            Ok((destination, self.user().await?))
+            let destination = protocol::read_connect(&mut receive).await?;
+            Ok::<_, io::Error>((destination, self.user().await?))
         })
         .await
         .map_err(|_| io::Error::other("read request: timed out"))??;

@@ -61,6 +61,22 @@ pub fn connect(destination: &Destination) -> io::Result<Vec<u8>> {
     Ok(request)
 }
 
+/// The destination of a stream's `Connect` request, version and command included: what
+/// [`connect`] writes.
+pub async fn read_connect<R: AsyncRead + Unpin>(stream: &mut R) -> io::Result<Destination> {
+    let mut head = [0; 2];
+    stream.read_exact(&mut head).await?;
+    if head[0] != VERSION {
+        return Err(invalid(&format!("unknown version {}", head[0])));
+    }
+    if head[1] != CONNECT {
+        return Err(invalid(&format!("unsupported stream command {}", head[1])));
+    }
+    Destination::read_optional_from(Variant::TUIC, stream, address_error)
+        .await?
+        .ok_or_else(|| invalid("read request destination"))
+}
+
 /// What an address that cannot be one is to TUIC.
 pub fn address_error(error: Error) -> io::Error {
     match error {
