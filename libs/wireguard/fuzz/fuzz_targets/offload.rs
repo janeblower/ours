@@ -1,6 +1,7 @@
 //! Segmentation and coalescing of TUN packets. Arbitrary headers and packets must be split or
 //! refused; a TCP packet split at any size must carry its payload whole in segments with valid
-//! checksums, and those segments coalesced again must carry it whole in order.
+//! checksums, and those segments coalesced again must carry it whole in order. A segment
+//! corrupted on the way is coalesced with none and passed on as it came.
 
 #![no_main]
 
@@ -105,14 +106,41 @@ fn structured(data: &[u8]) {
     assert_eq!(joined, payload);
 
     let mut buffer = vec![0; lens.iter().sum::<usize>()];
-    let mut coalescer = Coalescer::default();
+    let mut starts = Vec::new();
     let mut at = 0;
     for (index, &len) in lens.iter().enumerate() {
         buffer[at..at + len].copy_from_slice(&out[index * STRIDE + HEADROOM..][..len]);
-        coalescer.push(&mut buffer, at, len);
+        starts.push(at);
         at += len;
     }
+    // A flipped bit in the TCP part leaves the TCP checksum wrong.
+    let corrupt = (mode & 4 != 0).then(|| {
+        let index = usize::from(mode >> 3) % lens.len();
+        let at = usize::from(u16::from_le_bytes([*s0, *s1])) % (lens[index] - ip) + ip;
+        buffer[starts[index] + at] ^= 1 << (s2 & 7);
+        (starts[index], lens[index], buffer[starts[index]..][..lens[index]].to_vec())
+    });
+    let mut coalescer = Coalescer::default();
+    for (&start, &len) in starts.iter().zip(&lens) {
+        coalescer.push(&mut buffer, start, len);
+    }
     coalescer.finish(&mut buffer);
+    if let Some((start, len, sent)) = corrupt {
+        let write = coalescer
+            .writes
+            .iter()
+            .find(|write| write.head.0 == start)
+            .expect("a write of the corrupted segment");
+        assert_eq!(write.head.1, len);
+        assert_eq!(write.tails.0, write.tails.1, "nothing joins a corrupted segment");
+        assert_eq!(VnetHdr::decode(&write.vnet), Some(VnetHdr::default()));
+        assert_eq!(&buffer[start..][..len], sent, "a corrupted segment passes as it came");
+        assert!(
+            coalescer.tails.iter().all(|&(at, _)| at < start || at >= start + len),
+            "a corrupted segment joins no write"
+        );
+        return;
+    }
     let mut again = Vec::new();
     for write in &coalescer.writes {
         let hdr = VnetHdr::decode(&write.vnet).expect("a vnet header");
