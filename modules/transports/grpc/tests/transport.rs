@@ -504,3 +504,49 @@ async fn a_failed_status_fails_the_client() {
     .await
     .unwrap();
 }
+
+/// The client's fields go in grpc-go's order, its `:scheme` telling TLS from cleartext.
+#[tokio::test]
+async fn the_client_sends_its_fields_in_grpc_go_s_order() {
+    for (tls, scheme) in [(false, "http"), (true, "https")] {
+        let client = options::client(
+            &Config {
+                service_name: "svc".into(),
+                ..Default::default()
+            },
+            &Setup {
+                tls,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
+        let (c, s) = (Stream::Tcp(c.unwrap()), s.unwrap().0);
+        let names = tokio::spawn(async move {
+            let mut connection = ours_h2::server::handshake(s, ours_h2::Config::default());
+            let (request, _stream) = connection.accept().await.unwrap().unwrap();
+            request
+                .iter()
+                .map(|(name, value)| match name {
+                    b":scheme" => String::from_utf8_lossy(value).into_owned(),
+                    _ => String::from_utf8_lossy(name).into_owned(),
+                })
+                .collect::<Vec<_>>()
+        });
+        let _stream = client.connect(c, request()).await;
+        assert_eq!(
+            names.await.unwrap(),
+            [
+                ":method",
+                scheme,
+                ":path",
+                ":authority",
+                "content-type",
+                "user-agent",
+                "te"
+            ],
+            "tls {tls}"
+        );
+    }
+}
