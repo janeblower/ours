@@ -53,7 +53,8 @@
 
 | Что | Статус | Где | Оценка |
 |---|---|---|---|
-| `generate ech-keypair`, `tls-keypair`, `vapid-keypair`; `tools synctime`, `networkquality`, `stun`; `rule-set format`, `rule-set merge`, `rule-set upgrade`; `merge` | **нет** | `app/ours/src/cli.rs` | `merge` — противоречит одному файлу; остальное — редко нужно |
+| `generate ech-keypair`, `vapid-keypair`; `tools synctime`, `networkquality`, `stun`; `rule-set format`, `rule-set merge`, `rule-set upgrade`; `merge` | **нет** | `app/ours/src/cli.rs` | `merge` — противоречит одному файлу; остальное — редко нужно |
+| `generate tls-keypair` | **иначе**: ключ ECDSA P-256, где эталон делает RSA 2048; срок и имя сертификата — как у эталона | `app/ours/src/generate.rs` | — |
 | `tools fetch` | **иначе**: только HTTP/1.1, без `http3://` | `app/ours/src/tools.rs` | — |
 | `rule-set convert` | **сверх эталона**: `-t dat --category` — категории `geosite.dat`/`geoip.dat` в `.srs` | `app/ours/src/rule_set.rs` | — |
 | `format` | **иначе**: только пробелы и пустые строки YAML, см. [config-format.md](config-format.md) | `app/ours/src/format.rs` | — |

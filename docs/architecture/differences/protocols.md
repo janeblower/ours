@@ -62,6 +62,7 @@ proxy by it. An intentional difference: the code is `crates/proto/src/decoy.rs`,
 | The decision threshold | **present**: Trojan and AnyTLS — the first read (as in sing-box), VLESS — the first byte of the version or a UUID no user has; the data read before the decision goes to the answer | `modules/protocols/{trojan,vless,anytls}/src/inbound.rs` | — |
 | A wrong password from our own client | **different**: a Trojan client with someone else's password gets `400` as the destination's data, as behind `fallbacks` to a web server; the hint "closed before any reply" remains only for UDP | `modules/system/dispatch/src/lib.rs` (`server_hint`) | — |
 | A transport stream in which the protocol refused | **present**: closed the regular way for the transport: WebSocket close, END_STREAM | `Conn::refuse` | — |
+| Bytes that are not TLS, sent to a TLS inbound | **different**: the connection is closed at the handshake, behind a transport (`ws`, `grpc`, `http`, `httpupgrade`) too; sing-box with a transport keeps it open without answering. Neither answers | `modules/system/tls/src/server.rs`; `tests/e2e/scenarios/trojan/check.sh` (ours only) | — |
 | Without TLS (`vless`, `anytls` over bare TCP) | **different**: the same HTTP answer and FIN; sing-box sends RST | `decoy.rs` | — |
 
 ## A Shadowsocks request that does not open

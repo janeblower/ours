@@ -62,6 +62,7 @@ TLS, но не оказалось их клиентом, как Caddy 2 без �
 | Порог решения | **есть**: Trojan и AnyTLS — первое чтение (как sing-box), VLESS — первый байт версии или UUID, которого нет у пользователей; данные до решения уже прочитаны и достаются ответу | `modules/protocols/{trojan,vless,anytls}/src/inbound.rs` | — |
 | Неверный пароль у своего клиента | **иначе**: клиент Trojan с чужим паролем получает `400` как данные назначения, как за `fallbacks` на веб-сервер; подсказка «closed before any reply» осталась только для UDP | `modules/system/dispatch/src/lib.rs` (`server_hint`) | — |
 | Поток транспорта, в котором отказал протокол | **есть**: закрывается штатно для транспорта: WebSocket close, END_STREAM | `Conn::refuse` | — |
+| Байты не TLS, присланные на вход с TLS | **иначе**: соединение закрывается на рукопожатии, и за транспортом (`ws`, `grpc`, `http`, `httpupgrade`) тоже; sing-box с транспортом держит его открытым, не отвечая. Не отвечает ни тот, ни другой | `modules/system/tls/src/server.rs`; `tests/e2e/scenarios/trojan/check.sh` (только ours) | — |
 | Без TLS (`vless`, `anytls` на голом TCP) | **иначе**: тот же HTTP-ответ и FIN; sing-box шлёт RST | `decoy.rs` | — |
 
 ## Запрос Shadowsocks, который не открывается
