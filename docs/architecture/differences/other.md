@@ -53,7 +53,8 @@ Subscription, remote rule-set, and Adblock list downloads, along with `tools fet
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
-| `generate ech-keypair`, `tls-keypair`, `vapid-keypair`; `tools synctime`, `networkquality`, `stun`; `rule-set format`, `rule-set merge`, `rule-set upgrade`; `merge` | **no** | `app/ours/src/cli.rs` | `merge` — contradicts one file; the rest — rarely needed |
+| `generate ech-keypair`, `vapid-keypair`; `tools synctime`, `networkquality`, `stun`; `rule-set format`, `rule-set merge`, `rule-set upgrade`; `merge` | **no** | `app/ours/src/cli.rs` | `merge` — contradicts one file; the rest — rarely needed |
+| `generate tls-keypair` | **different**: the key is ECDSA P-256, where the reference makes RSA 2048; the certificate's validity and name are the reference's | `app/ours/src/generate.rs` | — |
 | `tools fetch` | **different**: HTTP/1.1 only, without `http3://` | `app/ours/src/tools.rs` | — |
 | `rule-set convert` | **beyond the reference**: `-t dat --category` — the categories of `geosite.dat`/`geoip.dat` into `.srs` | `app/ours/src/rule_set.rs` | — |
 | `format` | **different**: only spaces and empty lines of the YAML, see [config-format.md](config-format.md) | `app/ours/src/format.rs` | — |
