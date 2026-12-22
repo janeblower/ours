@@ -139,13 +139,7 @@ pub fn build(
         return Err("tcp_fast_open is not supported with anytls outbound".to_string());
     }
     let server = &options.server;
-    if server.server.is_empty() {
-        return Err("server is required".to_string());
-    }
-    if server.server_port == 0 {
-        return Err("server_port is required".to_string());
-    }
-    let destination = server.destination();
+    let destination = server.required()?;
     let duration = |value: &ours_codec::types::Duration| {
         u64::try_from(value.as_nanos())
             .ok()

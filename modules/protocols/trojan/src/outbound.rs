@@ -75,13 +75,7 @@ pub fn build(
     }
 
     let server = &options.server;
-    if server.server.is_empty() {
-        return Err("server is required".to_string());
-    }
-    if server.server_port == 0 {
-        return Err("server_port is required".to_string());
-    }
-    let destination = server.destination();
+    let destination = server.required()?;
     let tls = ours_tls_options::Tls::of(cx.services)?.client(&tls_options, &server.server)?;
     // The connection to the server is the dialer's: `detour`, `netns`, bind addresses and
     // `domain_resolver` mean here what they mean for a direct outbound.

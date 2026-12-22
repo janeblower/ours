@@ -81,12 +81,7 @@ pub fn build(
     let tls_block = blocks.get::<ours_tls_options::OutboundTLSOptions>("tls");
     let tls_options = tls_block.ok_or("a `tls` block is required")?;
     let server = &options.server;
-    if server.server.is_empty() {
-        return Err("server is required".to_string());
-    }
-    if server.server_port == 0 {
-        return Err("server_port is required".to_string());
-    }
+    let destination = server.required()?;
     let uuid = protocol::parse_uuid(&options.uuid)?;
     if options.udp_over_stream && !options.udp_relay_mode.is_empty() {
         return Err("udp_over_stream is conflict with udp_relay_mode".to_string());
@@ -97,7 +92,6 @@ pub fn build(
         (false, "quic") => Relay::Quic,
         (false, other) => return Err(format!("unknown udp relay mode: {other}")),
     };
-    let destination = server.destination();
     let quic = ours_quic::tls::Factory::of(cx.services)?;
     // Go's hello sends no early data; rustls' can.
     let tls = match options.zero_rtt_handshake {
