@@ -118,13 +118,8 @@ impl Inbound for AnyTlsInbound {
         sockets: &Handover,
     ) -> io::Result<()> {
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
+        let listener = binding.tcp_server(&format!("inbound/{TYPE}[{}]", self.tag))?;
         if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: tcp server started at {}",
-                self.tag,
-                listener.local_addr()?
-            );
             if self.exposed {
                 ours_proto::decoy::warn_exposed(
                     &format!("inbound/{TYPE}[{}]", self.tag),

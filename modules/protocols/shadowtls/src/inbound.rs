@@ -241,14 +241,7 @@ impl Inbound for ShadowTlsInbound {
         sockets: &Handover,
     ) -> io::Result<()> {
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
-        if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: tcp server started at {}",
-                self.settings.tag,
-                listener.local_addr()?
-            );
-        }
+        let listener = binding.tcp_server(&format!("inbound/{TYPE}[{}]", self.settings.tag))?;
         binding.keep();
         self.tasks.spawn(accept(
             listener,

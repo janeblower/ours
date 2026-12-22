@@ -120,19 +120,15 @@ impl Inbound for MtprotoInbound {
         sockets: &Handover,
     ) -> io::Result<()> {
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
-        if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: tcp server started at {}",
-                self.tag,
-                listener.local_addr()?
+        let listener = binding.tcp_server(&format!("inbound/{TYPE}[{}]", self.tag))?;
+        if shard.index == 0
+            && self.fallbacks.is_none()
+            && !self.listen.ip().to_canonical().is_loopback()
+        {
+            warn!(
+                "inbound/{TYPE}[{}]: no `fallbacks`: a probe's TLS handshake is cut off rather than answered by a real site; point `fallbacks` at the site the clients' secrets name",
+                self.tag
             );
-            if self.fallbacks.is_none() && !self.listen.ip().to_canonical().is_loopback() {
-                warn!(
-                    "inbound/{TYPE}[{}]: no `fallbacks`: a probe's TLS handshake is cut off rather than answered by a real site; point `fallbacks` at the site the clients' secrets name",
-                    self.tag
-                );
-            }
         }
         let shared = Shared {
             tag: Arc::clone(&self.tag),

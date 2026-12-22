@@ -15,7 +15,6 @@ use ours_api::{BoxFuture, Dispatch, Inbound, ShardInfo, SocketIdentity, Stream};
 use ours_net_sys::SocketOptions;
 use ours_runtime::listen::{self, Binding, Tasks};
 use tokio::net::TcpListener;
-use tracing::info;
 
 use crate::http::auth::Authenticator;
 use crate::http::server::{Kind, Server, Socks};
@@ -121,14 +120,9 @@ impl Inbound for HttpInbound {
         sockets: &Handover,
     ) -> io::Result<()> {
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
+        let listener =
+            binding.tcp_server(&format!("inbound/{}[{}]", self.kind.type_name(), self.tag))?;
         if shard.index == 0 {
-            info!(
-                "inbound/{}[{}]: tcp server started at {}",
-                self.kind.type_name(),
-                self.tag,
-                listener.local_addr()?
-            );
             self.warn_if_open(self.users.load().required());
             if let Some(tls) = &self.tls {
                 Arc::clone(tls).watch();
