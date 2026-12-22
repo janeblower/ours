@@ -441,6 +441,8 @@ pub struct TlsStream<S> {
     write_closed: bool,
     verified: bool,
     kernel: Option<Kernel<S>>,
+    /// Turns the server's tickets into ones to resume with.
+    resumption: Option<crate::session::Resumption>,
 }
 
 /// The directions the kernel (kTLS) encrypts or decrypts, and how to reach it through the
@@ -489,6 +491,7 @@ impl<S> TlsStream<S> {
             write_closed: false,
             verified: done.verified,
             kernel: None,
+            resumption: done.resumption,
         }
     }
 
@@ -509,6 +512,7 @@ impl<S> TlsStream<S> {
             max_plaintext: MAX_PLAINTEXT,
             peer_limit: false,
             verified: true,
+            resumption: None,
         };
         let end = unfinished.len();
         let mut stream = TlsStream::new(
@@ -627,8 +631,8 @@ impl<S> TlsStream<S> {
         !self.batch.is_empty() || self.written < self.outgoing.len()
     }
 
-    /// Handles the messages the server sent after the handshake: tickets are dropped, a
-    /// KeyUpdate moves the read keys on and, if asked, answers with one of its own.
+    /// Handles the messages the server sent after the handshake: tickets are kept to resume
+    /// with, a KeyUpdate moves the read keys on and, if asked, answers with one of its own.
     fn post_handshake(&mut self) -> io::Result<()> {
         while self.messages.len() >= 4 {
             let length = (usize::from(self.messages[1]) << 16)
@@ -647,7 +651,13 @@ impl<S> TlsStream<S> {
             }
             let requested = self.messages.get(4).copied();
             match kind {
-                NEW_SESSION_TICKET => {}
+                NEW_SESSION_TICKET => {
+                    if let Some(resumption) = &self.resumption {
+                        resumption
+                            .ticket(&self.messages[4..4 + length])
+                            .map_err(|_| protocol("malformed session ticket"))?;
+                    }
+                }
                 KEY_UPDATE => {
                     if requested.is_none_or(|value| value > 1) {
                         return Err(protocol("malformed key update"));
@@ -1484,6 +1494,7 @@ mod tests {
             max_plaintext,
             peer_limit,
             verified: true,
+            resumption: None,
         }
     }
 

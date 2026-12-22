@@ -218,7 +218,7 @@ impl Client {
     ) -> Client {
         let hello = Hello::for_quic(config.preset, sni, &config.alpn, transport_parameters);
         Client {
-            handshake: Handshake::new(hello, server_name, None),
+            handshake: Handshake::new(hello, server_name, None, None),
             config,
         }
     }
@@ -337,6 +337,7 @@ pub(super) mod tests {
             reality: None,
             session_id: None,
             fragment: Default::default(),
+            sessions: None,
         })
     }
 

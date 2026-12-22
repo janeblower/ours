@@ -39,6 +39,8 @@ mod record;
 mod schedule;
 #[cfg(feature = "implementation")]
 mod server;
+#[cfg(feature = "implementation")]
+mod session;
 
 #[cfg(feature = "implementation")]
 pub mod fragment;
@@ -72,6 +74,8 @@ pub use record::{Keys, MAX_PLAINTEXT};
 pub use schedule::Suite;
 #[cfg(feature = "implementation")]
 pub use server::{Accepted, Dial, RealityServer, Site};
+#[cfg(feature = "implementation")]
+pub use session::Sessions;
 
 mod stub;
 #[cfg(not(feature = "implementation"))]

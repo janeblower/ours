@@ -15,8 +15,9 @@ a client without a fingerprint) is rustls in `ours-mod-tls`.
   Firefox 148 (as in Xray's uTLS: the X25519 key is half of the hybrid one), Edge 85, Safari 26.3 (as in Xray's uTLS), iOS 14,
   QQ 11.1; `randomized` — Chrome 133 or 131, once per process (`preset`/`by_name`).
   360 7.5 and Android 11 OkHttp — TLS 1.2 only, which this client does not speak.
-- `handshake` — the client side of a full TLS 1.3 handshake (RFC 8446) with HRR; without PSK and
-  early data; a server with an older version is an error. `connect`,
+- `handshake` — the client side of a TLS 1.3 handshake (RFC 8446) with HRR, resuming with a
+  ticket of `session` (PSK with (EC)DHE) when it has one; without early data; a server with an
+  older version is an error. `connect`,
   `Config`, `RealityClient`.
 - `reality`, `server` — Xray's REALITY, as in sing-box 1.14.4: the client hides the version, the time and the
   short ID in the session ID (AES-256-GCM under an X25519 key, the whole ClientHello is the AAD); the server

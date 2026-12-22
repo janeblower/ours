@@ -95,6 +95,8 @@ pub struct Hello {
     ech: Option<GreaseEch>,
     /// QUIC's transport parameters: a hello QUIC carries, whose session ID is empty.
     quic: Option<Vec<u8>>,
+    /// The ticket to resume with: its identity, obfuscated age and binder, last of all.
+    pub psk: Option<(Vec<u8>, u32, Vec<u8>)>,
 }
 
 impl Hello {
@@ -172,6 +174,7 @@ impl Hello {
             cookie: None,
             ech,
             quic: None,
+            psk: None,
         }
     }
 
@@ -310,9 +313,19 @@ impl Hello {
             }
         });
         body.u8_prefixed(&[0]);
+        let mut psk = Vec::new();
+        if let Some((identity, age, binder)) = &self.psk {
+            extension(&mut psk, 0x0029, |w| {
+                w.prefixed(2, |w| {
+                    w.u16_prefixed(identity);
+                    w.slice(&age.to_be_bytes());
+                });
+                w.prefixed(2, |w| w.u8_prefixed(binder));
+            });
+        }
         if padding {
-            // BoringSSL pads hellos of 256 to 511 bytes up to 512.
-            let unpadded = 4 + body.bytes.len() + 2 + extensions.len();
+            // BoringSSL pads hellos of 256 to 511 bytes up to 512, pre_shared_key counted.
+            let unpadded = 4 + body.bytes.len() + 2 + extensions.len() + psk.len();
             if unpadded > 0xff && unpadded < 0x200 {
                 let length = match 0x200 - unpadded {
                     length if length >= 5 => length - 4,
@@ -321,10 +334,27 @@ impl Hello {
                 extension(&mut extensions, 0x0015, |w| w.slice(&vec![0; length]));
             }
         }
+        extensions.extend_from_slice(&psk);
         handshake(CLIENT_HELLO, |w| {
             w.slice(&body.bytes);
             w.u16_prefixed(&extensions);
         })
+    }
+
+    /// Whether the preset offers psk_key_exchange_modes, without which a server resumes nothing
+    /// (RFC 8446, section 4.2.9).
+    pub fn resumes(&self) -> bool {
+        self.preset
+            .extensions
+            .iter()
+            .any(|ext| matches!(ext, Ext::PskModes))
+    }
+
+    /// The length of the binders list that ends the hello, which binders do not cover.
+    pub fn binders_len(&self) -> usize {
+        self.psk
+            .as_ref()
+            .map_or(0, |(_, _, binder)| 2 + 1 + binder.len())
     }
 
     fn write(&self, out: &mut Vec<u8>, ext: &Ext) {

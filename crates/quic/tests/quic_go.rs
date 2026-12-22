@@ -372,6 +372,7 @@ async fn ours() -> Flight {
         reality: None,
         session_id: None,
         fragment: Default::default(),
+        sessions: None,
     });
     let client = ours_quic::go::client_config(config, true, transport);
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();

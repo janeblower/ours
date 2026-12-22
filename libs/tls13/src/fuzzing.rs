@@ -120,6 +120,7 @@ fn client(short_id: [u8; 8]) -> Config {
         }),
         session_id: None,
         fragment: Default::default(),
+        sessions: None,
     }
 }
 
@@ -568,6 +569,7 @@ fn chunked_stream(suite: usize, wire: &[u8], chunks: &[usize]) -> TlsStream<Chun
         max_plaintext: record::MAX_PLAINTEXT,
         peer_limit: false,
         verified: true,
+        resumption: None,
     };
     let io = Chunked {
         data: wire.to_vec(),

@@ -1,6 +1,7 @@
-//! The client side of a full TLS 1.3 handshake (RFC 8446), with a HelloRetryRequest when the
-//! server asks for one; no PSK, no early data. Only TLS 1.3: a server that picks an older
-//! version is an error.
+//! The client side of a TLS 1.3 handshake (RFC 8446), with a HelloRetryRequest when the server
+//! asks for one, resuming with a ticket the server gave when there is one (PSK with (EC)DHE, as
+//! browsers resume); no early data. Only TLS 1.3: a server that picks an older version is an
+//! error.
 
 use std::collections::VecDeque;
 use std::io::{self, Read};
@@ -19,6 +20,7 @@ use super::kx::{self, X25519};
 use super::reality;
 use super::record::{self, ALERT, APPLICATION_DATA, CHANGE_CIPHER_SPEC, HANDSHAKE, Keys};
 use super::schedule::{Hash, Suite, Transcript};
+use super::session::{Resumption, Sessions, Ticket};
 use crate::verify::ServerVerifier;
 
 pub mod quic;
@@ -94,6 +96,18 @@ pub struct Config {
     pub reality: Option<RealityClient>,
     pub session_id: Option<SessionId>,
     pub fragment: crate::fragment::Options,
+    /// The tickets to resume with and to keep; none for REALITY and a hello whose session ID
+    /// the protocol fills, which a resumed handshake would not prove.
+    pub sessions: Option<Arc<Sessions>>,
+}
+
+impl Config {
+    /// The tickets this hello may resume with and keep.
+    fn sessions(&self, hello: &Hello) -> Option<&Arc<Sessions>> {
+        (self.reality.is_none() && self.session_id.is_none() && hello.resumes())
+            .then_some(self.sessions.as_ref())
+            .flatten()
+    }
 }
 
 /// Fills the session ID of a ClientHello, given the hello as a handshake message with a
@@ -161,6 +175,7 @@ pub struct Done {
     pub peer_limit: bool,
     /// False when REALITY was asked for and the server is not one.
     pub verified: bool,
+    pub(crate) resumption: Option<Resumption>,
 }
 
 /// Seals who the client is into the session ID, by the key REALITY derives from the X25519
@@ -209,7 +224,10 @@ async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
         let unsealed = hello.encode();
         seal(&unsealed, &mut hello.session_id);
     }
-    let mut handshake = Handshake::new(hello, server_name.clone(), reality_auth);
+    let ticket = config
+        .sessions(&hello)
+        .and_then(|sessions| sessions.take(&server_name.to_str()));
+    let mut handshake = Handshake::new(hello, server_name.clone(), reality_auth, ticket);
     let mut read: Option<Keys> = None;
     let mut sent_hello = false;
     let mut sent_change_cipher_spec = false;
@@ -260,6 +278,7 @@ async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
                 max_plaintext: extensions.max_plaintext,
                 peer_limit: extensions.record_size_limit.is_some(),
                 verified: handshake.verified,
+                resumption: handshake.resumption.take(),
             });
         }
         let (header, mut payload) = read_record(io, incoming).await?;
@@ -342,14 +361,22 @@ struct Handshake {
     server_hello: Vec<u8>,
     /// False when REALITY was asked for and the server is not one.
     verified: bool,
+    /// The ticket offered, and its PSK once the server took it.
+    ticket: Option<Ticket>,
+    psk: Option<Vec<u8>>,
+    resumption: Option<Resumption>,
 }
 
 impl Handshake {
     fn new(
-        hello: Hello,
+        mut hello: Hello,
         server_name: ServerName<'static>,
         reality_auth: Option<[u8; 32]>,
+        ticket: Option<Ticket>,
     ) -> Handshake {
+        if let Some(ticket) = &ticket {
+            offer(&mut hello, ticket, None);
+        }
         let first = hello.encode();
         let mut transcript = Transcript::new();
         transcript.add(&first);
@@ -372,6 +399,9 @@ impl Handshake {
             output: VecDeque::from([Output::Data(first)]),
             server_hello: Vec::new(),
             verified: true,
+            ticket,
+            psk: None,
+            resumption: None,
         }
     }
 
@@ -442,6 +472,14 @@ impl Handshake {
             self.hello
                 .retry(server_hello.selected_group, server_hello.cookie)
                 .map_err(|error| fail(Alert::IllegalParameter, error))?;
+            // RFC 8446, section 4.1.4: a ticket of another hash is left out.
+            match self.ticket.take() {
+                Some(kept) if kept.suite.hash == suite.hash => {
+                    offer(&mut self.hello, &kept, Some(&self.transcript));
+                    self.ticket = Some(kept);
+                }
+                _ => self.hello.psk = None,
+            }
             let second = self.hello.encode();
             self.transcript.add(&second);
             self.sent_hello.clone_from(&second);
@@ -454,6 +492,16 @@ impl Handshake {
                 "server changed cipher suite after a HelloRetryRequest",
             ));
         }
+        self.psk = match (server_hello.psk, &self.ticket) {
+            (None, _) => None,
+            (Some(0), Some(ticket)) if ticket.suite.hash == suite.hash => Some(ticket.psk.clone()),
+            _ => {
+                return Err(fail(
+                    Alert::IllegalParameter,
+                    "server selected a PSK it was not offered",
+                ));
+            }
+        };
         let shared = agree(&mut self.hello, server_hello.share)?;
         if !self.retried {
             self.transcript.start(suite.hash);
@@ -462,8 +510,12 @@ impl Handshake {
         self.server_hello = message;
         self.suite = Some(suite);
 
-        let (handshake_secret, client, server) =
-            handshake_secrets(suite.hash, &shared, &self.transcript.current());
+        let (handshake_secret, client, server) = handshake_secrets(
+            suite.hash,
+            self.psk.as_deref(),
+            &shared,
+            &self.transcript.current(),
+        );
         self.output.push_back(Output::Keys(quic::Secrets {
             suite,
             client: client.clone(),
@@ -477,7 +529,11 @@ impl Handshake {
     fn encrypted_extensions(&mut self, message: Vec<u8>) -> Result<(), Failure> {
         self.extensions = Some(EncryptedExtensions::parse(&message, &self.hello)?);
         self.transcript.add(&message);
-        self.expect = Expect::Certificate;
+        // A resumed handshake proves the server by the ticket: no certificate follows.
+        self.expect = match self.psk {
+            Some(_) => Expect::Finished,
+            None => Expect::Certificate,
+        };
         Ok(())
     }
 
@@ -548,14 +604,27 @@ impl Handshake {
             .extensions
             .as_ref()
             .and_then(|e| e.application_settings);
-        for message in client_flight(
+        let flight = client_flight(
             config,
             &mut self.transcript,
             settings,
             self.requested.take().as_ref(),
             suite,
             &client_secret,
-        )? {
+        )?;
+        self.resumption = config.sessions(&self.hello).map(|sessions| {
+            let mut through = self.transcript.clone();
+            through.add(flight.last().expect("the client's Finished"));
+            Resumption {
+                sessions: Arc::clone(sessions),
+                server: self.server_name.to_str().into_owned(),
+                suite,
+                secret: suite
+                    .hash
+                    .derive_secret(&master, "res master", &through.current()),
+            }
+        });
+        for message in flight {
             self.output.push_back(Output::Data(message));
         }
         self.output.push_back(Output::Keys(quic::Secrets {
@@ -565,6 +634,33 @@ impl Handshake {
         }));
         self.expect = Expect::Done;
         Ok(())
+    }
+}
+
+/// Offers `ticket` in `hello`, its binder over the hello so far after `before`, the transcript
+/// of a HelloRetryRequest.
+fn offer(hello: &mut Hello, ticket: &Ticket, before: Option<&Transcript>) {
+    let hash = ticket.suite.hash;
+    hello.psk = Some((
+        ticket.identity.clone(),
+        ticket.obfuscated_age(),
+        vec![0; hash.len()],
+    ));
+    let encoded = hello.encode();
+    let truncated = &encoded[..encoded.len() - hello.binders_len()];
+    let transcript = match before {
+        Some(before) => {
+            let mut through = before.clone();
+            through.add(truncated);
+            through.current()
+        }
+        None => hash.hash(truncated),
+    };
+    let early = hash.extract(&[], &ticket.psk);
+    let binder_key = hash.derive_secret(&early, "res binder", &hash.hash(&[]));
+    let key = hash.expand_label(&binder_key, "finished", &[], hash.len());
+    if let Some((_, _, binder)) = &mut hello.psk {
+        *binder = hash.hmac_sign(&key, &transcript);
     }
 }
 
@@ -693,8 +789,14 @@ fn agree(hello: &mut Hello, share: Option<(u16, Vec<u8>)>) -> Result<Vec<u8>, Fa
 pub(crate) type Stage = (Zeroizing<Vec<u8>>, Vec<u8>, Vec<u8>);
 
 /// The handshake secret and the client's and server's handshake traffic secrets.
-pub(crate) fn handshake_secrets(hash: Hash, shared: &[u8], transcript: &[u8]) -> Stage {
-    let early = hash.extract(&[], &vec![0; hash.len()]);
+pub(crate) fn handshake_secrets(
+    hash: Hash,
+    psk: Option<&[u8]>,
+    shared: &[u8],
+    transcript: &[u8],
+) -> Stage {
+    let zeros = vec![0; hash.len()];
+    let early = hash.extract(&[], psk.unwrap_or(&zeros));
     let derived = hash.derive_secret(&early, "derived", &hash.hash(&[]));
     let handshake_secret = Zeroizing::new(hash.extract(&derived, shared));
     let client = hash.derive_secret(&handshake_secret, "c hs traffic", transcript);
@@ -832,6 +934,8 @@ struct ServerHello {
     share: Option<(u16, Vec<u8>)>,
     selected_group: Option<u16>,
     cookie: Option<Vec<u8>>,
+    /// The index of the PSK the server took.
+    psk: Option<u16>,
 }
 
 impl ServerHello {
@@ -859,6 +963,7 @@ impl ServerHello {
             share: None,
             selected_group: None,
             cookie: None,
+            psk: None,
         };
         if r.is_empty() {
             hello.version = Some(legacy);
@@ -876,6 +981,7 @@ impl ServerHello {
                     hello.share = Some((group, body.u16_prefixed()?.to_vec()));
                 }
                 0x002c => hello.cookie = Some(body.u16_prefixed()?.to_vec()),
+                0x0029 if !retry => hello.psk = Some(body.u16()?),
                 _ => {}
             }
         }
@@ -1246,7 +1352,7 @@ mod tests {
                     false => Hello::new(&presets::CHROME, None, &[]),
                     true => Hello::for_quic(&quic::CHROME, None, &[], Vec::new()),
                 };
-                let mut handshake = Handshake::new(hello, name.clone(), None);
+                let mut handshake = Handshake::new(hello, name.clone(), None, None);
                 let first = retry_request(&handshake.hello, 0x1301);
                 handshake.read(&config, &first).ok().unwrap();
                 let second = retry_request(&handshake.hello, cipher);
