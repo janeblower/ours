@@ -567,7 +567,6 @@ fn chunked_stream(suite: usize, wire: &[u8], chunks: &[usize]) -> TlsStream<Chun
         alpn: None,
         max_plaintext: record::MAX_PLAINTEXT,
         peer_limit: false,
-        pending: Vec::new(),
         verified: true,
     };
     let io = Chunked {

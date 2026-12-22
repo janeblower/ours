@@ -3,26 +3,16 @@
 //! hello, an empty session ID and no ChangeCipherSpec. [`CHROME`] is the hello Chrome sends over
 //! QUIC, as sing-box 1.14.4's ChromeParrot builds it, [`GO`] the one quic-go sends.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use rustls::pki_types::{CertificateDer, ServerName};
 
-use super::{
-    Alert, CERTIFICATE_REQUEST, CertificateRequest, Config, ENCRYPTED_EXTENSIONS, Failure,
-    RETRY_RANDOM, ServerHello, agree, application_secrets, check_certificate_verify,
-    check_finished, chosen_suite, client_flight, fail, handshake_secrets, server_certificate,
-    take_message,
-};
-use crate::codec::Reader;
+use super::{Config, Expect, Failure, Handshake, Output};
 use crate::hello::Ext::*;
 use crate::hello::{Hello, Preset};
 use crate::kx::{SECP256R1, SECP384R1, X25519, X25519MLKEM768};
-use crate::schedule::{Suite, Transcript};
+use crate::schedule::Suite;
 
-const NEW_SESSION_TICKET: u8 = 4;
-const NO_APPLICATION_PROTOCOL: u8 = 120;
-const MISSING_EXTENSION: u8 = 109;
 const INTERNAL_ERROR: u8 = 80;
 
 /// Trust anchor IDs Chrome asks for, in binary relative OID form and sorted, as Chrome sends
@@ -211,40 +201,10 @@ impl Secrets {
     }
 }
 
-enum Output {
-    Data(Vec<u8>),
-    Keys(Secrets),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Expect {
-    ServerHello,
-    EncryptedExtensions,
-    Certificate,
-    CertificateVerify,
-    Finished,
-    Done,
-}
-
 /// A client handshake fed with the server's CRYPTO data and drained of its own.
 pub struct Client {
     config: Arc<Config>,
-    server_name: ServerName<'static>,
-    hello: Hello,
-    transcript: Transcript,
-    messages: Vec<u8>,
-    expect: Expect,
-    suite: Option<Suite>,
-    retried: bool,
-    handshake: Option<super::Stage>,
-    requested: Option<CertificateRequest>,
-    chain: Vec<CertificateDer<'static>>,
-    output: VecDeque<Output>,
-    alpn: Option<Vec<u8>>,
-    application_settings: Option<u16>,
-    transport_parameters: Option<Vec<u8>>,
-    exporter: Option<Vec<u8>>,
-    failed: Option<Error>,
+    handshake: Handshake,
 }
 
 impl Client {
@@ -257,74 +217,43 @@ impl Client {
         transport_parameters: Vec<u8>,
     ) -> Client {
         let hello = Hello::for_quic(config.preset, sni, &config.alpn, transport_parameters);
-        let mut transcript = Transcript::new();
-        let first = hello.encode();
-        transcript.add(&first);
         Client {
+            handshake: Handshake::new(hello, server_name, None),
             config,
-            server_name,
-            hello,
-            transcript,
-            messages: Vec::new(),
-            expect: Expect::ServerHello,
-            suite: None,
-            retried: false,
-            handshake: None,
-            requested: None,
-            chain: Vec::new(),
-            output: VecDeque::from([Output::Data(first)]),
-            alpn: None,
-            application_settings: None,
-            transport_parameters: None,
-            exporter: None,
-            failed: None,
         }
     }
 
     pub fn is_handshaking(&self) -> bool {
-        self.expect != Expect::Done
+        self.handshake.expect != Expect::Done
     }
 
     /// The protocol ALPN agreed on, once the server's EncryptedExtensions are in.
     pub fn alpn(&self) -> Option<&[u8]> {
-        self.alpn.as_deref()
+        self.handshake.extensions.as_ref()?.alpn.as_deref()
     }
 
     /// The server's transport parameters, once its EncryptedExtensions are in.
     pub fn transport_parameters(&self) -> Option<&[u8]> {
-        self.transport_parameters.as_deref()
+        (self.handshake.extensions.as_ref()?.transport_parameters).as_deref()
     }
 
     /// The server's certificate chain, once verified.
     pub fn peer_certificates(&self) -> &[CertificateDer<'static>] {
-        &self.chain
+        &self.handshake.chain
     }
 
     /// Takes CRYPTO data of the level the handshake is at. True when the server's
     /// EncryptedExtensions came with it.
     pub fn read(&mut self, data: &[u8]) -> Result<bool, Error> {
-        if let Some(error) = &self.failed {
-            return Err(error.clone());
-        }
-        self.messages.extend_from_slice(data);
-        let before = self.expect;
-        let result = (|| -> Result<(), Error> {
-            while let Some(message) = take_message(&mut self.messages)? {
-                self.process(message)?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            self.failed = Some(error.clone());
-            return Err(error);
-        }
-        Ok(before == Expect::EncryptedExtensions && self.expect != before)
+        let before = self.handshake.expect;
+        self.handshake.read(&self.config, data)?;
+        Ok(before == Expect::EncryptedExtensions && self.handshake.expect != before)
     }
 
     /// Appends what the client has to send at its current level to `out`. Secrets returned are
     /// those of the next level, which what follows is sent at.
     pub fn write(&mut self, out: &mut Vec<u8>) -> Option<Secrets> {
-        while let Some(output) = self.output.pop_front() {
+        while let Some(output) = self.handshake.output.pop_front() {
             match output {
                 Output::Data(data) => out.extend_from_slice(&data),
                 Output::Keys(secrets) => return Some(secrets),
@@ -336,7 +265,7 @@ impl Client {
     /// Fills `out` by RFC 8446's TLS-Exporter: false before the handshake is over or for more
     /// than HKDF can give.
     pub fn export(&self, out: &mut [u8], label: &[u8], context: &[u8]) -> bool {
-        let (Some(secret), Some(suite)) = (&self.exporter, self.suite) else {
+        let (Some(secret), Some(suite)) = (&self.handshake.exporter, self.handshake.suite) else {
             return false;
         };
         let hash = suite.hash;
@@ -352,189 +281,10 @@ impl Client {
         ));
         true
     }
-
-    fn process(&mut self, message: Vec<u8>) -> Result<(), Error> {
-        match self.expect {
-            Expect::ServerHello => self.server_hello(message),
-            Expect::EncryptedExtensions => self.encrypted_extensions(message),
-            Expect::Certificate => self.certificate(message),
-            Expect::CertificateVerify => self.certificate_verify(message),
-            Expect::Finished => self.finished(message),
-            Expect::Done if message[0] == NEW_SESSION_TICKET => Ok(()),
-            Expect::Done => Err(fail(
-                Alert::UnexpectedMessage,
-                "unexpected handshake message after the handshake",
-            )
-            .into()),
-        }
-    }
-
-    fn server_hello(&mut self, message: Vec<u8>) -> Result<(), Error> {
-        let server_hello = ServerHello::parse(&message)?;
-        let suite = chosen_suite(&server_hello, &self.hello)?;
-        if self.retried && self.suite.is_some_and(|retried| retried.id != suite.id) {
-            return Err(fail(
-                Alert::IllegalParameter,
-                "server changed cipher suite after a HelloRetryRequest",
-            )
-            .into());
-        }
-        if server_hello.random == RETRY_RANDOM {
-            if self.retried {
-                return Err(fail(
-                    Alert::UnexpectedMessage,
-                    "server sent two HelloRetryRequest messages",
-                )
-                .into());
-            }
-            if server_hello.selected_group.is_none() && server_hello.cookie.is_none() {
-                return Err(fail(
-                    Alert::IllegalParameter,
-                    "server sent an unnecessary HelloRetryRequest message",
-                )
-                .into());
-            }
-            self.retried = true;
-            self.suite = Some(suite);
-            self.transcript.start(suite.hash);
-            self.transcript.restart_with_message_hash();
-            self.transcript.add(&message);
-            self.hello
-                .retry(server_hello.selected_group, server_hello.cookie)
-                .map_err(|error| fail(Alert::IllegalParameter, error))?;
-            let second = self.hello.encode();
-            self.transcript.add(&second);
-            self.output.push_back(Output::Data(second));
-            return Ok(());
-        }
-        let shared = agree(&mut self.hello, server_hello.share)?;
-        if !self.retried {
-            self.transcript.start(suite.hash);
-        }
-        self.transcript.add(&message);
-        self.suite = Some(suite);
-
-        let (handshake_secret, client, server) =
-            handshake_secrets(suite.hash, &shared, &self.transcript.current());
-        self.output.push_back(Output::Keys(Secrets {
-            suite,
-            client: client.clone(),
-            server: server.clone(),
-        }));
-        self.handshake = Some((handshake_secret, client, server));
-        self.expect = Expect::EncryptedExtensions;
-        Ok(())
-    }
-
-    fn encrypted_extensions(&mut self, message: Vec<u8>) -> Result<(), Error> {
-        if message[0] != ENCRYPTED_EXTENSIONS {
-            return Err(fail(Alert::UnexpectedMessage, "expected encrypted extensions").into());
-        }
-        let mut r = Reader::new(&message[4..]);
-        let mut extensions = Reader::new(r.u16_prefixed().map_err(Failure::from)?);
-        while !extensions.is_empty() {
-            let kind = extensions.u16().map_err(Failure::from)?;
-            let body = extensions.u16_prefixed().map_err(Failure::from)?;
-            match kind {
-                0x0010 => {
-                    let mut body = Reader::new(body);
-                    let mut list = Reader::new(body.u16_prefixed().map_err(Failure::from)?);
-                    let protocol = list.u8_prefixed().map_err(Failure::from)?.to_vec();
-                    if !list.is_empty() || !self.hello.alpn().contains(&protocol) {
-                        return Err(fail(
-                            Alert::IllegalParameter,
-                            "server selected unadvertised ALPN protocol",
-                        )
-                        .into());
-                    }
-                    self.alpn = Some(protocol);
-                }
-                0x0039 => self.transport_parameters = Some(body.to_vec()),
-                17513 | 17613 => self.application_settings = Some(kind),
-                _ => {}
-            }
-        }
-        if self.alpn.is_none() && !self.hello.alpn().is_empty() {
-            return Err(Error {
-                alert: NO_APPLICATION_PROTOCOL,
-                message: "server selected no ALPN protocol".to_string(),
-            });
-        }
-        if self.transport_parameters.is_none() {
-            return Err(Error {
-                alert: MISSING_EXTENSION,
-                message: "server sent no QUIC transport parameters".to_string(),
-            });
-        }
-        self.transcript.add(&message);
-        self.expect = Expect::Certificate;
-        Ok(())
-    }
-
-    fn certificate(&mut self, message: Vec<u8>) -> Result<(), Error> {
-        if message[0] == CERTIFICATE_REQUEST && self.requested.is_none() {
-            self.requested = Some(CertificateRequest::parse(&message)?);
-            self.transcript.add(&message);
-            return Ok(());
-        }
-        let chain = server_certificate(&message, &self.hello)?;
-        self.transcript.add(&message);
-        let (end_entity, intermediates) = chain
-            .chain
-            .split_first()
-            .ok_or_else(|| fail(Alert::DecodeError, "server sent no certificate"))?;
-        (self
-            .config
-            .verifier
-            .verify(end_entity, intermediates, &self.server_name, &chain.ocsp))
-        .map_err(|error| fail(Alert::BadCertificate, error.to_string()))?;
-        self.chain = chain.chain;
-        self.expect = Expect::CertificateVerify;
-        Ok(())
-    }
-
-    fn certificate_verify(&mut self, message: Vec<u8>) -> Result<(), Error> {
-        let transcript = self.transcript.current();
-        check_certificate_verify(&self.config.verifier, &self.chain[0], &message, &transcript)?;
-        self.transcript.add(&message);
-        self.expect = Expect::Finished;
-        Ok(())
-    }
-
-    fn finished(&mut self, message: Vec<u8>) -> Result<(), Error> {
-        let suite = self.suite.expect("suite chosen");
-        let (handshake_secret, client_secret, server_secret) =
-            self.handshake.take().expect("handshake secrets");
-        check_finished(suite, &server_secret, &self.transcript.current(), &message)?;
-        self.transcript.add(&message);
-
-        let hash = suite.hash;
-        let server_finished = self.transcript.current();
-        let (master, client, server) =
-            application_secrets(hash, &handshake_secret, &server_finished);
-        self.exporter = Some(hash.derive_secret(&master, "exp master", &server_finished));
-
-        let flight = client_flight(
-            &self.config,
-            &mut self.transcript,
-            self.application_settings,
-            self.requested.take().as_ref(),
-            suite,
-            &client_secret,
-        )?;
-        self.output.push_back(Output::Data(flight.concat()));
-        self.output.push_back(Output::Keys(Secrets {
-            suite,
-            client,
-            server,
-        }));
-        self.expect = Expect::Done;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::Path;
 
     use rustls::client::WebPkiServerVerifier;
@@ -544,9 +294,10 @@ mod tests {
 
     use super::*;
     use crate::codec::Reader;
+    use crate::handshake::Alert;
     use crate::verify::{Roots, ServerVerifier};
 
-    fn data(name: &str) -> Vec<u8> {
+    pub(crate) fn data(name: &str) -> Vec<u8> {
         std::fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../modules/system/tls/tests/data")
@@ -555,7 +306,11 @@ mod tests {
         .unwrap()
     }
 
-    fn config(alpn: &[&[u8]]) -> Arc<Config> {
+    pub(crate) fn config(alpn: &[&[u8]]) -> Arc<Config> {
+        preset_config(&CHROME, alpn)
+    }
+
+    pub(crate) fn preset_config(preset: &'static Preset, alpn: &[&[u8]]) -> Arc<Config> {
         let provider = Arc::new(crate::ring_provider());
         let mut roots = rustls::RootCertStore::empty();
         roots
@@ -575,7 +330,7 @@ mod tests {
             clock: Default::default(),
         });
         Arc::new(Config {
-            preset: &CHROME,
+            preset,
             alpn: alpn.iter().map(|protocol| protocol.to_vec()).collect(),
             verifier,
             identity: None,
@@ -699,6 +454,13 @@ mod tests {
         assert_eq!(
             error.alert,
             Alert::BadCertificate as u8,
+            "{}",
+            error.message
+        );
+        assert!(
+            error
+                .message
+                .starts_with("invalid peer certificate: not valid for name example.org: it is for"),
             "{}",
             error.message
         );

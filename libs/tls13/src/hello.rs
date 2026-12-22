@@ -188,9 +188,13 @@ impl Hello {
         hello
     }
 
+    pub fn is_quic(&self) -> bool {
+        self.quic.is_some()
+    }
+
     /// The session ID the server is to echo.
     pub fn sent_session_id(&self) -> &[u8] {
-        if self.quic.is_some() {
+        if self.is_quic() {
             &[]
         } else {
             &self.session_id

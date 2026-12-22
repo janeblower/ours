@@ -727,7 +727,6 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
         alpn: None,
         max_plaintext: MAX_PLAINTEXT,
         peer_limit: false,
-        pending: Vec::new(),
         verified: true,
     };
     Ok(TlsStream::new(client, incoming, done))

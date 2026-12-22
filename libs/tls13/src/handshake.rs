@@ -2,6 +2,7 @@
 //! server asks for one; no PSK, no early data. Only TLS 1.3: a server that picks an older
 //! version is an error.
 
+use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -23,6 +24,7 @@ use crate::verify::ServerVerifier;
 pub mod quic;
 
 const SERVER_HELLO: u8 = 2;
+const NEW_SESSION_TICKET: u8 = 4;
 const ENCRYPTED_EXTENSIONS: u8 = 8;
 const CERTIFICATE: u8 = 11;
 const CERTIFICATE_REQUEST: u8 = 13;
@@ -46,9 +48,12 @@ pub enum Alert {
     DecodeError = 50,
     DecryptError = 51,
     ProtocolVersion = 70,
+    MissingExtension = 109,
     UnsupportedExtension = 110,
+    NoApplicationProtocol = 120,
 }
 
+#[derive(Clone)]
 pub struct Failure {
     alert: Option<Alert>,
     message: String,
@@ -117,10 +122,15 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> io::Result<TlsStream<S>> {
     let mut incoming = Incoming::default();
     let mut write_keys = None;
-    let mut state = State::new(config, sni);
-    match state
-        .run(config, &mut io, &mut incoming, server_name, &mut write_keys)
-        .await
+    match drive(
+        config,
+        &mut io,
+        &mut incoming,
+        sni,
+        server_name,
+        &mut write_keys,
+    )
+    .await
     {
         Ok(done) => Ok(TlsStream::new(io, incoming, done)),
         Err(failure) => {
@@ -149,171 +159,333 @@ pub struct Done {
     pub max_plaintext: usize,
     /// Whether that limit is the server's rather than the default.
     pub peer_limit: bool,
-    /// Handshake messages that came after the server's Finished.
-    pub pending: Vec<u8>,
     /// False when REALITY was asked for and the server is not one.
     pub verified: bool,
 }
 
-struct State {
+/// Seals who the client is into the session ID, by the key REALITY derives from the X25519
+/// share and the server's public key, and returns that key.
+fn seal_reality(hello: &mut Hello, reality: &RealityClient) -> Result<[u8; 32], Failure> {
+    let share = (hello.shares.iter().find(|share| share.group == X25519))
+        .or_else(|| {
+            hello
+                .shares
+                .iter()
+                .find(|share| share.group == kx::X25519MLKEM768)
+        })
+        .and_then(|share| share.x25519());
+    let secret =
+        share.ok_or_else(|| fail(Alert::HandshakeFailure, "REALITY needs an X25519 key share"))?;
+    let shared = kx::x25519(secret, &reality.public_key)
+        .ok_or_else(|| fail(Alert::HandshakeFailure, "invalid REALITY public key"))?;
+    let auth = reality::auth_key(&shared, &hello.random);
+    let now = reality.clock.unix_seconds();
+    hello.session_id = [0; 32];
+    let unsealed = hello.encode();
+    let plain = reality::session_plaintext(now, reality.short_id);
+    hello.session_id = reality::seal_session_id(&auth, &hello.random, plain, &unsealed);
+    Ok(auth)
+}
+
+/// The handshake in records: the first hello as the preset and `fragment` send it, then a
+/// ChangeCipherSpec before the client's next flight, as browsers send in middlebox
+/// compatibility mode.
+async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
+    config: &Config,
+    io: &mut S,
+    incoming: &mut Incoming,
+    sni: Option<&str>,
+    server_name: &ServerName<'static>,
+    write: &mut Option<Keys>,
+) -> Result<Done, Failure> {
+    // Xray refuses a REALITY hello without the hybrid group; sing-box and our server take
+    // X25519 out of it when they prefer that, so keeping it costs no compatibility.
+    let mut hello = Hello::new(config.preset, sni, &config.alpn);
+    let reality_auth = (config.reality.as_ref())
+        .map(|reality| seal_reality(&mut hello, reality))
+        .transpose()?;
+    if let Some(seal) = &config.session_id {
+        hello.session_id = [0; 32];
+        let unsealed = hello.encode();
+        seal(&unsealed, &mut hello.session_id);
+    }
+    let mut handshake = Handshake::new(hello, server_name.clone(), reality_auth);
+    let mut read: Option<Keys> = None;
+    let mut sent_hello = false;
+    let mut sent_change_cipher_spec = false;
+    loop {
+        let mut out = Vec::new();
+        let mut application = None;
+        while let Some(output) = handshake.output.pop_front() {
+            match output {
+                Output::Data(message) if !sent_hello => {
+                    sent_hello = true;
+                    let record = record::plain(HANDSHAKE, 0x0301, &message);
+                    crate::fragment::write_hello(io, &record, config.fragment).await?;
+                    io.flush().await?;
+                }
+                Output::Data(message) => {
+                    if !sent_change_cipher_spec {
+                        sent_change_cipher_spec = true;
+                        out.extend(record::plain(CHANGE_CIPHER_SPEC, 0x0303, &[1]));
+                    }
+                    match write {
+                        Some(keys) => keys.seal(HANDSHAKE, &message, &mut out),
+                        None if message.len() > record::MAX_PLAINTEXT => {
+                            return Err(fail(
+                                Alert::IllegalParameter,
+                                "the HelloRetryRequest cookie does not fit a record",
+                            ));
+                        }
+                        None => out.extend(record::plain(HANDSHAKE, 0x0303, &message)),
+                    }
+                }
+                Output::Keys(secrets) if read.is_none() => {
+                    read = Some(Keys::new(secrets.suite, secrets.server));
+                    *write = Some(Keys::new(secrets.suite, secrets.client));
+                }
+                Output::Keys(secrets) => application = Some(secrets),
+            }
+        }
+        if !out.is_empty() {
+            io.write_all(&out).await?;
+            io.flush().await?;
+        }
+        if let Some(secrets) = application {
+            let extensions = handshake.extensions.take().expect("encrypted extensions");
+            return Ok(Done {
+                read: Keys::new(secrets.suite, secrets.server),
+                write: Keys::new(secrets.suite, secrets.client),
+                alpn: extensions.alpn,
+                max_plaintext: extensions.max_plaintext,
+                peer_limit: extensions.record_size_limit.is_some(),
+                verified: handshake.verified,
+            });
+        }
+        let (header, mut payload) = read_record(io, incoming).await?;
+        match (header[0], read.as_mut()) {
+            // Middlebox compatibility: a server may send one after a HelloRetryRequest or its
+            // ServerHello.
+            (CHANGE_CIPHER_SPEC, keys)
+                if payload == [1] && (keys.is_some() || sent_change_cipher_spec) => {}
+            (ALERT, _) => return Err(alert_received(&payload)),
+            (HANDSHAKE, None) => handshake.read(config, &payload)?,
+            (APPLICATION_DATA, Some(keys)) => {
+                let (kind, length) = keys
+                    .open(&header, &mut payload)
+                    .map_err(|_| fail(Alert::DecryptError, "bad record MAC"))?;
+                match kind {
+                    HANDSHAKE => handshake.read(config, &payload[..length])?,
+                    ALERT => return Err(alert_received(&payload[..length])),
+                    _ => {
+                        return Err(fail(
+                            Alert::UnexpectedMessage,
+                            "unexpected record in handshake",
+                        ));
+                    }
+                }
+            }
+            (_, None) => {
+                return Err(fail(
+                    Alert::UnexpectedMessage,
+                    "unexpected record before server hello",
+                ));
+            }
+            (_, Some(_)) => {
+                return Err(fail(
+                    Alert::UnexpectedMessage,
+                    "unexpected record in handshake",
+                ));
+            }
+        }
+    }
+}
+
+/// What the handshake has for the transport to send: its messages, and the secrets of the
+/// next level, which what follows is sent at.
+enum Output {
+    Data(Vec<u8>),
+    Keys(quic::Secrets),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Expect {
+    ServerHello,
+    EncryptedExtensions,
+    Certificate,
+    CertificateVerify,
+    Finished,
+    Done,
+}
+
+/// The client's handshake without I/O, for TCP and QUIC alike: fed the server's handshake
+/// messages, it queues its own and the secrets of each level.
+struct Handshake {
     hello: Hello,
+    server_name: ServerName<'static>,
     transcript: Transcript,
     /// Handshake bytes read but not yet split into messages.
     messages: Vec<u8>,
-    sent_change_cipher_spec: bool,
+    expect: Expect,
+    suite: Option<Suite>,
+    retried: bool,
+    handshake: Option<Stage>,
+    extensions: Option<EncryptedExtensions>,
+    requested: Option<CertificateRequest>,
+    chain: Vec<CertificateDer<'static>>,
+    output: VecDeque<Output>,
+    exporter: Option<Vec<u8>>,
+    failed: Option<Failure>,
     reality_auth: Option<[u8; 32]>,
     /// The last ClientHello and the ServerHello, as sent: what an ML-DSA-65 signature covers.
     sent_hello: Vec<u8>,
     server_hello: Vec<u8>,
+    /// False when REALITY was asked for and the server is not one.
+    verified: bool,
 }
 
-impl State {
-    fn new(config: &Config, sni: Option<&str>) -> State {
-        // Xray refuses a REALITY hello without the hybrid group; sing-box and our server take
-        // X25519 out of it when they prefer that, so keeping it costs no compatibility.
-        State {
-            hello: Hello::new(config.preset, sni, &config.alpn),
-            transcript: Transcript::new(),
+impl Handshake {
+    fn new(
+        hello: Hello,
+        server_name: ServerName<'static>,
+        reality_auth: Option<[u8; 32]>,
+    ) -> Handshake {
+        let first = hello.encode();
+        let mut transcript = Transcript::new();
+        transcript.add(&first);
+        Handshake {
+            hello,
+            server_name,
+            transcript,
             messages: Vec::new(),
-            sent_change_cipher_spec: false,
-            reality_auth: None,
-            sent_hello: Vec::new(),
+            expect: Expect::ServerHello,
+            suite: None,
+            retried: false,
+            handshake: None,
+            extensions: None,
+            requested: None,
+            chain: Vec::new(),
+            exporter: None,
+            failed: None,
+            reality_auth,
+            sent_hello: first.clone(),
+            output: VecDeque::from([Output::Data(first)]),
             server_hello: Vec::new(),
+            verified: true,
         }
     }
 
-    /// Seals who the client is into the session ID, by the key REALITY derives from the X25519
-    /// share and the server's public key.
-    fn seal_reality(&mut self, reality: &RealityClient) -> Result<(), Failure> {
-        let share = (self.hello.shares.iter().find(|share| share.group == X25519))
-            .or_else(|| {
-                self.hello
-                    .shares
-                    .iter()
-                    .find(|share| share.group == kx::X25519MLKEM768)
-            })
-            .and_then(|share| share.x25519());
-        let secret = share
-            .ok_or_else(|| fail(Alert::HandshakeFailure, "REALITY needs an X25519 key share"))?;
-        let shared = kx::x25519(secret, &reality.public_key)
-            .ok_or_else(|| fail(Alert::HandshakeFailure, "invalid REALITY public key"))?;
-        let auth = reality::auth_key(&shared, &self.hello.random);
-        let now = reality.clock.unix_seconds();
-        self.hello.session_id = [0; 32];
-        let unsealed = self.hello.encode();
-        let plain = reality::session_plaintext(now, reality.short_id);
-        self.hello.session_id =
-            reality::seal_session_id(&auth, &self.hello.random, plain, &unsealed);
-        self.reality_auth = Some(auth);
-        Ok(())
+    /// Takes handshake bytes of the level the handshake is at.
+    fn read(&mut self, config: &Config, data: &[u8]) -> Result<(), Failure> {
+        if let Some(failure) = &self.failed {
+            return Err(failure.clone());
+        }
+        self.messages.extend_from_slice(data);
+        let result = self.process(config);
+        if let Err(failure) = &result {
+            self.failed = Some(failure.clone());
+        }
+        result
     }
 
-    async fn run<S: AsyncRead + AsyncWrite + Unpin>(
-        &mut self,
-        config: &Config,
-        io: &mut S,
-        incoming: &mut Incoming,
-        server_name: &ServerName<'static>,
-        write_keys: &mut Option<Keys>,
-    ) -> Result<Done, Failure> {
-        if let Some(reality) = &config.reality {
-            self.seal_reality(reality)?;
-        }
-        if let Some(seal) = &config.session_id {
-            self.hello.session_id = [0; 32];
-            let unsealed = self.hello.encode();
-            seal(&unsealed, &mut self.hello.session_id);
-        }
-        let first = self.hello.encode();
-        self.transcript.add(&first);
-        self.sent_hello.clone_from(&first);
-        crate::fragment::write_hello(
-            io,
-            &record::plain(HANDSHAKE, 0x0301, &first),
-            config.fragment,
-        )
-        .await?;
-        io.flush().await?;
-
-        let mut retried: Option<Suite> = None;
-        let (suite, shared) = loop {
-            let message = self.plain_message(io, incoming).await?;
-            // Keys change after a ServerHello or HelloRetryRequest: its record must end there
-            // (RFC 8446 §5.1).
-            if !self.messages.is_empty() {
+    fn process(&mut self, config: &Config) -> Result<(), Failure> {
+        while let Some(message) = take_message(&mut self.messages)? {
+            let before = self.expect;
+            match before {
+                Expect::ServerHello => self.server_hello(message)?,
+                Expect::EncryptedExtensions => self.encrypted_extensions(message)?,
+                Expect::Certificate => self.certificate(config, message)?,
+                Expect::CertificateVerify => self.certificate_verify(config, message)?,
+                Expect::Finished => self.finished(config, message)?,
+                Expect::Done if message[0] == NEW_SESSION_TICKET => {}
+                Expect::Done => {
+                    return Err(fail(
+                        Alert::UnexpectedMessage,
+                        "unexpected handshake message after the handshake",
+                    ));
+                }
+            }
+            // Keys change after a ServerHello or HelloRetryRequest and after the server's
+            // Finished: what carried it must end there (RFC 8446 §5.1).
+            if matches!(before, Expect::ServerHello | Expect::Finished) && !self.messages.is_empty()
+            {
                 return Err(fail(
                     Alert::UnexpectedMessage,
                     "handshake message across a key change",
                 ));
             }
-            let server_hello = ServerHello::parse(&message)?;
-            let suite = chosen_suite(&server_hello, &self.hello)?;
-            if server_hello.random == RETRY_RANDOM {
-                if retried.is_some() {
-                    return Err(fail(
-                        Alert::UnexpectedMessage,
-                        "server sent two HelloRetryRequest messages",
-                    ));
-                }
-                retried = Some(suite);
-                self.transcript.start(suite.hash);
-                self.transcript.restart_with_message_hash();
-                self.transcript.add(&message);
-                if server_hello.selected_group.is_none() && server_hello.cookie.is_none() {
-                    return Err(fail(
-                        Alert::IllegalParameter,
-                        "server sent an unnecessary HelloRetryRequest message",
-                    ));
-                }
-                self.hello
-                    .retry(server_hello.selected_group, server_hello.cookie)
-                    .map_err(|error| fail(Alert::IllegalParameter, error))?;
-                let second = self.hello.encode();
-                if second.len() > record::MAX_PLAINTEXT {
-                    return Err(fail(
-                        Alert::IllegalParameter,
-                        "the HelloRetryRequest cookie does not fit a record",
-                    ));
-                }
-                self.transcript.add(&second);
-                self.sent_hello.clone_from(&second);
-                let mut out = record::plain(CHANGE_CIPHER_SPEC, 0x0303, &[1]);
-                out.extend(record::plain(HANDSHAKE, 0x0303, &second));
-                self.sent_change_cipher_spec = true;
-                io.write_all(&out).await?;
-                io.flush().await?;
-                continue;
-            }
-            if retried.is_some_and(|retried| retried.id != suite.id) {
+        }
+        Ok(())
+    }
+
+    fn server_hello(&mut self, message: Vec<u8>) -> Result<(), Failure> {
+        let server_hello = ServerHello::parse(&message)?;
+        let suite = chosen_suite(&server_hello, &self.hello)?;
+        if server_hello.random == RETRY_RANDOM {
+            if self.retried {
                 return Err(fail(
-                    Alert::IllegalParameter,
-                    "server changed cipher suite after a HelloRetryRequest",
+                    Alert::UnexpectedMessage,
+                    "server sent two HelloRetryRequest messages",
                 ));
             }
-            let shared = agree(&mut self.hello, server_hello.share)?;
-            if retried.is_none() {
-                self.transcript.start(suite.hash);
+            if server_hello.selected_group.is_none() && server_hello.cookie.is_none() {
+                return Err(fail(
+                    Alert::IllegalParameter,
+                    "server sent an unnecessary HelloRetryRequest message",
+                ));
             }
+            self.retried = true;
+            self.suite = Some(suite);
+            self.transcript.start(suite.hash);
+            self.transcript.restart_with_message_hash();
             self.transcript.add(&message);
-            self.server_hello = message;
-            break (suite, shared);
-        };
-
-        let (handshake_secret, client_secret, server_secret) =
-            handshake_secrets(suite.hash, &shared, &self.transcript.current());
-        let mut read = Keys::new(suite, server_secret.clone());
-        *write_keys = Some(Keys::new(suite, client_secret.clone()));
-
-        let message = self.encrypted_message(io, incoming, &mut read).await?;
-        let extensions = EncryptedExtensions::parse(&message, &self.hello)?;
+            self.hello
+                .retry(server_hello.selected_group, server_hello.cookie)
+                .map_err(|error| fail(Alert::IllegalParameter, error))?;
+            let second = self.hello.encode();
+            self.transcript.add(&second);
+            self.sent_hello.clone_from(&second);
+            self.output.push_back(Output::Data(second));
+            return Ok(());
+        }
+        if self.suite.is_some_and(|retried| retried.id != suite.id) {
+            return Err(fail(
+                Alert::IllegalParameter,
+                "server changed cipher suite after a HelloRetryRequest",
+            ));
+        }
+        let shared = agree(&mut self.hello, server_hello.share)?;
+        if !self.retried {
+            self.transcript.start(suite.hash);
+        }
         self.transcript.add(&message);
+        self.server_hello = message;
+        self.suite = Some(suite);
 
-        let mut message = self.encrypted_message(io, incoming, &mut read).await?;
-        let mut requested = None;
-        if message[0] == CERTIFICATE_REQUEST {
-            requested = Some(CertificateRequest::parse(&message)?);
+        let (handshake_secret, client, server) =
+            handshake_secrets(suite.hash, &shared, &self.transcript.current());
+        self.output.push_back(Output::Keys(quic::Secrets {
+            suite,
+            client: client.clone(),
+            server: server.clone(),
+        }));
+        self.handshake = Some((handshake_secret, client, server));
+        self.expect = Expect::EncryptedExtensions;
+        Ok(())
+    }
+
+    fn encrypted_extensions(&mut self, message: Vec<u8>) -> Result<(), Failure> {
+        self.extensions = Some(EncryptedExtensions::parse(&message, &self.hello)?);
+        self.transcript.add(&message);
+        self.expect = Expect::Certificate;
+        Ok(())
+    }
+
+    fn certificate(&mut self, config: &Config, message: Vec<u8>) -> Result<(), Failure> {
+        if message[0] == CERTIFICATE_REQUEST && self.requested.is_none() {
+            self.requested = Some(CertificateRequest::parse(&message)?);
             self.transcript.add(&message);
-            message = self.encrypted_message(io, incoming, &mut read).await?;
+            return Ok(());
         }
         let chain = server_certificate(&message, &self.hello)?;
         self.transcript.add(&message);
@@ -327,15 +499,15 @@ impl State {
             .reality
             .as_ref()
             .and_then(|reality| reality.mldsa65_verify.as_deref());
-        let verified = self.reality_auth.is_none_or(|auth| {
+        self.verified = self.reality_auth.is_none_or(|auth| {
             reality::verify_certificate(
                 &auth,
                 end_entity,
                 mldsa65.map(|key| (key, &self.sent_hello[..], &self.server_hello[..])),
             )
         });
-        if self.reality_auth.is_none() || !verified {
-            config.verifier.verify(end_entity, intermediates, server_name, &chain.ocsp).map_err(|error| {
+        if self.reality_auth.is_none() || !self.verified {
+            config.verifier.verify(end_entity, intermediates, &self.server_name, &chain.ocsp).map_err(|error| {
                 let why = crate::verify::describe(&error);
                 match self.reality_auth {
                     Some(_) => fail(Alert::BadCertificate, format!("{REALITY_UNAUTHENTICATED}; it answered with a certificate that does not verify ({why})")),
@@ -343,118 +515,56 @@ impl State {
                 }
             })?;
         }
+        self.chain = chain.chain;
+        self.expect = Expect::CertificateVerify;
+        Ok(())
+    }
 
-        let message = self.encrypted_message(io, incoming, &mut read).await?;
+    fn certificate_verify(&mut self, config: &Config, message: Vec<u8>) -> Result<(), Failure> {
         let transcript = self.transcript.current();
-        check_certificate_verify(&config.verifier, end_entity, &message, &transcript)?;
+        check_certificate_verify(&config.verifier, &self.chain[0], &message, &transcript)?;
         self.transcript.add(&message);
+        self.expect = Expect::Finished;
+        Ok(())
+    }
 
-        let message = self.encrypted_message(io, incoming, &mut read).await?;
+    fn finished(&mut self, config: &Config, message: Vec<u8>) -> Result<(), Failure> {
+        let suite = self.suite.expect("suite chosen");
+        let (handshake_secret, client_secret, server_secret) =
+            self.handshake.take().expect("handshake secrets");
         check_finished(suite, &server_secret, &self.transcript.current(), &message)?;
         self.transcript.add(&message);
-        if !self.messages.is_empty() {
-            return Err(fail(
-                Alert::UnexpectedMessage,
-                "handshake message across a key change",
-            ));
-        }
 
-        let (_, client_application, server_application) =
-            application_secrets(suite.hash, &handshake_secret, &self.transcript.current());
+        let server_finished = self.transcript.current();
+        let (master, client, server) =
+            application_secrets(suite.hash, &handshake_secret, &server_finished);
+        self.exporter = Some(
+            suite
+                .hash
+                .derive_secret(&master, "exp master", &server_finished),
+        );
 
-        let mut out = Vec::new();
-        if !self.sent_change_cipher_spec {
-            out = record::plain(CHANGE_CIPHER_SPEC, 0x0303, &[1]);
-        }
-        let keys = write_keys.as_mut().expect("handshake keys");
+        let settings = self
+            .extensions
+            .as_ref()
+            .and_then(|e| e.application_settings);
         for message in client_flight(
             config,
             &mut self.transcript,
-            extensions.application_settings,
-            requested.as_ref(),
+            settings,
+            self.requested.take().as_ref(),
             suite,
             &client_secret,
         )? {
-            keys.seal(HANDSHAKE, &message, &mut out);
+            self.output.push_back(Output::Data(message));
         }
-        io.write_all(&out).await?;
-        io.flush().await?;
-
-        Ok(Done {
-            read: Keys::new(suite, server_application),
-            write: Keys::new(suite, client_application),
-            alpn: extensions.alpn,
-            max_plaintext: extensions.max_plaintext,
-            peer_limit: extensions.record_size_limit.is_some(),
-            pending: std::mem::take(&mut self.messages),
-            verified,
-        })
-    }
-
-    /// The next handshake message before encryption starts.
-    async fn plain_message<S: AsyncRead + Unpin>(
-        &mut self,
-        io: &mut S,
-        incoming: &mut Incoming,
-    ) -> Result<Vec<u8>, Failure> {
-        loop {
-            if let Some(message) = take_message(&mut self.messages)? {
-                return Ok(message);
-            }
-            let (header, payload) = read_record(io, incoming).await?;
-            match header[0] {
-                HANDSHAKE => self.messages.extend_from_slice(&payload),
-                // Middlebox compatibility: a server may send one after a HelloRetryRequest.
-                CHANGE_CIPHER_SPEC if payload == [1] && self.sent_change_cipher_spec => continue,
-                ALERT => return Err(alert_received(&payload)),
-                _ => {
-                    return Err(fail(
-                        Alert::UnexpectedMessage,
-                        "unexpected record before server hello",
-                    ));
-                }
-            }
-        }
-    }
-
-    /// The next handshake message under the handshake keys; a ChangeCipherSpec from a server in
-    /// middlebox compatibility mode is skipped.
-    async fn encrypted_message<S: AsyncRead + Unpin>(
-        &mut self,
-        io: &mut S,
-        incoming: &mut Incoming,
-        keys: &mut Keys,
-    ) -> Result<Vec<u8>, Failure> {
-        loop {
-            if let Some(message) = take_message(&mut self.messages)? {
-                return Ok(message);
-            }
-            let (header, mut payload) = read_record(io, incoming).await?;
-            match header[0] {
-                CHANGE_CIPHER_SPEC if payload == [1] => continue,
-                APPLICATION_DATA => {}
-                ALERT => return Err(alert_received(&payload)),
-                _ => {
-                    return Err(fail(
-                        Alert::UnexpectedMessage,
-                        "unexpected record in handshake",
-                    ));
-                }
-            }
-            let (kind, length) = keys
-                .open(&header, &mut payload)
-                .map_err(|_| fail(Alert::DecryptError, "bad record MAC"))?;
-            match kind {
-                HANDSHAKE => self.messages.extend_from_slice(&payload[..length]),
-                ALERT => return Err(alert_received(&payload[..length])),
-                _ => {
-                    return Err(fail(
-                        Alert::UnexpectedMessage,
-                        "unexpected record in handshake",
-                    ));
-                }
-            }
-        }
+        self.output.push_back(Output::Keys(quic::Secrets {
+            suite,
+            client,
+            server,
+        }));
+        self.expect = Expect::Done;
+        Ok(())
     }
 }
 
@@ -783,6 +893,7 @@ struct EncryptedExtensions {
     max_plaintext: usize,
     /// The ALPS code point the server answered on.
     application_settings: Option<u16>,
+    transport_parameters: Option<Vec<u8>>,
 }
 
 impl EncryptedExtensions {
@@ -800,10 +911,12 @@ impl EncryptedExtensions {
             record_size_limit: None,
             max_plaintext: record::MAX_PLAINTEXT,
             application_settings: None,
+            transport_parameters: None,
         };
         while !extensions.is_empty() {
             let kind = extensions.u16()?;
-            let mut body = Reader::new(extensions.u16_prefixed()?);
+            let data = extensions.u16_prefixed()?;
+            let mut body = Reader::new(data);
             match kind {
                 0x0010 => {
                     let mut list = Reader::new(body.u16_prefixed()?);
@@ -824,8 +937,24 @@ impl EncryptedExtensions {
                     parsed.record_size_limit = Some(limit as u16);
                     parsed.max_plaintext = (limit - 1).min(record::MAX_PLAINTEXT);
                 }
+                0x0039 => parsed.transport_parameters = Some(data.to_vec()),
                 17513 | 17613 => parsed.application_settings = Some(kind),
                 _ => {}
+            }
+        }
+        // RFC 9001, sections 8.1 and 8.2.
+        if hello.is_quic() {
+            if parsed.alpn.is_none() && !hello.alpn().is_empty() {
+                return Err(fail(
+                    Alert::NoApplicationProtocol,
+                    "server selected no ALPN protocol",
+                ));
+            }
+            if parsed.transport_parameters.is_none() {
+                return Err(fail(
+                    Alert::MissingExtension,
+                    "server sent no QUIC transport parameters",
+                ));
             }
         }
         if parsed.application_settings.is_some() && parsed.alpn.is_none() {
@@ -1092,6 +1221,207 @@ mod tests {
                 "declared {length}"
             );
         }
+    }
+
+    /// A HelloRetryRequest for `hello` that picks `cipher` and asks for a share of P-256.
+    fn retry_request(hello: &Hello, cipher: u16) -> Vec<u8> {
+        let mut body = vec![3, 3];
+        body.extend_from_slice(&RETRY_RANDOM);
+        body.push(hello.sent_session_id().len() as u8);
+        body.extend_from_slice(hello.sent_session_id());
+        body.extend_from_slice(&cipher.to_be_bytes());
+        body.extend_from_slice(&[0, 0, 12, 0, 0x2b, 0, 2, 3, 4, 0, 0x33, 0, 2, 0, 0x17]);
+        message(SERVER_HELLO, &body)
+    }
+
+    /// RFC 8446, section 4.1.4: a second HelloRetryRequest is an unexpected message, whatever
+    /// suite it picks; over TCP and QUIC alike.
+    #[test]
+    fn a_second_retry_request_is_unexpected() {
+        let config = quic::tests::preset_config(&presets::CHROME, &[b"h2"]);
+        let name = ServerName::try_from("example.com").unwrap();
+        for quic in [false, true] {
+            for cipher in [0x1301, 0x1302] {
+                let hello = match quic {
+                    false => Hello::new(&presets::CHROME, None, &[]),
+                    true => Hello::for_quic(&quic::CHROME, None, &[], Vec::new()),
+                };
+                let mut handshake = Handshake::new(hello, name.clone(), None);
+                let first = retry_request(&handshake.hello, 0x1301);
+                handshake.read(&config, &first).ok().unwrap();
+                let second = retry_request(&handshake.hello, cipher);
+                let failure = handshake.read(&config, &second).err().unwrap();
+                assert!(
+                    matches!(failure.alert, Some(Alert::UnexpectedMessage)),
+                    "quic {quic}, cipher {cipher:04x}: {}",
+                    failure.message
+                );
+            }
+        }
+    }
+
+    /// Tees what the client writes.
+    struct Tap<S> {
+        io: S,
+        sent: Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    impl<S: AsyncRead + Unpin> AsyncRead for Tap<S> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.io).poll_read(cx, buf)
+        }
+    }
+
+    impl<S: AsyncWrite + Unpin> AsyncWrite for Tap<S> {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            let written = std::task::ready!(std::pin::Pin::new(&mut self.io).poll_write(cx, buf))?;
+            self.sent.lock().unwrap().extend_from_slice(&buf[..written]);
+            std::task::Poll::Ready(Ok(written))
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.io).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
+        }
+    }
+
+    /// What the client sends in a handshake with a rustls server of only `group`.
+    async fn sent(preset: &'static Preset, group: u16) -> Vec<u8> {
+        use rustls::pki_types::PrivateKeyDer;
+        use rustls::pki_types::pem::PemObject;
+        let data = quic::tests::data;
+        let mut provider = crate::ring_provider();
+        provider
+            .kx_groups
+            .retain(|kx| u16::from(kx.name()) == group);
+        let mut server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(&data("server.pem")).unwrap()],
+                PrivateKeyDer::from_pem_slice(&data("server.key")).unwrap(),
+            )
+            .unwrap();
+        server.alpn_protocols = vec![b"h2".to_vec()];
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        let accept = tokio::spawn(async move {
+            let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(server))
+                .accept(server_io)
+                .await?;
+            stream.write_all(b"ok").await?;
+            stream.flush().await?;
+            io::Result::Ok(stream)
+        });
+        let config = quic::tests::preset_config(preset, &[b"h2", b"http/1.1"]);
+        let tapped = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let io = Tap {
+            io: client_io,
+            sent: Arc::clone(&tapped),
+        };
+        let name = ServerName::try_from("example.com").unwrap();
+        let mut stream = connect(&config, io, Some("example.com"), &name)
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", preset.client));
+        let mut reply = [0; 2];
+        stream.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"ok", "{}", preset.client);
+        let _server = accept.await.unwrap().unwrap();
+        tapped.lock().unwrap().clone()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// A hello as `fixtures::normalize` masks it; extensions sorted where the preset shuffles.
+    fn masked(preset: &Preset, hello: &[u8]) -> String {
+        let (suites, mut extensions) = crate::fixtures::normalize(hello);
+        if preset.shuffle {
+            extensions.sort();
+        }
+        let suites = suites.iter().map(|suite| format!("{suite:04x}"));
+        let extensions =
+            (extensions.iter()).map(|(kind, body)| format!("{kind:04x}:{}", hex(body)));
+        suites.chain(extensions).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The records a client sends, the lengths of those with random content left out, and its
+    /// hellos masked.
+    fn wire(preset: &Preset, mut sent: &[u8]) -> String {
+        let mut out = Vec::new();
+        while sent.len() >= 5 {
+            let length = usize::from(u16::from_be_bytes([sent[3], sent[4]]));
+            let (record, rest) = sent.split_at(5 + length);
+            out.push(match record[0] {
+                HANDSHAKE => format!("{}[{}]", hex(&record[..3]), masked(preset, &record[5..])),
+                _ => hex(&record[..5]),
+            });
+            sent = rest;
+        }
+        assert!(sent.is_empty());
+        out.join(" ")
+    }
+
+    /// The ClientHello of each preset and the records around it, as they were before the TCP
+    /// handshake was driven by the one QUIC uses: a fingerprint must not change with it.
+    #[tokio::test]
+    async fn presets_send_what_they_sent() {
+        let presets: [(&str, &'static Preset); 8] = [
+            ("chrome", &presets::CHROME),
+            ("chrome_131", &presets::CHROME_131),
+            ("firefox", &presets::FIREFOX),
+            ("edge", &presets::EDGE),
+            ("safari", &presets::SAFARI),
+            ("ios", &presets::IOS),
+            ("qq", &presets::QQ),
+            ("quic_chrome", &quic::CHROME),
+        ];
+        let mut lines = Vec::new();
+        for (name, preset) in presets {
+            for (case, group) in [("", X25519), ("_retry", kx::SECP384R1)] {
+                let sent = sent(preset, group).await;
+                lines.push(format!("{name}{case} {}", wire(preset, &sent)));
+            }
+        }
+        let mut client = quic::Client::new(
+            quic::tests::config(&[b"h3"]),
+            Some("example.com"),
+            ServerName::try_from("example.com").unwrap(),
+            vec![1, 1, 0],
+        );
+        let mut hello = Vec::new();
+        client.write(&mut hello);
+        // QUIC sends no session ID; normalize wants the 32 bytes of TCP.
+        let mut padded = hello[..38].to_vec();
+        padded.push(32);
+        padded.extend_from_slice(&[0; 32]);
+        padded.extend_from_slice(&hello[39..]);
+        let length = (padded.len() - 4) as u32;
+        padded[1..4].copy_from_slice(&length.to_be_bytes()[1..]);
+        lines.push(format!("quic {}", masked(&quic::CHROME, &padded)));
+        let expected: Vec<&str> = include_str!("testdata/client-hellos.txt").lines().collect();
+        for (ours, theirs) in lines.iter().zip(&expected) {
+            assert_eq!(ours, theirs);
+        }
+        assert_eq!(lines.len(), expected.len(), "{lines:#?}");
     }
 
     #[test]
