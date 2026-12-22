@@ -44,6 +44,7 @@ All fields of v1.14.4's `option/rule.go` are decoded; the refusal comes when the
 |---|---|---|---|
 | `route.dial.interfaces.strategy` and others without `auto_detect_interface`/`route.dial.interface` | **no**: refused at build time | `crates/kernel/src/instance.rs` (`reject_unimplemented`) | — (as in the reference on platforms without a monitor) |
 | `tcp_half_close_timeout` | **beyond the reference**: a half-closed TCP connection is closed after the remaining direction has been idle (60 s by default); the reference waits for the other side to close forever | `crates/relay/src/lib.rs` (`relay_stream_ended`), `crates/api/src/dispatch.rs` (`HALF_CLOSE_TIMEOUT`) | — |
+| Opening an outbound connection | **beyond the reference**: an outbound gets 60 s to open a TCP connection or a UDP flow, its handshake with a proxy included, then the inbound connection closes; the reference waits for the proxy as long as it holds the connection open | `modules/system/dispatch/src/lib.rs` (`CONNECT_TIMEOUT`) | — (a proxy that accepts and stays silent must not hold the client forever) |
 | `default_domain_resolver`, `rule_set`, `geoip`, `geosite` | **different** (design) | `crates/native-config/src/rules.rs` | — |
 
 ## Rule-sets
