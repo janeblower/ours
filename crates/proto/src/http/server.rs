@@ -32,7 +32,7 @@ pub const SOCKS4_VERSION: u8 = 4;
 pub const SOCKS5_VERSION: u8 = 5;
 
 /// How long the client has to finish a request body once the origin has answered, as the
-/// reference's `discardBodyTimeout`.
+/// reference's `discardBodyTimeout`; also how long a peer that makes no progress is waited for.
 const FINISH_BODY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How much of a refused request's body is skipped before the connection is closed instead: the
@@ -340,7 +340,7 @@ impl Server {
             };
             if result.is_err() {
                 // An origin waiting for the rest of the body learns that there is none.
-                let _ = write.shutdown().await;
+                let _ = tokio::time::timeout(FINISH_BODY_TIMEOUT, write.shutdown()).await;
             }
             (source, write, result)
         })));
@@ -710,4 +710,109 @@ async fn skip_body(stream: &mut Stream, length: u64, buffer: &mut Vec<u8>) -> Re
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ours_api::dispatch::{Connected, Guard, Release};
+    use ours_api::{BoxFuture, PacketConn};
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
+
+    /// An origin that takes a request, never answers and never takes the end of the stream.
+    struct Stuck;
+
+    impl AsyncRead for Stuck {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for Stuck {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            data: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(data.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl Release for Stuck {
+        fn release(&self, _: usize) {}
+    }
+
+    /// Connects every request to [`Stuck`].
+    impl Dispatch for Stuck {
+        fn route_stream(&self, _: Stream, _: Metadata) {}
+
+        fn route_packet(&self, _: Box<dyn PacketConn>, _: Metadata, _: Duration) {}
+
+        fn connect(&self, metadata: Metadata) -> BoxFuture<'static, Result<Connected, Refused>> {
+            Box::pin(async {
+                Ok(Connected {
+                    stream: Stream::Boxed(Box::new(Stuck)),
+                    metadata,
+                    tracked: Guard::new(Arc::new(Stuck), 0),
+                })
+            })
+        }
+
+        fn inject(&self, _: &str, _: Stream, _: SocketAddr) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+
+        fn inject_packet(&self, _: &str, _: Box<dyn PacketConn>, _: SocketAddr) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    /// The client's end of a connection to an inbound without users, and the serving of it.
+    fn serve() -> (DuplexStream, tokio::task::JoinHandle<()>) {
+        let (client, stream) = tokio::io::duplex(1 << 16);
+        let server = Arc::new(Server {
+            kind: Kind::Http,
+            tag: "in".into(),
+            authenticator: Arc::new(arc_swap::ArcSwap::from_pointee(Authenticator::new(&[]))),
+            udp_timeout: Duration::from_secs(300),
+            socks: None,
+            tls: None,
+        });
+        let serving = server.serve(
+            Stream::Boxed(Box::new(stream)),
+            ([127, 0, 0, 1], 1).into(),
+            Arc::new(Stuck),
+        );
+        (client, ours_api::task::spawn(serving))
+    }
+
+    /// A client gone in the middle of its body ends the exchange, whatever the origin does.
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_origin_is_let_go() {
+        let (mut client, serving) = serve();
+        client
+            .write_all(b"POST http://a/ HTTP/1.1\r\nHost: a\r\nContent-Length: 50\r\n\r\nzz")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(15), serving)
+            .await
+            .expect("the exchange outlives its client")
+            .unwrap();
+    }
 }
