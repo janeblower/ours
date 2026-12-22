@@ -143,23 +143,38 @@ impl File {
         let Ok(text) = std::fs::read(&self.path) else {
             return;
         };
-        let mut by_name: HashMap<String, Vec<IpAddr>> = HashMap::new();
-        for line in String::from_utf8_lossy(&text).lines() {
-            let line = line.split('#').next().unwrap_or_default();
-            let mut fields = line.split_whitespace();
-            let Some(Ok(address)) = fields.next().map(str::parse::<IpAddr>) else {
-                continue;
-            };
-            for name in fields {
-                by_name.entry(canonical(name)).or_default().push(address);
-            }
-        }
+        let by_name = parse(&String::from_utf8_lossy(&text));
         *state = FileState {
             by_name,
             checked: Some(now),
             modified,
             size: metadata.len(),
         };
+    }
+}
+
+/// The addresses of each name in a hosts file.
+fn parse(text: &str) -> HashMap<String, Vec<IpAddr>> {
+    let mut by_name: HashMap<String, Vec<IpAddr>> = HashMap::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or_default();
+        let mut fields = line.split_whitespace();
+        let Some(Ok(address)) = fields.next().map(str::parse::<IpAddr>) else {
+            continue;
+        };
+        for name in fields {
+            by_name.entry(canonical(name)).or_default().push(address);
+        }
+    }
+    by_name
+}
+
+/// Reads `text` as a hosts file: every name is canonical and has an address.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz(text: &str) {
+    for (name, addresses) in parse(text) {
+        assert_eq!(canonical(&name), name);
+        assert!(!addresses.is_empty() && !name.contains(char::is_whitespace));
     }
 }
 

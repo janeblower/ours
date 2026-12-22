@@ -1,0 +1,4 @@
+nameserver 192.0.2.1
+nameserver 2001:db8::1
+search lan example.com
+options ndots:2 timeout:3 attempts:4 rotate use-vc trust-ad no-reload

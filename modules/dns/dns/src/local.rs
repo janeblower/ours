@@ -119,6 +119,19 @@ impl Config {
     }
 }
 
+/// Reads `text` as resolv.conf: one to three servers, and options within their bounds.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz(text: &str) {
+    let (config, _) = Config::parse(text);
+    assert!((1..=3).contains(&config.servers.len()), "{config:?}");
+    assert!(config.ndots <= 15 && config.attempts >= 1, "{config:?}");
+    assert!(config.timeout >= Duration::from_secs(1), "{config:?}");
+    assert!(
+        config.search.iter().all(|name| name.ends_with('.')),
+        "{config:?}"
+    );
+}
+
 fn default_servers() -> Vec<SocketAddr> {
     vec![
         SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 53),

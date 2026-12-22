@@ -389,6 +389,27 @@ fn record_matches(record: &Record, question: &Question) -> bool {
             || record.rtype == TYPE_CNAME)
 }
 
+/// Reads `data` as a LAN answer to each question it carries: the check holds, and the answer as
+/// handed on has no record with the cache-flush bit.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz(data: &[u8]) {
+    let Ok(response) = Message::parse(data) else {
+        return;
+    };
+    for question in &response.questions {
+        valid_response(&response, &stripped(question));
+    }
+    let handed = normalized(response);
+    assert!(
+        handed
+            .answers
+            .iter()
+            .chain(&handed.authorities)
+            .chain(&handed.additionals)
+            .all(|record| record.class & CLASS_TOP_BIT == 0)
+    );
+}
+
 fn normalized(mut response: Message) -> Message {
     for record in response
         .answers

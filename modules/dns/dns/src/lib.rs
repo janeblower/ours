@@ -27,6 +27,13 @@ mod local;
 mod mdns;
 mod schema;
 pub mod syntax;
+/// The parsers of local files and LAN answers, for the fuzz targets.
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing {
+    pub use crate::hosts::fuzz as hosts;
+    pub use crate::local::fuzz as resolv_conf;
+    pub use crate::mdns::fuzz as mdns_response;
+}
 pub use ours_dns_types::message;
 pub mod module;
 mod persist;
