@@ -172,6 +172,10 @@ impl VlessOutbound {
         Ok(conn)
     }
 
+    #[cfg_attr(
+        not(feature = "vlessenc"),
+        expect(clippy::unused_async, reason = "it awaits only with VLESS Encryption")
+    )]
     async fn encrypt(&self, conn: Conn) -> io::Result<Conn> {
         #[cfg(feature = "vlessenc")]
         if let Some(e) = &self.encryption {
