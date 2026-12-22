@@ -65,13 +65,16 @@ const DIRECT: &str = "outbounds:\n  direct:\n    direct:\nroute:\n  final:\n    
 fn check_warns_of_an_interface_the_host_lacks() {
     let (ok, stderr) = check(
         &["-c", "{}"],
-        "outbounds:\n  o:\n    direct:\n    dial:\n      interface: nosuchif0\nroute:\n  final:\n    outbound: o\n",
+        "outbounds:\n  o:\n    direct:\n    dial:\n      interface: nosuchif0\ndns:\n  upstreams:\n    u:\n      udp: 192.0.2.1\n      dial:\n        interface: nosuchif1\n  final:\n    upstream: u\nroute:\n  final:\n    outbound: o\n  dial:\n    interface: nosuchif2\n",
     );
     assert!(ok, "{stderr}");
-    assert!(
-        stderr.contains("dial.interface nosuchif0 is not on this host"),
-        "{stderr}"
-    );
+    for expected in [
+        "outbound/direct[o]: dial.interface nosuchif0 is not on this host",
+        "dns upstream `u`: dial.interface nosuchif1 is not on this host",
+        "route: dial.interface nosuchif2 is not on this host",
+    ] {
+        assert!(stderr.contains(expected), "expected {expected:?}: {stderr}");
+    }
 }
 
 /// What `run` would refuse, `check` refuses: the log level, and a second configuration.
@@ -665,12 +668,14 @@ fn check_warns_of_missing_capabilities() {
     if effective_capabilities() != 0 {
         return;
     }
-    let config = "inbounds:\n  t:\n    tun:\n      interface_name: tun9\n      address: [172.19.0.1/30]\n  p:\n    tproxy:\n      listen: 127.0.0.1:21099\n      auto_nft:\n        interfaces: lo\noutbounds:\n  direct:\n    direct:\n    dial:\n      fwmark: 5\nroute:\n  final:\n    outbound: direct\n";
+    let config = "inbounds:\n  t:\n    tun:\n      interface_name: tun9\n      address: [172.19.0.1/30]\n  p:\n    tproxy:\n      listen: 127.0.0.1:21099\n      auto_nft:\n        interfaces: lo\noutbounds:\n  direct:\n    direct:\n    dial:\n      fwmark: 5\nendpoints:\n  wg:\n    wireguard:\n      address: [10.0.0.2/32]\n      private_key: YNXtAzepDqRv9H52osJVDQnznT5AL11eOtVOgxhOkWQ=\n      peers:\n        - address: 192.0.2.1\n          port: 51820\n          public_key: Z1XXLsKYkYxuiYjJIkRvtIKFepCYHTgON+GwPq7SOV4=\n          allowed_ips: [0.0.0.0/0]\ndns:\n  upstreams:\n    u:\n      udp: 192.0.2.1\n      dial:\n        fwmark: 6\n  final:\n    upstream: u\nroute:\n  final:\n    outbound: direct\n";
     let (ok, error) = check(&["-c", "{}"], config);
     for expected in [
         "inbound/tun[t]: creating the TUN device needs CAP_NET_ADMIN",
         "inbound/tproxy[p]: auto_nft needs CAP_NET_ADMIN",
         "outbound/direct[direct]: dial.fwmark needs CAP_NET_ADMIN or CAP_NET_RAW",
+        "endpoint/wireguard[wg]: creating the interface needs CAP_NET_ADMIN",
+        "dns upstream `u`: dial.fwmark needs CAP_NET_ADMIN or CAP_NET_RAW",
     ] {
         assert!(
             ok && error.contains(expected),

@@ -1,7 +1,7 @@
 //! Read-only permission hints for the user running `check`.
 
 use ours_api::config::Config;
-use ours_config::options::DialerOptions;
+use ours_config::options::{DialerOptions, RouteOptions};
 use ours_json::Value;
 
 const CAP_NET_BIND_SERVICE: u64 = 1 << 10;
@@ -73,27 +73,80 @@ pub fn warn(config: &Config) {
             );
         }
     }
-    for (tag, blocks) in &config.outbounds {
-        let Some(dial) = blocks.get::<DialerOptions>("dial") else {
-            continue;
-        };
-        let kind = blocks.kind().unwrap_or("outbound");
-        let interface = &dial.dialer.bind_interface;
+    let hint = |label: &str, interface: &str, mark: u32, netns: bool| {
         // Another namespace has interfaces of its own; ours may also create one (tun, WireGuard).
         if !interface.is_empty()
-            && dial.dialer.netns.is_empty()
+            && !netns
             && !std::path::Path::new("/sys/class/net")
                 .join(interface)
                 .exists()
         {
             eprintln!(
-                "WARN outbound/{kind}[{tag}]: dial.interface {interface} is not on this host; connections fail until it is"
+                "WARN {label}: dial.interface {interface} is not on this host; connections fail until it is"
             );
         }
-        if dial.dialer.routing_mark.0 != 0 && caps & (CAP_NET_ADMIN | CAP_NET_RAW) == 0 {
+        if mark != 0 && caps & (CAP_NET_ADMIN | CAP_NET_RAW) == 0 {
             eprintln!(
-                "WARN outbound/{kind}[{tag}]: dial.fwmark needs CAP_NET_ADMIN or CAP_NET_RAW; this process has neither"
+                "WARN {label}: dial.fwmark needs CAP_NET_ADMIN or CAP_NET_RAW; this process has neither"
             );
         }
+    };
+    if let Some(route) = config.sections.get::<RouteOptions>("route") {
+        hint("route", &route.dial.interface, route.dial.fwmark.0, false);
+    }
+    for (side, entities) in [
+        ("outbound", &config.outbounds),
+        ("endpoint", &config.endpoints),
+    ] {
+        for (tag, blocks) in entities {
+            let kind = blocks.kind().unwrap_or(side);
+            if side == "endpoint" && kind == "wireguard" && caps & CAP_NET_ADMIN == 0 {
+                eprintln!(
+                    "WARN {side}/{kind}[{tag}]: creating the interface needs CAP_NET_ADMIN; this process lacks it"
+                );
+            }
+            if let Some(dial) = blocks.get::<DialerOptions>("dial") {
+                let dial = &dial.dialer;
+                hint(
+                    &format!("{side}/{kind}[{tag}]"),
+                    &dial.bind_interface,
+                    dial.routing_mark.0,
+                    !dial.netns.is_empty(),
+                );
+            }
+        }
+    }
+    if let Some(Value::Array(servers)) = config
+        .sections
+        .canonical_of("dns")
+        .and_then(|dns| field(dns, "servers"))
+    {
+        for server in servers {
+            let dial = field(&server.value, "dial");
+            let of_dial = |key| text(dial.and_then(|dial| field(dial, key)));
+            hint(
+                &format!("dns upstream `{}`", text(field(&server.value, "tag"))),
+                of_dial("interface"),
+                u32::from_str_radix(of_dial("fwmark").trim_start_matches("0x"), 16).unwrap_or(0),
+                !of_dial("netns").is_empty(),
+            );
+        }
+    }
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .find(|field| field.key == key)
+            .map(|field| &field.value.value),
+        _ => None,
+    }
+}
+
+fn text(value: Option<&Value>) -> &str {
+    match value {
+        Some(Value::String(text)) => text,
+        _ => "",
     }
 }
