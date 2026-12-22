@@ -409,6 +409,23 @@ fn format_tidies_whitespace_and_keeps_comments() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A directory of configuration files formats them all but runs only when it holds one.
+#[test]
+fn a_directory_runs_only_with_one_configuration() {
+    let dir = dir("directory");
+    let config = "outbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n";
+    std::fs::create_dir(dir.join("conf")).unwrap();
+    std::fs::write(dir.join("conf/a.yaml"), config).unwrap();
+    ok(&["check", "-C", "conf"], &dir);
+    std::fs::write(dir.join("conf/b.yaml"), config).unwrap();
+    let error = failure(&["check", "-C", "conf"], &dir);
+    assert!(
+        error.contains("holds 2 YAML files; the runtime takes one"),
+        "{error}"
+    );
+    ok(&["format", "-C", "conf"], &dir);
+}
+
 #[test]
 fn tools_reach_servers_through_an_outbound() {
     let dir = dir("tools");
