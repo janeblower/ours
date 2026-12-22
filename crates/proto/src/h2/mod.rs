@@ -73,6 +73,10 @@ pub struct Config {
     /// An extension to the sing-box schema: how the client spreads streams over HTTP/2
     /// sessions; see [`SessionMode`].
     pub session_mode: String,
+    /// Deprecated, accepted so older configurations load; it has no effect.
+    pub session_per_shard: bool,
+    /// Deprecated, accepted so older configurations load; it has no effect.
+    pub share_session: bool,
     pub trusted_proxies: ours_codec::types::Listable<ours_codec::types::Prefixable>,
 }
 
@@ -114,6 +118,10 @@ pub struct GrpcConfig {
     pub permit_without_stream: bool,
     /// An extension to the sing-box schema, as for the HTTP transport.
     pub session_mode: String,
+    /// Deprecated, accepted so older configurations load; it has no effect.
+    pub session_per_shard: bool,
+    /// Deprecated, accepted so older configurations load; it has no effect.
+    pub share_session: bool,
     pub trusted_proxies: ours_codec::types::Listable<ours_codec::types::Prefixable>,
 }
 
@@ -126,6 +134,8 @@ impl Options {
             idle_timeout: options.idle_timeout,
             ping_timeout: options.ping_timeout,
             session_mode: options.session_mode.clone(),
+            session_per_shard: options.session_per_shard,
+            share_session: options.share_session,
             trusted_proxies: options.trusted_proxies.clone(),
             ..Default::default()
         };
@@ -157,6 +167,16 @@ impl Options {
     }
 
     pub fn new(options: &Config) -> Result<Self, String> {
+        for (name, set) in [
+            ("session_per_shard", options.session_per_shard),
+            ("share_session", options.share_session),
+        ] {
+            if set {
+                tracing::warn!(
+                    "{name} is deprecated and no longer has any effect, use session_mode"
+                );
+            }
+        }
         let target = http1::target(&options.path)?;
         let path = if options.path.starts_with('/') {
             options.path.clone()

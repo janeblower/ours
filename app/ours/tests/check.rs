@@ -248,6 +248,30 @@ fn check_warns_of_a_uuid_that_is_not_one() {
     );
 }
 
+/// The HTTP/2 session flags of older configurations still load, with a warning that they do nothing.
+#[test]
+fn check_warns_of_the_deprecated_session_flags() {
+    for (transport, flag) in [
+        ("http", "session_per_shard"),
+        ("http", "share_session"),
+        ("grpc", "session_per_shard"),
+        ("grpc", "share_session"),
+    ] {
+        let (ok, error) = check(
+            &["-c", "{}"],
+            &format!(
+                "outbounds:\n  o:\n    vless:\n      server: de.example.com:443\n      uuid: {UUID}\n      transport:\n        {transport}:\n          {flag}: true\nroute:\n  final:\n    outbound: o\n"
+            ),
+        );
+        assert!(
+            ok && error.contains(&format!(
+                "{flag} is deprecated and no longer has any effect"
+            )),
+            "{transport}.{flag}: ok={ok}: {error}"
+        );
+    }
+}
+
 /// A configuration with nothing to warn of builds without a warning, a `dns` section among it.
 #[test]
 fn check_of_a_plain_dns_section_says_nothing() {
