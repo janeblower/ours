@@ -1,5 +1,8 @@
 //! Where a request carries what XHTTP puts in it, as Xray's `splithttp` places it: the session
 //! and the sequence number, the padding, and for packet-up the packet itself.
+use base64::Engine;
+use base64::alphabet;
+use base64::engine::general_purpose::{GeneralPurpose, NO_PAD};
 use getrandom::SysRng;
 use rand_core::{Rng, UnwrapErr};
 use std::fmt::Write;
@@ -316,7 +319,7 @@ impl Shape {
             place(self.seq, &self.seq_key, &seq.to_string(), &mut target);
         }
         if seq.is_some() && matches!(self.data, DataPlace::Header | DataPlace::Cookie) {
-            let encoded = base64url(&data.take().unwrap_or_default());
+            let encoded = BASE64URL.encode(data.take().unwrap_or_default());
             let mut rest = encoded.as_str();
             let mut index = 0;
             while !rest.is_empty() {
@@ -468,7 +471,7 @@ impl Shape {
                 encoded.push_str(chunk);
             }
         }
-        let mut data = unbase64url(&encoded)?;
+        let mut data = BASE64URL.decode(&*encoded).ok()?;
         if matches!(self.data, DataPlace::Auto | DataPlace::Cookie) {
             let mut encoded = String::new();
             for index in 0.. {
@@ -477,7 +480,7 @@ impl Shape {
                 };
                 encoded.push_str(chunk);
             }
-            data.extend(unbase64url(&encoded)?);
+            data.extend(BASE64URL.decode(&*encoded).ok()?);
         }
         Some(data)
     }
@@ -555,40 +558,11 @@ fn query_value<'a>(query: &'a str, key: &str) -> Option<std::borrow::Cow<'a, str
     String::from_utf8(out).ok().map(Into::into)
 }
 
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-/// Base64 with the URL alphabet and no padding, as Go's `RawURLEncoding`.
-fn base64url(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, &b)| n | (u32::from(b) << (16 - 8 * i)));
-        for i in 0..=chunk.len() {
-            out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
-        }
-    }
-    out
-}
-
-fn unbase64url(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 4 == 1 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    for chunk in text.as_bytes().chunks(4) {
-        let mut n = 0u32;
-        for (i, &c) in chunk.iter().enumerate() {
-            let v = ALPHABET.iter().position(|&a| a == c)? as u32;
-            n |= v << (18 - 6 * i);
-        }
-        for i in 0..chunk.len() - 1 {
-            out.push((n >> (16 - 8 * i)) as u8);
-        }
-    }
-    Some(out)
-}
+/// Base64 with the URL alphabet and no padding, as Go's `RawURLEncoding` reads and writes it.
+const BASE64URL: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::URL_SAFE,
+    NO_PAD.with_decode_allow_trailing_bits(true),
+);
 
 /// What a client's requests to one server share.
 pub(crate) struct Base<'a> {
@@ -791,9 +765,11 @@ mod tests {
 
     #[test]
     fn base64url_matches_go_raw_url_encoding() {
-        assert_eq!(base64url(b"\xfb\xff\x01"), "-_8B");
-        assert_eq!(base64url(b"ab"), "YWI");
-        assert_eq!(unbase64url("YWI").unwrap(), b"ab");
-        assert!(unbase64url("Y").is_none());
+        assert_eq!(BASE64URL.encode(b"\xfb\xff\x01"), "-_8B");
+        assert_eq!(BASE64URL.encode(b"ab"), "YWI");
+        assert_eq!(BASE64URL.decode("YWI").unwrap(), b"ab");
+        assert_eq!(BASE64URL.decode("YWJ").unwrap(), b"ab");
+        assert!(BASE64URL.decode("Y").is_err());
+        assert!(BASE64URL.decode("YWI=").is_err());
     }
 }
