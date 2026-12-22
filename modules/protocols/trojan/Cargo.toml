@@ -51,14 +51,9 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 workspace = true
 
 [features]
-default = ["tls", "mux", "mux-smux", "mux-yamux", "mux-h2", "mux-xray", "mux-brutal", "mux-padding"]
+default = ["tls", "mux", "mux-smux"]
 mux = ["ours-wire/sing-mux"]
 mux-smux = ["mux"]
-mux-yamux = ["mux"]
-mux-h2 = ["mux"]
-mux-xray = ["mux"]
-mux-brutal = ["mux"]
-mux-padding = ["mux"]
 
 tls = ["ours-mod-tls/implementation"]
 unstable-ktls = ["tls", "ours-mod-tls/unstable-ktls", "ours-tls13/unstable-ktls"]

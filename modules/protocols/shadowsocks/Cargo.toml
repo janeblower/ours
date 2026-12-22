@@ -55,12 +55,6 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 workspace = true
 
 [features]
-default = ["mux", "mux-smux", "mux-yamux", "mux-h2", "mux-xray", "mux-brutal", "mux-padding", "v2ray-plugin"]
+default = ["mux", "v2ray-plugin"]
 mux = ["ours-wire/sing-mux"]
-mux-smux = ["mux"]
-mux-yamux = ["mux"]
-mux-h2 = ["mux"]
-mux-xray = ["mux"]
-mux-brutal = ["mux"]
-mux-padding = ["mux"]
 v2ray-plugin = ["dep:ours-tls-options", "ours-mod-tls/implementation", "dep:ours-transport-api", "ours-wire/cool"]
