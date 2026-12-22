@@ -529,7 +529,8 @@ impl Pair {
         encoding: &str,
         network: Option<&str>,
     ) -> Arc<dyn ours_api::Outbound> {
-        let text = self.client_config.replacen(
+        let config = self.client_config.replace(r#", "packet_encoding": """#, "");
+        let text = config.replacen(
             r#""vless": {"#,
             &format!(r#""vless": {{"packet_encoding": "{encoding}","#),
             1,
@@ -911,7 +912,8 @@ async fn udp_gets_through() {
     });
     for case in cases() {
         for encoding in ["xudp", "", "packetaddr"] {
-            if case.vision && encoding != "xudp" {
+            let xudp = encoding == "xudp";
+            if case.vision && !xudp || xudp && !cfg!(feature = "mux-cool") {
                 continue;
             }
             let pair = pair(case).await;
