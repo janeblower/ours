@@ -860,6 +860,18 @@ export function selectObject(id) {
 // evaluated, and the chain that carried the connection (or the final action).
 const traceExpanded=new Set();
 export const expandTrace=id=>traceExpanded.add(id);
+// The rules of a trace, with long runs of misses as `{skip: [...]}` unless `expanded`: the trace
+// is about what matched.
+export function foldMisses(trace,expanded){
+ const out=[];
+ for(let i=0;i<trace.length;){
+  let j=i;while(j<trace.length&&!trace[j].matched)j++;
+  if(j-i>=4&&!expanded){out.push({skip:trace.slice(i,j)});i=j;}
+  else for(;i<j;i++)out.push(trace[i]);
+  if(i<trace.length)out.push(trace[i++]);
+ }
+ return out;
+}
 function ipValue(ip){
  ip=ip.replace(/^\[|\]$/g,'');
  if(ip.includes(':')){const [head,tail='']=ip.split('::'),h=head?head.split(':'):[],t=tail?tail.split(':'):[];if(!ip.includes('::')&&h.length!==8)return null;return{v6:true,n:[...h,...Array(Math.max(0,8-h.length-t.length)).fill('0'),...t].reduce((n,p)=>n*65536n+BigInt(parseInt(p||'0',16)||0),0n)};}
@@ -885,14 +897,7 @@ export function traceGraphHtml(c){
  const row=t=>{const cont=CONTINUING.route.includes(t.action),decision=t===decided;
   const pill=!t.matched?T('<span class="pill cont">не совпало</span>'):cont?`<span class="pill cont">${esc(t.action)} ↓</span>`:t.action==='reject'?'<span class="pill rej">reject</span>':t.action==='hijack-dns'?'<span class="pill dns">hijack-dns</span>':`<span class="pill">${esc(target(t.action))}</span>`;
   return `<div class="grow ${t.matched?'hit':'miss'}${decision?' decision':' noport'}" tabindex="0" role="button" data-cfg="route.rules[${t.index}]" data-note="${esc(t.why||(t.matched?T('совпало'):T('не совпало')))}" title="${esc(t.why||t.rule)}"><span class="gi">${t.index}</span><span class="gc">${ruleText(t.rule)}</span>${pill}</div>`;};
- const rows=[];
- for(let i=0;i<trace.length;){
-  let j=i;while(j<trace.length&&!trace[j].matched)j++;
-  // Long runs of misses collapse: the trace is about what matched.
-  if(j-i>=4&&!traceExpanded.has(c.id)){const s=trace.slice(i,j);rows.push(`<button class="grow skip noport" data-expand="${esc(c.id)}"><span class="gi">${s[0].index}–${s.at(-1).index}</span><span class="gc"><span class="k">${counted(s.length,T('правило'),T('правила'),T('правил'))} ${T('не совпало · показать')}</span></span></button>`);i=j;}
-  else for(;i<j;i++)rows.push(row(trace[i]));
-  if(i<trace.length)rows.push(row(trace[i++]));
- }
+ const rows=foldMisses(trace,traceExpanded.has(c.id)).map(t=>t.skip?`<button class="grow skip noport" data-expand="${esc(c.id)}"><span class="gi">${t.skip[0].index}–${t.skip.at(-1).index}</span><span class="gc"><span class="k">${counted(t.skip.length,T('правило'),T('правила'),T('правил'))} ${T('не совпало · показать')}</span></span></button>`:row(t));
  if(!decided&&c.chain.length)rows.push(`<div class="grow final hit decision" tabindex="0" role="button" data-cfg="route.final" data-note="${T('ни одно правило не завершило маршрут')}"><span class="gi">∗</span><span class="gc"><span class="k">${T('final — правила не совпали')}</span></span><span class="pill">${esc(c.chain[0])}</span></div>`);
  if(!rows.length)rows.push(`<div class="grow noport"><span class="gi">—</span><span class="gc"><span class="k">${c.trace_truncated?T('трассировка сокращена'):T('правила не проверялись')}</span></span></div>`);
  const outs=new Map([...exits(cfg).map((o,i)=>[o.tag||String(i),['outbound',o]])]);

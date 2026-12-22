@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, onSettled } from 'so
 import { T, LANG, counted } from './i18n.js';
 import { snap, view, selectedConn, action, api, toast } from './store.js';
 import { bytes, duration } from './util.js';
-import { CONTINUING, traceDecision, traceGraphHtml, drawTraceGraph, traceClick, expandTrace, selectObject, openConfig, graphNodeExists } from './graph.js';
+import { CONTINUING, traceDecision, traceGraphHtml, drawTraceGraph, traceClick, expandTrace, foldMisses, selectObject, openConfig, graphNodeExists } from './graph.js';
 import { Page, PauseButton, DemoChip, tab } from './App.jsx';
 import { eventFilter } from './Events.jsx';
 
@@ -132,19 +132,8 @@ const [details, setDetails] = createSignal(true);
 function Detail(props) {
   const c = () => props.c;
   const decided = () => traceDecision(c());
-  // Long runs of misses collapse: the trace is about what matched.
   const [all, setAll] = createSignal(false);
-  const rows = createMemo(() => {
-    const trace = c().trace || [], out = [];
-    for (let i = 0; i < trace.length;) {
-      let j = i;
-      while (j < trace.length && !trace[j].matched) j++;
-      if (j - i >= 4 && !all()) { out.push({ skip: trace.slice(i, j) }); i = j; }
-      else for (; i < j; i++) out.push(trace[i]);
-      if (i < trace.length) out.push(trace[i++]);
-    }
-    return out;
-  });
+  const rows = createMemo(() => foldMisses(c().trace || [], all()));
   const findRule = () => {
     openConfig(false);
     const d = decided(), id = d ? 'route.rules[' + d.index + ']' : 'route.final';
