@@ -129,24 +129,22 @@ async fn partial_tcp_write_keeps_immutable_owner_across_sender_cancellation() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_full_socket_waits_after_a_completion_notice() {
     use ours_net_sys::zerocopy::Writable;
-    use std::sync::Arc;
     use std::task::Poll;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let socket = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
         .await
         .unwrap();
     let (_peer, _) = listener.accept().unwrap();
-    let mut cache = Cache::default();
-    if !cache.prepare(&socket) {
+    if ours_sys::set_int(&socket, libc::SOL_SOCKET, libc::SO_ZEROCOPY, 1).is_err() {
         return;
     }
     socket.writable().await.unwrap();
-    let owner = Arc::new(vec![1u8; 64 * 1024]);
-    socket
-        .try_io(tokio::io::Interest::WRITABLE, || {
-            cache.send_tcp_owned(&socket, Arc::clone(&owner))
-        })
+    // Not through `Cache`: its collector may take the notice before the runtime sees it.
+    let data = vec![1u8; 4096];
+    let sent = socket2::SockRef::from(&socket)
+        .send_with_flags(&data, libc::MSG_DONTWAIT | libc::MSG_ZEROCOPY)
         .unwrap();
+    assert_eq!(sent, data.len());
     // Lets the runtime poll the notice's EPOLLERR, as it does between a relay's writes.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let ready = socket.ready(tokio::io::Interest::WRITABLE).await.unwrap();
@@ -154,6 +152,13 @@ async fn a_full_socket_waits_after_a_completion_notice() {
         ready.is_write_closed(),
         "the notice was not seen as write-closed: {ready:?}"
     );
+    ours_sys::recvmsg(
+        &socket,
+        &mut [0],
+        &mut ours_sys::Control::<128>::default(),
+        libc::MSG_ERRQUEUE | libc::MSG_DONTWAIT,
+    )
+    .unwrap();
 
     let mut writable = Writable::default();
     let chunk = vec![2u8; 64 * 1024];
