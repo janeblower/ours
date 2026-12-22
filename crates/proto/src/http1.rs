@@ -337,10 +337,34 @@ pub fn request_line(line: &str) -> bool {
     let target_ok = match target {
         "*" => true,
         _ if target.starts_with('/') => path(target).is_ok(),
-        _ if method == "CONNECT" => !target.is_empty(),
-        _ => scheme(target).is_some() && path(target).is_ok(),
+        _ if method == "CONNECT" => !target.is_empty() && numeric_port(target),
+        _ => {
+            scheme(target).is_some_and(|scheme| {
+                let rest = target[scheme.len() + 1..].strip_prefix("//");
+                rest.is_none_or(numeric_port)
+            }) && path(target).is_ok()
+        }
     };
-    parts.next().is_none() && token && target_ok && version(protocol).is_some()
+    parts.next().is_none()
+        && token
+        && target_ok
+        && !target.bytes().any(|b| b.is_ascii_control())
+        && version(protocol).is_some()
+}
+
+/// Whether the authority `target` begins with has a port of digits, if any, as Go's `url.Parse`
+/// demands.
+fn numeric_port(target: &str) -> bool {
+    let end = target.find(['/', '?']).unwrap_or(target.len());
+    let host = target[..end].rsplit('@').next().unwrap_or("");
+    let port = match (host.contains('['), host.rfind(']')) {
+        (true, Some(end)) => &host[end + 1..],
+        _ => host.rfind(':').map_or("", |at| &host[at..]),
+    };
+    port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|port| port.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// `HTTP/d.d` as Go's `ParseHTTPVersion` reads it.
@@ -642,6 +666,7 @@ pub fn path(target: &str) -> io::Result<String> {
         if raw[n] == b'%' {
             let pair = raw
                 .get(n + 1..n + 3)
+                .filter(|pair| pair.iter().all(u8::is_ascii_hexdigit))
                 .ok_or_else(|| bad("bad path escape"))?;
             let text = std::str::from_utf8(pair).map_err(|_| bad("bad path escape"))?;
             out.push(u8::from_str_radix(text, 16).map_err(|_| bad("bad path escape"))?);
@@ -823,7 +848,7 @@ mod tests {
         const BAD_TE: &str = "HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding";
         const BAD_HOST: &str = "HTTP/1.1 400 Bad Request: malformed Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: malformed Host header";
         const EXPECT_FAILED: &str = "HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n";
-        let cases: [(&str, &[u8], &str, bool); 38] = [
+        let cases: [(&str, &[u8], &str, bool); 43] = [
             ("head", b"HEAD / HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\n\r\n", true),
             ("options-star", b"OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nDate: <date>\r\n\r\n", true),
             ("absolute", b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
@@ -843,6 +868,11 @@ mod tests {
             ("expect-folded", b"GET / HTTP/1.1\r\nHost: example.com\r\nExpect: 100-continue\r\n x\r\n\r\n", NOT_FOUND, true),
             ("fold-blank-host", b"GET / HTTP/1.1\r\nHost: a\r\n \r\n\r\n", BAD_HOST, false),
             ("fold-blank-te", b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n \r\n\r\n", BAD_TE, false),
+            ("signed-escape", b"GET /%+1 HTTP/1.1\r\nHost: example.com\r\n\r\n", BAD_REQUEST, false),
+            ("control-in-target", b"GET /\x01 HTTP/1.1\r\nHost: example.com\r\n\r\n", BAD_REQUEST, false),
+            ("port", b"GET http://a:b/ HTTP/1.1\r\nHost: example.com\r\n\r\n", BAD_REQUEST, false),
+            ("connect-port", b"CONNECT a:b HTTP/1.1\r\nHost: example.com\r\n\r\n", BAD_REQUEST, false),
+            ("ports", b"GET http://u:p@[::1]:80/ HTTP/1.1\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
             ("http10-kept", b"GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n", "HTTP/1.0 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n", true),
             ("body-too-long", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 262144\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", false),
             ("lf-only", b"GET / HTTP/1.1\nHost: example.com\n\n", NOT_FOUND, true),
