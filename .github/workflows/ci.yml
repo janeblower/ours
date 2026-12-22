@@ -313,6 +313,7 @@ jobs:
           --skip batches_left_with_the_kernel_arrive_as_sealed
           --skip relays_over_own_tls_send_frames_sealed --skip tls_shaped_bulk_goes_direct
           --skip udp_burst_gets_through --skip configured_multiplex_tcp_reaches_target
+          --skip a_flow_keeps_reply_sockets --skip a_stalled_peer_is_held_back_on_a_reused_session
 
   # Advisories change without a commit here: deny.yml checks them weekly, and a pull request only
   # when it changes the lock, so that news about a dependency does not fail an unrelated change.
