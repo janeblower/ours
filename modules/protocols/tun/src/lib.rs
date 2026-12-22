@@ -336,12 +336,9 @@ impl Tun {
             )));
         let plan = redirect::Plan::new(settings, &running.name, port, redirect::local_prefixes()?);
         redirect::write(&redirect::table(&plan))?;
-        let routes = redirect::Routes::apply(
-            redirect::free_table(table)?,
-            &running.name,
-            !settings.inet4.is_empty(),
-            v6,
-        );
+        let routes = redirect::free_table(table).and_then(|table| {
+            redirect::Routes::apply(table, &running.name, !settings.inet4.is_empty(), v6)
+        });
         let routes = match routes {
             Ok(routes) => Arc::new(Mutex::new(routes)),
             Err(error) => {
@@ -412,8 +409,10 @@ async fn watch(
         every.tick().await;
         match redirect::local_prefixes() {
             Ok(local) if local != plan.local => {
-                plan.local = local;
+                let previous = std::mem::replace(&mut plan.local, local);
                 if let Err(error) = redirect::write(&redirect::update_local(&plan)) {
+                    // Kept as the sets still are, so the next round writes them again.
+                    plan.local = previous;
                     warn!("{label}: update the local address sets: {error}");
                 }
             }

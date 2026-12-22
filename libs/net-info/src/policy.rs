@@ -96,7 +96,12 @@ fn delete_all(message: impl Fn() -> Message) -> io::Result<usize> {
     loop {
         match socket.transact(&[message()]) {
             Ok(()) => deleted += 1,
-            Err(error) if is_errno(&error, ENOENT) || is_errno(&error, ESRCH) => {
+            // A family the kernel was built or booted without (`ipv6.disable=1`) has none.
+            Err(error)
+                if is_errno(&error, ENOENT)
+                    || is_errno(&error, ESRCH)
+                    || is_errno(&error, rustix::io::Errno::AFNOSUPPORT.raw_os_error()) =>
+            {
                 return Ok(deleted);
             }
             Err(error) => return Err(error),

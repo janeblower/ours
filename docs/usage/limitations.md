@@ -66,7 +66,10 @@ Different or partial:
 - The `tun` inbound has no `route_address_set`, `route_exclude_address_set` or `netns`;
   `dns_mode: native` is accepted with a warning. `tun` spends more CPU per byte than sing-tun:
   packets go one at a time, without offload; where speed is bound by the processor, `tproxy` or
-  `auto_redirect` is better ([tun](protocols/tun.md#performance-limitations)).
+  `auto_redirect` is better ([tun](protocols/tun.md#performance-limitations)). The `tun` stack
+  does not reassemble fragments: an IPv4 or IPv6 datagram from a client larger than the device's
+  MTU, which the kernel hands in fragments, is dropped. Replies go out unfragmented but without DF,
+  so the host can cut those it forwards to a LAN of a smaller MTU.
 - No `merge` of several configuration files: the configuration is one file.
 
 ## Network changes

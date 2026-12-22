@@ -177,7 +177,8 @@ pub fn parse_link(payload: &[u8]) -> Option<Link> {
 pub struct Route {
     pub family: u8,
     pub destination_length: u8,
-    pub table: u8,
+    /// From `RTA_TABLE`: the header has room for tables below 256 only.
+    pub table: u32,
     pub interface_index: Option<u32>,
     pub priority: Option<u32>,
     pub gateway: Option<IpAddr>,
@@ -194,7 +195,7 @@ pub fn parse_route(payload: &[u8]) -> Option<Route> {
     let mut route = Route {
         family: payload[0],
         destination_length: payload[1],
-        table: payload[4],
+        table: u32::from(payload[4]),
         interface_index: None,
         priority: None,
         gateway: None,
@@ -205,6 +206,7 @@ pub fn parse_route(payload: &[u8]) -> Option<Route> {
             RTA_DST => route.has_destination = true,
             RTA_OIF if value.len() >= 4 => route.interface_index = Some(native_u32(value)),
             RTA_PRIORITY if value.len() >= 4 => route.priority = Some(native_u32(value)),
+            RTA_TABLE if value.len() >= 4 => route.table = native_u32(value),
             _ => {}
         }
     }
@@ -528,7 +530,7 @@ pub fn multicast_interfaces() -> io::Result<Vec<MulticastInterface>> {
 pub fn is_default_route(route: &Route) -> bool {
     route.destination_length == 0
         && route.interface_index.is_some()
-        && route.table == RT_TABLE_MAIN
+        && route.table == u32::from(RT_TABLE_MAIN)
         && matches!(route.family, AF_INET | AF_INET6)
 }
 
@@ -659,6 +661,13 @@ mod tests {
             parse_route(&route_payload(0, 100, AF_INET, Some(5), None)).unwrap(),
         ];
         assert!(!is_default_route(&routes[0]));
+        let mut large = route_payload(0, 252, AF_INET, Some(6), None);
+        large.extend_from_slice(&attribute(RTA_TABLE, &0x1000_0042u32.to_ne_bytes()));
+        assert_eq!(
+            parse_route(&large).unwrap().table,
+            0x1000_0042,
+            "a table past 255"
+        );
         assert!(is_default_route(&routes[2]));
         assert_eq!(
             default_route_interface(&routes),

@@ -1,0 +1,262 @@
+#!/bin/sh
+# What touches the kernel's tables outside a running process, rootless, each part in a network
+# namespace of a user namespace of its own:
+#   - a tproxy inbound drops a flow to its own listener (by the kernel's own source, so neither
+#     ip_nonlocal_bind nor an AnyIP route fools it, and a remote address on the port passes);
+#   - `ours clean` leaves the ip rules of others at the tun priorities alone;
+#   - what a killed process left (auto_nft's table and rules of another mark, a WireGuard
+#     interface in kernel mode) is removed by `ours clean` or the next start, and a WireGuard
+#     interface ours did not make is neither taken over nor removed;
+#   - dist/install.sh checks a new binary against the existing configuration before it replaces
+#     anything, and writes a new configuration readable by its owner only.
+# Needs nft, ip, socat, python3 and curl, the nft_tproxy, nf_tproxy_ipv4, nf_tproxy_ipv6,
+# nft_fib_inet modules and, for the WireGuard part, the wireguard module loaded.
+#
+#   tests/e2e/netns/leftovers.sh      OURS_BIN may name an already built binary
+set -eu
+
+here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+if [ "${OURS_LEFTOVERS_INSIDE:-}" != 1 ]; then
+	if [ -z "${OURS_BIN:-}" ]; then
+		cargo build -q -p ours
+		OURS_BIN=${CARGO_TARGET_DIR:-$root/target}/debug/ours
+	fi
+	export OURS_BIN OURS_LEFTOVERS_INSIDE=1
+	exec unshare --user --map-root-user --net --mount --pid --fork --kill-child --mount-proc sh ${OURS_TRACE:+-x} "$0" "$@"
+fi
+
+work=$(mktemp -d)
+pids=""
+proxy=""
+failed=0
+cleanup() {
+	kill $proxy $pids 2>/dev/null || true
+	wait 2>/dev/null || true
+	rm -rf "$work"
+}
+trap cleanup EXIT
+
+check() {
+	if [ "$2" = "$3" ]; then
+		echo "  ok   $1"
+	else
+		echo "  FAIL $1: want '$2', got '$3'"
+		failed=1
+	fi
+}
+
+# start CONFIG: runs ours on CONFIG, its log in $work/log, until it says it started.
+start() {
+	: >"$work/log"
+	"$OURS_BIN" run -c "$1" >>"$work/log" 2>&1 &
+	proxy=$!
+	for _ in $(seq 100); do
+		grep -q "ours started" "$work/log" && return 0
+		kill -0 "$proxy" 2>/dev/null || break
+		sleep 0.1
+	done
+	echo "  FAIL ours did not start:"
+	sed 's/^/    /' "$work/log"
+	failed=1
+	proxy=""
+	return 1
+}
+
+stop() {
+	[ -n "$proxy" ] || return 0
+	kill "$1" "$proxy" 2>/dev/null || true
+	wait "$proxy" 2>/dev/null || true
+	proxy=""
+}
+
+ip link set lo up
+sysctl -qw net.ipv4.ip_forward=1
+
+echo "tproxy: a flow to the listener itself"
+unshare --net sleep 600 >/dev/null 2>&1 &
+client=$!
+pids="$pids $client"
+unshare --net sleep 600 >/dev/null 2>&1 &
+target=$!
+pids="$pids $target"
+sleep 0.2
+ip link add lan0 type veth peer name c0 netns "$client"
+ip link add wan0 type veth peer name t0 netns "$target"
+ip addr add 10.201.1.254/24 dev lan0
+ip addr add 10.201.2.254/24 dev wan0
+ip link set lan0 up
+ip link set wan0 up
+ip route add 192.0.2.0/24 via 10.201.2.10
+nsenter -t "$client" -n sh -c 'ip link set lo up && ip link set c0 up && ip addr add 10.201.1.10/24 dev c0 && ip route add default via 10.201.1.254'
+nsenter -t "$target" -n sh -c 'ip link set lo up && ip link set t0 up && ip addr add 10.201.2.10/24 dev t0 && ip addr add 192.0.2.1/32 dev lo && ip route add default via 10.201.2.254'
+nsenter -t "$target" -n socat TCP4-LISTEN:7895,reuseaddr,fork SYSTEM:'echo remote' >/dev/null 2>&1 &
+pids="$pids $!"
+# Every flow from the LAN to port 7895 goes to the listener, as a tproxy setup sends it.
+nft -f - <<'EOF'
+table inet capture {
+	chain prerouting {
+		type filter hook prerouting priority mangle; policy accept;
+		iifname "lan0" meta l4proto tcp tcp dport 7895 tproxy ip to :7895 meta mark set 1
+	}
+}
+EOF
+ip rule add fwmark 1 lookup 100
+ip route add local 0.0.0.0/0 dev lo table 100
+cat >"$work/tproxy.yaml" <<'EOF'
+log:
+  level: debug
+inbounds:
+  tp:
+    tproxy:
+      listen: '[::]:7895'
+outbounds:
+  direct:
+    direct:
+route:
+  final:
+    outbound: direct
+EOF
+start "$work/tproxy.yaml"
+dropped() { grep -c "dropped a connection to itself" "$work/log" || true; }
+got=$(socat -T 2 - TCP4:127.0.0.1:7895 </dev/null 2>/dev/null || true)
+check "a connection to the listener's own address is closed" "" "$got"
+check "and logged as one to itself" 1 "$(dropped)"
+sysctl -qw net.ipv4.ip_nonlocal_bind=1
+got=$(nsenter -t "$client" -n socat -T 3 - TCP4:192.0.2.1:7895 </dev/null 2>/dev/null || true)
+check "with ip_nonlocal_bind a remote address on the port still goes out" remote "$got"
+sysctl -qw net.ipv4.ip_nonlocal_bind=0
+# An AnyIP route makes the whole range local: a flow there would come back to the listener.
+ip route add local 198.51.100.0/24 dev lo
+got=$(nsenter -t "$client" -n socat -T 2 - TCP4:198.51.100.7:7895 </dev/null 2>/dev/null || true)
+check "an address of an AnyIP route is the host's own" "" "$got"
+check "and that flow is dropped too" 2 "$(dropped)"
+stop -TERM
+nft delete table inet capture
+
+echo "clean: the rules of others"
+ip rule add pref 9000 lookup 200
+ip rule add pref 9005 lookup 201
+ip -6 rule add pref 9001 lookup 202
+ip rule add pref 32768 lookup 203
+rules() { { ip rule; ip -6 rule; } | grep -cE '^(9000|9001|9005|32768):' || true; }
+"$OURS_BIN" clean -c "$work/tproxy.yaml" >"$work/clean.log" 2>&1 || cat "$work/clean.log"
+check "a configuration without tun leaves them" 4 "$(rules)"
+ip rule del pref 9000
+ip rule del pref 9005
+ip -6 rule del pref 9001
+ip rule del pref 32768
+
+echo "auto_nft: what a killed process left"
+ip link add br-lan type dummy
+ip addr add 10.201.9.1/24 dev br-lan
+ip link set br-lan up
+auto_nft() {
+	cat <<EOF
+inbounds:
+  tp:
+    tproxy:
+      listen: '[::]:7896'
+      auto_nft:
+        interfaces: [br-lan]
+        mark: '$1'
+        route_table: $2
+outbounds:
+  direct:
+    direct:
+route:
+  final:
+    outbound: direct
+EOF
+}
+auto_nft 0x10/0x30 110 >"$work/a.yaml"
+auto_nft 0x40/0xc0 120 >"$work/b.yaml"
+start "$work/a.yaml"
+stop -KILL
+check "the table outlives SIGKILL" 1 "$(nft list tables | grep -c 'inet ours$' || true)"
+capture_rules() { ip rule | grep -cE '^10[45]:' || true; }
+check "and so do its rules" 2 "$(capture_rules)"
+# Started again with another mark, the dead process's rules go too.
+start "$work/b.yaml"
+check "a start with another mark leaves only its own rules" "2 0" "$(capture_rules) $(ip rule | grep -c 'lookup 110' || true)"
+stop -KILL
+"$OURS_BIN" clean -c "$work/b.yaml" >"$work/clean.log" 2>&1 || cat "$work/clean.log"
+check "clean removes the table" 0 "$(nft list tables | grep -c 'inet ours$' || true)"
+check "and the rules" 0 "$(capture_rules)"
+
+echo "wireguard: an interface in kernel mode"
+if ip link add wgprobe type wireguard 2>/dev/null; then
+	ip link del wgprobe
+	key() { head -c 32 /dev/urandom | base64; }
+	wireguard() {
+		cat <<EOF
+inbounds:
+  socks-in:
+    socks:
+      listen: 127.0.0.1:1080
+endpoints:
+  wg:
+    wireguard:
+      mode: kernel
+      name: $1
+      address: [10.91.0.1/24]
+      private_key: $(key)
+      listen_port: 51821
+      peers:
+        - address: 192.0.2.2
+          port: 51820
+          public_key: $(key)
+          allowed_ips: [10.91.0.0/24]
+outbounds:
+  direct:
+    direct:
+route:
+  final:
+    outbound: direct
+EOF
+	}
+	wireguard wgours >"$work/wg.yaml"
+	start "$work/wg.yaml"
+	stop -KILL
+	check "the interface outlives SIGKILL" 1 "$(ip -o link show wgours 2>/dev/null | wc -l)"
+	"$OURS_BIN" clean -c "$work/wg.yaml" >"$work/clean.log" 2>&1 || cat "$work/clean.log"
+	check "clean removes it" 0 "$(ip -o link show wgours 2>/dev/null | wc -l)"
+	check "with its table" 0 "$(nft list tables | grep -c 'ours-wg-wgours' || true)"
+	check "and its rule" 0 "$(ip rule | grep -c '^103:' || true)"
+	ip link add wgother type wireguard
+	wireguard wgother >"$work/other.yaml"
+	: >"$work/log"
+	# A process that took the interface over would run on.
+	timeout 10 "$OURS_BIN" run -c "$work/other.yaml" >"$work/log" 2>&1 && status=0 || status=$?
+	check "an interface ours did not make is refused" 1 "$(grep -c 'is not one ours made' "$work/log" || true)"
+	"$OURS_BIN" clean -c "$work/other.yaml" >"$work/clean.log" 2>&1 || cat "$work/clean.log"
+	check "and left alone by clean" 1 "$(ip -o link show wgother 2>/dev/null | wc -l)"
+	ip link del wgother 2>/dev/null || true
+else
+	echo "  skip no wireguard module"
+fi
+
+echo "install.sh: an update and a new configuration"
+release=$work/release/download/v0
+mkdir -p "$release" "$work/bin" "$work/etc"
+cp "$OURS_BIN" "$release/ours-x86_64-linux"
+cp "$root/dist/systemd/ours.service" "$root/dist/openwrt/ours.init" "$release/"
+(cd "$release" && sha256sum ours-x86_64-linux ours.service ours.init >SHA256SUMS)
+(cd "$work/release" && exec python3 -m http.server --bind 127.0.0.1 18741 >/dev/null 2>&1) &
+pids="$pids $!"
+sleep 0.5
+run_installer() {
+	OURS_BASE_URL=http://127.0.0.1:18741 sh "$root/dist/install.sh" --yes --version v0 \
+		--arch x86_64 --plain --no-service --bin "$work/bin/ours" --conf-dir "$work/etc" "$@" \
+		>"$work/install.log" 2>&1
+}
+run_installer || cat "$work/install.log"
+check "a new configuration is its owner's only" 600 "$(stat -c %a "$work/etc/config.yaml")"
+printf '#!/bin/sh\necho old\n' >"$work/bin/ours"
+echo "nonsense: [" >"$work/etc/config.yaml"
+run_installer && status=0 || status=$?
+check "a binary that rejects the configuration is not installed" "1 old" "$status $("$work/bin/ours")"
+run_installer --force || cat "$work/install.log"
+check "unless forced" 0 "$("$work/bin/ours" version >/dev/null 2>&1; echo $?)"
+
+if [ $failed = 0 ]; then echo PASS; else echo FAIL; exit 1; fi

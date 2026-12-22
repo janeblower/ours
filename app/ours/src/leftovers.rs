@@ -1,5 +1,6 @@
 //! What a process that died leaves in the kernel: the tables, rules and routes of `auto_nft` and
-//! of the tun inbound, which send traffic to its sockets after they are gone. `run` removes them
+//! of the tun inbound, which send traffic to its sockets after they are gone, and the interfaces
+//! of a WireGuard endpoint in kernel mode, which go on carrying the tunnel with its key. `run` removes them
 //! before it starts when no other process of ours runs in the network namespace, and `ours clean`
 //! on request.
 //!
@@ -50,9 +51,9 @@ pub fn others() -> io::Result<Vec<u32>> {
 /// rule priorities are ones the host or sing-box may use too. With it, on request: whatever the
 /// configuration names, and the rules at the tun inbound's priorities.
 pub fn clean(options: Option<&Config>, everything: bool) -> Result<(), String> {
-    #[cfg(any(feature = "auto-nft", feature = "tun"))]
+    #[cfg(any(feature = "auto-nft", feature = "tun", feature = "wireguard"))]
     let mut errors = Vec::new();
-    #[cfg(not(any(feature = "auto-nft", feature = "tun")))]
+    #[cfg(not(any(feature = "auto-nft", feature = "tun", feature = "wireguard")))]
     let errors: Vec<String> = Vec::new();
     #[cfg(feature = "auto-nft")]
     if let Err(error) = match options {
@@ -64,6 +65,17 @@ pub fn clean(options: Option<&Config>, everything: bool) -> Result<(), String> {
     #[cfg(feature = "tun")]
     if let Err(error) = ours_mod_tun::clean(options, everything) {
         errors.push(format!("tun: {error}"));
+    }
+    #[cfg(feature = "wireguard")]
+    match ours_mod_wireguard::clean() {
+        Ok(removed) if !removed.is_empty() => {
+            tracing::info!(
+                "wireguard: removed the interfaces left: {}",
+                removed.join(", ")
+            )
+        }
+        Ok(_) => {}
+        Err(error) => errors.push(format!("wireguard: {error}")),
     }
     #[cfg(not(feature = "tun"))]
     let _ = everything;

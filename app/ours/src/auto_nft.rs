@@ -249,6 +249,11 @@ impl AutoNft {
             "auto_nft: {how}: {ipv4} IPv4 and {ipv6} IPv6 elements, {} flows forgotten",
             change.forgotten
         );
+        if let Some(error) = change.not_forgotten {
+            tracing::warn!(
+                "auto_nft: {error}; flows opened before stay past the proxy until they end"
+            );
+        }
         Ok(())
     }
 
