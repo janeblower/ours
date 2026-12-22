@@ -545,6 +545,74 @@ async fn h2_wrong_paths_do_not_hold_the_first_request_deadline() {
     );
 }
 
+/// Go's `x/net/http2` order: its pseudo-headers, then the configured fields, repeats together;
+/// those of the connection stay out.
+#[tokio::test]
+async fn the_h2_client_sends_configured_fields_in_order() {
+    let headers = [
+        ("Connection", &["close"][..]),
+        ("Content-Length", &["1"]),
+        ("Host", &["other.example"]),
+        ("Transfer-Encoding", &["chunked"]),
+        ("X-Upper", &["0"]),
+        ("a-first", &["1"]),
+        ("cookie", &["b=2", "a=1", "b=2"]),
+        ("te", &["trailers"]),
+        ("user-agent", &["test"]),
+        ("x-last", &["z", "y"]),
+    ]
+    .map(|(name, values)| {
+        let values: Vec<_> = values.iter().map(|value| value.to_string()).collect();
+        (name.to_owned(), values.into())
+    });
+    let options = Options::new(&Config {
+        host: vec!["example.com".to_owned()].into(),
+        path: "/tunnel".into(),
+        headers: headers.into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let client = Client::new(
+        options,
+        Setup {
+            tls: true,
+            ..Default::default()
+        },
+    );
+    let (c, s) = pair().await;
+    let fields = ours_api::task::spawn(async move {
+        let mut connection =
+            ours_h2::server::handshake(ours_proto::h2::H2Io::new(s), ours_h2::Config::default());
+        let (request, _stream) = connection.accept().await.unwrap().unwrap();
+        request
+            .iter()
+            .map(|(name, value)| {
+                let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+                format!("{}={}", text(name), text(value))
+            })
+            .collect::<Vec<_>>()
+    });
+    let _stream = client.connect(c, request()).await;
+    assert_eq!(
+        fields.await.unwrap(),
+        [
+            ":authority=example.com",
+            ":method=PUT",
+            ":path=/tunnel",
+            ":scheme=https",
+            "x-upper=0",
+            "a-first=1",
+            "cookie=b=2",
+            "cookie=a=1",
+            "cookie=b=2",
+            "te=trailers",
+            "user-agent=test",
+            "x-last=z",
+            "x-last=y",
+        ]
+    );
+}
+
 /// Each way of a stream goes on after the other ended, over HTTP/1.1 and HTTP/2.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_half_closed_stream_carries_on() {
