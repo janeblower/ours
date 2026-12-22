@@ -50,13 +50,51 @@ pub struct Loaded {
 
 /// Loads a native configuration, with where its objects were written and the load's warnings.
 pub fn load_with(source: &str, decoders: &Decoders) -> Result<Loaded> {
-    let document = yaml::parse(source)?;
+    let mut document = yaml::parse(source)?;
+    environment(&mut document)?;
     // An empty file is more likely a wrong path or a template that wrote nothing than a
     // configuration missing its `route`.
     if matches!(document.value, ours_json::Value::Null) {
         return Err(Error::new("the configuration is empty"));
     }
     entity::lower(document, decoders).map_err(|error| native_names(error, source, decoders))
+}
+
+/// Puts the variable in place of a value written as `${NAME}`, so that secrets can stay out of the
+/// file. Only the configuration's own text: what a subscription brings is not read here, or a
+/// server could have the environment sent to it.
+fn environment(node: &mut ours_json::Node) -> Result<()> {
+    match &mut node.value {
+        ours_json::Value::String(text) => {
+            if let Some(name) = text
+                .strip_prefix("${")
+                .and_then(|rest| rest.strip_suffix('}'))
+                .filter(|name| {
+                    name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+                        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+            {
+                *text = std::env::var(name).map_err(|_| {
+                    Error::at_span(
+                        node.span,
+                        format!("`${{{name}}}`: the environment has no such variable"),
+                    )
+                })?;
+            }
+        }
+        ours_json::Value::Object(members) => {
+            for member in members {
+                environment(&mut member.value)?;
+            }
+        }
+        ours_json::Value::Array(items) => {
+            for item in items {
+                environment(item)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// A module decodes its block in the shape the runtime takes, whose field names are not all the
