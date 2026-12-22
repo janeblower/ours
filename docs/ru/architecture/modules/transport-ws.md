@@ -34,7 +34,7 @@ sing-box на интерфейс [`transport`](transport.md). Тот же handsh
   сервера, `Upgrade`, `Connection`, `Sec-WebSocket-Version: 13`, случайным ключом и проверяет
   `Sec-WebSocket-Accept`.
 - `src/handshake.rs` — запрос upgrade, ответ `101` и проверки обеих сторон (как
-  `github.com/sagernet/ws`).
+  `github.com/sagernet/ws`); оба заголовка читает `ours_proto::http1` (не больше 64 КиБ).
 - `src/frame.rs` — заголовок 2–14 байт, маска, тело close; те же правила, что `ws/check.go`
   (резервные опкоды, контрольные кадры ≤ 125 байт, RSV = 0, маскирование только от клиента) —
   чтобы испорченный пир падал с одной ясной ошибкой. Ветки ошибок помечены

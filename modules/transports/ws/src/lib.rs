@@ -50,7 +50,7 @@ use tokio::io::AsyncWriteExt;
 
 pub use conn::{Conn, MAX_FRAME};
 pub use frame::{CloseBody, OP_BINARY, OP_CLOSE, OP_CONTINUATION, OP_PING, OP_PONG, OP_TEXT, Side};
-pub use handshake::{MAX_HEADERS, accept_key, server_response};
+pub use handshake::{accept_key, server_response};
 pub use options::{Config, Options};
 
 /// The base64url alphabet without padding: what sing-box's `base64.RawURLEncoding` writes and
@@ -179,10 +179,10 @@ impl Client {
 
         stream.write_all(&bytes).await?;
         stream.flush().await?;
-        let read = handshake::read_head(&mut stream).await?;
-        handshake::check_response(&read.head, &key, &[])?;
+        let (head, stream) = http1::read_head(stream).await?;
+        handshake::check_response(&head, &key, &[])?;
 
-        let mut conn = Conn::new(stream, read.leftover, Side::Client);
+        let mut conn = Conn::new(stream, Vec::new(), Side::Client);
         if !early_frames.is_empty() {
             conn.write_all(early_frames).await?;
         }
@@ -206,7 +206,7 @@ impl Server {
     /// request, `path` its path without the query.
     fn early_data(
         &self,
-        head: &handshake::Head,
+        head: &http1::Head,
         path: &str,
         raw_path: &str,
     ) -> Result<Vec<u8>, (u16, String)> {
@@ -217,11 +217,11 @@ impl Server {
             if !exact {
                 return Err((404, format!("bad path: {path}")));
             }
-            return match head.header(&self.options.early_data_header_name) {
-                Some(value) if !value.is_empty() => engine
+            return match head.get(&self.options.early_data_header_name) {
+                "" => Ok(Vec::new()),
+                value => engine
                     .decode(value)
                     .map_err(|error| (400, format!("decode early data: {error}"))),
-                _ => Ok(Vec::new()),
             };
         }
         if self.options.max_early_data == 0 {
@@ -277,21 +277,18 @@ impl Server {
     ) -> io::Result<Connection> {
         let mut early = Vec::new();
         let (request, mut stream) = http1::serve(stream, &self.setup.clock(), |request| {
-            let head = handshake::Head::from(request);
-            let (path, raw_path) = split_target(http1::origin(&head.target));
+            let target = request.first.split(' ').nth(1).unwrap_or("");
+            let (path, raw_path) = split_target(http1::origin(target));
             early = self
-                .early_data(&head, path, raw_path)
+                .early_data(request, path, raw_path)
                 .map_err(|(status, why)| http1::Refusal::Status(status, Vec::new(), why))?;
-            match handshake::refusal(&head, request.first.ends_with("HTTP/1.0")) {
+            match handshake::refusal(request, request.first.ends_with("HTTP/1.0")) {
                 Some((answer, why)) => Err(http1::Refusal::Hijacked(answer, why)),
                 None => Ok(()),
             }
         })
         .await?;
-        let head = handshake::Head::from(&request);
-        let key = head
-            .header("Sec-WebSocket-Key")
-            .expect("the request check requires a key");
+        let key = request.get("Sec-WebSocket-Key");
         stream.write_all(&handshake::server_response(key)).await?;
         stream.flush().await?;
 
