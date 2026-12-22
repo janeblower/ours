@@ -89,3 +89,11 @@ pub async fn accept<S, F>(
         });
     }
 }
+
+/// The user as an inbound's log line names it, ahead of what the line says.
+pub fn user_label(user: &str) -> String {
+    match user {
+        "" => String::new(),
+        user => format!("[{user}] "),
+    }
+}
