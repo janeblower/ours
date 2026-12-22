@@ -23,12 +23,12 @@ decoy = [
 fallback = ["dep:ours-api", "dep:ours-codec", "dep:ours-config", "dep:ours-json"]
 http-server = [
     "http1", "dep:arc-swap", "dep:base64", "dep:ours-config", "dep:ours-net-sys", "dep:ours-relay",
-    "dep:ours-runtime", "dep:ours-wire", "ours-wire/addr", "ours-wire/chunked", "ours-wire/field",
-    "dep:subtle", "dep:tracing",
+    "dep:ours-runtime", "ours-wire/addr", "ours-wire/chunked", "dep:subtle", "dep:tracing",
 ]
 users = ["dep:arc-swap"]
 http1 = [
-    "dep:http", "dep:ours-api", "dep:ours-bufpool", "dep:ours-clock", "dep:ours-codec", "dep:tokio",
+    "dep:http", "dep:ours-api", "dep:ours-bufpool", "dep:ours-clock", "dep:ours-codec",
+    "dep:ours-wire", "ours-wire/field", "dep:tokio",
 ]
 h2 = [
     "http1", "dep:bytes", "dep:flate2", "dep:ours-h2", "dep:ours-runtime", "dep:ours-transport-api",

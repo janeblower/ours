@@ -1237,12 +1237,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 }
                 let close = head.first.ends_with(" HTTP/1.0")
                     || go::has_token(&head, "connection", "close");
-                let tail = if close {
-                    "Content-Length: 0\r\nConnection: close\r\n"
-                } else {
-                    "Content-Length: 0\r\n"
-                };
-                io.write_all(go::head(200, &extra, tail, &clock).as_bytes())
+                io.write_all(go::answer(&head, 200, &extra, close, &clock).as_bytes())
                     .await?;
                 io.flush().await?;
                 if close {
@@ -1250,7 +1245,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                     return Ok(());
                 }
             } else {
-                io.write_all(go::head(409, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
+                io.write_all(go::answer(&head, 409, &extra, true, &clock).as_bytes())
                     .await?;
                 return result;
             }
@@ -1809,8 +1804,13 @@ mod tests {
             );
             let (answer, packet) = tokio::join!(answered(&handler, &request), taken);
             assert_eq!(packet, len, "bytes of the packet's body, HTTP/{version}");
-            assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer:?}");
-            assert!(answer.contains("\r\nConnection: close\r\n"), "{answer:?}");
+            let status = format!("HTTP/{version} 200 OK\r\n");
+            assert!(answer.starts_with(&status), "{answer:?}");
+            assert_eq!(
+                answer.contains("\r\nConnection: close\r\n"),
+                version == "1.1",
+                "{answer:?}"
+            );
             assert_eq!(answer.matches("HTTP/1.").count(), 1, "{answer:?}");
         }
     }
