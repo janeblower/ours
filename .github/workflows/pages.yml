@@ -32,13 +32,27 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: docs/package-lock.json
       - run: python3 -m unittest tests/test_build_config.py
-      - run: sh -n dist/install.sh
+      - run: shellcheck dist/install.sh
+      # The installer goes out with every deploy: one run against a local release of a stub binary.
+      - name: Install from a local release
+        run: |
+          set -eu
+          rel=$RUNNER_TEMP/releases/download/v0.0.0
+          mkdir -p "$rel"
+          printf '#!/bin/sh\necho "ours 0.0.0"\n' > "$rel/ours-x86_64-linux"
+          (cd "$rel" && sha256sum ours-x86_64-linux > SHA256SUMS)
+          sudo OURS_BASE_URL="file://$RUNNER_TEMP/releases" sh dist/install.sh --yes --no-service \
+            --arch x86_64 --plain --version v0.0.0 --bin "$RUNNER_TEMP/bin/ours" --conf-dir "$RUNNER_TEMP/etc"
+          test "$("$RUNNER_TEMP/bin/ours" version)" = "ours 0.0.0"
+          test -f "$RUNNER_TEMP/etc/config.yaml"
       - run: npm ci
         working-directory: docs
       # Fails on a dead link.

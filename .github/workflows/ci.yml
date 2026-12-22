@@ -1,7 +1,7 @@
 # Checks of the repository: build, tests, Clippy, the static musl binary, the oldest supported
 # Rust, an aarch64 cross build, tests on big-endian 32-bit PowerPC, dependencies against
-# deny.toml, a replay of the fuzz targets the change reaches and the end-to-end scenarios in
-# Docker.
+# deny.toml, a replay of the fuzz targets the change reaches, the netns scenarios, the
+# end-to-end scenarios in Docker and, for a release, interoperability with sing-box and Xray.
 #
 # The e2e job is the long one (Docker images, a musl build, about fifty scenarios twice): a pull
 # request runs it only when tests/e2e_affected.py says the change can reach the binary or the
@@ -36,9 +36,8 @@ on:
       - .github/workflows/release.yml
       - dist/install.sh
       - dist/openwrt/**
+  # The `e2e` label added later runs e2e.yml alone.
   pull_request:
-    # labeled: the `e2e` label forces the e2e job.
-    types: [opened, synchronize, reopened, labeled]
     paths-ignore: *texts
   workflow_dispatch:
 
@@ -73,6 +72,8 @@ jobs:
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # The toolchain, its components and the musl target come from rust-toolchain.toml.
       - run: rustup toolchain install
       # What needs no build first, so that a formatting slip fails in a minute, not an hour.
@@ -87,7 +88,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       # kTLS tests skip themselves without the `tls` module; with it they run.
       - run: sudo modprobe tls
-      - run: python3 tests/run.py -- cargo build --workspace --all-targets
+      # The tree builds with the lock it carries; nothing later may update it either.
+      - run: python3 tests/run.py -- cargo build --locked --workspace --all-targets
       # OURS_EXPECT turns the skip of a listed capability into a failure.
       - run: python3 tests/run.py -- cargo test --workspace
         env:
@@ -101,6 +103,9 @@ jobs:
           OURS_EXPECT: ktls,zerocopy
       # Reads the kernel's global TLS counters, so it runs alone.
       - run: python3 tests/run.py -- cargo test -p ours-mod-http --features unstable-ktls --test inbound -- --ignored --exact the_inbound_honors_kernel_tls_options
+      - run: python3 tests/run.py -- cargo test -p ours-mod-vless --features unstable-ktls --test vless -- --ignored --exact server_ktls_key_update_under_load
+        env:
+          OURS_EXPECT: ktls
       - run: python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
@@ -130,6 +135,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -183,22 +190,58 @@ jobs:
           tool: cargo-hack
       - run: python3 tests/run.py -- python3 tests/features.py
 
-  # rust-version in Cargo.toml is a promise: the oldest Rust that builds the tree.
+  # What runs on a live kernel and nowhere in Docker: the tun, wireguard, netns-inbound and
+  # auto-nft scenarios and the netns tests, each in network namespaces of a user namespace.
+  system:
+    name: system checks (netns)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Ubuntu's AppArmor keeps an unprivileged process out of user namespaces.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: sudo apt-get update && sudo apt-get install -y nftables socat
+      - run: sudo modprobe -a nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_fib_inet
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - run: python3 tests/run.py -- cargo build -p ours
+      - run: python3 tests/run.py -- cargo test -p ours-auto-nft -p ours-mod-tun --test netns --no-run
+      - run: >-
+          unshare -rn sh -c 'ip link set lo up &&
+          OURS_NETNS_TESTS=1 python3 tests/run.py -- cargo test --offline -p ours-auto-nft -p ours-mod-tun --test netns -- --ignored --test-threads 1'
+      - run: |
+          for scenario in tun wireguard inbound auto-nft; do
+            OURS_BIN=target/debug/ours python3 tests/run.py -- sh "tests/e2e/netns/$scenario.sh"
+          done
+
+  # rust-version in Cargo.toml is a promise: the oldest Rust that builds the tree. While it is the
+  # pinned toolchain, `check` keeps it and this job builds nothing; deny.yml checks the newest stable.
   msrv:
     name: oldest supported Rust
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install the toolchain of rust-version
         run: |
           msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          pinned=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          echo "rust-version $msrv, pinned $pinned"
+          if [ "$msrv" = "$pinned" ]; then exit 0; fi
           rustup toolchain install "$msrv" --profile minimal
           echo "MSRV=$msrv" >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: env.MSRV != ''
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - run: cargo +"$MSRV" check --workspace --all-targets
+      - if: env.MSRV != ''
+        run: cargo +"$MSRV" check --workspace --all-targets
 
   # aarch64 is what most routers and small servers run; the binary is cross-built and started
   # under qemu, the tests stay on x86_64.
@@ -212,6 +255,8 @@ jobs:
       AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
       - run: rustup toolchain install && rustup target add aarch64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -236,6 +281,8 @@ jobs:
       AR_powerpc_unknown_linux_gnu: powerpc-linux-gnu-ar
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y gcc-powerpc-linux-gnu libc6-dev-powerpc-cross qemu-user
       - run: rustup toolchain install && rustup target add powerpc-unknown-linux-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -257,20 +304,38 @@ jobs:
           --skip relays_over_own_tls_send_frames_sealed --skip tls_shaped_bulk_goes_direct
           --skip udp_burst_gets_through --skip configured_multiplex_tcp_reaches_target
 
-  # Advisories change without a commit here: this job is the one worth a schedule.
+  # Advisories change without a commit here: deny.yml checks them weekly, and a pull request only
+  # when it changes the lock, so that news about a dependency does not fail an unrelated change.
   deps:
     name: dependencies (cargo deny)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       # A prebuilt binary: the cargo-deny action pulls a container image on every run.
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny
-      - run: cargo deny check advisories licenses bans sources
+      - run: cargo deny check licenses bans sources
+      - name: Pick whether to check advisories
+        id: lock
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" = pull_request ] && git diff --quiet "origin/$BASE_REF...HEAD" -- Cargo.lock; then
+            echo "advisories=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "advisories=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.lock.outputs.advisories == 'true'
+        run: cargo deny check advisories
       # cargo deny passes the quinn fork, a git source, unchecked.
-      - run: python3 tests/git_advisories.py
+      - if: steps.lock.outputs.advisories == 'true'
+        run: python3 tests/git_advisories.py
 
   # Short runs find little that a campaign of hours did not: a change replays the inputs that
   # matter (past failures and the campaigns' minimized corpora) and keeps the targets building.
@@ -290,6 +355,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       # Only the fuzz crates whose code or dependencies the change touches; a manual run, a new
       # branch or a base that is gone takes them all. A push to master counts from the last run
       # that passed, not from the previous push: a newer push cancels the run of an older one.
@@ -332,16 +398,17 @@ jobs:
           key: cargo-fuzz-0.13.2
       - if: steps.pick.outputs.any == 'true'
         run: command -v cargo-fuzz || cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --version 0.13.2 --locked
-      # The sanitized third-party dependencies of every fuzz crate, built once. A cache entry is
-      # immutable, so each save is a new one and a run restores the newest for its toolchain.
+      # The sanitized third-party dependencies of every fuzz crate, built once per lock: an entry is
+      # immutable, a save under a key that exists is skipped, and a new lock restores the newest.
       - if: steps.pick.outputs.any == 'true'
+        id: deps
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target/fuzz
-          key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ github.run_id }}
+          key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: fuzz-${{ env.FUZZ_TOOLCHAIN }}-
       # One target dir for every fuzz crate, so the sanitized dependencies are built once.
       - name: Replay the picked targets
@@ -352,7 +419,7 @@ jobs:
       # commit and stay out.
       - name: Keep the dependencies only
         id: prune
-        if: steps.pick.outputs.all == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: steps.pick.outputs.all == 'true' && steps.deps.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/master'
         run: |
           for release in target/fuzz/release target/fuzz/*/release; do
             [ -d "$release" ] || continue
@@ -370,7 +437,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target/fuzz
-          key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ github.run_id }}
+          key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
       - name: Keep the crashes
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -378,23 +445,30 @@ jobs:
           name: fuzz-artifacts
           path: '**/fuzz/artifacts/'
 
-  # A release replays every target and fuzzes each, continuing from the corpus the previous
-  # release left. It only restores caches: what it downloads never reaches one.
+  # A release replays every target and fuzzes each, continuing from the corpus of the last weekly
+  # campaign (fuzz.yml), in two halves so that a growing number of targets stays in the time. It
+  # only restores caches: what it downloads never reaches one.
   fuzz-release:
-    name: fuzzing (release)
+    name: fuzzing (release, ${{ matrix.shard }})
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
       contents: read
-      # The previous release's corpus is an artifact of its run.
+      # The campaign's corpus is an artifact of its run.
       actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
     env:
       FUZZ_TOOLCHAIN: nightly-2026-11-02
       FUZZ_SECONDS: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: python3 tests/fuzz_affected.py > "$RUNNER_TEMP/fuzz-crates"
+        with:
+          persist-credentials: false
+      - run: python3 tests/fuzz_affected.py | awk -v i="${{ matrix.shard }}" 'NR % 2 == i' > "$RUNNER_TEMP/fuzz-crates"
       - run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -407,60 +481,65 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target/fuzz
-          key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ github.run_id }}
+          key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: fuzz-${{ env.FUZZ_TOOLCHAIN }}-
-      # Only from a run of a pushed release tag, which only those who may write here can push:
-      # a pull request's run can upload an artifact of the same name. The archive is unpacked
-      # aside, and only its regular files go into fuzz/corpus/<target> of the known fuzz crates.
-      - name: Take the previous release's corpus
+      # Only from a scheduled or manual run of fuzz.yml, which a pull request cannot start.
+      - name: Take the campaign's corpus
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          runs=$(gh run list --workflow ci.yml --event push --status completed --limit 100 \
-            --json databaseId,headBranch --jq '.[] | select(.headBranch | startswith("v")) | .databaseId')
-          for run in $runs; do
-            [ "$run" != "$GITHUB_RUN_ID" ] || continue
-            if gh run download "$run" -n fuzz-corpus -D "$RUNNER_TEMP/download" 2>/dev/null; then
-              echo "corpus of run $run"
-              break
-            fi
-          done
-          if [ ! -f "$RUNNER_TEMP/download/fuzz-corpus.tgz" ]; then
-            echo "no previous corpus: starting from the seeds"
+          run=$(gh run list --workflow fuzz.yml --branch master --status completed --limit 1 \
+            --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$run" ] || ! gh run download "$run" -p 'fuzz-corpus-*' -D "$RUNNER_TEMP/download"; then
+            echo "no campaign corpus: starting from the seeds"
             exit 0
           fi
-          mkdir -p "$RUNNER_TEMP/unpacked"
-          tar -xzf "$RUNNER_TEMP/download/fuzz-corpus.tgz" -C "$RUNNER_TEMP/unpacked" --no-same-owner --no-same-permissions
-          for fuzz in $(cat "$RUNNER_TEMP/fuzz-crates"); do
-            for dir in "$RUNNER_TEMP/unpacked/$fuzz/corpus"/*/; do
-              [ -d "$dir" ] && [ ! -L "${dir%/}" ] || continue
-              target=$(basename "$dir")
-              mkdir -p "$fuzz/corpus/$target"
-              find "$dir" -maxdepth 1 -type f -exec cp -t "$fuzz/corpus/$target" {} +
-            done
-          done
+          tests/fuzz_corpus.sh "$RUNNER_TEMP/fuzz-crates" "$RUNNER_TEMP/download"
       - name: Fuzz every target
         run: tests/fuzz_run.sh "$RUNNER_TEMP/fuzz-crates" "$GITHUB_WORKSPACE/target/fuzz" "$FUZZ_SECONDS"
-      # What this release found is where the next one starts, crash or not.
-      - name: Pack the corpus
-        if: always()
-        run: |
-          for fuzz in $(cat "$RUNNER_TEMP/fuzz-crates"); do
-            [ ! -d "$fuzz/corpus" ] || echo "$fuzz/corpus"
-          done | tar -czf "$RUNNER_TEMP/fuzz-corpus.tgz" -T -
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fuzz-corpus
-          path: ${{ runner.temp }}/fuzz-corpus.tgz
-          retention-days: 90
       - name: Keep the crashes
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-artifacts
+          name: fuzz-artifacts-${{ matrix.shard }}
           path: '**/fuzz/artifacts/'
+
+  # A release checks itself against the references on loopback: sing-box (VLESS with its
+  # transports and multiplexing, the later protocols) and Xray (VLESS with mux.cool), at the
+  # versions e2e pins. A release build: a debug one trips debug assertions of quinn.
+  interop:
+    name: interop
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: python3 tests/run.py -- cargo build -p ours --release
+      - name: Take the references
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/bin"
+          image=$(sed -n 's|^COPY --from=\(ghcr.io/sagernet/sing-box[^ ]*\).*|\1|p' tests/e2e/Dockerfile)
+          docker create --name sing-box "$image" >/dev/null
+          docker cp sing-box:/usr/local/bin/sing-box "$RUNNER_TEMP/bin/sing-box"
+          version=$(sed -n 's/^ARG XRAY_VERSION=//p' tests/e2e/Dockerfile)
+          sum=$(sed -n 's/^ARG XRAY_SHA256=//p' tests/e2e/Dockerfile)
+          curl -fsSLo "$RUNNER_TEMP/xray.zip" "https://github.com/XTLS/Xray-core/releases/download/$version/Xray-linux-64.zip"
+          echo "$sum  $RUNNER_TEMP/xray.zip" | sha256sum -c -
+          unzip -o "$RUNNER_TEMP/xray.zip" xray -d "$RUNNER_TEMP/bin"
+      - working-directory: tests/interop
+        run: |
+          ours=$GITHUB_WORKSPACE/target/release/ours
+          python3 vless_singbox.py --ours "$ours" --sing-box "$RUNNER_TEMP/bin/sing-box"
+          python3 protocols_singbox.py --ours "$ours" --sing-box "$RUNNER_TEMP/bin/sing-box"
+          python3 vless_xray_mux.py --ours "$ours" --xray "$RUNNER_TEMP/bin/xray"
 
   # A skipped job counts as passed for branch protection, but a skipped matrix is not expanded:
   # a required check named `e2e (ours)` would stay pending, so `e2e ok` is the one to require.
@@ -474,6 +553,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Pick whether the change can reach e2e
         id: pick
         env:
@@ -489,45 +569,9 @@ jobs:
           cat "$GITHUB_OUTPUT"
 
   e2e:
-    name: e2e (${{ matrix.proxy }})
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        # ours, and the reference: a check that fails on sing-box is a wrong check.
-        proxy: [ours, sing-box]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # PROXY=ours builds ours for musl; with either proxy the dns-quic scenario builds its musl
-      # QUIC endpoint, whose ring needs a musl C compiler.
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      # compose.yaml names interfaces (interface_name), which needs Docker Engine 28.1; the
-      # runner image ships an older one.
-      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
-        with:
-          version: v28.5.2
-      # A release runs the scenarios on the binary it publishes: dist/build.py's, not a dev build.
-      - if: matrix.proxy == 'ours' && github.ref_type == 'tag'
-        run: |
-          python3 dist/build.py --profile dist --target x86_64-unknown-linux-musl
-          echo "OURS_BIN=$GITHUB_WORKSPACE/target/x86_64-unknown-linux-musl/dist/ours" >> "$GITHUB_ENV"
-      # run.sh loads the nftables modules the containers share with the host itself.
-      - run: tests/e2e/run.sh
-        env:
-          PROXY: ${{ matrix.proxy }}
-      - name: Keep the logs
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: e2e-logs-${{ matrix.proxy }}
-          path: /tmp/ours-check-*.log
+    uses: ./.github/workflows/e2e.yml
 
   e2e-ok:
     name: e2e ok

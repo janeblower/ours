@@ -1,0 +1,89 @@
+# Fuzzing that finds things: every target for ten minutes a week, each run starting from the
+# corpus the previous one left. The CI of a change only replays saved inputs, and a release
+# fuzzes for a minute per target.
+
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "0 1 * * 6"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  FUZZ_TOOLCHAIN: nightly-2026-11-02
+  FUZZ_SECONDS: 600
+  SHARDS: 6
+
+jobs:
+  fuzz:
+    name: fuzz (shard ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      # The previous run's corpus is an artifact of it.
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tests/fuzz_affected.py | awk -v n="$SHARDS" -v i="${{ matrix.shard }}" 'NR % n == i' > "$RUNNER_TEMP/fuzz-crates"
+      - run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2
+      - run: command -v cargo-fuzz || cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --version 0.13.2 --locked
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/fuzz
+          key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: fuzz-${{ env.FUZZ_TOOLCHAIN }}-
+      # Every shard's corpus of the last run: a crate that moved to another shard keeps its own.
+      - name: Take the previous corpus
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=$(gh run list --workflow fuzz.yml --status completed --limit 20 --json databaseId \
+            --jq "map(select(.databaseId != $GITHUB_RUN_ID))[0].databaseId // empty")
+          if [ -z "$run" ] || ! gh run download "$run" -p 'fuzz-corpus-*' -D "$RUNNER_TEMP/download"; then
+            echo "no previous corpus: starting from the seeds"
+            exit 0
+          fi
+          tests/fuzz_corpus.sh "$RUNNER_TEMP/fuzz-crates" "$RUNNER_TEMP/download"
+      - name: Fuzz the shard's targets
+        run: tests/fuzz_run.sh "$RUNNER_TEMP/fuzz-crates" "$GITHUB_WORKSPACE/target/fuzz" "$FUZZ_SECONDS"
+      - name: Pack the corpus
+        if: always()
+        run: |
+          for fuzz in $(cat "$RUNNER_TEMP/fuzz-crates"); do
+            [ ! -d "$fuzz/corpus" ] || echo "$fuzz/corpus"
+          done | tar -czf "$RUNNER_TEMP/fuzz-corpus.tgz" -T -
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-corpus-${{ matrix.shard }}
+          path: ${{ runner.temp }}/fuzz-corpus.tgz
+          retention-days: 30
+      - name: Keep the crashes
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.shard }}
+          path: '**/fuzz/artifacts/'

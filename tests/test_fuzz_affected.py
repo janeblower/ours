@@ -24,6 +24,7 @@ class Affected(unittest.TestCase):
         self.assertEqual(self.pick("docs/usage/README.md"), [])
         self.assertEqual(self.pick("Cargo.lock"), ["libs/h2/fuzz", "libs/wire/fuzz"])
         self.assertEqual(self.pick(".cargo/config.toml"), ["libs/h2/fuzz", "libs/wire/fuzz"])
+        self.assertEqual(self.pick("tests/fuzz_run.sh"), ["libs/h2/fuzz", "libs/wire/fuzz"])
 
 
 class Manifests(unittest.TestCase):
