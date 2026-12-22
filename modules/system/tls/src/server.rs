@@ -556,11 +556,11 @@ impl rustls::server::ProducesTickets for GoTickets {
 
     /// Pads `plain` with 0x80 and zeros.
     fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
-        let mut padded = zeroize::Zeroizing::new(plain.to_vec());
-        padded.push(0x80);
         let go = GoTickets::go_len(plain).unwrap_or(0);
-        let len = padded.len().max(go.saturating_sub(SEALED));
-        padded.resize(len, 0);
+        let len = (plain.len() + 1).max(go.saturating_sub(SEALED));
+        let mut padded = zeroize::Zeroizing::new(vec![0; len]);
+        padded[..plain.len()].copy_from_slice(plain);
+        padded[plain.len()] = 0x80;
         let mut keys = lock(&self.keys);
         if keys
             .first()
