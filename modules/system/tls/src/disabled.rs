@@ -180,22 +180,10 @@ mod tests {
     #[test]
     fn omitted_handshakes_fail_before_io() {
         let certificates = Certificates::new(None).unwrap();
-        let client = Client::new(
-            &OutboundTLSOptions {
-                enabled: true,
-                ..Default::default()
-            },
-            "example.com",
-            &certificates,
-        )
-        .err()
-        .unwrap();
-        let server = Server::new(&InboundTLSOptions {
-            enabled: true,
-            ..Default::default()
-        })
-        .err()
-        .unwrap();
+        let client = Client::new(&OutboundTLSOptions::default(), "example.com", &certificates)
+            .err()
+            .unwrap();
+        let server = Server::new(&InboundTLSOptions::default()).err().unwrap();
         assert!(
             client.contains("not built in") && client.contains("tls"),
             "{client}"
