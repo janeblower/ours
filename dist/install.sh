@@ -209,6 +209,10 @@ if [ -e "$CONF" ] && ! check_as_service "$tmp/$ASSET"; then
 	[ "$FORCE" = 1 ] || die "the new binary rejects $CONF; nothing was changed (--force installs it anyway)"
 	echo "warning: installing a binary that rejects $CONF (--force)" >&2
 fi
+if [ "$SERVICE" = y ] && lost=$(own_variables); then
+	[ "$FORCE" = 1 ] || die "$lost; nothing was changed (--force goes on without them)"
+	echo "warning: $lost" >&2
+fi
 # A running binary cannot be overwritten in place (ETXTBSY); rename replaces it.
 mv "$tmp/$ASSET" "$BIN.new" 2>/dev/null || cp "$tmp/$ASSET" "$BIN.new"
 mv "$BIN.new" "$BIN"
@@ -245,6 +249,7 @@ if [ "$SERVICE" = y ]; then
 		chmod 755 /etc/init.d/ours
 		/etc/init.d/ours enable
 		/etc/init.d/ours restart
+		service_stays || die "installed, but the service does not keep running: see logread -e ours"
 	else
 		service_file ours.service dist/systemd
 		# netns needs CAP_SYS_ADMIN, which the unit leaves out; a drop-in outlives updates.
@@ -259,7 +264,7 @@ if [ "$SERVICE" = y ]; then
 			"$tmp/ours.service" >/etc/systemd/system/ours.service
 		systemctl daemon-reload
 		systemctl enable ours
-		systemctl restart ours
+		systemctl restart ours || die "installed, but the service does not start: see journalctl -u ours"
 	fi
 fi
 
@@ -275,6 +280,28 @@ service_pid() {
 	else
 		systemctl show -p MainPID --value ours 2>/dev/null | grep -vx 0
 	fi
+}
+
+# service_stays: whether procd's service runs on after a start, which procd does not tell. One that
+# fails is started again 2 s later, as another process.
+service_stays() {
+	sleep 1
+	pid=$(service_pid)
+	[ -n "$pid" ] || return 1
+	sleep 4
+	[ "$(service_pid)" = "$pid" ]
+}
+
+# own_variables: says that the service file, which an update writes anew, gives the service
+# variables of the user's own, when it does.
+own_variables() {
+	if [ "$INIT" = procd ]; then
+		file=/etc/init.d/ours var='procd_[a-z]*_param[[:space:]]*env[[:space:]]' keep="$CONFDIR/env (NAME=value lines)"
+	else
+		file=/etc/systemd/system/ours.service var='[A-Za-z]*Environment[A-Za-z]*=' keep="a drop-in (systemctl edit ours)"
+	fi
+	grep -q "^[[:space:]]*$var" "$file" 2>/dev/null || return 1
+	echo "$file sets variables for the service, and the update writes it anew: move them to $keep"
 }
 
 # service_environ: the environment of the running service to $tmp/environ. Only of the process the
