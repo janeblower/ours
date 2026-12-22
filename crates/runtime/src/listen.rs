@@ -87,58 +87,44 @@ impl Binding {
     }
 
     pub fn tcp(&mut self) -> io::Result<TcpListener> {
-        self.tcp_with(
+        self.socket(
+            true,
             ours_net_sys::tcp_listener_handed,
             ours_net_sys::inherited_tcp_listener,
         )
     }
 
-    /// The listening socket `open` opens, or `inherit` takes over from the handed-over one.
-    pub fn tcp_with<L>(
-        &mut self,
-        open: impl FnOnce(SocketAddr, &SocketOptions) -> io::Result<(L, OwnedFd)>,
-        inherit: impl FnOnce(&OwnedFd) -> io::Result<L>,
-    ) -> io::Result<L> {
-        match &self.inherited {
-            Some(sockets) => inherit(
-                sockets
-                    .tcp
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("no TCP socket was handed over"))?,
-            ),
-            None => {
-                let (listener, fd) = self.open(true, open)?;
-                self.opened.tcp = Some(fd);
-                Ok(listener)
-            }
-        }
-    }
-
     pub fn udp(&mut self) -> io::Result<UdpSocket> {
-        self.udp_with(
+        self.socket(
+            false,
             ours_net_sys::udp_listener_handed,
             ours_net_sys::inherited_udp_socket,
         )
     }
 
-    pub fn udp_with<U>(
+    /// The TCP or UDP socket `open` opens, or `inherit` takes over from the handed-over one.
+    pub fn socket<T>(
         &mut self,
-        open: impl FnOnce(SocketAddr, &SocketOptions) -> io::Result<(U, OwnedFd)>,
-        inherit: impl FnOnce(&OwnedFd) -> io::Result<U>,
-    ) -> io::Result<U> {
-        match &self.inherited {
-            Some(sockets) => inherit(
-                sockets
-                    .udp
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("no UDP socket was handed over"))?,
-            ),
-            None => {
-                let (socket, fd) = self.open(false, open)?;
-                self.opened.udp = Some(fd);
-                Ok(socket)
-            }
+        tcp: bool,
+        open: impl FnOnce(SocketAddr, &SocketOptions) -> io::Result<(T, OwnedFd)>,
+        inherit: impl FnOnce(&OwnedFd) -> io::Result<T>,
+    ) -> io::Result<T> {
+        if let Some(sockets) = &self.inherited {
+            let (fd, name) = match tcp {
+                true => (&sockets.tcp, "TCP"),
+                false => (&sockets.udp, "UDP"),
+            };
+            let fd = fd
+                .as_ref()
+                .ok_or_else(|| io::Error::other(format!("no {name} socket was handed over")))?;
+            return inherit(fd);
         }
+        let (socket, fd) = self.open(tcp, open)?;
+        match tcp {
+            true => self.opened.tcp = Some(fd),
+            false => self.opened.udp = Some(fd),
+        }
+        Ok(socket)
     }
 
     /// Keeps the sockets for the reload that replaces this inbound in turn: what was handed over

@@ -100,12 +100,20 @@ impl Inbound for TProxyInbound {
         let dispatcher = ours_api::detour::detour(dispatcher, &self.detour);
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
         let tcp = if self.tcp {
-            Some(binding.tcp_with(tproxy::tcp_listener_handed, tproxy::inherited_tcp_listener)?)
+            Some(binding.socket(
+                true,
+                tproxy::tcp_listener_handed,
+                tproxy::inherited_tcp_listener,
+            )?)
         } else {
             None
         };
         let udp = if self.udp {
-            Some(binding.udp_with(tproxy::udp_socket_handed, tproxy::inherited_udp_socket)?)
+            Some(binding.socket(
+                false,
+                tproxy::udp_socket_handed,
+                tproxy::inherited_udp_socket,
+            )?)
         } else {
             None
         };
