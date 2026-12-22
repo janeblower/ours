@@ -6,10 +6,24 @@ outbound is described once: its protocol members are the same in both formats, a
 """
 import json
 import os
+import pathlib
+import re
+import subprocess
 
 HOST = '127.0.0.1'
 # INTEROP_LOG=trace shows a failing case in full.
 LEVEL = os.environ.get('INTEROP_LOG', 'debug')
+DOCKERFILE = pathlib.Path(__file__).resolve().parents[1] / 'e2e/Dockerfile'
+
+
+def check_sing_box(path):
+    """Refuses a sing-box older than the one the e2e image pins: an older one fails cases for its
+    own bugs, such as 1.13's HTTPUpgrade server dropping bytes that follow the upgrade at once."""
+    pinned = re.search(r'sing-box:v(\d+)\.(\d+)\.(\d+)', DOCKERFILE.read_text())
+    found = re.search(r'version (\d+)\.(\d+)\.(\d+)', subprocess.check_output([path, 'version'], text=True))
+    if not found or tuple(map(int, found.groups())) < tuple(map(int, pinned.groups())):
+        raise SystemExit(f'{path}: sing-box {".".join(found.groups()) if found else "of unknown version"}, '
+                         f'older than the pinned {".".join(pinned.groups())}')
 
 
 class Entity:
