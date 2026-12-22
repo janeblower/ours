@@ -186,7 +186,7 @@ struct Leftover<S> {
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Leftover<S> {
-    /// Whether the record read is the handshake server's.
+    /// Whether what was read, whole records, is the handshake server's.
     fn opens(&mut self) -> bool {
         lock(&self.lent).fed = std::mem::take(&mut self.record);
         let mut cx = Context::from_waker(Waker::noop());
@@ -220,20 +220,23 @@ pub(crate) async fn connect<S: AsyncStream + 'static>(
         let mut lent = lock(&lent);
         (lent.io.take().expect("taken back once"), lent.read)
     };
-    // The server knows the sum at the end of a record, wherever the network cut it.
-    let mut record = Vec::new();
+    // The server knows the sum at the end of a record, wherever the network cut it. sing-box's knows
+    // only those at the ends of its last two writes, so what came along with that end counts too.
+    let mut records = Vec::new();
     while !read.between_records() {
-        let at = record.len();
-        record.resize(at + read.wanted(), 0);
-        io.read_exact(&mut record[at..]).await?;
-        read.advance(&record[at..]);
+        let at = records.len();
+        records.reserve(RECORD);
+        if io.read_buf(&mut records).await? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        read.advance(&records[at..]);
     }
     let (io, sum) = io.finish();
     let mut leftover = Leftover {
         tls,
         lent,
         read,
-        record,
+        record: records,
     };
     if !leftover.record.is_empty() && !leftover.opens() {
         return Err(invalid("a broken TLS record"));
@@ -511,6 +514,11 @@ impl Relayed {
 
 #[cfg(test)]
 mod tests {
+    use ours_api::BoxFuture;
+    use ours_api::tls::{Inner, Secured};
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpStream;
+
     use super::*;
 
     fn record(length: usize) -> Vec<u8> {
@@ -561,6 +569,68 @@ mod tests {
         assert_eq!(relayed.owed(&proof(&all)), 0);
         relayed.write(&second[40..]);
         assert_eq!(relayed.owed(&proof(&first)), 0);
+    }
+
+    /// A TLS client whose handshake ends with this many bytes read.
+    struct Reads(usize);
+
+    impl TlsClient for Reads {
+        fn connect(&self, mut stream: Stream) -> BoxFuture<'_, io::Result<Stream>> {
+            Box::pin(async move {
+                stream.read_exact(&mut vec![0; self.0]).await?;
+                Ok(stream)
+            })
+        }
+
+        fn secure<'a>(
+            &'a self,
+            _: Stream,
+            _: Option<&'a str>,
+        ) -> BoxFuture<'a, io::Result<Secured>> {
+            unimplemented!()
+        }
+
+        fn connect_tcp(&self, _: TcpStream, _: bool) -> BoxFuture<'_, io::Result<Stream>> {
+            unimplemented!()
+        }
+
+        fn connect_inner(&self, _: Box<dyn Inner>) -> BoxFuture<'_, io::Result<Box<dyn Inner>>> {
+            unimplemented!()
+        }
+
+        fn kernel(&self) -> (bool, bool) {
+            (false, false)
+        }
+    }
+
+    /// The reference's server knows a client by the sum at the end of its last write or of the one
+    /// before, wherever in a record those are.
+    #[tokio::test]
+    async fn a_cut_record_is_read_with_what_came_along() {
+        let sent = [record(3), record(100), record(50)].concat();
+        let (cut, end) = (40, sent.len() - record(50).len());
+        let client = Reads(cut);
+        for (second, expected) in [
+            (sent.len(), sent.len()),
+            (end, end),
+            (sent.len() - 20, sent.len()),
+        ] {
+            let (mut server, io) = tokio::io::duplex(1024);
+            server.write_all(&sent[..cut]).await.unwrap();
+            let connecting = connect(&client, io, "secret");
+            let writing = async {
+                for piece in [&sent[cut..second], &sent[second..expected]] {
+                    tokio::task::yield_now().await;
+                    server.write_all(piece).await.unwrap();
+                }
+            };
+            let (stream, ()) = tokio::join!(connecting, writing);
+            assert_eq!(
+                stream.unwrap().prefix,
+                Some(proof(&sent[..expected])),
+                "the second write ends at {second}"
+            );
+        }
     }
 
     #[tokio::test]
