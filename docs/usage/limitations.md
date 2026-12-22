@@ -71,14 +71,6 @@ Different or partial:
 
 ## Network changes
 
-- The address of a [WireGuard](protocols/wireguard.md) peer given as a name is first resolved
-  by the system resolver when the configuration is built. If DNS is unavailable at that moment
-  (the router booted before the WAN came up, `/etc/resolv.conf` points to ours itself), startup,
-  `ours check` and a configuration reload fail with an error; where this can happen, give the
-  peer an IP address. After startup the name is looked up again whenever a handshake starts, so
-  an address change (DDNS) is picked up without a reload. Remote rule-sets do not have this
-  dependency: without a network they start empty and are downloaded later
-  ([rule-sets](config/rule-sets.md)).
 - ours does not watch for network changes (address, route, interface). DNS connections over
   TCP/DoT left over from the previous network are detected by their silence: the first query
   after the change waits up to 3 s and goes to a new connection, and connections older than 60 s
