@@ -1,0 +1,15 @@
+log:
+  level: info
+
+inbounds:
+  tproxy-in:
+    tproxy:
+      listen: 0.0.0.0:7895
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct

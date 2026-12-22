@@ -20,7 +20,7 @@ client 10.200.1.10 ──lan── proxy 10.200.1.254 / 10.200.2.254 ──wan�
 - `bin/gateway.sh` в контейнере прокси пишет правила nftables tproxy на порт 7895, policy
   routing и запускает реализацию: `sing-box run -c` с `sing-box.json` или
   `ours run -c` с `ours.yaml` сценария.
-- Образы — `tests/e2e/Dockerfile`: Alpine с инструментами (`curl`, `socat`, `iperf3`, `nft`,
+- Образы — `tests/e2e/Dockerfile`: Alpine с инструментами (`curl`, `socat`, `iperf3`, `nft`, `openssl`,
   `python3`), цель `sing-box` — бинарь из официального образа v1.14.4 по digest, `xray` —
   релиз по sha256, `ours` — бинарь монтируется с хоста.
 - `PROXY_CPUS`, `PEER_CPUS` — cpuset прокси и пиров.

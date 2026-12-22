@@ -1,0 +1,22 @@
+log:
+  level: info
+
+inbounds:
+  http-in:
+    http:
+      listen: 0.0.0.0:7895
+      tls:
+        sni: example.com
+        certificate_path: /run/proxy/server.pem
+        key_path: /run/proxy/server.key
+        client_auth:
+          mode: require-and-verify
+          certificate_path: [/run/proxy/client-cas.pem]
+
+outbounds:
+  direct:
+    direct:
+
+route:
+  final:
+    outbound: direct

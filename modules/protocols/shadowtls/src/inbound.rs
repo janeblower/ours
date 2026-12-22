@@ -587,12 +587,7 @@ async fn v2(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
     listen::handshake_done();
     match request {
         Some(request) => Ok(Some((
-            Box::new(ShadowStream::new(
-                client,
-                from_client.into_rest(),
-                request,
-                None,
-            )),
+            Box::new(ShadowStream::new(client, from_client.into_rest(), request)),
             None,
         ))),
         None => {
