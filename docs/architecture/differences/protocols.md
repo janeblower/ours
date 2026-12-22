@@ -40,6 +40,7 @@ module is the error ``unknown inbound type `x` ``.
 | `shadowtls`: a stranger carried to the handshake server | **different**: let go after 5 minutes without a byte either way and when the inbound closes, as a REALITY visitor; it stays outside routing, since its connection to the server is already open mid-handshake (the reference has neither limit) | `modules/protocols/shadowtls/src/inbound.rs` | — |
 | `shadowtls` v2: the handshake server closes before the client has proven itself | **different**: the client gets its FIN, as with any server; the reference keeps the client open until it sends something | `modules/protocols/shadowtls/src/inbound.rs`; `app/ours/tests/handshake.rs` | — |
 | `shadowtls` v2 outbound: records the handshake server sends after the handshake (session tickets, HTTP/2 settings), relayed before the client's first data | **different**: told by the TLS keys and passed over; the reference takes them for data and breaks the connection | `modules/protocols/shadowtls/src/v2.rs` (`Leftover`); `app/ours/tests/handshake.rs` | — |
+| `shadowtls` v2 outbound: session resumption | **different**: the handshake server's tickets are used, so a repeated connection to a site resumes, as a browser's does; the reference has no session cache and shakes hands in full each time | `modules/protocols/shadowtls/src/v2.rs`; `app/ours/tests/handshake.rs` | — |
 
 ## Answering a foreign client on inbounds with TLS
 

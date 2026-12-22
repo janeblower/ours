@@ -48,4 +48,5 @@ session ID). Рукопожатие идёт через `ours_api::tls::connect_
 
 ## Тесты
 
-Интеграционных тестов нет; юнит-тесты в `src/frame.rs` и `src/inbound.rs`; фаззинг в `fuzz/`.
+Юнит-тесты в `src/`; настоящий бинарь — `app/ours/tests/handshake.rs`; сценарии e2e `shadowtls` и
+`shadowtls-v2`; фаззинг в `fuzz/`.
