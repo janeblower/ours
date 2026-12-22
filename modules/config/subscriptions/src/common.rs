@@ -1,9 +1,8 @@
 //! What several formats share: reading fingerprints, flows, port ranges and bandwidths as the
 //! clients that write them do.
-// Each format uses part of them.
 #![cfg_attr(
     not(all(feature = "links", feature = "xray", feature = "clash")),
-    allow(dead_code)
+    allow(dead_code, reason = "each format uses part of them")
 )]
 
 use ours_json::Value;

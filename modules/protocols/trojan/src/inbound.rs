@@ -422,6 +422,10 @@ async fn read_head<'a>(
     Ok(Head::Trojan(request, pending, user))
 }
 
+#[cfg_attr(
+    not(feature = "mux"),
+    expect(clippy::unused_async, reason = "it awaits only a multiplexed session")
+)]
 async fn route(
     conn: Conn,
     request: Request,

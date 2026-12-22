@@ -111,7 +111,10 @@ fn not_built(protocol: Protocol) -> io::Error {
 
 impl AnySession {
     /// Starts a client session of `protocol` over `conn`.
-    #[cfg_attr(not(any(feature = "smux", feature = "yamux")), allow(unused_variables))]
+    #[cfg_attr(
+        not(any(feature = "smux", feature = "yamux")),
+        allow(unused_variables, reason = "only smux and yamux take settings")
+    )]
     pub fn client(
         protocol: Protocol,
         conn: ours_api::Stream,
@@ -141,7 +144,10 @@ impl AnySession {
     /// Starts a server session of `protocol` over `conn`.
     #[cfg_attr(
         not(any(feature = "smux", feature = "yamux", feature = "h2mux")),
-        allow(unused_variables)
+        allow(
+            unused_variables,
+            reason = "only the arms of the multiplexers use them"
+        )
     )]
     pub fn server(
         protocol: Protocol,
@@ -185,11 +191,25 @@ impl AnySession {
     }
 
     /// Opens a stream; the caller writes its request.
+    #[cfg_attr(
+        not(any(feature = "smux", feature = "yamux", feature = "h2mux")),
+        expect(
+            clippy::unused_async,
+            reason = "a session exists only with a multiplexer"
+        )
+    )]
     pub async fn open(&self) -> io::Result<Box<dyn Splice>> {
         each_session!(self, session => Ok(Box::new(session.open().await?)))
     }
 
     /// Waits for the next stream the peer opens; the caller reads its request.
+    #[cfg_attr(
+        not(any(feature = "smux", feature = "yamux", feature = "h2mux")),
+        expect(
+            clippy::unused_async,
+            reason = "a session exists only with a multiplexer"
+        )
+    )]
     pub async fn accept(&self) -> io::Result<Box<dyn Splice>> {
         each_session!(self, session => Ok(Box::new(session.accept().await?)))
     }

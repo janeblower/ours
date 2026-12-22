@@ -99,22 +99,24 @@ fn inbound_schema(_: &ours_api::config::Decoders) -> ours_json::Value {
 
 #[cfg_attr(
     not(any(feature = "smux", feature = "yamux", feature = "h2mux")),
-    allow(unused_variables)
+    allow(unused_variables, reason = "smux, yamux and h2mux share it")
 )]
 fn outbound_schema(_: &ours_api::config::Decoders) -> ours_json::Value {
     use ours_config::schema::{block, fields_of, object, with};
 
-    let mux = with(
-        fields_of::<OutboundConfig>(&["brutal"]),
-        &[("brutal", block(fields_of::<Brutal>(&[])))],
-    );
+    let mux = || {
+        with(
+            fields_of::<OutboundConfig>(&["brutal"]),
+            &[("brutal", block(fields_of::<Brutal>(&[])))],
+        )
+    };
     object(&[
         #[cfg(feature = "h2mux")]
-        ("h2mux", mux.clone()),
+        ("h2mux", mux()),
         #[cfg(feature = "smux")]
-        ("smux", mux.clone()),
+        ("smux", mux()),
         #[cfg(feature = "yamux")]
-        ("yamux", mux),
+        ("yamux", mux()),
         #[cfg(feature = "cool")]
         (
             "xray",
@@ -133,7 +135,7 @@ fn outbound(protocol: &str, node: &Node) -> ours_codec::Result<Decoded> {
 
 #[cfg_attr(
     not(any(feature = "smux", feature = "yamux", feature = "h2mux")),
-    allow(dead_code)
+    allow(dead_code, reason = "smux, yamux and h2mux share it")
 )]
 fn decode_outbound(protocol: &str, node: &Node) -> ours_codec::Result<OutboundConfig> {
     let mut config: OutboundConfig = ours_codec::decode_new(node, &mut exact())?;
