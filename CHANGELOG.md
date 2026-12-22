@@ -19,6 +19,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-23
+
 ### Added
 
 - `trusted_proxies` in the `ws`, `httpupgrade`, `http`, `grpc` and `xhttp` transport blocks: the
@@ -35,6 +37,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - `ours check` warns of what the host will refuse at run time: an `interface` the host lacks, an
   `interface` or `fwmark` of DNS upstreams, `route.dial` and endpoints without the capability, a
   WireGuard endpoint without `CAP_NET_ADMIN`.
+- `ours explain --user <name>` and `--resolved <ip>[,…]`: the user for `auth_user`, and the
+  addresses a `resolve` action would find.
 - Metrics: `ours_inbound_rejected_total`, `ours_inbound_errors_total`, `ours_log_lost_total`,
   `ours_build_info`, `ours_start_time_seconds`.
 - The JSON log has the fields `id` (of the connection) and `component`.
@@ -47,49 +51,68 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ### Changed
 
-- A transport server takes the client's address from `X-Forwarded-For` only when the peer is
-  trusted: listed in `trusted_proxies`, or on loopback when the list is empty. Behind a CDN, list
-  its networks, or the source is the CDN's address. Of several addresses the rightmost untrusted
-  one is taken, not the leftmost the client may forge. `ws` and `xhttp` now read the header too.
+- **Breaking:** a value that is exactly `${NAME}` is taken from the environment, and a variable
+  that is not set is an error; it was the text itself, as sing-box takes it. Such a value can no
+  longer be written literally. The dashboard and the Admin API take only the variables the running
+  configuration already takes.
+- **Breaking:** a transport server takes the client's address from `X-Forwarded-For` only when the
+  peer is trusted: listed in `trusted_proxies`, or on loopback when the list is empty. Behind a
+  CDN, list its networks, or the source is the CDN's address. Of several addresses the rightmost
+  untrusted one is taken, not the leftmost the client may forge. `ws` and `xhttp` now read the
+  header too.
+- **Breaking:** `http_clients.<name>.tls` (and an `http_client` written in place in a rule-set) is
+  the outbound `tls` block and is checked as one: `sni`, `utls`, `ktls` and `fragment` now take
+  effect, and sing-box's flat names, which were ignored, are an error. Write `sni` for
+  `server_name`, `ktls: {tx: true}` for `kernel_tx`, and so on, as the error says.
+- **Breaking:** `http_clients` take only `detour` of the dial options: sing-box's `bind_interface`,
+  `connect_timeout`, `domain_resolver` and the others, which loaded and then failed the rule-set's
+  download, are an error when the configuration loads. Remove them, or set `detour` to an outbound
+  whose `dial` has them.
+- **Breaking:** `ntp.dial` reads the outbound `dial` block: the blocks `tcp`, `bind`, `interfaces`
+  work, and sing-box's flat names (`tcp_fast_open`, `inet4_bind_address`, `udp_fragment` …) are an
+  error. Write `tcp: {fast_open: true}`, `bind: {inet4: …}`, `udp: {fragment: true}` and so on, as
+  the error says.
+- **Breaking:** `disable_tcp_keep_alive` in the `tcp` block of `dial` and `listener` is an error.
+  Write `keep_alive: false`.
+- **Breaking:** `detour` and sing-box's flat dial names (`bind_interface`, `routing_mark`,
+  `tcp_fast_open` …) beside the kind of a DNS upstream are an error. Write `via: <outbound>`, and
+  the others in the upstream's `dial` block: `dial: {interface: eth1}`.
+- **Breaking:** `handshake` of a `shadowtls` inbound takes `server`, `dial` and `by_sni` only;
+  sing-box's flat dial names beside `server` (`tcp_fast_open`, `inet4_bind_address`,
+  `network_strategy` …) are an error. Write them in the `dial` block:
+  `dial: {tcp: {fast_open: true}}`.
+- **Breaking:** `subscriptions.<name>.update` shorter than `1m` is an error. Write `1m` or more.
+- **Breaking:** the servers of a Clash subscription no longer set what belongs to the host:
+  `interface-name`, `routing-mark` and paths to certificates and keys (`ca`, `certificate`,
+  `private-key`) are ignored; certificates and keys written out as PEM are taken. Set `dial` and
+  `tls` in the subscription's `patch`.
+- **Breaking:** errors where a value was taken silently: a hysteria `up_mbps`/`down_mbps` out of
+  range (a negative one in hysteria2 was `0`), `masquerade.string.status_code` outside 100–599, an
+  unknown key in `obfs.salamander`, a WireGuard `Endpoint` with an unpaired bracket, a space, an
+  empty host or port 0, a peer's byte tag that is not hex, an `.srs` rule-set of an unknown
+  `network_type`, a `listener.tcp.congestion` of a QUIC inbound that the kernel lacks. Write a
+  value in range, or remove the key.
+- **Breaking:** a WireGuard peer `public_key` of low order (such as `AAAA…=`, all zeros) is a load
+  error: such a key is no peer's. Write the peer's real public key.
+- **Breaking:** inbounds whose `detour` lead back to each other are an error: a connection went
+  around without end. Remove one of the `detour`.
+- **Breaking:** `ours check --view` with `--diff` or `--fetch` is an error; a configuration file
+  over 64 MiB is refused; `ours generate rand` without a length exits with 1.
+- **Breaking:** the configuration as decoded (`ours check --view`, `GET /api/v1/config`) uses the
+  native names and blocks: `tls`, `dial`, an inbound's `listener`, `route.dial`, `quic`, `hop`,
+  `obfs`, `encryption`, `idle_session`, the `xhttp` blocks, a rule's `options`, a group's `members`
+  and a DNS server's `dial`.
+- The deprecated `session_per_shard` and `share_session` of the `http` and `grpc` transports no
+  longer have any effect: a configuration with them still loads, with a warning; write
+  `session_mode: per_shard` or `session_mode: shared` instead.
+- XHTTP over HTTP/3 is told from TCP when ports are compared: it may stand beside a TCP inbound on
+  the same port, and beside hysteria2 or TUIC it is refused by `ours check` (only the start failed).
 - An XHTTP server gives one client address (an IPv6 /64) at most an eighth of its waiting sessions
   and of its upload budget. Behind a trusted proxy the address is the client's, not the proxy's.
   The upload share holds only until the inbound authenticates the client, so users behind one
   NAT are not held to it.
-- `http_clients.<name>.tls` (and an `http_client` written in place in a rule-set) is the outbound
-  `tls` block and is checked as one: `sni`, `utls`, `ktls` and `fragment` now take effect, and
-  sing-box's flat names, which were ignored, are an error. Write `sni` for `server_name`,
-  `ktls: {tx: true}` for `kernel_tx`, and so on, as the error says.
-- `ntp.dial` reads the outbound `dial` block: the blocks `tcp`, `bind`, `interfaces` work, and
-  sing-box's flat names (`tcp_fast_open`, `bind_interface`, `routing_mark` …) are an error. Write
-  `tcp: {fast_open: true}`, `interface`, `fwmark` and so on.
-- In the `tcp` block of `dial` and `listener`, `disable_tcp_keep_alive`, `tcp_keep_alive` and
-  `tcp_keep_alive_interval` are an error. Write `keep_alive: false`, or
-  `keep_alive: {idle: 30s, interval: 10s}`.
-- `http_clients` take only `detour` of the dial options: `interface`, `tcp` and the others, which
-  loaded and then failed the rule-set's download, are an error when the configuration loads.
-  Remove them, or set `detour` to an outbound whose `dial` has them.
-- A DNS upstream with `detour` or a dial option (`interface`, `fwmark` …) beside its kind is an
-  error; they were taken as sing-box's flat names. Write `via: <outbound>`, and the others in the
-  upstream's `dial` block.
-- The configuration as decoded (`ours check --view`, `GET /api/v1/config`) uses the native names
-  and blocks: `tls`, `dial`, an inbound's `listener`, `route.dial`, `quic`, `hop`, `obfs`,
-  `encryption`, `idle_session`, the `xhttp` blocks, a rule's `options`, a group's `members` and a
-  DNS server's `dial`.
 - `ours check --view` hides every `path` (of a transport or a file) and gRPC `service_name` unless
   `--secrets` is given: a transport's path lets a prober find the server.
-- **Breaking:** a value that is exactly `${NAME}` is taken from the environment, and a variable that
-  is not set is an error; it was the text itself, as sing-box takes it. Such a value can no longer
-  be written literally. The dashboard and the Admin API take only the variables the running
-  configuration already takes.
-- **Breaking:** `subscriptions.<name>.update` shorter than `1m` is an error. Write `1m` or more.
-- **Breaking:** errors where a value was taken silently: a hysteria `up_mbps`/`down_mbps` out of
-  range (a negative one in hysteria2 was `0`), `masquerade.string.status_code` outside 100–599, an
-  unknown key in `obfs.salamander`, a WireGuard `Endpoint` with an unpaired bracket, a space, an
-  empty host or port 0, a peer's byte tag that is not hex, `http_client.version: 3` (it failed each
-  request), an `.srs` rule-set of an unknown `network_type`. Write a value in range, or remove the
-  key.
-- **Breaking:** `ours check --view` with `--diff` or `--fetch` is an error; a configuration file
-  over 64 MiB is refused; `ours generate rand` without a length exits with 1.
 - `domain`, `domain_suffix` and `domain_keyword` values of rules are taken in lower case, beyond
   ASCII too (in sing-box one with capitals never matches); the DNS cache, fake-ip and the cache of
   rejected answers (`rdrc`) take names in any case as one, and an answer from the cache comes in the
@@ -98,15 +121,17 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - A server of a subscription that the configuration does not build with is left out with a warning
   (`dropped`) instead of failing the load. Of groups that describe each other in a loop, one member
   is left out, not both.
-- New bounds: an outbound has 60 s to open a connection or a UDP flow, its handshake included; a mux
-  client 15 s to open a session, a mux or Trojan mux stream 60 s to name its target, a yamux or
+- New bounds: an outbound has 60 s to open a connection or a UDP flow, its handshake included; a
+  mux client 15 s to open a session, a mux or Trojan mux stream 60 s to name its target, a yamux or
   h2mux session up to 1024 streams; an AnyTLS session up to 1024 streams and 1 MiB of unsent
   answers; a rule-set download 300 s, an `.srs` unpacking to at most 64 MiB; a negative DNS answer
   is cached at most 3 h; a tproxy UDP flow keeps up to 64 reply sockets; the defragmenter of a QUIC
   proxy holds up to 1024 packets and 4 MiB per connection; a WireGuard source takes at most a
   quarter of the NAT ports; unauthenticated XHTTP clients share half the places for packets; VLESS
   Encryption remembers 2^20 resumptions across tickets; a TLS client refuses a compressed
-  certificate over 256 KiB. Shadowsocks 2022 UDP keeps up to 65536 sessions per socket (was 1024).
+  certificate over 256 KiB. Bounded too are the QUIC handshakes in progress, by `max_handshakes`,
+  the replies a mux client leaves unread and what the hysteria2 `masquerade` holds for one
+  connection. Shadowsocks 2022 UDP keeps up to 65536 sessions per socket (was 1024).
 - TLS inbounds (TCP and QUIC) answer with Go's server flight: Go's order of extensions, a record per
   handshake message, the cipher suite and the key exchange group chosen as Go chooses (a
   post-quantum one first, then one the client sent a share for), one session ticket instead of two,
@@ -131,8 +156,11 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - `utls` clients resume sessions by tickets (not `firefox`, REALITY or ShadowTLS v3): a second
   connection to a name gets no certificate and is verified by the first. `safari` is Safari 26.3
   (with X25519MLKEM768), was 16.0.
+- As in grpc-go, a `grpc` server over TLS closes a connection that agreed on no ALPN protocol. As
+  in Go, an HTTP/2 server finishes the TLS handshake with a client that offers only `http/1.1`.
 - The REALITY server dials its site through its `dial` block and the `dns` section; a ClientHello
-  with an empty handshake record goes to the site.
+  with an empty handshake record goes to the site. A visitor passed to the site is let go after
+  5 min idle and when the inbound closes, no longer 60 s after accept.
 - WireGuard peers' names are resolved through the `dns` section; a name that does not resolve is
   no longer a load error, the peer waits for it.
 - ShadowTLS: a stranger passed to the site is let go after 5 min idle and when the inbound closes
@@ -148,6 +176,7 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   client reads a response head of up to 64 KiB (was 1 MiB) whose status line is exactly `HTTP/1.1`.
 - `ws` answers the peer's close frame when its own side shuts down, so data still flows the other
   way; with sing-box and Xray it closes as before.
+- The user name of a SOCKS4 request counts, for `auth_user` and metrics, only with `users` set.
 - Subscriptions and rule-set downloads: a redirect to another host or from https to http carries
   only `User-Agent`; `max_concurrent_streams` bounds the streams; a rule-set answered `304` is not
   written again.
@@ -173,11 +202,11 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   bidirectional control characters are escaped; under journald lines carry `<N>` priorities, and
   timestamps are left out only when stderr is the journal itself; DNS authority records are at
   `debug`; a rule-set URL is logged without its query.
-- The systemd unit keeps the process to the capabilities a proxy needs, with `/usr`, `/boot` and
-  `/etc` read-only but the configuration directory, and files readable by root only. A
-  configuration that writes elsewhere under `/etc` needs that path in `ReadWritePaths=`, and `netns`
-  needs `CAP_SYS_ADMIN`: add them in a drop-in (`systemctl edit ours`), which updates keep; the
-  installer adds the one for `netns` itself (see
+- The systemd unit keeps the process to the capabilities a proxy needs, with `/usr`, `/boot`,
+  `/home` and `/etc` read-only but the configuration directory, a `/tmp` of its own, and files
+  readable by root only. A configuration that writes elsewhere under `/etc` or `/home` needs that
+  path in `ReadWritePaths=`, and `netns` needs `CAP_SYS_ADMIN`: add them in a drop-in
+  (`systemctl edit ours`), which updates keep; the installer adds the one for `netns` itself (see
   [docs/usage/install.md](docs/usage/install.md#running-as-a-service)).
 - `install.sh` checks an update against the configuration, in the environment of the running
   service, and replaces nothing if it is refused; it installs the service files of the release
@@ -188,21 +217,23 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   and unable to replace the service file after it, it says so; a masked unit stops it; on OpenWrt a
   service that does not keep running after the update is an error.
 - The files of `examples/` are named for what they hold.
-- **Breaking:** a WireGuard peer `public_key` of low order (such as `AAAA…=`, all zeros) is a load
-  error: such a key is no peer's. Write the peer's real public key.
-- A QUIC inbound checks `listener.tcp.congestion` as TCP inbounds do (it was not checked).
 - Trojan UDP queues up to 1 MiB of packets per connection and stops reading at 256 KiB (was a soft
   1 MiB, with no hard bound); UDP over TCP queues and batches as sing-mux does and reads 64 KiB at a
   time.
-- The deprecated `session_per_shard` and `share_session` of the `http` and `grpc` transports no
-  longer have any effect: a configuration with them still loads, with a warning; write
-  `session_mode: per_shard` or `session_mode: shared` instead.
 
 ### Fixed
 
 - WireGuard with an `mtu` that is not a multiple of 16 is no longer ten times slower: in 0.1.2 and
   0.1.3 all but the last packet of each batch it sent was cut wrong and dropped by the peer. It
   concerns an `mtu` set explicitly, such as 1420 or 1412; the default, 1408, was not affected.
+- A panic while a stream of a transport or mux, or a connection handed over by a `detour`, was
+  served stopped the whole process; it ends that connection only. Their first request has a
+  deadline too.
+- Servers of a subscription that did not build replaced the working ones and the cache file, so that
+  every later reload and the next start failed.
+- A renewed certificate file is taken by QUIC inbounds without a restart, as by TCP ones.
+- `ours check --view` and the Admin API hide secrets they showed: values on several lines, keys of
+  VLESS Encryption, headers and `hwid` of subscriptions.
 - `ours` ends quietly instead of panicking when the reader of its output leaves early
   (`ours version | head -1`).
 - An HTTP inbound refusing with `407` keeps the connection it announces as kept, and a request
@@ -211,10 +242,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   exit code 1 (was a panic or a silent 0); `ours client add` prints the key before saving the peer.
 - kTLS: a TLS 1.3 key update the peer asks for on a connection the kernel reads is answered.
 - The HTTP proxy refuses signed lengths, also beside `chunked`, and in chunked bodies, both ways,
-  what XHTTP and the HTTP client refuse (below), a bare LF among it; a SOCKS
-  reply a write took only part of is resumed; a hysteria2 connection whose login failed is closed;
-  a VLESS mux END is sent when the queue is full; AnyTLS ends both ways with a peer that keeps no
-  half-open connection.
+  what XHTTP and the HTTP client refuse (below), a bare LF among it.
+- A SOCKS reply a write took only part of is resumed; a hysteria2 connection whose login failed is
+  closed; a VLESS mux END is sent when the queue is full.
 - XHTTP over HTTP/1.1 and the HTTP client frame bodies as Go does. Both refuse a signed
   `Content-Length` and, in chunked bodies, signed sizes, sizes over 16 digits, a bare LF, a stray
   CR, malformed trailers, lines and trailers over 4 KiB and framing out of proportion to the data;
@@ -226,9 +256,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   connection after a packet sent over HTTP/1.0 or with `Connection: close`. A peer that does not
   finish the body of a refused request is disconnected at the handshake timeout.
 - The HTTP proxy closes the client's connection after a request with `Transfer-Encoding` beside
-  `Content-Length` or over HTTP/1.0, and after a refused one whose lengths differ or are malformed:
-  it took the first and read on. A response without a length reaches an HTTP/1.1 client, in chunks;
-  it was cut off as malformed. A response that cannot be read or framed is answered with `502`.
+  `Content-Length` or over HTTP/1.0. A response without a length reaches an HTTP/1.1 client, in
+  chunks; it was cut off as malformed. A response that cannot be read or framed is answered with
+  `502`.
 - The HTTP proxy passes on what an origin answered before it closed with the request's body unread
   (`413` and the like); the answer was usually lost. A destination that cannot be reached is
   answered with `502`, where the connection was closed without an answer; one a rule blocks still
@@ -239,9 +269,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   own; `POST`, `PUT` and `PATCH` without a body go with one.
 - Values of HTTP/1 header fields are bytes, as in Go: those outside UTF-8 (`filename="\xe9"`,
   `Cookie`) pass the HTTP proxy unchanged, and neither the transports' servers nor the HTTP client
-  and outbound refuse them. A path outside UTF-8 is `404`, not `400`. An unreadable
-  `X-Forwarded-For` field no longer lets the one before it name the client. Configured header
-  values outside ASCII are sent; they went out empty.
+  and outbound refuse them. A path outside UTF-8 is `404`, not `400`. Configured header values
+  outside ASCII are sent; they went out empty.
 - Header fields of HTTP/1 are trimmed of spaces and tabs only and refused with other control
   characters, as Go does. In responses the HTTP client and the HTTP proxy read, a space before the
   colon no longer makes `Transfer-Encoding` or `Content-Length` count, and a folded line continues
@@ -250,8 +279,6 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   behind a proxy sharing connections between clients allowed request smuggling. It is skipped up to
   256 KiB; a longer or a chunked one closes the connection. The connection is also closed after a
   refused HTTP/1.0 request with `Transfer-Encoding`, by any HTTP transport.
-- TLS session tickets of a server have the same length whatever the client's server name and ALPN
-  protocol, as Go's; they grew with them.
 - TLS and QUIC inbounds with `client_auth` check a resuming client's certificate again: one that
   has expired no longer lets the client in for as long as it keeps resuming.
 - An XHTTP client reusing a connection reports a failed download leg as an error instead of dialing
@@ -261,24 +288,41 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   ClientHello may resume with it, as a browser's does (sing-box never resumes).
 - ShadowTLS v2 inbound: a client is no longer taken for a stranger when the handshake server
   sent several pieces after the handshake, or the network cut one of them.
-- AnyTLS: with a v1 server, which sends no settings, a stream closed for writing ends after 3 s
-  instead of the 60 s relay timeout.
 - DNS: the legacy mode blocks before asking the upstream; a UDP socket no answer comes on (a NAT
   or proxy session expired without an ICMP error) is reopened.
+- DNS: a UDP query left unanswered is sent again, where one lost datagram cost the whole timeout; A
+  and AAAA asked side by side of a server behind a `detour` are no longer taken for a loop; a clock
+  behind the last run's, as on a router before NTP, no longer keeps cached answers past their TTL.
+- A domain rule matches a name written with the final dot (`example.com.`); an AdGuard rule of many
+  `*` no longer takes exponential time.
 - WireGuard drops data of a session older than 180 s (`REJECT_AFTER_TIME`) and no longer
   starts handshakes towards a silent peer with nothing to send.
-- `ours client add` adds to an endpoint whose list of peers is empty and written inline (`peers: []`).
+- With ours on both ends, one direction of a smux or AnyTLS stream goes on after the other has
+  ended (its data was lost), and so does a Shadowsocks connection closed one way between chunks.
+- Hysteria2: a stream whose first bytes were lost no longer holds up the streams after it.
+- An HTTP/2 connection that stopped answering is found by a ping and dropped; it stayed in the pool
+  and took every request until TCP gave up.
+- A tproxy connection or packet to the inbound's own port is dropped; it came back without end.
+- The text log escapes control characters, with which a name from the network could forge a line. A
+  log nobody reads, such as a full pipe, no longer stops traffic: lines are dropped and counted.
+- `auto_nft` starts on a kernel with IPv6 off (`ipv6.disable=1`); `ours clean` for a configuration
+  without `tun` leaves the routing rules of others alone; on OpenWrt a stop has 15 s before the
+  process is killed (was 5 s, in which it could not close its connections).
+- A watched file replaced through a symbolic link, as Kubernetes mounts Secrets, is reloaded.
+- `ours client add` adds to an endpoint whose list of peers is empty and written inline
+  (`peers: []`).
 - Adblock: a pause longer than a week is refused; a huge number of minutes overflowed.
-- UDP over VLESS, Trojan, sing-mux and UDP over TCP lets go of what it sent while more is queued: on
-  a saturated stream the send buffer grew with all the traffic past the queue's limit. An idle flow
-  gives back the memory a burst took, and its 64 KiB read buffer, instead of keeping them until it
-  closes.
+- UDP over VLESS, Trojan, sing-mux and UDP over TCP lets go of what it sent while more is queued:
+  on a saturated stream the send buffer grew with all the traffic past the queue's limit. An idle
+  flow gives back the memory a burst took, and its 64 KiB read buffer, instead of keeping them
+  until it closes.
 - A group's prober is tried again after a failed start; a sticky group forgets only its oldest
   choice when full.
 - `ours client remove` and `add`, and the dashboard's edits, no longer break or refuse a list whose
   `-` stand in the column of their key, a comment right after a `-`, and values in brackets over
-  several lines; comments between peers and CRLF line ends stay. `ours client` leaves the file as
-  it was when the edited configuration would not load.
+  several lines; comments between peers and CRLF line ends stay, and a name such as `true` or
+  `0x1F` is written so that it reads back. `ours client` leaves the file as it was when the edited
+  configuration would not load.
 
 ## [0.1.3] - 2026-12-20
 
