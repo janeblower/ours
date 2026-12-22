@@ -1042,11 +1042,15 @@ impl Client {
         lease: Lease,
         r: Request,
     ) -> io::Result<Connection> {
-        let download = match &self.download {
-            Some(leg) => Some(leg.client().await?),
-            None => None,
-        };
+        let download = self.download().await?;
         Ok(Connection::new(http.open(r, lease, download).await?))
+    }
+
+    async fn download(&self) -> io::Result<Option<(Arc<HttpClient>, Origin, Lease)>> {
+        match &self.download {
+            Some(leg) => Ok(Some(leg.client().await?)),
+            None => Ok(None),
+        }
     }
 }
 impl ClientTransport for Client {
@@ -1099,6 +1103,7 @@ impl ClientTransport for Client {
     }
     fn reuse<'a>(&'a self, r: Request) -> BoxFuture<'a, io::Result<Option<Connection>>> {
         Box::pin(async move {
+            let timeout = self.options.setup.handshake_timeout;
             let (http, lease) = {
                 let mut pool = self.pool.lock().await;
                 let Some(p) = choose(&mut pool, &self.options.xmux) else {
@@ -1106,9 +1111,13 @@ impl ClientTransport for Client {
                 };
                 (Arc::clone(&p.http), p.lease())
             };
-            let open = self.logical(Arc::clone(&http), lease, r);
-            match tokio::time::timeout(self.options.setup.handshake_timeout, open).await {
-                Ok(Ok(c)) => Ok(Some(c)),
+            // A download leg that fails is no fault of the upload slot, which stays.
+            let download = tokio::time::timeout(timeout, self.download())
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "XHTTP download leg"))??;
+            let open = Arc::clone(&http).open(r, lease, download);
+            match tokio::time::timeout(timeout, open).await {
+                Ok(Ok(stream)) => Ok(Some(Connection::new(stream))),
                 // The least busy slot is chosen first, so a dead one would take every session.
                 _ => {
                     let mut pool = self.pool.lock().await;

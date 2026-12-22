@@ -285,3 +285,80 @@ async fn downloads_come_from_the_download_server() {
         "a download in stream-one"
     );
 }
+
+/// Dials as [`Direct`] does, but the download leg only while `down` holds.
+struct Flaky {
+    own: SocketAddr,
+    down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Connector for Flaky {
+    fn stream(&self, leg: Option<&Leg>, _alpn: &'static [&'static str]) -> Result<Dial, String> {
+        let address = address(leg, self.own);
+        let down = leg.map(|_| Arc::clone(&self.down));
+        Ok(Arc::new(move || {
+            let down = down.clone();
+            Box::pin(async move {
+                if down.is_some_and(|down| !down.load(std::sync::atomic::Ordering::Relaxed)) {
+                    return Err(std::io::ErrorKind::ConnectionRefused.into());
+                }
+                Ok(Stream::Tcp(tokio::net::TcpStream::connect(address).await?))
+            })
+        }))
+    }
+}
+
+/// A download leg that cannot be had is no fault of the upload connection: it stays for the
+/// next session.
+#[tokio::test]
+async fn a_failed_download_leg_keeps_the_upload_connection() {
+    let tcp = Config {
+        path: "/split".into(),
+        ..Default::default()
+    };
+    let server = Arc::new(Server::new(&tcp, &Setup::default()).unwrap());
+    let up = tcp_server(Arc::clone(&server)).await;
+    let down = tcp_server(server).await;
+    // One session per download connection: each session dials the leg anew.
+    let leg = format!(
+        r#"{{"server": "127.0.0.1", "server_port": {}, "path": "/split", "http_version": "2", "xmux": {{"max_concurrency": 1}}}}"#,
+        down.port()
+    );
+    let options = Config {
+        mode: "stream-up".into(),
+        http_version: "2".into(),
+        download: ours_codec::types::RawJson(Some(ours_json::parse(leg.as_bytes()).unwrap())),
+        xmux: ours_mod_transport_xhttp::MuxConfig {
+            max_concurrency: 8,
+            ..Default::default()
+        },
+        ..tcp
+    };
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let setup = Setup {
+        connector: Some(Connectors(Arc::new(Flaky {
+            own: up,
+            down: Arc::clone(&flag),
+        }))),
+        ..Setup::default()
+    };
+    let client = Client::new(&options, &setup).unwrap();
+    let request = Request::new(Destination::Socket(up));
+    let dial = Direct { own: up }.stream(None, &[]).unwrap();
+    let _first = client
+        .connect_dial(dial().await.unwrap(), request.clone(), dial)
+        .await
+        .unwrap();
+    flag.store(false, std::sync::atomic::Ordering::Relaxed);
+    let failed = client.reuse(request.clone()).await;
+    assert!(
+        failed.is_err(),
+        "the download leg's failure is told: {:?}",
+        failed.map(|c| c.is_some())
+    );
+    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        client.reuse(request).await.unwrap().is_some(),
+        "the upload connection is still there"
+    );
+}
