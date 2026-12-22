@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 publish.workspace = true
+# One binary for tests/: each file of its own links the whole graph again.
+autotests = false
 
 [dependencies]
 ours-config.workspace = true
@@ -70,31 +72,5 @@ rule-network = []
 rule-neighbor = ["dep:ours-net-info"]
 
 [[test]]
-name = "rule_sets"
-required-features = ["rule-conditions", "rule-set-inline", "rule-set-local", "rule-set-binary"]
-[[test]]
-name = "remote_rule_sets"
-required-features = ["rule-conditions", "rule-set-remote", "rule-set-binary"]
-[[test]]
-name = "rule_set_updates"
-required-features = ["rule-conditions", "rule-set-inline", "rule-set-local", "rule-set-remote", "rule-set-binary"]
-[[test]]
-name = "dns_live"
-required-features = ["rule-conditions", "rule-dns", "rule-set-inline"]
-[[test]]
-name = "live"
-required-features = ["rule-conditions"]
-
-[[test]]
-name = "rules"
-required-features = ["rule-conditions"]
-[[test]]
-name = "dns_rules"
-required-features = ["rule-conditions"]
-
-[[test]]
-name = "dns_router"
-required-features = ["rule-conditions"]
-[[test]]
-name = "rule_set_files"
-required-features = ["rule-conditions", "rule-set-local", "rule-set-binary"]
+name = "integration"
+path = "tests/main.rs"

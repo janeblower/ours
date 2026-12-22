@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 publish.workspace = true
+# One binary for tests/: each file of its own links the whole graph again.
+autotests = false
 
 [dependencies]
 ours-config.workspace = true
@@ -66,18 +68,10 @@ unstable-ktls = ["ours-mod-tls/unstable-ktls"]
 name = "quic_endpoint"
 required-features = ["quic", "h3"]
 
-[[test]]
-name = "quic"
-required-features = ["quic", "h3", "hosts", "udp"]
-
-[[test]]
-name = "encrypted"
-required-features = ["tls", "https", "udp", "hosts"]
-
 [[example]]
 name = "encrypted_endpoint"
 required-features = ["tls", "https"]
 
 [[test]]
-name = "transports"
-required-features = ["udp", "tcp"]
+name = "integration"
+path = "tests/main.rs"

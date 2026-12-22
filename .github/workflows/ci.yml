@@ -103,7 +103,7 @@ jobs:
         env:
           OURS_EXPECT: ktls,zerocopy
       # Reads the kernel's global TLS counters, so it runs alone.
-      - run: python3 tests/run.py -- cargo test -p ours-mod-http --features unstable-ktls --test inbound -- --ignored --exact the_inbound_honors_kernel_tls_options
+      - run: python3 tests/run.py -- cargo test -p ours-mod-http --features unstable-ktls --test integration -- --ignored --exact inbound::the_inbound_honors_kernel_tls_options
       # kTLS takes new keys only from Linux 6.14; an older runner kernel skips it and says so.
       - run: |
           if [ "$(printf '6.14\n%s\n' "$(uname -r)" | sort -V | head -n 1)" = 6.14 ]; then

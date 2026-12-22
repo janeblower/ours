@@ -35,7 +35,7 @@ python3 tests/run.py [--verbose] [--log /path/new.log] -- <command> [arguments..
 ## Examples
 
 ```sh
-python3 tests/run.py -- cargo test -p ours-mod-socks --test socks
+python3 tests/run.py -- cargo test -p ours-mod-socks --test integration
 python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
 python3 tests/run.py --verbose -- cargo test -p ours-json
 python3 tests/run.py -- python3 tests/dashboard/test_admin.py
