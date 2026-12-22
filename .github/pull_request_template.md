@@ -8,3 +8,4 @@ Checked with:
 - [ ] the end-to-end scenarios the change touches, on `PROXY=ours` and `PROXY=sing-box`
 - [ ] a test that fails without the change (for a fix)
 - [ ] a line under "Unreleased" in `CHANGELOG.md` (for a user-visible change)
+- [ ] the growth explained above (if `binary size` is red; it does not block the merge)

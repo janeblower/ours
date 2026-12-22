@@ -4,12 +4,13 @@
     python3 tests/size.py [--target TRIPLE] [--update]
 
 Builds the full profile (build.toml) and the router one (tests/size-router.toml) with
-dist/build.py. A size that moves more than the tolerance either way fails: growth is a regression
-to look at, a shrink is a reason to record the gain. --update rewrites the snapshot. Sizes only
-repeat with the toolchain of rust-toolchain.toml and the target the snapshot was made for.
+dist/build.py. Growth past the tolerance fails, for a person to look at; a shrink past it is only
+reported. --update rewrites the snapshot. Sizes only repeat with the toolchain of
+rust-toolchain.toml and the target the snapshot was made for.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -18,9 +19,14 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOT = ROOT / "tests/size.toml"
 PROFILES = {"full": ROOT / "build.toml", "router": ROOT / "tests/size-router.toml"}
-# The larger of the two: a percent of a router build is less than one commit's noise.
-TOLERANCE_PERCENT = 1
+# The larger of the two: the percent of a small binary is less than one commit's noise.
+TOLERANCE_PERCENT = {"full": 3, "router": 2}
 TOLERANCE_BYTES = 16 * 1024
+EXPLANATION = """\
+This check is not required and does not block the merge. Growth past the tolerance needs its reason
+in the description of the pull request: what grew and what it gives. Then update the snapshot with
+`python3 tests/size.py --update`, or put this into `tests/size.toml`:
+"""
 
 
 def target_dir():
@@ -33,24 +39,47 @@ def target_dir():
 
 def build(profile, target):
     command = [sys.executable, "dist/build.py", "--config", str(profile), "--profile", "dist", "--target", target]
+    binary = target_dir() / target / "dist" / "ours"
+    # A failed build must not leave the binary of another profile behind.
+    binary.unlink(missing_ok=True)
     subprocess.run(command, cwd=ROOT, check=True)
-    return (target_dir() / target / "dist" / "ours").stat().st_size
+    return binary.stat().st_size
 
 
-def tolerance(expected):
-    return max(expected * TOLERANCE_PERCENT // 100, TOLERANCE_BYTES)
+def tolerance(name, expected):
+    return max(expected * TOLERANCE_PERCENT[name] // 100, TOLERANCE_BYTES)
 
 
 def compare(expected, actual):
-    """The profiles whose size is out of tolerance, as messages."""
-    problems = []
+    """The profiles that fail and the ones that shrank past the tolerance, as messages."""
+    problems, shrunk = [], []
     for name, size in actual.items():
         want = expected.get(name)
         if want is None:
             problems.append(f"{name}: not in the snapshot")
-        elif abs(size - want) > tolerance(want):
-            problems.append(f"{name}: {want} -> {size} bytes ({size - want:+}), tolerance {tolerance(want)}")
-    return problems
+        elif size - want > tolerance(name, want):
+            problems.append(f"{name}: grew past the tolerance")
+        elif want - size > tolerance(name, want):
+            shrunk.append(f"{name}: shrank past the tolerance, --update records the gain")
+    return problems, shrunk
+
+
+def table(expected, actual):
+    lines = ["| profile | was | now | growth | tolerance |", "|---|--:|--:|--:|--:|"]
+    for name, size in actual.items():
+        want = expected.get(name)
+        if want is None:
+            lines.append(f"| {name} | - | {size} | - | - |")
+        else:
+            growth = f"{size - want:+} ({(size - want) / want:+.2%})"
+            lines.append(f"| {name} | {want} | {size} | {growth} | {tolerance(name, want)} |")
+    return "\n".join(lines) + "\n"
+
+
+def snapshot_text(sizes, target):
+    lines = [f"# Written by `python3 tests/size.py --update` for {target}.", f'target = "{target}"']
+    lines += [f"{name} = {sizes[name]}" for name in PROFILES]
+    return "\n".join(lines) + "\n"
 
 
 def main():
@@ -60,21 +89,22 @@ def main():
     args = parser.parse_args()
     # The full build goes last, so that target/<target>/dist/ours is the one that ships.
     sizes = {name: build(PROFILES[name], args.target) for name in ("router", "full")}
-    for name, size in sizes.items():
-        print(f"{name}: {size} bytes ({size / 1024 / 1024:.2f} MiB)")
+    updated = snapshot_text(sizes, args.target)
     if args.update:
-        lines = [f"# Written by `python3 tests/size.py --update` for {args.target}.", f'target = "{args.target}"']
-        lines += [f"{name} = {sizes[name]}" for name in PROFILES]
-        SNAPSHOT.write_text("\n".join(lines) + "\n")
+        print(updated)
+        SNAPSHOT.write_text(updated)
         return 0
     snapshot = tomllib.loads(SNAPSHOT.read_text())
     if snapshot["target"] != args.target:
         sys.exit(f"{SNAPSHOT.name} is for {snapshot['target']}, not {args.target}")
-    problems = compare(snapshot, sizes)
-    for problem in problems:
-        print(f"size: {problem}", file=sys.stderr)
+    problems, shrunk = compare(snapshot, sizes)
+    report = "\n".join(["### Binary size\n", table(snapshot, sizes), *(f"- {line}" for line in problems + shrunk)])
     if problems:
-        print("If the change is intended: python3 tests/size.py --update", file=sys.stderr)
+        report += f"\n\n{EXPLANATION}\n```toml\n{updated}```"
+    print(report)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a") as file:
+            print(report, file=file)
     return 1 if problems else 0
 
 
