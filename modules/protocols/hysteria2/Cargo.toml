@@ -31,7 +31,6 @@ tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
-quinn.workspace = true
 rustls.workspace = true
 ours-mod-dial.workspace = true
 ours-testkit.workspace = true

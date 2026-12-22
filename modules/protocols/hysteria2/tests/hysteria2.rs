@@ -895,7 +895,6 @@ async fn a_silent_stream_does_not_hold_the_next_ones() {
 /// HTTP/3 gets its connection closed, not kept alive by the client's tasks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_authentication_closes_the_connection() {
-    use quinn::crypto::rustls::QuicServerConfig;
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
@@ -912,8 +911,8 @@ async fn a_failed_authentication_closes_the_connection() {
         .unwrap();
     tls.alpn_protocols = vec![b"h3".to_vec()];
     let config =
-        quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls).unwrap()));
-    let server = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        ours_quic::server_config(tls, Arc::new(ours_quic::TransportConfig::default())).unwrap();
+    let server = ours_quic::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
     let port = server.local_addr().unwrap().port();
     let closed = ours_api::task::spawn(async move {
         let connection = server.accept().await.unwrap().await.unwrap();

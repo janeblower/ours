@@ -1290,7 +1290,6 @@ dependencies = [
  "ours-testkit",
  "ours-tls-options",
  "ours-wire",
- "quinn",
  "rand_core",
  "rustls",
  "tokio",
