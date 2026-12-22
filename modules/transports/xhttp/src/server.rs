@@ -1053,18 +1053,22 @@ impl ServerTransport for Server {
                             let handler = Arc::clone(&handler);
                             let Some(keep) = keep.upgrade() else { break };
                             ours_api::task::spawn_isolated(async move {
+                                let fields: Vec<_> = request
+                                    .iter()
+                                    .filter(|(name, _)| !name.starts_with(b":"))
+                                    .map(|(name, value)| {
+                                        (
+                                            String::from_utf8_lossy(name),
+                                            String::from_utf8_lossy(value),
+                                        )
+                                    })
+                                    .collect();
                                 let view = meta::View {
                                     method: request.get_str(":method").unwrap_or(""),
                                     target: request.get_str(":path").unwrap_or("/"),
-                                    headers: request
+                                    headers: fields
                                         .iter()
-                                        .filter(|(name, _)| !name.starts_with(b":"))
-                                        .filter_map(|(name, value)| {
-                                            Some((
-                                                std::str::from_utf8(name).ok()?,
-                                                std::str::from_utf8(value).ok()?,
-                                            ))
-                                        })
+                                        .map(|(name, value)| (&**name, &**value))
                                         .collect(),
                                 };
                                 let host = request.get_str(":authority").unwrap_or("");
@@ -1092,6 +1096,19 @@ impl ServerTransport for Server {
         })
     }
 }
+/// [`go::refuse`], whose answer and skipped body the peer has `timeout` for.
+async fn refuse(
+    io: Stream,
+    head: &go::Head,
+    code: u16,
+    extra: &[(String, String)],
+    clock: &ours_clock::Clock,
+    timeout: Duration,
+) -> io::Result<Option<Stream>> {
+    tokio::time::timeout(timeout, go::refuse(io, head, code, extra, clock))
+        .await
+        .map_err(|_| bad("XHTTP refused request timeout"))?
+}
 async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io::Result<()> {
     let mut kept = false;
     let clock = handler.options.setup.clock();
@@ -1110,38 +1127,52 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
             .map_err(|_| bad("XHTTP request timeout"))??;
         io = stream;
         let (method, target) = head.request()?;
+        let fields: Vec<_> = head
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), go::text(value)))
+            .collect();
         let view = meta::View {
             method,
             target,
-            headers: head
-                .headers
+            headers: fields
                 .iter()
-                .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
+                .map(|(name, value)| (*name, &**value))
                 .collect(),
         };
         let remote = handler.remote(&view);
         let extra = handler.options.shape.response(&view);
         let (call, id) = match handler.options.classify(&view, head.get("host")) {
             Ok((Call::Preflight, _)) => {
-                io.write_all(go::head(200, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
-                    .await?;
+                match refuse(io, &head, 200, &extra, &clock, timeout).await? {
+                    Some(kept) => io = kept,
+                    None => return Ok(()),
+                }
                 continue;
             }
             Ok(found) => found,
             Err(code) => {
                 // Xray checks the host and the path before it writes any header of its own.
                 let extra = if code == 404 { Vec::new() } else { extra };
-                match go::refuse(io, &head, code, &extra, &clock).await? {
+                match refuse(io, &head, code, &extra, &clock, timeout).await? {
                     Some(kept) => io = kept,
                     None => return Err(bad("invalid XHTTP request")),
                 }
                 continue;
             }
         };
+        // A front end that goes by the length would have us read another client's request as the
+        // rest of this body: RFC 9112, section 6.1.
+        if head.headers.contains_key("transfer-encoding")
+            && head.headers.contains_key("content-length")
+        {
+            refuse(io, &head, 400, &extra, &clock, timeout).await?;
+            return Err(bad("ambiguous HTTP framing"));
+        }
         let framing = http1::framing(&head, false)?;
         if let Call::Packet(seq) = call {
             let Some(placed) = handler.options.shape.packet_data(&view) else {
-                match go::refuse(io, &head, 400, &extra, &clock).await? {
+                match refuse(io, &head, 400, &extra, &clock, timeout).await? {
                     Some(kept) => io = kept,
                     None => return Err(bad("invalid XHTTP packet")),
                 }
@@ -1154,7 +1185,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 .admit(seq, handler.options.buffered, handler.held())
                 .await
             {
-                go::refuse(io, &head, 409, &extra, &clock).await?;
+                refuse(io, &head, 409, &extra, &clock, timeout).await?;
                 return Err(error);
             }
             let mut reservation = handler.reservation();
@@ -1204,11 +1235,17 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 if !body {
                     extra.push(("cache-control".into(), "no-store".into()));
                 }
-                io.write_all(go::head(200, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
+                let close = head.first.ends_with(" HTTP/1.0")
+                    || go::has_token(&head, "connection", "close");
+                io.write_all(go::answer(&head, 200, &extra, close, &clock).as_bytes())
                     .await?;
                 io.flush().await?;
+                if close {
+                    let _ = io.shutdown().await;
+                    return Ok(());
+                }
             } else {
-                io.write_all(go::head(409, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
+                io.write_all(go::answer(&head, 409, &extra, true, &clock).as_bytes())
                     .await?;
                 return result;
             }
@@ -1216,7 +1253,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
             let session = match handler.open(call, &id, remote) {
                 Ok(session) => session,
                 Err(error) => {
-                    go::refuse(io, &head, 409, &extra, &clock).await?;
+                    refuse(io, &head, 409, &extra, &clock, timeout).await?;
                     return Err(error);
                 }
             };
@@ -1668,6 +1705,13 @@ mod tests {
             accepted(&handler, "other"),
             "clients behind one trusted proxy shared one share"
         );
+        // Whatever encoding it is in, the last field is the last hop.
+        let unreadable = from("203.0.113.9") + "X-Forwarded-For: é\r\n";
+        let _odd = post_with(&handler, "odd", 1, b"x", &unreadable).await;
+        assert!(
+            accepted(&handler, "odd"),
+            "an address before an unreadable hop was taken for the client's"
+        );
 
         let untrusted = at(&handler, &shares, "198.51.100.1:443");
         for i in 0..MAX_UNCLAIMED / SHARES {
@@ -1715,5 +1759,149 @@ mod tests {
         let state = second.state.lock().unwrap();
         let held: usize = state.packets[&0].chunks.iter().map(Bytes::len).sum();
         assert_eq!(held, POST, "the held back packet once the budget was free");
+    }
+
+    /// What `h1_loop` answers `request` with once it closes the connection.
+    async fn answered(handler: &Arc<Handler>, request: &str) -> String {
+        let (mut client, server) = tokio::io::duplex(1024 * 1024);
+        ours_api::task::spawn(h1_loop(
+            Stream::Boxed(Box::new(server)),
+            Arc::clone(handler),
+            Duration::from_secs(60),
+        ));
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        let read = client.read_to_end(&mut answer);
+        let closed = tokio::time::timeout(Duration::from_secs(5), read).await;
+        let answer = String::from_utf8(answer).unwrap();
+        assert!(closed.is_ok(), "the connection was kept: {answer:?}");
+        answer
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_packet_may_be_the_last_on_its_connection() {
+        for (version, headers, len) in [
+            ("1.0", "Transfer-Encoding: chunked\r\n", 0),
+            (
+                "1.1",
+                "Transfer-Encoding: chunked\r\nConnection: close\r\n",
+                5,
+            ),
+        ] {
+            let handler = budgeted(POST);
+            let session = handler.session("s", None).unwrap();
+            let taken = async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let packet: usize = {
+                    let state = session.state.lock().unwrap();
+                    state.packets[&0].chunks.iter().map(Bytes::len).sum()
+                };
+                session.end();
+                packet
+            };
+            let request = format!(
+                "POST /x/s/0?x_padding=XXXXXXXXXXXXXXXX HTTP/{version}\r\nHost: a\r\n{headers}\r\n5\r\nhello\r\n0\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n"
+            );
+            let (answer, packet) = tokio::join!(answered(&handler, &request), taken);
+            assert_eq!(packet, len, "bytes of the packet's body, HTTP/{version}");
+            let status = format!("HTTP/{version} 200 OK\r\n");
+            assert!(answer.starts_with(&status), "{answer:?}");
+            assert_eq!(
+                answer.contains("\r\nConnection: close\r\n"),
+                version == "1.1",
+                "{answer:?}"
+            );
+            assert_eq!(answer.matches("HTTP/1.").count(), 1, "{answer:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_framed_two_ways_is_refused() {
+        for (method, path, version) in [
+            ("POST", "s/0", "1.1"),
+            ("POST", "s/0", "1.0"),
+            ("POST", "s", "1.1"),
+            ("POST", "", "1.1"),
+            ("GET", "s", "1.1"),
+        ] {
+            let handler = budgeted(POST);
+            let request = format!(
+                "{method} /x/{path}?x_padding=XXXXXXXXXXXXXXXX HTTP/{version}\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 15\r\n\r\n5\r\nhello\r\n0\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n"
+            );
+            let answer = answered(&handler, &request).await;
+            let status = format!("HTTP/{version} 400 Bad Request\r\n");
+            assert!(answer.starts_with(&status), "{request:?}: {answer:?}");
+            assert_eq!(answer.matches("HTTP/1.").count(), 1, "{answer:?}");
+            let sessions = handler.sessions.lock().unwrap().map.len();
+            assert_eq!(sessions, 0, "{request:?}: sessions opened");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_body_is_not_waited_for_forever() {
+        let handler = budgeted(POST);
+        let (mut client, server) = tokio::io::duplex(1024);
+        let server = Stream::Boxed(Box::new(server));
+        let serving = h1_loop(server, handler, Duration::from_secs(1));
+        client
+            .write_all(b"POST /other HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhel")
+            .await
+            .unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(5), serving).await;
+        assert!(ended.is_ok(), "the connection waits for the rest");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_left_unread_is_not_the_next_request() {
+        let handler = budgeted(POST);
+        let hidden = "GET /hidden HTTP/1.1\r\nHost: a\r\n\r\n";
+        let last = "GET /last HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+        let preflight = "Access-Control-Request-Method: POST\r\n";
+        let length = hidden.len();
+        for (request, headers, answers) in [
+            (
+                "OPTIONS /x/ HTTP/1.1",
+                format!("{preflight}Content-Length: {length}\r\n"),
+                2,
+            ),
+            (
+                "OPTIONS /x/ HTTP/1.1",
+                format!("{preflight}Content-Length: 300000\r\n"),
+                1,
+            ),
+            (
+                "OPTIONS /x/ HTTP/1.1",
+                format!("{preflight}Transfer-Encoding: chunked\r\n"),
+                1,
+            ),
+            (
+                "POST /x/ HTTP/1.1",
+                format!("Content-Length: {length}\r\n"),
+                2,
+            ),
+            (
+                "POST /other HTTP/1.1",
+                format!("Content-Length: {length}\r\n"),
+                2,
+            ),
+            (
+                "POST /other HTTP/1.1",
+                format!("Content-Length: {length}\r\nTransfer-Encoding: chunked\r\n"),
+                1,
+            ),
+            (
+                "POST /other HTTP/1.0",
+                "Connection: keep-alive\r\nTransfer-Encoding: chunked\r\n".into(),
+                1,
+            ),
+        ] {
+            let request = format!("{request}\r\nHost: a\r\n{headers}\r\n{hidden}{last}");
+            let answer = answered(&handler, &request).await;
+            assert_eq!(
+                answer.matches("HTTP/1.").count(),
+                answers,
+                "{request:?}: {answer:?}"
+            );
+        }
     }
 }

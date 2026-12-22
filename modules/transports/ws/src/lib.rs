@@ -297,7 +297,7 @@ impl Server {
                 .headers
                 .get_all("x-forwarded-for")
                 .iter()
-                .filter_map(|v| v.to_str().ok()),
+                .map(http1::text),
             peer,
             &self.options.trusted_proxies,
         );

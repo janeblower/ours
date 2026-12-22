@@ -133,7 +133,7 @@ pub struct ResponseStream {
     pub status: u16,
     /// The status line after the code, as Go's `Response.Status` has it: `404 Not Found`.
     pub status_text: String,
-    headers: Vec<(String, String)>,
+    headers: Vec<(String, Vec<u8>)>,
     body: Box<dyn Io>,
     /// Keeps an HTTP/2 stream counted against its connection, and its `max_concurrent_streams`
     /// reservation, for as long as the body lives.
@@ -146,7 +146,7 @@ impl ResponseStream {
     pub(crate) fn new(
         status: u16,
         status_text: String,
-        headers: Vec<(String, String)>,
+        headers: Vec<(String, Vec<u8>)>,
         body: Box<dyn Io>,
         slot: Option<pool::Slot>,
         max_body_size: u64,
@@ -161,16 +161,13 @@ impl ResponseStream {
         }
     }
 
-    /// The first value of a header, named in any case.
+    /// The first value of a header, named in any case; `None` also for one that is not UTF-8.
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+        header(&self.headers, name)
     }
 
     /// Every header, in the order received.
-    pub fn headers(&self) -> &[(String, String)] {
+    pub fn headers(&self) -> &[(String, Vec<u8>)] {
         &self.headers
     }
 
@@ -278,23 +275,27 @@ impl AsyncWrite for GuardedBody {
     }
 }
 
+fn header<'a>(headers: &'a [(String, Vec<u8>)], name: &str) -> Option<&'a str> {
+    let (_, value) = headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))?;
+    std::str::from_utf8(value).ok()
+}
+
 /// A response read to its end.
 #[derive(Debug)]
 pub struct FullResponse {
     pub status: u16,
     /// The status line after the code, as Go's `Response.Status` has it: `404 Not Found`.
     pub status_text: String,
-    headers: Vec<(String, String)>,
+    headers: Vec<(String, Vec<u8>)>,
     pub body: Vec<u8>,
 }
 
 impl FullResponse {
-    /// The first value of a header, named in any case.
+    /// The first value of a header, named in any case; `None` also for one that is not UTF-8.
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+        header(&self.headers, name)
     }
 }
 
@@ -719,7 +720,7 @@ impl Client {
 /// The `Host` value a writer interpolates, checked the way a header value is: it comes from the
 /// configuration or the request rather than the URL parser, so a CRLF there would inject a line.
 fn host_line(authority: &str) -> Result<&str, Error> {
-    http::HeaderValue::from_str(authority)
+    http::HeaderValue::from_bytes(authority.as_bytes())
         .map_err(|error| Error::Failed(format!("Host {authority}: {error}")))?;
     Ok(authority)
 }
@@ -730,7 +731,7 @@ fn host_line(authority: &str) -> Result<&str, Error> {
 fn header_line(name: &str, value: &str) -> Result<String, Error> {
     http::HeaderName::from_bytes(name.as_bytes())
         .map_err(|error| Error::Failed(format!("header {name}: {error}")))?;
-    http::HeaderValue::from_str(value)
+    http::HeaderValue::from_bytes(value.as_bytes())
         .map_err(|error| Error::Failed(format!("header {name}: {error}")))?;
     Ok(format!("{name}: {value}\r\n"))
 }

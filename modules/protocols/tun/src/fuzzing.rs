@@ -7,8 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16};
 use std::time::Duration;
 
-use ours_api::dispatch::Connected;
-use ours_api::route::RejectMethod;
+use ours_api::dispatch::{Connected, Refused};
 use ours_api::{BoxFuture, Dispatch, Metadata, PacketConn, Stream};
 use ours_relay::udpnat::UdpNat;
 
@@ -23,8 +22,8 @@ impl Dispatch for Nothing {
 
     fn route_packet(&self, _conn: Box<dyn PacketConn>, _metadata: Metadata, _idle: Duration) {}
 
-    fn connect(&self, _metadata: Metadata) -> BoxFuture<'static, Result<Connected, RejectMethod>> {
-        Box::pin(async { Err(RejectMethod::Default) })
+    fn connect(&self, _metadata: Metadata) -> BoxFuture<'static, Result<Connected, Refused>> {
+        Box::pin(async { Err(Refused::Failed) })
     }
 
     fn inject(&self, _tag: &str, _stream: Stream, _source: SocketAddr) -> io::Result<()> {

@@ -378,7 +378,7 @@ mod tests {
         fn connect(
             &self,
             _metadata: Metadata,
-        ) -> ours_api::BoxFuture<'static, Result<ours_api::Connected, ours_api::route::RejectMethod>>
+        ) -> ours_api::BoxFuture<'static, Result<ours_api::Connected, ours_api::dispatch::Refused>>
         {
             unimplemented!()
         }

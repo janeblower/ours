@@ -1,5 +1,7 @@
 #[cfg(feature = "addr")]
 mod addr;
+#[cfg(feature = "chunked")]
+mod chunked;
 #[cfg(feature = "frag")]
 mod frag;
 #[cfg(all(

@@ -1205,6 +1205,22 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[tokio::test]
+    async fn a_connection_with_bytes_past_the_answer_is_not_reused() {
+        for (sent, reused) in [("hello", true), ("helloHTTP/1.1 200 OK\r\n", false)] {
+            let (mut server, io) = tokio::io::duplex(1024);
+            server.write_all(sent.as_bytes()).await.unwrap();
+            let framing = http1::Framing::Length(5);
+            let read = http1::read_body(Stream::Boxed(Box::new(io)), framing, 8192).await;
+            let (body, mut io) = read.unwrap();
+            assert_eq!(
+                (&body[..], waits(&mut io)),
+                (&b"hello"[..], reused),
+                "{sent:?}"
+            );
+        }
+    }
+
     #[test]
     fn http2_is_pinged_unless_a_period_is_set() {
         let mut xmux = MuxConfig::default();

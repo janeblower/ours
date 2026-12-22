@@ -88,6 +88,10 @@ holds for the legacy AEAD methods. The code is `modules/protocols/shadowsocks/sr
 |---|---|---|---|---|
 | `http` inbound | `set_system_proxy` | **no** | `crates/proto/src/http/inbound.rs` | platform: not needed on a router |
 | `http`, `mixed` inbound | `domain_resolver` | **no** | the same place | missing |
+| `http`, `mixed` inbound | a forwarded request with `Transfer-Encoding` beside `Content-Length`, or over HTTP/1.0 | **different**: it is forwarded as the reference does (`chunked` alone, the length dropped; HTTP/1.0 has no codings), but the client's connection is closed after the answer, as RFC 9112 (section 6.1) requires; the reference keeps it | `crates/proto/src/http/head.rs` (`keep_alive`) | — |
+| `http`, `mixed` inbound | a forwarded request a rule blocks | **different**: the connection is closed without an answer, as for any blocked connection; the reference answers `502`, whatever the reject method. A destination that cannot be reached is `502` in both | `crates/proto/src/http/server.rs` (`forward`) | — |
+| `http`, `mixed` inbound | a `101` response nobody asked for | **different**: `502`; the reference closes the connection | the same place | — |
+| `http`, `mixed` inbound | a refused request (`400`, `407`) with a body | **different**: answered at once, then up to 256 KiB of the body are skipped within 5 s, and a `chunked` body closes the connection; the reference reads the body first, `chunked` too | the same place (`refuse`) | — |
 | `mixed` inbound | SOCKS over TLS | **no**: ``SOCKS over TLS on a mixed inbound is not supported`` (works in the reference) | `modules/protocols/mixed/src/lib.rs` | missing: the SOCKS side serves only bare TCP |
 | `socks` inbound | `domain_resolver` | **no** | `crates/proto/src/socks/inbound.rs` | missing: together with `http` |
 | `socks`, `mixed` inbound | the SOCKS4 user name without `users` | **different**: the reference takes it as the user for `auth_user`; ours ignores a name nobody checked, so a client cannot pick its own routing or metrics label | `crates/proto/src/socks/inbound.rs` | — |

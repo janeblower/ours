@@ -352,24 +352,35 @@ async fn a_407_keeps_the_connection_it_announces() {
         .expect("the retry with credentials on the same connection is answered");
     assert_eq!(&response, b"HTTP/1.1 200 Connection established\r\n\r\n");
 
-    let mut stream = TcpStream::connect(("127.0.0.1", pair.port)).await.unwrap();
-    stream
-        .write_all(
-            b"POST http://a/ HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-        )
-        .await
-        .unwrap();
-    let mut response = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
-        .await
-        .unwrap()
-        .unwrap();
-    let text = String::from_utf8_lossy(&response);
-    assert!(
-        text.starts_with("HTTP/1.1 407 ") && text.contains("Connection: close\r\n"),
-        "{text}"
-    );
+    for framing in [
+        "Transfer-Encoding: chunked",
+        "Transfer-Encoding: chunked\r\nContent-Length: 5",
+        "Content-Length: 5\r\nContent-Length: 6",
+        "Content-Length: +5",
+        "Content-Length: 5, 5",
+    ] {
+        let request = format!("POST http://a/ HTTP/1.1\r\nHost: a\r\n{framing}\r\n\r\n");
+        let text = until_closed(pair.port, &request).await;
+        assert!(
+            text.starts_with("HTTP/1.1 407 ") && text.contains("Connection: close\r\n"),
+            "{framing:?}: {text}"
+        );
+    }
     pair.instance.close(&pair._runtime).await;
+}
+
+/// What the inbound at `port` answers `request` with once it closes the connection.
+async fn until_closed(port: u16, request: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    let read = stream.read_to_end(&mut response);
+    let closed = tokio::time::timeout(Duration::from_secs(5), read).await;
+    let text = String::from_utf8_lossy(&response).into_owned();
+    closed
+        .unwrap_or_else(|_| panic!("the connection was kept after {request:?}: {text:?}"))
+        .unwrap();
+    text
 }
 
 /// Answers an origin server's purpose: records the request head it is sent, then writes `answer`.
@@ -527,6 +538,37 @@ async fn a_forward_request_reaches_the_origin() {
     inbound.close().await;
 }
 
+/// Field values, the phrase of the status and the path are bytes in any encoding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bytes_outside_utf8_pass_both_ways() {
+    let answer =
+        b"HTTP/1.1 200 \xe9t\xe9\r\nContent-Disposition: a=\"\xe9\"\r\nX: \xc3\xa9\r\n\r\n";
+    let (origin, seen) = origin_server(answer.to_vec()).await;
+    let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(origin)));
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    stream
+        .write_all(b"GET http://a/\xe9 HTTP/1.1\r\nCookie: a=\xff\r\nUser-Agent: \xe9\r\n\r\n")
+        .await
+        .unwrap();
+    let expected = b"HTTP/1.1 200 \xe9t\xe9\r\nTransfer-Encoding: chunked\r\nContent-Disposition: a=\"\xe9\"\r\nX: \xc3\xa9\r\n\r\n";
+    let mut response = vec![0u8; expected.len()];
+    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        response.escape_ascii().to_string(),
+        expected.escape_ascii().to_string()
+    );
+    assert_eq!(
+        seen.lock().unwrap().escape_ascii().to_string(),
+        b"GET /%E9 HTTP/1.1\r\nHost: a\r\nUser-Agent: \xe9\r\nCookie: a=\xff\r\n\r\n"
+            .escape_ascii()
+            .to_string()
+    );
+    inbound.close().await;
+}
+
 /// Several forward requests, each with a body and an answer, on one keep-alive connection. Each
 /// exchange splits the client connection and gives it back; a half lost on the way used to make
 /// the next exchange unsplit halves of two different splits and panic.
@@ -563,6 +605,308 @@ async fn forward_keeps_the_connection_alive() {
         "{heads}"
     );
     inbound.close().await;
+}
+
+/// A request framed two ways goes on by its coding alone, and is the last on its connection
+/// (RFC 9112, section 6.1); one whose lengths differ goes nowhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_doubtful_request_ends_its_connection() {
+    let chunked = "Transfer-Encoding: chunked\r\n";
+    for (version, framing, status, forwarded_as) in [
+        (
+            "1.1",
+            format!("{chunked}Content-Length: 5\r\n"),
+            200,
+            Some(chunked),
+        ),
+        (
+            "1.0",
+            format!("Connection: keep-alive\r\n{chunked}"),
+            200,
+            Some("Content-Length: 0\r\n"),
+        ),
+        (
+            "1.1",
+            "Content-Length: 5\r\nContent-Length: 6\r\n".into(),
+            400,
+            None,
+        ),
+        ("1.1", "Content-Length: +5\r\n".into(), 400, None),
+    ] {
+        let (origin, seen) =
+            origin_server(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".to_vec()).await;
+        let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(origin)));
+        let text = until_closed(
+            port,
+            &format!("POST http://a/ HTTP/{version}\r\nHost: a\r\n{framing}\r\n0\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            text.starts_with(&format!("HTTP/{version} {status} "))
+                && text.contains("Connection: close\r\n"),
+            "{framing:?}: {text}"
+        );
+        let head = String::from_utf8(seen.lock().unwrap().clone()).unwrap();
+        let fields: Vec<&str> = head
+            .split_inclusive("\r\n")
+            .filter(|line| line.starts_with("Content-Length") || line.starts_with("Transfer-"))
+            .collect();
+        assert_eq!(
+            fields,
+            Vec::from_iter(forwarded_as),
+            "{framing:?}: {head:?}"
+        );
+        inbound.close().await;
+    }
+}
+
+/// How a response is framed for the client, and `502` for one nobody can frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_are_framed_once() {
+    let chunked = "Transfer-Encoding: chunked\r\n";
+    for (framing, expected) in [
+        (
+            format!("{chunked}Content-Length: 5\r\n"),
+            Some("Transfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"),
+        ),
+        (
+            "Content-Length: 12\r\nContent-Length: 12\r\n".into(),
+            Some("Content-Length: 12\r\n\r\n2\r\nhi\r\n0\r\n\r\n"),
+        ),
+        ("Content-Length: 5\r\nContent-Length: 6\r\n".into(), None),
+        (format!("{chunked}Content-Length: +5\r\n"), None),
+        ("no colon\r\n".into(), None),
+    ] {
+        let answer = format!("HTTP/1.1 200 OK\r\n{framing}\r\n2\r\nhi\r\n0\r\n\r\n");
+        let (origin, _) = origin_server(answer.into_bytes()).await;
+        let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(origin)));
+        let request = "GET http://a/ HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+        let text = until_closed(port, request).await;
+        let expected = match expected {
+            Some(rest) => format!("HTTP/1.1 200 OK\r\nConnection: close\r\n{rest}"),
+            None => {
+                "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".into()
+            }
+        };
+        assert_eq!(text, expected, "{framing:?}");
+        inbound.close().await;
+    }
+}
+
+/// A `502` answered before the request's body has come ends the connection, whatever the client
+/// still owes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_502_does_not_wait_for_the_request_body() {
+    let (origin, _) = origin_server(b"HTTP/1.1 200 OK\r\nno colon\r\n\r\n".to_vec()).await;
+    let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(origin)));
+    let request = "POST http://a/ HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhel";
+    let text = until_closed(port, request).await;
+    assert!(text.starts_with("HTTP/1.1 502 "), "{text:?}");
+    inbound.close().await;
+}
+
+/// An origin that answers and closes with the request's body unread resets the connection; the
+/// answer it gave still reaches the client, however much of the body is on its way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_before_the_body_ends_is_not_lost() {
+    const SIZE: usize = 3 << 20;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = listener.local_addr().unwrap();
+    ours_api::task::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut head = [0u8; 16];
+            let _ = stream.read_exact(&mut head).await;
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 413 Too Large\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbig",
+                )
+                .await;
+        }
+    });
+    let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(origin)));
+    for round in 0..20 {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let head = format!("POST http://a/ HTTP/1.1\r\nHost: a\r\nContent-Length: {SIZE}\r\n\r\n");
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let _ = stream.write_all(&vec![0u8; SIZE]).await;
+        let mut answer = Vec::new();
+        let read = stream.read_to_end(&mut answer);
+        let read = tokio::time::timeout(Duration::from_secs(8), read).await;
+        assert_eq!(
+            String::from_utf8_lossy(&answer),
+            "HTTP/1.1 413 Too Large\r\nConnection: close\r\nContent-Length: 3\r\n\r\nbig",
+            "round {round}: {read:?}"
+        );
+        read.expect("the connection was kept").unwrap();
+    }
+    inbound.close().await;
+}
+
+/// Fails every connection, as the outbound of `kind`.
+struct Failing(&'static str);
+
+impl Outbound for Failing {
+    fn kind(&self) -> &'static str {
+        self.0
+    }
+
+    fn tag(&self) -> &str {
+        "failing"
+    }
+
+    fn connect_stream<'a>(
+        &'a self,
+        _metadata: &'a Metadata,
+    ) -> BoxFuture<'a, std::io::Result<Stream>> {
+        Box::pin(async { Err(std::io::ErrorKind::ConnectionRefused.into()) })
+    }
+
+    fn connect_packet<'a>(
+        &'a self,
+        _metadata: &'a Metadata,
+    ) -> BoxFuture<'a, std::io::Result<Box<dyn PacketConn>>> {
+        Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
+    }
+}
+
+/// Connects to an origin whose end is closed already.
+struct HungUp;
+
+impl Outbound for HungUp {
+    fn kind(&self) -> &'static str {
+        "hung-up"
+    }
+
+    fn tag(&self) -> &str {
+        "hung-up"
+    }
+
+    fn connect_stream<'a>(
+        &'a self,
+        _metadata: &'a Metadata,
+    ) -> BoxFuture<'a, std::io::Result<Stream>> {
+        Box::pin(async { Ok(Stream::Boxed(Box::new(tokio::io::duplex(1024).0))) })
+    }
+
+    fn connect_packet<'a>(
+        &'a self,
+        _metadata: &'a Metadata,
+    ) -> BoxFuture<'a, std::io::Result<Box<dyn PacketConn>>> {
+        Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
+    }
+}
+
+/// A destination that cannot be reached is answered with `502`, and the connection kept when no
+/// body follows; a blocked one is closed without an answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreachable_destination_is_a_502() {
+    let get = "GET http://a/ HTTP/1.1\r\nHost: a\r\n\r\n";
+    let last = "GET http://a/ HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+    let post = "POST http://a/ HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhel";
+    let kept = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
+    let closed = "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+    let (port, inbound) = forwarded("http", "", Arc::new(Failing("direct")));
+    assert_eq!(
+        until_closed(port, &format!("{get}{last}")).await,
+        format!("{kept}{closed}")
+    );
+    assert_eq!(until_closed(port, post).await, closed);
+    inbound.close().await;
+    let (port, inbound) = forwarded("http", "", Arc::new(Failing("block")));
+    assert_eq!(until_closed(port, get).await, "");
+    inbound.close().await;
+}
+
+/// So is one that ends the connection before it reads a request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_origin_that_hangs_up_is_a_502() {
+    let (port, inbound) = forwarded("http", "", Arc::new(HungUp));
+    let request = "GET http://a/ HTTP/1.1\r\nHost: a\r\n\r\n";
+    let text = until_closed(port, request).await;
+    assert!(text.starts_with("HTTP/1.1 502 "), "{text:?}");
+    inbound.close().await;
+}
+
+/// The same for a connection the rules reject.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rejected_request_is_not_answered() {
+    let port = ours_testkit::free_port();
+    let config = format!(
+        r#"{{"inbounds": {{"in": {{"http": {{"listen": "127.0.0.1:{port}"}}}}}},
+            "outbounds": {{"direct": {{"direct": null}}}},
+            "route": {{"rules": [{{"to": "block"}}], "final": {{"outbound": "direct"}}}}}}"#
+    );
+    let instance = Instance::new(&native(&config), &REGISTRY).unwrap();
+    let runtime = Runtime::new(&[]).unwrap();
+    instance.start(&runtime).await.unwrap();
+    let request = "GET http://blocked.example/ HTTP/1.1\r\nHost: a\r\n\r\n";
+    assert_eq!(until_closed(port, request).await, "");
+    instance.close(&runtime).await;
+}
+
+/// A refusal does not wait for a body the client holds back until it is asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_comes_before_the_body() {
+    let pair = pair("http", "", false).await;
+    let mut stream = TcpStream::connect(("127.0.0.1", pair.port)).await.unwrap();
+    stream
+        .write_all(
+            b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(1), stream.read_buf(&mut answer)).await;
+    assert_eq!(
+        String::from_utf8_lossy(&answer),
+        "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n",
+        "{read:?}"
+    );
+    let closed = tokio::time::timeout(Duration::from_secs(8), stream.read_buf(&mut answer)).await;
+    assert_eq!(
+        closed
+            .expect("the connection waits for the body forever")
+            .unwrap(),
+        0
+    );
+    pair.instance.close(&pair._runtime).await;
+}
+
+/// HTTP/1.0 has no interim responses, and a `101` nobody asked for is no answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interim_responses_reach_who_can_read_them() {
+    let early = "HTTP/1.1 103 Early Hints\r\n\r\n";
+    let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+    let switch = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n";
+    let end = "Connection: close\r\nContent-Length:";
+    for (version, answer, expected) in [
+        (
+            "1.1",
+            format!("{early}{ok}"),
+            format!("{early}HTTP/1.1 200 OK\r\n{end} 2\r\n\r\nhi"),
+        ),
+        (
+            "1.0",
+            format!("{early}{ok}"),
+            format!("HTTP/1.0 200 OK\r\n{end} 2\r\n\r\nhi"),
+        ),
+        (
+            "1.1",
+            switch.to_string(),
+            format!("HTTP/1.1 502 Bad Gateway\r\n{end} 0\r\n\r\n"),
+        ),
+    ] {
+        let (origin, _) = origin_server(answer.clone().into_bytes()).await;
+        let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(origin)));
+        let request =
+            format!("GET http://a/ HTTP/{version}\r\nHost: a\r\nConnection: close\r\n\r\n");
+        assert_eq!(
+            until_closed(port, &request).await,
+            expected,
+            "HTTP/{version}: {answer:?}"
+        );
+        inbound.close().await;
+    }
 }
 
 /// A forward request followed by a `CONNECT` on the same connection: the connection the forward

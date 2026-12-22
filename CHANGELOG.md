@@ -141,9 +141,11 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   when the site does; what it sent right after its hello goes to the site, not back to it.
 - HTTP/1 of the `ws`, `httpupgrade` and `xhttp` transports and of the decoy answers as Go's server:
   `HEAD` without a length, `OPTIONS *`, absolute and authority targets, `505` for HTTP/2 and later,
-  `CONNECT` closes the connection, a request with several faults gets the answer Go gives first, and
-  `Content-Length: +N` or one of 2^63 and more is `400`. The `ws` client reads a response head of up
-  to 64 KiB (was 1 MiB) whose status line is exactly `HTTP/1.1`.
+  a request with several faults gets the answer Go gives first, `Content-Length: +N` or one of 2^63
+  and more is `400`, a folded field is read, a space in a field's name has its own `400`, `Expect`
+  other than `100-continue` is `417`, a kept HTTP/1.0 connection is announced. The `ws`
+  client reads a response head of up to 64 KiB (was 1 MiB) whose status line is exactly
+  `HTTP/1.1`.
 - `ws` answers the peer's close frame when its own side shuts down, so data still flows the other
   way; with sing-box and Xray it closes as before.
 - Subscriptions and rule-set downloads: a redirect to another host or from https to http carries
@@ -207,10 +209,45 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - A write to stdout that fails otherwise than by a closed pipe is `FATAL write output: …` with
   exit code 1 (was a panic or a silent 0); `ours client add` prints the key before saving the peer.
 - kTLS: a TLS 1.3 key update the peer asks for on a connection the kernel reads is answered.
-- The HTTP proxy forwards chunked bodies with CRLF line ends and refuses signed lengths; a SOCKS
+- The HTTP proxy refuses signed lengths, also beside `chunked`, and in chunked bodies, both ways,
+  what XHTTP and the HTTP client refuse (below), a bare LF among it; a SOCKS
   reply a write took only part of is resumed; a hysteria2 connection whose login failed is closed;
   a VLESS mux END is sent when the queue is full; AnyTLS ends both ways with a peer that keeps no
   half-open connection.
+- XHTTP over HTTP/1.1 and the HTTP client frame bodies as Go does. Both refuse a signed
+  `Content-Length` and, in chunked bodies, signed sizes, sizes over 16 digits, a bare LF, a stray
+  CR, malformed trailers, lines and trailers over 4 KiB and framing out of proportion to the data;
+  both ignore `Transfer-Encoding` in an HTTP/1.0 head. The client also refuses a space before a
+  chunk extension, repeated lengths that differ and a transfer coding other than one `chunked`;
+  a wrong length is refused beside `chunked` and in a response without a body too.
+  XHTTP no longer drops a request with a length repeated alike, answers `400` to one with a length
+  beside `chunked` before closing the connection (it closed without an answer), and closes the
+  connection after a packet sent over HTTP/1.0 or with `Connection: close`. A peer that does not
+  finish the body of a refused request is disconnected at the handshake timeout.
+- The HTTP proxy closes the client's connection after a request with `Transfer-Encoding` beside
+  `Content-Length` or over HTTP/1.0, and after a refused one whose lengths differ or are malformed:
+  it took the first and read on. A response without a length reaches an HTTP/1.1 client, in chunks;
+  it was cut off as malformed. A response that cannot be read or framed is answered with `502`.
+- The HTTP proxy passes on what an origin answered before it closed with the request's body unread
+  (`413` and the like); the answer was usually lost. A destination that cannot be reached is
+  answered with `502`, where the connection was closed without an answer; one a rule blocks still
+  is. `400` and `407` no longer wait for the request's body, nor are they lost when much of it is
+  on its way, and a body that does not come is waited for 5 s. `1xx` responses do not go to
+  HTTP/1.0 clients; a `101` nobody asked for is a `502`; the answer to a `HEAD` gets no
+  `Content-Length: 0` of our own; `POST`, `PUT` and `PATCH` without a body go with one.
+- Values of HTTP/1 header fields are bytes, as in Go: those outside UTF-8 (`filename="\xe9"`,
+  `Cookie`) pass the HTTP proxy unchanged, and neither the transports' servers nor the HTTP client
+  and outbound refuse them. A path outside UTF-8 is `404`, not `400`. An unreadable
+  `X-Forwarded-For` field no longer lets the one before it name the client. Configured header
+  values outside ASCII are sent; they went out empty.
+- Header fields of HTTP/1 are trimmed of spaces and tabs only and refused with other control
+  characters, as Go does. In responses the HTTP client and the HTTP proxy read, a space before the
+  colon no longer makes `Transfer-Encoding` or `Content-Length` count, and a folded line continues
+  the field before it.
+- The body of a CORS preflight to an XHTTP server over HTTP/1.1 was read as the next request, which
+  behind a proxy sharing connections between clients allowed request smuggling. It is skipped up to
+  256 KiB; a longer or a chunked one closes the connection. The connection is also closed after a
+  refused HTTP/1.0 request with `Transfer-Encoding`, by any HTTP transport.
 - TLS session tickets of a server have the same length whatever the client's server name and ALPN
   protocol, as Go's; they grew with them.
 - TLS and QUIC inbounds with `client_auth` check a resuming client's certificate again: one that

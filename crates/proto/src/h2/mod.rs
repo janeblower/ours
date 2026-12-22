@@ -294,7 +294,7 @@ impl Options {
             {
                 headers.insert(
                     http1::canonical(name.as_str()),
-                    value.to_str().unwrap_or("").to_owned(),
+                    http1::text(value).into_owned(),
                 );
             }
         }
@@ -847,7 +847,7 @@ impl Server {
                 head.headers
                     .get_all("x-forwarded-for")
                     .iter()
-                    .filter_map(|v| v.to_str().ok()),
+                    .map(http1::text),
                 peer,
                 &self.options.trusted,
             ),

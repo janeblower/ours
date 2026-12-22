@@ -1,50 +1,42 @@
 //! HTTP/1.1 message bodies; lengths and chunk lines are bounded independently.
 use ours_api::Stream;
 use ours_bufpool::Buf;
-use ours_proto::http1::{Head, bad};
+use ours_proto::http1::{Head, bad, content_length};
+use ours_wire::chunked::{Chunked, Next};
 use std::{
     io,
     pin::Pin,
     task::{Context, Poll, ready},
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Framing {
     Empty,
     Length(u64),
     Chunked,
     Close,
 }
+/// Go's `transfer.go`: one coding, and that `chunked`, which overrides a length; HTTP/1.0 has
+/// none, whatever its head says. `close` is what a head without either means.
 pub fn framing(h: &Head, close: bool) -> io::Result<Framing> {
-    let te = h.get("transfer-encoding");
-    let cl = h
-        .headers
-        .get_all("content-length")
-        .iter()
-        .collect::<Vec<_>>();
-    if !te.is_empty() && !cl.is_empty() {
-        return Err(bad("ambiguous HTTP framing"));
-    }
-    if !te.is_empty() {
-        if !te.eq_ignore_ascii_case("chunked") {
+    let lengths = h.headers.get_all("content-length").iter();
+    let length = content_length(lengths).map_err(|error| bad(&error))?;
+    let mut words = h.first.split(' ');
+    let version = words.next().filter(|word| word.starts_with("HTTP/"));
+    let version = version.or(words.next_back());
+    let mut codings = h.headers.get_all("transfer-encoding").iter();
+    if version != Some("HTTP/1.0")
+        && let Some(coding) = codings.next()
+    {
+        if codings.next().is_some() || !coding.as_bytes().eq_ignore_ascii_case(b"chunked") {
             return Err(bad("unsupported transfer encoding"));
         }
         return Ok(Framing::Chunked);
     }
-    if cl.len() > 1 {
-        return Err(bad("duplicate content-length"));
-    }
-    if !cl.is_empty() {
-        return h
-            .get("content-length")
-            .parse()
-            .map(Framing::Length)
-            .map_err(|_| bad("invalid content length"));
-    }
-    Ok(if close {
-        Framing::Close
-    } else {
-        Framing::Empty
+    Ok(match length {
+        Some(n) => Framing::Length(n),
+        None if close => Framing::Close,
+        None => Framing::Empty,
     })
 }
 /// A whole request or response body of at most `limit` bytes, and the connection after it.
@@ -70,16 +62,16 @@ pub fn client(io: Stream, send: bool) -> Body {
 }
 /// The response head is already on the wire; the request body is read with `framing`.
 pub fn server(io: Stream, framing: Framing) -> Body {
-    let read = match framing {
+    Body::new(io, reading(framing), true)
+}
+fn reading(framing: Framing) -> Read {
+    match framing {
         Framing::Empty => Read::Done,
         Framing::Length(n) => Read::Length(n),
-        Framing::Chunked => Read::Size,
+        Framing::Chunked => Read::Chunked(Chunked::default()),
         Framing::Close => Read::Close,
-    };
-    Body::new(io, read, true)
+    }
 }
-/// Longest chunk line, and the total of trailer lines, accepted.
-const MAX_LINE: usize = 8192;
 /// Framing bytes read at once.
 const FILL: usize = 4096;
 /// Largest chunk a copied write makes.
@@ -92,10 +84,7 @@ enum Read {
     Head,
     Length(u64),
     Close,
-    Size,
-    Data(u64),
-    Crlf,
-    Trailer(usize),
+    Chunked(Chunked),
     Done,
 }
 /// A stream-one body in both directions over one connection, decoded and encoded in place.
@@ -180,14 +169,6 @@ impl Body {
         buf.advance(n);
         Poll::Ready(Ok(n))
     }
-    fn line(&self) -> io::Result<Option<usize>> {
-        match self.pending().windows(2).position(|w| w == b"\r\n") {
-            Some(n) if n < MAX_LINE => Ok(Some(n)),
-            Some(_) => Err(bad("HTTP body line too long")),
-            None if self.pending().len() > MAX_LINE => Err(bad("HTTP body line too long")),
-            None => Ok(None),
-        }
-    }
     fn poll_body(
         &mut self,
         cx: &mut Context<'_>,
@@ -197,24 +178,42 @@ impl Body {
             return Poll::Ready(Ok(()));
         }
         loop {
-            let need_more = match self.read {
-                Read::Done => return Poll::Ready(Ok(())),
-                Read::Length(0) => {
+            let need_more = match &mut self.read {
+                Read::Done | Read::Length(0) => {
                     self.read = Read::Done;
-                    continue;
+                    return Poll::Ready(Ok(()));
                 }
-                Read::Length(n) | Read::Data(n) => {
+                Read::Length(n) => {
+                    let n = *n;
                     let got = ready!(self.poll_data(cx, buf, n))? as u64;
                     if got == 0 {
                         return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
                     }
-                    self.read = match self.read {
-                        Read::Length(_) => Read::Length(n - got),
-                        _ if got == n => Read::Crlf,
-                        _ => Read::Data(n - got),
-                    };
+                    self.read = Read::Length(n - got);
                     return Poll::Ready(Ok(()));
                 }
+                Read::Chunked(chunked) => match chunked.next() {
+                    Next::End => {
+                        self.read = Read::Done;
+                        return Poll::Ready(Ok(()));
+                    }
+                    Next::Data(n) => {
+                        let mut chunked = *chunked;
+                        let got = ready!(self.poll_data(cx, buf, n))? as u64;
+                        if got == 0 {
+                            return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+                        }
+                        chunked.took(got);
+                        self.read = Read::Chunked(chunked);
+                        return Poll::Ready(Ok(()));
+                    }
+                    Next::Framing => {
+                        let used = chunked.feed(&self.buffered[self.start..]).map_err(bad)?;
+                        let more = chunked.next() == Next::Framing;
+                        self.consume(used);
+                        more
+                    }
+                },
                 Read::Close => {
                     if ready!(self.poll_data(cx, buf, u64::MAX))? == 0 {
                         self.read = Read::Done;
@@ -245,12 +244,7 @@ impl Body {
                                     )));
                                 }
                             }
-                            self.read = match framing(&head, true)? {
-                                Framing::Empty => Read::Done,
-                                Framing::Length(n) => Read::Length(n),
-                                Framing::Chunked => Read::Size,
-                                Framing::Close => Read::Close,
-                            };
+                            self.read = reading(framing(&head, true)?);
                             self.consume(end + 4);
                             false
                         }
@@ -260,51 +254,6 @@ impl Body {
                         None => true,
                     }
                 }
-                Read::Size => match self.line()? {
-                    Some(n) => {
-                        let text = &self.pending()[..n];
-                        let size = text.split(|b| *b == b';').next().unwrap();
-                        let size = std::str::from_utf8(size).map_err(|_| bad("invalid chunk"))?;
-                        let size =
-                            u64::from_str_radix(size, 16).map_err(|_| bad("invalid chunk size"))?;
-                        self.consume(n + 2);
-                        self.read = if size == 0 {
-                            Read::Trailer(0)
-                        } else {
-                            Read::Data(size)
-                        };
-                        false
-                    }
-                    None => true,
-                },
-                Read::Crlf => {
-                    if self.pending().len() >= 2 {
-                        if &self.pending()[..2] != b"\r\n" {
-                            return Poll::Ready(Err(bad("invalid chunk delimiter")));
-                        }
-                        self.consume(2);
-                        self.read = Read::Size;
-                        false
-                    } else {
-                        true
-                    }
-                }
-                Read::Trailer(total) => match self.line()? {
-                    Some(n) => {
-                        let total = total + n + 2;
-                        if total > MAX_LINE {
-                            return Poll::Ready(Err(bad("oversized trailers")));
-                        }
-                        self.consume(n + 2);
-                        self.read = if n == 0 {
-                            Read::Done
-                        } else {
-                            Read::Trailer(total)
-                        };
-                        false
-                    }
-                    None => true,
-                },
             };
             if need_more && !ready!(self.poll_fill(cx))? {
                 let error = if matches!(self.read, Read::Head) {
@@ -569,6 +518,10 @@ mod tests {
             ("bad size", b"zz\r\nabc\r\n"),
             ("eof in chunk", b"5\r\nab"),
             ("long line", &[b'1'; 9000][..]),
+            ("signed size", b"+3\r\nabc\r\n0\r\n\r\n"),
+            ("space before an extension", b"3 ;a\r\nabc\r\n0\r\n\r\n"),
+            ("LF in an extension", b"3;a\nb\r\nabc\r\n0\r\n\r\n"),
+            ("LF in a trailer", b"0\r\nA: b\n\r\n\r\n"),
         ] {
             let (io, mut peer) = tokio::io::duplex(1 << 16);
             peer.write_all(body).await.unwrap();
@@ -579,6 +532,67 @@ mod tests {
                 stream.read_to_end(&mut got).await.is_err(),
                 "{case}: accepted, read {got:?}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_after_a_chunked_body_stays_in_the_connection() {
+        let wire = b"5;a=b\r\nhello\r\n1\r\n!\r\n0\r\nA: b\r\n\r\nGET / HTTP/1.1\r\n\r\n";
+        for step in 1..=wire.len() {
+            let (io, peer) = tokio::io::duplex(1 << 16);
+            let writer = ours_api::task::spawn(drip(peer, wire.to_vec(), step));
+            let (body, mut rest) = read_body(Stream::Boxed(Box::new(io)), Framing::Chunked, 6)
+                .await
+                .unwrap();
+            assert_eq!(body, b"hello!", "step {step}");
+            drop(writer.await.unwrap());
+            let mut next = Vec::new();
+            rest.read_to_end(&mut next).await.unwrap();
+            assert_eq!(next, b"GET / HTTP/1.1\r\n\r\n", "step {step}");
+        }
+    }
+
+    #[test]
+    fn heads_are_framed_as_go_frames_them() {
+        const TE: &str = "Transfer-Encoding: chunked\r\n";
+        for (version, headers, expected) in [
+            ("1.1", "Content-Length: 5\r\n", Some(Framing::Length(5))),
+            ("1.1", "Content-Length: +5\r\n", None),
+            ("1.1", "Content-Length: \r\n", None),
+            ("1.1", "Content-Length: 5, 5\r\n", None),
+            (
+                "1.1",
+                "Content-Length: 5\r\nContent-Length: 5\r\n",
+                Some(Framing::Length(5)),
+            ),
+            ("1.1", "Content-Length: 5\r\nContent-Length: 6\r\n", None),
+            ("1.1", TE, Some(Framing::Chunked)),
+            (
+                "1.1",
+                &format!("{TE}Content-Length: 5\r\n"),
+                Some(Framing::Chunked),
+            ),
+            ("1.1", &format!("{TE}Content-Length: +5\r\n"), None),
+            ("1.1", &format!("{TE}{TE}"), None),
+            ("1.1", "Transfer-Encoding: gzip\r\n", None),
+            ("1.0", TE, Some(Framing::Close)),
+            ("1.0", "Transfer-Encoding: gzip\r\n", Some(Framing::Close)),
+            (
+                "1.0",
+                &format!("{TE}Content-Length: 5\r\n"),
+                Some(Framing::Length(5)),
+            ),
+        ] {
+            let response = format!("HTTP/{version} 200 OK\r\n{headers}\r\n");
+            let request = format!("POST / HTTP/{version}\r\n{headers}\r\n");
+            for (head, close) in [(response, true), (request, false)] {
+                let expected = match expected {
+                    Some(Framing::Close) if !close => Some(Framing::Empty),
+                    expected => expected,
+                };
+                let parsed = ours_proto::http1::parse_head(head.as_bytes()).unwrap();
+                assert_eq!(framing(&parsed, close).ok(), expected, "{head:?}");
+            }
         }
     }
 
@@ -600,7 +614,11 @@ mod tests {
     #[tokio::test]
     async fn a_waiting_body_keeps_no_buffers() {
         let (io, mut peer) = tokio::io::duplex(1 << 16);
-        let mut body = Body::new(Stream::Boxed(Box::new(io)), Read::Size, true);
+        let mut body = Body::new(
+            Stream::Boxed(Box::new(io)),
+            Read::Chunked(Chunked::default()),
+            true,
+        );
         peer.write_all(b"5\r\nhello\r\n").await.unwrap();
         let mut got = [0u8; 5];
         body.read_exact(&mut got).await.unwrap();

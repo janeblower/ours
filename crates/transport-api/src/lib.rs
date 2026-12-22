@@ -689,8 +689,8 @@ pub trait ServerTransport: Send + Sync {
 /// The unmapping applies to `peer` as well, with or without a forwarded address: sing-box's
 /// `SourceAddress` unwraps `request.RemoteAddr` before it ever reaches `ForwardedSource`, and
 /// relaying the peer mapped would make IPv4 `source_ip_cidr` rules miss on every direct client.
-pub fn forwarded_source<'a>(
-    forwarded: impl IntoIterator<Item = &'a str>,
+pub fn forwarded_source<T: AsRef<str>>(
+    forwarded: impl IntoIterator<Item = T>,
     peer: SocketAddr,
     trusted: &[Prefixable],
 ) -> SocketAddr {
@@ -702,9 +702,10 @@ pub fn forwarded_source<'a>(
     if !trusts(peer.ip()) {
         return peer;
     }
+    let forwarded: Vec<T> = forwarded.into_iter().collect();
     let hops: Vec<&str> = forwarded
-        .into_iter()
-        .flat_map(|value| value.split(','))
+        .iter()
+        .flat_map(|value| value.as_ref().split(','))
         .collect();
     let mut source = peer;
     for hop in hops
@@ -831,7 +832,7 @@ mod tests {
     fn forwarded_source_takes_the_client_past_trusted_hops() {
         let peer = at("127.0.0.1:1234");
 
-        assert_eq!(forwarded_source([], peer, &[]), peer);
+        assert_eq!(forwarded_source([""; 0], peer, &[]), peer);
         assert_eq!(
             forwarded_source(["203.0.113.9"], peer, &[]),
             at("203.0.113.9:1234")
@@ -964,7 +965,7 @@ mod tests {
         // before the forwarded lookup, so the reported source is IPv4, not IPv6-mapped.
         let peer = at("[::ffff:127.0.0.1]:1234");
 
-        assert_eq!(forwarded_source([], peer, &[]), at("127.0.0.1:1234"));
+        assert_eq!(forwarded_source([""; 0], peer, &[]), at("127.0.0.1:1234"));
         assert_eq!(
             forwarded_source(["nonsense"], peer, &[]),
             at("127.0.0.1:1234")

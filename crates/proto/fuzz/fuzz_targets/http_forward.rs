@@ -1,6 +1,6 @@
 //! The HTTP forward proxy's parsing of hostile bytes: a request head and what is derived from it,
 //! a response head, the plain `http1` helpers, and the chunked relay, which must copy the same
-//! bytes however the peer's stream is cut into reads and never produce more than it was given.
+//! body however the peer's stream is cut into reads and never produce more than it was given.
 
 #![no_main]
 
@@ -59,10 +59,14 @@ async fn chunked(data: &[u8], sizes: &[u8]) {
     for framing in [Framing::Chunked, Framing::ChunkedDecoded] {
         let whole = relay(data, &[], framing).await;
         let cut = relay(data, sizes, framing).await;
-        assert_eq!(whole, cut, "{framing:?} depends on how reads are cut");
+        assert_eq!(whole.1, cut.1, "{framing:?} depends on how reads are cut");
         assert!(whole.0.len() <= data.len());
+        // Framing is passed on as it is read, so how much precedes an error depends on the cut.
+        if whole.1 || framing == Framing::ChunkedDecoded {
+            assert_eq!(whole.0, cut.0, "{framing:?} depends on how reads are cut");
+        }
         if framing == Framing::Chunked {
-            assert!(data.starts_with(&whole.0));
+            assert!(data.starts_with(&whole.0) && data.starts_with(&cut.0));
         }
     }
 }
@@ -91,7 +95,7 @@ fn request(data: &[u8]) {
     };
     let framing = forward::request_framing(&request);
     forward::request_head(&request, framing.unwrap_or(Framing::None), None);
-    forward::request_head(&request, Framing::Chunked, Some("websocket"));
+    forward::request_head(&request, Framing::Chunked, Some(b"websocket"));
     forward::target_authority(&request.target);
     forward::origin_form(&request.target);
 }
@@ -107,9 +111,9 @@ fn plain(data: &[u8]) {
     let _ = http1::target(&text);
     let _ = http1::path(&text);
     http1::canonical(&text);
+    // Only what starts with a slash is a path of its own, not an authority or an opaque target.
     let path = format!("/{text}");
-    let escaped = http1::escape_path(&path);
-    assert_eq!(http1::path(&escaped).unwrap(), path);
+    assert_eq!(http1::path(&http1::escape_path(&path)).unwrap(), path);
 }
 
 fuzz_target!(|data: &[u8]| {

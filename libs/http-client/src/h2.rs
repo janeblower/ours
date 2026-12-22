@@ -59,7 +59,7 @@ pub fn headers(pairs: &[(String, String)]) -> Result<HeaderMap, Error> {
     for (name, value) in pairs {
         let name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|error| Error::Failed(format!("header {name}: {error}")))?;
-        let value = HeaderValue::from_str(value)
+        let value = HeaderValue::from_bytes(value.as_bytes())
             .map_err(|error| Error::Failed(format!("header {name}: {error}")))?;
         map.append(name, value);
     }
@@ -116,17 +116,12 @@ pub fn status_text(status: u16) -> String {
     }
 }
 
-pub fn split(response: &Fields) -> (u16, String, Vec<(String, String)>) {
+pub fn split(response: &Fields) -> (u16, String, Vec<(String, Vec<u8>)>) {
     let status = response.status().unwrap_or(0);
     let headers = response
         .iter()
         .filter(|(name, _)| !name.starts_with(b":"))
-        .map(|(name, value)| {
-            (
-                String::from_utf8_lossy(name).into_owned(),
-                String::from_utf8_lossy(value).into_owned(),
-            )
-        })
+        .map(|(name, value)| (String::from_utf8_lossy(name).into_owned(), value.to_vec()))
         .collect();
     (status, status_text(status), headers)
 }

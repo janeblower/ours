@@ -10,16 +10,31 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 /// Limits handshake headers independently of any peer-declared body length.
 pub const MAX_HEAD: usize = 64 * 1024;
+/// A field value, whose bytes may be in any encoding, as text to look into.
+pub fn text(value: &http::HeaderValue) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(value.as_bytes())
+}
+/// What Go trims off a field value.
+fn trim(mut value: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t', rest @ ..] | [rest @ .., b' ' | b'\t'] = value {
+        value = rest;
+    }
+    value
+}
 /// A request or response head, preserving repeated headers.
 pub struct Head {
+    /// The first line; bytes that are not UTF-8 are replaced, as nothing sends it on.
     pub first: String,
     pub headers: http::HeaderMap,
+    /// A field was left out for a space in its name, which Go's server refuses on its own.
+    spaced: bool,
 }
 impl Head {
+    /// The first value of a header; empty also for one that is not UTF-8.
     pub fn get(&self, name: &str) -> &str {
         self.headers
             .get(name)
-            .and_then(|v| v.to_str().ok())
+            .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
             .unwrap_or("")
     }
     pub fn status(&self) -> Option<u16> {
@@ -99,23 +114,30 @@ pub fn head_end(data: &[u8], from: usize) -> Option<usize> {
 
 /// Parses a complete head, its blank line included.
 pub fn parse_head(data: &[u8]) -> io::Result<Head> {
-    let text = std::str::from_utf8(data).map_err(|_| bad("invalid HTTP head encoding"))?;
-    let mut lines = text
-        .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line));
-    let first = lines.next().unwrap_or("").to_owned();
-    let mut headers = http::HeaderMap::new();
+    let mut lines = data
+        .split(|&byte| byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line));
+    let first = String::from_utf8_lossy(lines.next().unwrap_or(b"")).into_owned();
+    let mut fields = Vec::new();
     for line in lines.take_while(|l| !l.is_empty()) {
-        let (name, value) = line
-            .split_once(':')
-            .ok_or_else(|| bad("invalid HTTP header"))?;
-        let name = http::HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| bad("invalid HTTP header name"))?;
-        let value = http::HeaderValue::from_str(value.trim())
-            .map_err(|_| bad("invalid HTTP header value"))?;
+        ours_wire::field::push(&mut fields, line).map_err(|error| bad(&error))?;
+    }
+    let mut headers = http::HeaderMap::new();
+    let mut spaced = false;
+    for (name, value) in fields {
+        let Ok(name) = http::HeaderName::from_bytes(name.as_bytes()) else {
+            spaced = true;
+            continue;
+        };
+        let value =
+            http::HeaderValue::try_from(value).map_err(|_| bad("invalid HTTP header value"))?;
         headers.append(name, value);
     }
-    Ok(Head { first, headers })
+    Ok(Head {
+        first,
+        headers,
+        spaced,
+    })
 }
 // The servers these transports talk to are Go's `net/http`, so a request the transport turns
 // down is answered as that server answers it: an active prober compares the answers.
@@ -124,10 +146,11 @@ pub fn parse_head(data: &[u8]) -> io::Result<Head> {
 pub const MALFORMED: &[u8] = b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request";
 const NO_HOST: &[u8] = b"HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header";
 const BAD_HOST: &[u8] = b"HTTP/1.1 400 Bad Request: malformed Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: malformed Host header";
+const BAD_NAME: &[u8] = b"HTTP/1.1 400 Bad Request: invalid header name\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: invalid header name";
 const UNSUPPORTED_VERSION: &[u8] = b"HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version";
 const UNSUPPORTED_ENCODING: &[u8] = b"HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding";
-/// Go's server skips up to this much of a body its handler left unread to keep the
-/// connection; past it, it closes the connection.
+/// Go's server skips a body its handler left unread, to keep the connection, when it is shorter
+/// than this; otherwise it closes the connection.
 const SKIPPED_BODY: u64 = 256 << 10;
 
 /// A request the transport turns down, and why, for the log.
@@ -152,6 +175,7 @@ pub fn reason(code: u16) -> &'static str {
         408 => "Request Timeout",
         409 => "Conflict",
         413 => "Request Entity Too Large",
+        417 => "Expectation Failed",
         426 => "Upgrade Required",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
@@ -234,13 +258,7 @@ pub fn screen(head: &Head) -> Result<(), &'static [u8]> {
             chunked = true;
         }
     }
-    let lengths: Option<Vec<&str>> = head
-        .headers
-        .get_all("content-length")
-        .iter()
-        .map(|value| value.to_str().ok())
-        .collect();
-    if lengths.is_none_or(|lengths| content_length(lengths.into_iter()).is_err()) {
+    if content_length(head.headers.get_all("content-length").iter()).is_err() {
         return Err(MALFORMED);
     }
     if chunked && head.headers.get_all("trailer").iter().any(bad_trailer) {
@@ -254,6 +272,9 @@ pub fn screen(head: &Head) -> Result<(), &'static [u8]> {
     }
     if host.is_some_and(|host| !valid_host(host.as_bytes())) {
         return Err(BAD_HOST);
+    }
+    if head.spaced {
+        return Err(BAD_NAME);
     }
     Ok(())
 }
@@ -269,29 +290,27 @@ fn bad_trailer(value: &http::HeaderValue) -> bool {
 
 /// A `Content-Length` from its field values as Go reads it: differing duplicates, a sign or a
 /// value past `i64::MAX` are errors.
-pub fn content_length<'a>(values: impl Iterator<Item = &'a str>) -> Result<Option<u64>, String> {
-    let values: Vec<&str> = values.map(str::trim).collect();
+pub fn content_length<'a, T: AsRef<[u8]> + ?Sized + 'a>(
+    values: impl Iterator<Item = &'a T>,
+) -> Result<Option<u64>, String> {
+    let values: Vec<&[u8]> = values.map(|value| trim(value.as_ref())).collect();
     let Some(first) = values.first() else {
         return Ok(None);
     };
     if values.iter().any(|value| value != first) {
         return Err("message cannot contain multiple Content-Length headers".to_string());
     }
-    let length = if first.is_empty() {
-        Err("invalid empty Content-Length".to_string())
-    } else if !first.bytes().all(|byte| byte.is_ascii_digit()) {
-        // Go's ParseUint: no sign.
-        Err(format!("bad Content-Length {first:?}"))
-    } else {
-        first
-            .parse::<u64>()
-            .map_err(|_| format!("bad Content-Length {first:?}"))
-    };
-    let length = length?;
-    if length > i64::MAX as u64 {
-        return Err(format!("bad Content-Length {first:?}"));
+    if first.is_empty() {
+        return Err("invalid empty Content-Length".to_string());
     }
-    Ok(Some(length))
+    // Go's ParseUint: no sign.
+    std::str::from_utf8(first)
+        .ok()
+        .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|text| text.parse::<u64>().ok())
+        .filter(|&length| length <= i64::MAX as u64)
+        .map(Some)
+        .ok_or_else(|| format!("bad Content-Length \"{}\"", first.escape_ascii()))
 }
 
 /// Whether `host` passes Go's `httpguts.ValidHostHeader`: only bytes of a host, port, IPv6
@@ -347,7 +366,7 @@ const H2_PREFACE: &str = "PRI * HTTP/2.0";
 
 /// Go's `isH2Upgrade`: the HTTP/2 preface read as a request, which its server answers and closes.
 fn h2_upgrade(head: &Head) -> bool {
-    head.first == H2_PREFACE && head.headers.is_empty()
+    head.first == H2_PREFACE && head.headers.is_empty() && !head.spaced
 }
 
 /// `OPTIONS *`, which Go's server answers itself, whatever the handler.
@@ -371,15 +390,12 @@ pub async fn read_request(stream: Stream) -> io::Result<(Head, Stream)> {
     Err(bad("malformed HTTP request"))
 }
 
-fn has_token(head: &Head, name: &str, token: &str) -> bool {
-    head.headers
-        .get_all(name)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .any(|v| {
-            v.split(',')
-                .any(|item| item.trim().eq_ignore_ascii_case(token))
-        })
+/// Whether `token` is in the comma-separated lists of the fields `name`.
+pub fn has_token(head: &Head, name: &str, token: &str) -> bool {
+    head.headers.get_all(name).iter().map(text).any(|v| {
+        v.split(',')
+            .any(|item| item.trim().eq_ignore_ascii_case(token))
+    })
 }
 
 /// What Go's server writes after a handler that only set `code` and `headers`; whether it then
@@ -395,15 +411,18 @@ pub fn empty_answer(
         .ok()
         .flatten()
         .unwrap_or(0);
-    let chunked = !old && request.headers.contains_key("transfer-encoding");
-    let too_big = chunked || length > SKIPPED_BODY;
+    // HTTP/1.0 has no codings, but a front end may have framed the body by one: RFC 9112,
+    // section 6.1, has the connection closed.
+    let chunked = request.headers.contains_key("transfer-encoding");
+    let too_big = chunked || length >= SKIPPED_BODY;
     // A body behind `Expect: 100-continue` was never asked for: Go closes rather than read it.
-    let unasked = !old && (length > 0 || chunked) && has_token(request, "expect", "100-continue");
-    // A CONNECT's body runs to the end of the connection, which Go will not read through.
-    let connect = request.first.starts_with("CONNECT ");
+    let continues = has_token(request, "expect", "100-continue");
+    let unasked = !old && (length > 0 || chunked) && continues;
+    // Go's server answers any other expectation itself, before the handler.
+    let expects = !continues && !request.get("expect").is_empty();
     let close = too_big
         || unasked
-        || connect
+        || expects
         || h2_upgrade(request)
         || if old {
             !has_token(request, "connection", "keep-alive")
@@ -411,7 +430,14 @@ pub fn empty_answer(
             has_token(request, "connection", "close")
         };
     let global;
-    let (code, headers, length_line) = if options_star(request) {
+    let (code, headers, length_line) = if expects {
+        global = [("Connection".to_string(), "close".to_string())];
+        let length = match request.first.starts_with("HEAD ") {
+            true => "",
+            false => "Content-Length: 0\r\n",
+        };
+        (417, &global[..], length)
+    } else if options_star(request) {
         global = [("Content-Length".to_string(), "0".to_string())];
         (200, &global[..], "")
     } else if request.first.starts_with("HEAD ") {
@@ -420,16 +446,41 @@ pub fn empty_answer(
     } else {
         (code, headers, "Content-Length: 0\r\n")
     };
-    let close_line = if close && !old {
-        "Connection: close\r\n"
-    } else {
+    let connection = if expects {
         ""
+    } else {
+        connection(request, close)
     };
-    let mut answer = head(code, headers, &format!("{length_line}{close_line}"), clock);
+    let mut answer = head(code, headers, &format!("{length_line}{connection}"), clock);
     if old {
         answer.replace_range(..8, "HTTP/1.0");
     }
     (answer, close, length)
+}
+
+/// The line Go's server says with whether the connection ends after an answer of a known length.
+fn connection(request: &Head, close: bool) -> &'static str {
+    match (request.first.ends_with("HTTP/1.0"), close) {
+        (false, true) => "Connection: close\r\n",
+        (true, false) => "Connection: keep-alive\r\n",
+        _ => "",
+    }
+}
+
+/// The answer with an empty body to a request whose own body was read, in its version.
+pub fn answer(
+    request: &Head,
+    code: u16,
+    headers: &[(String, String)],
+    close: bool,
+    clock: &ours_clock::Clock,
+) -> String {
+    let tail = format!("Content-Length: 0\r\n{}", connection(request, close));
+    let mut answer = head(code, headers, &tail, clock);
+    if request.first.ends_with("HTTP/1.0") {
+        answer.replace_range(..8, "HTTP/1.0");
+    }
+    answer
 }
 
 /// Answers a request turned down with `code` and an empty body, as Go's server does after a
@@ -496,7 +547,7 @@ pub fn headers(config: &ours_codec::types::HttpHeader) -> Result<http::HeaderMap
         for value in values.iter() {
             result.append(
                 name.clone(),
-                http::HeaderValue::from_str(value).map_err(|e| e.to_string())?,
+                http::HeaderValue::from_bytes(value.as_bytes()).map_err(|e| e.to_string())?,
             );
         }
     }
@@ -574,7 +625,7 @@ pub fn origin(target: &str) -> &str {
 }
 
 /// Decodes the request path for comparisons against the configured unescaped path: Go's
-/// `URL.Path`.
+/// `URL.Path`, but for bytes that are not UTF-8, which no configured path has and which are replaced.
 pub fn path(target: &str) -> io::Result<String> {
     let target = origin(target);
     let raw = target.split('?').next().unwrap_or(target).as_bytes();
@@ -593,7 +644,7 @@ pub fn path(target: &str) -> io::Result<String> {
             n += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| bad("invalid path encoding"))
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 pub fn append_headers(out: &mut String, headers: &http::HeaderMap, skip: &[&str]) {
     for (name, value) in headers {
@@ -602,7 +653,7 @@ pub fn append_headers(out: &mut String, headers: &http::HeaderMap, skip: &[&str]
         }
         out.push_str(name.as_str());
         out.push_str(": ");
-        out.push_str(value.to_str().unwrap_or(""));
+        out.push_str(&text(value));
         out.push_str("\r\n");
     }
 }
@@ -744,6 +795,14 @@ mod tests {
         assert_eq!(path("*").unwrap(), "*");
     }
 
+    #[test]
+    fn configured_values_are_sent_as_written() {
+        let config = [("X".to_string(), vec!["é".to_string()].into())].into();
+        let mut out = String::new();
+        append_headers(&mut out, &headers(&config).unwrap(), &[]);
+        assert_eq!(out, "x: é\r\n");
+    }
+
     /// Answers Go's server gives a handler that only answers 404, as sing-box 1.13.13 (Go
     /// 1.25.10) answered them on its ws inbound (`REVIEW.d/scratch-21/sb-ws.txt`); whether the
     /// connection stays is told by a second request.
@@ -755,12 +814,23 @@ mod tests {
         const NO_HOST: &str = "HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header";
         const BAD_VERSION: &str = "HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version";
         const BAD_TE: &str = "HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding";
-        let cases: [(&str, &[u8], &str, bool); 21] = [
+        let cases: [(&str, &[u8], &str, bool); 33] = [
             ("head", b"HEAD / HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\n\r\n", true),
             ("options-star", b"OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nDate: <date>\r\n\r\n", true),
             ("absolute", b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
-            ("connect", b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", false),
+            ("connect", b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n", NOT_FOUND, true),
             ("http12", b"GET / HTTP/1.2\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
+            ("latin1", b"GET /\xe9%FF HTTP/1.1\r\nHost: example.com\r\nCookie: a=\xff\r\n\r\n", NOT_FOUND, true),
+            ("latin1-method", b"G\xe9T / HTTP/1.1\r\nHost: example.com\r\n\r\n", BAD_REQUEST, false),
+            ("nbsp-length", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: \xa00\r\n\r\n", BAD_REQUEST, false),
+            ("fold", b"GET / HTTP/1.1\r\nHost: example.com\r\nX: a\r\n b\r\n\r\n", NOT_FOUND, true),
+            ("fold-length", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length:\r\n 2\r\n\r\nhi", NOT_FOUND, true),
+            ("fold-first", b"GET / HTTP/1.1\r\n X: a\r\nHost: example.com\r\n\r\n", BAD_REQUEST, false),
+            ("space-in-name", b"GET / HTTP/1.1\r\nHost: example.com\r\nX : a\r\n\r\n", "HTTP/1.1 400 Bad Request: invalid header name\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: invalid header name", false),
+            ("space-in-name-no-host", b"GET / HTTP/1.1\r\nX : a\r\n\r\n", "HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header", false),
+            ("expect-other", b"POST / HTTP/1.1\r\nHost: example.com\r\nExpect: x\r\n\r\n", "HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n", false),
+            ("http10-kept", b"GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n", "HTTP/1.0 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n", true),
+            ("body-too-long", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 262144\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", false),
             ("lf-only", b"GET / HTTP/1.1\nHost: example.com\n\n", NOT_FOUND, true),
             ("http30", b"GET / HTTP/3.0\r\nHost: example.com\r\n\r\n", BAD_VERSION, false),
             ("pri", b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", false),
@@ -770,6 +840,7 @@ mod tests {
             ("http30-bad-te", b"GET / HTTP/3.0\r\nHost: example.com\r\nTransfer-Encoding: gzip\r\n\r\n", BAD_TE, false),
             ("two-host-bad-te", b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\nTransfer-Encoding: gzip\r\n\r\n", BAD_REQUEST, false),
             ("signed-length", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: +0\r\n\r\n", BAD_REQUEST, false),
+            ("control-in-te", b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: \x0bchunked\r\n\r\n", BAD_REQUEST, false),
             ("length-past-i64", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 9223372036854775808\r\n\r\n", BAD_REQUEST, false),
             ("http09-bad-te", b"GET / HTTP/0.9\r\nTransfer-Encoding: gzip\r\n\r\n", BAD_VERSION, false),
             ("http00-bad-te", b"GET / HTTP/0.0\r\nTransfer-Encoding: gzip\r\n\r\n", BAD_TE, false),
