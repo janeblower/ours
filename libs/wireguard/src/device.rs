@@ -851,6 +851,7 @@ fn jitter() -> Duration {
 mod tests {
     use super::*;
     use crate::ext::{Plain, Vanilla};
+    use crate::session::PADDING;
 
     /// The keys of two devices that are each other's peer, to build either of them again.
     struct Keys {
@@ -900,6 +901,15 @@ mod tests {
         (keys.one(Arc::new(Vanilla)), keys.two(Arc::new(Vanilla)))
     }
 
+    fn sealed(keypair: &Keypair, payload: &[u8]) -> Vec<u8> {
+        let (len, padded) = (payload.len(), payload.len().next_multiple_of(PADDING));
+        let mut message = vec![0u8; 16 + padded + 16];
+        message[16..16 + len].copy_from_slice(payload);
+        let counter = keypair.reserve(1).unwrap();
+        keypair.seal_padded(&Plain, counter, &mut message, len, padded);
+        message
+    }
+
     fn transport(
         sender: &Device,
         receiver: &Device,
@@ -907,11 +917,7 @@ mod tests {
         from: &str,
     ) -> Option<Vec<u8>> {
         let keypair = sender.sending(&sender.peers[0])?;
-        let mut message = vec![0u8; Keypair::sealed_len(payload.len())];
-        message[16..16 + payload.len()].copy_from_slice(payload);
-        let counter = keypair.reserve(1)?;
-        let len = keypair.seal(&Plain, counter, &mut message, payload.len());
-        message.truncate(len);
+        let mut message = sealed(&keypair, payload);
         sender.sent(&sender.peers[0], true, Instant::now());
         let index = crate::session::receiver(&message)?;
         let (peer, keypair) = receiver.transport(index)?;
@@ -1018,14 +1024,7 @@ mod tests {
                 .established,
             Some(0)
         );
-        let sealed = || {
-            let keypair = one.sending(&one.peers[0]).unwrap();
-            let mut message = vec![0u8; Keypair::sealed_len(20)];
-            message[16..36].copy_from_slice(&[0x45; 20]);
-            let len = keypair.seal(&Plain, keypair.reserve(1).unwrap(), &mut message, 20);
-            message.truncate(len);
-            message
-        };
+        let sealed = || sealed(&one.sending(&one.peers[0]).unwrap(), &[0x45; 20]);
         let template = sealed();
         crate::hostile::hostile_inputs(&template, |bytes| {
             let mut message = transplant(&template, bytes, &sealed());
@@ -1343,10 +1342,7 @@ mod tests {
                 ),
             ] {
                 let old = one.sending(&one.peers[0]).unwrap();
-                let mut in_flight = vec![0u8; Keypair::sealed_len(3)];
-                in_flight[16..19].copy_from_slice(b"old");
-                let len = old.seal(&Plain, old.reserve(1).unwrap(), &mut in_flight, 3);
-                in_flight.truncate(len);
+                let mut in_flight = sealed(&old, b"old");
                 std::thread::sleep(HANDSHAKE_INITIATION_RATE);
                 one.negotiation = offer(list);
                 assert_eq!(shake(&one, &two), expected);

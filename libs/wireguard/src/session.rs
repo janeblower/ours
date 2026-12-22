@@ -73,20 +73,9 @@ impl Keypair {
         self.send_counter.load(Ordering::Relaxed)
     }
 
-    /// The length a packet of `len` bytes takes as a transport message.
-    pub fn sealed_len(len: usize) -> usize {
-        TRANSPORT_HEADER_LEN + len.next_multiple_of(PADDING) + TAG_LEN
-    }
-
-    /// Seals the packet at `message[16..16 + len]` into a transport message with `counter`; the
-    /// buffer must hold `sealed_len(len)` bytes, and the bytes past the packet are overwritten.
-    /// Returns the message's length.
-    #[inline]
-    pub fn seal(&self, wire: &dyn Wire, counter: u64, message: &mut [u8], len: usize) -> usize {
-        self.seal_padded(wire, counter, message, len, len.next_multiple_of(PADDING))
-    }
-
-    /// `seal` with the packet padded with zeros to `padded` bytes instead.
+    /// Seals the packet at `message[16..16 + len]`, padded with zeros to `padded` bytes, into a
+    /// transport message with `counter`; the buffer must have room for the padded packet and the
+    /// tag. Returns the message's length.
     #[inline]
     pub fn seal_padded(
         &self,
