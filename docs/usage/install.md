@@ -38,7 +38,11 @@ them and keeps the old script or unit in the configuration directory, readable b
 removes it. An env file also stops, without `--force`, the installation of a version whose init
 script does not read it (v0.1.3 and before). With `--no-service` the script or unit stays as it is,
 and the check is with what that script reads. Interrupted or out of space before it replaces the
-binary, the installer changes nothing. A service that does not start is an error: on OpenWrt, when no
+binary, the installer changes nothing. If it then cannot replace the script or unit, it says that
+the update is half done: run it again to finish. A unit masked by `systemctl mask` stops the
+installation: `systemctl unmask ours` first; an empty file in its place does not, and is replaced.
+A symbolic link in place of the script or unit becomes a regular file, and what it points to stays
+as it is. A service that does not start is an error: on OpenWrt, when no
 process of it lasts 4 seconds within 12. A later failure is not noticed: see `logread -e ours`.
 If there is no configuration, the installer writes the one from [First run](#first-run), readable
 by root only, and checks it with `ours check`. Without `systemctl` (Alpine, Void) it asks for `--no-service`.

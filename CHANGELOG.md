@@ -142,10 +142,10 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - HTTP/1 of the `ws`, `httpupgrade` and `xhttp` transports and of the decoy answers as Go's server:
   `HEAD` without a length, `OPTIONS *`, absolute and authority targets, `505` for HTTP/2 and later,
   a request with several faults gets the answer Go gives first, `Content-Length: +N` or one of 2^63
-  and more is `400`, a folded field is read, a space in a field's name has its own `400`, `Expect`
-  other than `100-continue` is `417`, a kept HTTP/1.0 connection is announced. The `ws`
-  client reads a response head of up to 64 KiB (was 1 MiB) whose status line is exactly
-  `HTTP/1.1`.
+  and more, a target with a port that is no number, a control character or `%+1` is `400`, a folded
+  field is read, a space in a field's name has its own `400`, `Expect` other than `100-continue` is
+  `417`, a kept HTTP/1.0 connection is announced. The `ws` client reads a response head of up to
+  64 KiB (was 1 MiB) whose status line is exactly `HTTP/1.1`.
 - `ws` answers the peer's close frame when its own side shuts down, so data still flows the other
   way; with sing-box and Xray it closes as before.
 - Subscriptions and rule-set downloads: a redirect to another host or from https to http carries
@@ -184,8 +184,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   being installed, and writes a new configuration readable by root only. It stops before an update
   that would drop variables written into the init script or the unit itself (`--force` drops them
   and keeps a copy of the file), and before a version that does not read an existing
-  `/etc/ours/env`; interrupted or out of space before it replaces the binary, it changes nothing;
-  on OpenWrt a service that does not keep running after the update is an error.
+  `/etc/ours/env`; interrupted or out of space before it replaces the binary, it changes nothing,
+  and unable to replace the service file after it, it says so; a masked unit stops it; on OpenWrt a
+  service that does not keep running after the update is an error.
 - The files of `examples/` are named for what they hold.
 - **Breaking:** a WireGuard peer `public_key` of low order (such as `AAAA…=`, all zeros) is a load
   error: such a key is no peer's. Write the peer's real public key.
@@ -232,9 +233,10 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   (`413` and the like); the answer was usually lost. A destination that cannot be reached is
   answered with `502`, where the connection was closed without an answer; one a rule blocks still
   is. `400` and `407` no longer wait for the request's body, nor are they lost when much of it is
-  on its way, and a body that does not come is waited for 5 s. `1xx` responses do not go to
-  HTTP/1.0 clients; a `101` nobody asked for is a `502`; the answer to a `HEAD` gets no
-  `Content-Length: 0` of our own; `POST`, `PUT` and `PATCH` without a body go with one.
+  on its way; the body is then skipped for up to 60 s while no pause in it is over 5 s, and one
+  behind `Expect: 100-continue` ends the connection. `1xx` responses do not go to HTTP/1.0 clients;
+  a `101` nobody asked for is a `502`; the answer to a `HEAD` gets no `Content-Length: 0` of our
+  own; `POST`, `PUT` and `PATCH` without a body go with one.
 - Values of HTTP/1 header fields are bytes, as in Go: those outside UTF-8 (`filename="\xe9"`,
   `Cookie`) pass the HTTP proxy unchanged, and neither the transports' servers nor the HTTP client
   and outbound refuse them. A path outside UTF-8 is `404`, not `400`. An unreadable
