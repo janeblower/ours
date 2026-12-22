@@ -290,6 +290,9 @@ impl<S: AsyncRead + Unpin> ShadowStream<S> {
             let n = buf.remaining().min(self.rest.len() - self.rest_at);
             buf.put_slice(&self.rest[self.rest_at..self.rest_at + n]);
             self.rest_at += n;
+            if self.rest_at == self.rest.len() {
+                self.rest = Vec::new();
+            }
             return Poll::Ready(Ok(()));
         }
         Pin::new(&mut self.io).poll_read(cx, buf)
@@ -359,6 +362,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for ShadowStream<S> {
             let n = buf.remaining().min(this.first.len() - this.first_at);
             buf.put_slice(&this.first[this.first_at..this.first_at + n]);
             this.first_at += n;
+            if this.first_at == this.first.len() {
+                this.first = Vec::new();
+            }
             return Poll::Ready(Ok(()));
         }
         while this.remaining == 0 {
@@ -555,5 +561,15 @@ mod tests {
         assert_eq!(relayed.owed(&proof(&all)), 0);
         relayed.write(&second[40..]);
         assert_eq!(relayed.owed(&proof(&first)), 0);
+    }
+
+    #[tokio::test]
+    async fn what_was_read_before_is_let_go_once_delivered() {
+        let (first, rest) = (vec![1; 9000], record(9000));
+        let mut stream = ShadowStream::new(tokio::io::empty(), rest, first);
+        let mut got = Vec::new();
+        stream.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got.len(), 18000);
+        assert_eq!((stream.first.capacity(), stream.rest.capacity()), (0, 0));
     }
 }
