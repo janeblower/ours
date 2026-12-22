@@ -39,6 +39,8 @@ await check('line numbers stand next to the editor',`(()=>{const g=$('source-vie
 await check('the error links to its line',`(()=>{const a=$('preview-result').querySelector('[data-line]');return !!a&&+a.dataset.line===${line}&&/строк/i.test(a.textContent)||(a?.outerHTML||${JSON.stringify(message)});})()`);
 await evaluate('$("source").scrollTop=0;$("source").setSelectionRange(0,0);$("preview-result").querySelector("[data-line]")?.click()');
 await check('the link puts the cursor on that line and column',`(()=>{const a=$('preview-result').querySelector('[data-line]'),at=${cursor},t=$('source');return document.activeElement===t&&a&&at===a.dataset.line+':'+a.dataset.column&&t.scrollTop>0||{at,scroll:t.scrollTop,active:document.activeElement?.id};})()`);
+// The browser sends `scroll` in the next frame.
+await evaluate('await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))');
 await check('line numbers follow the editor scroll','(()=>{const g=$("source-view").querySelector(".lines");return !!g&&Math.abs(g.scrollTop-$("source").scrollTop)<2||{g:g?.scrollTop,t:$("source").scrollTop};})()');
 await capture('config-error-line');
 

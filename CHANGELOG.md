@@ -214,6 +214,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   or proxy session expired without an ICMP error) is reopened.
 - WireGuard drops data of a session older than 180 s (`REJECT_AFTER_TIME`) and no longer
   starts handshakes towards a silent peer with nothing to send.
+- `ours client add` adds to an endpoint whose list of peers is empty and written inline (`peers: []`).
+- Adblock: a pause longer than a week is refused; a huge number of minutes overflowed.
 - A group's prober is tried again after a failed start; a sticky group forgets only its oldest
   choice when full.
 - `ours client remove` and `add`, and the dashboard's edits, no longer break or refuse a list whose

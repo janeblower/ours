@@ -12,7 +12,7 @@ use ours_codec::types::Listable;
 use ours_tls_options::{InboundTLSOptions, OutboundTLSOptions};
 use std::sync::LazyLock;
 
-use ours_api::{Module, Provide};
+use ours_api::Module;
 use ours_kernel::{Instance, Modules, Runtime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -129,6 +129,7 @@ struct Pair {
     server: Instance,
     client: Instance,
     client_config: String,
+    #[cfg(feature = "mux-cool")]
     port: u16,
 }
 
@@ -197,6 +198,7 @@ async fn pair_mux(case: Case, protocol: Option<&str>) -> Pair {
         server,
         client,
         client_config,
+        #[cfg(feature = "mux-cool")]
         port,
     }
 }
@@ -241,12 +243,12 @@ async fn a_stalled_udp_mux_session_does_not_block_a_tcp_neighbor() {
             name: "test",
             requires: &[],
             provides: &[
-                Provide::Inbound {
+                ours_api::Provide::Inbound {
                     key: "vless",
                     decode: ours_mod_vless::decode_inbound,
                     build: |tag, blocks, cx| registry_inbound(tag, blocks, cx.services),
                 },
-                Provide::Outbound {
+                ours_api::Provide::Outbound {
                     key: "direct",
                     decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
                     build: |_, _, _| Ok(Arc::new(Stalled)),

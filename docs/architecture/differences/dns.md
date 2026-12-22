@@ -49,7 +49,7 @@ The router has the reference's `route`, `route-options` and `reject` (`router.rs
 | `cache_capacity` below 1024 | **present**: raised to 1024, as in the reference | `modules/dns/dns/src/client.rs` | — |
 | `store_rdrc` | **present**: with a deprecation warning | `modules/system/cache/src/enabled.rs` | junk after removal in the reference |
 | Cache storage | **different**: journals in a directory, not bbolt | `modules/system/cache/src/enabled.rs` | — (design) |
-| Negative answers (NXDOMAIN, NODATA) | **different**: kept for the SOA's TTL and minimum, at most 3 hours (RFC 2308 §5); the reference keeps them as long as the SOA says | `modules/dns/dns/src/client.rs` (`MAX_NEGATIVE_TTL`) | — (a server's SOA must not pin a missing name for days) |
+| Negative answers (NXDOMAIN, NODATA) | **different**: kept for the lesser of the SOA's TTL and minimum, at most 3 hours (RFC 2308 §5); the reference keeps them as long as the SOA says | `modules/dns/dns/src/client.rs` (`MAX_NEGATIVE_TTL`) | — (a server's SOA must not pin a missing name for days) |
 
 ## Beyond the reference
 

@@ -1,5 +1,5 @@
 # Fuzzing that finds things: every target for ten minutes a week, each run starting from the
-# corpus the previous one left. The CI of a change only replays saved inputs, and a release
+# corpus the previous ones left. The CI of a change only replays saved inputs, and a release
 # fuzzes for a minute per target.
 
 name: Fuzz
@@ -54,31 +54,22 @@ jobs:
             target/fuzz
           key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: fuzz-${{ env.FUZZ_TOOLCHAIN }}-
-      # Every shard's corpus of the last run on master that left one: a crate that moved to another
-      # shard keeps its own, and a run cancelled before packing or of another branch is passed over.
       - name: Take the previous corpus
+        id: corpus
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for run in $(gh run list --workflow fuzz.yml --branch master --status completed --limit 20 \
-            --json databaseId --jq "map(select(.databaseId != $GITHUB_RUN_ID))[].databaseId"); do
-            if gh run download "$run" -p 'fuzz-corpus-*' -D "$RUNNER_TEMP/download"; then
-              tests/fuzz_corpus.sh "$RUNNER_TEMP/fuzz-crates" "$RUNNER_TEMP/download"
-              exit 0
-            fi
-            rm -rf "$RUNNER_TEMP/download"
-          done
-          echo "no previous corpus: starting from the seeds"
+        run: tests/fuzz_corpus.sh "$RUNNER_TEMP/fuzz-crates"
       - name: Fuzz the shard's targets
         run: tests/fuzz_run.sh "$RUNNER_TEMP/fuzz-crates" "$GITHUB_WORKSPACE/target/fuzz" "$FUZZ_SECONDS"
+      # Not without the previous corpus: the seeds alone would pass for a newer one.
       - name: Pack the corpus
-        if: always()
+        id: pack
+        if: always() && steps.corpus.outcome == 'success'
         run: |
           for fuzz in $(cat "$RUNNER_TEMP/fuzz-crates"); do
             [ ! -d "$fuzz/corpus" ] || echo "$fuzz/corpus"
           done | tar -czf "$RUNNER_TEMP/fuzz-corpus.tgz" -T -
-      - if: always()
+      - if: always() && steps.pack.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-corpus-${{ matrix.shard }}
