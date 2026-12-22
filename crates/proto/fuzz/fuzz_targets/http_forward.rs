@@ -1,6 +1,6 @@
 //! The HTTP forward proxy's parsing of hostile bytes: a request head and what is derived from it,
 //! a response head, the plain `http1` helpers, and the chunked relay, which must copy the same
-//! bytes however the peer's stream is cut into reads and never produce more than it was given.
+//! body however the peer's stream is cut into reads and never produce more than it was given.
 
 #![no_main]
 
@@ -59,10 +59,14 @@ async fn chunked(data: &[u8], sizes: &[u8]) {
     for framing in [Framing::Chunked, Framing::ChunkedDecoded] {
         let whole = relay(data, &[], framing).await;
         let cut = relay(data, sizes, framing).await;
-        assert_eq!(whole, cut, "{framing:?} depends on how reads are cut");
+        assert_eq!(whole.1, cut.1, "{framing:?} depends on how reads are cut");
         assert!(whole.0.len() <= data.len());
+        // Framing is passed on as it is read, so how much precedes an error depends on the cut.
+        if whole.1 || framing == Framing::ChunkedDecoded {
+            assert_eq!(whole.0, cut.0, "{framing:?} depends on how reads are cut");
+        }
         if framing == Framing::Chunked {
-            assert!(data.starts_with(&whole.0));
+            assert!(data.starts_with(&whole.0) && data.starts_with(&cut.0));
         }
     }
 }

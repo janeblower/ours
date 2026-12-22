@@ -99,7 +99,7 @@ write, write_optional, written_len, written_len_optional}` в заданном `
 адреса (`read_address`, `write_destination`, `host_port`, `parse_address`, ...) в `modules/` и
 общие крейты; исключения — списком с причиной (net/url в подписках и в опциях Hysteria 2).
 
-Через него: `ours-proto` (SOCKS и HTTP CONNECT), `ours-uot`, `ours-http` (хост, к которому он
+Через него: `ours-proto` (SOCKS и HTTP-прокси, ещё `chunked`), `ours-uot`, `ours-http` (хост, к которому он
 подключается), `ours-mod-socks`, `ours-mod-shadowsocks`, `ours-mod-trojan`, `ours-mod-anytls`,
 `ours-mod-mux` (ещё `sing-mux`, а `smux`, `yamux`, `cool` — под своими одноимёнными фичами),
 `ours-mod-vless` и `ours-mod-tuic` (ещё `uuid`, `frag`), `ours-mod-hysteria2` (текст, `varint`,

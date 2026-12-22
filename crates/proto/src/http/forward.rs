@@ -17,12 +17,10 @@ use tokio::io::{
 
 use crate::http::head::Request;
 use crate::http1::content_length;
+use ours_wire::chunked::{Chunked, Next};
 
-/// The longest chunk-size or trailer line accepted from either side.
+/// The longest head line accepted from an origin.
 const MAX_LINE: usize = 1 << 20;
-
-/// The most `Trailer` bytes copied before the body is refused as malformed.
-const MAX_TRAILER: usize = 1 << 20;
 
 /// How a message body is delimited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,17 +55,6 @@ impl Source {
         self.at = 0;
         self.data.drain(..at);
         std::mem::take(&mut self.data)
-    }
-}
-
-/// Writes a line of chunked framing that ended in a bare `\n` the way a strict reader takes it.
-async fn write_line<W: AsyncWrite + Unpin>(writer: &mut W, line: &[u8]) -> io::Result<()> {
-    match line.strip_suffix(b"\n") {
-        Some(text) if !text.ends_with(b"\r") => {
-            writer.write_all(text).await?;
-            writer.write_all(b"\r\n").await
-        }
-        _ => writer.write_all(line).await,
     }
 }
 
@@ -181,13 +168,12 @@ pub fn request_framing(request: &Request) -> Result<Framing, String> {
         [value] if value.trim().eq_ignore_ascii_case("chunked") => true,
         _ => return Err("unsupported transfer encoding".to_string()),
     };
-    if chunked {
-        return Ok(Framing::Chunked);
-    }
-    match content_length(request.header_all("content-length"))? {
-        Some(length) => Ok(Framing::Length(length)),
-        None => Ok(Framing::None),
-    }
+    let length = content_length(request.header_all("content-length"))?;
+    Ok(match length {
+        _ if chunked => Framing::Chunked,
+        Some(length) => Framing::Length(length),
+        None => Framing::None,
+    })
 }
 
 /// The authority of an absolute request target, as Go's `URL.Host` keeps it.
@@ -390,16 +376,13 @@ pub fn plan_response(
         [value] if value.trim().eq_ignore_ascii_case("chunked") => true,
         _ => return Err("unsupported transfer encoding".to_string()),
     };
-    let length = if chunked {
-        None
-    } else {
-        content_length(
-            head.headers
-                .iter()
-                .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                .map(|(_, value)| value.as_str()),
-        )?
-    };
+    let length = content_length(
+        head.headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .map(|(_, value)| value.as_str()),
+    )?
+    .filter(|_| !chunked);
     let status_allows_body = body_allowed(head.status);
     let body_expected = status_allows_body && !request.method.eq_ignore_ascii_case("HEAD");
 
@@ -684,57 +667,30 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut line = Vec::new();
+    let mut chunked = Chunked::default();
     loop {
-        line.clear();
-        read_line(reader, &mut line).await?;
-        let size = chunk_size(&line)?;
-        if keep_framing {
-            write_line(writer, &line).await?;
-        }
-        if size == 0 {
-            if keep_framing {
-                let mut trailer = 0usize;
-                loop {
-                    line.clear();
-                    read_line(reader, &mut line).await?;
-                    trailer += line.len();
-                    if trailer > MAX_TRAILER {
-                        return Err(invalid("chunked trailer too large"));
-                    }
-                    write_line(writer, &line).await?;
-                    if line == b"\r\n" || line == b"\n" {
-                        return Ok(());
-                    }
-                }
+        match chunked.next() {
+            Next::End => return Ok(()),
+            Next::Data(size) => {
+                copy_exact(reader, writer, size).await?;
+                chunked.took(size);
             }
-            return Ok(());
-        }
-        copy_exact(reader, writer, size).await?;
-        line.clear();
-        read_line(reader, &mut line).await?;
-        if line != b"\r\n" && line != b"\n" {
-            return Err(invalid("malformed chunk"));
-        }
-        if keep_framing {
-            write_line(writer, &line).await?;
+            Next::Framing => {
+                let input = reader.fill_buf().await?;
+                if input.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "body ended early",
+                    ));
+                }
+                let used = chunked.feed(input).map_err(invalid)?;
+                if keep_framing {
+                    writer.write_all(&input[..used]).await?;
+                }
+                reader.consume(used);
+            }
         }
     }
-}
-
-/// The size of a chunk from its line, ignoring extensions.
-fn chunk_size(line: &[u8]) -> io::Result<u64> {
-    let text = std::str::from_utf8(line).map_err(|_| invalid("malformed chunk size"))?;
-    let size = text
-        .trim_end_matches(['\r', '\n'])
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim();
-    if size.is_empty() || size.len() > 16 || !size.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(invalid("malformed chunk size"));
-    }
-    u64::from_str_radix(size, 16).map_err(|_| invalid("malformed chunk size"))
 }
 
 /// One line, its ending included, bounded by `MAX_LINE`.
@@ -875,6 +831,8 @@ mod tests {
             ("Content-Length".into(), "5".into()),
         ];
         assert_eq!(request_framing(&request).unwrap(), Framing::Chunked);
+        request.headers[1].1 = "+5".into();
+        assert!(request_framing(&request).is_err());
         request.headers = vec![("Transfer-Encoding".into(), "gzip".into())];
         assert!(request_framing(&request).is_err());
         request.headers = vec![
@@ -912,11 +870,6 @@ mod tests {
             copied(Framing::Chunked, b"3;x=y\r\nabc\r\n0\r\nX-T: 1\r\n\r\n").await,
             b"3;x=y\r\nabc\r\n0\r\nX-T: 1\r\n\r\n"
         );
-        assert_eq!(
-            copied(Framing::Chunked, b"3\nabc\n0\nX-T: 1\n\n").await,
-            b"3\r\nabc\r\n0\r\nX-T: 1\r\n\r\n",
-            "lines that end in a bare LF go on as CRLF"
-        );
     }
 
     #[test]
@@ -935,12 +888,26 @@ mod tests {
                 .await
                 .is_err()
         );
-        let mut reader = BufReader::new(Cursor::new(b"zz\r\n".to_vec()));
-        assert!(
-            copy_body(&mut reader, &mut out, Framing::Chunked)
-                .await
-                .is_err()
-        );
+        for body in [
+            &b"zz\r\n"[..],
+            b"3\nabc\r\n0\r\n\r\n",
+            b"3;x\nabc\r\n0\r\n\r\n",
+            b"3\r\nabc\n0\r\n\r\n",
+            b"3\r\nabc\r\n0\n\r\n",
+            b"3\r\nabc\r\n0\r\nX-T: 1\n\r\n",
+            b"3\r\nabc\r\n0\r\n\n",
+            b"3\r\nabc\r\n0\r\n",
+        ] {
+            for framing in [Framing::Chunked, Framing::ChunkedDecoded] {
+                let mut reader = BufReader::new(Cursor::new(body));
+                let copied = copy_body(&mut reader, &mut out, framing).await;
+                assert!(
+                    copied.is_err(),
+                    "{framing:?} {:?}",
+                    body.escape_ascii().to_string()
+                );
+            }
+        }
     }
 
     fn response(status: u16, headers: &[(&str, &str)]) -> ResponseHead {
@@ -985,6 +952,11 @@ mod tests {
     #[test]
     fn responses_are_planned_by_framing() {
         let request = self::request("http://example.com/", &[]);
+        let bad = response(
+            200,
+            &[("Transfer-Encoding", "chunked"), ("Content-Length", "+5")],
+        );
+        assert!(plan_response(&request, &bad, true).is_err());
         let plan =
             plan_response(&request, &response(200, &[("Content-Length", "5")]), true).unwrap();
         assert_eq!(

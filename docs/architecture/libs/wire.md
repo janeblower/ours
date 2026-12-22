@@ -100,7 +100,7 @@ the errors; `addr::Error` converts to `io::Error` (`InvalidInput` for a domain t
 shared crates, with a reasoned list of exceptions (net/url in subscriptions and in the Hysteria 2
 options).
 
-Through it: `ours-proto` (SOCKS and HTTP CONNECT), `ours-uot`, `ours-http` (the host it dials),
+Through it: `ours-proto` (SOCKS and the HTTP proxy, also `chunked`), `ours-uot`, `ours-http` (the host it dials),
 `ours-mod-socks`, `ours-mod-shadowsocks`, `ours-mod-trojan`, `ours-mod-anytls`, `ours-mod-mux`
 (also `sing-mux`, and `smux`, `yamux`, `cool` under its features of those names),
 `ours-mod-vless` and `ours-mod-tuic` (also `uuid`, `frag`), `ours-mod-hysteria2` (text, `varint`,

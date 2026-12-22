@@ -197,7 +197,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - A write to stdout that fails otherwise than by a closed pipe is `FATAL write output: …` with
   exit code 1 (was a panic or a silent 0); `ours client add` prints the key before saving the peer.
 - kTLS: a TLS 1.3 key update the peer asks for on a connection the kernel reads is answered.
-- The HTTP proxy forwards chunked bodies with CRLF line ends and refuses signed lengths; a SOCKS
+- The HTTP proxy refuses signed lengths, also beside `chunked`, and in chunked bodies, both ways,
+  what XHTTP and the HTTP client refuse (below), a bare LF among it; a SOCKS
   reply a write took only part of is resumed; a hysteria2 connection whose login failed is closed;
   a VLESS mux END is sent when the queue is full; AnyTLS ends both ways with a peer that keeps no
   half-open connection.
