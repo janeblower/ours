@@ -1,6 +1,6 @@
 //! `auto_nft` of a tproxy inbound: defaults written out, and what it asks of the rest.
 
-mod common;
+use crate::common;
 
 use ours_codec::Encode;
 

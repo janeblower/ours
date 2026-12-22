@@ -13,6 +13,10 @@ python3 tests/run.py -- cargo test --workspace                   # финаль�
 ```
 
 - Юнит-тесты — `#[cfg(test)] mod tests` в `src/`; интеграционные — `tests/*.rs` крейта.
+  Крейт, где таких файлов больше одного, собирает их в один бинарь `integration`: `autotests = false`,
+  а `tests/main.rs` объявляет каждый файл модулем (каждый бинарь линкует весь граф крейта). Новый
+  файл подключается строкой `mod` там же, его `required-features` — `#[cfg]` на этой строке; один
+  файл тестов запускается как `cargo test -p <крейт> --test integration <файл>::`.
   Тесты модулей поднимают настоящий экземпляр ядра со своим списком модулей
   (`ours_testkit::config`, `ours_kernel::Instance`) — см. [testkit](../crates/testkit.md).
 - Тестовые данные (сертификаты, `.srs`, фикстуры подписок) — в `tests/data/` крейта, путь

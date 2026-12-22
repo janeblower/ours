@@ -13,6 +13,10 @@ python3 tests/run.py -- cargo test --workspace                     # the final r
 ```
 
 - Unit tests — `#[cfg(test)] mod tests` in `src/`; integration tests — the crate's `tests/*.rs`.
+  A crate with more than one such file builds them as one binary, `integration`: `autotests = false`
+  and `tests/main.rs` declares each file a module (each binary links the crate's whole graph). A
+  file joins it with a `mod` line there, its `required-features` as a `#[cfg]` on that line; one
+  test file runs as `cargo test -p <crate> --test integration <file>::`.
   Module tests bring up a real kernel instance with their own module list
   (`ours_testkit::config`, `ours_kernel::Instance`) — see [testkit](../crates/testkit.md).
 - Test data (certificates, `.srs`, subscription fixtures) — in the crate's `tests/data/`, the path

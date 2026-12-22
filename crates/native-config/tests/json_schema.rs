@@ -1,7 +1,7 @@
 //! The JSON Schema the loader puts together from the parts modules describe: what the format
 //! takes follows it.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

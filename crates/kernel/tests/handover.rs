@@ -1,7 +1,7 @@
 //! Handing listening sockets from a replaced inbound to its successor: a reload must not stop
 //! serving an address it keeps.
 
-mod common;
+use crate::common;
 
 use std::io;
 use std::net::SocketAddr;

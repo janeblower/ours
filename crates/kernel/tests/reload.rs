@@ -1,7 +1,7 @@
 //! Reloading a running instance: what is rebuilt, what keeps running, and which live connections
 //! the reload policies close.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::io;

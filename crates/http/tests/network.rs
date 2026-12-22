@@ -2,7 +2,7 @@
 //! network and is not slowed by it; run them with
 //!
 //! ```text
-//! cargo test -p ours-http --test network -- --ignored
+//! cargo test -p ours-http --test integration network:: -- --ignored
 //! ```
 
 use std::sync::Arc;

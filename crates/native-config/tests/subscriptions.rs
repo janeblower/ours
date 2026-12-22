@@ -1,7 +1,7 @@
 //! Subscriptions in the loader: names, filters, patches, groups that select their servers, and
 //! references that only a group may make.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 

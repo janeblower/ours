@@ -1,7 +1,7 @@
 //! Connections answered by the DNS hijack path are connections: the tracker counts them, a
 //! statistics reader sees them and a reload policy closes them.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::io;

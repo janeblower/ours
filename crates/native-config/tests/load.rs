@@ -6,7 +6,7 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-mod common;
+use crate::common;
 use common::decoders;
 
 fn load_text(source: &str) -> Result<ours_api::config::Config, String> {

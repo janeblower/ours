@@ -1,7 +1,7 @@
 //! What the native schema has beyond the converter's output: shared defaults, patterns, the
 //! kind of a reference, logic, and errors that point into the file.
 
-mod common;
+use crate::common;
 
 use ours_codec::Encode;
 
