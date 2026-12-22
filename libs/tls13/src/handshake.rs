@@ -259,8 +259,8 @@ async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
                     }
                 }
                 Output::Keys(secrets) if read.is_none() => {
-                    read = Some(Keys::new(secrets.suite, secrets.server));
-                    *write = Some(Keys::new(secrets.suite, secrets.client));
+                    read = Some(Keys::new(secrets.suite, secrets.server.to_vec()));
+                    *write = Some(Keys::new(secrets.suite, secrets.client.to_vec()));
                 }
                 Output::Keys(secrets) => application = Some(secrets),
             }
@@ -272,8 +272,8 @@ async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
         if let Some(secrets) = application {
             let extensions = handshake.extensions.take().expect("encrypted extensions");
             return Ok(Done {
-                read: Keys::new(secrets.suite, secrets.server),
-                write: Keys::new(secrets.suite, secrets.client),
+                read: Keys::new(secrets.suite, secrets.server.to_vec()),
+                write: Keys::new(secrets.suite, secrets.client.to_vec()),
                 alpn: extensions.alpn,
                 max_plaintext: extensions.max_plaintext,
                 peer_limit: extensions.record_size_limit.is_some(),
@@ -353,7 +353,7 @@ struct Handshake {
     requested: Option<CertificateRequest>,
     chain: Vec<CertificateDer<'static>>,
     output: VecDeque<Output>,
-    exporter: Option<Vec<u8>>,
+    exporter: Option<Zeroizing<Vec<u8>>>,
     failed: Option<Failure>,
     reality_auth: Option<[u8; 32]>,
     /// The last ClientHello and the ServerHello, as sent: what an ML-DSA-65 signature covers.
@@ -363,7 +363,7 @@ struct Handshake {
     verified: bool,
     /// The ticket offered, and its PSK once the server took it.
     ticket: Option<Ticket>,
-    psk: Option<Vec<u8>>,
+    psk: Option<Zeroizing<Vec<u8>>>,
     resumption: Option<Resumption>,
 }
 
@@ -512,7 +512,7 @@ impl Handshake {
 
         let (handshake_secret, client, server) = handshake_secrets(
             suite.hash,
-            self.psk.as_deref(),
+            self.psk.as_deref().map(Vec::as_slice),
             &shared,
             &self.transcript.current(),
         );
@@ -594,11 +594,11 @@ impl Handshake {
         let server_finished = self.transcript.current();
         let (master, client, server) =
             application_secrets(suite.hash, &handshake_secret, &server_finished);
-        self.exporter = Some(
-            suite
-                .hash
-                .derive_secret(&master, "exp master", &server_finished),
-        );
+        self.exporter = Some(Zeroizing::new(suite.hash.derive_secret(
+            &master,
+            "exp master",
+            &server_finished,
+        )));
 
         let settings = self
             .extensions
@@ -619,9 +619,11 @@ impl Handshake {
                 sessions: Arc::clone(sessions),
                 server: self.server_name.to_str().into_owned(),
                 suite,
-                secret: suite
-                    .hash
-                    .derive_secret(&master, "res master", &through.current()),
+                secret: Zeroizing::new(suite.hash.derive_secret(
+                    &master,
+                    "res master",
+                    &through.current(),
+                )),
             }
         });
         for message in flight {
@@ -656,9 +658,9 @@ fn offer(hello: &mut Hello, ticket: &Ticket, before: Option<&Transcript>) {
         }
         None => hash.hash(truncated),
     };
-    let early = hash.extract(&[], &ticket.psk);
-    let binder_key = hash.derive_secret(&early, "res binder", &hash.hash(&[]));
-    let key = hash.expand_label(&binder_key, "finished", &[], hash.len());
+    let early = Zeroizing::new(hash.extract(&[], &ticket.psk));
+    let binder_key = Zeroizing::new(hash.derive_secret(&early, "res binder", &hash.hash(&[])));
+    let key = Zeroizing::new(hash.expand_label(&binder_key, "finished", &[], hash.len()));
     if let Some((_, _, binder)) = &mut hello.psk {
         *binder = hash.hmac_sign(&key, &transcript);
     }
@@ -786,7 +788,7 @@ fn agree(hello: &mut Hello, share: Option<(u16, Vec<u8>)>) -> Result<Vec<u8>, Fa
 }
 
 /// A secret of the key schedule, and the client's and server's traffic secrets made from it.
-pub(crate) type Stage = (Zeroizing<Vec<u8>>, Vec<u8>, Vec<u8>);
+pub(crate) type Stage = (Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>);
 
 /// The handshake secret and the client's and server's handshake traffic secrets.
 pub(crate) fn handshake_secrets(
@@ -796,20 +798,20 @@ pub(crate) fn handshake_secrets(
     transcript: &[u8],
 ) -> Stage {
     let zeros = vec![0; hash.len()];
-    let early = hash.extract(&[], psk.unwrap_or(&zeros));
-    let derived = hash.derive_secret(&early, "derived", &hash.hash(&[]));
+    let early = Zeroizing::new(hash.extract(&[], psk.unwrap_or(&zeros)));
+    let derived = Zeroizing::new(hash.derive_secret(&early, "derived", &hash.hash(&[])));
     let handshake_secret = Zeroizing::new(hash.extract(&derived, shared));
-    let client = hash.derive_secret(&handshake_secret, "c hs traffic", transcript);
-    let server = hash.derive_secret(&handshake_secret, "s hs traffic", transcript);
+    let client = Zeroizing::new(hash.derive_secret(&handshake_secret, "c hs traffic", transcript));
+    let server = Zeroizing::new(hash.derive_secret(&handshake_secret, "s hs traffic", transcript));
     (handshake_secret, client, server)
 }
 
 /// The master secret and the client's and server's application traffic secrets.
 pub(crate) fn application_secrets(hash: Hash, handshake_secret: &[u8], transcript: &[u8]) -> Stage {
-    let derived = hash.derive_secret(handshake_secret, "derived", &hash.hash(&[]));
+    let derived = Zeroizing::new(hash.derive_secret(handshake_secret, "derived", &hash.hash(&[])));
     let master = Zeroizing::new(hash.extract(&derived, &vec![0; hash.len()]));
-    let client = hash.derive_secret(&master, "c ap traffic", transcript);
-    let server = hash.derive_secret(&master, "s ap traffic", transcript);
+    let client = Zeroizing::new(hash.derive_secret(&master, "c ap traffic", transcript));
+    let server = Zeroizing::new(hash.derive_secret(&master, "s ap traffic", transcript));
     (master, client, server)
 }
 
