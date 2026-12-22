@@ -46,9 +46,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::options::{
-    RawDefaultRule, RawLogicalRule, RawRouteOptionsActionOptions, Rule, RuleAction, RuleHost,
-};
+use crate::options::{RawDefaultRule, RawRouteOptionsActionOptions, Rule, RuleAction, RuleHost};
 use ours_api::Metadata;
 use ours_api::route::{Action, Needs, Override, Reject, RejectMethod, RouteOptions, Rules, Sniff};
 
@@ -528,15 +526,10 @@ fn compile_rule(rule: &Rule, rule_sets: &RuleSets) -> Result<Compiled, String> {
     if !valid(rule, false) {
         return Err("missing conditions".to_string());
     }
-    let (condition, action) = match rule.type_name.as_str() {
-        "logical" => (
-            logical(&rule.logical_options.raw, rule_sets)?,
-            &rule.logical_options.rule_action,
-        ),
-        _ => (
-            default(&rule.default_options.raw, rule_sets)?,
-            &rule.default_options.rule_action,
-        ),
+    let condition = condition(rule, rule_sets)?;
+    let action = match rule.type_name.as_str() {
+        "logical" => &rule.logical_options.rule_action,
+        _ => &rule.default_options.rule_action,
     };
     let action = compile_action(action, &rule.host).map_err(|error| format!("action: {error}"))?;
     Ok(Compiled {
@@ -546,28 +539,38 @@ fn compile_rule(rule: &Rule, rule_sets: &RuleSets) -> Result<Compiled, String> {
     })
 }
 
-fn logical(raw: &RawLogicalRule, rule_sets: &RuleSets) -> Result<Condition, String> {
-    let and = match raw.mode.as_str() {
-        "and" => true,
-        "or" => false,
-        mode => return Err(format!("unknown logical mode: {mode}")),
-    };
-    let rules = raw
-        .rules
-        .iter()
+/// Whether a logical rule of this mode needs all its rules, not any.
+pub(crate) fn is_and(mode: &str) -> Result<bool, String> {
+    match mode {
+        "and" => Ok(true),
+        "or" => Ok(false),
+        mode => Err(format!("unknown logical mode: {mode}")),
+    }
+}
+
+/// A logical rule of what `compile` makes of each of `rules`.
+pub(crate) fn logical<R>(
+    and: bool,
+    invert: bool,
+    rules: impl IntoIterator<Item = R>,
+    mut compile: impl FnMut(R) -> Result<Condition, String>,
+) -> Result<Condition, String> {
+    let rules = rules
+        .into_iter()
         .enumerate()
-        .map(|(index, rule)| {
-            let condition = match rule.type_name.as_str() {
-                "logical" => logical(&rule.logical_options.raw, rule_sets),
-                _ => default(&rule.default_options.raw, rule_sets),
-            };
-            condition.map_err(|error| format!("sub rule[{index}]: {error}"))
-        })
+        .map(|(index, rule)| compile(rule).map_err(|error| format!("sub rule[{index}]: {error}")))
         .collect::<Result<_, _>>()?;
-    Ok(Condition::Logical {
-        and,
-        rules,
-        invert: raw.invert,
+    Ok(Condition::Logical { and, rules, invert })
+}
+
+/// The conditions of a rule, whatever it is inside of.
+fn condition(rule: &Rule, rule_sets: &RuleSets) -> Result<Condition, String> {
+    if rule.type_name != "logical" {
+        return default(&rule.default_options.raw, rule_sets);
+    }
+    let raw = &rule.logical_options.raw;
+    logical(is_and(&raw.mode)?, raw.invert, raw.rules.iter(), |rule| {
+        condition(rule, rule_sets)
     })
 }
 

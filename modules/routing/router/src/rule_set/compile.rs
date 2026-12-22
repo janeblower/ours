@@ -26,24 +26,12 @@ pub(super) fn headless(rule: &HeadlessRule, foreign: &Foreign) -> Result<Conditi
     match rule.type_name.as_str() {
         "logical" => {
             let raw = &rule.logical_options;
-            let and = match raw.mode.as_str() {
-                "and" => true,
-                "or" => false,
-                mode => return Err(format!("unknown logical mode: {mode}")),
-            };
-            let rules = raw
-                .rules
-                .iter()
-                .enumerate()
-                .map(|(index, rule)| {
-                    headless(rule, foreign).map_err(|error| format!("sub rule[{index}]: {error}"))
-                })
-                .collect::<Result<_, _>>()?;
-            Ok(Condition::Logical {
-                and,
-                rules,
-                invert: raw.invert,
-            })
+            crate::logical(
+                crate::is_and(&raw.mode)?,
+                raw.invert,
+                raw.rules.iter(),
+                |rule| headless(rule, foreign),
+            )
         }
         _ => headless_default(&rule.default_options, foreign),
     }
@@ -119,18 +107,8 @@ pub(super) fn binary(rule: ours_srs::Rule, foreign: &Foreign) -> Result<Conditio
             if logical.rules.is_empty() {
                 return Err("missing conditions".to_string());
             }
-            let rules = logical
-                .rules
-                .into_iter()
-                .enumerate()
-                .map(|(index, rule)| {
-                    binary(rule, foreign).map_err(|error| format!("sub rule[{index}]: {error}"))
-                })
-                .collect::<Result<_, _>>()?;
-            Ok(Condition::Logical {
-                and: logical.and,
-                rules,
-                invert: logical.invert,
+            crate::logical(logical.and, logical.invert, logical.rules, |rule| {
+                binary(rule, foreign)
             })
         }
         ours_srs::Rule::Default(raw) => binary_default(*raw, foreign),

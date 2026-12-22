@@ -141,42 +141,24 @@ fn compile_rule(
     } else {
         Action::RouteOptions(RouteOptions::default())
     };
-    match rule.type_name.as_str() {
+    let mut address_limit = false;
+    let condition = match rule.type_name.as_str() {
         "logical" => {
             let raw = &rule.logical_options.raw;
-            let and = match raw.mode.as_str() {
-                "and" => true,
-                "or" => false,
-                mode => return Err(format!("unknown logical mode: {mode}")),
-            };
-            let subs = raw
-                .rules
-                .iter()
-                .enumerate()
-                .map(|(index, rule)| {
-                    compile_rule(rule, rule_sets, false)
-                        .map_err(|error| format!("sub rule[{index}]: {error}"))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let address_limit = subs.iter().any(|sub| sub.address_limit);
-            let condition = Condition::Logical {
-                and,
-                rules: subs.into_iter().map(|sub| sub.condition).collect(),
-                invert: raw.invert,
-            };
-            let rule = Rule {
-                action: compiled_action,
-                description: condition.describe(),
-            };
-            Ok(Compiled {
-                condition,
-                rule,
-                address_limit,
-            })
+            crate::logical(
+                crate::is_and(&raw.mode)?,
+                raw.invert,
+                raw.rules.iter(),
+                |rule| {
+                    let sub = compile_rule(rule, rule_sets, false)?;
+                    address_limit |= sub.address_limit;
+                    Ok(sub.condition)
+                },
+            )?
         }
         "" | "default" => {
             let groups = default(&rule.default_options.raw, rule_sets)?;
-            let address_limit = groups
+            address_limit = groups
                 .items
                 .iter()
                 .any(|(group, _)| matches!(group, Group::DestinationIp))
@@ -184,19 +166,18 @@ fn compile_rule(
                     .rule_set
                     .as_ref()
                     .is_some_and(RuleSetItem::has_destination_ip);
-            let condition = Condition::Default(groups);
-            let rule = Rule {
-                action: compiled_action,
-                description: condition.describe(),
-            };
-            Ok(Compiled {
-                condition,
-                rule,
-                address_limit,
-            })
+            Condition::Default(groups)
         }
-        other => Err(format!("unknown rule type: {other}")),
-    }
+        other => return Err(format!("unknown rule type: {other}")),
+    };
+    Ok(Compiled {
+        rule: Rule {
+            action: compiled_action,
+            description: condition.describe(),
+        },
+        condition,
+        address_limit,
+    })
 }
 
 fn validate_action(action: &DNSRuleAction) -> Result<(), String> {
