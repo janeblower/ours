@@ -127,3 +127,40 @@ fn pieces_refuse_a_count_past_a_byte() {
     assert_eq!(frag::pieces(&data, 16, 16 + 12).unwrap().count(), 250);
     assert!(frag::pieces(&data, 16, 16 + 11).is_none());
 }
+
+/// A peer that starts packets and never ends them costs the oldest of them, and a packet it
+/// then sends whole still goes through.
+#[test]
+fn packets_never_ended_are_bounded() {
+    let mut defragger = Defragger::new(frag::HYSTERIA2);
+    let now = Instant::now();
+    let first = |count, size| Fragment {
+        index: 0,
+        count,
+        meta: (),
+        data: vec![0; size],
+    };
+    for packet in 0..=u16::MAX {
+        assert!(defragger.feed(now, packet, first(255, 8)).is_none());
+        let (packets, _) = defragger.waiting();
+        assert!(
+            packets <= frag::MAX_PACKETS,
+            "{packets} packets at {packet}"
+        );
+    }
+    for packet in 0..4096u16 {
+        assert!(defragger.feed(now, packet, first(2, 1200)).is_none());
+        let (_, held) = defragger.waiting();
+        assert!(held <= frag::MAX_HELD, "{held} bytes held at {packet}");
+    }
+    let last = Fragment {
+        index: 1,
+        count: 2,
+        meta: (),
+        data: vec![1; 1200],
+    };
+    let (_, data) = defragger
+        .feed(now, 4095, last)
+        .expect("the newest packet completes");
+    assert_eq!(data.len(), 2400);
+}

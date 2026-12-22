@@ -6,7 +6,6 @@
 //! Time is an argument, so the age at which a packet is dropped can be tested.
 
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::hash::Hash;
 use std::time::{Duration, Instant};
 
@@ -84,15 +83,36 @@ pub fn pieces(
 struct Partial<M> {
     parts: Vec<Option<Vec<u8>>>,
     have: usize,
+    held: usize,
     meta: Option<M>,
     since: Instant,
 }
 
+impl<M> Partial<M> {
+    fn new(count: usize, now: Instant) -> Self {
+        Partial {
+            parts: (0..count).map(|_| None).collect(),
+            have: 0,
+            held: count * size_of::<Option<Vec<u8>>>(),
+            meta: None,
+            since: now,
+        }
+    }
+}
+
+/// How many packets a reassembler waits on at most: a peer that starts packets and never ends
+/// them costs the oldest of them, not memory without end.
+pub const MAX_PACKETS: usize = 1024;
+
+/// How many bytes of fragments a reassembler holds at most, past which the oldest packets go.
+pub const MAX_HELD: usize = 4 << 20;
+
 /// Puts packets back together from their fragments. A packet whose fragments stop arriving is
-/// forgotten.
+/// forgotten, and so is the oldest one past [`MAX_PACKETS`] or [`MAX_HELD`].
 pub struct Defragger<K, M> {
     variant: Variant,
     packets: HashMap<K, Partial<M>>,
+    held: usize,
 }
 
 impl<K: Copy + Eq + Hash, M> Defragger<K, M> {
@@ -100,7 +120,13 @@ impl<K: Copy + Eq + Hash, M> Defragger<K, M> {
         Defragger {
             variant,
             packets: HashMap::new(),
+            held: 0,
         }
+    }
+
+    /// How many packets wait for fragments, and about how many bytes they hold.
+    pub fn waiting(&self) -> (usize, usize) {
+        (self.packets.len(), self.held)
     }
 
     /// The meta and data of the packet `key` that `fragment` completes, if it does. A fragment
@@ -111,34 +137,39 @@ impl<K: Copy + Eq + Hash, M> Defragger<K, M> {
             return None;
         }
         let age = self.variant.age;
-        self.packets
-            .retain(|_, partial| now.duration_since(partial.since) < age);
         let count = usize::from(fragment.count);
-        let mut entry = match self.packets.entry(key) {
-            Entry::Occupied(entry) => entry,
-            Entry::Vacant(entry) => entry.insert_entry(Partial {
-                parts: Vec::new(),
-                have: 0,
-                meta: None,
-                since: now,
-            }),
-        };
-        let partial = entry.get_mut();
-        if partial.parts.len() != count {
-            *partial = Partial {
-                parts: vec![None; count],
-                have: 0,
-                meta: None,
-                since: now,
-            };
+        if !self.packets.contains_key(&key) {
+            let held = &mut self.held;
+            self.packets.retain(|_, partial| {
+                let keep = now.duration_since(partial.since) < age;
+                if !keep {
+                    *held -= partial.held;
+                }
+                keep
+            });
+            if self.packets.len() >= MAX_PACKETS {
+                self.evict_oldest_but(key);
+            }
+            let partial = Partial::new(count, now);
+            self.held += partial.held;
+            self.packets.insert(key, partial);
+        }
+        let partial = self.packets.get_mut(&key)?;
+        if partial.parts.len() != count || now.duration_since(partial.since) >= age {
+            self.held -= partial.held;
+            *partial = Partial::new(count, now);
+            self.held += partial.held;
         }
         let slot = &mut partial.parts[usize::from(fragment.index)];
         if slot.is_some() {
             return None;
         }
+        let size = fragment.data.len();
         *slot = Some(fragment.data);
         partial.have += 1;
+        partial.held += size;
         partial.since = now;
+        self.held += size;
         let meta = match self.variant.meta {
             Meta::Last => Some(fragment.meta),
             Meta::First if fragment.index == 0 => {
@@ -148,11 +179,27 @@ impl<K: Copy + Eq + Hash, M> Defragger<K, M> {
             Meta::First => None,
         };
         if partial.have != count {
+            while self.held > MAX_HELD && self.packets.len() > 1 {
+                self.evict_oldest_but(key);
+            }
             return None;
         }
-        let partial = entry.remove();
+        let partial = self.packets.remove(&key)?;
+        self.held -= partial.held;
         let meta = meta.or(partial.meta)?;
         let data: Vec<u8> = partial.parts.into_iter().flatten().flatten().collect();
         (!data.is_empty()).then_some((meta, data))
+    }
+
+    fn evict_oldest_but(&mut self, keep: K) {
+        let oldest = self
+            .packets
+            .iter()
+            .filter(|(k, _)| **k != keep)
+            .min_by_key(|(_, p)| p.since)
+            .map(|(k, _)| *k);
+        if let Some(partial) = oldest.and_then(|key| self.packets.remove(&key)) {
+            self.held -= partial.held;
+        }
     }
 }
