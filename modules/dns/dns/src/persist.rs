@@ -161,8 +161,14 @@ pub(crate) struct Rdrc {
     journal: Mutex<Option<Arc<dyn Journal>>>,
 }
 
+/// Names in lower case, as the answer cache keys them: a 0x20-cased query finds the rejection a
+/// refresh saved.
 fn key(tag: &str, question: &Question) -> RdrcKey {
-    (tag.to_string(), question.name.to_string(), question.qtype)
+    (
+        tag.to_string(),
+        question.name.to_string().to_ascii_lowercase(),
+        question.qtype,
+    )
 }
 
 impl Rdrc {
@@ -321,6 +327,23 @@ mod tests {
             Some(AnswerRecord::Clear)
         ));
         assert!(decode_answer(&[ANSWER, 1]).is_none());
+    }
+
+    #[test]
+    fn a_rejection_holds_in_any_case() {
+        let rdrc = Rdrc {
+            timeout: Duration::from_secs(60),
+            entries: Mutex::new(HashMap::new()),
+            journal: Mutex::new(None),
+        };
+        rdrc.save(
+            "remote",
+            &Question::new(Name::parse("example.com").unwrap(), TYPE_A),
+        );
+        assert!(rdrc.rejected(
+            "remote",
+            &Question::new(Name::parse("ExAmPle.CoM").unwrap(), TYPE_A)
+        ));
     }
 
     #[test]

@@ -96,7 +96,7 @@ are equivalent.
 | Duration | A string with a unit: `300ms`, `30s`, `5m`, `1h30m`, `1d`. Units `ns`, `us`, `ms`, `s`, `m`, `h`, `d`. Negative durations are invalid. The unit is required: `timeout: 30` is an error (only `adblock` also takes a number of seconds) |
 | Address | One `host:port` string: `de.example.com:443`, `[2001:db8::1]:443`, `127.0.0.1:1080`. There are no `server` + `server_port` and `listen` + `listen_port` pairs |
 | List | A YAML list. For protocol fields and rule conditions a single value can be written without brackets: `port: 443` instead of `port: [443]`; a group's `members` is a list or a single `match:` element |
-| From the environment | A value that is exactly `${NAME}` is the environment variable `NAME`, so secrets can stay out of the file: `password: ${SS_PASSWORD}`. A variable that is not set is an error. Only the configuration file; servers of subscriptions are taken as written |
+| From the environment | A value that is exactly `${NAME}` is the environment variable `NAME`, so secrets can stay out of the file: `password: ${SS_PASSWORD}`. A variable that is not set is an error. The value is always a string, so a field that takes a number (a port) cannot come from the environment, and a literal `${NAME}` cannot be written. Only the configuration file; servers of subscriptions are taken as written |
 
 ## Entities by name
 

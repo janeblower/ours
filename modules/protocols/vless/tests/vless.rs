@@ -644,7 +644,7 @@ async fn configured_multiplex_tcp_reaches_target() {
                 let mut tasks = tokio::task::JoinSet::new();
                 for _ in 0..8 {
                     let stream = pair.connect(target).await;
-                    tasks.spawn(async move {
+                    ours_api::task::spawn_in(&mut tasks, async move {
                         let mut stream = stream;
                         tokio::time::timeout(
                             Duration::from_secs(15),
@@ -687,18 +687,32 @@ async fn configured_multiplex_udp_reaches_multiple_targets() {
             for id in 0..8 {
                 let outbound = Arc::clone(&outbound);
                 let targets = targets.clone();
-                tasks.spawn(async move {
-                    let metadata = Metadata::new("test".into(), "test", Network::Udp, format!("127.0.0.1:{}", 10000 + u16::from(id)).parse().unwrap(), targets[0].into());
+                ours_api::task::spawn_in(&mut tasks, async move {
+                    let metadata = Metadata::new(
+                        "test".into(),
+                        "test",
+                        Network::Udp,
+                        format!("127.0.0.1:{}", 10000 + u16::from(id))
+                            .parse()
+                            .unwrap(),
+                        targets[0].into(),
+                    );
                     let mut conn = outbound.connect_packet(&metadata).await.unwrap();
                     for size in [0usize, 1, 1200, 9000].repeat(2) {
                         for target in &targets {
                             let mut buf = ours_bufpool::packet_buf(size);
                             let payload = vec![id; size];
                             buf.extend_from_slice(&payload).unwrap();
-                            std::future::poll_fn(|cx| conn.poll_send_ready(cx)).await.unwrap();
+                            std::future::poll_fn(|cx| conn.poll_send_ready(cx))
+                                .await
+                                .unwrap();
                             conn.send(buf, &(*target).into()).unwrap();
                             let (back, from) = tokio::time::timeout(Duration::from_secs(10), std::future::poll_fn(|cx| conn.poll_recv(cx))).await.unwrap_or_else(|_| panic!("timeout: {case:?} {protocol} size={size} id={id} target={target}")).unwrap();
-                            assert_eq!((&back[..], from), (&payload[..], Destination::Socket(*target)), "{case:?} {protocol}");
+                            assert_eq!(
+                                (&back[..], from),
+                                (&payload[..], Destination::Socket(*target)),
+                                "{case:?} {protocol}"
+                            );
                         }
                     }
                 });

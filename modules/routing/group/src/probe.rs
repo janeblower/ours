@@ -93,10 +93,10 @@ fn launch(inner: Arc<Inner>, jobs: &mut JoinSet<()>, slots: &Arc<Semaphore>) {
         finished: false,
     };
     let slots = Arc::clone(slots);
-    jobs.spawn(ours_api::task::boxed(async move {
+    ours_api::task::spawn_in(jobs, async move {
         let result = check(&inner, slots).await;
         guard.finish(result);
-    }));
+    });
 }
 struct Checked {
     inner: Arc<Inner>,
@@ -220,7 +220,7 @@ async fn check(inner: &Arc<Inner>, slots: Arc<Semaphore>) -> Result<Delays, Stri
                 let slots = Arc::clone(&slots);
                 let url = test.url.clone();
                 let tls = inner.tls.clone();
-                jobs.spawn(ours_api::task::boxed(async move {
+                ours_api::task::spawn_in(&mut jobs, async move {
                     let delay = if let Some(outbound) = outbound {
                         let _permit = slots.acquire_owned().await.ok();
                         tokio::time::timeout(TIMEOUT, measure(outbound, url, tls))
@@ -231,7 +231,7 @@ async fn check(inner: &Arc<Inner>, slots: Arc<Semaphore>) -> Result<Delays, Stri
                         None
                     };
                     (tag, delay)
-                }));
+                });
             }
             let Some(result) = jobs.join_next().await else {
                 break;

@@ -20,6 +20,18 @@ pub fn boxed<T>(task: impl Future<Output = T> + Send + 'static) -> Task<T> {
     Box::pin(task)
 }
 
+/// [`spawn`] into `set`. A task that serves a connection goes in through [`isolate`], so its panic
+/// ends only it.
+///
+/// [`isolate`]: crate::panic::isolate
+#[expect(clippy::disallowed_methods, reason = "the one way to JoinSet::spawn")]
+pub fn spawn_in<T: Send + 'static>(
+    set: &mut tokio::task::JoinSet<T>,
+    task: impl Future<Output = T> + Send + 'static,
+) -> tokio::task::AbortHandle {
+    set.spawn(boxed(task))
+}
+
 /// [`spawn`] for a task of a connection: a panic in it ends the task, not the process.
 pub fn spawn_isolated(task: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
     spawn(crate::panic::isolate(task))

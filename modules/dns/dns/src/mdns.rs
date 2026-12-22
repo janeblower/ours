@@ -143,9 +143,9 @@ impl Mdns {
         for target in targets {
             let request = Arc::clone(&request);
             let question = question.clone();
-            tasks.spawn(ours_api::task::boxed(async move {
+            ours_api::task::spawn_in(&mut tasks, async move {
                 exchange(&target, &request, &question).await
-            }));
+            });
         }
         let mut response = answer(query.id, question);
         let mut last = None;

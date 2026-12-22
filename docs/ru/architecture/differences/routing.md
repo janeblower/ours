@@ -44,6 +44,7 @@ rule-set'ы — `rule_set.rs`, `remote.rs`; процессные условия 
 |---|---|---|---|
 | `route.dial.interfaces.strategy` и др. без `auto_detect_interface`/`route.dial.interface` | **нет**: отказ при сборке | `crates/kernel/src/instance.rs` (`reject_unimplemented`) | — (как у эталона на платформах без монитора) |
 | `tcp_half_close_timeout` | **сверх эталона**: полузакрытое TCP-соединение закрывается после простоя оставшегося направления (60 с по умолчанию); эталон ждёт закрытия второй стороны бесконечно | `crates/relay/src/lib.rs` (`relay_stream_ended`), `crates/api/src/dispatch.rs` (`HALF_CLOSE_TIMEOUT`) | — |
+| Открытие исходящего | **сверх эталона**: исходящему дано 60 с на открытие TCP-соединения или UDP-потока вместе с рукопожатием с прокси, затем входящее соединение закрывается; эталон ждёт прокси, пока тот держит соединение | `modules/system/dispatch/src/lib.rs` (`CONNECT_TIMEOUT`) | — (прокси, который принял соединение и молчит, не должен держать клиента вечно) |
 | `default_domain_resolver`, `rule_set`, `geoip`, `geosite` | **иначе** (дизайн) | `crates/native-config/src/rules.rs` | — |
 
 ## Rule-set'ы

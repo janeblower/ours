@@ -177,7 +177,7 @@ fields that replace the way of choosing set by the provider.
 - A server that fails the check as an outbound (after `patch`) or that the configuration does not
   build with is skipped with the reason, together with the servers that connect through it; the
   rest of the subscription is taken. Groups the provider describes inside each other lose the
-  members that close the loop, with a warning.
+  member that closes the loop (the later one in the provider's order), with a warning.
 
 To see what the subscriptions contain: `ours check --fetch` ([Command line](../../cli.md#check)).
 In the dashboard the subscriptions are visible in the Overview, with the update button there too.

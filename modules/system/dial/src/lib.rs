@@ -170,9 +170,6 @@ impl Dialer {
         })
     }
 
-    /// Records that this dial is inside `self.tag` and returns the guard that pops it, or the error
-    /// for a loop. The stack is per task, so concurrent dials do not see each other's; the guard
-    /// pops on cancellation too, which a `leave` call after the await would not.
     /// The chain of detours a dial through this one's detour runs in; an error if it is in it.
     fn detour_chain(&self) -> io::Result<Vec<String>> {
         let mut chain = DETOURS.try_with(Clone::clone).unwrap_or_default();
@@ -1136,10 +1133,9 @@ mod tests {
 
     #[tokio::test]
     async fn detours_side_by_side_or_cancelled_are_no_loop() {
-        // A dial dropped mid-detour must pop its tag, or the next dial in the same task sees a
-        // loop that is not there. The second dial runs in the scope the first one was cancelled
-        // in: `stream` opens a scope of its own only when none is open, which is what a nested
-        // outbound (a detour re-entering the dialer) looks like.
+        // A dial dropped mid-detour must leave no tag behind, or the next dial in the same task
+        // sees a loop that is not there. The second dial runs in the scope the first one was
+        // cancelled in, as a dial after a detoured one does.
         struct Hanging;
         impl Outbound for Hanging {
             fn kind(&self) -> &'static str {

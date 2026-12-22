@@ -321,7 +321,9 @@ async fn queries_beyond_the_ones_in_flight_are_refused() {
     let mut waiting = tokio::task::JoinSet::new();
     for id in 0..=u16::MAX {
         let udp = Arc::clone(&udp);
-        waiting.spawn(async move { udp.exchange(&query("silent.example", TYPE_A, id)).await });
+        ours_api::task::spawn_in(&mut waiting, async move {
+            udp.exchange(&query("silent.example", TYPE_A, id)).await
+        });
     }
     let next = tokio::time::timeout(
         std::time::Duration::from_secs(10),

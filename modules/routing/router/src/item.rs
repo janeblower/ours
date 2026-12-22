@@ -296,10 +296,7 @@ impl Item {
             }
             // The name a connection is matched by is in lower case; `Example.com` would never match.
             let lower = |values: &[String]| -> Vec<String> {
-                values
-                    .iter()
-                    .map(|value| value.to_ascii_lowercase())
-                    .collect()
+                values.iter().map(|value| value.to_lowercase()).collect()
             };
             let (domains, suffixes) = (&lower(domains)[..], &lower(suffixes)[..]);
             let mut description = Vec::new();
@@ -380,7 +377,7 @@ impl Item {
         fn domain_keyword(keywords: &[String]) -> Result<Item, String> {
             let keywords: Vec<String> = keywords
                 .iter()
-                .map(|keyword| keyword.to_ascii_lowercase())
+                .map(|keyword| keyword.to_lowercase())
                 .collect();
             let keywords = &keywords[..];
             let automaton =

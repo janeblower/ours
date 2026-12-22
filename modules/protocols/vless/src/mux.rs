@@ -83,10 +83,10 @@ impl Drop for MuxPacket {
             let end = frame(self.id, END, 0, None, None);
             // A full queue must not lose the END: the client would keep the session open.
             if let Err(mpsc::error::TrySendError::Full(end)) = self.output.try_send(end)
-                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+                && tokio::runtime::Handle::try_current().is_ok()
             {
                 let output = self.output.clone();
-                runtime.spawn(async move {
+                ours_api::task::spawn(async move {
                     let _ = output.send(end).await;
                 });
             }
@@ -261,13 +261,16 @@ pub async fn serve(
                     if network == TCP {
                         let (routed, bridge) = tokio::io::duplex(64 * 1024);
                         dispatcher.route_stream(Stream::Boxed(Box::new(routed)), metadata);
-                        tasks.spawn(ours_api::task::boxed(bridge_tcp(
-                            id,
-                            bridge,
-                            incoming,
-                            output.clone(),
-                            Arc::clone(&closed),
-                        )));
+                        ours_api::task::spawn_in(
+                            &mut tasks,
+                            ours_api::panic::isolate(bridge_tcp(
+                                id,
+                                bridge,
+                                incoming,
+                                output.clone(),
+                                Arc::clone(&closed),
+                            )),
+                        );
                     } else {
                         dispatcher.route_packet(
                             Box::new(MuxPacket {

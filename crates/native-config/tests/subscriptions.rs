@@ -666,7 +666,7 @@ fn the_groups_a_subscription_describes_are_taken_with_the_members_that_are_here(
 }
 
 #[test]
-fn groups_a_subscription_describes_in_a_loop_are_cut_apart() {
+fn groups_a_subscription_describes_in_a_loop_lose_one_member() {
     let servers = held(vec![(
         "work",
         vec![vless("a", "a.example"), vless("b", "b.example")],
@@ -687,7 +687,7 @@ fn groups_a_subscription_describes_in_a_loop_are_cut_apart() {
         .into_iter()
         .map(|(name, members, _)| format!("{name}={}", members.join(",")))
         .collect();
-    assert_eq!(names, ["work/One=work/a", "work/Two=work/b"]);
+    assert_eq!(names, ["work/One=work/a,work/Two", "work/Two=work/b"]);
     assert!(
         loaded
             .warnings

@@ -204,6 +204,17 @@ fn suffixes_and_keywords_as_sing_box_reads_them() {
 }
 
 #[test]
+fn a_capital_beyond_ascii_matches_as_the_name() {
+    let rules = rules(
+        r#"[{"domain_suffix": "ПРИМЕР.рф", "outbound": "a"},
+            {"domain_keyword": "ТРУБА", "outbound": "b"}]"#,
+    );
+    assert_eq!(Connection::to("www.пример.рф:443").route(&rules), to("a"));
+    assert_eq!(Connection::to("www.Пример.рф:443").route(&rules), to("a"));
+    assert_eq!(Connection::to("труба.example:443").route(&rules), to("b"));
+}
+
+#[test]
 fn a_fully_qualified_name_matches_as_the_name() {
     let rules = rules(
         r#"[{"domain": "exact.example", "domain_suffix": "sub.example", "outbound": "a"},
