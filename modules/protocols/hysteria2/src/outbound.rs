@@ -84,7 +84,12 @@ pub fn build(
 ) -> Result<Arc<dyn Outbound>, String> {
     let tls_block = blocks.get::<ours_tls_options::OutboundTLSOptions>("tls");
     let tls_options = tls_block.ok_or("a `tls` block is required")?;
-    if options.realm.is_some() {
+    if options
+        .realm
+        .0
+        .as_ref()
+        .is_some_and(|realm| realm.value != ours_json::Value::Null)
+    {
         return Err("realm: not implemented".to_string());
     }
     let server = &options.server;

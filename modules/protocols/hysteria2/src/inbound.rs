@@ -62,7 +62,12 @@ pub fn build(
     services: &ours_api::Services,
 ) -> Result<Arc<dyn Inbound>, String> {
     let listen = Listen::new(&options.listen, services)?;
-    if options.realm.is_some() {
+    if options
+        .realm
+        .0
+        .as_ref()
+        .is_some_and(|realm| realm.value != ours_json::Value::Null)
+    {
         return Err("realm: not implemented".to_string());
     }
     let tls_block = blocks.get::<ours_tls_options::InboundTLSOptions>("tls");

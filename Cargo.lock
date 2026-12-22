@@ -1276,7 +1276,6 @@ dependencies = [
  "ours-codec",
  "ours-config",
  "ours-http",
- "ours-http-config",
  "ours-json",
  "ours-kernel",
  "ours-mod-cache",

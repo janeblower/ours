@@ -221,6 +221,9 @@ fn the_client_takes_disable_chrome_parrot_and_refuses_an_unknown_bbr_profile() {
     client(r#""disable_chrome_parrot": true,"#).unwrap();
     let error = client(r#""bbr_profile": "fast","#).unwrap_err();
     assert!(error.contains("unsupported BBR profile: fast"), "{error}");
+    client(r#""realm": null,"#).unwrap();
+    let error = client(r#""realm": {"server_url": "https://example.com"},"#).unwrap_err();
+    assert!(error.contains("realm: not implemented"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

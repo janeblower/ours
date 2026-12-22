@@ -12,7 +12,6 @@ publish.workspace = true
 [dependencies]
 ours-clock.workspace = true
 ours-config.workspace = true
-ours-http-config.workspace = true
 ours-codec.workspace = true
 ours-json.workspace = true
 bytes.workspace = true
