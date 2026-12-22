@@ -25,6 +25,24 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   addresses and prefixes of the reverse proxies or CDN in front of a server whose
   `X-Forwarded-For` names the client (see
   [docs/usage/transports/README.md](docs/usage/transports/README.md#client-address-behind-a-proxy)).
+- A value written exactly as `${NAME}` is the environment variable `NAME`, so secrets can stay out
+  of the file: `password: ${SS_PASSWORD}`. Only the configuration's own text; servers of
+  subscriptions are taken as written. Under systemd, set the variables in a drop-in
+  (`Environment=` or `EnvironmentFile=`).
+- `ours generate tls-keypair <server_name> [--months N]`: a key and a self-signed certificate for a
+  server's `tls` (ECDSA P-256; sing-box makes RSA 2048).
+- `ours check` warns of what the host will refuse at run time: an `interface` the host lacks, an
+  `interface` or `fwmark` of DNS upstreams, `route.dial` and endpoints without the capability, a
+  WireGuard endpoint without `CAP_NET_ADMIN`.
+- Metrics: `ours_inbound_rejected_total`, `ours_inbound_errors_total`, `ours_log_lost_total`,
+  `ours_build_info`, `ours_start_time_seconds`.
+- The JSON log has the fields `id` (of the connection) and `component`.
+- Admin API: `HEAD` is answered as `GET` without the body; `/api/v1/status` has `now_ms`; a browser
+  refused at `/` gets a page saying why. The dashboard has a sign-out button and works from the
+  keyboard.
+- Releases carry `ours.service` and `ours.init`, listed in `SHA256SUMS`, and build provenance
+  attestations; they are built `--locked`, dated by their commit.
+- `install.sh --force`: install even if the new binary rejects the existing configuration.
 
 ### Changed
 
@@ -36,7 +54,6 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   and of its upload budget. Behind a trusted proxy the address is the client's, not the proxy's.
   The upload share holds only until the inbound authenticates the client, so users behind one
   NAT are not held to it.
-
 - `http_clients.<name>.tls` (and an `http_client` written in place in a rule-set) is the outbound
   `tls` block and is checked as one: `sni`, `utls`, `ktls` and `fragment` now take effect, and
   sing-box's flat names, which were ignored, are an error. Write `sni` for `server_name`,
@@ -59,11 +76,119 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   DNS server's `dial`.
 - `ours check --view` hides every `path` (of a transport or a file) and gRPC `service_name` unless
   `--secrets` is given: a transport's path lets a prober find the server.
+- **Breaking:** a value that is exactly `${NAME}` is taken from the environment, and a variable that
+  is not set is an error; it was the text itself, as sing-box takes it. Such a value can no longer
+  be written literally. The dashboard and the Admin API take only the variables the running
+  configuration already takes.
+- **Breaking:** `subscriptions.<name>.update` shorter than `1m` is an error. Write `1m` or more.
+- **Breaking:** errors where a value was taken silently: a hysteria `up_mbps`/`down_mbps` out of
+  range (a negative one in hysteria2 was `0`), `masquerade.string.status_code` outside 100–599, an
+  unknown key in `obfs.salamander`, a WireGuard `Endpoint` with an unpaired bracket, a space, an
+  empty host or port 0, a peer's byte tag that is not hex, `http_client.version: 3` (it failed each
+  request), an `.srs` rule-set of an unknown `network_type`. Write a value in range, or remove the
+  key.
+- **Breaking:** `ours check --view` with `--diff` or `--fetch` is an error; a configuration file over
+  64 MiB is refused; `ours generate rand` without a length exits with 1.
+- `domain`, `domain_suffix` and `domain_keyword` values of rules are taken in lower case (in sing-box
+  one with capitals never matches); the DNS cache and fake-ip take names in any case as one, and an
+  answer from the cache comes in the case it was asked in.
+- A server of a subscription that the configuration does not build with is left out with a warning
+  (`dropped`) instead of failing the load.
+- New bounds: an outbound has 60 s to open a connection, its handshake included; a mux client 15 s
+  to open a session, a mux or Trojan mux stream 60 s to name its target, a yamux or h2mux session
+  up to 1024 streams; an AnyTLS session up to 1024 streams and 1 MiB of unsent answers; a
+  rule-set download 300 s, an `.srs` unpacking to at most 64 MiB; a negative DNS answer is cached at
+  most 3 h; a tproxy UDP flow keeps up to 64 reply sockets; the defragmenter of a QUIC proxy holds
+  up to 1024 packets and 4 MiB per connection; a WireGuard source takes at most a quarter of the
+  NAT ports; unauthenticated XHTTP clients share half the places for packets; VLESS Encryption
+  remembers 2^20 resumptions across tickets; a TLS client refuses a compressed certificate over
+  256 KiB. Shadowsocks 2022 UDP keeps up to 65536 sessions per socket (was 1024).
+- TLS inbounds (TCP and QUIC) answer with Go's server flight: Go's order of extensions, a record per
+  handshake message, the cipher suite and the key exchange group chosen as Go chooses (a
+  post-quantum one first, then one the client sent a share for), one session ticket instead of two.
+  TCP inbounds resume by tickets only, without TLS 1.2 session IDs, and ticket keys last at most
+  two days. Clients without `utls` also send a record per handshake message.
+- QUIC connections look like quic-go's: Go's hello (except hysteria2 with the Chrome parrot and
+  TUIC with `zero_rtt_handshake`), 1280-byte Initial datagrams and `min_mtu` 1280, so a path with
+  an MTU below about 1310 no longer works; server connection IDs of 4 bytes, none from clients;
+  no ALPN when the options name none. **DoQ, DoH3, hysteria2 and XHTTP over HTTP/3 no longer
+  resume sessions or send 0-RTT**; TUIC's `zero_rtt_handshake` still does.
+- QUIC receive windows start at 2 MiB per stream and 3 MiB per connection (were 512 KiB and
+  1 MiB), hysteria and hysteria2 at 8 and 20 MiB at once, and a window set in `quic` at once: more
+  memory per connection when the reader lags, as in sing-box. On a router with little memory, set
+  smaller windows in `quic`.
+- HTTP/2 clients (`http`, `grpc`, `xhttp` transports) open connections as Go does: windows of
+  4 MiB per stream and 1 GiB per connection, 16 KiB frames, Go's order of request fields and HPACK
+  encoding, `:scheme: http` without TLS.
+- `utls` clients resume sessions by tickets (not `firefox`, REALITY or ShadowTLS v3): a second
+  connection to a name gets no certificate and is verified by the first. `safari` is Safari 26.3
+  (with X25519MLKEM768), was 16.0.
+- The REALITY server dials its site through its `dial` block and the `dns` section; a ClientHello
+  with an empty handshake record goes to the site.
+- WireGuard peers' names are resolved through the `dns` section; a name that does not resolve is
+  no longer a load error, the peer waits for it.
+- ShadowTLS: a stranger passed to the site is let go after 5 min idle and when the inbound
+  closes; the handshake deadline holds until the client is known; v3 without SNI goes to the site.
+- HTTP/1 of the `ws`, `httpupgrade` and `xhttp` transports and of the decoy answers as Go's server:
+  `HEAD` without a length, `OPTIONS *`, absolute and authority targets, `505` for HTTP/2 and later,
+  and `CONNECT` closes the connection.
+- `ws` answers the peer's close frame when its own side shuts down, so data still flows the other
+  way; with sing-box and Xray it closes as before.
+- Subscriptions and rule-set downloads: a redirect to another host or from https to http carries
+  only `User-Agent`; `max_concurrent_streams` bounds the streams; a rule-set answered `304` is not
+  written again.
+- `certificate.store: mozilla` has 113 roots (was 173: only those trusted for servers, without the
+  expired), `chrome` 95 (was 107), taken from known revisions. `system`, the default, is unchanged.
+- A reload closes the connections still reading their first request on an inbound it removes; a
+  signal during start or reload stops the process at once; a failed start or reload removes the
+  cache directory it made; `max_handshakes` counts a connection once it is accepted.
+- `auto_nft` forgets the flows it newly captures at start too, not only on a reload: a connection
+  that went past the proxy before goes to it from its next packet, and breaks. Not with
+  `reload: {connections: keep}`, nor a flow to the host itself; without `nf_conntrack_netlink` a
+  warning instead of a failed next update.
+- `tun` sends UDP replies without DF; `ours clean` removes the redirect table even when OpenWrt's
+  `fw4 reload` fails.
+- WireGuard in kernel mode refuses to start on an interface of the same name it did not make,
+  instead of deleting it, and `ours clean` removes one a dead process left.
+- The Admin API answers a connection that sends no request in 5 s with `408` (was 15 s and a
+  close), not counting the check of a name and password; a request whose client left is not run;
+  a query string on its own paths is ignored; control characters in connections' destinations are
+  escaped; a UDP connection that failed is `failed` (was `error`) and a TCP one has its reason; an
+  apply with `runtime.cpus` the host cannot run is refused with `400`.
+- Logs: a destination refusing a `direct` connection and NXDOMAIN are `INFO` (were `ERROR`);
+  bidirectional control characters are escaped; under journald lines carry `<N>` priorities, and
+  timestamps are left out only when stderr is the journal itself; DNS authority records are at
+  `debug`; a rule-set URL is logged without its query.
+- The systemd unit keeps the process to the capabilities a proxy needs, with `/usr`, `/boot` and
+  `/etc` read-only but the configuration directory, and files readable by root only. A
+  configuration that writes elsewhere under `/etc` needs that path in `ReadWritePaths=`, and `netns`
+  needs `CAP_SYS_ADMIN`: add them in a drop-in (`systemctl edit ours`), which updates keep; the
+  installer adds the one for `netns` itself (see
+  [docs/usage/install.md](docs/usage/install.md#running-as-a-service)).
+- `install.sh` checks an update against the configuration, in the environment of the running
+  service, and replaces nothing if it is refused; it installs the service files of the release
+  being installed, and writes a new configuration readable by root only.
+- The files of `examples/` are named for what they hold.
 
 ### Fixed
 
 - `ours` ends quietly instead of panicking when the reader of its output leaves early
   (`ours version | head -1`).
+- An HTTP inbound refusing with `407` keeps the connection it announces as kept, and a request
+  without a length has no body to read past.
+- A write to stdout that fails otherwise than by a closed pipe is `FATAL write output: …` with
+  exit code 1 (was a panic or a silent 0); `ours client add` prints the key before saving the peer.
+- kTLS: a TLS 1.3 key update the peer asks for on a connection the kernel reads is answered.
+- The HTTP proxy forwards chunked bodies with CRLF line ends and refuses signed lengths; a SOCKS
+  reply a write took only part of is resumed; a hysteria2 connection whose login failed is closed;
+  a VLESS mux END is sent when the queue is full; AnyTLS ends both ways with a peer that keeps no
+  half-open connection.
+- DNS: the legacy mode blocks before asking the upstream; a UDP socket no answer comes on (a NAT
+  or proxy session expired without an ICMP error) is reopened.
+- WireGuard drops data of a session older than 180 s (`REJECT_AFTER_TIME`) and no longer
+  starts handshakes towards a silent peer with nothing to send.
+- A group's prober is tried again after a failed start; a sticky group forgets only its oldest
+  choice when full.
 
 ## [0.1.3] - 2026-12-20
 
