@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -127,10 +127,7 @@ pub fn build(
     };
     let transport = ours_transport_api::server(blocks, &setup, ours_transport_api::Caps::STREAM)?;
 
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
+    let address = listen.address()?;
     let users = users_of(options);
     if transport.is_some()
         && (options.decryption.is_empty() || options.decryption == "none")
@@ -154,9 +151,7 @@ pub fn build(
         Some(tls) => Some(ours_tls_options::Tls::of(services)?.server(tls)?),
         None => None,
     };
-    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0);
+    let udp_timeout = listen.udp_timeout();
     let listen_at = SocketAddr::new(address, listen.listen_port);
     let exposed = tls_block
         .is_some_and(|tls| ours_proto::decoy::exposed(listen_at, tls, fallbacks.is_some()));

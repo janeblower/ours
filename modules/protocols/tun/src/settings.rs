@@ -226,10 +226,7 @@ impl Settings {
                 .collect()
         };
         let or = |value: u32, default: u32| if value == 0 { default } else { value };
-        let udp_timeout = u64::try_from(options.udp_timeout.0.as_nanos())
-            .ok()
-            .filter(|&nanos| nanos > 0)
-            .map_or(UDP_TIMEOUT, Duration::from_nanos);
+        let udp_timeout = options.udp_timeout.0.positive().unwrap_or(UDP_TIMEOUT);
         Ok(Settings {
             name: options.interface_name.clone(),
             mtu: or(options.mtu, DEFAULT_MTU),

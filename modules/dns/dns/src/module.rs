@@ -39,13 +39,6 @@ pub struct Module {
     restorable: Option<HashSet<String>>,
 }
 
-fn duration(value: ours_codec::types::Duration) -> Option<Duration> {
-    u64::try_from(value.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0)
-        .map(Duration::from_nanos)
-}
-
 /// Builds DNS from a `dns` section, with the running instance's resolver link and certificate
 /// store: what tests that write the section use.
 pub fn build_with_context(
@@ -135,7 +128,7 @@ fn build_dns(
                     .to_string(),
             );
         }
-        Some(optimistic) => Some(duration(optimistic.timeout).unwrap_or(OPTIMISTIC_TIMEOUT)),
+        Some(optimistic) => Some(optimistic.timeout.positive().unwrap_or(OPTIMISTIC_TIMEOUT)),
         None => None,
     };
 
@@ -217,7 +210,7 @@ fn build_dns(
             Arc::clone(&previous.client)
         }
         None => Client::new(ClientOptions {
-            timeout: duration(client_options.timeout),
+            timeout: client_options.timeout.positive(),
             disable_cache: client_options.disable_cache,
             disable_expire: client_options.disable_expire,
             optimistic,

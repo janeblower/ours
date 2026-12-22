@@ -5,7 +5,7 @@
 use ours_config::dial::DialerContext;
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 use subtle::ConstantTimeEq;
 
@@ -168,10 +168,7 @@ pub fn build(
         3 => {}
         version => return Err(format!("unknown protocol version: {version}")),
     }
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
+    let address = listen.address()?;
     Ok(Arc::new(ShadowTlsInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         listen: SocketAddr::new(address, listen.listen_port),

@@ -4,7 +4,7 @@
 use ours_api::lock;
 use std::future::Future;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,10 +33,7 @@ pub struct Listen {
 
 impl Listen {
     pub fn new(listen: &ListenOptions, services: &ours_api::Services) -> Result<Listen, String> {
-        let address = match &listen.listen {
-            Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-            None => Ipv6Addr::UNSPECIFIED.into(),
-        };
+        let address = listen.address()?;
         Ok(Listen {
             address: SocketAddr::new(address, listen.listen_port),
             socket: SocketOptions {
@@ -52,9 +49,8 @@ impl Listen {
                     .listen_path(&listen.listener.netns)?,
                 ..SocketOptions::default()
             },
-            udp_timeout: u64::try_from(listen.listener.udp.timeout.0.as_nanos())
-                .ok()
-                .filter(|&nanos| nanos > 0)
+            udp_timeout: listen
+                .udp_timeout()
                 .map_or(UDP_TIMEOUT, Duration::from_nanos),
             detour: listen.detour.clone(),
             identity: listen.socket_identity(),

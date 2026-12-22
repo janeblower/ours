@@ -136,10 +136,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[cfg(feature = "implementation")]
 fn handshake_timeout(option: ours_codec::types::Duration) -> Duration {
-    u64::try_from(option.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0)
-        .map_or(HANDSHAKE_TIMEOUT, Duration::from_nanos)
+    option.positive().unwrap_or(HANDSHAKE_TIMEOUT)
 }
 
 /// The versions between `min_version` and `max_version`; rustls has none older than 1.2.

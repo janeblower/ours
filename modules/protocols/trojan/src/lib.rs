@@ -27,10 +27,10 @@ use ours_tls_options::InboundTLSOptions;
 const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 fn handshake_timeout(options: &InboundTLSOptions) -> std::time::Duration {
-    u64::try_from(options.handshake_timeout.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0)
-        .map_or(HANDSHAKE_TIMEOUT, std::time::Duration::from_nanos)
+    options
+        .handshake_timeout
+        .positive()
+        .unwrap_or(HANDSHAKE_TIMEOUT)
 }
 
 /// `fallbacks: [{server: host:port, name, alpn, path, xver}]`, as the `vless` inbound writes

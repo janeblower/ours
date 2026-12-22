@@ -2,7 +2,7 @@
 //! each routed to the destination it had before (`SO_ORIGINAL_DST`).
 
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use ours_api::component::{ComponentId, ComponentKind};
@@ -53,10 +53,7 @@ pub fn build(
     if !listen.listener.netns.is_empty() {
         return Err("netns: listening in a namespace is not implemented yet".to_string());
     }
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
+    let address = listen.address()?;
     Ok(Arc::new(RedirectInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),

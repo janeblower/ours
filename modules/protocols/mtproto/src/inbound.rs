@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use ours_api::component::{ComponentId, ComponentKind};
@@ -91,10 +91,7 @@ pub fn build(
     services: &ours_api::Services,
 ) -> Result<Arc<dyn Inbound>, String> {
     let listen = &options.listen;
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
+    let address = listen.address()?;
     Ok(Arc::new(MtprotoInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),

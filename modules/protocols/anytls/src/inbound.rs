@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -72,10 +72,7 @@ pub fn build(
 ) -> Result<Arc<dyn Inbound>, String> {
     let listen = &options.listen;
     let tls_block = blocks.get::<ours_tls_options::InboundTLSOptions>("tls");
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
+    let address = listen.address()?;
     let listen_at = SocketAddr::new(address, listen.listen_port);
     let exposed = tls_block.is_some_and(|tls| ours_proto::decoy::exposed(listen_at, tls, false));
     let tls = match tls_block {
@@ -91,12 +88,7 @@ pub fn build(
         false => options.padding_scheme.0.join("\n"),
     };
     let padding = Padding::new(scheme.as_bytes()).ok_or("incorrect padding scheme format")?;
-    let duration = |value: &ours_codec::types::Duration| {
-        u64::try_from(value.as_nanos())
-            .ok()
-            .filter(|&nanos| nanos > 0)
-            .map(Duration::from_nanos)
-    };
+    let duration = |value: &ours_codec::types::Duration| value.positive();
     Ok(Arc::new(AnyTlsInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),

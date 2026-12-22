@@ -21,7 +21,7 @@ use tracing::warn;
 
 use crate::item::{Asked, Item, Scope, Subject};
 use crate::rule_set::{Metadata, RuleSet, RuleSetItem, Validator};
-use crate::{Condition, Group, Groups, duration};
+use crate::{Condition, Group, Groups};
 
 const ACCEPT_EMPTY: &str = "legacy `rule_set_ip_cidr_accept_empty` DNS rule item is deprecated";
 const OUTBOUND_ITEM: &str = "outbound DNS rule item is deprecated, use `domain_resolver` instead";
@@ -224,7 +224,7 @@ fn route_options(options: &ours_dns_types::options::AbstractDNSRouteActionOption
         disable_cache: options.disable_cache,
         disable_optimistic_cache: options.disable_optimistic_cache,
         rewrite_ttl: options.rewrite_ttl,
-        timeout: duration(options.timeout),
+        timeout: options.timeout.positive(),
         client_subnet: options
             .client_subnet
             .as_ref()

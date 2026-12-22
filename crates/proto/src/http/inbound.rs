@@ -1,7 +1,7 @@
 //! The `http` and `mixed` inbounds: one TCP listener each, TCP only, with optional TLS.
 
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -77,14 +77,9 @@ fn build_with(
     if options.domain_resolver.is_some() {
         return Err("domain_resolver: not implemented yet".to_string());
     }
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
+    let address = listen.address()?;
     let tls = tls()?;
-    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0);
+    let udp_timeout = listen.udp_timeout();
     Ok(Arc::new(HttpInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),

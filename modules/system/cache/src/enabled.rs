@@ -187,9 +187,9 @@ impl CacheFile {
         }
         let rdrc_timeout = options
             .store_rdrc
-            .then(|| duration(options.rdrc_timeout).unwrap_or(RDRC_TIMEOUT));
+            .then(|| options.rdrc_timeout.positive().unwrap_or(RDRC_TIMEOUT));
         let interval = match &options.fakeip_flush_interval {
-            Some(interval) => duration(*interval).unwrap_or(Duration::ZERO),
+            Some(interval) => interval.positive().unwrap_or(Duration::ZERO),
             None => FLUSH_INTERVAL,
         };
         let preferences = previous
@@ -382,13 +382,6 @@ fn live(journals: &Mutex<Vec<Weak<Written>>>) -> Vec<Arc<Written>> {
         .iter()
         .filter_map(Weak::upgrade)
         .collect()
-}
-
-fn duration(value: ours_codec::types::Duration) -> Option<Duration> {
-    u64::try_from(value.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0)
-        .map(Duration::from_nanos)
 }
 
 #[cfg(test)]

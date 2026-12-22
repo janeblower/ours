@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -144,14 +144,9 @@ pub fn build(
     let users = users_of(options, &method)?;
     let multi = !users.is_empty();
     let injected = Sessions::new(UDP_SESSION_TIMEOUT, method.udp_block(method.client_psk()));
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
+    let address = listen.address()?;
     let networks = options.network.build();
-    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0);
+    let udp_timeout = listen.udp_timeout();
     Ok(Arc::new(ShadowsocksInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),

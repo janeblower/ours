@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker, ready};
@@ -88,13 +88,8 @@ pub fn build(
         return Err("domain_resolver: not implemented yet".to_string());
     }
     // sing-box listens on `::` when no address is given.
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
-    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0);
+    let address = listen.address()?;
+    let udp_timeout = listen.udp_timeout();
     Ok(Arc::new(SocksInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),
