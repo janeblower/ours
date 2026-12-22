@@ -62,11 +62,33 @@ fn load_reading(
 ) -> Result<Loaded, ours_native_config::Error> {
     let decoders = crate::modules::get().decoders();
     #[cfg(feature = "subscriptions")]
-    let decoders = decoders.with_held("subscriptions", std::sync::Arc::new(reads));
+    let refusing = std::sync::Arc::new(Refusing {
+        reads,
+        refused: Default::default(),
+    });
+    #[cfg(feature = "subscriptions")]
+    let decoders = decoders.with_held(
+        "subscriptions",
+        std::sync::Arc::new(ours_mod_subscriptions::config::Reads(
+            std::sync::Arc::clone(&refusing) as _,
+        )),
+    );
     let mut loaded = ours_native_config::load_with(text, &decoders)?;
     // What was just read into the store is in the configuration only on a second pass.
     #[cfg(feature = "subscriptions")]
     if held().prime(&loaded.config.sections) {
+        loaded = ours_native_config::load_with(text, &decoders)?;
+    }
+    // A server the configuration does not build with is left out, as one that does not decode
+    // is: one bad server of a provider must not cost the others. Each pass leaves out the one
+    // the build names, so a subscription's own servers bound the passes.
+    #[cfg(feature = "subscriptions")]
+    while !of(&loaded.config).is_empty()
+        && let Err(error) = ours_kernel::Instance::check(&loaded.config, crate::modules::get())
+        && let Some((server, reason)) = ours_kernel::failed_outbound(&error)
+        && server.contains(ours_mod_subscriptions::config::SUBSCRIPTION_SEPARATOR)
+        && refusing.refuse(server, reason)
+    {
         loaded = ours_native_config::load_with(text, &decoders)?;
     }
     let subscriptions = of(&loaded.config);
@@ -100,6 +122,45 @@ pub async fn reload<T>(
     #[cfg(feature = "subscriptions")]
     trial.settle(result.as_ref().map(drop).map_err(String::as_str));
     result
+}
+
+/// What the subscriptions hold, less the servers a build refused.
+#[cfg(feature = "subscriptions")]
+struct Refusing {
+    reads: ours_mod_subscriptions::config::Reads,
+    refused: std::sync::Mutex<std::collections::HashMap<String, String>>,
+}
+
+#[cfg(feature = "subscriptions")]
+impl Refusing {
+    /// Leaves `server` out from now on; false if it already was, which ends the passes.
+    fn refuse(&self, server: &str, reason: &str) -> bool {
+        lock(&self.refused)
+            .insert(server.to_string(), reason.to_string())
+            .is_none()
+    }
+}
+
+#[cfg(feature = "subscriptions")]
+impl ours_mod_subscriptions::config::Servers for Refusing {
+    fn servers(
+        &self,
+        subscription: &Subscription,
+    ) -> Option<Vec<ours_mod_subscriptions::config::Imported>> {
+        self.reads.0.servers(subscription)
+    }
+
+    fn groups(&self, subscription: &Subscription) -> Vec<ours_mod_subscriptions::Group> {
+        self.reads.0.groups(subscription)
+    }
+
+    fn report(&self, subscription: &Subscription, report: ours_mod_subscriptions::config::Report) {
+        self.reads.0.report(subscription, report);
+    }
+
+    fn refused(&self, name: &str) -> Option<String> {
+        lock(&self.refused).get(name).cloned()
+    }
 }
 
 /// What the subscriptions say about themselves, for the log.

@@ -947,6 +947,11 @@ fn check_outbound_dependencies(graph: &Graph) -> Result<(), String> {
     Ok(())
 }
 
+/// The outbound a build error is about and the error itself, when one outbound failed to build.
+pub fn failed_outbound(error: &str) -> Option<(&str, &str)> {
+    error.strip_prefix("outbound `")?.split_once("`: ")
+}
+
 /// What an inbound's successor must share with it to take its sockets over: the same identity
 /// and type, and listening sockets bound the same, so the sockets it listens on are the sockets
 /// the running one holds.

@@ -19,7 +19,7 @@ use regex::Regex;
 const PATTERN_CHARS: &[char] = &['*', '?', '[', ']', '{', '}'];
 
 /// Separates a subscription's name from its server's: `work/de-1`.
-const SUBSCRIPTION_SEPARATOR: char = '/';
+pub const SUBSCRIPTION_SEPARATOR: char = '/';
 
 const FIELDS: &[&str] = &[
     "remote",
@@ -102,6 +102,12 @@ pub trait Servers: Send + Sync {
 
     /// What a load made of the servers of `subscription`.
     fn report(&self, _subscription: &Subscription, _report: Report) {}
+
+    /// Why the server named `name` in full is left out, when an earlier load found that the
+    /// configuration does not build with it.
+    fn refused(&self, _name: &str) -> Option<String> {
+        None
+    }
 }
 
 /// No subscription has been read.
@@ -274,6 +280,8 @@ pub fn expand(
             };
             if let Err(reason) = scope.accepts(&entity) {
                 failed.push((candidate.name.clone(), reason));
+            } else if let Some(reason) = servers.refused(&candidate.name) {
+                failed.push((candidate.name.clone(), reason));
             }
         }
         candidates.retain(|candidate| !failed.iter().any(|(name, _)| *name == candidate.name));
@@ -295,7 +303,12 @@ pub fn expand(
         };
         servers.report(&settings.subscription, report);
         let described = servers.groups(&settings.subscription);
-        let groups = groups(&settings, &candidates, &described, total);
+        let (groups, cut) = groups(&settings, &candidates, &described, total);
+        for (group, member) in cut {
+            scope.warn(format!(
+                "subscription `{name}`: group `{group}` leaves out `{member}`: they contain each other"
+            ));
+        }
         expanded
             .entities
             .extend(candidates.into_iter().map(|candidate| Entity {
@@ -673,8 +686,32 @@ fn groups(
     candidates: &[Candidate],
     described: &[crate::Group],
     total: usize,
-) -> Vec<Entity> {
+) -> (Vec<Entity>, Vec<(String, String)>) {
     use crate::Grouped;
+    // A provider's groups may contain each other; the members that close such a loop are cut.
+    let reaches = |from: usize, to: usize| {
+        let mut seen = vec![false; described.len()];
+        let mut next = vec![from];
+        while let Some(group) = next.pop() {
+            if group == to {
+                return true;
+            }
+            if std::mem::replace(&mut seen[group], true) {
+                continue;
+            }
+            next.extend(
+                described[group]
+                    .members
+                    .iter()
+                    .filter_map(|member| match member {
+                        Grouped::Group(other) if *other < described.len() => Some(*other),
+                        _ => None,
+                    }),
+            );
+        }
+        false
+    };
+    let mut cut = Vec::new();
     let subscription = &settings.subscription.name;
     let prefix = format!("{subscription}{SUBSCRIPTION_SEPARATOR}");
     let server = |index: usize| {
@@ -753,13 +790,19 @@ fn groups(
         .collect();
     let text = |value: &str| Node::new(Value::String(value.to_string()));
     let mut entities = Vec::new();
-    for (group, name) in described.iter().zip(&names) {
+    for (own, (group, name)) in described.iter().zip(&names).enumerate() {
         let Some(name) = name else { continue };
         let members: Vec<Node> = group
             .members
             .iter()
             .filter_map(|member| match member {
                 Grouped::Server(index) => server(*index),
+                Grouped::Group(other) if reaches(*other, own) => {
+                    if let Some(member) = &names[*other] {
+                        cut.push((name.clone(), member.clone()));
+                    }
+                    None
+                }
                 Grouped::Group(other) => names[*other].clone(),
             })
             .map(|member| text(&member))
@@ -793,7 +836,7 @@ fn groups(
             namespace: None,
         });
     }
-    entities
+    (entities, cut)
 }
 
 /// Drops the candidates that dial through one of `gone`, and in turn those that dial through

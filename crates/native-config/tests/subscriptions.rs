@@ -664,3 +664,36 @@ fn the_groups_a_subscription_describes_are_taken_with_the_members_that_are_here(
                 .contains("server of a subscription")
     );
 }
+
+#[test]
+fn groups_a_subscription_describes_in_a_loop_are_cut_apart() {
+    let servers = held(vec![(
+        "work",
+        vec![vless("a", "a.example"), vless("b", "b.example")],
+    )]);
+    servers.groups.lock().unwrap().insert(
+        "work".to_string(),
+        vec![
+            described("One", &[0], &[1], "null"),
+            described("Two", &[1], &[0], "null"),
+        ],
+    );
+    let source = format!(
+        "{ALONE}subscriptions:\n  work:\n    file: servers.txt\n    group: false\n    import_groups: all\n"
+    )
+    .replace("group: work\n", "group: work/One\n");
+    let loaded = load(&source, &servers);
+    let names: Vec<String> = groups(&loaded)
+        .into_iter()
+        .map(|(name, members, _)| format!("{name}={}", members.join(",")))
+        .collect();
+    assert_eq!(names, ["work/One=work/a", "work/Two=work/b"]);
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("they contain each other")),
+        "{:?}",
+        loaded.warnings
+    );
+}

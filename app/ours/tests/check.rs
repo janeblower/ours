@@ -683,3 +683,33 @@ fn check_warns_of_missing_capabilities() {
         );
     }
 }
+
+/// A subscription server the configuration does not build with is left out with a warning; the
+/// rest of the subscription loads.
+#[cfg(all(
+    feature = "sub-links",
+    feature = "tuic-outbound",
+    feature = "http-outbound"
+))]
+#[test]
+fn a_subscription_server_that_does_not_build_is_left_out() {
+    let dir = std::env::temp_dir().join(format!("ours-check-sub-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let servers = dir.join("servers.txt");
+    std::fs::write(
+        &servers,
+        "http://127.0.0.1:1#good\ntuic://b831a48b30811:p@t.example:443#bad\n",
+    )
+    .unwrap();
+    let config = format!(
+        "subscriptions:\n  work:\n    file: {}\n{DIRECT}",
+        servers.display()
+    );
+    let (ok, stderr) = check(&["-c", "{}"], &config);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains("`work/bad` is left out") && stderr.contains("invalid uuid"),
+        "{stderr}"
+    );
+}
