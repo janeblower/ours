@@ -212,7 +212,7 @@ jobs:
           persist-credentials: false
       # Ubuntu's AppArmor keeps an unprivileged process out of user namespaces.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: sudo apt-get update && sudo apt-get install -y nftables socat
+      - run: sudo apt-get update && sudo apt-get install -y nftables socat wireguard-tools
       - run: sudo modprobe -a nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_fib_inet wireguard
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
