@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
 use std::time::Duration;
@@ -24,6 +24,7 @@ use ours_api::{
     BoxFuture, Context, Destination, DialTable, Dispatch, Inbound, Metadata, Network, ShardInfo,
     SocketIdentity, Stream,
 };
+use ours_atomic64::AtomicU64;
 use ours_config as config;
 use ours_json::{Node, Value};
 use ours_net_sys::SocketOptions;

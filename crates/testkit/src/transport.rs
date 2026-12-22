@@ -249,7 +249,9 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::Ordering;
+
+    use ours_atomic64::AtomicU64;
 
     let written = Arc::new(AtomicU64::new(0));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

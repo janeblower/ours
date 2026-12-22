@@ -20,6 +20,7 @@ rand_core.workspace = true
 getrandom.workspace = true
 ours-json.workspace = true
 ours-api.workspace = true
+ours-atomic64.workspace = true
 ours-net-sys.workspace = true
 ours-tls-options.workspace = true
 sha1.workspace = true

@@ -1493,6 +1493,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hmac",
  "ours-api",
+ "ours-atomic64",
  "ours-bufpool",
  "ours-codec",
  "ours-config",
@@ -2089,6 +2090,7 @@ version = "0.1.3"
 dependencies = [
  "bytes",
  "ours-api",
+ "ours-atomic64",
  "ours-bufpool",
  "ours-native-config",
  "tokio",
