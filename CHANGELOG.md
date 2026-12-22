@@ -213,6 +213,10 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   starts handshakes towards a silent peer with nothing to send.
 - A group's prober is tried again after a failed start; a sticky group forgets only its oldest
   choice when full.
+- `ours client remove` and `add`, and the dashboard's edits, no longer break or refuse a list whose
+  `-` stand in the column of their key, a comment right after a `-`, and values in brackets over
+  several lines; comments between peers and CRLF line ends stay. `ours client` leaves the file as
+  it was when the edited configuration would not load.
 
 ## [0.1.3] - 2026-12-20
 
