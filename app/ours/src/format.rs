@@ -2,7 +2,6 @@
 //! no comments and there is no writer, so the text is tidied line by line instead of written
 //! anew, and kept as written when tidying would change what it reads as.
 
-
 use crate::Loaded;
 
 pub fn run(loaded: &[Loaded], write: bool) -> Result<(), String> {
