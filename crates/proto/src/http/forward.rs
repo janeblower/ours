@@ -8,7 +8,7 @@
 
 use std::io;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf,
@@ -16,7 +16,6 @@ use tokio::io::{
 };
 
 use crate::http::head::Request;
-use crate::http::response;
 
 /// The longest chunk-size or trailer line accepted from either side.
 const MAX_LINE: usize = 1 << 20;
@@ -58,123 +57,6 @@ impl Source {
         self.data.drain(..at);
         std::mem::take(&mut self.data)
     }
-
-    /// One line, its ending included. Reading is done in chunks and whatever followed the line
-    /// stays in `data`, so a pipelined request is not lost.
-    pub async fn read_line(&mut self, line: &mut Vec<u8>) -> io::Result<()> {
-        loop {
-            if let Some(end) = self.data[self.at.min(self.data.len())..]
-                .iter()
-                .position(|&byte| byte == b'\n')
-            {
-                let end = self.at + end + 1;
-                line.extend_from_slice(&self.data[self.at..end]);
-                self.at = end;
-                if self.at == self.data.len() {
-                    self.data.clear();
-                    self.at = 0;
-                }
-                return Ok(());
-            }
-            if self.at > 0 {
-                self.data.drain(..self.at);
-                self.at = 0;
-            }
-            if self.data.len() > MAX_LINE {
-                return Err(invalid("line too long"));
-            }
-            let mut chunk = [0u8; 512];
-            let read = self.read.read(&mut chunk).await?;
-            if read == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "line ended early",
-                ));
-            }
-            self.data.extend_from_slice(&chunk[..read]);
-        }
-    }
-
-    /// Copies a request body to `writer` in its framing.
-    pub async fn copy_body<W>(&mut self, writer: &mut W, framing: Framing) -> io::Result<()>
-    where
-        W: AsyncWrite + Unpin,
-    {
-        match framing {
-            Framing::None => Ok(()),
-            Framing::Length(length) => self.copy_exact_to(writer, length).await,
-            Framing::Chunked => self.copy_chunks_to(writer, true).await,
-            Framing::ChunkedDecoded => self.copy_chunks_to(writer, false).await,
-            Framing::UntilEof => Err(invalid(
-                "a request body cannot be delimited by the end of the connection",
-            )),
-        }
-    }
-
-    /// Exactly `length` bytes from the client.
-    pub async fn copy_exact_to<W>(&mut self, writer: &mut W, mut length: u64) -> io::Result<()>
-    where
-        W: AsyncWrite + Unpin,
-    {
-        let mut buffer = ours_bufpool::stream_pool().get();
-        while length > 0 {
-            let want = buffer.capacity().min(length as usize);
-            let read = self.read(&mut buffer.spare_mut()[..want]).await?;
-            if read == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "body ended early",
-                ));
-            }
-            buffer.commit(read);
-            writer.write_all(&buffer).await?;
-            buffer.reset(0);
-            length -= read as u64;
-        }
-        Ok(())
-    }
-
-    async fn copy_chunks_to<W>(&mut self, writer: &mut W, keep_framing: bool) -> io::Result<()>
-    where
-        W: AsyncWrite + Unpin,
-    {
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            self.read_line(&mut line).await?;
-            let size = chunk_size(&line)?;
-            if keep_framing {
-                writer.write_all(&line).await?;
-            }
-            if size == 0 {
-                if keep_framing {
-                    let mut trailer = 0usize;
-                    loop {
-                        line.clear();
-                        self.read_line(&mut line).await?;
-                        trailer += line.len();
-                        if trailer > MAX_TRAILER {
-                            return Err(invalid("chunked trailer too large"));
-                        }
-                        writer.write_all(&line).await?;
-                        if line == b"\r\n" || line == b"\n" {
-                            return Ok(());
-                        }
-                    }
-                }
-                return Ok(());
-            }
-            self.copy_exact_to(writer, size).await?;
-            line.clear();
-            self.read_line(&mut line).await?;
-            if line != b"\r\n" && line != b"\n" {
-                return Err(invalid("malformed chunk"));
-            }
-            if keep_framing {
-                writer.write_all(&line).await?;
-            }
-        }
-    }
 }
 
 impl AsyncRead for Source {
@@ -191,6 +73,28 @@ impl AsyncRead for Source {
             return Poll::Ready(Ok(()));
         }
         Pin::new(&mut this.read).poll_read(cx, buf)
+    }
+}
+
+/// Reads in chunks into `data`, so whatever follows a line stays there for a pipelined request.
+impl AsyncBufRead for Source {
+    fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
+        let this = self.get_mut();
+        if this.at >= this.data.len() {
+            this.data.clear();
+            this.at = 0;
+            this.data.resize(512, 0);
+            let mut buf = ReadBuf::new(&mut this.data);
+            let polled = Pin::new(&mut this.read).poll_read(cx, &mut buf);
+            let read = buf.filled().len();
+            this.data.truncate(read);
+            ready!(polled)?;
+        }
+        Poll::Ready(Ok(&this.data[this.at..]))
+    }
+
+    fn consume(self: Pin<&mut Self>, amount: usize) {
+        self.get_mut().at += amount;
     }
 }
 
@@ -331,7 +235,7 @@ pub fn request_head(request: &Request, framing: Framing, upgrade: Option<&str>) 
     let trailer: Vec<String> = request
         .header_all("trailer")
         .flat_map(|value| value.split(','))
-        .map(|key| canonical_header(key.trim()))
+        .map(|key| crate::http1::canonical(key.trim()))
         .filter(|key| {
             !key.is_empty()
                 && !matches!(
@@ -649,7 +553,7 @@ fn status_text(status: u16, reason: &str) -> String {
     if !reason.is_empty() {
         return reason.to_string();
     }
-    match response::reason(status) {
+    match crate::http1::reason(status) {
         "" => format!("status code {status}"),
         text => text.to_string(),
     }
@@ -692,7 +596,7 @@ fn write_headers(text: &mut String, headers: &[(String, String)], exclude: &[&st
         if !crate::http::wire::valid_header(name, value) {
             continue;
         }
-        let key = canonical_header(name);
+        let key = crate::http1::canonical(name);
         if exclude
             .iter()
             .any(|excluded| key.eq_ignore_ascii_case(excluded))
@@ -726,21 +630,6 @@ fn header_value(value: &str) -> String {
         });
     }
     out.trim_matches([' ', '\t']).to_string()
-}
-
-/// Go's `textproto.CanonicalMIMEHeaderKey`.
-fn canonical_header(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut upper = true;
-    for character in name.chars() {
-        if upper {
-            out.extend(character.to_uppercase());
-        } else {
-            out.extend(character.to_lowercase());
-        }
-        upper = character == '-';
-    }
-    out
 }
 
 /// Drops an IPv6 zone identifier, as Go's `removeZone`.
@@ -1178,8 +1067,11 @@ mod tests {
 
     #[test]
     fn header_names_are_canonicalized() {
-        assert_eq!(canonical_header("content-type"), "Content-Type");
-        assert_eq!(canonical_header("X-Forwarded-For"), "X-Forwarded-For");
+        assert_eq!(crate::http1::canonical("content-type"), "Content-Type");
+        assert_eq!(
+            crate::http1::canonical("X-Forwarded-For"),
+            "X-Forwarded-For"
+        );
         assert_eq!(remove_zone("[fe80::1%eth0]:80"), "[fe80::1]:80");
     }
 
@@ -1231,11 +1123,25 @@ mod tests {
         let (read, _write) = tokio::io::split(stream);
         let mut source = Source::new(b"bodynext".to_vec(), read);
         let mut body = Vec::new();
-        source
-            .copy_body(&mut body, Framing::Length(4))
+        copy_body(&mut source, &mut body, Framing::Length(4))
             .await
             .unwrap();
         assert_eq!(body, b"body");
+        assert_eq!(source.take_rest(), b"next");
+    }
+
+    #[tokio::test]
+    async fn a_pipelined_request_survives_a_chunked_body_read() {
+        let (near, mut far) = tokio::io::duplex(64);
+        far.write_all(b"4\r\nbody\r\n0\r\n\r\nnext").await.unwrap();
+        let stream = ours_api::Stream::Boxed(Box::new(near));
+        let (read, _write) = tokio::io::split(stream);
+        let mut source = Source::new(Vec::new(), read);
+        let mut body = Vec::new();
+        copy_body(&mut source, &mut body, Framing::Chunked)
+            .await
+            .unwrap();
+        assert_eq!(body, b"4\r\nbody\r\n0\r\n\r\n");
         assert_eq!(source.take_rest(), b"next");
     }
 

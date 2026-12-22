@@ -361,7 +361,8 @@ impl Server {
         let mut body = source.map(|mut source| {
             ours_api::task::spawn(async move {
                 let mut write = upstream_write;
-                let result = source.copy_body(&mut write, framing_copy).await;
+                let result =
+                    crate::http::forward::copy_body(&mut source, &mut write, framing_copy).await;
                 let _ = write.flush().await;
                 (source, write, result)
             })
