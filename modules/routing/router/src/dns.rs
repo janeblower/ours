@@ -250,74 +250,32 @@ fn compile_action(action: &DNSRuleAction) -> Result<Action, String> {
     })
 }
 
-/// The DNS conditions this build cannot match on, with the reason: the same mechanisms route
-/// rules lack, and the same Android-only ones.
-fn unsupported(raw: &RawDefaultDNSRule) -> Option<String> {
-    let set = [
-        (
-            raw.match_response.is_some() || raw.response_rcode.is_some(),
-            "match_response",
-            "DNS rules do not match an evaluated answer",
-        ),
-        (
-            !raw.clash_mode.is_empty(),
-            "clash_mode",
-            "clash mode is not available until the clash API lands",
-        ),
-        (
-            raw.network_is_expensive,
-            "network_is_expensive",
-            "the host does not report metered networks",
-        ),
-        (
-            raw.network_is_constrained,
-            "network_is_constrained",
-            "the host does not report constrained networks",
-        ),
-        (
-            !raw.wifi_ssid.is_empty(),
-            "wifi_ssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            !raw.wifi_bssid.is_empty(),
-            "wifi_bssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            raw.interface_address.is_some(),
-            "interface_address",
-            "not implemented yet",
-        ),
-        (
-            raw.network_interface_address.is_some(),
-            "network_interface_address",
-            "not implemented yet",
-        ),
-        (
-            !raw.default_interface_address.is_empty(),
-            "default_interface_address",
-            "not implemented yet",
-        ),
-        (
-            !raw.preferred_by.is_empty(),
-            "preferred_by",
-            "not implemented yet",
-        ),
-    ];
-    set.into_iter()
-        .find(|(present, _, _)| *present)
-        .map(|(_, name, reason)| format!("{name}: {reason}"))
-}
-
 /// `NewDefaultDNSRule`, in its order.
 fn default(
     raw: &RawDefaultDNSRule,
     rule_sets: &HashMap<&str, Arc<RuleSet>>,
 ) -> Result<Groups, String> {
-    if let Some(reason) = unsupported(raw) {
-        return Err(reason);
-    }
+    crate::supported(&[
+        (
+            "match_response",
+            raw.match_response.is_some() || raw.response_rcode.is_some(),
+        ),
+        ("clash_mode", !raw.clash_mode.is_empty()),
+        ("network_is_expensive", raw.network_is_expensive),
+        ("network_is_constrained", raw.network_is_constrained),
+        ("wifi_ssid", !raw.wifi_ssid.is_empty()),
+        ("wifi_bssid", !raw.wifi_bssid.is_empty()),
+        ("interface_address", raw.interface_address.is_some()),
+        (
+            "network_interface_address",
+            raw.network_interface_address.is_some(),
+        ),
+        (
+            "default_interface_address",
+            !raw.default_interface_address.is_empty(),
+        ),
+        ("preferred_by", !raw.preferred_by.is_empty()),
+    ])?;
     let mut groups = Groups::new(raw.invert);
     if !raw.inbound.is_empty() {
         groups.push(Group::Each, Item::inbound(&raw.inbound)?);

@@ -2,55 +2,6 @@
 
 use super::*;
 
-/// The conditions headless rules may have that this build cannot match on yet.
-fn unsupported(rule: &DefaultHeadlessRule) -> Option<String> {
-    let set = [
-        (
-            !rule.package_name.is_empty(),
-            "package_name",
-            "only supported on Android",
-        ),
-        (
-            !rule.package_name_regex.is_empty(),
-            "package_name_regex",
-            "only supported on Android",
-        ),
-        (
-            rule.network_is_expensive,
-            "network_is_expensive",
-            "the host does not report metered networks",
-        ),
-        (
-            rule.network_is_constrained,
-            "network_is_constrained",
-            "the host does not report constrained networks",
-        ),
-        (
-            !rule.wifi_ssid.is_empty(),
-            "wifi_ssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            !rule.wifi_bssid.is_empty(),
-            "wifi_bssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            rule.network_interface_address.is_some(),
-            "network_interface_address",
-            "not implemented yet",
-        ),
-        (
-            !rule.default_interface_address.is_empty(),
-            "default_interface_address",
-            "not implemented yet",
-        ),
-    ];
-    set.into_iter()
-        .find(|(present, _, _)| *present)
-        .map(|(_, name, reason)| format!("{name}: {reason}"))
-}
-
 fn valid_headless(rule: &HeadlessRule) -> bool {
     match rule.type_name.as_str() {
         "logical" => valid_logical(&rule.logical_options),
@@ -100,9 +51,22 @@ pub(super) fn headless(rule: &HeadlessRule, foreign: &Foreign) -> Result<Conditi
 
 /// `NewDefaultHeadlessRule`, in its order.
 fn headless_default(raw: &DefaultHeadlessRule, foreign: &Foreign) -> Result<Condition, String> {
-    if let Some(reason) = unsupported(raw) {
-        return Err(reason);
-    }
+    crate::supported(&[
+        ("package_name", !raw.package_name.is_empty()),
+        ("package_name_regex", !raw.package_name_regex.is_empty()),
+        ("network_is_expensive", raw.network_is_expensive),
+        ("network_is_constrained", raw.network_is_constrained),
+        ("wifi_ssid", !raw.wifi_ssid.is_empty()),
+        ("wifi_bssid", !raw.wifi_bssid.is_empty()),
+        (
+            "network_interface_address",
+            raw.network_interface_address.is_some(),
+        ),
+        (
+            "default_interface_address",
+            !raw.default_interface_address.is_empty(),
+        ),
+    ])?;
     let mut groups = Groups::new(raw.invert);
     if !raw.query_type.is_empty() {
         groups.push(Group::Each, Item::query_type(&raw.query_type)?);
@@ -181,51 +145,22 @@ pub(super) fn binary_default(
     raw: ours_srs::DefaultRule,
     foreign: &Foreign,
 ) -> Result<Condition, String> {
-    let unsupported = [
+    crate::supported(&[
+        ("package_name", !raw.package_name.is_empty()),
+        ("package_name_regex", !raw.package_name_regex.is_empty()),
+        ("network_is_expensive", raw.network_is_expensive),
+        ("network_is_constrained", raw.network_is_constrained),
+        ("wifi_ssid", !raw.wifi_ssid.is_empty()),
+        ("wifi_bssid", !raw.wifi_bssid.is_empty()),
         (
-            !raw.package_name.is_empty(),
-            "package_name",
-            "only supported on Android",
-        ),
-        (
-            !raw.package_name_regex.is_empty(),
-            "package_name_regex",
-            "only supported on Android",
-        ),
-        (
-            raw.network_is_expensive,
-            "network_is_expensive",
-            "the host does not report metered networks",
-        ),
-        (
-            raw.network_is_constrained,
-            "network_is_constrained",
-            "the host does not report constrained networks",
-        ),
-        (
-            !raw.wifi_ssid.is_empty(),
-            "wifi_ssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            !raw.wifi_bssid.is_empty(),
-            "wifi_bssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            !raw.network_interface_address.is_empty(),
             "network_interface_address",
-            "not implemented yet",
+            !raw.network_interface_address.is_empty(),
         ),
         (
-            !raw.default_interface_address.is_empty(),
             "default_interface_address",
-            "not implemented yet",
+            !raw.default_interface_address.is_empty(),
         ),
-    ];
-    if let Some((_, name, reason)) = unsupported.iter().find(|(present, _, _)| *present) {
-        return Err(format!("{name}: {reason}"));
-    }
+    ])?;
     let mut groups = Groups::new(raw.invert);
     if !raw.query_type.is_empty() {
         let types: Vec<_> = raw

@@ -571,59 +571,24 @@ fn logical(raw: &RawLogicalRule, rule_sets: &RuleSets) -> Result<Condition, Stri
     })
 }
 
-/// The conditions this build cannot match on, with the reason: a mechanism the platform does not
-/// offer, or a component a later phase brings.
-fn unsupported(raw: &RawDefaultRule) -> Option<String> {
-    let set = [
-        (
-            !raw.clash_mode.is_empty(),
-            "clash_mode",
-            "clash mode is not available until the clash API lands",
-        ),
-        (
-            raw.network_is_expensive,
-            "network_is_expensive",
-            "the host does not report metered networks",
-        ),
-        (
-            raw.network_is_constrained,
-            "network_is_constrained",
-            "the host does not report constrained networks",
-        ),
-        (
-            !raw.wifi_ssid.is_empty(),
-            "wifi_ssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            !raw.wifi_bssid.is_empty(),
-            "wifi_bssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            raw.interface_address.is_some(),
-            "interface_address",
-            "not implemented yet",
-        ),
-        (
-            raw.network_interface_address.is_some(),
-            "network_interface_address",
-            "not implemented yet",
-        ),
-        (
-            !raw.default_interface_address.is_empty(),
-            "default_interface_address",
-            "not implemented yet",
-        ),
-        (
-            !raw.preferred_by.is_empty(),
-            "preferred_by",
-            "not implemented yet",
-        ),
-    ];
-    set.into_iter()
-        .find(|(present, _, _)| *present)
-        .map(|(_, name, reason)| format!("{name}: {reason}"))
+/// Refuses a rule with a condition this build cannot match on, the first of those `present`, with
+/// the reason: a mechanism the platform does not offer, or a component a later phase brings.
+pub(crate) fn supported(present: &[(&str, bool)]) -> Result<(), String> {
+    let Some((name, _)) = present.iter().find(|(_, present)| *present) else {
+        return Ok(());
+    };
+    let reason = match *name {
+        "match_response" => "DNS rules do not match an evaluated answer",
+        "clash_mode" => "clash mode is not available until the clash API lands",
+        "package_name" | "package_name_regex" => "only supported on Android",
+        "network_is_expensive" => "the host does not report metered networks",
+        "network_is_constrained" => "the host does not report constrained networks",
+        "wifi_ssid" | "wifi_bssid" => {
+            "Wi-Fi state is only supported on Android, Apple platforms and Windows"
+        }
+        _ => "not implemented yet",
+    };
+    Err(format!("{name}: {reason}"))
 }
 
 fn default(raw: &RawDefaultRule, rule_sets: &RuleSets) -> Result<Condition, String> {
@@ -633,11 +598,23 @@ fn default(raw: &RawDefaultRule, rule_sets: &RuleSets) -> Result<Condition, Stri
     if !raw.source_geoip.is_empty() || !raw.geoip.is_empty() {
         return Err("geoip database is no longer supported, use rule sets instead".to_string());
     }
-    let unsupported = unsupported(raw);
-
-    if let Some(reason) = unsupported {
-        return Err(reason);
-    }
+    crate::supported(&[
+        ("clash_mode", !raw.clash_mode.is_empty()),
+        ("network_is_expensive", raw.network_is_expensive),
+        ("network_is_constrained", raw.network_is_constrained),
+        ("wifi_ssid", !raw.wifi_ssid.is_empty()),
+        ("wifi_bssid", !raw.wifi_bssid.is_empty()),
+        ("interface_address", raw.interface_address.is_some()),
+        (
+            "network_interface_address",
+            raw.network_interface_address.is_some(),
+        ),
+        (
+            "default_interface_address",
+            !raw.default_interface_address.is_empty(),
+        ),
+        ("preferred_by", !raw.preferred_by.is_empty()),
+    ])?;
     let mut groups = Groups::new(raw.invert);
     // The order of sing-box's `NewDefaultRule`, which its descriptions follow.
     if !raw.inbound.is_empty() {
