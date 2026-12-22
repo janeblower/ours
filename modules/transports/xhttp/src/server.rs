@@ -1053,18 +1053,22 @@ impl ServerTransport for Server {
                             let handler = Arc::clone(&handler);
                             let Some(keep) = keep.upgrade() else { break };
                             ours_api::task::spawn_isolated(async move {
+                                let fields: Vec<_> = request
+                                    .iter()
+                                    .filter(|(name, _)| !name.starts_with(b":"))
+                                    .map(|(name, value)| {
+                                        (
+                                            String::from_utf8_lossy(name),
+                                            String::from_utf8_lossy(value),
+                                        )
+                                    })
+                                    .collect();
                                 let view = meta::View {
                                     method: request.get_str(":method").unwrap_or(""),
                                     target: request.get_str(":path").unwrap_or("/"),
-                                    headers: request
+                                    headers: fields
                                         .iter()
-                                        .filter(|(name, _)| !name.starts_with(b":"))
-                                        .filter_map(|(name, value)| {
-                                            Some((
-                                                std::str::from_utf8(name).ok()?,
-                                                std::str::from_utf8(value).ok()?,
-                                            ))
-                                        })
+                                        .map(|(name, value)| (&**name, &**value))
                                         .collect(),
                                 };
                                 let host = request.get_str(":authority").unwrap_or("");
@@ -1123,13 +1127,17 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
             .map_err(|_| bad("XHTTP request timeout"))??;
         io = stream;
         let (method, target) = head.request()?;
+        let fields: Vec<_> = head
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), go::text(value)))
+            .collect();
         let view = meta::View {
             method,
             target,
-            headers: head
-                .headers
+            headers: fields
                 .iter()
-                .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
+                .map(|(name, value)| (*name, &**value))
                 .collect(),
         };
         let remote = handler.remote(&view);
@@ -1701,6 +1709,13 @@ mod tests {
         assert!(
             accepted(&handler, "other"),
             "clients behind one trusted proxy shared one share"
+        );
+        // Whatever encoding it is in, the last field is the last hop.
+        let unreadable = from("203.0.113.9") + "X-Forwarded-For: é\r\n";
+        let _odd = post_with(&handler, "odd", 1, b"x", &unreadable).await;
+        assert!(
+            accepted(&handler, "odd"),
+            "an address before an unreadable hop was taken for the client's"
         );
 
         let untrusted = at(&handler, &shares, "198.51.100.1:443");

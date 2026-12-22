@@ -20,28 +20,29 @@ pub struct Head {
     pub status: u16,
     /// The status line after the code, as Go's `Response.Status` has it: `404 Not Found`.
     pub status_text: String,
-    pub headers: Vec<(String, String)>,
+    pub headers: Vec<(String, Vec<u8>)>,
 }
 
 impl Head {
     /// The first value of a header, named in any case.
-    pub fn header(&self, name: &str) -> Option<&str> {
+    pub fn header(&self, name: &str) -> Option<&[u8]> {
         self.values(name).next()
     }
 
-    fn values(&self, name: &str) -> impl Iterator<Item = &str> {
+    fn values(&self, name: &str) -> impl Iterator<Item = &[u8]> {
         self.headers
             .iter()
             .filter(move |(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+            .map(|(_, value)| value.as_slice())
     }
 }
 
 /// Reads a response head.
 pub async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Head, Error> {
     let mut head = reader.take(MAX_HEAD);
-    let mut line = String::new();
-    read_line(&mut head, &mut line).await?;
+    let mut field = Vec::new();
+    read_line(&mut head, &mut field).await?;
+    let line = String::from_utf8_lossy(&field).into_owned();
     let mut parts = line.splitn(3, ' ');
     let (version, code) = (
         parts.next().unwrap_or_default(),
@@ -49,21 +50,21 @@ pub async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Head,
     );
     let codings = version != "HTTP/1.0";
     if !version.starts_with("HTTP/1.") {
-        return Err(Error::Failed(format!("malformed HTTP response \"{line}\"")));
+        return Err(Error::Failed(format!("malformed HTTP response {line:?}")));
     }
     let status: u16 = code
         .parse()
-        .map_err(|_| Error::Failed(format!("malformed HTTP status code \"{code}\"")))?;
+        .map_err(|_| Error::Failed(format!("malformed HTTP status code {code:?}")))?;
     let status_text = line
         .split_once(' ')
         .map_or(String::new(), |(_, text)| text.to_string());
     let mut headers = Vec::new();
     loop {
-        read_line(&mut head, &mut line).await?;
-        if line.is_empty() {
+        read_line(&mut head, &mut field).await?;
+        if field.is_empty() {
             break;
         }
-        ours_wire::field::push(&mut headers, &line).map_err(Error::Failed)?;
+        ours_wire::field::push(&mut headers, &field).map_err(Error::Failed)?;
     }
     if !codings {
         // As Go: HTTP/1.0 has no transfer codings, whatever its head says.
@@ -140,13 +141,16 @@ impl<R: AsyncRead + Unpin> Body<R> {
 /// Go's `transfer.go`: one coding, and that `chunked`, which overrides a length; lengths that
 /// differ or carry a sign are refused, whatever frames the body.
 fn framing(head: &Head, max: u64) -> Result<Framing, Error> {
-    let codings: Vec<&str> = head.values("Transfer-Encoding").collect();
-    let chunked = match codings[..] {
+    let codings: Vec<_> = head
+        .values("Transfer-Encoding")
+        .map(String::from_utf8_lossy)
+        .collect();
+    let chunked = match &codings[..] {
         [] => false,
         [coding] if coding.eq_ignore_ascii_case("chunked") => true,
         [coding] => {
             return Err(Error::Failed(format!(
-                "unsupported transfer encoding: \"{coding}\""
+                "unsupported transfer encoding: {coding:?}"
             )));
         }
         _ => {
@@ -155,12 +159,13 @@ fn framing(head: &Head, max: u64) -> Result<Framing, Error> {
             )));
         }
     };
-    let length = head.header("Content-Length").map(|text| {
+    let length = head.header("Content-Length").map(|value| {
+        let text = String::from_utf8_lossy(value);
         text.parse::<u64>()
             .ok()
             .filter(|&length| length <= i64::MAX as u64 && !text.starts_with('+'))
-            .filter(|_| head.values("Content-Length").all(|v| v == text))
-            .ok_or_else(|| Error::Failed(format!("bad Content-Length \"{text}\"")))
+            .filter(|_| head.values("Content-Length").all(|v| v == value))
+            .ok_or_else(|| Error::Failed(format!("bad Content-Length {text:?}")))
     });
     let length = length.transpose()?;
     if matches!(head.status, 100..=199 | 204 | 304) {
@@ -242,22 +247,21 @@ impl<R: AsyncRead + Unpin> AsyncRead for Body<R> {
 /// A line without its line ending; an error at the end of the stream.
 pub async fn read_line(
     reader: &mut (impl AsyncBufRead + Unpin),
-    line: &mut String,
+    line: &mut Vec<u8>,
 ) -> Result<(), Error> {
     line.clear();
     if reader
-        .read_line(line)
+        .read_until(b'\n', line)
         .await
         .map_err(|error| Error::Failed(error.to_string()))?
         == 0
     {
         return Err(Error::Failed("unexpected EOF".to_string()));
     }
-    if !line.ends_with('\n') {
+    if line.pop() != Some(b'\n') {
         return Err(Error::Failed("header too long or cut short".to_string()));
     }
-    let end = line.trim_end_matches(['\r', '\n']).len();
-    line.truncate(end);
+    line.pop_if(|byte| *byte == b'\r');
     Ok(())
 }
 
@@ -304,7 +308,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             (head.status, &*body, head.header("etag")),
-            (200, &b"hello"[..], Some("\"v1\""))
+            (200, &b"hello"[..], Some(&b"\"v1\""[..]))
         );
         let (_, body) = response(
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nX: y\r\n\r\n",
@@ -430,6 +434,18 @@ mod tests {
             let body = got.ok().map(|(_, body)| String::from_utf8(body).unwrap());
             assert_eq!(body.as_deref(), expected, "{field:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn field_values_are_bytes() {
+        let wire = b"HTTP/1.1 200 \xe9t\xe9\r\nX: \xe9\r\nY: \xc3\xa9\r\n\r\nok";
+        let mut reader = BufReader::new(&wire[..]);
+        let head = read_head(&mut reader).await.unwrap();
+        assert_eq!(head.header("x"), Some(&b"\xe9"[..]));
+        assert_eq!(head.header("y"), Some("é".as_bytes()));
+        let wire = b"HTTP/1.1 200 OK\r\nContent-Length: 2\xa0\r\n\r\nok";
+        let head = read_head(&mut &wire[..]).await.unwrap();
+        assert!(framing(&head, 9).is_err());
     }
 
     /// Every read of the connection cut to `step` bytes gives the same body.

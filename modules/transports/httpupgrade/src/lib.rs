@@ -87,9 +87,9 @@ impl ClientTransport for Client {
         Box::pin(async move {
             tokio::time::timeout(self.setup.handshake_timeout, async move {
             let host = if !self.options.host.is_empty() {self.options.host.clone()} else if !self.setup.server_name.is_empty() {self.setup.server_name.clone()} else {request.server.to_string()};
-            http::HeaderValue::from_str(&host).map_err(|_| bad("invalid host"))?;
+            http::HeaderValue::from_bytes(host.as_bytes()).map_err(|_| bad("invalid host"))?;
             // As Go's `Request.Write` in sing-box: `User-Agent` follows `Host`.
-            let agent = self.options.headers.get(http::header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or(self.setup.user_agent());
+            let agent = self.options.headers.get(http::header::USER_AGENT).map(http1::text).unwrap_or(self.setup.user_agent().into());
             let mut head = format!("GET {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {agent}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n", self.options.target);
             http1::append_headers(&mut head, &self.options.headers, &["host", "user-agent", "connection", "upgrade", "content-length", "transfer-encoding", "sec-websocket-key"]);
             head.push_str("\r\n"); stream.write_all(head.as_bytes()).await?; stream.flush().await?;
@@ -127,7 +127,7 @@ impl ServerTransport for Server {
             // key, writes the response itself.
             let accept = if key.is_empty() { format!("Date: {}\r\n", http1::date(&clock)) } else { format!("Sec-WebSocket-Accept: {}\r\n", accept_key(key)) };
             stream.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n{accept}\r\n").as_bytes()).await?; stream.flush().await?;
-            let remote = forwarded_source(head.headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()),peer,&self.options.trusted);
+            let remote = forwarded_source(head.headers.get_all("x-forwarded-for").iter().map(http1::text),peer,&self.options.trusted);
             Ok(Connection::with_remote(stream,remote))
         }).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut,"HTTPUpgrade handshake timed out"))?
         })

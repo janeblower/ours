@@ -559,6 +559,37 @@ async fn a_forward_request_reaches_the_origin() {
     inbound.close().await;
 }
 
+/// Field values, the phrase of the status and the path are bytes in any encoding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bytes_outside_utf8_pass_both_ways() {
+    let answer =
+        b"HTTP/1.1 200 \xe9t\xe9\r\nContent-Disposition: a=\"\xe9\"\r\nX: \xc3\xa9\r\n\r\n";
+    let (origin, seen) = origin_server(answer.to_vec()).await;
+    let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(origin)));
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    stream
+        .write_all(b"GET http://a/\xe9 HTTP/1.1\r\nCookie: a=\xff\r\nUser-Agent: \xe9\r\n\r\n")
+        .await
+        .unwrap();
+    let expected = b"HTTP/1.1 200 \xe9t\xe9\r\nTransfer-Encoding: chunked\r\nContent-Disposition: a=\"\xe9\"\r\nX: \xc3\xa9\r\n\r\n";
+    let mut response = vec![0u8; expected.len()];
+    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        response.escape_ascii().to_string(),
+        expected.escape_ascii().to_string()
+    );
+    assert_eq!(
+        seen.lock().unwrap().escape_ascii().to_string(),
+        b"GET /%E9 HTTP/1.1\r\nHost: a\r\nUser-Agent: \xe9\r\nCookie: a=\xff\r\n\r\n"
+            .escape_ascii()
+            .to_string()
+    );
+    inbound.close().await;
+}
+
 /// Several forward requests, each with a body and an answer, on one keep-alive connection. Each
 /// exchange splits the client connection and gives it back; a half lost on the way used to make
 /// the next exchange unsplit halves of two different splits and panic.

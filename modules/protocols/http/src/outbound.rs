@@ -247,7 +247,7 @@ pub fn status_error(head: &ResponseHead) -> String {
     match head.status {
         407 => "authentication required".to_string(),
         405 => "method not allowed".to_string(),
-        status => format!("unexpected status: {status} {}", head.reason),
+        status => format!("unexpected status: {status} {}", head.reason.escape_debug()),
     }
 }
 
@@ -260,8 +260,7 @@ pub async fn read_response_head<R: tokio::io::AsyncBufRead + Unpin>(
     let mut total = 0usize;
     let mut line = Vec::new();
     read_line(reader, &mut line, &mut total, max).await?;
-    let text = String::from_utf8(line.clone())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "malformed HTTP response"))?;
+    let text = String::from_utf8_lossy(&line).into_owned();
     let mut parts = text.splitn(3, ' ');
     let version = parts.next().unwrap_or_default();
     let status = parts.next().unwrap_or_default();
@@ -284,12 +283,12 @@ pub async fn read_response_head<R: tokio::io::AsyncBufRead + Unpin>(
         if line.is_empty() {
             break;
         }
-        let text = String::from_utf8(line.clone())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "malformed MIME header"))?;
+        // Nothing reads these but the caller's checks, so what is not UTF-8 may be replaced.
+        let text = String::from_utf8_lossy(&line);
         let (name, value) = text.split_once(':').ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("malformed MIME header line: {text}"),
+                format!("malformed MIME header line: {text:?}"),
             )
         })?;
         headers.push((name.trim().to_string(), value.trim().to_string()));
@@ -450,7 +449,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_response_head_is_read_and_what_follows_kept() {
-        let data = b"HTTP/1.1 200 Connection established\r\nX: y\r\n\r\n\x16\x03\x01".to_vec();
+        let data =
+            b"HTTP/1.1 200 Connection established\r\nX: y\r\nY: \xe9\r\n\r\n\x16\x03\x01".to_vec();
         let mut reader = BufReader::new(std::io::Cursor::new(data));
         let head = read_response_head(&mut reader, 1 << 20).await.unwrap();
         assert_eq!((head.major, head.minor, head.status), (1, 1, 200));
@@ -469,6 +469,7 @@ mod tests {
             ),
             (405, "Method Not Allowed", "method not allowed"),
             (403, "Forbidden", "unexpected status: 403 Forbidden"),
+            (403, "\x1b[2J", "unexpected status: 403 \\u{1b}[2J"),
         ] {
             let data = format!("HTTP/1.1 {status} {text}\r\n\r\n");
             let mut reader = BufReader::new(std::io::Cursor::new(data.into_bytes()));

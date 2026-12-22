@@ -95,7 +95,7 @@ fn request(data: &[u8]) {
     };
     let framing = forward::request_framing(&request);
     forward::request_head(&request, framing.unwrap_or(Framing::None), None);
-    forward::request_head(&request, Framing::Chunked, Some("websocket"));
+    forward::request_head(&request, Framing::Chunked, Some(b"websocket"));
     forward::target_authority(&request.target);
     forward::origin_form(&request.target);
 }

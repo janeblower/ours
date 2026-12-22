@@ -162,12 +162,12 @@ impl Replay {
 
 /// The request body's framing, as Go's `readTransfer` reads it from the parsed head.
 pub fn request_framing(request: &Request) -> Result<Framing, String> {
-    let values: Vec<&str> = request.header_all("transfer-encoding").collect();
+    let values: Vec<&[u8]> = request.header_all("transfer-encoding").collect();
     let chunked = match values.as_slice() {
         [] => false,
         // Go ignores `Transfer-Encoding` on HTTP/1.0 requests.
         _ if (request.major, request.minor) < (1, 1) => false,
-        [value] if value.eq_ignore_ascii_case("chunked") => true,
+        [value] if value.eq_ignore_ascii_case(b"chunked") => true,
         _ => return Err("unsupported transfer encoding".to_string()),
     };
     let length = content_length(request.header_all("content-length"))?;
@@ -204,17 +204,17 @@ pub fn origin_form(target: &str) -> String {
 
 /// The head an origin server receives, as Go's `Request.Write` writes it. `headers` are the
 /// client's fields in arrival order.
-pub fn request_head(request: &Request, framing: Framing, upgrade: Option<&str>) -> Vec<u8> {
+pub fn request_head(request: &Request, framing: Framing, upgrade: Option<&[u8]>) -> Vec<u8> {
     let authority = remove_zone(target_authority(&request.target).unwrap_or(&request.host));
     let origin = origin_form(&request.target);
-    let user_agent = request.header("user-agent").map(str::to_string);
+    let user_agent = request.header("user-agent");
     let mut headers = request.headers.clone();
     let trailer: Vec<String> = request
         .header_all("trailer")
-        .flat_map(|value| value.split(','))
-        .map(|key| crate::http1::canonical(key.trim()))
+        .flat_map(|value| value.split(|&byte| byte == b','))
+        .map(|key| crate::http1::canonical(&String::from_utf8_lossy(key.trim_ascii())))
         .filter(|key| {
-            !key.is_empty()
+            crate::http::wire::valid_header(key, "")
                 && !matches!(
                     key.as_str(),
                     "Transfer-Encoding" | "Trailer" | "Content-Length"
@@ -223,27 +223,25 @@ pub fn request_head(request: &Request, framing: Framing, upgrade: Option<&str>) 
         .collect();
     remove_hop_by_hop(&mut headers);
     if let Some(protocol) = upgrade {
-        headers.push(("Connection".to_string(), "Upgrade".to_string()));
-        headers.push(("Upgrade".to_string(), protocol.to_string()));
+        headers.push(("Connection".to_string(), b"Upgrade".to_vec()));
+        headers.push(("Upgrade".to_string(), protocol.to_vec()));
     }
 
     let mut text = format!(
         "{} {} HTTP/1.1\r\nHost: {authority}\r\n",
         request.method, origin
-    );
+    )
+    .into_bytes();
     if let Some(user_agent) = user_agent.filter(|value| !value.is_empty()) {
-        text.push_str("User-Agent: ");
-        text.push_str(&header_value(&user_agent));
-        text.push_str("\r\n");
+        write_field(&mut text, "User-Agent", user_agent);
     }
     match framing {
-        Framing::Chunked => text.push_str("Transfer-Encoding: chunked\r\n"),
+        Framing::Chunked => write_field(&mut text, "Transfer-Encoding", b"chunked"),
         Framing::Length(length)
             if length > 0 || !matches!(request.method.as_str(), "GET" | "HEAD") =>
         {
-            text.push_str("Content-Length: ");
-            text.push_str(length.format_into(&mut std::fmt::NumBuffer::new()));
-            text.push_str("\r\n");
+            let length = length.to_string();
+            write_field(&mut text, "Content-Length", length.as_bytes());
         }
         _ => {}
     }
@@ -251,9 +249,7 @@ pub fn request_head(request: &Request, framing: Framing, upgrade: Option<&str>) 
         let mut keys = trailer;
         keys.sort();
         keys.dedup();
-        text.push_str("Trailer: ");
-        text.push_str(&keys.join(","));
-        text.push_str("\r\n");
+        write_field(&mut text, "Trailer", keys.join(",").as_bytes());
     }
     write_headers(
         &mut text,
@@ -266,8 +262,8 @@ pub fn request_head(request: &Request, framing: Framing, upgrade: Option<&str>) 
             "Trailer",
         ],
     );
-    text.push_str("\r\n");
-    text.into_bytes()
+    text.extend_from_slice(b"\r\n");
+    text
 }
 
 /// Whether a response status carries a body, as Go's `bodyAllowedForStatus`.
@@ -294,9 +290,9 @@ pub struct ResponseHead {
     pub major: u8,
     pub minor: u8,
     pub status: u16,
-    /// The reason as sent; empty when the response had none.
-    pub reason: String,
-    pub headers: Vec<(String, String)>,
+    /// The reason as sent, in any encoding; empty when the response had none.
+    pub reason: Vec<u8>,
+    pub headers: Vec<(String, Vec<u8>)>,
 }
 
 /// Reads a response head. `None` before the first byte when the upstream closed cleanly.
@@ -313,23 +309,33 @@ pub async fn read_head<R: AsyncBufRead + Unpin>(
     }
     let mut line = Vec::new();
     read_line(reader, &mut line).await?;
-    let text = String::from_utf8(line.clone()).map_err(|_| invalid("malformed HTTP response"))?;
-    let text = text.trim_end_matches(['\r', '\n']);
-    let (version, status) = text
-        .split_once(' ')
-        .ok_or_else(|| invalid(format!("malformed HTTP response {text:?}")))?;
-    let (major, minor) = parse_version(version)
-        .ok_or_else(|| invalid(format!("malformed HTTP version {version:?}")))?;
-    let status = status.trim_start();
-    let code = status.split(' ').next().unwrap_or_default();
-    if code.len() != 3 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(invalid(format!("malformed HTTP status code {code:?}")));
+    let text = line.trim_ascii_end();
+    let malformed = || {
+        invalid(format!(
+            "malformed HTTP response \"{}\"",
+            text.escape_ascii()
+        ))
+    };
+    let space = text
+        .iter()
+        .position(|&byte| byte == b' ')
+        .ok_or_else(malformed)?;
+    let (version, status) = text.split_at(space);
+    let (major, minor) = std::str::from_utf8(version)
+        .ok()
+        .and_then(parse_version)
+        .ok_or_else(malformed)?;
+    let status = status.trim_ascii_start();
+    let end = status.iter().position(|&byte| byte == b' ');
+    let (code, reason) = status.split_at(end.unwrap_or(status.len()));
+    if code.len() != 3 || !code.iter().all(u8::is_ascii_digit) {
+        return Err(malformed());
     }
-    let status_code: u16 = code
-        .parse()
-        .map_err(|_| invalid(format!("malformed HTTP status code {code:?}")))?;
-    let reason = status[code.len()..].trim().to_string();
-    let mut headers: Vec<(String, String)> = Vec::new();
+    let status_code = code
+        .iter()
+        .fold(0, |code, digit| code * 10 + u16::from(digit - b'0'));
+    let reason = reason.trim_ascii().to_vec();
+    let mut headers: Vec<(String, Vec<u8>)> = Vec::new();
     let mut total = line.len();
     loop {
         let mut line = Vec::new();
@@ -338,9 +344,8 @@ pub async fn read_head<R: AsyncBufRead + Unpin>(
         if total > crate::http::head::MAX_HEADER_BYTES {
             return Err(invalid("response header too large"));
         }
-        let text = std::str::from_utf8(&line).map_err(|_| invalid("malformed MIME header"))?;
-        let text = text.strip_suffix('\n').unwrap_or(text);
-        let text = text.strip_suffix('\r').unwrap_or(text);
+        let text = line.strip_suffix(b"\n").unwrap_or(&line);
+        let text = text.strip_suffix(b"\r").unwrap_or(text);
         if text.is_empty() {
             break;
         }
@@ -363,23 +368,23 @@ pub fn plan_response(
     keep_alive: bool,
 ) -> Result<ResponsePlan, String> {
     let at_least_1_1 = (request.major, request.minor) >= (1, 1);
-    let te: Vec<&str> = head
+    let te: Vec<&[u8]> = head
         .headers
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("transfer-encoding"))
-        .map(|(_, value)| value.as_str())
+        .map(|(_, value)| value.as_slice())
         .collect();
     let chunked = match te.as_slice() {
         [] => false,
         _ if (head.major, head.minor) < (1, 1) => false,
-        [value] if value.eq_ignore_ascii_case("chunked") => true,
+        [value] if value.eq_ignore_ascii_case(b"chunked") => true,
         _ => return Err("unsupported transfer encoding".to_string()),
     };
     let length = content_length(
         head.headers
             .iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-            .map(|(_, value)| value.as_str()),
+            .map(|(_, value)| value.as_slice()),
     )?
     .filter(|_| !chunked);
     let status_allows_body = body_allowed(head.status);
@@ -464,8 +469,8 @@ pub fn response_head(
     let mut headers = head.headers.clone();
     remove_hop_by_hop(&mut headers);
     if keep_alive && !plan.close && (request.major, request.minor) == (1, 0) {
-        headers.push(("Connection".to_string(), "keep-alive".to_string()));
-        headers.push(("Proxy-Connection".to_string(), "keep-alive".to_string()));
+        headers.push(("Connection".to_string(), b"keep-alive".to_vec()));
+        headers.push(("Proxy-Connection".to_string(), b"keep-alive".to_vec()));
     }
     status_head(request, head, &framing, &headers)
 }
@@ -488,49 +493,47 @@ fn status_head(
     request: &Request,
     head: &ResponseHead,
     framing: &str,
-    headers: &[(String, String)],
+    headers: &[(String, Vec<u8>)],
 ) -> Vec<u8> {
-    let mut text = format!(
-        "HTTP/{}.{} {:03} {}\r\n{framing}",
-        request.major,
-        request.minor,
-        head.status,
-        status_text(head.status, &head.reason)
-    );
+    let version = (request.major, request.minor);
+    let mut text = format!("HTTP/{}.{} {:03} ", version.0, version.1, head.status).into_bytes();
+    text.extend_from_slice(&status_text(head.status, &head.reason));
+    text.extend_from_slice(b"\r\n");
+    text.extend_from_slice(framing.as_bytes());
     write_headers(
         &mut text,
         headers,
         &["Content-Length", "Transfer-Encoding", "Trailer"],
     );
-    text.push_str("\r\n");
-    text.into_bytes()
+    text.extend_from_slice(b"\r\n");
+    text
 }
 
-fn status_text(status: u16, reason: &str) -> String {
+fn status_text(status: u16, reason: &[u8]) -> Vec<u8> {
     if !reason.is_empty() {
-        return reason.to_string();
+        return reason.to_vec();
     }
     match crate::http1::reason(status) {
-        "" => format!("status code {status}"),
-        text => text.to_string(),
+        "" => format!("status code {status}").into_bytes(),
+        text => text.into(),
     }
 }
 
 /// Go's `removeHopByHopHeaders`.
-pub fn remove_hop_by_hop(headers: &mut Vec<(String, String)>) {
-    let mut named: Vec<String> = Vec::new();
+pub fn remove_hop_by_hop(headers: &mut Vec<(String, Vec<u8>)>) {
+    let mut named: Vec<Vec<u8>> = Vec::new();
     for (name, value) in headers.iter() {
         if !name.eq_ignore_ascii_case("connection") {
             continue;
         }
-        for token in value.split(',') {
-            let token = token.trim();
+        for token in value.split(|&byte| byte == b',') {
+            let token = token.trim_ascii();
             if !token.is_empty() {
                 named.push(token.to_ascii_lowercase());
             }
         }
     }
-    headers.retain(|(name, _)| !named.contains(&name.to_ascii_lowercase()));
+    headers.retain(|(name, _)| !named.contains(&name.to_ascii_lowercase().into_bytes()));
     headers.retain(|(name, _)| {
         !matches!(
             name.to_ascii_lowercase().as_str(),
@@ -547,8 +550,8 @@ pub fn remove_hop_by_hop(headers: &mut Vec<(String, String)>) {
 }
 
 /// Writes the fields of `headers` sorted by canonical name, skipping the names in `exclude`.
-fn write_headers(text: &mut String, headers: &[(String, String)], exclude: &[&str]) {
-    let mut fields: Vec<(String, Vec<&str>)> = Vec::new();
+fn write_headers(text: &mut Vec<u8>, headers: &[(String, Vec<u8>)], exclude: &[&str]) {
+    let mut fields: Vec<(String, Vec<&[u8]>)> = Vec::new();
     for (name, value) in headers {
         if !crate::http::wire::valid_header(name, value) {
             continue;
@@ -568,25 +571,17 @@ fn write_headers(text: &mut String, headers: &[(String, String)], exclude: &[&st
     fields.sort_by(|(left, _), (right, _)| left.cmp(right));
     for (name, values) in fields {
         for value in values {
-            text.push_str(&name);
-            text.push_str(": ");
-            text.push_str(&header_value(value));
-            text.push_str("\r\n");
+            write_field(text, &name, value);
         }
     }
 }
 
-/// A header value cannot start a line of its own; Go replaces newlines with spaces.
-fn header_value(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for character in value.chars() {
-        out.push(if character == '\r' || character == '\n' {
-            ' '
-        } else {
-            character
-        });
-    }
-    out.trim_matches([' ', '\t']).to_string()
+/// One field line. The values come from parsed heads, so none holds a line end.
+fn write_field(text: &mut Vec<u8>, name: &str, value: &[u8]) {
+    text.extend_from_slice(name.as_bytes());
+    text.extend_from_slice(b": ");
+    text.extend_from_slice(value);
+    text.extend_from_slice(b"\r\n");
 }
 
 /// Drops an IPv6 zone identifier, as Go's `removeZone`.
@@ -766,7 +761,7 @@ mod tests {
             minor: 1,
             headers: headers
                 .iter()
-                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .map(|(name, value)| (name.to_string(), value.as_bytes().to_vec()))
                 .collect(),
             host: String::new(),
         }
@@ -930,10 +925,10 @@ mod tests {
             major: 1,
             minor: 1,
             status,
-            reason: String::new(),
+            reason: Vec::new(),
             headers: headers
                 .iter()
-                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .map(|(name, value)| (name.to_string(), value.as_bytes().to_vec()))
                 .collect(),
         }
     }
@@ -1034,9 +1029,9 @@ mod tests {
 
     #[test]
     fn reason_phrases_come_from_the_head_or_go() {
-        assert_eq!(status_text(200, "Fine"), "Fine");
-        assert_eq!(status_text(404, ""), "Not Found");
-        assert_eq!(status_text(599, ""), "status code 599");
+        assert_eq!(status_text(200, b"Fine"), b"Fine");
+        assert_eq!(status_text(404, b""), b"Not Found");
+        assert_eq!(status_text(599, b""), b"status code 599");
     }
 
     #[test]
@@ -1054,7 +1049,7 @@ mod tests {
         let data = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX: y\r\n\r\nok".to_vec();
         let mut reader = BufReader::new(Cursor::new(data));
         let head = read_head(&mut reader).await.unwrap().unwrap();
-        assert_eq!((head.status, head.reason.as_str()), (200, "OK"));
+        assert_eq!((head.status, &head.reason[..]), (200, &b"OK"[..]));
         assert_eq!(
             head.headers,
             vec![

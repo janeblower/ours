@@ -829,7 +829,7 @@ impl Proxy {
             .header("connection")
             .unwrap_or_default()
             .to_ascii_lowercase();
-        let mut head = vec![(":status", status.as_str())];
+        let mut head = vec![(":status", status.as_bytes())];
         head.extend(
             response
                 .headers()
@@ -839,14 +839,14 @@ impl Proxy {
                     !HOP_BY_HOP.contains(&name.as_str())
                         && !connection.split(',').any(|listed| listed.trim() == name)
                 })
-                .map(|(name, value)| (name.as_str(), value.as_str())),
+                .map(|(name, value)| (name.as_str(), value.as_slice())),
         );
         let date = http_date(now);
         if !head
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("date"))
         {
-            head.push(("date", date.as_str()));
+            head.push(("date", date.as_bytes()));
         }
         timed(h3::respond_head(send, &head)).await?;
         let mut body = response.into_body();

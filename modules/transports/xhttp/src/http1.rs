@@ -20,8 +20,7 @@ pub enum Framing {
 /// none, whatever its head says. `close` is what a head without either means.
 pub fn framing(h: &Head, close: bool) -> io::Result<Framing> {
     let lengths = h.headers.get_all("content-length").iter();
-    let length = content_length(lengths.map(|value| value.to_str().unwrap_or("")))
-        .map_err(|error| bad(&error))?;
+    let length = content_length(lengths).map_err(|error| bad(&error))?;
     let mut words = h.first.split(' ');
     let version = words.next().filter(|word| word.starts_with("HTTP/"));
     let version = version.or(words.next_back());

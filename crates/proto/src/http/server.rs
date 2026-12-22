@@ -333,7 +333,7 @@ impl Server {
         let mut reader = BufReader::with_capacity(16 << 10, upstream_read);
         let upgrade = request
             .is_upgrade()
-            .then(|| request.header("upgrade").unwrap_or_default().to_string());
+            .then(|| request.header("upgrade").unwrap_or_default().to_vec());
         let head = crate::http::forward::request_head(request, framing, upgrade.as_deref());
         upstream_write.write_all(&head).await?;
         // The request body moves in its own task, so the response is read while it is written,
@@ -480,7 +480,7 @@ impl Server {
         if !authenticator.required() {
             return Some(None);
         }
-        let authorization = request.header("proxy-authorization")?;
+        let authorization = std::str::from_utf8(request.header("proxy-authorization")?).ok()?;
         let user = authenticator.check(authorization)?;
         Some(Some(Arc::from(user)))
     }

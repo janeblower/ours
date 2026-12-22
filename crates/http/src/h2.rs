@@ -55,7 +55,7 @@ impl Client {
         for (name, value) in &head.headers {
             let name = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|error| Error::Failed(format!("header {name}: {error}")))?;
-            let value = HeaderValue::from_str(value)
+            let value = HeaderValue::from_bytes(value.as_bytes())
                 .map_err(|error| Error::Failed(format!("header {name}: {error}")))?;
             if replaced.insert(name.clone()) {
                 map.remove(&name);
