@@ -291,7 +291,10 @@ Requests of the `adblock` module (without `revision`):
   403 is `Host`, `Origin`, or the `metrics` role outside metrics; 413 a body larger than 2 MiB;
   503 the queue or the number of connections is exhausted.
 - Limits: headers up to 16 KiB, a body up to 2 MiB, up to 32 simultaneous connections (beyond that
-  the answer is `503`), a queue of 16 requests, 15 seconds per request. Requests are executed one
+  the answer is `503`), a queue of 16 requests, 5 seconds to send a request (the check of a name
+  and password not counted, `408` after them) and 15 to take the answer. A client that shuts down
+  its sending side before the answer (`nc -N`) is taken to have gone, as Go's `net/http` takes it:
+  a request still in the queue is not run, and no answer is sent. Requests are executed one
   at a time, in the same loop as `SIGHUP` and `--watch`: applying from the API and reloading from
   disk never interleave. A group probe waits for the network outside this loop.
 

@@ -357,6 +357,9 @@ impl State {
         let body = ours_json::parse(&request.body)
             .map_err(|e| e.to_string())?
             .value;
+        if let Ok(source) = string(&body, "source") {
+            environment(source, &running.source)?;
+        }
         if route == "subscriptions/update" {
             // Downloads run in the background; a change reloads the configuration as it runs.
             let name = string(&body, "name").ok().filter(|name| !name.is_empty());
@@ -522,6 +525,7 @@ impl State {
                 let edited =
                     ours_native_config::replace_object(source, &origin, string(&body, "text")?)
                         .map_err(|e| e.located(source.as_bytes()))?;
+                environment(&edited, &running.source)?;
                 host.load(&edited)?;
                 Ok(obj([("source", text(edited))]))
             }
@@ -538,6 +542,7 @@ impl State {
                     "append" => draft_append(source, &path, value)?,
                     other => return Err(format!("unknown draft operation: {other}")),
                 };
+                environment(&edited, &running.source)?;
                 host.load(&edited)?;
                 Ok(obj([("source", text(edited))]))
             }
@@ -550,6 +555,7 @@ impl State {
                 };
                 let edited = ours_native_config::move_object(source, &moved, before.as_ref())
                     .map_err(|e| e.located(source.as_bytes()))?;
+                environment(&edited, &running.source)?;
                 host.load(&edited)?;
                 Ok(obj([("source", text(edited))]))
             }
@@ -574,6 +580,7 @@ impl State {
                 .source
                 .clone()
                 .unwrap_or_else(|| running.source.clone());
+            environment(&source, &running.source)?;
             let options = host.load(&source)?;
             self.apply(Running { options, source }, running, instance, host)
                 .await?;
@@ -850,6 +857,21 @@ fn draft_append(
         return draft_set(source, path, &format!("{whole}\n- {item}"));
     }
     draft_set(source, path, &format!("- {item}"))
+}
+
+/// Refuses a `source` that takes a variable of the environment the running configuration does
+/// not: what loads it shows the values, and the process may hold others' secrets.
+fn environment(source: &str, running: &str) -> Result<(), String> {
+    let known = ours_native_config::variables(running);
+    match ours_native_config::variables(source)
+        .into_iter()
+        .find(|name| !known.contains(name))
+    {
+        Some(name) => Err(format!(
+            "`${{{name}}}`: the Admin API takes only the variables the running configuration uses"
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Where the object the dashboard names `id` is written in `source`.
