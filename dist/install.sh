@@ -298,6 +298,8 @@ check_as_service() {
 	if [ "$seen" = 1 ]; then
 		# An entry without = would be a command to env. -s: by default xargs splits what is over
 		# 128 KiB between several runs.
+		# ENV and PS4 pass, a configuration may use them: only an interactive or tracing shell
+		# reads them, and SHELLOPTS, which could make one trace, does not pass.
 		# shellcheck disable=SC2016 # expanded by the inner shell
 		xargs -0 -s 1000000 sh -c '
 			bin=$1 conf=$2
@@ -306,7 +308,7 @@ check_as_service() {
 				shift
 				case $var in [A-Za-z_]*=*) ;; *) continue ;; esac
 				case ${var%%=*} in
-				*[!A-Za-z0-9_]* | LD_* | GLIBC_TUNABLES | GCONV_PATH | PATH | IFS | ENV | BASH_ENV | SHELLOPTS | BASHOPTS | PS4) ;;
+				*[!A-Za-z0-9_]* | LD_* | GLIBC_TUNABLES | GCONV_PATH | PATH | IFS | BASH_ENV | SHELLOPTS | BASHOPTS) ;;
 				*) set -- "$@" "$var" ;;
 				esac
 			done

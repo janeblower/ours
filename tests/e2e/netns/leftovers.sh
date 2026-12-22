@@ -351,10 +351,12 @@ EOF
 printf '#!/bin/sh\n: >"%s"\n' "$work/evil-ran" >"$work/evil"
 chmod 755 "$work/evil"
 # seen: how often the binary was checked, with how many of the service's variables, how many for
-# the loader or a shell, and whether what the environment named as a command ran.
+# the loader or a shell, how many that only an interactive or tracing shell reads, and whether what
+# the environment named as a command ran.
 seen() {
 	echo "$(grep -c '^RUN$' "$work/seen") $(grep -c '^OURS_E2E_BIG' "$work/seen")" \
-		"$(grep -cE '^(LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|BASH_ENV|ENV)=|^PATH=/evil' "$work/seen")" \
+		"$(grep -cE '^(LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|BASH_ENV|SHELLOPTS)=|^PATH=/evil' "$work/seen")" \
+		"$(grep -cFx -e "ENV=$work/evil" -e "PS4=\$($work/evil)" "$work/seen")" \
 		"$([ -e "$work/evil-ran" ] && echo ran || echo clean)"
 	rm -f "$work/seen" "$work/evil-ran"
 }
@@ -370,26 +372,26 @@ for shell in bash dash busybox; do
 	for tool in $tools; do ln -sf "$(command -v "$shell")" "$work/path/$tool"; done
 	# shellcheck disable=SC2086 # an entry a word
 	set -- LD_PRELOAD=/evil.so LD_AUDIT=/evil.so LD_LIBRARY_PATH=/evil PATH=/evil \
-		"BASH_ENV=$work/evil" "ENV=$work/evil" $big "$work/evil"
+		"BASH_ENV=$work/evil" "ENV=$work/evil" SHELLOPTS=xtrace "PS4=\$($work/evil)" $big "$work/evil"
 	echo 0 >"$work/mainpid"
 	stand_in "$work/other/ours" "$@"
 	run_installer --version v1 || cat "$work/install.log"
-	check "$shell: a process that only has the name is not the service" "2 0 0 clean" "$(seen)"
+	check "$shell: a process that only has the name is not the service" "2 0 0 0 clean" "$(seen)"
 	echo "$stand_in" >"$work/mainpid"
 	run_installer --version v1 || cat "$work/install.log"
-	check "$shell: nor is one that does not run the binary" "2 0 0 clean" "$(seen)"
+	check "$shell: nor is one that does not run the binary" "2 0 0 0 clean" "$(seen)"
 	kill "$stand_in"
 	stand_in "$work/bin/ours" "$@"
 	echo "$stand_in" >"$work/mainpid"
 	: >"$work/restarts"
 	run_installer --version v1 || cat "$work/install.log"
 	rm "$work/restarts"
-	check "$shell: nor one the service manager no longer names" "2 0 0 clean" "$(seen)"
+	check "$shell: nor one the service manager no longer names" "2 0 0 0 clean" "$(seen)"
 	kill "$stand_in"
 	stand_in "$work/bin/ours" "$@"
 	echo "$stand_in" >"$work/mainpid"
 	run_installer --version v1 || cat "$work/install.log"
-	check "$shell: the service's variables pass whole, but the loader's and a command" "2 400 0 clean" "$(seen)"
+	check "$shell: the service's variables pass whole, but the loader's and a command" "2 400 0 4 clean" "$(seen)"
 	kill "$stand_in"
 	for tool in $tools; do rm "$work/path/$tool"; done
 done
