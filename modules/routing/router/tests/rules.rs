@@ -354,6 +354,15 @@ fn errors_name_the_rule() {
             "parse rule[0]: invalid ip version: 5",
         ),
         (
+            r#"[{"type": "logical", "mode": "xor", "rules": [{"port_range": "80"}], "outbound": "a"}]"#,
+            "parse rule[0]: unknown logical mode: xor",
+        ),
+        (
+            r#"[{"type": "logical", "mode": "or", "rules": [{"port": 1},
+                {"type": "logical", "mode": "and", "rules": [{"port_range": "80"}]}], "outbound": "a"}]"#,
+            "parse rule[0]: sub rule[1]: sub rule[0]: port_range: bad port range: 80",
+        ),
+        (
             r#"[{"action": "sniff", "sniffer": "smtp"}]"#,
             "parse rule[0]: action: unknown sniffer: smtp",
         ),
@@ -535,6 +544,10 @@ fn the_conditions_a_host_cannot_back_are_named() {
         (
             r#"[{"network_is_constrained": true, "outbound": "a"}]"#,
             "parse rule[0]: network_is_constrained: the host does not report constrained networks",
+        ),
+        (
+            r#"[{"preferred_by": "wg", "network_interface_address": {"wifi": "192.0.2.0/24"}, "outbound": "a"}]"#,
+            "parse rule[0]: network_interface_address: not implemented yet",
         ),
         (
             r#"[{"interface_address": {"eth0": "192.0.2.0/24"}, "outbound": "a"}]"#,

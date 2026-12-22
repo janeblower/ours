@@ -12,8 +12,9 @@ use std::sync::LazyLock;
 
 use ours_api::{Module, Provide};
 use ours_kernel::{Instance, Modules, Runtime};
+use ours_testkit::transport::{echo, echo_accepted, echo_server, round_trip, udp_echo};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream};
 
 const PASSWORD: &str = "password";
 
@@ -110,40 +111,6 @@ fn text(name: &str) -> String {
             .join(name),
     )
     .unwrap()
-}
-
-async fn echo(listener: TcpListener) {
-    loop {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        ours_api::task::spawn(async move {
-            let mut buf = vec![0u8; 65536];
-            while let Ok(read) = stream.read(&mut buf).await {
-                if read == 0 || stream.write_all(&buf[..read]).await.is_err() {
-                    break;
-                }
-            }
-        });
-    }
-}
-
-async fn echo_server() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    ours_api::task::spawn(echo(listener));
-    address
-}
-
-async fn udp_echo_server() -> SocketAddr {
-    let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = target.local_addr().unwrap();
-    ours_api::task::spawn(async move {
-        let mut buf = [0u8; 65536];
-        loop {
-            let (read, from) = target.recv_from(&mut buf).await.unwrap();
-            target.send_to(&buf[..read], from).await.unwrap();
-        }
-    });
-    address
 }
 
 struct Pair {
@@ -247,23 +214,6 @@ impl Pair {
     }
 }
 
-async fn round_trip<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, size: usize) {
-    let data: Vec<u8> = (0..size as u32).map(|i| (i * 7 + i / 4093) as u8).collect();
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let (_, back) = tokio::join!(
-        async {
-            writer.write_all(&data).await.unwrap();
-            writer.flush().await.unwrap();
-        },
-        async {
-            let mut back = vec![0u8; data.len()];
-            reader.read_exact(&mut back).await.unwrap();
-            back
-        }
-    );
-    assert!(back == data, "echo differs");
-}
-
 /// Reads from a connection the server refused: it must end, not deliver anything.
 async fn refused(stream: &mut TcpStream) {
     let mut buf = [0u8; 1];
@@ -325,7 +275,7 @@ async fn tcp_gets_through() {
         (metadata.source, &metadata.destination, metadata.user()),
         (source, &destination, Some("alice"))
     );
-    ours_api::task::spawn(echo_stream(stream));
+    ours_api::task::spawn(echo(stream));
     round_trip(&mut client, 5).await;
     round_trip(&mut client, 3_000_000).await;
     client.shutdown().await.unwrap();
@@ -346,17 +296,11 @@ async fn a_half_closed_connection_carries_on() {
     pair.server.close(&pair._runtime).await;
 }
 
-async fn echo_stream(stream: Stream) {
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let _ = tokio::io::copy(&mut reader, &mut writer).await;
-    let _ = writer.shutdown().await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_domain_destination_gets_through() {
     let listener = TcpListener::bind("[::]:0").await.unwrap();
     let target = listener.local_addr().unwrap();
-    ours_api::task::spawn(echo(listener));
+    ours_api::task::spawn(echo_accepted(listener));
     let pair = pair().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (user, accepted) = tokio::join!(
@@ -382,7 +326,7 @@ async fn a_domain_destination_gets_through() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_gets_through() {
-    let target = udp_echo_server().await;
+    let target = udp_echo().await;
     let pair = pair().await;
     let options = native(
         &format!(
@@ -1095,7 +1039,7 @@ async fn a_multiplexed_client_gets_through() {
             let target = echo_server().await;
             let mut stream = pair.connect(target).await;
             round_trip(&mut stream, 256 * 1024).await;
-            let target = udp_echo_server().await;
+            let target = udp_echo().await;
             let options = native(&format!(r#"{{"outbounds": {{"proxy": {{"trojan": {{"server": "127.0.0.1:{}", "password": "{PASSWORD}", {client} "tls": {{"sni": "example.com", "insecure": true}}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#, pair.port), &REGISTRY);
             let dns = ours_api::DnsCell::new();
             let certificates = ours_mod_tls::Certificates::new(None).unwrap();
@@ -1173,7 +1117,7 @@ async fn transport_round_trip(kind: &str) {
         let mut stream = pair.connect(target).await;
         round_trip(&mut stream, 256 * 1024).await;
         stream.shutdown().await.unwrap();
-        let target = udp_echo_server().await;
+        let target = udp_echo().await;
         let options = native(&format!(r#"{{"outbounds": {{"proxy": {{"trojan": {{"server": "127.0.0.1:{}", "password": "{PASSWORD}", {transport} "tls": {{"sni": "example.com", "insecure": true}}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#, pair.port), &REGISTRY);
         let dns = ours_api::DnsCell::new();
         let certificates = ours_mod_tls::Certificates::new(None).unwrap();

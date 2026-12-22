@@ -12,7 +12,6 @@ use ours_tls_options::OutboundUTLSOptions;
 
 use crate::Io;
 use crate::frame::{invalid, sign_client_hello};
-use crate::v2::{HashRead, ShadowStream};
 use crate::v3::{HandshakeStream, VerifiedStream, chains};
 
 pub struct ShadowTlsOutbound {
@@ -86,17 +85,9 @@ impl ShadowTlsOutbound {
         let conn = crate::into_io(self.dialer.stream(&to_server).await?);
         match self.version {
             1 => connect_inner(&*self.tls, conn).await,
-            2 => {
-                let (conn, sum) = connect_inner(&*self.tls, HashRead::new(conn, &self.password))
-                    .await?
-                    .finish();
-                Ok(Box::new(ShadowStream::new(
-                    conn,
-                    Vec::new(),
-                    Vec::new(),
-                    Some(sum),
-                )))
-            }
+            2 => Ok(Box::new(
+                crate::v2::connect(&*self.tls, conn, &self.password).await?,
+            )),
             _ => {
                 let handshake =
                     connect_inner(&*self.tls, HandshakeStream::new(conn, &self.password))

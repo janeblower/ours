@@ -10,8 +10,9 @@ use std::sync::LazyLock;
 
 use ours_api::Module;
 use ours_kernel::{Instance, Modules, Runtime};
+use ours_testkit::transport::{echo_server, udp_echo};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::TcpStream;
 
 /// The shadowsocks outbound as the module builds it.
 const REGISTRY_OUTBOUND: ours_api::module::OutboundFactory =
@@ -70,35 +71,6 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     out
-}
-
-/// Echoes everything, over TCP or UDP.
-async fn tcp_echo() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    ours_api::task::spawn(async move {
-        loop {
-            let (stream, _) = listener.accept().await.unwrap();
-            ours_api::task::spawn(async move {
-                let (mut reader, mut writer) = stream.into_split();
-                let _ = tokio::io::copy(&mut reader, &mut writer).await;
-            });
-        }
-    });
-    address
-}
-
-async fn udp_echo() -> SocketAddr {
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = socket.local_addr().unwrap();
-    ours_api::task::spawn(async move {
-        let mut buf = [0u8; 65536];
-        loop {
-            let (read, from) = socket.recv_from(&mut buf).await.unwrap();
-            let _ = socket.send_to(&buf[..read], from).await;
-        }
-    });
-    address
 }
 
 /// A server instance with the inbound, the client configuration that reaches it, and the outbound
@@ -186,25 +158,17 @@ impl Pair {
 /// A round trip of several sizes on one connection: each write is echoed before the next, so the
 /// connection stays open across them.
 async fn round_trip<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) {
-    for size in [1usize, 5, 1500, 70_000] {
-        let data: Vec<u8> = (0..size as u32).map(|i| (i * 7 + i / 4093) as u8).collect();
-        let echoed = async {
-            stream.write_all(&data).await.unwrap();
-            stream.flush().await.unwrap();
-            let mut back = vec![0u8; data.len()];
-            stream.read_exact(&mut back).await.unwrap();
-            back
-        };
-        let back = tokio::time::timeout(Duration::from_secs(10), echoed)
+    for size in [1, 5, 1500, 70_000] {
+        let echoed = ours_testkit::transport::round_trip(stream, size);
+        tokio::time::timeout(Duration::from_secs(10), echoed)
             .await
             .unwrap_or_else(|_| panic!("no echo at {size}"));
-        assert!(back == data, "echo differs at {size}");
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tcp_gets_through_for_every_method() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     for (method, password) in cases() {
         let pair = pair(method, &password, "").await;
         let mut stream = pair.connect_stream(target).await;
@@ -262,7 +226,7 @@ async fn udp_gets_through_for_every_method() {
 /// the server seals the session with that user's PSK. Only a route for `alice` gets through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_multi_user_server_names_its_user() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     let server_psk = base64_16();
     let user_psk = base64(&[9u8; 16]);
     let port = ours_testkit::free_port();
@@ -304,7 +268,7 @@ async fn a_multi_user_server_names_its_user() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wrong_password_does_not_get_through() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     for (method, password) in [
         ("2022-blake3-aes-128-gcm", base64_16()),
         ("aes-256-gcm", "test-password".to_string()),
@@ -457,7 +421,7 @@ async fn a_udp_detour_to_the_inbound_gets_through() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replayed_request_is_refused() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     let method = "2022-blake3-aes-128-gcm";
     let password = base64_16();
     let port = ours_testkit::free_port();
@@ -514,7 +478,7 @@ async fn a_replayed_request_is_refused() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tcp_carries_a_large_body() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     for (method, password) in [
         ("2022-blake3-aes-128-gcm", base64_16()),
         ("aes-256-gcm", "test-password".to_string()),
@@ -548,7 +512,7 @@ async fn tcp_carries_a_large_body() {
 /// server reacts would tell a prober what it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn garbage_of_any_length_is_closed_at_the_deadline() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     for (method, password) in [
         ("2022-blake3-aes-128-gcm", base64_16()),
         ("2022-blake3-aes-256-gcm", base64_32()),
@@ -722,7 +686,7 @@ async fn shadowsocks_server_does_not_reuse_target_resolution() {
 }
 
 async fn tcp_and_udp_round_trip(pair: &Pair, label: &str) {
-    let (tcp, udp) = (tcp_echo().await, udp_echo().await);
+    let (tcp, udp) = (echo_server().await, udp_echo().await);
     let mut stream = pair.connect_stream(tcp).await;
     round_trip(&mut stream).await;
     let mut conn = pair.connect_packet(udp).await;
@@ -809,7 +773,7 @@ async fn udp_over_tcp_gets_through() {
 /// sing-mux does, and the client then has no session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn brutal_is_negotiated_over_the_session() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     let client = r#", "mux": {"h2mux": {"brutal": {"up_mbps": 100, "down_mbps": 100}}}"#;
     let available = std::fs::read_to_string("/proc/sys/net/ipv4/tcp_available_congestion_control")
         .unwrap_or_default();

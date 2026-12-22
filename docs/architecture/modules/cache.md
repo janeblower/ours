@@ -10,7 +10,7 @@ appends it to disk in the background, so a response never waits for the disk.
 |---|---|
 | Crate | `ours-mod-cache`, `modules/system/cache` |
 | Binary feature | the module is always in the list; `cache` → `ours-mod-cache/persistence` |
-| Crate features | `persistence` (`crc32fast`, `rustix`, `tracing`) |
+| Crate features | `persistence` (`ours-journal`, `rustix`, `tracing`) |
 
 ## `requires`
 

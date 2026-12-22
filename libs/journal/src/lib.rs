@@ -1,8 +1,9 @@
 //! State kept on disk as an append-only journal of checksummed records, and the encoding the
-//! records are written in.
+//! records are written in; and files that hold one download whole.
 
 pub mod codec;
 pub mod journal;
+pub mod saved;
 
 pub use codec::{Decoder, Encoder};
 pub use journal::{Journal, Kind};

@@ -209,6 +209,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   has expired no longer lets the client in for as long as it keeps resuming.
 - An XHTTP client reusing a connection reports a failed download leg as an error instead of dialing
   a new connection unnoticed.
+- ShadowTLS v2 outbound: a session ticket the handshake server sends right after the handshake is no
+  longer taken for data, which broke the connection now and then.
 - AnyTLS: with a v1 server, which sends no settings, a stream closed for writing ends after 3 s
   instead of the 60 s relay timeout.
 - DNS: the legacy mode blocks before asking the upstream; a UDP socket no answer comes on (a NAT
@@ -217,6 +219,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   starts handshakes towards a silent peer with nothing to send.
 - `ours client add` adds to an endpoint whose list of peers is empty and written inline (`peers: []`).
 - Adblock: a pause longer than a week is refused; a huge number of minutes overflowed.
+- UDP over VLESS, Trojan, sing-mux and UDP over TCP lets go of what it sent while more is queued: on
+  a saturated stream the send buffer grew with all the traffic past the queue's limit. An idle flow
+  gives back the memory a burst took instead of keeping it until it closes.
 - A group's prober is tried again after a failed start; a sticky group forgets only its oldest
   choice when full.
 - `ours client remove` and `add`, and the dashboard's edits, no longer break or refuse a list whose

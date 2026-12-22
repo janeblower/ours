@@ -10,7 +10,7 @@
 |---|---|
 | Крейт | `ours-mod-subscriptions`, `modules/config/subscriptions` |
 | Feature бинарника | `subscriptions` (модуль в списке, `runtime`); форматы `sub-links`, `sub-xray`, `sub-clash` |
-| Features крейта | `links`, `xray`, `clash` (`saphyr-parser`), `runtime` (`ours-tls-options`, `ours-http`, `ours-net-sys`, `tokio`, …), `cache` (`ours-journal`, `crc32fast`: сохранённые подписки; включает `cache` бинарника) |
+| Features крейта | `links`, `xray`, `clash` (`saphyr-parser`), `runtime` (`ours-tls-options`, `ours-http`, `ours-net-sys`, `tokio`, …), `cache` (`ours-journal`: сохранённые подписки; включает `cache` бинарника) |
 
 Крейт подключён к бинарнику безусловно (без default features), а `MODULE` попадает в список
 только с feature `subscriptions`.

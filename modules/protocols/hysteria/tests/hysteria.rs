@@ -2,7 +2,7 @@
 //! and a client instance whose outbound reaches it over QUIC, for TCP and UDP, under XPlus,
 //! with a wrong password refused.
 
-use ours_testkit::transport::{echo_server, round_trip};
+use ours_testkit::transport::{echo_server, round_trip, udp_echo};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use ours_api::Module;
 use ours_api::{Metadata, Network, Stream};
 use ours_kernel::{Instance, Modules, Runtime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream};
 
 static REGISTRY_LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
@@ -135,19 +135,6 @@ async fn a_wrong_password_gets_nothing() {
         Ok(n) => panic!("{n} bytes came back from a refused connection"),
     }
     pair.server.close(&pair.runtime).await;
-}
-
-async fn udp_echo() -> SocketAddr {
-    let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = target.local_addr().unwrap();
-    ours_api::task::spawn(async move {
-        let mut buf = [0u8; 65536];
-        loop {
-            let (read, from) = target.recv_from(&mut buf).await.unwrap();
-            target.send_to(&buf[..read], from).await.unwrap();
-        }
-    });
-    address
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
