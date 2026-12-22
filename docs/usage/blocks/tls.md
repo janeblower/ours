@@ -53,7 +53,7 @@ tls:
 `fingerprint`: `chrome` (the default; `chrome_psk`, `chrome_pq` and the other chrome variants give
 the same fingerprint), `firefox`, `edge`, `safari`, `ios`, `qq`, `random` (one of the modern
 browsers, chosen once per process), `randomized` (Chrome 133 or Chrome 131, chosen once per
-process). `chrome`, `firefox` and `randomized` offer `X25519MLKEM768`, which the REALITY server in
+process). `chrome`, `firefox`, `safari` and `randomized` offer `X25519MLKEM768`, which the REALITY server in
 Xray requires. `firefox` is Firefox 148, as in Xray (in sing-box it is Firefox 120 without the
 post-quantum group), with zlib, brotli and zstd certificate compression. `360` and `android` offer
 only TLS 1.2 and are rejected. With `utls` the client speaks only TLS 1.3: a `max_version` below
@@ -67,7 +67,7 @@ indistinguishable from a browser: after the ClientHello the behavior is ours, no
 - TLS 1.3 only. If the server picks 1.2, the client answers with a `protocol_version` alert.
 - No session resumption: every connection is a full handshake. `chrome_psk` and the other `psk`
   variants are aliases of `chrome`.
-- The browser versions are Chrome 133, Edge 85, Safari 16.0, iOS 14, QQ 11.1 and Firefox 148;
+- The browser versions are Chrome 133, Edge 85, Safari 26.3, iOS 14, QQ 11.1 and Firefox 148;
   most of them are already rare in traffic.
 - The `ws` and `httpupgrade` transports under `utls` send the `User-Agent` of the same browser and
   version; the other request headers and their order are not a browser's. A `User-Agent` in

@@ -5,8 +5,8 @@ use super::codec::Reader;
 use super::hello::{CLIENT_HELLO, Ext, GREASE};
 
 /// Hellos uTLS v1.8.7 built for `example.com`, three of each preset (`chrome_131` is its
-/// `HelloChrome_131`, one of the Chromes of `randomized`); Firefox 148's by Xray's uTLS
-/// (refraction-networking/utls v1.8.3-0.20260301010127-aa6edf4b11af).
+/// `HelloChrome_131`, one of the Chromes of `randomized`); Firefox 148's and Safari 26.3's by
+/// Xray's uTLS (refraction-networking/utls v1.8.3-0.20260301010127-aa6edf4b11af).
 const UTLS_HELLOS: &str = include_str!("testdata/utls-hellos.txt");
 
 /// The fixtures as (preset name, hello message).

@@ -51,7 +51,7 @@ tls:
 `fingerprint`: `chrome` (по умолчанию, также `chrome_psk`, `chrome_pq` и прочие варианты
 chrome — дают тот же отпечаток), `firefox`, `edge`, `safari`, `ios`, `qq`, `random` (один из
 современных браузеров, выбирается раз на процесс), `randomized` (Chrome 133 или Chrome 131,
-выбирается раз на процесс). `chrome`, `firefox` и `randomized` предлагают `X25519MLKEM768`, который
+выбирается раз на процесс). `chrome`, `firefox`, `safari` и `randomized` предлагают `X25519MLKEM768`, который
 требует сервер REALITY в Xray. `firefox` — Firefox 148, как в Xray (в sing-box — Firefox 120 без
 постквантовой группы), со сжатием сертификата zlib, brotli и zstd. `360` и `android` предлагают
 только TLS 1.2 и отвергаются. С `utls`
@@ -65,7 +65,7 @@ chrome — дают тот же отпечаток), `firefox`, `edge`, `safari`
 - Только TLS 1.3. Если сервер выбрал 1.2, клиент отвечает alert `protocol_version`.
 - Возобновления сессий нет: каждое соединение — полное рукопожатие. `chrome_psk` и другие варианты
   с `psk` — псевдонимы `chrome`.
-- Версии браузеров: Chrome 133, Edge 85, Safari 16.0, iOS 14, QQ 11.1 и Firefox 148; большинство
+- Версии браузеров: Chrome 133, Edge 85, Safari 26.3, iOS 14, QQ 11.1 и Firefox 148; большинство
   из них в трафике уже редкость.
 - Транспорты `ws` и `httpupgrade` под `utls` шлют `User-Agent` того же браузера той же версии;
   остальные заголовки запроса и их порядок не браузерные. `User-Agent` из `headers` главнее; без

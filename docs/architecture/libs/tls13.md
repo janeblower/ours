@@ -12,7 +12,7 @@ a client without a fingerprint) is rustls in `ours-mod-tls`.
 - `hello`, `presets` — a preset's ClientHello as uTLS builds it (metacubex/utls v1.8.7,
   as in sing-box 1.14.4): BoringSSL GREASE, Chrome's extension shuffling, padding, GREASE
   ECH; after a HelloRetryRequest — the same hello with one key share and a cookie. Presets: Chrome 133,
-  Firefox 148 (as in Xray's uTLS: the X25519 key is half of the hybrid one), Edge 85, Safari 16.0, iOS 14,
+  Firefox 148 (as in Xray's uTLS: the X25519 key is half of the hybrid one), Edge 85, Safari 26.3 (as in Xray's uTLS), iOS 14,
   QQ 11.1; `randomized` — Chrome 133 or 131, once per process (`preset`/`by_name`).
   360 7.5 and Android 11 OkHttp — TLS 1.2 only, which this client does not speak.
 - `handshake` — the client side of a full TLS 1.3 handshake (RFC 8446) with HRR; without PSK and
