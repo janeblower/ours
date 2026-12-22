@@ -61,8 +61,8 @@ Syntax: [the `mux` block](../../usage/blocks/mux.md).
   (`ours_api::mux::Route`) as ordinary connections; a stream to `_BrutalBwExchange` is the Brutal exchange;
   `MuxServer` for `ServerConfig` and trojan-go's smux server (`Sessions`).
 - `src/packet.rs` — UDP over a sing-mux stream: the length and the packet, with `packet_addr` also the address.
-- `src/cool.rs` — mux.cool frames (`Destination` over `ours_wire::cool`); the single session of
-  `v2ray-plugin` is the plugin's own (`shadowsocks`, `src/plugin/cool.rs`).
+- `cool` — mux.cool frames (`Destination` over `ours_wire::cool`), `ours_proto::cool` re-exported;
+  the single session of `v2ray-plugin` is the plugin's own (`shadowsocks`, `src/plugin/cool.rs`).
 - `src/xray.rs` — Xray's mux.cool client (`common/mux/client.go`): a connection takes sessions while
   fewer than `concurrency` are open and fewer than 128 have been in total; an empty one is closed after 16 s; a UDP packet
   larger than 8 KiB is dropped (Xray tears the whole connection down on it).

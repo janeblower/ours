@@ -60,8 +60,8 @@ feature `mux-*`), которые берут мультиплексоры чер�
   (`ours_api::mux::Route`) как обычные соединения; поток к `_BrutalBwExchange` — обмен Brutal;
   `MuxServer` для `ServerConfig` и сервер smux trojan-go (`Sessions`).
 - `src/packet.rs` — UDP поверх потока sing-mux: длина и пакет, с `packet_addr` ещё адрес.
-- `src/cool.rs` — кадры mux.cool (`Destination` поверх `ours_wire::cool`); одна сессия
-  `v2ray-plugin` — у самого плагина (`shadowsocks`, `src/plugin/cool.rs`).
+- `cool` — кадры mux.cool (`Destination` поверх `ours_wire::cool`), реэкспорт `ours_proto::cool`;
+  одна сессия `v2ray-plugin` — у самого плагина (`shadowsocks`, `src/plugin/cool.rs`).
 - `src/xray.rs` — клиент mux.cool Xray (`common/mux/client.go`): соединение берёт сессии, пока
   открытых меньше `concurrency` и всего было меньше 128; пустое закрывается через 16 с; UDP-пакет
   больше 8 КиБ отбрасывается (Xray рвёт на нём всё соединение).

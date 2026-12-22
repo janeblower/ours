@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
 use ours_api::Destination;
+use ours_proto::cool::frame_header;
 use ours_wire::cool::{
     self, NETWORK_TCP, OPTION_DATA, OPTION_ERROR, STATUS_END, STATUS_KEEP, STATUS_KEEP_ALIVE,
     STATUS_NEW,
@@ -17,26 +18,6 @@ pub(super) const DESTINATION: &str = cool::DESTINATION;
 
 /// Data a frame carries at most; Xray writes buffers of 8 KiB, any length up to 64 KiB reads.
 const MAX_DATA: usize = 16 * 1024;
-
-/// A frame's header, as its sender writes it: `open` names the network and address of a new
-/// session.
-fn frame_header(
-    out: &mut Vec<u8>,
-    session: u16,
-    status: u8,
-    option: u8,
-    open: Option<(u8, &Destination)>,
-) -> io::Result<()> {
-    let open = open.map(|(network, destination)| (network, destination.address()));
-    cool::put_header(
-        out,
-        session,
-        status,
-        option,
-        open.as_ref().map(|(network, address)| (*network, address)),
-    )
-    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "mux: domain too long"))
-}
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())

@@ -14,8 +14,9 @@ use ours_bufpool::{Buf, packet_buf};
 use ours_wire::addr::Variant;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use ours_proto::cool::Frame;
+
 use crate::conn::VlessStream;
-use crate::protocol::address_error;
 
 use ours_wire::cool::{
     NETWORK_TCP, NETWORK_UDP, OPTION_DATA, OPTION_ERROR, STATUS_END, STATUS_KEEP,
@@ -341,50 +342,6 @@ fn packet_address(data: &[u8]) -> io::Result<(Destination, usize)> {
         Destination::Socket(std::net::SocketAddr::new(ip, port)),
         offset + 2,
     ))
-}
-
-/// A mux.cool frame, owning its address so the session can change while it is handled.
-struct Frame {
-    session: u16,
-    status: u8,
-    option: u8,
-    open: Option<(u8, Destination)>,
-    data: Option<std::ops::Range<usize>>,
-    /// The whole frame.
-    len: usize,
-}
-
-impl Frame {
-    fn parse(data: &[u8]) -> io::Result<Option<Frame>> {
-        let frame = match ours_wire::cool::Frame::parse(data) {
-            Ok(Some(frame)) => frame,
-            Ok(None) => return Ok(None),
-            Err(ours_wire::cool::Error::Address(error)) => {
-                return Err(invalid(&address_error(error)));
-            }
-            Err(error) => return Err(invalid(&error.to_string())),
-        };
-        Ok(Some(Frame {
-            session: frame.session,
-            status: frame.status,
-            option: frame.option,
-            open: frame
-                .open
-                .map(|(network, address)| (network, Destination::from(address))),
-            data: frame.data,
-            len: frame.len,
-        }))
-    }
-
-    fn destination(&self) -> Option<Destination> {
-        self.open
-            .as_ref()
-            .map(|(_, destination)| destination.clone())
-    }
-
-    fn payload<'a>(&self, data: &'a [u8]) -> Option<&'a [u8]> {
-        self.data.clone().map(|range| &data[range])
-    }
 }
 
 fn to_buf(payload: &[u8]) -> Buf {

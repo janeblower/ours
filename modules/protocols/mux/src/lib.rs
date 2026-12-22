@@ -12,7 +12,7 @@ pub mod brutal;
 pub mod client;
 mod config;
 #[cfg(feature = "cool")]
-pub mod cool;
+pub use ours_proto::cool;
 #[cfg(feature = "h2mux")]
 mod h2mux;
 pub mod outbound;

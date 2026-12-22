@@ -19,6 +19,7 @@ ours-h2 = { workspace = true, optional = true }
 rand_core = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 ours-api.workspace = true
+ours-proto = { workspace = true, optional = true }
 ours-wire = { workspace = true, features = ["addr", "sing-mux"] }
 ours-json.workspace = true
 tokio.workspace = true
@@ -29,7 +30,7 @@ default = ["smux", "yamux", "h2mux", "cool", "brutal", "padding"]
 smux = ["ours-wire/smux"]
 yamux = ["ours-wire/yamux"]
 h2mux = ["dep:ours-h2"]
-cool = ["ours-wire/cool"]
+cool = ["ours-wire/cool", "dep:ours-proto", "ours-proto/cool"]
 brutal = ["dep:ours-net-sys"]
 padding = ["dep:getrandom", "dep:rand_core"]
 

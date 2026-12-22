@@ -40,6 +40,8 @@
 - `h2` — HTTP/2-туннель HTTP-транспортов: `transport-http`, `transport-grpc`,
   `transport-xhttp`;
 - `decoy` — ответ на чужое соединение: `trojan`, `vless`, `anytls`, `mtproto`;
+- `cool` — кадры mux.cool с `Destination`: `mux` (клиент Xray), `vless` (XUDP), `shadowsocks`
+  (`v2ray-plugin`);
 - `users` — списки пользователей у входов с пользователями.
 
 Плюс `app/ui` — Admin API и дашборд: [ui](ui.md). Он не в `crates/`, а в `app/`, потому что
