@@ -14,8 +14,8 @@
 #   - dist/openwrt/ours.init gives the service and `ours clean` the variables of the env file as
 #     they are written, from a file only root can change; an update checks with them, neither
 #     drops variables set in the init script nor loses the script, changes nothing when it is
-#     refused, interrupted or out of space, and tells a service that fails from one that failed
-#     once.
+#     refused, interrupted or out of space, says so when it is half done, and tells a service
+#     that fails from one that failed once.
 # Needs nft, ip, socat, python3 and curl, the nft_tproxy, nf_tproxy_ipv4, nf_tproxy_ipv6,
 # nft_fib_inet modules and, for the WireGuard part, the wireguard module loaded.
 #
@@ -282,6 +282,16 @@ EOF
 chmod 755 "$work/path/systemctl"
 run_installer || cat "$work/install.log"
 check "a new configuration is its owner's only" 600 "$(stat -c %a "$work/etc/config.yaml")"
+# What comes from another file system is copied where mv cannot take it.
+# shellcheck disable=SC2016 # expanded by the stand-ins
+printf '#!/bin/sh\ncase $1 in *.new) exec /bin/mv "$@" ;; esac\nexit 1\n' >"$work/path/mv"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "$1" >"%s"\n' "$work/labelled" >"$work/path/restorecon"
+chmod 755 "$work/path/mv" "$work/path/restorecon"
+(umask 077 && run_installer) || cat "$work/install.log"
+check "a binary is anyone's to run whatever the umask, and labelled for its place" "755 $work/bin/ours.new" \
+	"$(stat -c %a "$work/bin/ours") $(cat "$work/labelled")"
+rm "$work/path/mv" "$work/path/restorecon"
 printf '#!/bin/sh\necho old\n' >"$work/bin/ours"
 echo "nonsense: [" >"$work/etc/config.yaml"
 run_installer && status=0 || status=$?
@@ -610,6 +620,11 @@ for full in "$work/etc" /etc/init.d; do
 	umount "$full"
 	rm -r "$work/full"
 done
+mount --bind /etc/init.d/ours /etc/init.d/ours
+wrt_installer --force && status=0 || status=$?
+check "a script that cannot be replaced: the binary is, and it is said" "1 new same 0 1" \
+	"$status $("$work/bin/ours" version) $(cmp -s /etc/init.d/ours "$work/script" && echo same) $(find /etc/init.d -name '*.new' | wc -l) $(grep -c 'half done.*Run the installer again' "$work/install.log" || true)"
+umount /etc/init.d/ours
 wrt_installer --force || cat "$work/install.log"
 echo 1 >"$work/mainpid"
 echo fallen >"$work/next"

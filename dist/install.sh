@@ -227,7 +227,9 @@ if [ -e "$CONF" ] && ! check_as_service "$tmp/$ASSET"; then
 	echo "warning: installing a binary that rejects $CONF (--force)" >&2
 fi
 # A running binary cannot be overwritten in place (ETXTBSY); rename replaces it.
-mv "$tmp/$ASSET" "$BIN.new" 2>/dev/null || cp "$tmp/$ASSET" "$BIN.new"
+mv "$tmp/$ASSET" "$BIN.new" 2>/dev/null || cp -p "$tmp/$ASSET" "$BIN.new"
+# SELinux keeps the label of /tmp on what is moved from there, and would not run it as a service.
+restorecon "$BIN.new" 2>/dev/null || true
 
 # The configuration will hold passwords and keys: readable by root only.
 umask 077
@@ -313,7 +315,11 @@ replace() {
 	trap '' HUP INT PIPE TERM
 	mv "$BIN.new" "$BIN"
 	new=''
-	if [ "$SERVICE" = y ]; then mv "$UNIT.new" "$UNIT"; fi
+	[ "$SERVICE" = y ] || return 0
+	mv "$UNIT.new" "$UNIT" || {
+		rm -f "$UNIT.new"
+		die "the update is half done: $BIN is replaced, $UNIT is not, and the service was not restarted. Run the installer again to finish it, once $UNIT can be replaced"
+	}
 }
 
 # reads_env: whether there is an env file and the init script of the service reads it.
