@@ -775,23 +775,17 @@ fn changes(args: &Args) -> Result<Option<tokio::sync::mpsc::Receiver<()>>, Strin
     let directories = directories.collect::<Result<Vec<_>, _>>()?;
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     // One task per path, each reporting only that something changed: the reload reads them all.
-    for path in files {
-        let mut watcher = ours_net_sys::watch::Watcher::new(&path)
-            .map_err(|error| format!("watch {}: {error}", path.display()))?;
-        let sender = sender.clone();
-        ours_api::task::spawn(async move {
-            while watcher.changed().await.is_ok() {
-                if sender.send(()).await.is_err() {
-                    return;
-                }
-            }
-        });
-    }
-    for path in directories {
-        let mut watcher = ours_net_sys::watch::Watcher::directory_matching(&path, |name| {
+    let files = files
+        .into_iter()
+        .map(|path| (ours_net_sys::watch::Watcher::new(&path), path));
+    let directories = directories.into_iter().map(|path| {
+        let watcher = ours_net_sys::watch::Watcher::directory_matching(&path, |name| {
             ours_native_config::is_native_path(Path::new(name))
-        })
-        .map_err(|error| format!("watch {}: {error}", path.display()))?;
+        });
+        (watcher, path)
+    });
+    for (watcher, path) in files.chain(directories) {
+        let mut watcher = watcher.map_err(|error| format!("watch {}: {error}", path.display()))?;
         let sender = sender.clone();
         ours_api::task::spawn(async move {
             while watcher.changed().await.is_ok() {
