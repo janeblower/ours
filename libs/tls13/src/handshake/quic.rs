@@ -12,6 +12,7 @@ use crate::hello::Ext::*;
 use crate::hello::{Hello, Preset};
 use crate::kx::{SECP256R1, SECP384R1, X25519, X25519MLKEM768};
 use crate::schedule::Suite;
+use zeroize::Zeroizing;
 
 const INTERNAL_ERROR: u8 = 80;
 
@@ -145,8 +146,8 @@ impl std::fmt::Display for Error {
 #[derive(Clone)]
 pub struct Secrets {
     pub suite: Suite,
-    pub client: Vec<u8>,
-    pub server: Vec<u8>,
+    pub client: Zeroizing<Vec<u8>>,
+    pub server: Zeroizing<Vec<u8>>,
 }
 
 /// What QUIC protects packets with in one direction (RFC 9001, section 5.1).
@@ -167,12 +168,18 @@ impl Secrets {
         let initial = suite.hash.extract(&SALT, client_dst_cid);
         Secrets {
             suite,
-            client: suite
-                .hash
-                .expand_label(&initial, "client in", &[], suite.hash.len()),
-            server: suite
-                .hash
-                .expand_label(&initial, "server in", &[], suite.hash.len()),
+            client: Zeroizing::new(suite.hash.expand_label(
+                &initial,
+                "client in",
+                &[],
+                suite.hash.len(),
+            )),
+            server: Zeroizing::new(suite.hash.expand_label(
+                &initial,
+                "server in",
+                &[],
+                suite.hash.len(),
+            )),
         }
     }
 
@@ -181,8 +188,8 @@ impl Secrets {
         let hash = self.suite.hash;
         Secrets {
             suite: self.suite,
-            client: hash.expand_label(&self.client, "quic ku", &[], hash.len()),
-            server: hash.expand_label(&self.server, "quic ku", &[], hash.len()),
+            client: Zeroizing::new(hash.expand_label(&self.client, "quic ku", &[], hash.len())),
+            server: Zeroizing::new(hash.expand_label(&self.server, "quic ku", &[], hash.len())),
         }
     }
 

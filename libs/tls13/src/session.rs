@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use super::codec::{Reader, Truncated};
 use super::lock;
 use super::schedule::Suite;
+use zeroize::Zeroizing;
 
 /// Tickets kept per server and servers kept; past them the oldest go.
 const PER_SERVER: usize = 4;
@@ -18,7 +19,7 @@ const MAX_LIFETIME: Duration = Duration::from_secs(7 * 24 * 3600);
 /// A ticket and the resumption secret it stands for.
 pub(crate) struct Ticket {
     pub suite: Suite,
-    pub psk: Vec<u8>,
+    pub psk: Zeroizing<Vec<u8>>,
     pub identity: Vec<u8>,
     age_add: u32,
     received: Instant,
@@ -76,7 +77,7 @@ pub(crate) struct Resumption {
     pub server: String,
     pub suite: Suite,
     /// `resumption_master_secret`.
-    pub secret: Vec<u8>,
+    pub secret: Zeroizing<Vec<u8>>,
 }
 
 impl Resumption {
@@ -92,7 +93,7 @@ impl Resumption {
             return Ok(());
         }
         let hash = self.suite.hash;
-        let psk = hash.expand_label(&self.secret, "resumption", nonce, hash.len());
+        let psk = Zeroizing::new(hash.expand_label(&self.secret, "resumption", nonce, hash.len()));
         self.sessions.put(
             &self.server,
             Ticket {
@@ -129,7 +130,7 @@ mod tests {
             sessions: Arc::clone(&sessions),
             server: "example.com".into(),
             suite: Suite::by_id(0x1301).unwrap(),
-            secret: vec![3; 32],
+            secret: Zeroizing::new(vec![3; 32]),
         };
         for n in 0..=PER_SERVER as u8 {
             resumption.ticket(&ticket(3600, &[n])).unwrap();

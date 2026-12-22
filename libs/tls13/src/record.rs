@@ -144,8 +144,9 @@ impl Keys {
     pub fn derives(&self, secret: &[u8]) -> bool {
         // The IV first: one expansion for each secret that is not this one.
         let hash = self.suite.hash;
-        hash.expand_label(secret, "iv", &[], 12) == self.iv
-            && hash.expand_label(secret, "key", &[], self.suite.aead.key_len()) == *self.raw_key()
+        let derive =
+            |label, len| zeroize::Zeroizing::new(hash.expand_label(secret, label, &[], len));
+        *derive("iv", 12) == self.iv && *derive("key", self.suite.aead.key_len()) == *self.raw_key()
     }
 
     fn nonce(&self) -> Nonce {

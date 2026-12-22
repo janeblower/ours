@@ -638,8 +638,8 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
     let hash = suite.hash;
     let (handshake_secret, client_secret, server_secret) =
         handshake_secrets(hash, None, &shared, &transcript.current());
-    let mut handshake_write = Keys::new(suite, server_secret.clone());
-    let mut read = Keys::new(suite, client_secret.clone());
+    let mut handshake_write = Keys::new(suite, server_secret.to_vec());
+    let mut read = Keys::new(suite, client_secret.to_vec());
 
     let encrypted_extensions = handshake(8, |w| w.u16(0));
     let key = reality::server_key();
@@ -698,7 +698,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
     let server_finished = transcript.current();
     let (_, client_application, server_application) =
         application_secrets(hash, &handshake_secret, &server_finished);
-    let mut write = Keys::new(suite, server_application);
+    let mut write = Keys::new(suite, server_application.to_vec());
     if let Some(length) = site.ticket {
         // Go's stand-in for the site's ticket, sent once its keys are the application ones: an
         // empty record of application data.
@@ -722,7 +722,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
     )
     .await?;
     let done = Done {
-        read: Keys::new(suite, client_application),
+        read: Keys::new(suite, client_application.to_vec()),
         write,
         alpn: None,
         max_plaintext: MAX_PLAINTEXT,
