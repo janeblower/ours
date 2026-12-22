@@ -25,14 +25,13 @@ const ENODEV: i32 = 19;
 const EADDRNOTAVAIL: i32 = 99;
 
 fn transact(message: Message) -> io::Result<()> {
-    crate::request::transact(message)
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::PermissionDenied => io::Error::new(
-                error.kind(),
-                format!("{error}; changing interfaces requires CAP_NET_ADMIN"),
-            ),
-            _ => error,
-        })
+    crate::request::transact(message).map_err(|error| match error.kind() {
+        io::ErrorKind::PermissionDenied => io::Error::new(
+            error.kind(),
+            format!("{error}; changing interfaces requires CAP_NET_ADMIN"),
+        ),
+        _ => error,
+    })
 }
 
 fn exists(error: &io::Error) -> bool {
