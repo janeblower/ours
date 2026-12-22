@@ -36,6 +36,7 @@ ours generate rand <length> [--base64 | --hex]
 ours generate reality-keypair
 ours generate mldsa65-keypair
 ours generate wg-keypair
+ours generate tls-keypair <server_name> [--months N]
 ours generate password-hash
 
   password-hash reads the password twice without echo at a terminal, otherwise the first line
