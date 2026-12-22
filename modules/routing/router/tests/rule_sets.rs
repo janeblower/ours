@@ -593,6 +593,29 @@ fn conditions_a_rule_set_cannot_have_are_named_in_either_format() {
 }
 
 #[test]
+fn a_name_in_capitals_matches_and_an_empty_one_is_refused() {
+    let sets = [set(
+        "s",
+        &[r#"{"domain": "WWW.Example.com", "domain_suffix": "Example.ORG"}"#],
+    )];
+    for name in ["www.example.com", "a.example.org"] {
+        assert!(
+            matches(&sets, r#""rule_set": "s""#, &connection(name)),
+            "{name}"
+        );
+    }
+    for name in ["domain", "domain_suffix"] {
+        let sets = format!("[{}]", set("s", &[&format!(r#"{{"{name}": ["a", ""]}}"#)]));
+        assert_eq!(
+            compile(&sets, "[]").err(),
+            Some(format!(
+                "parse rule_set.rules.[0]: {name}: empty item is not allowed"
+            ))
+        );
+    }
+}
+
+#[test]
 fn errors_in_logical_rules_name_the_sub_rule() {
     let error = |rule: &str| {
         compile(&format!("[{}]", set("s", &[rule])), "[]")
@@ -602,6 +625,10 @@ fn errors_in_logical_rules_name_the_sub_rule() {
     assert_eq!(
         error(r#"{"type": "logical", "mode": "xor", "rules": [{"port_range": "80"}]}"#),
         "parse rule_set.rules.[0]: unknown logical mode: xor"
+    );
+    assert_eq!(
+        error(r#"{"type": "logical", "mode": "or", "rules": [{"port": 1}, {"invert": true}]}"#),
+        "parse rule_set.rules.[0]: missing conditions"
     );
     assert_eq!(
         error(
