@@ -14,6 +14,22 @@ impl QuicTls for Certificates {
         server_name: &str,
         alpn: &[&str],
     ) -> Result<ClientTls, String> {
+        let client = Client::new(options, server_name, &self)?;
+        match client.quic_go(alpn)? {
+            Some((config, sni, server_name)) => Ok(ClientTls::go(config, sni, &server_name)),
+            None => {
+                let (config, server_name) = client.quic(alpn)?;
+                Ok(ClientTls::rustls(config, &server_name))
+            }
+        }
+    }
+
+    fn client_early(
+        self: Arc<Self>,
+        options: &OutboundTLSOptions,
+        server_name: &str,
+        alpn: &[&str],
+    ) -> Result<ClientTls, String> {
         let (config, server_name) = Client::new(options, server_name, &self)?.quic(alpn)?;
         Ok(ClientTls::rustls(config, &server_name))
     }

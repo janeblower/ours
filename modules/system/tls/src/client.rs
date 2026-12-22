@@ -176,6 +176,8 @@ struct ChromeQuic {
     verifier: Arc<ServerVerifier>,
     identity: Option<Arc<CertifiedKey>>,
     alpn: Vec<Vec<u8>>,
+    /// Whether the options leave the hello alone: Go's has curves and suites of its own.
+    plain: bool,
 }
 
 impl Client {
@@ -418,6 +420,7 @@ impl Client {
             verifier: Arc::clone(&verifier),
             identity: certified,
             alpn: alpn.clone(),
+            plain: options.cipher_suites.is_empty() && options.curve_preferences.is_empty(),
         };
         let versions = crate::versions(&options.min_version, &options.max_version)?;
         let builder = ClientConfig::builder_with_details(
@@ -489,6 +492,26 @@ impl Client {
         &self,
         alpn: &[&str],
     ) -> Result<(Arc<tls13::Config>, bool, ServerName<'static>), String> {
+        self.quic_own(alpn, false)
+    }
+
+    /// As `quic_chrome`, with the hello quic-go sends; `None` where the options name cipher
+    /// suites or curves, which Go's hello would not show.
+    pub fn quic_go(
+        &self,
+        alpn: &[&str],
+    ) -> Result<Option<(Arc<tls13::Config>, bool, ServerName<'static>)>, String> {
+        match self.chrome_quic.as_ref().is_some_and(|own| own.plain) {
+            true => self.quic_own(alpn, true).map(Some),
+            false => self.quic(alpn).map(|_| None),
+        }
+    }
+
+    fn quic_own(
+        &self,
+        alpn: &[&str],
+        go: bool,
+    ) -> Result<(Arc<tls13::Config>, bool, ServerName<'static>), String> {
         let (_, server_name) = self.quic(alpn)?;
         let chrome = self
             .chrome_quic
@@ -502,7 +525,10 @@ impl Client {
             false => chrome.alpn.clone(),
         };
         let config = tls13::Config {
-            preset: &tls13::quic::CHROME,
+            preset: match go {
+                true => &tls13::quic::GO,
+                false => &tls13::quic::CHROME,
+            },
             alpn,
             verifier: Arc::clone(&chrome.verifier),
             identity: chrome.identity.clone(),

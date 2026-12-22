@@ -173,7 +173,7 @@ impl Hysteria2Outbound {
             .map_err(io::Error::other)?,
         };
         let (endpoint, config) = match &self.tls {
-            Tls::Rustls(config) => (ours_quic::EndpointConfig::default(), config.clone()),
+            Tls::Rustls(config) => (ours_quic::go::endpoint_config(false), config.clone()),
             Tls::Chrome { ipv4, ipv6 } => {
                 let config = if dialed.remote.ip().to_canonical().is_ipv6() {
                     ipv6

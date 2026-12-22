@@ -83,6 +83,9 @@ fn transport(
         ours_quic::congestion::CubicConfig::default(),
     ));
     ours_quic::transport(&mut config, options, budget)?;
+    // The reference's windows are fixed: its transport parameters give them whole.
+    config.initial_stream_receive_window(None);
+    config.initial_receive_window(None);
     Ok(Arc::new(config))
 }
 

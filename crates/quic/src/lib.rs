@@ -8,6 +8,7 @@
 pub const CONNECTIONS_PER_THREAD: usize = 2;
 
 pub mod chrome;
+pub mod go;
 pub mod pool;
 pub mod server;
 pub mod socket;

@@ -97,7 +97,7 @@ holds for the legacy AEAD methods. The code is `modules/protocols/shadowsocks/sr
 | `hysteria2` outbound | a Chrome-like handshake (`ChromeParrot`): datagrams after the handshake | **different**: our first 1-RTT packet is quinn's PMTUD probe (~1350 bytes), the reference's is a short ACK; Initial and Handshake match | `crates/quic/src/chrome.rs`, the quinn fork | rarely needed |
 | `hysteria2` inbound and outbound | `bbr_profile`: accounting for losses during ramp-up, ACK aggregation, protection against overestimation | **no**: quinn's BBR has none of these knobs; the gains and the ramp-up length are as in the reference | `libs/quinn-ext/src/congestion.rs` | — |
 | `hysteria2` inbound | `masquerade: {type: file}`: several `Range` ranges, `If-None-Match`/`If-Match`/`If-Range`, types from `/etc/mime.types` | **no**: several ranges — the whole file, the type — Go's built-in table and signatures | `modules/protocols/hysteria2/src/masquerade.rs` | — |
-| `hysteria2` inbound | the server's HTTP/3: SETTINGS, `date` and `content-length` in masquerade answers — as in quic-go | **different**: the QUIC transport parameters and the QPACK encoding are quinn's and our own, not quic-go's: a probe reading them will tell the server apart | `libs/quinn-ext/src/h3.rs`, `modules/protocols/hysteria2/src/masquerade.rs` | — |
+| `hysteria2` inbound | the server's HTTP/3: SETTINGS, `date` and `content-length` in masquerade answers — as in quic-go | **different**: the QPACK encoding is our own, not quic-go's: a probe reading it will tell the server apart. The transport parameters are quic-go's, see [QUIC](#quic) | `libs/quinn-ext/src/h3.rs`, `modules/protocols/hysteria2/src/masquerade.rs` | — |
 | `hysteria2` inbound | `masquerade: {type: proxy}` over HTTP/2 to an `https` site | **no**: always HTTP/1.1 | `modules/protocols/hysteria2/src/masquerade.rs` | — |
 | `shadowtls` inbound | v1/v2 with TLS 1.3 on the handshake server | **no** (as in the reference) | `modules/protocols/shadowtls/src/inbound.rs` | — |
 | `direct` outbound | `override_address`, `override_port` | **no** (removed in the reference too) | `crates/config/src/options/direct.rs` | junk: there is `do: options` |
@@ -124,9 +124,34 @@ holds for the legacy AEAD methods. The code is `modules/protocols/shadowsocks/sr
 
 ## QUIC
 
-Hysteria, TUIC, and Hysteria2 run on quinn in ours and on quic-go in sing-box. Standard
-quinn connections use rustls. ChromeParrot is available for the Hysteria2 client and
-can be disabled with `disable_chrome_parrot`.
+Hysteria, TUIC, Hysteria2, DNS over QUIC and HTTP/3 and XHTTP over HTTP/3 run on quinn in
+ours and on quic-go in sing-box and Xray. On the wire they look like quic-go v0.61 of
+sing-box 1.14.4 (`crates/quic/src/go.rs`, the quinn fork's `TransportConfig::quic_go`):
+
+- a client's hello is Go 1.26's `crypto/tls` hello over QUIC, byte for byte past its random
+  parts (`ours_tls13::quic::GO`); the Hysteria2 client's ChromeParrot keeps Chrome's
+  (`disable_chrome_parrot` switches to Go's);
+- the transport parameters go in quic-go's order with its reserved parameter first, its
+  `max_ack_delay`, `max_udp_payload_size`, `active_connection_id_limit` and datagram size, and
+  the windows quic-go starts with: 2 and 3 MiB (TUIC, DNS, XHTTP), the whole 8 and 20 MiB of
+  Hysteria and Hysteria2, a window of the `quic` options from the start;
+- a client's connection IDs are empty and its first destination ID 8–20 random bytes, a
+  server's are 4 bytes;
+- the handshake datagrams are 1280 bytes, the padding after the ACK in the Initial packet,
+  the ClientHello's server name cut in half and its second half sent last, packet numbers of
+  two bytes from 0, ACKs of Initial and Handshake packets without a delay; a server sends its
+  first connection IDs with its Handshake packets, and both sides acknowledge the first 1-RTT
+  packet at once.
+
+`crates/quic/tests/quic_go.rs` checks the first flights of both sides against those of
+sing-box's tuic outbound and inbound taken off the loopback.
+
+| What | Ours | Verdict |
+|---|---|---|
+| The server's ServerHello | **different**: rustls puts `key_share` ahead of `supported_versions`, Go after it | — (rustls has no knob for the order; the same in every TLS inbound) |
+| Stream limits in the transport parameters | **different**: the reference allows 2^60 streams to the server (TUIC: both kinds, Hysteria and Hysteria2: bidirectional) and unidirectional ones to the TUIC client; we allow 1024 | — quinn keeps state for every stream a peer may open |
+| TUIC with `zero_rtt_handshake`; `tls.cipher_suites` or `tls.curve_preferences` set | **different**: rustls' hello, which can carry early data and shows those options | — |
+| A server asking by HelloRetryRequest for SecP256r1MLKEM768, SecP384r1MLKEM1024 or P-521, which Go's hello offers without a key share | **no**: the handshake fails | rarely needed: servers take one of the shares |
 
 ## Protocol blocks
 
