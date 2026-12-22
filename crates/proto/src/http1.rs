@@ -140,18 +140,22 @@ pub enum Refusal {
     Hijacked(Vec<u8>, String),
 }
 
-/// Go's `http.StatusText` for the statuses the transports answer with.
+/// Go's `http.StatusText` for the statuses the transports and the HTTP inbound answer with.
 pub fn reason(code: u16) -> &'static str {
     match code {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        407 => "Proxy Authentication Required",
         408 => "Request Timeout",
         409 => "Conflict",
         413 => "Request Entity Too Large",
         426 => "Upgrade Required",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
+        502 => "Bad Gateway",
         503 => "Service Unavailable",
         505 => "HTTP Version Not Supported",
         _ => "",

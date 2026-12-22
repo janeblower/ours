@@ -1683,6 +1683,7 @@ dependencies = [
 name = "ours-mod-transport-xhttp"
 version = "0.1.3"
 dependencies = [
+ "base64",
  "bytes",
  "getrandom 0.4.3",
  "http",

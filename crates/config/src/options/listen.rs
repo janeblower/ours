@@ -85,6 +85,27 @@ pub fn tcp_congestion(name: &str) -> Result<Option<String>, String> {
 }
 
 impl ListenOptions {
+    /// The address to listen on: every address of both families when none is written.
+    pub fn address(&self) -> std::result::Result<std::net::IpAddr, String> {
+        match &self.listen {
+            Some(addr) => addr
+                .0
+                .to_std()
+                .ok_or_else(|| "listen: invalid address".into()),
+            None => Ok(std::net::Ipv6Addr::UNSPECIFIED.into()),
+        }
+    }
+
+    /// The `udp.timeout` in nanoseconds, when one is set.
+    pub fn udp_timeout(&self) -> Option<u64> {
+        self.listener
+            .udp
+            .timeout
+            .0
+            .positive()
+            .map(|timeout| timeout.as_nanos() as u64)
+    }
+
     /// What the listening socket is bound with; `None` without an address.
     pub fn socket_identity(&self) -> Option<ours_api::SocketIdentity> {
         if self.listen.is_none() && self.listen_port == 0 {
@@ -110,12 +131,7 @@ impl ListenOptions {
         &self,
         services: &ours_api::Services,
     ) -> Result<ours_net_sys::SocketOptions, String> {
-        let duration = |value: &Duration| {
-            u64::try_from(value.as_nanos())
-                .ok()
-                .filter(|&nanos| nanos > 0)
-                .map(std::time::Duration::from_nanos)
-        };
+        let duration = |value: &Duration| value.positive();
         let listener = &self.listener;
         Ok(ours_net_sys::SocketOptions {
             bind_interface: Some(listener.bind_interface.clone()).filter(|name| !name.is_empty()),

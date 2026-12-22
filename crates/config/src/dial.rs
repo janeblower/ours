@@ -44,14 +44,6 @@ fn resolve_netns(name: &str, namespaces: &Namespaces) -> Result<PathBuf, String>
     Ok(path)
 }
 
-/// The duration a configuration's field names, or none for zero.
-fn nanos(value: ours_codec::types::Duration) -> Option<Duration> {
-    u64::try_from(value.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0)
-        .map(Duration::from_nanos)
-}
-
 impl DialOptions {
     /// The options of a dialer, as sing-box's `NewDefault` reads them. The namespace is probed
     /// here: a configuration naming one the process cannot enter fails while it is built, before
@@ -77,7 +69,7 @@ impl DialOptions {
             || dialer.tcp.fast_open;
         let unbacked_network_type = !dialer.interfaces.types.is_empty()
             && dialer.interfaces.fallback.is_empty()
-            && nanos(dialer.fallback_delay).is_none();
+            && dialer.fallback_delay.positive().is_none();
         if bound && (dialer.interfaces.strategy.is_some() || unbacked_network_type) {
             return Err("`network_strategy` is conflict with `bind_interface`, `inet4_bind_address`, `inet6_bind_address` and `tcp_fast_open`"
                 .to_string());
@@ -122,8 +114,8 @@ impl DialOptions {
                     mark => mark,
                 },
                 reuse_addr: dialer.reuse_addr,
-                tcp_keep_alive: nanos(dialer.tcp.keep_alive.idle),
-                tcp_keep_alive_interval: nanos(dialer.tcp.keep_alive.interval),
+                tcp_keep_alive: dialer.tcp.keep_alive.idle.positive(),
+                tcp_keep_alive_interval: dialer.tcp.keep_alive.interval.positive(),
                 disable_keep_alive: dialer.tcp.keep_alive.off,
                 tcp_fast_open: dialer.tcp.fast_open,
                 tcp_multi_path: dialer.tcp.multi_path,
@@ -134,9 +126,9 @@ impl DialOptions {
                 udp_fragment: dialer.udp.fragment.unwrap_or(false),
                 ..SocketOptions::default()
             },
-            connect_timeout: nanos(dialer.connect_timeout),
+            connect_timeout: dialer.connect_timeout.positive(),
             resolver,
-            fallback_delay: nanos(dialer.fallback_delay),
+            fallback_delay: dialer.fallback_delay.positive(),
             network: crate::options::network_options(dialer),
         })
     }

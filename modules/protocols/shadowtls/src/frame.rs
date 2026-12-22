@@ -1,12 +1,14 @@
 //! TLS records as the protocol sees them: whole, by their five-byte header.
 
 use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
 use subtle::ConstantTimeEq;
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, ReadBuf};
 
 pub(crate) type HmacSha1 = Hmac<Sha1>;
 
@@ -68,16 +70,28 @@ impl Frames {
 
     /// The next record, header included.
     pub async fn next<R: AsyncRead + Unpin>(&mut self, io: &mut R) -> io::Result<Vec<u8>> {
+        std::future::poll_fn(|cx| self.poll_next(io, cx))
+            .await?
+            .ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
+    }
+
+    /// Reads from `io` until a whole record is here; `None` at the end of the stream.
+    pub fn poll_next<R: AsyncRead + Unpin>(
+        &mut self,
+        io: &mut R,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<Option<Vec<u8>>>> {
         loop {
             if let Some(frame) = self.take() {
-                return Ok(frame);
+                return Poll::Ready(Ok(Some(frame)));
             }
             let mut chunk = [0u8; 16 * 1024];
-            let read = io.read(&mut chunk).await?;
-            if read == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
+            let mut read = ReadBuf::new(&mut chunk);
+            ready!(Pin::new(&mut *io).poll_read(cx, &mut read))?;
+            if read.filled().is_empty() {
+                return Poll::Ready(Ok(None));
             }
-            self.buffer.extend_from_slice(&chunk[..read]);
+            self.buffer.extend_from_slice(read.filled());
         }
     }
 

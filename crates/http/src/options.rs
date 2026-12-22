@@ -156,19 +156,13 @@ impl Options {
     /// connection — as how long a connection may sit without a stream. The caller picks the
     /// default when the options name none.
     pub fn idle_timeout(&self) -> Option<std::time::Duration> {
-        u64::try_from(self.http2.idle_timeout.as_nanos())
-            .ok()
-            .filter(|&nanos| nanos > 0)
-            .map(std::time::Duration::from_nanos)
+        self.http2.idle_timeout.positive()
     }
 
     /// `keep_alive_period`, as sing-box hands it to `ReadIdleTimeout`: a PING goes out after
     /// this much read idleness, not on a blind timer.
     pub fn keep_alive_period(&self) -> Option<std::time::Duration> {
-        u64::try_from(self.http2.keep_alive_period.as_nanos())
-            .ok()
-            .filter(|&nanos| nanos > 0)
-            .map(std::time::Duration::from_nanos)
+        self.http2.keep_alive_period.positive()
     }
 
     /// The largest response body a request accepts.

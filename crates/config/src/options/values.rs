@@ -1,18 +1,9 @@
 //! The values of the contract, built from option structs.
 
-use std::time::Duration;
-
 use ours_api::host::HostOptions;
 use ours_api::{NetworkOptions, Resolver};
 
 use super::{AbstractDialerOptions, DomainResolveOptions, RouteOptions};
-
-fn nanos(value: ours_codec::types::Duration) -> Option<Duration> {
-    u64::try_from(value.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0)
-        .map(Duration::from_nanos)
-}
 
 /// The resolver a `domain_resolver` or `resolve` action names.
 pub fn resolver(options: &DomainResolveOptions) -> Resolver {
@@ -22,7 +13,7 @@ pub fn resolver(options: &DomainResolveOptions) -> Resolver {
         disable_cache: options.disable_cache,
         disable_optimistic_cache: options.disable_optimistic_cache,
         rewrite_ttl: options.rewrite_ttl,
-        timeout: nanos(options.timeout),
+        timeout: options.timeout.positive(),
         client_subnet: options
             .client_subnet
             .as_ref()
@@ -36,7 +27,7 @@ pub fn network_options(dialer: &AbstractDialerOptions) -> NetworkOptions {
         strategy: dialer.interfaces.strategy,
         network_type: dialer.interfaces.types.to_vec(),
         fallback_network_type: dialer.interfaces.fallback.to_vec(),
-        fallback_delay: nanos(dialer.fallback_delay),
+        fallback_delay: dialer.fallback_delay.positive(),
     }
 }
 
@@ -55,7 +46,7 @@ pub fn host_options(route: Option<&RouteOptions>) -> HostOptions {
             strategy: route.dial.interfaces.strategy,
             network_type: route.dial.interfaces.types.to_vec(),
             fallback_network_type: route.dial.interfaces.fallback.to_vec(),
-            fallback_delay: nanos(route.dial.fallback_delay),
+            fallback_delay: route.dial.fallback_delay.positive(),
         },
         tcp_congestion: (!route.dial.tcp.congestion.is_empty())
             .then(|| route.dial.tcp.congestion.clone()),

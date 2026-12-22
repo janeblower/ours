@@ -166,62 +166,9 @@ impl Modules {
                 _ => None,
             })
             .collect();
-        let extensions = self.provides().filter_map(Provide::extension).collect();
-        let sections = self
-            .provides()
-            .filter_map(|provide| match provide {
-                Provide::Section { key, kind, decode } => Some((*key, *kind, *decode)),
-                _ => None,
-            })
-            .collect();
         own(ours_api::config::Decoders::new(entries, known))
             .with_takes(takes)
-            .with_extensions(extensions)
-            .with_sections(sections)
-            .with_checks(
-                self.provides()
-                    .filter_map(|provide| {
-                        if let Provide::Check(check) = provide {
-                            Some(*check)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect(),
-            )
-            .with_sources(
-                self.provides()
-                    .filter_map(|provide| {
-                        if let Provide::Source { section, expand } = provide {
-                            Some((*section, *expand))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect(),
-            )
-            .with_schemas(
-                self.provides()
-                    .filter_map(|provide| {
-                        if let Provide::Schema { name, schema } = provide {
-                            Some((*name, *schema))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect(),
-            )
-            .with_rule_sets(
-                self.provides()
-                    .filter_map(|provide| {
-                        if let Provide::RuleSet { key, decode } = provide {
-                            Some((*key, *decode))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect(),
-            )
+            .with_provides(self.provides())
     }
 
     pub(crate) fn inbound(&self, key: &str) -> Result<InboundFactory, String> {
@@ -252,55 +199,40 @@ impl Modules {
     }
 
     pub(crate) fn rule_sets(&self) -> Option<RuleSetFactory> {
-        self.provides().find_map(|provide| {
-            if let Provide::RuleSets(build) = provide {
-                Some(*build)
-            } else {
-                None
-            }
+        self.provides().find_map(|provide| match provide {
+            Provide::RuleSets(build) => Some(*build),
+            _ => None,
         })
     }
 
     pub(crate) fn rules(&self) -> Option<RulesFactory> {
-        self.provides().find_map(|provide| {
-            if let Provide::Rules(build) = provide {
-                Some(*build)
-            } else {
-                None
-            }
+        self.provides().find_map(|provide| match provide {
+            Provide::Rules(build) => Some(*build),
+            _ => None,
         })
     }
 
     pub(crate) fn dns(&self) -> Option<DnsFactory> {
-        self.provides().find_map(|provide| {
-            if let Provide::Dns(build) = provide {
-                Some(*build)
-            } else {
-                None
-            }
+        self.provides().find_map(|provide| match provide {
+            Provide::Dns(build) => Some(*build),
+            _ => None,
         })
     }
 
     pub(crate) fn dispatcher(&self) -> DispatcherFactory {
         self.provides()
-            .find_map(|provide| {
-                if let Provide::Dispatcher(build) = provide {
-                    Some(*build)
-                } else {
-                    None
-                }
+            .find_map(|provide| match provide {
+                Provide::Dispatcher(build) => Some(*build),
+                _ => None,
             })
             .expect("checked with the list")
     }
 
     pub(crate) fn units(&self) -> Vec<Box<dyn Unit>> {
         self.provides()
-            .filter_map(|provide| {
-                if let Provide::Unit(new) = provide {
-                    Some(new())
-                } else {
-                    None
-                }
+            .filter_map(|provide| match provide {
+                Provide::Unit(new) => Some(new()),
+                _ => None,
             })
             .collect()
     }

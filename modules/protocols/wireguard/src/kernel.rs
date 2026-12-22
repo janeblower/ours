@@ -21,7 +21,7 @@ use ours_net_info::genl::Family;
 use ours_net_info::nft::{
     self, Batch, Cmp, Expr, Hook, NFPROTO_INET, NFPROTO_IPV4, NFPROTO_IPV6, REG_1,
 };
-use ours_net_info::policy::{self, AF_INET, AF_INET6, LocalRoute, Rule};
+use ours_net_info::policy::{self, AF_INET, AF_INET6, FibRule, LocalRoute};
 use ours_net_info::wireguard::{
     self as wg, Awg, Kind, Peer, WGPEER_F_REMOVE_ME, WGPEER_F_REPLACE_ALLOWEDIPS,
 };
@@ -120,15 +120,14 @@ pub struct Handle {
     generation: u64,
 }
 
-fn rule(family: u8, name: &str) -> Rule {
-    Rule {
+fn rule(family: u8, name: &str) -> FibRule {
+    FibRule::marked(
         family,
-        priority: RULE_PRIORITY,
-        mark: MARK,
-        mask: MARK,
-        table: ROUTE_TABLE,
-        iif: Some(name.to_string()),
-    }
+        RULE_PRIORITY,
+        (MARK, MARK),
+        ROUTE_TABLE,
+        Some(name.to_string()),
+    )
 }
 
 fn loopback() -> io::Result<u32> {
@@ -226,7 +225,7 @@ fn create(plan: &Plan) -> io::Result<u32> {
             format!("/proc/sys/net/ipv4/conf/{}/accept_local", plan.name),
             "1",
         );
-        policy::add_rule(&rule(AF_INET, &plan.name))?;
+        policy::add_fib_rule(&rule(AF_INET, &plan.name))?;
         let lo = loopback()?;
         policy::add_local_route(&LocalRoute {
             family: AF_INET,
@@ -241,7 +240,7 @@ fn create(plan: &Plan) -> io::Result<u32> {
         })
         .is_ok()
         {
-            policy::add_rule(&rule(AF_INET6, &plan.name))?;
+            policy::add_fib_rule(&rule(AF_INET6, &plan.name))?;
         }
         Ok(())
     })();
@@ -285,7 +284,7 @@ fn remove(name: &str, index: u32) -> io::Result<()> {
     batch.delete_table(NFPROTO_INET, &table_name(name));
     let table = batch.send();
     for family in [AF_INET, AF_INET6] {
-        let _ = policy::delete_rule(&rule(family, name));
+        let _ = policy::delete_fib_rule(&rule(family, name));
     }
     let link = ours_net_info::link::delete(index);
     table.and(link)

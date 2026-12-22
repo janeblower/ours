@@ -21,42 +21,12 @@ const FR_ACT_TO_TBL: u8 = 1;
 const RT_SCOPE_HOST: u8 = 254;
 const RTN_LOCAL: u8 = 2;
 
-/// `ip rule add [iif <iif>] fwmark <mark>/<mask> lookup <table> priority <priority>`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rule {
-    pub family: u8,
-    pub priority: u32,
-    pub mark: u32,
-    pub mask: u32,
-    pub table: u32,
-    pub iif: Option<String>,
-}
-
 /// `ip route add local default dev <device> table <table>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalRoute {
     pub family: u8,
     pub table: u32,
     pub device: u32,
-}
-
-fn rule_message(kind: u16, flags: u16, rule: &Rule) -> Message {
-    let table = u8::try_from(rule.table).unwrap_or(0);
-    let mut attributes =
-        Attributes::after(&[rule.family, 0, 0, 0, table, 0, 0, FR_ACT_TO_TBL, 0, 0, 0, 0]);
-    if let Some(iif) = &rule.iif {
-        attributes.string(FRA_IIFNAME, iif);
-    }
-    attributes
-        .u32(FRA_PRIORITY, rule.priority)
-        .u32(FRA_FWMARK, rule.mark)
-        .u32(FRA_FWMASK, rule.mask)
-        .u32(FRA_TABLE, rule.table);
-    Message {
-        kind,
-        flags: flags | NLM_F_ACK,
-        payload: attributes.into_bytes(),
-    }
 }
 
 fn route_message(kind: u16, flags: u16, route: &LocalRoute) -> Message {
@@ -85,10 +55,6 @@ fn route_message(kind: u16, flags: u16, route: &LocalRoute) -> Message {
     }
 }
 
-fn transact(message: Message) -> io::Result<()> {
-    Socket::open(crate::request::ROUTE)?.transact(&[message])
-}
-
 /// Deletes what `message` names until there is none left; how many there were.
 fn delete_all(message: impl Fn() -> Message) -> io::Result<usize> {
     let socket = Socket::open(crate::request::ROUTE)?;
@@ -111,18 +77,6 @@ fn delete_all(message: impl Fn() -> Message) -> io::Result<usize> {
 
 fn is_errno(error: &io::Error, errno: i32) -> bool {
     crate::request::errno(error) == Some(errno)
-}
-
-pub fn add_rule(rule: &Rule) -> io::Result<()> {
-    match transact(rule_message(RTM_NEWRULE, NLM_F_CREATE | NLM_F_EXCL, rule)) {
-        Err(error) if is_errno(&error, EEXIST) => Ok(()),
-        result => result,
-    }
-}
-
-/// Deletes every rule equal to `rule`; how many there were.
-pub fn delete_rule(rule: &Rule) -> io::Result<usize> {
-    delete_all(|| rule_message(RTM_DELRULE, 0, rule))
 }
 
 /// What a [`FibRule`] does with the packets it matches.
@@ -167,6 +121,21 @@ impl FibRule {
             uid_range: None,
             dport_range: None,
             suppress_prefixlen: None,
+        }
+    }
+
+    /// `ip rule add [iif <iif>] fwmark <mark>/<mask> lookup <table> priority <priority>`.
+    pub fn marked(
+        family: u8,
+        priority: u32,
+        (mark, mask): (u32, u32),
+        table: u32,
+        iif: Option<String>,
+    ) -> FibRule {
+        FibRule {
+            mark: Some((mark, Some(mask))),
+            iif,
+            ..FibRule::new(family, priority, RuleAction::Table(table))
         }
     }
 }
@@ -258,7 +227,7 @@ fn fib_rule_message(kind: u16, flags: u16, rule: &FibRule) -> Message {
 
 /// Adds the rule; one already there is no error.
 pub fn add_fib_rule(rule: &FibRule) -> io::Result<()> {
-    match transact(fib_rule_message(
+    match crate::request::transact(fib_rule_message(
         RTM_NEWRULE,
         NLM_F_CREATE | NLM_F_EXCL,
         rule,
@@ -359,7 +328,7 @@ fn host_route_message(kind: u16, flags: u16, route: &HostRoute) -> Message {
 }
 
 pub fn add_host_route(route: &HostRoute) -> io::Result<()> {
-    match transact(host_route_message(
+    match crate::request::transact(host_route_message(
         RTM_NEWROUTE,
         NLM_F_CREATE | NLM_F_EXCL,
         route,
@@ -375,7 +344,7 @@ pub fn delete_host_route(route: &HostRoute) -> io::Result<()> {
 }
 
 pub fn add_local_route(route: &LocalRoute) -> io::Result<()> {
-    match transact(route_message(
+    match crate::request::transact(route_message(
         RTM_NEWROUTE,
         NLM_F_CREATE | NLM_F_EXCL,
         route,
@@ -396,15 +365,14 @@ mod tests {
 
     #[test]
     fn a_rule_is_written_as_ip_rule_writes_it() {
-        let rule = Rule {
-            family: AF_INET,
-            priority: 105,
-            mark: 0x100_0000,
-            mask: 0x100_0000,
-            table: 100,
-            iif: Some("lo".into()),
-        };
-        let message = rule_message(RTM_NEWRULE, NLM_F_CREATE, &rule);
+        let rule = FibRule::marked(
+            AF_INET,
+            105,
+            (0x100_0000, 0x100_0000),
+            100,
+            Some("lo".into()),
+        );
+        let message = fib_rule_message(RTM_NEWRULE, NLM_F_CREATE, &rule);
         assert_eq!(message.flags, NLM_F_CREATE | NLM_F_ACK);
         let payload = message.payload;
         assert_eq!(
@@ -414,7 +382,16 @@ mod tests {
         let attributes = crate::netlink::attributes(&payload[12..]);
         assert_eq!(attributes[0], (FRA_IIFNAME, &b"lo\0"[..]));
         assert_eq!(attributes[1], (FRA_PRIORITY, &105u32.to_ne_bytes()[..]));
+        assert_eq!(
+            attributes[2],
+            (FRA_FWMARK, &0x100_0000u32.to_ne_bytes()[..])
+        );
+        assert_eq!(
+            attributes[3],
+            (FRA_FWMASK, &0x100_0000u32.to_ne_bytes()[..])
+        );
         assert_eq!(attributes[4], (FRA_TABLE, &100u32.to_ne_bytes()[..]));
+        assert_eq!(attributes.len(), 5);
     }
 
     #[test]

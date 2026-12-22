@@ -2,7 +2,6 @@
 //! where it is written.
 #![cfg(feature = "api")]
 
-use ours_api::Provide;
 use ours_config::options::DirectOutboundOptions;
 use ui::options::{AdminOptions, AdminRole};
 
@@ -10,14 +9,6 @@ const MINIMAL: &str =
     "outbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n";
 
 fn load_text(source: &str) -> Result<ours_api::config::Config, String> {
-    let sections = ui::MODULE
-        .provides
-        .iter()
-        .filter_map(|provide| match provide {
-            Provide::Section { key, kind, decode } => Some((*key, *kind, *decode)),
-            _ => None,
-        })
-        .collect();
     let outbounds: Vec<(_, _, ours_api::config::BlockDecoder)> = vec![(
         "outbounds",
         "direct",
@@ -25,7 +16,7 @@ fn load_text(source: &str) -> Result<ours_api::config::Config, String> {
     )];
     let decoders =
         ours_kernel::modules::own(ours_api::config::Decoders::new(outbounds, Vec::new()))
-            .with_sections(sections);
+            .with_provides(ui::MODULE.provides);
     ours_native_config::load(source, &decoders).map_err(|error| error.located(source.as_bytes()))
 }
 

@@ -7,13 +7,6 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::os::fd::OwnedFd;
-use std::time::Duration;
-
-use rustix::io::Errno;
-use rustix::net::netlink::SocketAddrNetlink;
-use rustix::net::sockopt::{Timeout, set_socket_timeout};
-use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, bind, recv, send};
 
 pub(crate) const NLMSG_ERROR: u16 = 2;
 pub(crate) const NLMSG_DONE: u16 = 3;
@@ -48,10 +41,6 @@ pub const AF_INET6: u8 = 10;
 const NUD_INCOMPLETE: u16 = 0x20;
 const NUD_FAILED: u16 = 0x40;
 
-/// How long a dump may wait for its reply before the socket reports an error.
-const SOCKET_TIMEOUT: Duration = Duration::from_secs(1);
-const READ_CHUNK: usize = 32 * 1024;
-
 /// A received netlink message, its payload borrowed from the read buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Message<'a> {
@@ -59,23 +48,6 @@ pub struct Message<'a> {
     pub flags: u16,
     pub seq: u32,
     pub payload: &'a [u8],
-}
-
-impl<'a> Message<'a> {
-    fn parse(buffer: &'a [u8], seq: u32) -> io::Result<Message<'a>> {
-        if buffer.len() < 16 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "truncated netlink message header",
-            ));
-        }
-        Ok(Message {
-            kind: native_u16(&buffer[4..6]),
-            flags: native_u16(&buffer[6..8]),
-            seq,
-            payload: &buffer[16..],
-        })
-    }
 }
 
 fn native_u16(bytes: &[u8]) -> u16 {
@@ -268,19 +240,6 @@ fn parse_neighbour_address(family: u8, value: &[u8]) -> Option<IpAddr> {
     }
 }
 
-fn route_socket() -> io::Result<OwnedFd> {
-    let socket = rustix::net::socket_with(
-        AddressFamily::NETLINK,
-        SocketType::DGRAM,
-        SocketFlags::CLOEXEC,
-        crate::request::ROUTE,
-    )?;
-    set_socket_timeout(&socket, Timeout::Recv, Some(SOCKET_TIMEOUT))?;
-    set_socket_timeout(&socket, Timeout::Send, Some(SOCKET_TIMEOUT))?;
-    bind(&socket, &SocketAddrNetlink::new(0, 0))?;
-    Ok(socket)
-}
-
 pub(crate) fn pack_message(kind: u16, flags: u16, seq: u32, payload: &[u8]) -> io::Result<Vec<u8>> {
     let length = 16usize
         .checked_add(payload.len())
@@ -304,52 +263,7 @@ pub(crate) fn errno_of(payload: &[u8]) -> Option<i32> {
 /// Sends a dump request and returns every message of its reply; an `NLMSG_ERROR` with a
 /// non-zero code becomes the error, so an unavailable table is not read as an empty one.
 pub fn dump(kind: u16, payload: &[u8]) -> io::Result<Vec<OwnedMessage>> {
-    let socket = route_socket()?;
-    let request = pack_message(kind, NLM_F_REQUEST | NLM_F_DUMP, 1, payload)?;
-    send(&socket, &request, SendFlags::empty())?;
-    let mut reply = Vec::new();
-    let mut read = 0;
-    let mut collected = Vec::new();
-    let mut chunk = vec![0u8; READ_CHUNK];
-    loop {
-        // Only whole messages are read: the tail of a chunk may be the start of the next one.
-        while reply.len() - read >= 16 {
-            let length = usize::try_from(native_u32(&reply[read..read + 4])).unwrap_or(0);
-            if length < 16 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("netlink message of {length} bytes"),
-                ));
-            }
-            let aligned = length.next_multiple_of(4);
-            if reply.len() - read < aligned {
-                break;
-            }
-            let header = Message::parse(
-                &reply[read..read + length],
-                native_u32(&reply[read + 8..read + 12]),
-            )?;
-            match header.kind {
-                NLMSG_ERROR => {
-                    let errno = errno_of(header.payload).unwrap_or(0);
-                    if errno != 0 {
-                        return Err(io::Error::from_raw_os_error(-errno));
-                    }
-                }
-                NLMSG_DONE => return Ok(collected),
-                _ => collected.push(OwnedMessage::from(header)),
-            }
-            read += aligned;
-        }
-        reply.drain(..read);
-        read = 0;
-        let length = match recv(&socket, &mut chunk, RecvFlags::empty()) {
-            Ok((length, _)) => length,
-            Err(Errno::INTR) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        reply.extend_from_slice(&chunk[..length]);
-    }
+    crate::request::Socket::open(crate::request::ROUTE)?.dump(kind, payload)
 }
 
 /// A message whose payload is its own, so a reply can outlive the buffer it was read in.

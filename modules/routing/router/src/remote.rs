@@ -82,10 +82,7 @@ impl Remote {
                 Some(std::path::absolute(&path).map_err(|error| format!("{path}: {error}"))?)
             }
         };
-        let interval = u64::try_from(remote.update_interval.as_nanos())
-            .ok()
-            .filter(|&nanos| nanos > 0)
-            .map_or(UPDATE_INTERVAL, Duration::from_nanos);
+        let interval = remote.update_interval.positive().unwrap_or(UPDATE_INTERVAL);
         Ok(Remote {
             url: remote.url.replace(TAG_PLACEHOLDER, tag),
             initial_path,

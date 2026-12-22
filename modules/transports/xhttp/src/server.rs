@@ -1045,7 +1045,7 @@ impl ServerTransport for Server {
                     }
                     if h2 {
                         let mut conn = ours_h2::server::handshake(
-                            ours_proto::h2::H2Io(io),
+                            ours_proto::h2::H2Io::new(io),
                             handler.options.h2_server(),
                         );
                         while let Some(result) = conn.accept().await {

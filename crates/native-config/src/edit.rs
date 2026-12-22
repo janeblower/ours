@@ -524,13 +524,11 @@ route:
             ("outbounds", "direct", dialer::<DirectOutboundOptions>),
             ("outbounds", "trojan", dialer::<TrojanOutboundOptions>),
         ];
-        ours_kernel::modules::own(crate::Decoders::new(outbounds, Vec::new())).with_sections(vec![
-            (
-                "route.rules",
-                Some(ours_api::ComponentKind::Route),
-                ours_mod_router::syntax::route_rules,
-            ),
-        ])
+        ours_kernel::modules::own(crate::Decoders::new(outbounds, Vec::new())).and_section(
+            "route.rules",
+            Some(ours_api::ComponentKind::Route),
+            ours_mod_router::syntax::route_rules,
+        )
     }
 
     fn path(segments: &[&str]) -> Vec<Segment> {

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -146,13 +146,8 @@ pub fn build_with(
     ours_proto::decoy::offer_alpn(&mut tls_options, fallbacks.is_some());
 
     let tls = ours_tls_options::Tls::of(services)?.server(services, &tls_options)?;
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
-    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0);
+    let address = listen.address()?;
+    let udp_timeout = listen.udp_timeout();
     let listen_at = SocketAddr::new(address, listen.listen_port);
     let front = Front {
         exposed: ours_proto::decoy::exposed(listen_at, &tls_options, fallbacks.is_some()),

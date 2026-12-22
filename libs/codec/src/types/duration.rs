@@ -27,6 +27,14 @@ impl Duration {
         self.0
     }
 
+    /// The duration when it is positive; zero or less leaves it unset.
+    pub fn positive(&self) -> Option<std::time::Duration> {
+        u64::try_from(self.0)
+            .ok()
+            .filter(|&nanos| nanos > 0)
+            .map(std::time::Duration::from_nanos)
+    }
+
     /// Go's `time.ParseDuration`, with the `d` unit sing-box adds.
     pub fn parse(text: &str) -> Result<Self, String> {
         let invalid = || format!("{} is not a duration: {EXAMPLE}", quote(text));

@@ -17,7 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use crate::http::auth::Authenticator;
 use crate::http::head::{self, HeadError, Read, Request};
 use crate::http::response;
-use crate::http::tunnel::Buffered;
+use ours_api::stream::Prefixed;
 
 pub const TYPE_HTTP: &str = "http";
 pub const TYPE_MIXED: &str = "mixed";
@@ -96,15 +96,10 @@ impl Server {
     ) {
         let source = unmap(source);
         let mut stream = stream;
-        match Arc::clone(&self)
+        // Whoever was handed the connection took it out of `stream`; what is left closes here.
+        Arc::clone(&self)
             .serve_inner(&mut stream, source, dispatcher)
-            .await
-        {
-            Ok(Handed::Dispatch) => {}
-            // The SOCKS side was handed the connection; it closed it if it did not route it.
-            Ok(Handed::Socks) => {}
-            Ok(Handed::Closed) | Err(_) => drop(stream),
-        }
+            .await;
     }
 
     async fn serve_inner(
@@ -112,7 +107,7 @@ impl Server {
         stream: &mut Stream,
         source: SocketAddr,
         dispatcher: Arc<dyn Dispatch>,
-    ) -> Result<Handed, ()> {
+    ) {
         let result = match self.kind {
             Kind::Http => {
                 self.serve_http_from(stream, source, dispatcher, Vec::new())
@@ -120,16 +115,12 @@ impl Server {
             }
             Kind::Mixed => self.serve_mixed(stream, source, dispatcher).await,
         };
-        match result {
-            Ok(handed) => Ok(handed),
-            Err(error) => {
-                ours_runtime::listen::refused(
-                    &format!("inbound/{}[{}]", self.kind.type_name(), self.tag),
-                    source,
-                    &error,
-                );
-                Err(())
-            }
+        if let Err(error) = result {
+            ours_runtime::listen::refused(
+                &format!("inbound/{}[{}]", self.kind.type_name(), self.tag),
+                source,
+                &error,
+            );
         }
     }
 
@@ -138,14 +129,14 @@ impl Server {
         stream: &mut Stream,
         source: SocketAddr,
         dispatcher: Arc<dyn Dispatch>,
-    ) -> Result<Handed, String> {
+    ) -> Result<(), String> {
         // The reference peeks one byte with no deadline at all; here the listener's first
         // request timeout bounds it, as it bounds the head or the SOCKS greeting that follows.
         let mut first = [0u8; 1];
         match ours_runtime::listen::handshake(stream.read(&mut first)).await {
-            Ok(0) => return Ok(Handed::Closed),
+            Ok(0) => return Ok(()),
             Ok(_) => {}
-            Err(error) if is_closed(&error) => return Ok(Handed::Closed),
+            Err(error) if is_closed(&error) => return Ok(()),
             Err(error) => return Err(error.to_string()),
         }
         if first[0] != SOCKS4_VERSION && first[0] != SOCKS5_VERSION {
@@ -171,7 +162,7 @@ impl Server {
             .serve(pending, read, source, dispatcher, self.udp_timeout)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(Handed::Socks)
+        Ok(())
     }
 
     /// The HTTP side over one connection, after `prefix` was read off it: requests until one takes
@@ -182,11 +173,11 @@ impl Server {
         source: SocketAddr,
         dispatcher: Arc<dyn Dispatch>,
         prefix: Vec<u8>,
-    ) -> Result<Handed, String> {
+    ) -> Result<(), String> {
         let mut buffer = prefix;
         loop {
             let Some(request) = read_head(stream, &mut buffer).await? else {
-                return Ok(Handed::Closed);
+                return Ok(());
             };
             let keep_alive = request.keep_alive();
             if let Some(user) = self.authenticate(&request) {
@@ -207,7 +198,7 @@ impl Server {
                         buffer = rest;
                         continue;
                     }
-                    None => return Ok(Handed::Closed),
+                    None => return Ok(()),
                 }
             }
             let body = discardable(&request).filter(|_| keep_alive);
@@ -218,7 +209,7 @@ impl Server {
             .await?;
             match body {
                 Some(length) if skip_body(stream, length, &mut buffer).await? => {}
-                _ => return Ok(Handed::Closed),
+                _ => return Ok(()),
             }
         }
     }
@@ -314,10 +305,7 @@ impl Server {
                 let (_, client_stream) = client
                     .take_stream()
                     .ok_or_else(|| "forward: the connection was lost".to_string())?;
-                *stream = Stream::Spliced(Box::new(crate::http::tunnel::Buffered::new(
-                    prefix,
-                    client_stream,
-                )));
+                *stream = Stream::Spliced(Box::new(Prefixed::new(prefix, client_stream)));
                 let result = relay(stream, upstream).await;
                 result.map(|()| None).map_err(|error| error.to_string())
             }
@@ -354,7 +342,8 @@ impl Server {
         let mut body = source.map(|mut source| {
             ours_api::task::spawn(async move {
                 let mut write = upstream_write;
-                let result = source.copy_body(&mut write, framing_copy).await;
+                let result =
+                    crate::http::forward::copy_body(&mut source, &mut write, framing_copy).await;
                 let _ = write.flush().await;
                 (source, write, result)
             })
@@ -423,9 +412,7 @@ impl Server {
                     upstream_write,
                 )));
                 if !buffered.is_empty() {
-                    upstream = Stream::Boxed(Box::new(crate::http::tunnel::Buffered::new(
-                        buffered, upstream,
-                    )));
+                    upstream = Stream::Boxed(Box::new(Prefixed::new(buffered, upstream)));
                 }
                 return Ok(Outcome::Tunnel(prefix, upstream));
             }
@@ -504,7 +491,7 @@ impl Server {
         user: Option<Arc<str>>,
         source: SocketAddr,
         dispatcher: Arc<dyn Dispatch>,
-    ) -> Result<Handed, String> {
+    ) -> Result<(), String> {
         let destination = match crate::http::destination::connect_destination(&request) {
             Ok(destination) => destination,
             Err(error) => {
@@ -540,9 +527,9 @@ impl Server {
             metadata.learn().user = Some(user);
         }
         let pending = std::mem::replace(stream, Stream::Boxed(Box::new(tokio::io::empty())));
-        let stream = Buffered::new(rest, pending);
+        let stream = Prefixed::new(rest, pending);
         dispatcher.route_stream(Stream::Spliced(Box::new(stream)), metadata);
-        Ok(Handed::Dispatch)
+        Ok(())
     }
 }
 
@@ -553,13 +540,6 @@ enum Outcome {
     Continue,
     Tunnel(Vec<u8>, Stream),
     /// The connection is done.
-    Closed,
-}
-
-/// Who owns the connection once serving returns.
-enum Handed {
-    Dispatch,
-    Socks,
     Closed,
 }
 

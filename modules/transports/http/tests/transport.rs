@@ -509,7 +509,7 @@ async fn h2_server_limits_the_streams_of_a_connection() {
             .await
     });
     let (sender, connection) =
-        ours_h2::client::handshake(ours_proto::h2::H2Io(c), ours_h2::Config::default());
+        ours_h2::client::handshake(ours_proto::h2::H2Io::new(c), ours_h2::Config::default());
     ours_api::task::spawn(connection);
     tokio::time::timeout(Duration::from_secs(5), async {
         while sender.max_send_streams() == u32::MAX as usize {
@@ -545,7 +545,7 @@ async fn h2_wrong_paths_do_not_hold_the_first_request_deadline() {
             .await
     });
     let (sender, connection) =
-        ours_h2::client::handshake(ours_proto::h2::H2Io(c), ours_h2::Config::default());
+        ours_h2::client::handshake(ours_proto::h2::H2Io::new(c), ours_h2::Config::default());
     ours_api::task::spawn(connection);
     let _incoming = accepted.await.unwrap().unwrap();
     let wrong = ours_h2::Fields::new()

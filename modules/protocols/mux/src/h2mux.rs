@@ -139,6 +139,10 @@ impl Session {
             .await
             .ok_or_else(|| io::ErrorKind::BrokenPipe.into())
     }
+    pub fn can_take_new_request(&self) -> bool {
+        !self.is_closed()
+    }
+
     pub fn is_closed(&self) -> bool {
         self.shared.closed.load(Ordering::Acquire)
     }

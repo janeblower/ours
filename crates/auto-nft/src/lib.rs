@@ -11,7 +11,7 @@ pub mod table;
 use std::net::IpAddr;
 use std::sync::Mutex;
 
-use ours_net_info::policy::{self, AF_INET, AF_INET6, LocalRoute, Rule};
+use ours_net_info::policy::{self, AF_INET, AF_INET6, FibRule, LocalRoute};
 use ours_net_info::{conntrack, nft};
 
 pub use table::{Element, Plan, TABLE};
@@ -47,26 +47,24 @@ pub struct AutoNft {
     applied: Mutex<Option<Applied>>,
 }
 
-fn rules(plan: &Plan, family: u8) -> [Rule; 2] {
+fn rules(plan: &Plan, family: u8) -> [FibRule; 2] {
     [
         // With src_valid_mark the kernel checks a forwarded packet's source by a lookup from lo
         // with its mark, which the capture rule would answer with a local route.
-        Rule {
+        FibRule::marked(
             family,
-            priority: SOURCE_CHECK_PRIORITY,
-            mark: plan.mark,
-            mask: plan.router_mark(),
-            table: RT_TABLE_MAIN,
-            iif: Some("lo".into()),
-        },
-        Rule {
+            SOURCE_CHECK_PRIORITY,
+            (plan.mark, plan.router_mark()),
+            RT_TABLE_MAIN,
+            Some("lo".into()),
+        ),
+        FibRule::marked(
             family,
-            priority: CAPTURE_PRIORITY,
-            mark: plan.mark,
-            mask: plan.mark,
-            table: plan.route_table,
-            iif: None,
-        },
+            CAPTURE_PRIORITY,
+            (plan.mark, plan.mark),
+            plan.route_table,
+            None,
+        ),
     ]
 }
 
@@ -113,7 +111,7 @@ fn remove_routing(plan: &Plan) -> Result<(), String> {
     let device = loopback_index()?;
     for family in [AF_INET, AF_INET6] {
         for rule in rules(plan, family) {
-            policy::delete_rule(&rule)
+            policy::delete_fib_rule(&rule)
                 .map_err(|error| format!("delete ip rule {rule:?}: {error}"))?;
         }
         if let Err(error) = policy::delete_local_route(&route(plan, family, device))
@@ -136,7 +134,8 @@ fn install_routing(plan: &Plan) -> Result<(), String> {
         policy::add_local_route(&route(plan, family, device))
             .map_err(|error| format!("add the route of table {}: {error}", plan.route_table))?;
         for rule in rules(plan, family) {
-            policy::add_rule(&rule).map_err(|error| format!("add ip rule {rule:?}: {error}"))?;
+            policy::add_fib_rule(&rule)
+                .map_err(|error| format!("add ip rule {rule:?}: {error}"))?;
         }
     }
     Ok(())

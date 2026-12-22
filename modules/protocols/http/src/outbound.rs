@@ -174,9 +174,10 @@ impl Outbound {
         // The proxy may have sent the first bytes of the tunnel with its answer; they belong in
         // front of what the caller reads.
         let leftover = reader.buffer().to_vec();
-        Ok(Stream::Spliced(Box::new(
-            ours_proto::http::tunnel::Buffered::new(leftover, reader.into_inner()),
-        )))
+        Ok(Stream::Spliced(Box::new(ours_api::stream::Prefixed::new(
+            leftover,
+            reader.into_inner(),
+        ))))
     }
 }
 

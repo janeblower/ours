@@ -153,12 +153,7 @@ pub fn transport(
     options: &QUICOptions,
     budget: &QuicWindowBudget,
 ) -> Result<(), String> {
-    let duration = |value: &ours_codec::types::Duration| {
-        u64::try_from(value.as_nanos())
-            .ok()
-            .filter(|&nanos| nanos > 0)
-            .map(Duration::from_nanos)
-    };
+    let duration = |value: &ours_codec::types::Duration| value.positive();
     let window =
         |bytes: u64| VarInt::from_u64(bytes).map_err(|_| "receive window too large".to_string());
     crate::go::transport(config);

@@ -417,7 +417,7 @@ fn a_drained_tunnel_keeps_the_forms_under_it() {
     use ours_testkit::forms::{Reads, Writes, stream};
 
     let (inner, _peer, _calls) = stream(Reads::Ranges, Writes::Records { fill: true }, 1024);
-    let mut tunnel = Stream::Spliced(Box::new(ours_proto::http::Buffered::new(
+    let mut tunnel = Stream::Spliced(Box::new(ours_api::stream::Prefixed::new(
         b"x".to_vec(),
         inner,
     )));

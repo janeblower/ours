@@ -11,6 +11,7 @@ publish.workspace = true
 # One binary for tests/: each file of its own links the whole graph again.
 autotests = false
 [dependencies]
+base64.workspace = true
 ours-config.workspace = true
 ours-runtime.workspace = true
 ours-codec.workspace = true

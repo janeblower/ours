@@ -416,6 +416,21 @@ impl zerocopy::Owned for HeldPieces {
     }
 }
 
+/// Counts what a write took into `total`; one that takes nothing fails the copy.
+fn wrote(
+    total: &mut u64,
+    unflushed: &mut bool,
+    polled: Poll<io::Result<usize>>,
+) -> Poll<io::Result<usize>> {
+    let written = ready!(polled)?;
+    if written == 0 {
+        return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+    }
+    *total += written as u64;
+    *unflushed = true;
+    Poll::Ready(Ok(written))
+}
+
 /// Drops `written` bytes from the front of `ranges`.
 fn advance(ranges: &mut Vec<std::ops::Range<usize>>, written: usize) {
     let mut left = written;
@@ -619,6 +634,8 @@ impl Copy {
                 match path {
                     Route::Owned => self.owned = Some(buf),
                     Route::Own(out) => {
+                        // A whole buffer is one range of it: one write loop serves both.
+                        self.ranges.push(0..received);
                         self.pending = Some(buf);
                         self.out = out;
                     }
@@ -633,19 +650,12 @@ impl Copy {
     fn poll_drain(&mut self, cx: &mut Context<'_>, to: &mut Stream) -> Poll<io::Result<()>> {
         if self.shared.is_none()
             && self.out == Out::Zerocopy
-            && let Some(pending) = &self.pending
+            && self.pending.is_some()
             && let Stream::Tcp(tcp) = &*to
         {
-            let held = if self.ranges.is_empty() {
-                pending.len()
-            } else {
-                self.ranges.iter().map(|range| range.len()).sum()
-            };
+            let held: usize = self.ranges.iter().map(|range| range.len()).sum();
             if held >= MIN_WRITE && self.zerocopy.prepare(tcp) {
                 let pending = self.pending.take().expect("checked above");
-                if self.ranges.is_empty() {
-                    self.ranges.push(0..pending.len());
-                }
                 self.shared = Some(Arc::new(pending));
             }
         }
@@ -675,15 +685,7 @@ impl Copy {
                     }
                     zerocopy::writev(fd, &iov[..ranges.len()])
                 });
-                let written = match polled {
-                    Poll::Ready(written) => written?,
-                    Poll::Pending => return Poll::Pending,
-                };
-                if written == 0 {
-                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-                }
-                self.total += written as u64;
-                self.unflushed = true;
+                let written = ready!(wrote(&mut self.total, &mut self.unflushed, polled))?;
                 advance(&mut self.ranges, written);
             }
             self.shared = None;
@@ -700,38 +702,8 @@ impl Copy {
                     *slot = io::IoSlice::new(&pending[range.clone()]);
                 }
                 let polled = poll_send(&mut self.writable, cx, to, self.out, &iov[..count]);
-                let written = match polled {
-                    Poll::Ready(written) => written?,
-                    Poll::Pending => return Poll::Pending,
-                };
-                if written == 0 {
-                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-                }
-                self.total += written as u64;
-                self.unflushed = true;
+                let written = ready!(wrote(&mut self.total, &mut self.unflushed, polled))?;
                 advance(&mut self.ranges, written);
-            }
-            self.pending = None;
-        }
-        if let Some(pending) = &mut self.pending {
-            while !pending.is_empty() {
-                let polled = poll_send(
-                    &mut self.writable,
-                    cx,
-                    to,
-                    self.out,
-                    &[io::IoSlice::new(pending)],
-                );
-                let written = match polled {
-                    Poll::Ready(written) => written?,
-                    Poll::Pending => return Poll::Pending,
-                };
-                if written == 0 {
-                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-                }
-                pending.advance(written);
-                self.total += written as u64;
-                self.unflushed = true;
             }
             self.pending = None;
         }
@@ -780,16 +752,7 @@ impl Copy {
                 }
                 _ => poll_send(&mut self.writable, cx, to, self.out, &iov[..count]),
             };
-            let written = match polled {
-                Poll::Ready(written) => written?,
-                Poll::Pending => return Poll::Pending,
-            };
-            if written == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.total += written as u64;
-            self.unflushed = true;
-            let mut left = written;
+            let mut left = ready!(wrote(&mut self.total, &mut self.unflushed, polled))?;
             while left > 0 {
                 let front = self
                     .received

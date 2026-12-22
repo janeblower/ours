@@ -4,7 +4,7 @@ mod config;
 pub mod options;
 
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,14 +48,9 @@ pub fn build(
         );
     }
     // sing-box listens on `::` when no address is given.
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
+    let address = listen.address()?;
     let networks = options.network.build();
-    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0);
+    let udp_timeout = listen.udp_timeout();
     Ok(Arc::new(TProxyInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),
@@ -100,12 +95,20 @@ impl Inbound for TProxyInbound {
         let dispatcher = ours_api::detour::detour(dispatcher, &self.detour);
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
         let tcp = if self.tcp {
-            Some(binding.tcp_with(tproxy::tcp_listener_handed, tproxy::inherited_tcp_listener)?)
+            Some(binding.socket(
+                true,
+                tproxy::tcp_listener_handed,
+                tproxy::inherited_tcp_listener,
+            )?)
         } else {
             None
         };
         let udp = if self.udp {
-            Some(binding.udp_with(tproxy::udp_socket_handed, tproxy::inherited_udp_socket)?)
+            Some(binding.socket(
+                false,
+                tproxy::udp_socket_handed,
+                tproxy::inherited_udp_socket,
+            )?)
         } else {
             None
         };
