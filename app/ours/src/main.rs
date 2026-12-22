@@ -528,10 +528,15 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
             let mut terminate = watch(SignalKind::terminate())?;
             let mut hangup = watch(SignalKind::hangup())?;
             let mut reopen_log = watch(SignalKind::user_defined1())?;
-            instance.start(&runtime).await?;
+            let started_up = stoppable(instance.start(&runtime), &mut interrupt, &mut terminate).await;
             // Whatever ends the run, the capture is undone: left in place it sends the traffic of
             // the host and its LAN to sockets that are gone.
             let served = ours_api::panic::caught(async {
+                match started_up {
+                    Ok(started) => started?,
+                    Err(None) => return Ok(()),
+                    Err(Some(panicked)) => return Err(panicked),
+                }
                 capture.sync(options, &instance).map_err(|error| format!("auto_nft: {error}"))?;
                 let rule_sets_changed = std::sync::Arc::clone(instance.dispatcher().rule_sets_changed());
                 // A test asks for a panic outside any connection, to see that it stops the process.
@@ -561,16 +566,17 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
                                 tracing::error!("reopen log: {error}");
                             }
                         },
-                        _ = hangup.recv() => { if let Some((options, loaded)) = reload(args, &mut instance, &runtime, &logger, &capture).await { active = String::from_utf8_lossy(&loaded[0].source).into_owned(); admin_reloaded(args, &mut admin_requests, &mut listening, &options).await; if let Some(state) = &mut dashboard { state.external_reload(options, &sources(&loaded)); } } },
+                        _ = hangup.recv() => { if let Some((options, loaded)) = match stoppable(reload(args, &mut instance, &runtime, &logger, &capture), &mut interrupt, &mut terminate).await { Ok(reloaded) => reloaded, Err(None) => break, Err(Some(panicked)) => return Err(panicked) } { active = String::from_utf8_lossy(&loaded[0].source).into_owned(); admin_reloaded(args, &mut admin_requests, &mut listening, &options).await; if let Some(state) = &mut dashboard { state.external_reload(options, &sources(&loaded)); } } },
                         // Never resolves without `--watch`. A file the dashboard saved already runs:
                         // reading it again would only move the revision.
                         Some(()) = received(&mut changed) => {
                             if dashboard.as_ref().is_some_and(ui::State::on_disk) {
                                 continue;
                             }
-                            if let Some((options, loaded)) = reload(args, &mut instance, &runtime, &logger, &capture).await { active = String::from_utf8_lossy(&loaded[0].source).into_owned(); admin_reloaded(args, &mut admin_requests, &mut listening, &options).await; if let Some(state) = &mut dashboard { state.external_reload(options, &sources(&loaded)); } } },
+                            if let Some((options, loaded)) = match stoppable(reload(args, &mut instance, &runtime, &logger, &capture), &mut interrupt, &mut terminate).await { Ok(reloaded) => reloaded, Err(None) => break, Err(Some(panicked)) => return Err(panicked) } { active = String::from_utf8_lossy(&loaded[0].source).into_owned(); admin_reloaded(args, &mut admin_requests, &mut listening, &options).await; if let Some(state) = &mut dashboard { state.external_reload(options, &sources(&loaded)); } } },
                         Some(()) = subscription_changes.recv() => {
-                            if let Some(options) = reload_subscriptions(&active, &mut instance, &runtime).await {
+                            let reloaded = match stoppable(reload_subscriptions(&active, &mut instance, &runtime), &mut interrupt, &mut terminate).await { Ok(reloaded) => reloaded, Err(None) => break, Err(Some(panicked)) => return Err(panicked) };
+                            if let Some(options) = reloaded {
                                 if let Err(error) = capture.sync(&options, &instance) {
                                     tracing::error!("auto_nft: {error}");
                                 }
@@ -586,7 +592,8 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
                         },
                         Some(request) = next_admin(&mut admin_requests) => {
                             if let Some(state) = &mut dashboard {
-                                state.serve(request, &mut instance, &runtime, &Admin { args, logger: &logger, auto_nft: &capture, runtime: &runtime }).await;
+                                let served = stoppable(state.serve(request, &mut instance, &runtime, &Admin { args, logger: &logger, auto_nft: &capture, runtime: &runtime }), &mut interrupt, &mut terminate).await;
+                                match served { Ok(()) => {}, Err(None) => break, Err(Some(panicked)) => return Err(panicked) }
                                 // The dashboard may have applied another configuration.
                                 if state.source() != active {
                                     active = state.source().to_string();
@@ -621,6 +628,21 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
             info!("ours stopped");
             served
         })
+}
+
+/// Runs `step` (a start, a reload) unless the process is asked to stop first: `Err(None)` for a
+/// signal, `Err(Some(_))` for a panic. Neither waits for a rule-set download or a slow close.
+async fn stoppable<T>(
+    step: impl std::future::Future<Output = T>,
+    interrupt: &mut tokio::signal::unix::Signal,
+    terminate: &mut tokio::signal::unix::Signal,
+) -> Result<T, Option<String>> {
+    tokio::select! {
+        done = step => Ok(done),
+        _ = interrupt.recv() => { info!("ours stopping (SIGINT)"); Err(None) }
+        _ = terminate.recv() => { info!("ours stopping (SIGTERM)"); Err(None) }
+        () = ours_api::panic::stopped() => Err(Some("stopped after a panic".to_string())),
+    }
 }
 
 /// Reports readiness to the supervisor, if it supplied a notification socket.

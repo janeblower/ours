@@ -297,12 +297,14 @@ where
     let panics = std::env::var("OURS_TEST_PANIC").is_ok_and(|inbound| *inbound == *name);
     loop {
         // Past the limit, new connections wait in the kernel's backlog rather than being taken
-        // and closed: an overloaded server, not one that answers differently.
+        // and closed: an overloaded server, not one that answers differently. The permit is
+        // taken after accept, so a shard nobody connects to does not hold one; each shard keeps
+        // at most the one it accepted waiting.
+        let (stream, source) = accepting.next(&listener, &name).await;
         let permit = match &limit {
             Some(limit) => Arc::clone(limit).acquire_owned().await.ok(),
             None => None,
         };
-        let (stream, source) = accepting.next(&listener, &name).await;
         let _ = stream.set_nodelay(true);
         // A handed-over socket carries the flags of the inbound that opened it, so the
         // connections are configured here, where this inbound knows its own options.
@@ -424,6 +426,38 @@ mod tests {
             reuse_port: true,
             ..SocketOptions::default()
         }
+    }
+
+    #[tokio::test]
+    async fn a_shard_nobody_connects_to_holds_no_handshake_permit() {
+        let options = SocketOptions {
+            max_handshakes: Some(1),
+            ..SocketOptions::default()
+        };
+        let tasks = Tasks::default();
+        let mut addresses = Vec::new();
+        for _ in 0..2 {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            addresses.push(listener.local_addr().unwrap());
+            tasks.spawn(accept(
+                listener,
+                Arc::from("inbound/test[starved]"),
+                options.clone(),
+                |mut stream, _| async move {
+                    handshake_done();
+                    let _ = stream.write_all(b"1").await;
+                },
+            ));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let mut client = tokio::net::TcpStream::connect(addresses[1]).await.unwrap();
+        let served =
+            tokio::time::timeout(Duration::from_secs(3), client.read_exact(&mut [0u8; 1])).await;
+        tasks.close().await;
+        assert!(
+            served.is_ok(),
+            "the second loop waited for the first one's permit"
+        );
     }
 
     #[tokio::test]
