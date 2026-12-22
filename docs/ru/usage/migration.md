@@ -124,7 +124,7 @@ route:
 
 Мягче, как в sing-box, оставлено одно: `uuid`, который не является UUID, принимается и
 превращается в UUID версии 5 от текста (так делают sing-box и Xray). `check` и запуск
-предупреждают об этом: ``uuid `x` is not a UUID; it is taken as the name-based UUID …``.
+предупреждают об этом: ``uuid is not a UUID; the name-based UUID made of it is used``.
 
 ## Версия формата и переименования
 
@@ -139,10 +139,14 @@ route:
   тексту предупреждения.
 - Переименование внутри версии работает так же: старое имя читается с предупреждением, новое и
   старое сразу — ошибка.
+- То, что выпуск перестал читать, отмечено в [CHANGELOG](../../../CHANGELOG.md) словом **Breaking**,
+  с указанием, что писать вместо. Установщик проверяет файл новым бинарём до замены старого;
+  вручную: `ours check -c <файл>`.
 
 | Было | Стало | Статус |
 |---|---|---|
 | `experimental.cache_file: {…}` | [`cache: {…}`](config/cache.md) на верхнем уровне | пока читается |
+| `session_per_shard`, `share_session` транспортов `http` и `grpc` | `session_mode: per_shard`, `session_mode: shared` | с 0.2.0 читается, но не действует |
 | `experimental.clash_api`, `experimental.v2ray_api` | Нет; [Admin API и дашборд](dashboard.md) | всегда ошибка |
 
 Было:

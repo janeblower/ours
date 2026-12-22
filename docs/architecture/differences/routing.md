@@ -54,7 +54,7 @@ All fields of v1.14.4's `option/rule.go` are decoded; the refusal comes when the
 | Conditions inside a set: `package_name*`, `wifi_*`, `network_is_*`, `network_interface_address`, `default_interface_address` | **no** (inline and binary) | `router/src/rule_set.rs` (`unsupported`, `binary_default`) | see the `route` rule conditions |
 | AdGuard rules in `.srs` | present (`ITEM_ADGUARD_DOMAIN`) | `libs/srs/src/binary.rs`, `router/src/rule_set.rs` | — |
 | `http_client` with dial options other than `detour` | **no** | `router/src/remote.rs` (`download_client`) | missing |
-| `http_client` `version: 3` (HTTP/3) | **no**: refused when the configuration loads; HTTP/1.1 and HTTP/2 with or without fallback are there | the same place | missing |
+| `http_client` HTTP/2, HTTP/3 without fallback | **no**: a load error; with the fallback requests go over HTTP/1.1 | the same place | missing |
 | `http_client.engine: apple` | **no** | the same place (`http_client`) | platform |
 | `download_detour` (the old name) | **different**: in YAML it is `via` | `router/src/syntax.rs` (`remote_rule_set`) | — |
 | The `source` format with rule versions | present | `router/src/options` (`parse_rule_set`) | — |
