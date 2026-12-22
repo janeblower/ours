@@ -356,6 +356,77 @@ impl PacketConn for Queued {
     }
 }
 
+/// What was read off a stream of packets and not taken yet.
+#[derive(Default)]
+pub struct PacketInput {
+    /// Unread is `buffer[start..end]`.
+    buffer: Vec<u8>,
+    start: usize,
+    end: usize,
+    closed: bool,
+}
+
+impl PacketInput {
+    const READ_CHUNK: usize = 64 * 1024;
+
+    /// `read` is what came on the stream already.
+    pub fn new(read: Vec<u8>) -> Self {
+        PacketInput {
+            end: read.len(),
+            buffer: read,
+            start: 0,
+            closed: false,
+        }
+    }
+
+    pub fn unread(&self) -> &[u8] {
+        &self.buffer[self.start..self.end]
+    }
+
+    /// Takes the first `count` bytes of what is unread.
+    pub fn consume(&mut self, count: usize) {
+        self.start += count;
+        debug_assert!(self.start <= self.end);
+    }
+
+    /// Reads more after what is unread, which moves to the front first; an error at the end of
+    /// the stream.
+    pub fn poll_fill<R: AsyncRead + Unpin>(
+        &mut self,
+        stream: &mut R,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.closed {
+            return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+        }
+        if self.start > 0 {
+            self.buffer.copy_within(self.start..self.end, 0);
+            self.end -= self.start;
+            self.start = 0;
+        }
+        if self.buffer.capacity() == 0 {
+            self.buffer = ours_bufpool::take_initialized(Self::READ_CHUNK);
+        }
+        if self.buffer.len() - self.end < Self::READ_CHUNK {
+            self.buffer.resize(self.end + Self::READ_CHUNK, 0);
+        }
+        let mut read = ReadBuf::new(&mut self.buffer[self.end..]);
+        let polled = Pin::new(stream).poll_read(cx, &mut read);
+        let n = read.filled().len();
+        if polled.is_pending() && self.end == 0 {
+            // An idle flow holds no buffer.
+            let _ = ours_bufpool::recycle_vec(std::mem::take(&mut self.buffer));
+        }
+        ready!(polled)?;
+        if n == 0 {
+            self.closed = true;
+            return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+        }
+        self.end += n;
+        Poll::Ready(Ok(()))
+    }
+}
+
 /// How a protocol lays one packet into a stream.
 pub trait PacketCodec: Send {
     /// The next whole packet at the front of `input`: its payload's range, its address and how
@@ -373,11 +444,7 @@ pub struct Framed<S, C> {
     codec: C,
     out: Vec<u8>,
     out_at: usize,
-    /// What was read and not taken: `input[start..end]`.
-    input: Vec<u8>,
-    start: usize,
-    end: usize,
-    closed: bool,
+    input: PacketInput,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin, C: PacketCodec> Framed<S, C> {
@@ -386,7 +453,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin, C: PacketCodec> Framed<S, C> {
     /// Held beyond this, sending waits; a packet that does not fit even so is dropped.
     const QUEUE_SOFT: usize = 256 * 1024;
     const QUEUE_HARD: usize = 1024 * 1024;
-    const READ_CHUNK: usize = 64 * 1024;
 
     /// `read` is what came on the stream already, ahead of the packets.
     pub fn new(stream: S, codec: C, read: Vec<u8>) -> Self {
@@ -395,10 +461,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin, C: PacketCodec> Framed<S, C> {
             codec,
             out: Vec::new(),
             out_at: 0,
-            end: read.len(),
-            input: read,
-            start: 0,
-            closed: false,
+            input: PacketInput::new(read),
         }
     }
 
@@ -414,14 +477,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin, C: PacketCodec> Framed<S, C> {
                 if let Some((_, destination, _)) = self.parse()? {
                     return Poll::Ready(Ok(destination));
                 }
-                ready!(self.poll_fill(cx))?;
+                ready!(self.input.poll_fill(&mut self.stream, cx))?;
             }
         })
         .await
     }
 
     fn parse(&self) -> io::Result<Option<(Range<usize>, Destination, usize)>> {
-        self.codec.parse(&self.input[self.start..self.end])
+        self.codec.parse(self.input.unread())
     }
 
     fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -433,35 +496,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin, C: PacketCodec> Framed<S, C> {
         ))?;
         Pin::new(&mut self.stream).poll_flush(cx)
     }
-
-    /// Reads more after what is unread, which moves to the front first.
-    fn poll_fill(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.start > 0 {
-            self.input.copy_within(self.start..self.end, 0);
-            self.end -= self.start;
-            self.start = 0;
-        }
-        if self.input.capacity() == 0 {
-            self.input = ours_bufpool::take_initialized(Self::READ_CHUNK);
-        }
-        if self.input.len() - self.end < Self::READ_CHUNK {
-            self.input.resize(self.end + Self::READ_CHUNK, 0);
-        }
-        let mut read = ReadBuf::new(&mut self.input[self.end..]);
-        let polled = Pin::new(&mut self.stream).poll_read(cx, &mut read);
-        let n = read.filled().len();
-        if polled.is_pending() && self.end == 0 {
-            // An idle flow holds no buffer.
-            let _ = ours_bufpool::recycle_vec(std::mem::take(&mut self.input));
-        }
-        ready!(polled)?;
-        if n == 0 {
-            self.closed = true;
-            return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
-        }
-        self.end += n;
-        Poll::Ready(Ok(()))
-    }
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send, C: PacketCodec> PacketConn for Framed<S, C> {
@@ -472,18 +506,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send, C: PacketCodec> PacketConn for Fr
         }
         loop {
             if let Some((payload, destination, used)) = self.parse()? {
-                let payload = &self.input[self.start + payload.start..self.start + payload.end];
+                let payload = &self.input.unread()[payload];
                 let mut packet = packet_buf(payload.len());
                 packet
                     .extend_from_slice(payload)
                     .expect("a packet buffer holds its size class");
-                self.start += used;
+                self.input.consume(used);
                 return Poll::Ready(Ok((packet, destination)));
             }
-            if self.closed {
-                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
-            }
-            ready!(self.poll_fill(cx))?;
+            ready!(self.input.poll_fill(&mut self.stream, cx))?;
         }
     }
 
@@ -680,7 +711,11 @@ mod tests {
             };
             assert_eq!(&got[..], packet);
             assert!(flow.poll_recv(&mut cx).is_pending());
-            assert_eq!(flow.input.capacity() == 0, flow.end == 0, "{wire:?}");
+            assert_eq!(
+                flow.input.buffer.capacity() == 0,
+                flow.input.end == 0,
+                "{wire:?}"
+            );
         }
         // The packet cut off by the last read is kept while the rest is waited for.
         far.write_all(b"bc").await.unwrap();
