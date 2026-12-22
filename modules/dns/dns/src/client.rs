@@ -1028,10 +1028,10 @@ pub fn remove_client_subnet(message: &Message) -> Message {
     message
 }
 
-/// The TTL to keep a response for: of a negative answer its SOA's, else the smallest record's.
 /// How long a negative answer is kept at most: the three hours RFC 2308 suggests.
 const MAX_NEGATIVE_TTL: u32 = 3 * 60 * 60;
 
+/// The TTL to keep a response for: of a negative answer its SOA's, else the smallest record's.
 fn time_to_live(response: &Message) -> u32 {
     if response.answers.is_empty() {
         let soa = response
