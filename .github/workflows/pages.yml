@@ -52,7 +52,8 @@ jobs:
           sudo OURS_BASE_URL="file://$RUNNER_TEMP/releases" sh dist/install.sh --yes --no-service \
             --arch x86_64 --plain --version v0.0.0 --bin "$RUNNER_TEMP/bin/ours" --conf-dir "$RUNNER_TEMP/etc"
           test "$("$RUNNER_TEMP/bin/ours" version)" = "ours 0.0.0"
-          test -f "$RUNNER_TEMP/etc/config.yaml"
+          # The installer keeps the config directory to root.
+          sudo test -f "$RUNNER_TEMP/etc/config.yaml"
       - run: npm ci
         working-directory: docs
       # Fails on a dead link.
