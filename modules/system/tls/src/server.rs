@@ -517,16 +517,13 @@ impl GoTickets {
     }
 
     /// The length of Go's ticket (`SessionState.Bytes` between a 16-byte IV and a 32-byte MAC)
-    /// for the session rustls encoded as `plain` (`ServerSessionValue`: SNI, version, suite,
-    /// secret, extended master secret, client certificates...); none with client certificates.
+    /// for the session rustls encoded as `plain` (`ServerSessionValue`: SNI and ALPN hashes,
+    /// version, suite, secret, extended master secret, client certificates...); none with client
+    /// certificates.
     fn go_len(plain: &[u8]) -> Option<usize> {
-        let at = match *plain.first()? {
-            0 => 1,
-            _ => 2 + usize::from(*plain.get(1)?),
-        };
-        let tls12 = plain.get(at..at + 2)? == [3, 3];
-        let secret = usize::from(*plain.get(at + 4)?);
-        let certificates = *plain.get(at + 5 + secret + 1)?;
+        let tls12 = plain.get(8..10)? == [3, 3];
+        let secret = usize::from(*plain.get(12)?);
+        let certificates = *plain.get(13 + secret + 1)?;
         (certificates == 0).then_some(16 + 25 + secret + if tls12 { 2 } else { 0 } + 32)
     }
 }
@@ -1256,9 +1253,16 @@ mod tests {
         client: &Arc<rustls::ClientConfig>,
         server: &Arc<ServerConfig>,
     ) -> (rustls::ClientConnection, Vec<Vec<u8>>) {
-        let mut client =
-            rustls::ClientConnection::new(Arc::clone(client), "example.com".try_into().unwrap())
-                .unwrap();
+        drive_to("example.com", client, server)
+    }
+
+    fn drive_to(
+        name: &str,
+        client: &Arc<rustls::ClientConfig>,
+        server: &Arc<ServerConfig>,
+    ) -> (rustls::ClientConnection, Vec<Vec<u8>>) {
+        let name = rustls::pki_types::ServerName::try_from(name.to_string()).unwrap();
+        let mut client = rustls::ClientConnection::new(Arc::clone(client), name).unwrap();
         let mut server = rustls::ServerConnection::new(Arc::clone(server)).unwrap();
         let mut flights = Vec::new();
         for _ in 0..4 {
@@ -1300,35 +1304,69 @@ mod tests {
         }
     }
 
+    /// `client` asking for any name with `alpn`, and taking any certificate.
+    fn any_name(suites: &[rustls::CipherSuite], alpn: &str) -> Arc<rustls::ClientConfig> {
+        let mut config = rustls::ClientConfig::clone(&client(suites));
+        config.alpn_protocols = (!alpn.is_empty())
+            .then(|| alpn.as_bytes().to_vec())
+            .into_iter()
+            .collect();
+        let provider = Arc::clone(config.crypto_provider());
+        config
+            .dangerous()
+            .set_certificate_verifier(Arc::new(ours_tls13::verify::ServerVerifier {
+                pins: Vec::new(),
+                roots: None,
+                names: Vec::new(),
+                certificates: Vec::new(),
+                algorithms: provider.signature_verification_algorithms,
+                provider,
+                clock: Clock::default(),
+            }));
+        Arc::new(config)
+    }
+
+    /// The ticket's length shows neither the name nor the protocol, as Go's does not.
     #[test]
     fn the_tickets_are_gos() {
-        let secrets = Arc::default();
-        let (client, flights) = handshake(&[TLS13_AES_128_GCM_SHA256], &secrets);
-        assert_eq!(client.tls13_tickets_received(), 1);
-        let secret = lock(&secrets.0)["SERVER_TRAFFIC_SECRET_0"].clone();
-        let ours = records(&flights[1])
-            .iter()
-            .map(|record| (23, open(&secret, 0, record)))
-            .collect();
         let go_flight = read("flight13.bin");
         let go = *records(&go_flight).last().unwrap();
         let go = vec![(23, open(&go_secret("SERVER_TRAFFIC_SECRET_0"), 0, go))];
-        assert_same("TLS 1.3", ours, go);
-
-        let suite = TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256;
-        let (_, flights) = handshake(&[suite], &Arc::default());
-        let ticket = |flight: &[u8]| -> Vec<_> {
+        let go12 = read("flight12.bin");
+        let ticket12 = |flight: &[u8]| -> Vec<_> {
             records(flight)
                 .iter()
                 .filter(|record| record[0] == 22 && record[5] == 4)
                 .map(|record| (22, record[5..].to_vec()))
                 .collect()
         };
-        assert_same(
-            "TLS 1.2",
-            ticket(&flights[1]),
-            ticket(&read("flight12.bin")),
-        );
+        let long = "a-name-much-longer-than-any-go-ticket-has-room-for.example.com";
+        for (name, alpn) in [
+            ("example.com", ""),
+            ("example.com", "h2"),
+            (long, "h2"),
+            (long, "http/1.1"),
+        ] {
+            let case = format!("{name} {alpn}");
+            let secrets = Arc::default();
+            let client = any_name(&[TLS13_AES_128_GCM_SHA256], alpn);
+            let (client, flights) = drive_to(name, &client, &config(&secrets));
+            assert_eq!(client.tls13_tickets_received(), 1, "{case}");
+            let secret = lock(&secrets.0)["SERVER_TRAFFIC_SECRET_0"].clone();
+            let ours = records(&flights[1])
+                .iter()
+                .map(|record| (23, open(&secret, 0, record)))
+                .collect();
+            assert_same(&format!("TLS 1.3 {case}"), ours, go.clone());
+
+            let client = any_name(&[TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256], alpn);
+            let (_, flights) = drive_to(name, &client, &config(&Arc::default()));
+            assert_same(
+                &format!("TLS 1.2 {case}"),
+                ticket12(&flights[1]),
+                ticket12(&go12),
+            );
+        }
     }
 
     #[test]
