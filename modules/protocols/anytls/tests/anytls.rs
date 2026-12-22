@@ -11,81 +11,22 @@ use std::time::Duration;
 
 use std::sync::LazyLock;
 
-use ours_api::{Metadata, Network, Stream, unavailable};
-use ours_api::{Module, Provide};
+use ours_api::Module;
+use ours_api::{Metadata, Network, Stream};
 use ours_kernel::{Instance, Modules, Runtime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-fn registry_inbound(
-    tag: &str,
-    blocks: &ours_api::config::Blocks,
-    services: &ours_api::Services,
-) -> Result<Arc<dyn ours_api::Inbound>, String> {
-    match blocks.kind().unwrap_or_default() {
-        "anytls" => ours_mod_anytls::build_inbound(tag, blocks.protocol()?, blocks, services),
-        other => Err(unavailable("inbound", other, &["anytls"])),
-    }
-}
-const REGISTRY_OUTBOUND: ours_api::module::OutboundFactory =
-    |tag, blocks, cx| match blocks.kind().unwrap_or_default() {
-        "direct" => ours_mod_direct::build(
-            tag,
-            blocks.protocol()?,
-            cx.default_mark,
-            cx.dns,
-            &ours_mod_dial::Factory,
-        ),
-        "anytls" => ours_mod_anytls::build_outbound(tag, blocks.protocol()?, blocks, cx),
-        other => Err(unavailable("outbound", other, &["direct", "anytls"])),
-    };
 static REGISTRY_LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
     ours_mod_dial::MODULE,
     ours_mod_tls::MODULE,
     ours_mod_cache::MODULE,
     ours_mod_router::MODULE,
-    Module {
-        name: "test",
-        requires: &[],
-        provides: &[
-            Provide::Inbound {
-                key: "anytls",
-                decode: ours_config::listener::<ours_mod_anytls::options::AnyTLSInboundOptions>,
-                build: |tag, blocks, cx| registry_inbound(tag, blocks, cx.services),
-            },
-            Provide::Blocks {
-                section: "inbounds",
-                key: "anytls",
-                blocks: &["tls"],
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "anytls",
-                blocks: &["tls"],
-            },
-            Provide::Outbound {
-                key: "direct",
-                decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Outbound {
-                key: "anytls",
-                decode: ours_mod_anytls::decode_outbound,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Dns(dns),
-            ours_api::Provide::Section {
-                key: "dns",
-                kind: None,
-                decode: ours_mod_dns::syntax::section,
-            },
-            ours_api::Provide::Source {
-                section: "dns",
-                expand: ours_mod_dns::syntax::listeners,
-            },
-        ],
-    },
+    ours_mod_dns::MODULE,
+    ours_mod_direct::OUTBOUND,
+    ours_mod_anytls::INBOUND,
+    ours_mod_anytls::OUTBOUND,
 ];
 static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST).unwrap());
 
@@ -93,25 +34,6 @@ static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST
 /// with the decoders of the test's modules.
 fn native(json: &str) -> ours_api::config::Config {
     ours_testkit::config(json, &REGISTRY.decoders())
-}
-
-fn dns(
-    sections: &ours_api::config::Blocks,
-    outbounds: &ours_api::Outbounds<'_>,
-    rule_sets: &std::collections::HashMap<String, Arc<dyn ours_api::RuleSet>>,
-    previous: Option<&Arc<dyn ours_api::Dns>>,
-    plan: &ours_api::Plan,
-    context: &ours_api::DnsContext,
-) -> Result<Arc<dyn ours_api::Dns>, String> {
-    ours_mod_dns::module::build_with_sections(
-        sections,
-        outbounds,
-        rule_sets,
-        previous,
-        plan,
-        ours_mod_router::compile_dns,
-        context,
-    )
 }
 
 fn text(name: &str) -> String {
@@ -291,7 +213,9 @@ async fn udp_gets_through() {
         services: &services_for(&certificates),
         host: None,
     };
-    let outbound = REGISTRY_OUTBOUND("proxy", &options.outbounds[0].1, &cx).unwrap();
+    let blocks = &options.outbounds[0].1;
+    let outbound =
+        ours_mod_anytls::build_outbound("proxy", blocks.protocol().unwrap(), blocks, &cx).unwrap();
     let metadata = Metadata::new(
         "test".into(),
         "test",
