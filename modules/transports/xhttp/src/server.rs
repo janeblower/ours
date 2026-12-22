@@ -1123,8 +1123,10 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
         let extra = handler.options.shape.response(&view);
         let (call, id) = match handler.options.classify(&view, head.get("host")) {
             Ok((Call::Preflight, _)) => {
-                io.write_all(go::head(200, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
-                    .await?;
+                match go::refuse(io, &head, 200, &extra, &clock).await? {
+                    Some(kept) => io = kept,
+                    None => return Ok(()),
+                }
                 continue;
             }
             Ok(found) => found,
@@ -1204,11 +1206,20 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 if !body {
                     extra.push(("cache-control".into(), "no-store".into()));
                 }
-                io.write_all(go::head(200, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
+                // A front end may have framed this body by the field ignored here, and what
+                // follows would be read as the next request: RFC 9112, section 6.1.
+                let close = head.first.ends_with(" HTTP/1.0")
+                    || head.headers.contains_key("transfer-encoding")
+                        && head.headers.contains_key("content-length");
+                let tail = if close {
+                    "Content-Length: 0\r\nConnection: close\r\n"
+                } else {
+                    "Content-Length: 0\r\n"
+                };
+                io.write_all(go::head(200, &extra, tail, &clock).as_bytes())
                     .await?;
                 io.flush().await?;
-                // A chunked body HTTP/1.0 does not have would be read as the next request.
-                if head.first.ends_with(" HTTP/1.0") {
+                if close {
                     let _ = io.shutdown().await;
                     return Ok(());
                 }
@@ -1722,33 +1733,103 @@ mod tests {
         assert_eq!(held, POST, "the held back packet once the budget was free");
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn an_http_1_0_packet_has_no_chunked_body() {
-        let handler = budgeted(POST);
-        let (mut client, server) = tokio::io::duplex(64 * 1024);
+    /// What `h1_loop` answers `request` with once it closes the connection.
+    async fn answered(handler: &Arc<Handler>, request: &str) -> String {
+        let (mut client, server) = tokio::io::duplex(1024 * 1024);
         ours_api::task::spawn(h1_loop(
             Stream::Boxed(Box::new(server)),
-            Arc::clone(&handler),
+            Arc::clone(handler),
             Duration::from_secs(60),
         ));
-        client
-            .write_all(b"POST /x/old/0?x_padding=XXXXXXXXXXXXXXXX HTTP/1.0\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let session = Arc::clone(&handler.sessions.lock().unwrap().map["old"]);
-        let packet: usize = {
-            let state = session.state.lock().unwrap();
-            state.packets[&0].chunks.iter().map(Bytes::len).sum()
-        };
-        assert_eq!(packet, 0, "bytes of the packet's body");
-        session.end();
+        client.write_all(request.as_bytes()).await.unwrap();
         let mut answer = Vec::new();
         let read = client.read_to_end(&mut answer);
         let closed = tokio::time::timeout(Duration::from_secs(5), read).await;
-        assert!(closed.is_ok(), "the connection was kept");
         let answer = String::from_utf8(answer).unwrap();
-        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer:?}");
-        assert_eq!(answer.matches("HTTP/1.").count(), 1, "{answer:?}");
+        assert!(closed.is_ok(), "the connection was kept: {answer:?}");
+        answer
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_packet_framed_two_ways_is_the_last_on_its_connection() {
+        let chunked = "Transfer-Encoding: chunked\r\n";
+        for (version, headers, len) in [
+            ("1.0", chunked.to_string(), 0),
+            ("1.1", format!("{chunked}Content-Length: 15\r\n"), 5),
+        ] {
+            let handler = budgeted(POST);
+            let session = handler.session("s", None).unwrap();
+            let taken = async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let packet: usize = {
+                    let state = session.state.lock().unwrap();
+                    state.packets[&0].chunks.iter().map(Bytes::len).sum()
+                };
+                session.end();
+                packet
+            };
+            let request = format!(
+                "POST /x/s/0?x_padding=XXXXXXXXXXXXXXXX HTTP/{version}\r\nHost: a\r\n{headers}\r\n5\r\nhello\r\n0\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n"
+            );
+            let (answer, packet) = tokio::join!(answered(&handler, &request), taken);
+            assert_eq!(packet, len, "bytes of the packet's body, HTTP/{version}");
+            assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer:?}");
+            assert!(answer.contains("\r\nConnection: close\r\n"), "{answer:?}");
+            assert_eq!(answer.matches("HTTP/1.").count(), 1, "{answer:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_left_unread_is_not_the_next_request() {
+        let handler = budgeted(POST);
+        let hidden = "GET /hidden HTTP/1.1\r\nHost: a\r\n\r\n";
+        let last = "GET /last HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+        let preflight = "Access-Control-Request-Method: POST\r\n";
+        let length = hidden.len();
+        for (request, headers, answers) in [
+            (
+                "OPTIONS /x/ HTTP/1.1",
+                format!("{preflight}Content-Length: {length}\r\n"),
+                2,
+            ),
+            (
+                "OPTIONS /x/ HTTP/1.1",
+                format!("{preflight}Content-Length: 300000\r\n"),
+                1,
+            ),
+            (
+                "OPTIONS /x/ HTTP/1.1",
+                format!("{preflight}Transfer-Encoding: chunked\r\n"),
+                1,
+            ),
+            (
+                "POST /x/ HTTP/1.1",
+                format!("Content-Length: {length}\r\n"),
+                2,
+            ),
+            (
+                "POST /other HTTP/1.1",
+                format!("Content-Length: {length}\r\n"),
+                2,
+            ),
+            (
+                "POST /other HTTP/1.1",
+                format!("Content-Length: {length}\r\nTransfer-Encoding: chunked\r\n"),
+                1,
+            ),
+            (
+                "POST /other HTTP/1.0",
+                "Connection: keep-alive\r\nTransfer-Encoding: chunked\r\n".into(),
+                1,
+            ),
+        ] {
+            let request = format!("{request}\r\nHost: a\r\n{headers}\r\n{hidden}{last}");
+            let answer = answered(&handler, &request).await;
+            assert_eq!(
+                answer.matches("HTTP/1.").count(),
+                answers,
+                "{request:?}: {answer:?}"
+            );
+        }
     }
 }

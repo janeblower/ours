@@ -207,7 +207,12 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   both ignore `Transfer-Encoding` in an HTTP/1.0 head. The client also refuses a space before a
   chunk extension, repeated lengths that differ and a transfer coding other than one `chunked`.
   XHTTP no longer drops a request with a length repeated alike or sent beside `chunked`, which
-  overrides it, and closes the connection after a packet sent over HTTP/1.0.
+  overrides it, but closes the connection after answering the latter, and after a packet sent over
+  HTTP/1.0.
+- The body of a CORS preflight to an XHTTP server over HTTP/1.1 was read as the next request, which
+  behind a proxy sharing connections between clients allowed request smuggling. It is skipped up to
+  256 KiB; a longer or a chunked one closes the connection. The connection is also closed after a
+  refused HTTP/1.0 request with `Transfer-Encoding`, by any HTTP transport.
 - TLS session tickets of a server have the same length whatever the client's server name and ALPN
   protocol, as Go's; they grew with them.
 - An XHTTP client reusing a connection reports a failed download leg as an error instead of dialing

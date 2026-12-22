@@ -381,7 +381,9 @@ pub fn empty_answer(
         .ok()
         .flatten()
         .unwrap_or(0);
-    let chunked = !old && request.headers.contains_key("transfer-encoding");
+    // HTTP/1.0 has no codings, but a front end may have framed the body by one: RFC 9112,
+    // section 6.1, has the connection closed.
+    let chunked = request.headers.contains_key("transfer-encoding");
     let too_big = chunked || length > SKIPPED_BODY;
     // A body behind `Expect: 100-continue` was never asked for: Go closes rather than read it.
     let unasked = !old && (length > 0 || chunked) && has_token(request, "expect", "100-continue");
