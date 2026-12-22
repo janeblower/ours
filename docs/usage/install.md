@@ -30,9 +30,13 @@ environment of the running service (where `${NAME}` values come from), and if it
 nothing is replaced (`--force` installs anyway). They are taken only from the `ours` service of
 systemd or procd, running the installed binary as root: with `${NAME}` in the configuration, start
 it before the update; if it is stopped, runs as another user or is started otherwise, use `--force`.
-Variables written into the init script or the unit itself, which an update writes anew, stop it too:
-move them to [the env file](#on-openwrt) or a drop-in. A service that does not run after the
-installation is an error.
+On OpenWrt they are also taken from [the env file](#on-openwrt) when the service is not running, and
+`--force` is not needed. Variables written into the init script or the unit itself, which an update
+writes anew, stop it too: move them to the env file or a drop-in. An init script or unit that differs
+from the new one is kept in the configuration directory, readable by root only, as `ours.old.*` or
+`ours.service.old.*`; the installer names the file. A service that does not start is an error: on
+OpenWrt, when no process of it lasts 4 seconds within 13. A later failure is not noticed: see
+`logread -e ours`.
 If there is no configuration, the installer writes the one from [First run](#first-run), readable
 by root only, and checks it with `ours check`. Without `systemctl` (Alpine, Void) it asks for `--no-service`.
 
@@ -248,15 +252,23 @@ EOF
   lines and those starting with `#` are skipped; any other line is left out with a warning in the
   log (`logread -e ours`).
 - The value is everything after the first `=` to the end of the line, as it is written: quotes,
-  spaces and `\` are part of it, and nothing is expanded or run. In an `EnvironmentFile=` of
+  spaces and `\` are part of it, and nothing is expanded or run. Only the carriage return of a
+  Windows line end is dropped. In an `EnvironmentFile=` of
   systemd quotes are removed. Of two lines with one name the last counts.
 - The file is read at a start: after a change `restart`, not `reload`. `ours clean`, which the
   script runs after a stop, gets the same variables.
-- Keep it readable by root only (`chmod 600`); otherwise the script warns.
+- Keep it readable by root only (`chmod 600`); otherwise the script warns. A file or directory
+  that is not root's or that others may write, and a file that is a link, is not read at all, with a
+  warning.
+- During a start the values are for a moment in the arguments of `ubus`, which procd's scripts call:
+  another user of the router could catch them there.
+- To move variables out of an init script that does not read the file yet, write them to it, delete
+  their lines from the script and run the installer. Do not restart the service before that: it
+  would not have them.
 
 `sysupgrade` keeps neither the configuration nor this file unless told to:
 `echo /etc/ours/ >>/etc/sysupgrade.conf`. The binary and the init script are not kept: run the
-installer again after it, with `--force` if the configuration has `${NAME}`.
+installer again after it.
 
 ## Server and client
 

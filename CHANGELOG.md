@@ -180,8 +180,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - `install.sh` checks an update against the configuration, in the environment of the running
   service, and replaces nothing if it is refused; it installs the service files of the release
   being installed, and writes a new configuration readable by root only. It stops before an update
-  that would drop variables written into the init script or the unit itself, and on OpenWrt a
-  service that does not keep running after it is an error.
+  that would drop variables written into the init script or the unit itself, keeps a copy of a
+  script or unit it changes, and on OpenWrt a service that does not keep running after it is an
+  error.
 - The files of `examples/` are named for what they hold.
 - **Breaking:** a WireGuard peer `public_key` of low order (such as `AAAA…=`, all zeros) is a load
   error: such a key is no peer's. Write the peer's real public key.
