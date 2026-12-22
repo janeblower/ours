@@ -36,19 +36,7 @@ impl Listen {
         let address = listen.address()?;
         Ok(Listen {
             address: SocketAddr::new(address, listen.listen_port),
-            socket: SocketOptions {
-                bind_interface: Some(listen.listener.bind_interface.clone())
-                    .filter(|name| !name.is_empty()),
-                routing_mark: listen.listener.routing_mark.0,
-                own_mark: ours_config::options::own_mark(services),
-                reuse_addr: listen.listener.reuse_addr,
-                udp_fragment: listen.listener.udp.fragment.unwrap_or(false),
-                max_handshakes: (listen.listener.first_request.limit > 0)
-                    .then_some(listen.listener.first_request.limit as usize),
-                netns: ours_config::dial::namespaces(services)
-                    .listen_path(&listen.listener.netns)?,
-                ..SocketOptions::default()
-            },
+            socket: listen.socket_options(services)?,
             udp_timeout: listen
                 .udp_timeout()
                 .map_or(UDP_TIMEOUT, Duration::from_nanos),
