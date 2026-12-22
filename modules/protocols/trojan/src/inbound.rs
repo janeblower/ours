@@ -16,10 +16,11 @@ use ours_api::tls::TlsServer;
 use ours_api::{BoxFuture, Dispatch, Inbound, Network, ShardInfo, SocketIdentity, Stream};
 use ours_proto::carrier::{Front, Peer};
 use ours_runtime::listen;
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tracing::info;
 
-use crate::conn::{Conn, into_stream, read_request_after, read_some};
+use crate::conn::{Conn, into_stream, read_request_after};
 use crate::protocol::{COMMAND_TCP, COMMAND_UDP, KEY_LENGTH, Key, Request};
 use crate::replay::ReplayFilter;
 use crate::udp;
@@ -398,7 +399,7 @@ async fn read_head<'a>(
     shared: &'a Shared,
 ) -> Result<Head<'a>, (io::Error, Vec<u8>)> {
     let mut first = vec![0u8; 4096];
-    let read = listen::handshake(read_some(conn, &mut first))
+    let read = listen::handshake(conn.read(&mut first))
         .await
         .map_err(|error| (error, Vec::new()))?;
     if read == 0 {

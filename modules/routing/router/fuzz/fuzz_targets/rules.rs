@@ -169,7 +169,7 @@ fn build(bodies: &[String]) -> Option<Arc<dyn Rules>> {
     let options =
         ours_codec::section::<ours_mod_router::options::RouteRules>(text.as_bytes(), "route")
             .ok()?;
-    ours_mod_router::compile_with(&options.rules, &Default::default(), None).ok()
+    ours_mod_router::compile(&options.rules, &Default::default()).ok()
 }
 
 fn answers(rules: &Arc<dyn Rules>, metadata: &Metadata) -> Vec<bool> {

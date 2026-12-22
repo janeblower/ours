@@ -34,7 +34,7 @@ Syntax: [`route`](../../usage/config/route/README.md).
 `src/lib.rs`: `Item` implements `ours_api::rules::Condition` and matches the found process
 (`paths`, `user`, `uid`) against one of the kinds (`Name`, `Path`, `PathRegex`, `User`, `UserId`).
 
-The process lookup itself is done by the dispatcher, and only when a rule needs it (`RuleNeeds` in
+The process lookup itself is done by the dispatcher, and only when a rule needs it (`Needs` in
 `router`), and only for connections from the host's own addresses — as in sing-box.
 
 ## Tests

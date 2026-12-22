@@ -312,25 +312,15 @@ fn parameter(id: u64, value: &[u8]) -> Vec<u8> {
 }
 
 fn varint(reader: &mut &[u8]) -> Option<u64> {
-    let first = *reader.first()?;
-    let length = 1 << (first >> 6);
-    let bytes = reader.get(..length)?;
-    let value = bytes[1..]
-        .iter()
-        .fold(u64::from(first & 0x3f), |value, &byte| {
-            (value << 8) | u64::from(byte)
-        });
-    *reader = &reader[length..];
+    let (value, used) = ours_wire::varint::quic::get(reader)?;
+    *reader = &reader[used..];
     Some(value)
 }
 
 fn encode_varint(value: u64) -> Vec<u8> {
-    match value {
-        0..0x40 => vec![value as u8],
-        0x40..0x4000 => (value as u16 | 0x4000).to_be_bytes().to_vec(),
-        0x4000..0x4000_0000 => (value as u32 | 0x8000_0000).to_be_bytes().to_vec(),
-        _ => (value | 0xc000_0000_0000_0000).to_be_bytes().to_vec(),
-    }
+    let mut out = Vec::new();
+    ours_wire::varint::quic::put(&mut out, value);
+    out
 }
 
 fn keys(secrets: &Secrets, side: Side) -> Keys {

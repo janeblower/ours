@@ -47,7 +47,7 @@ Syntax: [`route`](../../usage/config/route/README.md), [`rule_sets`](../../usage
 - `src/lib.rs` — `compile*`, `Router` (implements `ours_api::Rules`). Conditions are grouped as in
   `rule_abstract.go`: OR within a group, AND across groups; destination domains and addresses are one group
   (`domain_suffix` OR `ip_cidr`). A rule-set of one rule is merged into the groups of the referring
-  rule. `RuleNeeds` — what to look up before the walk (the process, the neighbour and so on).
+  rule. `Needs` — what to look up before the walk (the process, the neighbour and so on).
 - `src/item.rs` — conditions: domains in a succinct trie, addresses in sorted ranges, ports in
   a bitmap.
 - `src/rule_set.rs` — a `RuleSet` behind a swap: an updated rule-set changes the rules in place, and the rules

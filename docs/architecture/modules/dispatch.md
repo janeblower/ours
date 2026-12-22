@@ -52,7 +52,7 @@ The whole module is `src/lib.rs`:
   addresses there and back; an unknown fake address closes the connection.
 - The `resolve` action — resolving the destination domain for the following rules.
 - "On demand" metadata: the process, the neighbour's MAC and so on are requested from the host only if
-  the rules need them (`RuleNeeds`), and the process — only for connections from the host's own addresses.
+  the rules need them (`Needs`), and the process — only for connections from the host's own addresses.
 
 ## Reload
 

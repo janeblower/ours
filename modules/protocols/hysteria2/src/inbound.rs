@@ -68,7 +68,7 @@ pub fn build(
     let tls_block = blocks.get::<ours_tls_options::InboundTLSOptions>("tls");
     let tls_options = tls_block.ok_or("a `tls` block is required")?;
     let tls = ours_quic::tls::Factory::of(services)?.server(tls_options, &["h3"])?;
-    let config = tls.config(crate::transport(
+    let config = tls.config(Arc::new(crate::transport_config(
         &options.quic,
         true,
         &options.bbr_profile,
@@ -77,7 +77,7 @@ pub fn build(
             .then(|| format!("inbound/{TYPE}[{tag}]"))
             .as_deref(),
         &ours_quic::window_budget(services),
-    )?)?;
+    )?))?;
     let udp_timeout = listen.udp_timeout;
     Ok(Arc::new(Hysteria2Inbound {
         server: Server::new(

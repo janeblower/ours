@@ -169,7 +169,7 @@ pub(crate) struct Content {
     pub(crate) rules: Vec<Condition>,
     pub metadata: Metadata,
     /// What its conditions have looked up before the walk.
-    pub(crate) needs: crate::RuleNeeds,
+    pub(crate) needs: ours_api::route::Needs,
 }
 
 /// What kinds of conditions a rule-set's rules have (`RuleSetMetadata`): the DNS rules decide
@@ -635,7 +635,7 @@ impl Content {
     fn new(rules: Vec<Condition>) -> Content {
         let needs = rules
             .iter()
-            .fold(crate::RuleNeeds::default(), |needs, rule| {
+            .fold(ours_api::route::Needs::default(), |needs, rule| {
                 needs.or(rule.needs())
             });
         Content {

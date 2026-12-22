@@ -259,9 +259,7 @@ impl Outbound for Unrouted {
     }
 }
 
-/// Removes its connection from the tracker when dropped, however the connection ends. Cloning it
-/// is not a second owner: either guard removes the entry when it goes.
-#[derive(Clone)]
+/// Removes its connection from the tracker when dropped, however the connection ends.
 pub struct Tracked {
     tracker: Arc<Tracker>,
     id: usize,

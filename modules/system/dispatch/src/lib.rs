@@ -148,7 +148,6 @@ enum Route {
     HijackDns {
         metadata: Arc<Metadata>,
         dns: Arc<dyn Dns>,
-        tracked: Tracked,
     },
 }
 
@@ -466,7 +465,6 @@ impl Dispatcher {
                         Decision::HijackDns => Route::HijackDns {
                             metadata: shared,
                             dns: Arc::clone(&routing.dns),
-                            tracked: tracked.clone(),
                         },
                         _ => Route::Relay(Routed {
                             metadata: shared,
@@ -502,11 +500,7 @@ impl Dispatcher {
                 ..
             } = match routed {
                 Ok(Route::Relay(routed)) => routed,
-                Ok(Route::HijackDns {
-                    metadata,
-                    dns,
-                    tracked,
-                }) => {
+                Ok(Route::HijackDns { metadata, dns }) => {
                     return hijack_stream(stream, &metadata, dns.as_ref(), tracked).await;
                 }
                 Err(method) => return reject_stream(id, stream, method),
@@ -615,11 +609,7 @@ impl Dispatcher {
                     routed.evaluation,
                     routed.fake_hold,
                 ),
-                Ok(Route::HijackDns {
-                    metadata,
-                    dns,
-                    tracked,
-                }) => {
+                Ok(Route::HijackDns { metadata, dns }) => {
                     return hijack_packet(conn, queued, &metadata, dns, idle, tracked).await;
                 }
                 Err(RejectMethod::Reply) => {

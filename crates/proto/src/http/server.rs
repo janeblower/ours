@@ -114,7 +114,10 @@ impl Server {
         dispatcher: Arc<dyn Dispatch>,
     ) -> Result<Handed, ()> {
         let result = match self.kind {
-            Kind::Http => self.serve_http(stream, source, dispatcher).await,
+            Kind::Http => {
+                self.serve_http_from(stream, source, dispatcher, Vec::new())
+                    .await
+            }
             Kind::Mixed => self.serve_mixed(stream, source, dispatcher).await,
         };
         match result {
@@ -178,17 +181,8 @@ impl Server {
         Ok(Handed::Socks)
     }
 
-    /// The HTTP side over one connection: requests until one takes the connection over.
-    async fn serve_http(
-        self: &Arc<Self>,
-        stream: &mut Stream,
-        source: SocketAddr,
-        dispatcher: Arc<dyn Dispatch>,
-    ) -> Result<Handed, String> {
-        self.serve_http_from(stream, source, dispatcher, Vec::new())
-            .await
-    }
-
+    /// The HTTP side over one connection, after `prefix` was read off it: requests until one takes
+    /// the connection over.
     async fn serve_http_from(
         self: &Arc<Self>,
         stream: &mut Stream,

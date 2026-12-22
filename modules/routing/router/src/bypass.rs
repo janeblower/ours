@@ -879,7 +879,7 @@ mod tests {
                 crate::build_from_options(&tag, rule_set, &outbounds, &cx).unwrap(),
             );
         }
-        let rules = crate::compile_with(&written.rules, &rule_sets, None).unwrap();
+        let rules = crate::compile(&written.rules, &rule_sets).unwrap();
         let configured = configured(text);
         let dns: ours_dns_types::options::DNSOptions =
             ours_codec::section(text.as_bytes(), "dns").unwrap();

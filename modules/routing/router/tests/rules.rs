@@ -19,11 +19,11 @@ fn options(json: &str) -> Vec<ours_mod_router::options::Rule> {
 }
 
 fn rules(json: &str) -> Arc<dyn Rules> {
-    ours_mod_router::compile_with(&options(json), &Default::default(), None).unwrap()
+    ours_mod_router::compile(&options(json), &Default::default()).unwrap()
 }
 
 fn compile_error(json: &str) -> String {
-    ours_mod_router::compile_with(&options(json), &Default::default(), None)
+    ours_mod_router::compile(&options(json), &Default::default())
         .err()
         .unwrap()
 }
@@ -348,7 +348,7 @@ fn errors_name_the_rule() {
             "parse rule[0]: action: unknown sniffer: smtp",
         ),
     ] {
-        let got = ours_mod_router::compile_with(&options(json), &Default::default(), None);
+        let got = ours_mod_router::compile(&options(json), &Default::default());
         assert_eq!(
             got.as_ref().err().map(String::as_str),
             Some(error),

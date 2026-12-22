@@ -134,7 +134,7 @@ pub fn close_response(body: &CloseBody) -> CloseBody {
     }
 }
 
-fn protocol(message: &str) -> io::Error {
+pub(crate) fn protocol(message: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
         format!("websocket protocol error: {message}"),

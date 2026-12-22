@@ -763,7 +763,7 @@ async fn reload(
         let log = log::prepare(options.sections.get("log"))?;
         let layout = layout(args, &options)?;
         let reloaded = instance.reload(&options, modules::get(), runtime).await?;
-        logger.apply(log)?;
+        logger.apply(log);
         for warning in runtime.apply(&layout) {
             tracing::warn!("{warning}");
         }
@@ -967,10 +967,7 @@ impl ui::Host for Admin<'_> {
     ) -> Result<ui::Clients, String> {
         clients::api(action, body, options, source)
     }
-    fn prepare_log<'a>(
-        &'a self,
-        next: &Config,
-    ) -> Result<Box<dyn FnOnce() -> Result<(), String> + 'a>, String> {
+    fn prepare_log<'a>(&'a self, next: &Config) -> Result<Box<dyn FnOnce() + 'a>, String> {
         let prepared = log::prepare(next.sections.get("log"))?;
         Ok(Box::new(move || self.logger.apply(prepared)))
     }

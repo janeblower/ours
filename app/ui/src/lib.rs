@@ -92,10 +92,7 @@ pub trait Host {
         source: &str,
     ) -> Result<Clients, String>;
     /// Checks the log section of `next`; the returned commit installs it once a reload succeeded.
-    fn prepare_log<'a>(
-        &'a self,
-        next: &Config,
-    ) -> Result<Box<dyn FnOnce() -> Result<(), String> + 'a>, String>;
+    fn prepare_log<'a>(&'a self, next: &Config) -> Result<Box<dyn FnOnce() + 'a>, String>;
     /// Called once `instance` runs `next`, for what follows the configuration outside it.
     fn reloaded(&self, next: &Config, instance: &ours_kernel::Instance);
 }

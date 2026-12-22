@@ -574,10 +574,9 @@ pub fn init_check() {
 }
 
 impl Logger {
-    pub fn apply(&self, prepared: Prepared) -> Result<(), String> {
+    pub fn apply(&self, prepared: Prepared) {
         let mut options = lock(&self.options);
         apply_layers(prepared, &mut options);
-        Ok(())
     }
 
     /// Reopens the active file after rotation, independently of the config on disk.

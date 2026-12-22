@@ -23,16 +23,6 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The reference's transport parameters, with BBR of `bbr_profile` (bounded on heavy loss) until
 /// a rate is agreed, and Brutal's reports under `brutal_debug`'s label once one is.
-fn transport(
-    options: &ours_config::options::QUICOptions,
-    server: bool,
-    bbr_profile: &str,
-    brutal_debug: Option<&str>,
-    budget: &ours_quic::QuicWindowBudget,
-) -> Result<Arc<TransportConfig>, String> {
-    transport_config(options, server, bbr_profile, brutal_debug, budget).map(Arc::new)
-}
-
 fn transport_config(
     options: &ours_config::options::QUICOptions,
     server: bool,

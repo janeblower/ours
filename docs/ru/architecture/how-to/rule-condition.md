@@ -73,5 +73,5 @@ features (`rule-ip`, `rule-domain`, …); отдельный модуль нуж
 
 `modules/routing/rule-process/tests/rules.rs`: условия проверяются через настоящий роутер
 без ядра — `ours_route_api::rules::Detached(&[&MODULE])` даёт область, в которой правило находит
-условия модуля, правила компилирует `ours_mod_router::compile_with`, обходит `ours_route_api::walk::walk`.
+условия модуля, правила компилирует `ours_mod_router::compile`, обходит `ours_route_api::walk::walk`.
 `ours-mod-router` с нужными features — в `[dev-dependencies]`.
