@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
 /// Two ends of one loopback TCP connection.
 pub async fn pair() -> (Stream, Stream) {
@@ -49,21 +49,38 @@ pub async fn relay(mut stream: Stream, target: SocketAddr) {
     let _ = tokio::io::copy_bidirectional(&mut stream, &mut target).await;
 }
 
-/// Echoes, and counts the connections it accepted.
+/// Echoes every connection.
 pub async fn echo_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    ours_api::task::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            ours_api::task::spawn(async move {
-                let mut buf = vec![0u8; 65536];
-                while let Ok(read) = stream.read(&mut buf).await {
-                    if read == 0 || stream.write_all(&buf[..read]).await.is_err() {
-                        break;
-                    }
+    ours_api::task::spawn(echo_accepted(listener));
+    address
+}
+
+/// Echoes every connection `listener` accepts.
+pub async fn echo_accepted(listener: TcpListener) {
+    loop {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        ours_api::task::spawn(async move {
+            let mut buf = vec![0u8; 65536];
+            while let Ok(read) = stream.read(&mut buf).await {
+                if read == 0 || stream.write_all(&buf[..read]).await.is_err() {
+                    break;
                 }
-            });
+            }
+        });
+    }
+}
+
+/// Echoes every datagram.
+pub async fn udp_echo() -> SocketAddr {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    ours_api::task::spawn(async move {
+        let mut buf = vec![0u8; 65536];
+        loop {
+            let (read, from) = socket.recv_from(&mut buf).await.unwrap();
+            let _ = socket.send_to(&buf[..read], from).await;
         }
     });
     address
