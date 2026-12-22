@@ -46,9 +46,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::options::{
-    RawDefaultRule, RawLogicalRule, RawRouteOptionsActionOptions, Rule, RuleAction, RuleHost,
-};
+use crate::options::{RawDefaultRule, RawRouteOptionsActionOptions, Rule, RuleAction, RuleHost};
 use ours_api::Metadata;
 use ours_api::route::{Action, Needs, Override, Reject, RejectMethod, RouteOptions, Rules, Sniff};
 
@@ -528,15 +526,10 @@ fn compile_rule(rule: &Rule, rule_sets: &RuleSets) -> Result<Compiled, String> {
     if !valid(rule, false) {
         return Err("missing conditions".to_string());
     }
-    let (condition, action) = match rule.type_name.as_str() {
-        "logical" => (
-            logical(&rule.logical_options.raw, rule_sets)?,
-            &rule.logical_options.rule_action,
-        ),
-        _ => (
-            default(&rule.default_options.raw, rule_sets)?,
-            &rule.default_options.rule_action,
-        ),
+    let condition = condition(rule, rule_sets)?;
+    let action = match rule.type_name.as_str() {
+        "logical" => &rule.logical_options.rule_action,
+        _ => &rule.default_options.rule_action,
     };
     let action = compile_action(action, &rule.host).map_err(|error| format!("action: {error}"))?;
     Ok(Compiled {
@@ -546,84 +539,59 @@ fn compile_rule(rule: &Rule, rule_sets: &RuleSets) -> Result<Compiled, String> {
     })
 }
 
-fn logical(raw: &RawLogicalRule, rule_sets: &RuleSets) -> Result<Condition, String> {
-    let and = match raw.mode.as_str() {
-        "and" => true,
-        "or" => false,
-        mode => return Err(format!("unknown logical mode: {mode}")),
-    };
-    let rules = raw
-        .rules
-        .iter()
+/// Whether a logical rule of this mode needs all its rules, not any.
+pub(crate) fn is_and(mode: &str) -> Result<bool, String> {
+    match mode {
+        "and" => Ok(true),
+        "or" => Ok(false),
+        mode => Err(format!("unknown logical mode: {mode}")),
+    }
+}
+
+/// A logical rule of what `compile` makes of each of `rules`.
+pub(crate) fn logical<R>(
+    and: bool,
+    invert: bool,
+    rules: impl IntoIterator<Item = R>,
+    mut compile: impl FnMut(R) -> Result<Condition, String>,
+) -> Result<Condition, String> {
+    let rules = rules
+        .into_iter()
         .enumerate()
-        .map(|(index, rule)| {
-            let condition = match rule.type_name.as_str() {
-                "logical" => logical(&rule.logical_options.raw, rule_sets),
-                _ => default(&rule.default_options.raw, rule_sets),
-            };
-            condition.map_err(|error| format!("sub rule[{index}]: {error}"))
-        })
+        .map(|(index, rule)| compile(rule).map_err(|error| format!("sub rule[{index}]: {error}")))
         .collect::<Result<_, _>>()?;
-    Ok(Condition::Logical {
-        and,
-        rules,
-        invert: raw.invert,
+    Ok(Condition::Logical { and, rules, invert })
+}
+
+/// The conditions of a rule, whatever it is inside of.
+fn condition(rule: &Rule, rule_sets: &RuleSets) -> Result<Condition, String> {
+    if rule.type_name != "logical" {
+        return default(&rule.default_options.raw, rule_sets);
+    }
+    let raw = &rule.logical_options.raw;
+    logical(is_and(&raw.mode)?, raw.invert, raw.rules.iter(), |rule| {
+        condition(rule, rule_sets)
     })
 }
 
-/// The conditions this build cannot match on, with the reason: a mechanism the platform does not
-/// offer, or a component a later phase brings.
-fn unsupported(raw: &RawDefaultRule) -> Option<String> {
-    let set = [
-        (
-            !raw.clash_mode.is_empty(),
-            "clash_mode",
-            "clash mode is not available until the clash API lands",
-        ),
-        (
-            raw.network_is_expensive,
-            "network_is_expensive",
-            "the host does not report metered networks",
-        ),
-        (
-            raw.network_is_constrained,
-            "network_is_constrained",
-            "the host does not report constrained networks",
-        ),
-        (
-            !raw.wifi_ssid.is_empty(),
-            "wifi_ssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            !raw.wifi_bssid.is_empty(),
-            "wifi_bssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            raw.interface_address.is_some(),
-            "interface_address",
-            "not implemented yet",
-        ),
-        (
-            raw.network_interface_address.is_some(),
-            "network_interface_address",
-            "not implemented yet",
-        ),
-        (
-            !raw.default_interface_address.is_empty(),
-            "default_interface_address",
-            "not implemented yet",
-        ),
-        (
-            !raw.preferred_by.is_empty(),
-            "preferred_by",
-            "not implemented yet",
-        ),
-    ];
-    set.into_iter()
-        .find(|(present, _, _)| *present)
-        .map(|(_, name, reason)| format!("{name}: {reason}"))
+/// Refuses a rule with a condition this build cannot match on, the first of those `present`, with
+/// the reason: a mechanism the platform does not offer, or a component a later phase brings.
+pub(crate) fn supported(present: &[(&str, bool)]) -> Result<(), String> {
+    let Some((name, _)) = present.iter().find(|(_, present)| *present) else {
+        return Ok(());
+    };
+    let reason = match *name {
+        "match_response" => "DNS rules do not match an evaluated answer",
+        "clash_mode" => "clash mode is not available until the clash API lands",
+        "package_name" | "package_name_regex" => "only supported on Android",
+        "network_is_expensive" => "the host does not report metered networks",
+        "network_is_constrained" => "the host does not report constrained networks",
+        "wifi_ssid" | "wifi_bssid" => {
+            "Wi-Fi state is only supported on Android, Apple platforms and Windows"
+        }
+        _ => "not implemented yet",
+    };
+    Err(format!("{name}: {reason}"))
 }
 
 fn default(raw: &RawDefaultRule, rule_sets: &RuleSets) -> Result<Condition, String> {
@@ -633,11 +601,23 @@ fn default(raw: &RawDefaultRule, rule_sets: &RuleSets) -> Result<Condition, Stri
     if !raw.source_geoip.is_empty() || !raw.geoip.is_empty() {
         return Err("geoip database is no longer supported, use rule sets instead".to_string());
     }
-    let unsupported = unsupported(raw);
-
-    if let Some(reason) = unsupported {
-        return Err(reason);
-    }
+    crate::supported(&[
+        ("clash_mode", !raw.clash_mode.is_empty()),
+        ("network_is_expensive", raw.network_is_expensive),
+        ("network_is_constrained", raw.network_is_constrained),
+        ("wifi_ssid", !raw.wifi_ssid.is_empty()),
+        ("wifi_bssid", !raw.wifi_bssid.is_empty()),
+        ("interface_address", raw.interface_address.is_some()),
+        (
+            "network_interface_address",
+            raw.network_interface_address.is_some(),
+        ),
+        (
+            "default_interface_address",
+            !raw.default_interface_address.is_empty(),
+        ),
+        ("preferred_by", !raw.preferred_by.is_empty()),
+    ])?;
     let mut groups = Groups::new(raw.invert);
     // The order of sing-box's `NewDefaultRule`, which its descriptions follow.
     if !raw.inbound.is_empty() {

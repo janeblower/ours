@@ -10,7 +10,7 @@
 |---|---|
 | Крейт | `ours-mod-cache`, `modules/system/cache` |
 | Feature бинарника | модуль всегда в списке; `cache` → `ours-mod-cache/persistence` |
-| Features крейта | `persistence` (`crc32fast`, `rustix`, `tracing`) |
+| Features крейта | `persistence` (`ours-journal`, `rustix`, `tracing`) |
 
 ## `requires`
 
