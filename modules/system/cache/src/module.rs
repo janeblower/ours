@@ -127,7 +127,19 @@ impl Unit for Cache {
 }
 
 impl Stage for Opened {
-    fn commit(self: Box<Self>) {
-        *lock(&self.running) = self.cache;
+    fn commit(mut self: Box<Self>) {
+        *lock(&self.running) = self.cache.take();
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        let Some(cache) = &self.cache else { return };
+        if !lock(&self.running)
+            .as_ref()
+            .is_some_and(|running| Arc::ptr_eq(running, cache))
+        {
+            cache.discard();
+        }
     }
 }

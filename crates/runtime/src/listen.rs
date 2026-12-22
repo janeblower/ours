@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use ours_net_sys::SocketOptions;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info};
 
@@ -173,6 +173,9 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 struct Handshake {
     deadline: Cell<Option<tokio::time::Instant>>,
     permit: Cell<Option<OwnedSemaphorePermit>>,
+    /// Closed with the accept loop: a reload that closes the inbound ends the first requests
+    /// it has not read yet, which would otherwise be served by its old users and the new routes.
+    open: Option<watch::Receiver<()>>,
 }
 
 tokio::task_local! {
@@ -181,23 +184,34 @@ tokio::task_local! {
 
 /// Runs a step of reading the first request of the connection being served: the steps share
 /// the time the listener allows from accept, and a peer that takes longer fails with
-/// `TimedOut`, to be closed without an answer as Xray and nginx close it. Outside a task
-/// [`accept`] started or [`timed`] runs, or after [`handshake_done`], the step runs as it is.
+/// `TimedOut`, to be closed without an answer as Xray and nginx close it; once the inbound's
+/// accept loop is gone, with `ConnectionAborted`. Outside a task [`accept`] started or
+/// [`timed`] runs, or after [`handshake_done`], the step runs as it is.
 pub async fn handshake<T>(step: impl Future<Output = io::Result<T>>) -> io::Result<T> {
-    match HANDSHAKE
-        .try_with(|handshake| handshake.deadline.get())
+    let Some((deadline, open)) = HANDSHAKE
+        .try_with(|handshake| Some((handshake.deadline.get()?, handshake.open.clone())))
         .ok()
         .flatten()
-    {
-        Some(deadline) => tokio::time::timeout_at(deadline, step)
-            .await
-            .unwrap_or_else(|_| {
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "handshake timed out",
-                ))
-            }),
-        None => step.await,
+    else {
+        return step.await;
+    };
+    let closed = async move {
+        match open {
+            Some(mut open) => while open.changed().await.is_ok() {},
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        result = tokio::time::timeout_at(deadline, step) => result.unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "handshake timed out",
+            ))
+        }),
+        () = closed => Err(io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "the inbound closed",
+        )),
     }
 }
 
@@ -214,6 +228,7 @@ pub fn timed<F: Future>(timeout: Duration, task: F) -> impl Future<Output = F::O
         Handshake {
             deadline: Cell::new(Some(tokio::time::Instant::now() + timeout)),
             permit: Cell::new(None),
+            open: None,
         },
         task,
     )
@@ -292,6 +307,7 @@ where
         .max_handshakes
         .map(|max| handshake_limit(&name, max));
     let mut accepting = Accepting::default();
+    let (_open, open) = watch::channel(());
     // A test names an inbound whose connections panic, to see that a panic ends only them.
     #[cfg(debug_assertions)]
     let panics = std::env::var("OURS_TEST_PANIC").is_ok_and(|inbound| *inbound == *name);
@@ -313,6 +329,7 @@ where
         let handshake = Handshake {
             deadline: Cell::new(Some(tokio::time::Instant::now() + timeout)),
             permit: Cell::new(permit),
+            open: Some(open.clone()),
         };
         crate::balance::spawn_accepted(stream, move |stream| {
             HANDSHAKE.scope(handshake, async move {
@@ -663,6 +680,30 @@ mod tests {
         assert_eq!(read, Err(io::ErrorKind::TimedOut));
         assert_eq!(started.elapsed(), Duration::from_secs(3));
         assert!(isolated, "a panic in it ends only it");
+    }
+
+    #[tokio::test]
+    async fn a_closed_inbound_ends_the_first_requests_it_has_not_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let running = Tasks::default();
+        running.spawn(accept(
+            listener,
+            Arc::from("inbound/test[closing]"),
+            SocketOptions::default(),
+            |mut stream, _| async move {
+                let _ = handshake(stream.read_exact(&mut [0u8; 1])).await;
+            },
+        ));
+        let mut pending = TcpStream::connect(address).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        running.close().await;
+        let closed =
+            tokio::time::timeout(Duration::from_secs(2), pending.read(&mut [0u8; 1])).await;
+        assert!(
+            matches!(closed, Ok(Ok(0)) | Ok(Err(_))),
+            "a connection still reading its first request outlived its inbound: {closed:?}"
+        );
     }
 
     #[tokio::test]

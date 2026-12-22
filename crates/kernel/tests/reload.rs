@@ -538,6 +538,20 @@ async fn a_preview_opens_no_cache_file() {
 }
 
 #[tokio::test]
+async fn a_failed_reload_leaves_no_cache_directory() {
+    let path = std::env::temp_dir().join(format!("ours-failed-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let mut test = Test::start(&config("fcache", "a", "", "", "")).await;
+    let cache = format!(r#", "cache": {{"path": "{}"}}"#, path.display());
+    let broken = config("fcache", "b", &cache, "", "").replace(
+        r#""type": "direct", "tag": "b""#,
+        r#""type": "socks", "tag": "b", "server": "x""#,
+    );
+    assert!(test.reload(&broken).await.is_err());
+    assert!(!path.exists(), "the failed reload left {}", path.display());
+}
+
+#[tokio::test]
 async fn the_cache_file_moves_with_its_options_and_keeps_its_lock() {
     let path = std::env::temp_dir().join(format!("ours-reload-cache-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
