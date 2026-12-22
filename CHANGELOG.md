@@ -214,7 +214,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   finish the body of a refused request is disconnected at the handshake timeout.
 - The HTTP proxy closes the client's connection after a request with `Transfer-Encoding` beside
   `Content-Length` or over HTTP/1.0, and after a refused one whose lengths differ or are malformed:
-  it took the first and read on.
+  it took the first and read on. A response without a length reaches an HTTP/1.1 client, in chunks;
+  it was cut off as malformed. A response that cannot be read or framed is answered with `502`.
 - Header fields of HTTP/1 are trimmed of spaces and tabs only and refused with other control
   characters, as Go does. In responses the HTTP client and the HTTP proxy read, a space before the
   colon no longer makes `Transfer-Encoding` or `Content-Length` count, and a folded line continues

@@ -35,6 +35,8 @@ pub enum Framing {
     ChunkedDecoded,
     /// Until the peer closes: only a response can be delimited so.
     UntilEof,
+    /// The same, put in the chunked coding, so that the client's connection can be kept.
+    UntilEofChunked,
 }
 
 /// The client's bytes: what was read past the head, then the connection.
@@ -424,7 +426,7 @@ pub fn plan_response(
         // Unbounded: the upstream ends it by closing. An HTTP/1.1 client gets it chunked.
         None => Ok(ResponsePlan {
             body: if at_least_1_1 {
-                Framing::Chunked
+                Framing::UntilEofChunked
             } else {
                 Framing::UntilEof
             },
@@ -612,7 +614,8 @@ where
         Framing::Length(length) => copy_exact(reader, writer, length).await?,
         Framing::Chunked => copy_chunks(reader, writer, true).await?,
         Framing::ChunkedDecoded => copy_chunks(reader, writer, false).await?,
-        Framing::UntilEof => copy_until_eof(reader, writer).await?,
+        Framing::UntilEof => copy_until_eof(reader, writer, false).await?,
+        Framing::UntilEofChunked => copy_until_eof(reader, writer, true).await?,
     }
     writer.flush().await
 }
@@ -641,20 +644,31 @@ where
     Ok(())
 }
 
-async fn copy_until_eof<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
+async fn copy_until_eof<R, W>(reader: &mut R, writer: &mut W, chunked: bool) -> io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    const SIZE_LINE: usize = 18;
+    let no_room = |_| io::Error::other("no room for a chunk's framing");
     let mut buffer = ours_bufpool::stream_pool().get();
     loop {
-        let read = reader.read(&mut buffer.spare_mut()[..]).await?;
+        buffer.reset(SIZE_LINE);
+        let room = buffer.tailroom() - 2;
+        let read = reader.read(&mut buffer.spare_mut()[..room]).await?;
         if read == 0 {
+            if chunked {
+                writer.write_all(b"0\r\n\r\n").await?;
+            }
             return Ok(());
         }
         buffer.commit(read);
+        if chunked {
+            let size = format!("{read:x}\r\n");
+            buffer.prepend(size.as_bytes()).map_err(no_room)?;
+            buffer.extend_from_slice(b"\r\n").map_err(no_room)?;
+        }
         writer.write_all(&buffer).await?;
-        buffer.reset(0);
     }
 }
 
@@ -856,6 +870,10 @@ mod tests {
         assert_eq!(copied(Framing::Length(3), b"abcdef").await, b"abc");
         assert_eq!(copied(Framing::UntilEof, b"all").await, b"all");
         assert_eq!(
+            copied(Framing::UntilEofChunked, b"until the end").await,
+            b"d\r\nuntil the end\r\n0\r\n\r\n"
+        );
+        assert_eq!(
             copied(Framing::Chunked, b"3\r\nabc\r\n0\r\n\r\n").await,
             b"3\r\nabc\r\n0\r\n\r\n"
         );
@@ -973,7 +991,7 @@ mod tests {
         let plan = plan_response(&request, &response(200, &[]), true).unwrap();
         assert_eq!(
             (plan.body, plan.chunked, plan.close),
-            (Framing::Chunked, true, false)
+            (Framing::UntilEofChunked, true, false)
         );
         let plan = plan_response(&request, &response(204, &[]), true).unwrap();
         assert_eq!((plan.body, plan.content_length), (Framing::None, None));

@@ -650,6 +650,51 @@ async fn a_doubtful_request_ends_its_connection() {
     }
 }
 
+/// How a response is framed for the client, and `502` for one nobody can frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_are_framed_once() {
+    let chunked = "Transfer-Encoding: chunked\r\n";
+    for (framing, expected) in [
+        (
+            format!("{chunked}Content-Length: 5\r\n"),
+            Some("Transfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"),
+        ),
+        (
+            "Content-Length: 12\r\nContent-Length: 12\r\n".into(),
+            Some("Content-Length: 12\r\n\r\n2\r\nhi\r\n0\r\n\r\n"),
+        ),
+        ("Content-Length: 5\r\nContent-Length: 6\r\n".into(), None),
+        (format!("{chunked}Content-Length: +5\r\n"), None),
+        ("no colon\r\n".into(), None),
+    ] {
+        let answer = format!("HTTP/1.1 200 OK\r\n{framing}\r\n2\r\nhi\r\n0\r\n\r\n");
+        let (origin, _) = origin_server(answer.into_bytes()).await;
+        let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(origin)));
+        let request = "GET http://a/ HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+        let text = until_closed(port, request).await;
+        let expected = match expected {
+            Some(rest) => format!("HTTP/1.1 200 OK\r\nConnection: close\r\n{rest}"),
+            None => {
+                "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".into()
+            }
+        };
+        assert_eq!(text, expected, "{framing:?}");
+        inbound.close().await;
+    }
+}
+
+/// A `502` answered before the request's body has come ends the connection, whatever the client
+/// still owes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_502_does_not_wait_for_the_request_body() {
+    let (origin, _) = origin_server(b"HTTP/1.1 200 OK\r\nno colon\r\n\r\n".to_vec()).await;
+    let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(origin)));
+    let request = "POST http://a/ HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhel";
+    let text = until_closed(port, request).await;
+    assert!(text.starts_with("HTTP/1.1 502 "), "{text:?}");
+    inbound.close().await;
+}
+
 /// A forward request followed by a `CONNECT` on the same connection: the connection the forward
 /// exchange gives back is the one the tunnel is spliced onto.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

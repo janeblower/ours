@@ -341,13 +341,13 @@ impl Server {
         let source = client.take_source();
         let framing_copy = framing;
         let mut body = source.map(|mut source| {
-            ours_api::task::spawn(async move {
+            BodyTask(ours_api::task::spawn(async move {
                 let mut write = upstream_write;
                 let result =
                     crate::http::forward::copy_body(&mut source, &mut write, framing_copy).await;
                 let _ = write.flush().await;
                 (source, write, result)
-            })
+            }))
         });
         let mut body_result: Option<BodyDone> = None;
         // The task exists whenever the client may still send, even if it has nothing to send.
@@ -358,7 +358,7 @@ impl Server {
                 tokio::pin!(head);
                 loop {
                     tokio::select! {
-                        response = &mut head => break response?,
+                        response = &mut head => break response.unwrap_or(None),
                         result = body_finished(&mut body, &mut body_result), if body_pending => {
                             result?;
                             body_pending = false;
@@ -366,8 +366,13 @@ impl Server {
                     }
                 }
             };
+            let response = response.filter(|response| {
+                response.status < 200
+                    || crate::http::forward::plan_response(request, response, keep_alive).is_ok()
+            });
             let Some(response) = response else {
-                // The upstream closed without answering: answer 502, as the reference does.
+                // The upstream closed without an answer, or its answer cannot be read or framed:
+                // answer 502, as the reference does.
                 let keep = keep_alive && !body_pending;
                 client
                     .write(&response::head(
@@ -379,9 +384,6 @@ impl Server {
                     ))
                     .await?;
                 client.write_flush().await?;
-                if body_pending {
-                    body_finished(&mut body, &mut body_result).await?;
-                }
                 if let Some((source, _, _)) = body_result.take() {
                     client.put_source(source);
                 }
@@ -544,8 +546,15 @@ enum Outcome {
     Closed,
 }
 
-/// The request body being written to the origin, in its own task.
-type BodyTask = tokio::task::JoinHandle<BodyDone>;
+/// The request body being written to the origin, in its own task. The task holds a half of the
+/// client's connection, which would stay open as long as the task runs.
+struct BodyTask(tokio::task::JoinHandle<BodyDone>);
+
+impl Drop for BodyTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// What the request body task gives back: the client's bytes, the origin's writer, and whether
 /// the body was written whole.
@@ -567,7 +576,7 @@ async fn body_finished(
     let Some(task) = body.as_mut() else {
         return Ok(());
     };
-    let joined = task
+    let joined = (&mut task.0)
         .await
         .map_err(|error| io::Error::other(format!("forward: request body task: {error}")))?;
     body.take();
