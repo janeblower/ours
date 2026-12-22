@@ -198,6 +198,45 @@ fn generated_values_have_their_forms() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The pair `generate tls-keypair` prints is one a TLS inbound loads.
+#[test]
+fn a_generated_tls_keypair_serves_an_inbound() {
+    let dir = dir("tls-keypair");
+    let printed = ok(
+        &["generate", "tls-keypair", "example.com", "--months", "2"],
+        &dir,
+    );
+    let (key, certificate) = printed
+        .split_once("-----END PRIVATE KEY-----\n")
+        .unwrap_or_else(|| panic!("no private key first: {printed}"));
+    assert!(
+        key.starts_with("-----BEGIN PRIVATE KEY-----\n")
+            && certificate.starts_with("\n-----BEGIN CERTIFICATE-----\n"),
+        "{printed}"
+    );
+    std::fs::write(
+        dir.join("key.pem"),
+        format!("{key}-----END PRIVATE KEY-----\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("cert.pem"), certificate.trim_start()).unwrap();
+    std::fs::write(
+        dir.join("config.yaml"),
+        "inbounds:\n  t:\n    trojan:\n      listen: 127.0.0.1:21443\n      users:\n        - name: a\n          password: x\n      tls:\n        certificate_path: cert.pem\n        key_path: key.pem\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n",
+    )
+    .unwrap();
+    ok(&["check", "-c", "config.yaml"], &dir);
+    assert!(
+        failure(
+            &["generate", "tls-keypair", "example.com", "--months", "0"],
+            &dir
+        )
+        .contains("expected 1 to 1200")
+    );
+    assert!(failure(&["generate", "uuid", "--months", "2"], &dir).contains("tls-keypair"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn rule_set_files_go_through_every_conversion() {
     let dir = dir("rule-set");
