@@ -530,16 +530,19 @@ async fn v2(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
         let (mut client_read, mut client_write) = tokio::io::split(&mut client);
         let (mut server_read, mut server_write) = tokio::io::split(&mut server);
         let mut chunk = vec![0u8; 16 * 1024];
-        let mut server_open = true;
         let mut answered = false;
         loop {
             let timed = !answered;
             let turn = async {
                 tokio::select! {
-                    read = server_read.read(&mut chunk), if server_open => {
+                    read = server_read.read(&mut chunk) => {
                         let read = read?;
-                        server_open = read != 0;
-                        answered |= read != 0;
+                        if read == 0 {
+                            // The client sees its server close, as it would without this one
+                            // between them.
+                            return Ok(Some(None));
+                        }
+                        answered = true;
                         relayed.write(&chunk[..read]);
                         client_write.write_all(&chunk[..read]).await?;
                     }
