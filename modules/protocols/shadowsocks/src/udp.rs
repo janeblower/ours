@@ -113,7 +113,7 @@ struct Table {
     swept: Option<Instant>,
 }
 
-/// Sessions a table holds at most. Past it the one idle longest makes room, so a client opening
+/// Sessions a table holds at most. Past it those idle longest make room, so a client opening
 /// sessions without end costs others theirs only once this many are live at once.
 const MAX_SESSIONS: usize = 65536;
 
@@ -156,15 +156,16 @@ impl Sessions {
                 .retain(|_, session| now.duration_since(session.seen) < self.timeout);
             table.swept = Some(now);
         }
+        // A sixteenth goes at once, so that a walk of the table is paid once per thousands of
+        // new sessions, not by each one.
         if table.sessions.len() >= MAX_SESSIONS && !table.sessions.contains_key(&id) {
-            let oldest = table
+            let mut seen: Vec<Instant> = table
                 .sessions
-                .iter()
-                .min_by_key(|(_, session)| session.seen)
-                .map(|(id, _)| *id);
-            if let Some(oldest) = oldest {
-                table.sessions.remove(&oldest);
-            }
+                .values()
+                .map(|session| session.seen)
+                .collect();
+            let (_, &mut cut, _) = seen.select_nth_unstable(MAX_SESSIONS / 16);
+            table.sessions.retain(|_, session| session.seen > cut);
         }
         table.sessions.insert(id, session);
         Ok(result)
@@ -893,6 +894,44 @@ mod tests {
             .with(1, make(1), |session| session.window.check(5))
             .unwrap();
         assert!(!repeat, "the first session lost its window to 4095 others");
+    }
+
+    /// A full table lets the sessions idle longest go, never the one just used.
+    #[test]
+    fn a_full_table_keeps_the_sessions_in_use() {
+        let method = Method::parse("2022-blake3-aes-128-gcm", &psk_128()).unwrap();
+        let psk = method.client_psk().to_vec();
+        let sessions = sessions(&method);
+        for id in 1..=MAX_SESSIONS as u64 {
+            sessions
+                .with(id, || fresh_session(&method, &psk, id), |_| ())
+                .unwrap();
+        }
+        sessions
+            .with(1, || unreachable!(), |session| session.window.add(5))
+            .unwrap();
+        let next = MAX_SESSIONS as u64 + 1;
+        sessions
+            .with(next, || fresh_session(&method, &psk, next), |_| ())
+            .unwrap();
+        let table = lock(&sessions.entries);
+        assert!(
+            table.sessions.len() <= MAX_SESSIONS,
+            "{}",
+            table.sessions.len()
+        );
+        assert!(
+            table.sessions.contains_key(&next),
+            "the new session is kept"
+        );
+        assert!(
+            !table.sessions[&1].window.check(5),
+            "the session used last lost its window"
+        );
+        assert!(
+            !table.sessions.contains_key(&2),
+            "the session idle longest is let go"
+        );
     }
 
     #[test]
