@@ -264,3 +264,54 @@ fn shadowtls_v3_gives_a_nameless_hello_to_the_handshake_server() {
         running.log.lock().unwrap().join("\n")
     );
 }
+
+/// What the handshake server sends once the handshake is over, a session ticket here, is none of
+/// a ShadowTLS v2 client's data, with either TLS engine of the outbound.
+#[test]
+fn shadowtls_v2_takes_no_ticket_for_data() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/system/tls/tests/data");
+    for utls in ["", "        utls:\n          fingerprint: chrome\n"] {
+        let (entry, site) = (ours_testkit::free_port(), ours_testkit::free_port());
+        // The server of the outbound: relays the handshake and all the site says after it, then
+        // sends data of its own.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = listener.local_addr().unwrap().port();
+        let relay = std::thread::spawn(move || {
+            let mut client = listener.accept().unwrap().0;
+            let mut site = TcpStream::connect(("127.0.0.1", site)).unwrap();
+            let (mut from, mut to) = (client.try_clone().unwrap(), site.try_clone().unwrap());
+            std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+            site.set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let mut chunk = [0u8; 4096];
+            let mut answers = 0;
+            while let Ok(read) = site.read(&mut chunk) {
+                assert_ne!(read, 0, "the site closed");
+                answers += 1;
+                client.write_all(&chunk[..read]).unwrap();
+            }
+            client.write_all(b"\x17\x03\x03\x00\x06banner").unwrap();
+            (client, answers)
+        });
+        let config = format!(
+            "inbounds:\n  entry:\n    direct:\n      listen: 127.0.0.1:{entry}\n      override: 192.0.2.1:80\n  site:\n    http:\n      listen: 127.0.0.1:{site}\n      tls:\n        certificate_path: {}\n        key_path: {}\noutbounds:\n  shadowtls:\n    shadowtls:\n      server: 127.0.0.1:{server}\n      version: 2\n      password: secret\n      tls:\n        insecure: true\n{utls}route:\n  final:\n    outbound: shadowtls\n",
+            data.join("server.pem").display(),
+            data.join("server.key").display()
+        );
+        let running = run("shadowtls-v2-ticket", &config, 2);
+        let mut stream = TcpStream::connect(("127.0.0.1", entry)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut got = [0u8; 6];
+        let read = stream.read_exact(&mut got);
+        assert!(
+            read.is_ok() && &got == b"banner",
+            "utls {utls:?}: {read:?}, {:?}\n{}",
+            String::from_utf8_lossy(&got),
+            running.log.lock().unwrap().join("\n")
+        );
+        let (_client, answers) = relay.join().unwrap();
+        assert!(answers > 1, "the site sent nothing after the handshake");
+    }
+}

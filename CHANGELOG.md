@@ -208,6 +208,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   has expired no longer lets the client in for as long as it keeps resuming.
 - An XHTTP client reusing a connection reports a failed download leg as an error instead of dialing
   a new connection unnoticed.
+- ShadowTLS v2 outbound: a session ticket the handshake server sends right after the handshake is no
+  longer taken for data, which broke the connection now and then.
 - AnyTLS: with a v1 server, which sends no settings, a stream closed for writing ends after 3 s
   instead of the 60 s relay timeout.
 - DNS: the legacy mode blocks before asking the upstream; a UDP socket no answer comes on (a NAT
