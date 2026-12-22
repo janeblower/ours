@@ -975,7 +975,7 @@ async fn a_dial_that_hangs_holds_up_no_stream_with_room() {
         .connect_keeping(&to(destination.clone()), true)
         .await
         .unwrap();
-    let hanging = tokio::spawn({
+    let hanging = ours_api::task::spawn({
         let client = Arc::clone(&client);
         let destination = destination.clone();
         async move { client.connect(&to(destination)).await.map(drop) }
@@ -1016,7 +1016,7 @@ async fn closing_idle_sessions_wakes_a_stream_waiting_for_room() {
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(10)).await;
-    let waiting = tokio::spawn({
+    let waiting = ours_api::task::spawn({
         let client = Arc::clone(&client);
         async move { client.connect(&to(destination)).await.map(drop) }
     });
@@ -1052,7 +1052,7 @@ async fn a_stream_that_sends_no_request_is_closed() {
     let (client_conn, server_conn) = duplex(1 << 20);
     let server_session = smux::Session::server(server_conn, smux::Config::default()).unwrap();
     let any = Arc::new(AnySession::Smux(server_session));
-    tokio::spawn(serve(Arc::clone(&any), Arc::new(Unreachable)));
+    ours_api::task::spawn(serve(Arc::clone(&any), Arc::new(Unreachable)));
     let client = smux::Session::client(client_conn, smux::Config::default()).unwrap();
     let mut stream = client.open().await.unwrap();
     let started = tokio::time::Instant::now();

@@ -388,7 +388,7 @@ async fn a_receiving_kernel_connection_answers_a_key_update() {
         inner: far,
         read: Arc::clone(&read),
     };
-    let serving = tokio::spawn(async move {
+    let serving = ours_api::task::spawn(async move {
         let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(config))
             .accept(tap)
             .await

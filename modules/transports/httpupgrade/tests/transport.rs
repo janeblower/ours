@@ -367,7 +367,7 @@ async fn a_half_closed_tunnel_carries_on() {
     ours_testkit::transport::half_close("httpupgrade", true, async |target| {
         let (c, s) = pair().await;
         let server = Arc::clone(&server);
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let connection = server.accept(s, "127.0.0.1:80".parse().unwrap()).await;
             ours_testkit::transport::relay(connection.unwrap().stream, target).await;
         });
@@ -390,7 +390,7 @@ async fn a_stalled_peer_is_held_back_by_the_tunnel() {
     ours_testkit::transport::held("httpupgrade", async |target| {
         let (c, s) = pair().await;
         let server = Arc::clone(&server);
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let connection = server.accept(s, "127.0.0.1:80".parse().unwrap()).await;
             ours_testkit::transport::relay(connection.unwrap().stream, target).await;
         });

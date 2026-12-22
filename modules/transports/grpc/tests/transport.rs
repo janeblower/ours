@@ -523,7 +523,7 @@ async fn the_client_sends_its_fields_in_grpc_go_s_order() {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
         let (c, s) = (Stream::Tcp(c.unwrap()), s.unwrap().0);
-        let names = tokio::spawn(async move {
+        let names = ours_api::task::spawn(async move {
             let mut connection = ours_h2::server::handshake(s, ours_h2::Config::default());
             let (request, _stream) = connection.accept().await.unwrap().unwrap();
             request
@@ -562,7 +562,7 @@ async fn a_half_closed_stream_carries_on() {
     ours_testkit::transport::half_close("grpc", true, async |target| {
         let (c, s) = pair().await;
         let server = std::sync::Arc::clone(&server);
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let mut incoming = server
                 .accept_session(s, "127.0.0.1:80".parse().unwrap())
                 .await
@@ -588,7 +588,7 @@ async fn a_stalled_peer_is_held_back_by_the_stream() {
     ours_testkit::transport::held("grpc", async |target| {
         let (c, s) = pair().await;
         let server = std::sync::Arc::clone(&server);
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let mut incoming = server
                 .accept_session(s, "127.0.0.1:80".parse().unwrap())
                 .await

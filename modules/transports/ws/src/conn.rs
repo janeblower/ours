@@ -1252,7 +1252,7 @@ mod tests {
             futures_poll(first.as_mut()).is_none(),
             "a frame larger than the pipe waits"
         );
-        let reading = tokio::spawn(async move {
+        let reading = ours_api::task::spawn(async move {
             let mut client = client;
             let mut sink = Vec::new();
             let _ = client.read_to_end(&mut sink).await;

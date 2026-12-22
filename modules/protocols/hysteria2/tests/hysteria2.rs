@@ -915,7 +915,7 @@ async fn a_failed_authentication_closes_the_connection() {
         quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls).unwrap()));
     let server = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
     let port = server.local_addr().unwrap().port();
-    let closed = tokio::spawn(async move {
+    let closed = ours_api::task::spawn(async move {
         let connection = server.accept().await.unwrap().await.unwrap();
         let (mut send, _receive) = connection.accept_bi().await.unwrap();
         send.write_all(b"\xff\xff\xff\xff not http/3")

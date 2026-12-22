@@ -942,7 +942,7 @@ mod tests {
     /// Reads `frames` as a server session whose writer never runs, as when the peer never reads.
     async fn read_unanswered(frames: Vec<u8>) -> (Arc<Shared>, Arc<AtomicU32>) {
         let (near, mut far) = tokio::io::duplex(1 << 20);
-        let writing = tokio::spawn(async move {
+        let writing = ours_api::task::spawn(async move {
             far.write_all(&frames).await.unwrap();
             far
         });

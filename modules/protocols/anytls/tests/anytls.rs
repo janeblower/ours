@@ -138,10 +138,10 @@ async fn counting_relay(port: u16) -> (u16, Arc<AtomicUsize>) {
     let relay = listener.local_addr().unwrap().port();
     let count = Arc::new(AtomicUsize::new(0));
     let counting = Arc::clone(&count);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         while let Ok((mut accepted, _)) = listener.accept().await {
             counting.fetch_add(1, Ordering::Relaxed);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut server = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
                 let _ = tokio::io::copy_bidirectional(&mut accepted, &mut server).await;
             });

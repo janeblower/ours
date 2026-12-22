@@ -316,9 +316,9 @@ async fn ours() -> Flight {
     )
     .unwrap();
     let address = server.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         while let Some(incoming) = server.accept().await {
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 if let Ok(connection) = incoming.await {
                     connection.closed().await;
                 }
@@ -332,7 +332,7 @@ async fn ours() -> Flight {
     let relay_address = relay.local_addr().unwrap();
     let (seen, mut sent) = tokio::sync::mpsc::unbounded_channel();
     let client_address = Arc::new(std::sync::Mutex::new(None));
-    tokio::spawn({
+    ours_api::task::spawn({
         let (relay, upstream, seen) = (Arc::clone(&relay), Arc::clone(&upstream), seen.clone());
         let client_address = Arc::clone(&client_address);
         async move {
@@ -344,7 +344,7 @@ async fn ours() -> Flight {
             }
         }
     });
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut buf = [0; 2048];
         while let Ok(n) = upstream.recv(&mut buf).await {
             let _ = seen.send((false, buf[..n].to_vec()));

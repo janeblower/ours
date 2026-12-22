@@ -747,7 +747,8 @@ mod tests {
     ) {
         let (client, client_far) = tokio::io::duplex(64);
         let (server, server_far) = tokio::io::duplex(64);
-        let task = tokio::spawn(relay(Box::new(client), &[], Box::new(server), &[], closed));
+        let task =
+            ours_api::task::spawn(relay(Box::new(client), &[], Box::new(server), &[], closed));
         (client_far, server_far, task)
     }
 

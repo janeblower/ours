@@ -737,7 +737,7 @@ mod tests {
         };
         for (name, request, expected, open) in cases {
             let (mut client, server) = tokio::io::duplex(4096);
-            let serving = tokio::spawn(async move {
+            let serving = ours_api::task::spawn(async move {
                 let clock = ours_clock::Clock::default();
                 serve(Stream::Boxed(Box::new(server)), &clock, |_| {
                     Err(Refusal::Status(404, Vec::new(), "not found".into()))

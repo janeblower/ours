@@ -237,7 +237,7 @@ where
     let written = Arc::new(AtomicU64::new(0));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target = listener.local_addr().unwrap();
-    let firehose = tokio::spawn({
+    let firehose = ours_api::task::spawn({
         let written = Arc::clone(&written);
         async move {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -274,7 +274,7 @@ where
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target = listener.local_addr().unwrap();
-    let sink = tokio::spawn(async move { listener.accept().await.unwrap().0 });
+    let sink = ours_api::task::spawn(async move { listener.accept().await.unwrap().0 });
     let mut stream = connect(target).await;
     let chunk = vec![0xa5; 64 << 10];
     let mut up = 0u64;
@@ -312,18 +312,18 @@ mod tests {
     async fn an_unbounded_queue_is_caught() {
         held("unbounded", async |target| {
             let (near, far) = tokio::io::duplex(64 << 10);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let target = TcpStream::connect(target).await.unwrap();
                 let (mut from_target, mut to_target) = target.into_split();
                 let (mut from_near, mut to_near) = tokio::io::split(far);
                 let (queue, mut queued) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-                tokio::spawn(async move {
+                ours_api::task::spawn(async move {
                     let mut buf = vec![0; 64 << 10];
                     while let Ok(n @ 1..) = from_target.read(&mut buf).await {
                         let _ = queue.send(buf[..n].to_vec());
                     }
                 });
-                tokio::spawn(async move {
+                ours_api::task::spawn(async move {
                     while let Some(data) = queued.recv().await {
                         if to_near.write_all(&data).await.is_err() {
                             break;

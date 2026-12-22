@@ -363,7 +363,7 @@ async fn a_dialed_connection_carries_its_stream_though_a_session_has_room() {
         let server = std::sync::Arc::new(Server::new(o, setup));
         let serve = |s: Stream| {
             let server = std::sync::Arc::clone(&server);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut incoming = server
                     .accept_session(s, "127.0.0.1:80".parse().unwrap())
                     .await
@@ -590,7 +590,7 @@ async fn a_half_closed_stream_carries_on() {
         ours_testkit::transport::half_close(case, true, async |target| {
             let (c, s) = pair().await;
             let server = std::sync::Arc::clone(&server);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut incoming = server
                     .accept_session(s, "127.0.0.1:80".parse().unwrap())
                     .await
@@ -624,7 +624,7 @@ async fn a_stalled_peer_is_held_back_by_the_stream() {
         ours_testkit::transport::held(case, async |target| {
             let (c, s) = pair().await;
             let server = std::sync::Arc::clone(&server);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut incoming = server
                     .accept_session(s, "127.0.0.1:80".parse().unwrap())
                     .await
