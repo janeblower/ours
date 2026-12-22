@@ -1,7 +1,7 @@
 # Images for the end-to-end testbed. Every target shares the same base so that scenarios can
 # rely on the same tools in every container.
 
-FROM alpine:3.22@sha256:2e0b81d60597f449baa56dc25d355367869d2dca4cd57e866f1e2b52af3eb55f AS base
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS base
 RUN apk add --no-cache busybox-extras curl iproute2 iperf3 nftables openssl python3 socat
 
 FROM base AS sing-box
