@@ -286,14 +286,17 @@ service_pid() {
 	fi
 }
 
-# service_stays: whether procd's service runs on after a start, which procd does not tell. One that
-# fails is started again 2 s later, as another process.
+# service_stays: whether procd's service runs on after a start, which procd does not tell: whether
+# one process of it lasts 4 s, within 13 s. One that fails is started again 2 s later, as another.
 service_stays() {
-	sleep 1
-	pid=$(service_pid)
-	[ -n "$pid" ] || return 1
-	sleep 4
-	[ "$(service_pid)" = "$pid" ]
+	pid=''
+	for wait in 1 4 4 4; do
+		sleep "$wait"
+		was=$pid
+		pid=$(service_pid)
+		if [ -n "$pid" ] && [ "$pid" = "$was" ]; then return 0; fi
+	done
+	return 1
 }
 
 # replace_service FILE: puts $tmp/service in the place of FILE. What the user wrote into the old
