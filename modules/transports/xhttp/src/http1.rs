@@ -1,7 +1,7 @@
 //! HTTP/1.1 message bodies; lengths and chunk lines are bounded independently.
 use ours_api::Stream;
 use ours_bufpool::Buf;
-use ours_proto::http1::{Head, bad};
+use ours_proto::http1::{Head, bad, content_length};
 use ours_wire::chunked::{Chunked, Next};
 use std::{
     io,
@@ -9,41 +9,35 @@ use std::{
     task::{Context, Poll, ready},
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Framing {
     Empty,
     Length(u64),
     Chunked,
     Close,
 }
+/// Go's `transfer.go`: one coding, and that `chunked`, which overrides a length; HTTP/1.0 has
+/// none, whatever its head says. `close` is what a head without either means.
 pub fn framing(h: &Head, close: bool) -> io::Result<Framing> {
-    let te = h.get("transfer-encoding");
-    let cl = h
-        .headers
-        .get_all("content-length")
-        .iter()
-        .collect::<Vec<_>>();
-    if !te.is_empty() && !cl.is_empty() {
-        return Err(bad("ambiguous HTTP framing"));
-    }
-    if !te.is_empty() {
-        if !te.eq_ignore_ascii_case("chunked") {
+    let lengths = h.headers.get_all("content-length").iter();
+    let length = content_length(lengths.map(|value| value.to_str().unwrap_or("")))
+        .map_err(|error| bad(&error))?;
+    let mut words = h.first.split(' ');
+    let version = words.next().filter(|word| word.starts_with("HTTP/"));
+    let version = version.or(words.next_back());
+    let mut codings = h.headers.get_all("transfer-encoding").iter();
+    if version != Some("HTTP/1.0")
+        && let Some(coding) = codings.next()
+    {
+        if codings.next().is_some() || !coding.as_bytes().eq_ignore_ascii_case(b"chunked") {
             return Err(bad("unsupported transfer encoding"));
         }
         return Ok(Framing::Chunked);
     }
-    if cl.len() > 1 {
-        return Err(bad("duplicate content-length"));
-    }
-    if !cl.is_empty() {
-        return ours_proto::http1::content_length(std::iter::once(h.get("content-length")))
-            .map(|n| Framing::Length(n.unwrap_or(0)))
-            .map_err(|_| bad("invalid content length"));
-    }
-    Ok(if close {
-        Framing::Close
-    } else {
-        Framing::Empty
+    Ok(match length {
+        Some(n) => Framing::Length(n),
+        None if close => Framing::Close,
+        None => Framing::Empty,
     })
 }
 /// A whole request or response body of at most `limit` bytes, and the connection after it.
@@ -560,11 +554,46 @@ mod tests {
     }
 
     #[test]
-    fn a_length_is_digits() {
-        for (value, accepted) in [("5", true), ("+5", false), ("", false), ("5, 5", false)] {
-            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {value}\r\n\r\n");
-            let head = ours_proto::http1::parse_head(head.as_bytes()).unwrap();
-            assert_eq!(framing(&head, true).is_ok(), accepted, "{value:?}");
+    fn heads_are_framed_as_go_frames_them() {
+        const TE: &str = "Transfer-Encoding: chunked\r\n";
+        for (version, headers, expected) in [
+            ("1.1", "Content-Length: 5\r\n", Some(Framing::Length(5))),
+            ("1.1", "Content-Length: +5\r\n", None),
+            ("1.1", "Content-Length: \r\n", None),
+            ("1.1", "Content-Length: 5, 5\r\n", None),
+            (
+                "1.1",
+                "Content-Length: 5\r\nContent-Length: 5\r\n",
+                Some(Framing::Length(5)),
+            ),
+            ("1.1", "Content-Length: 5\r\nContent-Length: 6\r\n", None),
+            ("1.1", TE, Some(Framing::Chunked)),
+            (
+                "1.1",
+                &format!("{TE}Content-Length: 5\r\n"),
+                Some(Framing::Chunked),
+            ),
+            ("1.1", &format!("{TE}Content-Length: +5\r\n"), None),
+            ("1.1", &format!("{TE}{TE}"), None),
+            ("1.1", "Transfer-Encoding: gzip\r\n", None),
+            ("1.0", TE, Some(Framing::Close)),
+            ("1.0", "Transfer-Encoding: gzip\r\n", Some(Framing::Close)),
+            (
+                "1.0",
+                &format!("{TE}Content-Length: 5\r\n"),
+                Some(Framing::Length(5)),
+            ),
+        ] {
+            let response = format!("HTTP/{version} 200 OK\r\n{headers}\r\n");
+            let request = format!("POST / HTTP/{version}\r\n{headers}\r\n");
+            for (head, close) in [(response, true), (request, false)] {
+                let expected = match expected {
+                    Some(Framing::Close) if !close => Some(Framing::Empty),
+                    expected => expected,
+                };
+                let parsed = ours_proto::http1::parse_head(head.as_bytes()).unwrap();
+                assert_eq!(framing(&parsed, close).ok(), expected, "{head:?}");
+            }
         }
     }
 

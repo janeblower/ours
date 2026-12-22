@@ -1207,6 +1207,11 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 io.write_all(go::head(200, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
                     .await?;
                 io.flush().await?;
+                // A chunked body HTTP/1.0 does not have would be read as the next request.
+                if head.first.ends_with(" HTTP/1.0") {
+                    let _ = io.shutdown().await;
+                    return Ok(());
+                }
             } else {
                 io.write_all(go::head(409, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
                     .await?;
@@ -1715,5 +1720,35 @@ mod tests {
         let state = second.state.lock().unwrap();
         let held: usize = state.packets[&0].chunks.iter().map(Bytes::len).sum();
         assert_eq!(held, POST, "the held back packet once the budget was free");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_http_1_0_packet_has_no_chunked_body() {
+        let handler = budgeted(POST);
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        ours_api::task::spawn(h1_loop(
+            Stream::Boxed(Box::new(server)),
+            Arc::clone(&handler),
+            Duration::from_secs(60),
+        ));
+        client
+            .write_all(b"POST /x/old/0?x_padding=XXXXXXXXXXXXXXXX HTTP/1.0\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let session = Arc::clone(&handler.sessions.lock().unwrap().map["old"]);
+        let packet: usize = {
+            let state = session.state.lock().unwrap();
+            state.packets[&0].chunks.iter().map(Bytes::len).sum()
+        };
+        assert_eq!(packet, 0, "bytes of the packet's body");
+        session.end();
+        let mut answer = Vec::new();
+        let read = client.read_to_end(&mut answer);
+        let closed = tokio::time::timeout(Duration::from_secs(5), read).await;
+        assert!(closed.is_ok(), "the connection was kept");
+        let answer = String::from_utf8(answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer:?}");
+        assert_eq!(answer.matches("HTTP/1.").count(), 1, "{answer:?}");
     }
 }

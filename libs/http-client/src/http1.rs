@@ -47,6 +47,7 @@ pub async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Head,
         parts.next().unwrap_or_default(),
         parts.next().unwrap_or_default(),
     );
+    let codings = version != "HTTP/1.0";
     if !version.starts_with("HTTP/1.") {
         return Err(Error::Failed(format!("malformed HTTP response \"{line}\"")));
     }
@@ -65,7 +66,11 @@ pub async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Head,
         let (name, value) = line
             .split_once(':')
             .ok_or_else(|| Error::Failed(format!("malformed MIME header line: {line}")))?;
-        headers.push((name.trim().to_string(), value.trim().to_string()));
+        let name = name.trim();
+        // As Go: HTTP/1.0 has no transfer codings, whatever its head says.
+        if codings || !name.eq_ignore_ascii_case("Transfer-Encoding") {
+            headers.push((name.to_string(), value.trim().to_string()));
+        }
     }
     Ok(Head {
         status,
@@ -304,6 +309,14 @@ mod tests {
             (head.status_text.as_str(), &*body),
             ("200 OK", &b"until the end"[..])
         );
+        for (headers, expected) in [("", "5\r\nhello"), ("Content-Length: 4\r\n", "5\r\nh")] {
+            let (_, body) = response(&format!(
+                "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n{headers}\r\n5\r\nhello"
+            ))
+            .await
+            .unwrap();
+            assert_eq!(body, expected.as_bytes(), "{headers:?}");
+        }
         let (head, body) = response("HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n")
             .await
             .unwrap();
