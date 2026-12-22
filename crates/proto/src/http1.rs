@@ -216,13 +216,23 @@ pub fn screen(head: &Head) -> Result<(), &'static [u8]> {
     if hosts.next().is_some() {
         return Err(MALFORMED);
     }
-    // Go's `transfer.go`: one coding, and that `chunked`; HTTP/1.0 has none.
-    let mut codings = head.headers.get_all("transfer-encoding").iter();
-    if !head.first.ends_with(" HTTP/1.0")
-        && let Some(coding) = codings.next()
-        && (codings.next().is_some() || !coding.as_bytes().eq_ignore_ascii_case(b"chunked"))
-    {
-        return Err(UNSUPPORTED_ENCODING);
+    let version = head
+        .first
+        .rsplit(' ')
+        .next()
+        .and_then(version)
+        .unwrap_or_default();
+    // Go's `transfer.go`: one coding, and that `chunked`; below HTTP/1.1 there is none, but it
+    // takes HTTP/0.0 for a version not given.
+    let mut chunked = false;
+    if version >= (1, 1) || version == (0, 0) {
+        let mut codings = head.headers.get_all("transfer-encoding").iter();
+        if let Some(coding) = codings.next() {
+            if codings.next().is_some() || !coding.as_bytes().eq_ignore_ascii_case(b"chunked") {
+                return Err(UNSUPPORTED_ENCODING);
+            }
+            chunked = true;
+        }
     }
     let lengths: Option<Vec<&str>> = head
         .headers
@@ -233,26 +243,28 @@ pub fn screen(head: &Head) -> Result<(), &'static [u8]> {
     if lengths.is_none_or(|lengths| content_length(lengths.into_iter()).is_err()) {
         return Err(MALFORMED);
     }
-    let major = head
-        .first
-        .rsplit(' ')
-        .next()
-        .and_then(version)
-        .map_or(0, |v| v.0);
-    if major != 1 && !h2_upgrade(head) {
+    if chunked && head.headers.get_all("trailer").iter().any(bad_trailer) {
+        return Err(MALFORMED);
+    }
+    if version.0 != 1 && head.first != H2_PREFACE {
         return Err(UNSUPPORTED_VERSION);
     }
-    if !head.first.ends_with(" HTTP/1.0")
-        && host.is_none()
-        && !h2_upgrade(head)
-        && method != "CONNECT"
-    {
+    if version >= (1, 1) && host.is_none() && !h2_upgrade(head) && method != "CONNECT" {
         return Err(NO_HOST);
     }
     if host.is_some_and(|host| !valid_host(host.as_bytes())) {
         return Err(BAD_HOST);
     }
     Ok(())
+}
+
+/// Whether a `Trailer` names a field that Go's `fixTrailer` refuses there.
+fn bad_trailer(value: &http::HeaderValue) -> bool {
+    value.as_bytes().split(|&byte| byte == b',').any(|name| {
+        [&b"transfer-encoding"[..], b"trailer", b"content-length"]
+            .iter()
+            .any(|framing| name.trim_ascii().eq_ignore_ascii_case(framing))
+    })
 }
 
 /// A `Content-Length` from its field values as Go reads it: differing duplicates, a sign or a
@@ -331,9 +343,11 @@ fn scheme(target: &str) -> Option<&str> {
     .then_some(scheme)
 }
 
+const H2_PREFACE: &str = "PRI * HTTP/2.0";
+
 /// Go's `isH2Upgrade`: the HTTP/2 preface read as a request, which its server answers and closes.
 fn h2_upgrade(head: &Head) -> bool {
-    head.first == "PRI * HTTP/2.0" && head.headers.is_empty()
+    head.first == H2_PREFACE && head.headers.is_empty()
 }
 
 /// `OPTIONS *`, which Go's server answers itself, whatever the handler.
@@ -738,15 +752,17 @@ mod tests {
         const NOT_FOUND: &str =
             "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n";
         const BAD_REQUEST: &str = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request";
+        const NO_HOST: &str = "HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header";
+        const BAD_VERSION: &str = "HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version";
         const BAD_TE: &str = "HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding";
-        let cases: [(&str, &[u8], &str, bool); 15] = [
+        let cases: [(&str, &[u8], &str, bool); 21] = [
             ("head", b"HEAD / HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\n\r\n", true),
             ("options-star", b"OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nDate: <date>\r\n\r\n", true),
             ("absolute", b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
             ("connect", b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", false),
             ("http12", b"GET / HTTP/1.2\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
             ("lf-only", b"GET / HTTP/1.1\nHost: example.com\n\n", NOT_FOUND, true),
-            ("http30", b"GET / HTTP/3.0\r\nHost: example.com\r\n\r\n", "HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version", false),
+            ("http30", b"GET / HTTP/3.0\r\nHost: example.com\r\n\r\n", BAD_VERSION, false),
             ("pri", b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", false),
             ("expect", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", false),
             ("bad-te", b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: gzip\r\n\r\n", "HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding", false),
@@ -755,6 +771,12 @@ mod tests {
             ("two-host-bad-te", b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\nTransfer-Encoding: gzip\r\n\r\n", BAD_REQUEST, false),
             ("signed-length", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: +0\r\n\r\n", BAD_REQUEST, false),
             ("length-past-i64", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 9223372036854775808\r\n\r\n", BAD_REQUEST, false),
+            ("http09-bad-te", b"GET / HTTP/0.9\r\nTransfer-Encoding: gzip\r\n\r\n", BAD_VERSION, false),
+            ("http00-bad-te", b"GET / HTTP/0.0\r\nTransfer-Encoding: gzip\r\n\r\n", BAD_TE, false),
+            ("http30-bad-length", b"GET / HTTP/3.0\r\nContent-Length: x\r\n\r\n", BAD_REQUEST, false),
+            ("http30-bad-trailer", b"GET / HTTP/3.0\r\nTransfer-Encoding: chunked\r\nTrailer: X-Sum, content-length\r\n\r\n", BAD_REQUEST, false),
+            ("trailer-not-chunked", b"GET / HTTP/1.1\r\nHost: example.com\r\nTrailer: Content-Length\r\n\r\n", NOT_FOUND, true),
+            ("pri-with-header", b"PRI * HTTP/2.0\r\nAccept: */*\r\n\r\n", NO_HOST, false),
         ];
         let mask = |text: String| match text.find("Date: ") {
             Some(at) => format!("{}Date: <date>{}", &text[..at], &text[at + 35..]),
