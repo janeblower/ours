@@ -9,18 +9,27 @@ from size import compare  # noqa: E402
 
 
 class CompareTest(unittest.TestCase):
-    def test_within_tolerance(self):
-        self.assertEqual(compare({"full": 10_000_000}, {"full": 10_090_000}), [])
+    def check(self, name, want, size, problems, shrunk):
+        found = compare({name: want}, {name: size})
+        self.assertEqual(tuple(map(len, found)), (problems, shrunk), (name, want, size, found))
 
-    def test_growth_and_shrink_fail(self):
-        self.assertEqual(len(compare({"full": 10_000_000}, {"full": 10_110_000})), 1)
-        self.assertEqual(len(compare({"full": 10_000_000}, {"full": 9_890_000})), 1)
+    def test_growth(self):
+        self.check("full", 10_000_000, 10_300_000, 0, 0)
+        self.check("full", 10_000_000, 10_300_001, 1, 0)
+        self.check("router", 10_000_000, 10_200_000, 0, 0)
+        self.check("router", 10_000_000, 10_200_001, 1, 0)
+
+    def test_shrink_is_only_reported(self):
+        self.check("full", 10_000_000, 9_700_000, 0, 0)
+        self.check("full", 10_000_000, 9_699_999, 0, 1)
 
     def test_small_binary_gets_the_byte_floor(self):
-        self.assertEqual(compare({"router": 1_000_000}, {"router": 1_015_000}), [])
+        self.check("router", 100_000, 116_384, 0, 0)
+        self.check("router", 100_000, 116_385, 1, 0)
 
     def test_missing_entry(self):
-        self.assertEqual(len(compare({}, {"full": 1})), 1)
+        problems, _ = compare({}, {"full": 1})
+        self.assertEqual(len(problems), 1)
 
 
 if __name__ == "__main__":
