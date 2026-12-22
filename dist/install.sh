@@ -200,6 +200,8 @@ have=$(sha256sum "$tmp/$ASSET" | awk '{print $1}')
 chmod 755 "$tmp/$ASSET"
 # An update is checked before it replaces anything: a binary that refuses the configuration
 # would only restart and fail, with the old one gone.
+# Asked once: with $BIN a symbolic link, the service does not run what replaces it.
+if service_environ; then seen=1; else seen=0; fi
 if [ -e "$CONF" ] && ! check_as_service "$tmp/$ASSET"; then
 	if [ "$seen" = 0 ]; then
 		echo "note: the ours service is not running $BIN as root: the \${NAME} values it is given were not seen" >&2
@@ -290,10 +292,10 @@ service_environ() {
 }
 
 # check_as_service BIN: BIN's check of the configuration with the environment of the running
-# service added, so that the ${NAME} values the service is given count, not this shell's.
+# service, when seen, added, so that the ${NAME} values the service is given count, not this
+# shell's.
 check_as_service() {
-	seen=1
-	if service_environ; then
+	if [ "$seen" = 1 ]; then
 		# An entry without = would be a command to env. -s: by default xargs splits what is over
 		# 128 KiB between several runs.
 		# shellcheck disable=SC2016 # expanded by the inner shell
@@ -310,7 +312,6 @@ check_as_service() {
 			done
 			exec env "$@" "$bin" check -c "$conf"' sh "$1" "$CONF" <"$tmp/environ"
 	else
-		seen=0
 		"$1" check -c "$CONF"
 	fi
 }

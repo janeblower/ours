@@ -333,6 +333,13 @@ run_installer && status=0 || status=$?
 check "the check takes the environment of the running service" 0 "$status"
 check "after the update too" 0 "$(grep -c 'check failed' "$work/install.log" || true)"
 kill "$stand_in"
+stand_in "$work/versions/ours-1" OURS_E2E_FINAL=direct "OURS_E2E_CERTIFICATE=$certificate"
+ln -sf "$work/versions/ours-1" "$work/bin/ours"
+echo "$stand_in" >"$work/mainpid"
+run_installer && status=0 || status=$?
+check "the service is known through a link, after the update too" "0 0" \
+	"$status $(grep -c 'check failed' "$work/install.log" || true)"
+kill "$stand_in"
 
 # A release whose binary only notes the environment it is checked in.
 mkdir "$work/release/download/v1"
