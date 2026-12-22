@@ -19,9 +19,15 @@ expect_log "udp went through the trojan outbound" proxy "outbound/trojan[proxy]:
 # The TLS in front of the inbound is a real one: plain bytes sent to the port end the
 # connection at the handshake rather than being answered, which is what distinguishes trojan
 # from a plain proxy.
-# The bytes are "not a TLS record".
-expect "a non-TLS client is refused" refused client python3 /e2e/bin/probe.py refused 10.200.1.254 8443 \
-	6e6f74206120544c53207265636f7264
+# The bytes are "not a TLS record". ours ends the connection; sing-box in front of a transport
+# (ws, grpc, http, httpupgrade) leaves it open: neither answers.
+if [ "$PROXY" = ours ]; then
+	expect "a non-TLS client is refused" refused client python3 /e2e/bin/probe.py refused 10.200.1.254 8443 \
+		6e6f74206120544c53207265636f7264
+else
+	expect "a non-TLS client is not answered" yes client sh -c \
+		'case $(python3 /e2e/bin/probe.py refused 10.200.1.254 8443 6e6f74206120544c53207265636f7264) in refused | open) echo yes ;; *) echo no ;; esac'
+fi
 
 # What is no client of the inbound gets what Caddy answers on a host it serves no site for, and
 # the connection ends with close_notify and FIN, over TLS 1.3 and 1.2. sing-box answers nothing
