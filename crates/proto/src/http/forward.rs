@@ -144,7 +144,7 @@ impl Source {
             self.read_line(&mut line).await?;
             let size = chunk_size(&line)?;
             if keep_framing {
-                writer.write_all(&line).await?;
+                write_line(writer, &line).await?;
             }
             if size == 0 {
                 if keep_framing {
@@ -156,7 +156,7 @@ impl Source {
                         if trailer > MAX_TRAILER {
                             return Err(invalid("chunked trailer too large"));
                         }
-                        writer.write_all(&line).await?;
+                        write_line(writer, &line).await?;
                         if line == b"\r\n" || line == b"\n" {
                             return Ok(());
                         }
@@ -171,9 +171,20 @@ impl Source {
                 return Err(invalid("malformed chunk"));
             }
             if keep_framing {
-                writer.write_all(&line).await?;
+                write_line(writer, &line).await?;
             }
         }
+    }
+}
+
+/// Writes a line of chunked framing that ended in a bare `\n` the way a strict reader takes it.
+async fn write_line<W: AsyncWrite + Unpin>(writer: &mut W, line: &[u8]) -> io::Result<()> {
+    match line.strip_suffix(b"\n") {
+        Some(text) if !text.ends_with(b"\r") => {
+            writer.write_all(text).await?;
+            writer.write_all(b"\r\n").await
+        }
+        _ => writer.write_all(line).await,
     }
 }
 
@@ -285,6 +296,9 @@ fn content_length<'a>(values: impl Iterator<Item = &'a str>) -> Result<Option<u6
     }
     let length = if first.is_empty() {
         Err("invalid empty Content-Length".to_string())
+    } else if !first.bytes().all(|byte| byte.is_ascii_digit()) {
+        // Go's ParseUint: no sign.
+        Err(format!("bad Content-Length {first:?}"))
     } else {
         first
             .parse::<u64>()
@@ -826,7 +840,7 @@ where
         read_line(reader, &mut line).await?;
         let size = chunk_size(&line)?;
         if keep_framing {
-            writer.write_all(&line).await?;
+            write_line(writer, &line).await?;
         }
         if size == 0 {
             if keep_framing {
@@ -838,7 +852,7 @@ where
                     if trailer > MAX_TRAILER {
                         return Err(invalid("chunked trailer too large"));
                     }
-                    writer.write_all(&line).await?;
+                    write_line(writer, &line).await?;
                     if line == b"\r\n" || line == b"\n" {
                         return Ok(());
                     }
@@ -853,7 +867,7 @@ where
             return Err(invalid("malformed chunk"));
         }
         if keep_framing {
-            writer.write_all(&line).await?;
+            write_line(writer, &line).await?;
         }
     }
 }
@@ -1048,6 +1062,18 @@ mod tests {
             copied(Framing::Chunked, b"3;x=y\r\nabc\r\n0\r\nX-T: 1\r\n\r\n").await,
             b"3;x=y\r\nabc\r\n0\r\nX-T: 1\r\n\r\n"
         );
+        assert_eq!(
+            copied(Framing::Chunked, b"3\nabc\n0\nX-T: 1\n\n").await,
+            b"3\r\nabc\r\n0\r\nX-T: 1\r\n\r\n",
+            "lines that end in a bare LF go on as CRLF"
+        );
+    }
+
+    #[test]
+    fn a_signed_content_length_is_refused_as_go_refuses_it() {
+        assert!(content_length(["+5"].into_iter()).is_err());
+        assert!(content_length(["-5"].into_iter()).is_err());
+        assert_eq!(content_length(["5"].into_iter()), Ok(Some(5)));
     }
 
     #[tokio::test]

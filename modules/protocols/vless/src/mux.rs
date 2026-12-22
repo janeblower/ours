@@ -80,7 +80,16 @@ struct MuxPacket {
 impl Drop for MuxPacket {
     fn drop(&mut self) {
         if !self.remote_closed.swap(true, Ordering::AcqRel) {
-            let _ = self.output.try_send(frame(self.id, END, 0, None, None));
+            let end = frame(self.id, END, 0, None, None);
+            // A full queue must not lose the END: the client would keep the session open.
+            if let Err(mpsc::error::TrySendError::Full(end)) = self.output.try_send(end)
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            {
+                let output = self.output.clone();
+                runtime.spawn(async move {
+                    let _ = output.send(end).await;
+                });
+            }
         }
     }
 }
@@ -353,4 +362,28 @@ pub async fn serve(
     tasks.abort_all();
     writer_task.abort();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_end_of_a_session_waits_for_room_in_a_full_queue() {
+        let (output, mut written) = mpsc::channel(1);
+        output.try_send(b"data".to_vec()).unwrap();
+        let (_input, receiving) = mpsc::channel(1);
+        drop(MuxPacket {
+            id: 7,
+            input: receiving,
+            output,
+            remote_closed: Arc::new(AtomicBool::new(false)),
+        });
+        assert_eq!(written.recv().await.unwrap(), b"data");
+        assert_eq!(
+            written.recv().await.unwrap(),
+            frame(7, END, 0, None, None),
+            "the END after the queued frame"
+        );
+    }
 }
