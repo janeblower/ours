@@ -68,7 +68,6 @@ if [ "$PROXY" = ours ] && [ "$SCENARIO" = trojan ]; then
 		curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://203.0.113.10:8090/
 	on client curl -sS --max-time 5 http://203.0.113.10:8091/ >/dev/null 2>&1 || true
 	on client sh -c 'printf ping | socat -T2 - UDP4:203.0.113.10:8090' >/dev/null 2>&1 || true
-	sleep 0.5
 	expect_log "the refusing server is named" proxy \
 		"outbound/trojan[refused]: open connection to 203.0.113.10:8091 via server 127.0.0.1:8444: "
 	expect_log "a wrong password is told for tcp" proxy \
@@ -87,7 +86,6 @@ if [ "$PROXY" = ours ] && [ "$SCENARIO" = trojan ]; then
 fi
 if [ "$PROXY" = ours ] && [ "$SCENARIO" = trojan-grpc ]; then
 	on client curl -sS --max-time 5 http://203.0.113.10:8092/ >/dev/null 2>&1 || true
-	sleep 0.5
 	expect_log "a gRPC status of the server is an error" proxy \
 		"outbound/trojan[wrong-service]: connection to 203.0.113.10:8092 via server 127.0.0.1:8443 failed: gRPC status 12: "
 fi
