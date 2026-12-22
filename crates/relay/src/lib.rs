@@ -388,20 +388,6 @@ fn poll_send(
     }
 }
 
-/// Records opened in place in a buffer of the relay's, or the whole of it, left with the kernel.
-struct HeldRanges(Arc<Buf>, Vec<std::ops::Range<usize>>);
-
-impl zerocopy::Owned for HeldRanges {
-    fn slices<'a>(&'a self, out: &mut [io::IoSlice<'a>]) -> usize {
-        let mut count = 0;
-        for (slot, range) in out.iter_mut().zip(&self.1) {
-            *slot = io::IoSlice::new(&self.0[range.clone()]);
-            count += 1;
-        }
-        count
-    }
-}
-
 /// Pieces a reader handed over, left with the kernel: each keeps the allocation it lies in.
 struct HeldPieces(Vec<bytes::Bytes>);
 
@@ -665,25 +651,15 @@ impl Copy {
             };
             while !self.ranges.is_empty() {
                 let (zerocopy, ranges) = (&mut self.zerocopy, &self.ranges);
-                let polled = self.writable.poll_tcp(cx, tcp, |fd| {
+                let polled = self.writable.poll_tcp(cx, tcp, |_| {
                     let ranges = &ranges[..ranges.len().min(MAX_SLICES)];
-                    let held: usize = ranges.iter().map(|range| range.len()).sum();
-                    if held >= MIN_WRITE && zerocopy.prepare(tcp) {
-                        let owner = HeldRanges(Arc::clone(owner), ranges.to_vec());
-                        match zerocopy.send_tcp_owned(tcp, owner) {
-                            Err(e)
-                                if !matches!(
-                                    e.kind(),
-                                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                                ) => {}
-                            result => return result,
-                        }
-                    }
                     let mut iov = [io::IoSlice::new(&[]); MAX_SLICES];
                     for (slot, range) in iov.iter_mut().zip(ranges) {
                         *slot = io::IoSlice::new(&owner[range.clone()]);
                     }
-                    zerocopy::writev(fd, &iov[..ranges.len()])
+                    zerocopy.send_or_writev(tcp, &iov[..ranges.len()], || {
+                        zerocopy::Ranges(Arc::clone(owner), ranges.to_vec())
+                    })
                 });
                 let written = ready!(wrote(&mut self.total, &mut self.unflushed, polled))?;
                 advance(&mut self.ranges, written);
@@ -734,20 +710,10 @@ impl Copy {
             let polled = match (self.out, &*to) {
                 (Out::Zerocopy, Stream::Tcp(tcp)) => {
                     let (zerocopy, received) = (&mut self.zerocopy, &self.received);
-                    let held: usize = iov[..count].iter().map(|piece| piece.len()).sum();
-                    self.writable.poll_tcp(cx, tcp, |fd| {
-                        if held >= MIN_WRITE && zerocopy.prepare(tcp) {
-                            let owner = HeldPieces(received.iter().take(count).cloned().collect());
-                            match zerocopy.send_tcp_owned(tcp, owner) {
-                                Err(e)
-                                    if !matches!(
-                                        e.kind(),
-                                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                                    ) => {}
-                                result => return result,
-                            }
-                        }
-                        zerocopy::writev(fd, &iov[..count])
+                    self.writable.poll_tcp(cx, tcp, |_| {
+                        zerocopy.send_or_writev(tcp, &iov[..count], || {
+                            HeldPieces(received.iter().take(count).cloned().collect())
+                        })
                     })
                 }
                 _ => poll_send(&mut self.writable, cx, to, self.out, &iov[..count]),

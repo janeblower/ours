@@ -193,20 +193,6 @@ impl Batch {
     }
 }
 
-/// Records sealed in a buffer left with the kernel by zerocopy.
-struct Sealed(Arc<Buf>, Vec<Range<usize>>);
-
-impl zerocopy::Owned for Sealed {
-    fn slices<'a>(&'a self, out: &mut [io::IoSlice<'a>]) -> usize {
-        let mut count = 0;
-        for (slot, record) in out.iter_mut().zip(&self.1) {
-            *slot = io::IoSlice::new(&self.0[record.clone()]);
-            count += 1;
-        }
-        count
-    }
-}
-
 /// Writes of a stream right on a plain TCP socket, `tcp` of what it runs over: batches of
 /// [`zerocopy::MIN_WRITE`] bytes and more go by MSG_ZEROCOPY. Every write of the socket goes
 /// through `writable` then, since a notice spoils the socket's own write readiness.
@@ -231,25 +217,18 @@ impl<S> Zerocopy<S> {
         let (cache, batch) = (&mut self.cache, &*batch);
         self.writable.poll_tcp(cx, tcp, |fd| {
             let records = batch.unsent();
-            if let Some(owner) = &batch.shared
-                && held >= zerocopy::MIN_WRITE
-                && cache.prepare(tcp)
-            {
-                match cache.send_tcp_owned(tcp, Sealed(Arc::clone(owner), records.to_vec())) {
-                    Err(error)
-                        if !matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
-                    result => return result,
-                }
-            }
             let bytes = batch.bytes();
             let mut iov = [io::IoSlice::new(&[]); RECORDS_PER_WRITE];
             for (slice, record) in iov.iter_mut().zip(records) {
                 *slice = io::IoSlice::new(&bytes[record.clone()]);
             }
-            zerocopy::writev(fd, &iov[..records.len()])
+            let iov = &iov[..records.len()];
+            match &batch.shared {
+                Some(owner) => cache.send_or_writev(tcp, iov, || {
+                    zerocopy::Ranges(Arc::clone(owner), records.to_vec())
+                }),
+                None => zerocopy::writev(fd, iov),
+            }
         })
     }
 
