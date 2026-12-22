@@ -172,8 +172,7 @@ pub fn build_with_context(
 #[cfg(feature = "tcp")]
 fn random_id() -> u16 {
     let mut bytes = [0; 2];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
-        .expect("the system has randomness");
+    getrandom::fill(&mut bytes).expect("the system has randomness");
     u16::from_be_bytes(bytes)
 }
 
