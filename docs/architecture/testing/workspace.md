@@ -98,7 +98,8 @@ python3 tests/run.py -- python3 tests/features.py [--clippy]
    `h3`, `h3-quinn`, `tokio-rustls`, `ours-mod-dns`, `ours-mod-router`, `ours-mod-group`, `ours-srs`.
 3. For every feature from `default` — a `default` build without it ("default minus one").
 
-With `--clippy`, `clippy -- -D warnings` instead of `check` in every combination. Wrong
+CI runs it (without `--clippy`) on pushes to `master`, on tags and by hand, not on a pull request: it is
+some 160 checks. With `--clippy`, `clippy -- -D warnings` instead of `check` in every combination. Wrong
 `[features]` (a module without what it requires) are caught at compilation thanks to the `const assert` in
 `app/ours/src/modules.rs`.
 

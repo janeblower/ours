@@ -9,7 +9,7 @@
 |---|---|---|
 | Общий runner: лог в `/tmp`, краткая сводка | `tests/run.py` | [runner](testing/runner.md) |
 | Юнит- и интеграционные тесты Rust | `src/`, `tests/` каждого крейта | [workspace](testing/workspace.md) |
-| Clippy, слои, наборы features, сборка под MIPS (вручную) | `tests/layers.py`, `tests/features.py` | [workspace](testing/workspace.md) |
+| Clippy, слои, наборы features, сборка под MIPS (MIPS вручную) | `tests/layers.py`, `tests/features.py` | [workspace](testing/workspace.md) |
 | Сквозные сценарии в Docker против эталона | `tests/e2e/` | [e2e](testing/e2e.md) |
 | Совместимость на проводе с sing-box | `tests/interop/` | [interop](testing/interop.md) |
 | Admin API и дашборд (Python и браузер) | `tests/dashboard/` | [dashboard](testing/dashboard.md) |
@@ -73,7 +73,9 @@ cargo deny check
 
 `.github/workflows/ci.yml` запускается на push в `master`, на релизные теги `v*`, на pull request'ы и вручную
 (`workflow_dispatch`). Он проверяет форматирование, собирает workspace, гоняет `cargo test --workspace`, Clippy,
-`tests/layers.py`, `tests/tracked.py`, Python-тесты из `tests/` и тесты дашборда, собирает статический
+`tests/layers.py`, `tests/tracked.py`, Python-тесты из `tests/` и тесты дашборда, каждую feature крейтов
+(`tests/features.py --crates`) и, кроме pull request'ов, наборы features бинаря (`tests/features.py`),
+собирает статический
 musl-бинарь, проверяет сборку самой старой поддерживаемой версией Rust (`rust-version`) и кросс-сборку aarch64,
 гоняет тесты на big-endian 32-битном PowerPC под qemu,
 проверяет зависимости по `deny.toml`, фаззит и проходит E2E на `ours` и `sing-box`.
