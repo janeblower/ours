@@ -283,7 +283,10 @@ impl Client {
         self.released.notify_waiters();
     }
 
-    #[cfg_attr(not(feature = "brutal"), allow(unused_variables))]
+    #[cfg_attr(
+        not(feature = "brutal"),
+        allow(unused_variables, reason = "only brutal needs the socket")
+    )]
     async fn open_session(&self, metadata: &ours_api::Metadata) -> io::Result<Arc<AnySession>> {
         let (conn, socket) = ours_api::stream::capture_socket((self.dial)(metadata)).await;
         let conn = conn?;
@@ -586,7 +589,10 @@ fn padded_request(protocol: Protocol) -> Request {
 }
 
 /// As in sing-mux, the request goes out before the padded frames the session writes.
-#[cfg_attr(not(feature = "padding"), allow(unused_variables))]
+#[cfg_attr(
+    not(feature = "padding"),
+    allow(unused_variables, reason = "the parameter is of padding")
+)]
 fn with_request(conn: Stream, request: Request, padding: bool) -> Stream {
     #[cfg(feature = "padding")]
     if padding {
