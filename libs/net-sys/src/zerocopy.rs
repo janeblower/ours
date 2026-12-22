@@ -723,10 +723,14 @@ mod tests {
         Cache, Entry, Env, Extent, Identity, MAX_IDENTITIES, cookie, lock, parse_env, registry,
     };
     use std::ffi::OsStr;
-    use std::sync::{Arc, Weak, atomic::AtomicBool, atomic::AtomicU32, atomic::Ordering};
+    use std::sync::{Arc, Mutex, Weak, atomic::AtomicBool, atomic::AtomicU32, atomic::Ordering};
+
+    /// A full registry gives up the identities other tests rely on.
+    static REGISTRY_USER: Mutex<()> = Mutex::new(());
 
     #[test]
     fn identities_of_closed_sockets_give_way_to_new_ones() {
+        let _alone = lock(&REGISTRY_USER);
         let open = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         if !Cache::default().prepare(&open) {
             eprintln!("MSG_ZEROCOPY unavailable");
@@ -767,6 +771,7 @@ mod tests {
     /// identity was given up copies rather than start them over.
     #[test]
     fn a_stream_keeps_its_send_ids_for_its_next_writer() {
+        let _alone = lock(&REGISTRY_USER);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let _peer = listener.accept().unwrap();
