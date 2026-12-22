@@ -1,4 +1,9 @@
-# ours
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/public/logo-dark.svg">
+    <img src="docs/public/logo.svg" alt="ours" width="240">
+  </picture>
+</h1>
 
 [Русская версия](README.ru.md)
 

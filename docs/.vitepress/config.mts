@@ -178,6 +178,7 @@ export default defineConfig({
   srcExclude: EXCLUDE,
   rewrites: route,
   head: [
+    ['link', { rel: 'icon', href: '/ours/favicon.svg', type: 'image/svg+xml' }],
     ['link', { rel: 'preconnect', href: 'https://fonts.googleapis.com' }],
     ['link', { rel: 'stylesheet', href: 'https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap' }],
     // Until the reader picks a language with the switch (the theme remembers it), the site follows
@@ -203,6 +204,8 @@ export default defineConfig({
     ru: { label: 'Русский', lang: 'ru', description: 'Прокси-ядро для Linux-серверов и роутеров.', themeConfig: theme('ru') },
   },
   themeConfig: {
+    logo: { light: '/logo.svg', dark: '/logo-dark.svg', alt: 'ours' },
+    siteTitle: false,
     socialLinks: [{ icon: 'github', link: REPO }],
     search: {
       provider: 'local',
