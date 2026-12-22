@@ -38,8 +38,8 @@ impl Head {
         let method = p.next().unwrap_or("");
         let target = p.next().unwrap_or("");
         if method.is_empty()
-            || !target.starts_with('/')
-            || !matches!(p.next(), Some("HTTP/1.1" | "HTTP/1.0"))
+            || target.is_empty()
+            || p.next().and_then(version).is_none()
             || p.next().is_some()
         {
             return Err(bad("invalid HTTP/1.1 request line"));
@@ -60,7 +60,7 @@ async fn read_raw(mut stream: Stream) -> io::Result<(Vec<u8>, Stream)> {
     let mut data = Vec::with_capacity(1024);
     let mut chunk = [0; 2048];
     let end = loop {
-        let search = data.len().saturating_sub(3);
+        let search = data.len().saturating_sub(2);
         let n = stream.read(&mut chunk).await?;
         if n == 0 {
             return Err(io::Error::new(
@@ -69,11 +69,7 @@ async fn read_raw(mut stream: Stream) -> io::Result<(Vec<u8>, Stream)> {
             ));
         }
         data.extend_from_slice(&chunk[..n]);
-        if let Some(end) = data[search..]
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .map(|i| search + i + 4)
-        {
+        if let Some(end) = head_end(&data, search) {
             if end > MAX_HEAD {
                 return Err(bad("HTTP head exceeds 64 KiB"));
             }
@@ -86,10 +82,27 @@ async fn read_raw(mut stream: Stream) -> io::Result<(Vec<u8>, Stream)> {
     let rest = data.split_off(end);
     Ok((data, Prefixed::wrap(stream, rest)))
 }
+/// Where a head ends, just past its blank line, searching from `from`: lines end in CRLF or,
+/// as Go's `textproto` also takes them, a lone LF.
+pub fn head_end(data: &[u8], from: usize) -> Option<usize> {
+    let mut at = from;
+    while let Some(found) = data.get(at..)?.iter().position(|&byte| byte == b'\n') {
+        let line_end = at + found + 1;
+        match data.get(line_end..) {
+            Some([b'\n', ..]) => return Some(line_end + 1),
+            Some([b'\r', b'\n', ..]) => return Some(line_end + 2),
+            _ => at = line_end,
+        }
+    }
+    None
+}
+
 /// Parses a complete head, its blank line included.
 pub fn parse_head(data: &[u8]) -> io::Result<Head> {
     let text = std::str::from_utf8(data).map_err(|_| bad("invalid HTTP head encoding"))?;
-    let mut lines = text.split("\r\n");
+    let mut lines = text
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
     let first = lines.next().unwrap_or("").to_owned();
     let mut headers = http::HeaderMap::new();
     for line in lines.take_while(|l| !l.is_empty()) {
@@ -111,6 +124,8 @@ pub fn parse_head(data: &[u8]) -> io::Result<Head> {
 pub const MALFORMED: &[u8] = b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request";
 const NO_HOST: &[u8] = b"HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header";
 const BAD_HOST: &[u8] = b"HTTP/1.1 400 Bad Request: malformed Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: malformed Host header";
+const UNSUPPORTED_VERSION: &[u8] = b"HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version";
+const UNSUPPORTED_ENCODING: &[u8] = b"HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding";
 /// Go's server skips up to this much of a body its handler left unread to keep the
 /// connection; past it, it closes the connection.
 const SKIPPED_BODY: u64 = 256 << 10;
@@ -204,6 +219,24 @@ pub fn screen(head: &Head) -> Result<(), &'static [u8]> {
     if !request_line(&head.first) {
         return Err(MALFORMED);
     }
+    let (method, _) = head.request().map_err(|_| MALFORMED)?;
+    let major = head
+        .first
+        .rsplit(' ')
+        .next()
+        .and_then(version)
+        .map_or(0, |v| v.0);
+    if major != 1 && !h2_upgrade(head) {
+        return Err(UNSUPPORTED_VERSION);
+    }
+    // Go's `transfer.go`: one coding, and that `chunked`; HTTP/1.0 has none.
+    let mut codings = head.headers.get_all("transfer-encoding").iter();
+    if !head.first.ends_with(" HTTP/1.0")
+        && let Some(coding) = codings.next()
+        && (codings.next().is_some() || !coding.as_bytes().eq_ignore_ascii_case(b"chunked"))
+    {
+        return Err(UNSUPPORTED_ENCODING);
+    }
     let mut lengths = head.headers.get_all("content-length").iter();
     if let Some(first) = lengths.next()
         && (first
@@ -220,7 +253,11 @@ pub fn screen(head: &Head) -> Result<(), &'static [u8]> {
     if hosts.next().is_some() {
         return Err(MALFORMED);
     }
-    if head.first.ends_with(" HTTP/1.1") && host.is_none() {
+    if !head.first.ends_with(" HTTP/1.0")
+        && host.is_none()
+        && !h2_upgrade(head)
+        && method != "CONNECT"
+    {
         return Err(NO_HOST);
     }
     if host.is_some_and(|host| !valid_host(host.as_bytes())) {
@@ -236,10 +273,11 @@ pub fn valid_host(host: &[u8]) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || b"!$%&'()*+,-.:;=[]_~".contains(b))
 }
 
-/// Whether Go's server takes `line` for a request line, before it reads the headers.
+/// Whether Go's server takes `line` for a request line, before it reads the headers. A version
+/// past 1.x is taken here and refused by [`screen`].
 pub fn request_line(line: &str) -> bool {
     let mut parts = line.split(' ');
-    let (method, target, version) = (
+    let (method, target, protocol) = (
         parts.next().unwrap_or(""),
         parts.next().unwrap_or(""),
         parts.next().unwrap_or(""),
@@ -248,11 +286,44 @@ pub fn request_line(line: &str) -> bool {
         && method
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
-    parts.next().is_none()
-        && token
-        && target.starts_with('/')
-        && path(target).is_ok()
-        && matches!(version, "HTTP/1.1" | "HTTP/1.0")
+    // Go's `url.ParseRequestURI`, CONNECT's authority form put behind `http://` first.
+    let target_ok = match target {
+        "*" => true,
+        _ if target.starts_with('/') => path(target).is_ok(),
+        _ if method == "CONNECT" => !target.is_empty(),
+        _ => scheme(target).is_some() && path(target).is_ok(),
+    };
+    parts.next().is_none() && token && target_ok && version(protocol).is_some()
+}
+
+/// `HTTP/d.d` as Go's `ParseHTTPVersion` reads it.
+fn version(protocol: &str) -> Option<(u8, u8)> {
+    match protocol.strip_prefix("HTTP/")?.as_bytes() {
+        &[major, b'.', minor] if major.is_ascii_digit() && minor.is_ascii_digit() => {
+            Some((major - b'0', minor - b'0'))
+        }
+        _ => None,
+    }
+}
+
+/// The scheme an absolute target begins with (RFC 3986 §3.1).
+fn scheme(target: &str) -> Option<&str> {
+    let (scheme, _) = target.split_once(':')?;
+    let mut bytes = scheme.bytes();
+    (bytes.next()?.is_ascii_alphabetic()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b)))
+    .then_some(scheme)
+}
+
+/// Go's `isH2Upgrade`: the HTTP/2 preface read as a request, which its server answers and closes.
+fn h2_upgrade(head: &Head) -> bool {
+    head.first == "PRI * HTTP/2.0" && head.headers.is_empty()
+}
+
+/// `OPTIONS *`, which Go's server answers itself, whatever the handler.
+fn options_star(head: &Head) -> bool {
+    head.request()
+        .is_ok_and(|request| request == ("OPTIONS", "*"))
 }
 
 /// Reads a request, answering one Go's server would not hand to a handler as it does.
@@ -291,23 +362,37 @@ pub fn empty_answer(
 ) -> (String, bool, u64) {
     let old = request.first.ends_with("HTTP/1.0");
     let length = request.get("content-length").parse::<u64>().unwrap_or(0);
-    let too_big = request.headers.contains_key("transfer-encoding") || length > SKIPPED_BODY;
+    let chunked = !old && request.headers.contains_key("transfer-encoding");
+    let too_big = chunked || length > SKIPPED_BODY;
+    // A body behind `Expect: 100-continue` was never asked for: Go closes rather than read it.
+    let unasked = !old && (length > 0 || chunked) && has_token(request, "expect", "100-continue");
+    // A CONNECT's body runs to the end of the connection, which Go will not read through.
+    let connect = request.first.starts_with("CONNECT ");
     let close = too_big
+        || unasked
+        || connect
+        || h2_upgrade(request)
         || if old {
             !has_token(request, "connection", "keep-alive")
         } else {
             has_token(request, "connection", "close")
         };
-    let mut answer = head(
-        code,
-        headers,
-        if close && !old {
-            "Content-Length: 0\r\nConnection: close\r\n"
-        } else {
-            "Content-Length: 0\r\n"
-        },
-        clock,
-    );
+    let global;
+    let (code, headers, length_line) = if options_star(request) {
+        global = [("Content-Length".to_string(), "0".to_string())];
+        (200, &global[..], "")
+    } else if request.first.starts_with("HEAD ") {
+        // Go sets no length for a body a HEAD answer never has.
+        (code, headers, "")
+    } else {
+        (code, headers, "Content-Length: 0\r\n")
+    };
+    let close_line = if close && !old {
+        "Connection: close\r\n"
+    } else {
+        ""
+    };
+    let mut answer = head(code, headers, &format!("{length_line}{close_line}"), clock);
     if old {
         answer.replace_range(..8, "HTTP/1.0");
     }
@@ -440,8 +525,25 @@ pub fn escape_path(path: &str) -> String {
     }
     out
 }
-/// Decodes the request path for comparisons against the configured unescaped path.
+/// The path and query of a request target as Go's `URL` takes them apart: an absolute target
+/// gives what follows its authority, an authority (CONNECT) or opaque one nothing.
+pub fn origin(target: &str) -> &str {
+    match target {
+        _ if target.starts_with('/') || target == "*" => target,
+        _ => match scheme(target).map(|scheme| &target[scheme.len() + 1..]) {
+            Some(rest) => match rest.strip_prefix("//") {
+                Some(rest) => rest.find(['/', '?']).map_or("", |at| &rest[at..]),
+                None => "",
+            },
+            None => "",
+        },
+    }
+}
+
+/// Decodes the request path for comparisons against the configured unescaped path: Go's
+/// `URL.Path`.
 pub fn path(target: &str) -> io::Result<String> {
+    let target = origin(target);
     let raw = target.split('?').next().unwrap_or(target).as_bytes();
     let mut out = Vec::with_capacity(raw.len());
     let mut n = 0;
@@ -598,5 +700,83 @@ mod tests {
         assert_eq!(escape_path("/a#b"), "/a%23b");
         assert_eq!(escape_path("/a%b"), "/a%25b");
         assert_eq!(escape_path("/ü"), "/%C3%BC");
+    }
+
+    #[test]
+    fn a_target_s_path_is_go_s_url_path() {
+        assert_eq!(path("/ws?ed=1").unwrap(), "/ws");
+        assert_eq!(path("http://example.com/ws?ed=1").unwrap(), "/ws");
+        assert_eq!(path("http://example.com").unwrap(), "");
+        assert_eq!(path("example.com:443").unwrap(), "");
+        assert_eq!(path("*").unwrap(), "*");
+    }
+
+    /// Answers Go's server gives a handler that only answers 404, as sing-box 1.13.13 (Go
+    /// 1.25.10) answered them on its ws inbound (`REVIEW.d/scratch-21/sb-ws.txt`); whether the
+    /// connection stays is told by a second request.
+    #[tokio::test]
+    async fn requests_are_answered_as_go_answers_them() {
+        const NOT_FOUND: &str =
+            "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n";
+        let cases: [(&str, &[u8], &str, bool); 11] = [
+            ("head", b"HEAD / HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\n\r\n", true),
+            ("options-star", b"OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nDate: <date>\r\n\r\n", true),
+            ("absolute", b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
+            ("connect", b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", false),
+            ("http12", b"GET / HTTP/1.2\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
+            ("lf-only", b"GET / HTTP/1.1\nHost: example.com\n\n", NOT_FOUND, true),
+            ("http30", b"GET / HTTP/3.0\r\nHost: example.com\r\n\r\n", "HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version", false),
+            ("pri", b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", false),
+            ("expect", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", false),
+            ("bad-te", b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: gzip\r\n\r\n", "HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding", false),
+            ("two-host", b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request", false),
+        ];
+        let mask = |text: String| match text.find("Date: ") {
+            Some(at) => format!("{}Date: <date>{}", &text[..at], &text[at + 35..]),
+            None => text,
+        };
+        for (name, request, expected, open) in cases {
+            let (mut client, server) = tokio::io::duplex(4096);
+            let serving = tokio::spawn(async move {
+                let clock = ours_clock::Clock::default();
+                serve(Stream::Boxed(Box::new(server)), &clock, |_| {
+                    Err(Refusal::Status(404, Vec::new(), "not found".into()))
+                })
+                .await
+                .map(drop)
+            });
+            client.write_all(request).await.unwrap();
+            let mut answer = Vec::new();
+            let mut byte = [0u8; 1];
+            // An answer that keeps the connection ends with its head; the others with the end.
+            while !(open && answer.ends_with(b"\r\n\r\n")) {
+                let read =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), client.read(&mut byte))
+                        .await;
+                match read {
+                    Ok(Ok(1)) => answer.push(byte[0]),
+                    _ => break,
+                }
+            }
+            assert_eq!(
+                mask(String::from_utf8_lossy(&answer).into_owned()),
+                expected,
+                "{name}"
+            );
+            let _ = client
+                .write_all(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
+                .await;
+            let mut more = [0u8; 16];
+            let again =
+                tokio::time::timeout(std::time::Duration::from_secs(2), client.read(&mut more))
+                    .await;
+            assert_eq!(
+                matches!(again, Ok(Ok(n)) if n > 0),
+                open,
+                "{name}: open after the answer"
+            );
+            drop(client);
+            let _ = serving.await;
+        }
     }
 }

@@ -160,11 +160,11 @@ async fn read_head(
             }
             line = true;
         }
-        if line && let Some(at) = data.windows(4).position(|window| window == b"\r\n\r\n") {
-            return Ok(if at + 4 > http1::MAX_HEAD {
+        if line && let Some(end) = http1::head_end(data, 0) {
+            return Ok(if end > http1::MAX_HEAD {
                 Err(TOO_LARGE)
             } else {
-                Ok(at + 4)
+                Ok(end)
             });
         }
         if data.len() >= http1::MAX_HEAD {

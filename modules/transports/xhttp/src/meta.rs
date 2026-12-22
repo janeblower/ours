@@ -620,11 +620,16 @@ impl<'a> View<'a> {
     }
 
     pub fn path(&self) -> &'a str {
-        self.target.split('?').next().unwrap_or("")
+        ours_proto::http1::origin(self.target)
+            .split('?')
+            .next()
+            .unwrap_or("")
     }
 
     pub fn query(&self) -> &'a str {
-        self.target.split_once('?').map_or("", |(_, query)| query)
+        ours_proto::http1::origin(self.target)
+            .split_once('?')
+            .map_or("", |(_, query)| query)
     }
 
     /// The value of cookie `name`, from every `cookie` header.

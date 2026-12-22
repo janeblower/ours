@@ -22,15 +22,9 @@ The fields of `ws`, `grpc`, `http`, `httpupgrade` match the reference's `option/
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
-| The server's answers to foreign requests (another path, host, method, not HTTP) | **present**: as with the reference's Go `net/http`: the standard phrase, `Date`, `Content-Length: 0`, the connection stays open for the next request; on a `ws` path — the gobwas/ws texts | `crates/proto/src/http1.rs` (`serve`, `refuse`) | — |
+| The server's answers to foreign requests (another path, host, method, not HTTP) | **present**: as with the reference's Go `net/http`: the standard phrase, `Date`, `Content-Length: 0`, the connection stays open for the next request; `HEAD`, `OPTIONS *`, absolute and authority targets, `HTTP/1.x`, `PRI *`, higher versions (`505`), `Expect`, an unknown `Transfer-Encoding` (`501`) and lines ending in a lone `\n` are answered as Go answers them (`requests_are_answered_as_go_answers_them`); on a `ws` path — the gobwas/ws texts | `crates/proto/src/http1.rs` (`serve`, `refuse`) | — |
 | The same: the body of a refused request | **different**: `chunked` and a body larger than 256 KiB close the connection (`Connection: close`); Go skips up to 256 KiB and `chunked` | the same place | rarely needed |
 | The same: a head longer than 64 KiB | **different**: the connection is closed silently; Go answers `431` | the same place | rarely needed |
-| The same: lines that end in a single `\n` | **different**: no answer, the head waits for `\r\n\r\n` until the handshake deadline; Go accepts `\n` and answers | the same place | rarely needed |
-| The same: `HEAD` | **different**: `Content-Length: 0` in the answer; Go sends none | the same place | missing |
-| The same: a target that is not a path (`OPTIONS *`, `GET http://host/`, `CONNECT host:443`) | **different**: `400` and the connection closed; Go answers `OPTIONS *` with `200` and the others with `404`, the connection staying open | the same place | missing |
-| The same: a version other than `HTTP/1.0` and `HTTP/1.1` | **different**: `400` and the connection closed; Go answers `HTTP/1.x` with `404`, `HTTP/2.0` (`PRI *`) with `404` and `Connection: close`, a higher one with `505` | the same place | missing |
-| The same: `Expect: 100-continue` without a body | **different**: no `Connection: close`; Go adds it | the same place | missing |
-| The same: a `Transfer-Encoding` other than `chunked` | **different**: `404` and `Connection: close`; Go answers `501 Not Implemented` | the same place | missing |
 | The same in HTTP/2 | present: the fields are as in Go (`content-length`, `date`), HPACK-encoded as Go encodes them (indexing, Huffman) | `modules/transports/http`, `xhttp`, `libs/h2/src/hpack` | — |
 | HTTP/2 client (`http`, `grpc`, `xhttp`): the start of a connection | present: as Go's `x/net/http2` client, as sing-box and Xray have it — SETTINGS `{ENABLE_PUSH 0, INITIAL_WINDOW_SIZE 4 MiB, MAX_FRAME_SIZE 16384, MAX_HEADER_LIST_SIZE 10 MiB}` and a connection `WINDOW_UPDATE` of 1 GiB, byte for byte | `libs/h2/src/conn.rs` (`Config::go_client`) | — |
 
