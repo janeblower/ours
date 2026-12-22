@@ -1,7 +1,10 @@
 //! Subscription fixtures adapted from `sing-box-forkop/parser/testdata` with addresses and
 //! credentials replaced. What each reads as is kept next to it in
 //! `<fixture>.expected.json`; `UPDATE_EXPECTED=1` writes those files anew.
-#![cfg_attr(not(feature = "links"), allow(dead_code))]
+#![cfg_attr(
+    not(feature = "links"),
+    allow(dead_code, reason = "most helpers serve the link tests")
+)]
 
 use std::path::PathBuf;
 
