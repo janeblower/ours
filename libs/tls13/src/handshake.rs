@@ -1417,6 +1417,10 @@ mod tests {
         provider
             .kx_groups
             .retain(|kx| u16::from(kx.name()) == group);
+        // Our rustls fork picks the server's order for an AES-first client; Go's puts AES-128 first.
+        provider
+            .cipher_suites
+            .sort_by_key(|suite| suite.suite() != rustls::CipherSuite::TLS13_AES_128_GCM_SHA256);
         let mut server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
