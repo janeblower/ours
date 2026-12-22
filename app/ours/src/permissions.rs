@@ -73,15 +73,24 @@ pub fn warn(config: &Config) {
             );
         }
     }
-    if caps & (CAP_NET_ADMIN | CAP_NET_RAW) != 0 {
-        return;
-    }
     for (tag, blocks) in &config.outbounds {
-        if blocks
-            .get::<DialerOptions>("dial")
-            .is_some_and(|dial| dial.dialer.routing_mark.0 != 0)
+        let Some(dial) = blocks.get::<DialerOptions>("dial") else {
+            continue;
+        };
+        let kind = blocks.kind().unwrap_or("outbound");
+        let interface = &dial.dialer.bind_interface;
+        // Another namespace has interfaces of its own; ours may also create one (tun, WireGuard).
+        if !interface.is_empty()
+            && dial.dialer.netns.is_empty()
+            && !std::path::Path::new("/sys/class/net")
+                .join(interface)
+                .exists()
         {
-            let kind = blocks.kind().unwrap_or("outbound");
+            eprintln!(
+                "WARN outbound/{kind}[{tag}]: dial.interface {interface} is not on this host; connections fail until it is"
+            );
+        }
+        if dial.dialer.routing_mark.0 != 0 && caps & (CAP_NET_ADMIN | CAP_NET_RAW) == 0 {
             eprintln!(
                 "WARN outbound/{kind}[{tag}]: dial.fwmark needs CAP_NET_ADMIN or CAP_NET_RAW; this process has neither"
             );

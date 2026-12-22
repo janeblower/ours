@@ -59,6 +59,21 @@ fn check(args: &[&str], config: &str) -> (bool, String) {
 
 const DIRECT: &str = "outbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n";
 
+/// An outbound bound to an interface the host does not have is a warning, not an error: ours or
+/// the system may bring it up before the first connection.
+#[test]
+fn check_warns_of_an_interface_the_host_lacks() {
+    let (ok, stderr) = check(
+        &["-c", "{}"],
+        "outbounds:\n  o:\n    direct:\n    dial:\n      interface: nosuchif0\nroute:\n  final:\n    outbound: o\n",
+    );
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains("dial.interface nosuchif0 is not on this host"),
+        "{stderr}"
+    );
+}
+
 /// What `run` would refuse, `check` refuses: the log level, and a second configuration.
 #[test]
 fn check_refuses_what_run_would() {
