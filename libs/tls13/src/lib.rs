@@ -25,7 +25,7 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "implementation"))]
 mod hostile;
 #[cfg(feature = "implementation")]
 mod kx;
