@@ -48,9 +48,8 @@ The router has the reference's `route`, `route-options` and `reject` (`router.rs
 | `independent_cache` | **different**: always `true` (deprecated in reference 1.14); the field is an error with an explanation | `modules/dns/dns/src/syntax.rs` | — |
 | `cache_capacity` below 1024 | **present**: raised to 1024, as in the reference | `modules/dns/dns/src/client.rs` | — |
 | `store_rdrc` | **present**: with a deprecation warning | `modules/system/cache/src/enabled.rs` | junk after removal in the reference |
-| A negative answer in the cache | **different**: kept for its SOA's TTL and minimum, but no longer than 3 h (RFC 2308 §5); the reference keeps it as long as the SOA says | `modules/dns/dns/src/client.rs` (`MAX_NEGATIVE_TTL`) | — |
 | Cache storage | **different**: journals in a directory, not bbolt | `modules/system/cache/src/enabled.rs` | — (design) |
-| Negative answers (NXDOMAIN, NODATA) | **different**: kept for the SOA's TTL, at most 3 hours (RFC 2308 §5); the reference keeps them as long as the SOA says | `modules/dns/dns/src/client.rs` (`MAX_NEGATIVE_TTL`) | — (a server's SOA must not pin a missing name for days) |
+| Negative answers (NXDOMAIN, NODATA) | **different**: kept for the lesser of the SOA's TTL and minimum, at most 3 hours (RFC 2308 §5); the reference keeps them as long as the SOA says | `modules/dns/dns/src/client.rs` (`MAX_NEGATIVE_TTL`) | — (a server's SOA must not pin a missing name for days) |
 
 ## Beyond the reference
 
