@@ -502,22 +502,16 @@ impl Client {
                 .with(":scheme", scheme);
             (head, &[])
         };
-        let mut headers: Vec<_> = self
-            .options
-            .headers
+        let headers = &self.options.headers;
+        let ordered = order
             .iter()
-            .filter(|(name, _)| {
-                !["host", "connection", "transfer-encoding", "content-length"]
+            .flat_map(|name| headers.iter().filter(move |field| field.0 == *name));
+        let rest = headers.iter().filter(|(name, _)| {
+            !order.contains(&name.as_str())
+                && !["host", "connection", "transfer-encoding", "content-length"]
                     .contains(&name.as_str())
-            })
-            .collect();
-        headers.sort_by_key(|(name, _)| {
-            order
-                .iter()
-                .position(|first| *first == name.as_str())
-                .unwrap_or(order.len())
         });
-        for (name, value) in headers {
+        for (name, value) in ordered.chain(rest) {
             head.push(name.as_str().as_bytes(), value.as_bytes());
         }
         let mut fresh = stream;
