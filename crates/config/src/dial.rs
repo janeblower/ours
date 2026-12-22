@@ -173,6 +173,55 @@ pub fn options(blocks: &Blocks) -> DialerOptions {
 }
 
 /// Builds dialers; the `dial` module publishes one with every configuration.
+/// The outbound a download of `tag` goes through: the one `via` names in `table`, or a direct
+/// connection when it names none.
+pub fn download_through(
+    tag: &'static str,
+    via: Option<&str>,
+    table: &DialTable,
+    dialers: &dyn Dialers,
+    dns: Option<Arc<DnsCell>>,
+) -> Result<Arc<dyn Outbound>, String> {
+    match via {
+        Some(via) => table
+            .get(via)
+            .ok_or_else(|| format!("via: no outbound `{via}`")),
+        None => Ok(Arc::new(Direct(
+            tag,
+            dialers.dialer(tag, DialOptions::default(), dns),
+        ))),
+    }
+}
+
+/// A dialer as an outbound, for a download that goes direct.
+struct Direct(&'static str, Arc<dyn Dialer>);
+
+impl Outbound for Direct {
+    fn kind(&self) -> &'static str {
+        "direct"
+    }
+    fn tag(&self) -> &str {
+        self.0
+    }
+    fn connect_stream<'a>(
+        &'a self,
+        metadata: &'a ours_api::Metadata,
+    ) -> ours_api::BoxFuture<'a, std::io::Result<ours_api::Stream>> {
+        self.1.stream(metadata)
+    }
+    fn connect_packet<'a>(
+        &'a self,
+        _metadata: &'a ours_api::Metadata,
+    ) -> ours_api::BoxFuture<'a, std::io::Result<Box<dyn ours_api::PacketConn>>> {
+        Box::pin(async {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "a download is TCP",
+            ))
+        })
+    }
+}
+
 pub trait Dialers: Send + Sync {
     /// A dialer that resolves its detour against the table it is given, if any: what an outbound
     /// built by the instance gets.
