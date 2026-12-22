@@ -531,44 +531,15 @@ fn load_file(path: &Path, format: &Format, foreign: &Foreign) -> Result<Content,
 /// The FNV-1a hash of a file, read a piece at a time.
 #[cfg(feature = "rule-set-local")]
 fn file_hash(path: &Path) -> Result<u64, String> {
-    let mut hash = Fnv::default();
+    let mut hash = ours_api::fnv::Fnv::default();
     std::fs::File::open(path)
         .and_then(|mut file| std::io::copy(&mut file, &mut hash))
         .map_err(|error| format!("open {}: {error}", path.display()))?;
     Ok(hash.0)
 }
 
-/// FNV-1a: tells whether rules read or downloaded again are the ones already loaded.
-#[cfg(any(feature = "rule-set-local", feature = "rule-set-remote"))]
-struct Fnv(u64);
-
-#[cfg(any(feature = "rule-set-local", feature = "rule-set-remote"))]
-impl Default for Fnv {
-    fn default() -> Fnv {
-        Fnv(0xcbf2_9ce4_8422_2325)
-    }
-}
-
-#[cfg(any(feature = "rule-set-local", feature = "rule-set-remote"))]
-impl std::io::Write for Fnv {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = bytes.iter().fold(self.0, |hash, byte| {
-            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[cfg(feature = "rule-set-remote")]
-pub(crate) fn hash(content: &[u8]) -> u64 {
-    let mut hash = Fnv::default();
-    std::io::Write::write_all(&mut hash, content).expect("a hash takes any bytes");
-    hash.0
-}
+pub(crate) use ours_api::fnv::hash;
 
 impl Content {
     /// A rule-set file's rules, in the format it is in.

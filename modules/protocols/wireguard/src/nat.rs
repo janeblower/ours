@@ -4,9 +4,10 @@
 //! listener reads the original addresses back from the table, and the replies are rewritten back
 //! on their way to the peer. Nothing in the kernel is configured for it.
 
+use ours_api::fnv::Fnv;
 use ours_api::lock;
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::BuildHasherDefault;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -89,28 +90,6 @@ fn tcp_flags(packet: &[u8], parsed: &Parsed) -> u8 {
         packet[parsed.transport + 13]
     } else {
         0
-    }
-}
-
-/// FNV-1a: the table is looked up per packet, and its keys come from the endpoint's own peers.
-#[derive(Default)]
-struct Fnv(u64);
-
-impl Hasher for Fnv {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        let mut hash = if self.0 == 0 {
-            0xcbf2_9ce4_8422_2325
-        } else {
-            self.0
-        };
-        for byte in bytes {
-            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
-        }
-        self.0 = hash;
     }
 }
 
