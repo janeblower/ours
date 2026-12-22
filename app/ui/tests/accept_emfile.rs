@@ -18,9 +18,7 @@ fn get(address: &str) -> io::Result<String> {
 
 #[test]
 fn admin_api_survives_running_out_of_descriptors() {
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = free.local_addr().unwrap().to_string();
-    drop(free);
+    let address = format!("127.0.0.1:{}", ours_testkit::free_port());
     let (started, listening) = std::sync::mpsc::channel();
     let server = address.clone();
     std::thread::spawn(move || {

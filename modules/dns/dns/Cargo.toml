@@ -38,6 +38,7 @@ ours-mod-cache = { workspace = true, features = ["persistence"] }
 ours-mod-dial.workspace = true
 ours-mod-direct.workspace = true
 ours-mod-tls.workspace = true
+ours-testkit.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 

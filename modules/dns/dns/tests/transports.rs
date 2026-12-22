@@ -458,9 +458,7 @@ async fn a_kept_connection_that_went_silent_is_replaced() {
 /// however the two families' queries meet the refusal.
 #[tokio::test]
 async fn a_refused_port_fails_the_queries_with_the_refusal() {
-    let closed = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    let port = ours_testkit::free_port();
     let udp = build(
         &format!(r#"{{"type": "udp", "tag": "u", "server": "127.0.0.1", "server_port": {port}}}"#),
         &HashMap::new(),

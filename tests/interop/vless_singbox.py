@@ -17,16 +17,16 @@ import threading
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from pair import Entity, write  # noqa: E402
+from ports import free_port  # noqa: E402
 
 UUID = 'b831381d-6324-4d53-ad4f-8cda48b30811'
 DATA = pathlib.Path(__file__).resolve().parents[2] / 'modules/system/tls/tests/data'
 
 
 def port():
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        return sock.getsockname()[1]
+    return free_port()
 
 
 def exact(sock, count):

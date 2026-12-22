@@ -8,10 +8,14 @@ import re
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ports import free_port  # noqa: E402
 
 TARGET = os.environ.get('CARGO_TARGET_DIR', str(Path(__file__).resolve().parents[2] / 'target'))
 BINARY = os.environ.get('OURS_BINARY', str(Path(TARGET) / 'debug' / 'ours'))
@@ -51,9 +55,7 @@ route:
 """
 
 def port():
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+    return free_port()
 
 class Dashboard(unittest.TestCase):
     @classmethod

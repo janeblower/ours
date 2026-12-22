@@ -7,7 +7,7 @@
 ))]
 use std::{
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -56,13 +56,9 @@ fn fallback_forwards_through_the_first_healthy_member_in_the_real_binary() {
             }
         }
     });
-    let inbound = TcpListener::bind("127.0.0.1:0").unwrap();
-    let proxy = inbound.local_addr().unwrap();
-    drop(inbound);
-    // Pick an unused port so the first candidate fails on connection refusal.
-    let refused = TcpListener::bind("127.0.0.1:0").unwrap();
-    let bad = refused.local_addr().unwrap();
-    drop(refused);
+    let proxy = SocketAddr::from(([127, 0, 0, 1], ours_testkit::free_port()));
+    // An unused port, so the first candidate fails on connection refusal.
+    let bad = SocketAddr::from(([127, 0, 0, 1], ours_testkit::free_port()));
     let config =
         std::env::temp_dir().join(format!("ours-fallback-cli-{}.yaml", std::process::id()));
     std::fs::write(
