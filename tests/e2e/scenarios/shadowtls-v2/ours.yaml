@@ -17,6 +17,9 @@ inbounds:
       password: 8JCsPssfgS8
       handshake:
         server: 127.0.0.1:8444
+        by_sni:
+          late.example.com:
+            server: 127.0.0.1:8445
   ss-in:
     shadowsocks:
       listen: 127.0.0.1:8388
@@ -44,6 +47,21 @@ outbounds:
       tls:
         sni: example.com
         certificate_path: /scenario/ca.pem
+  # Through the handshake server that sends its tickets late.
+  proxy-late:
+    shadowsocks:
+      method: 2022-blake3-aes-128-gcm
+      password: MTIzNDU2Nzg5MDEyMzQ1Ng==
+    dial:
+      detour: shadowtls-late
+  shadowtls-late:
+    shadowtls:
+      server: 127.0.0.1:8443
+      version: 2
+      password: 8JCsPssfgS8
+      tls:
+        sni: late.example.com
+        insecure: true
   direct:
     direct:
 
@@ -53,6 +71,10 @@ route:
         inbound: [ss-in, handshake]
       to:
         outbound: direct
+    - match:
+        port: [2222]
+      to:
+        outbound: proxy-late
   final:
     outbound: proxy
 
