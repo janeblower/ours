@@ -16,6 +16,7 @@ use tokio::io::{
 };
 
 use crate::http::head::Request;
+use crate::http1::content_length;
 
 /// The longest chunk-size or trailer line accepted from either side.
 const MAX_LINE: usize = 1 << 20;
@@ -187,32 +188,6 @@ pub fn request_framing(request: &Request) -> Result<Framing, String> {
         Some(length) => Ok(Framing::Length(length)),
         None => Ok(Framing::None),
     }
-}
-
-/// A `Content-Length` from its field values, refusing differing duplicates as Go does.
-fn content_length<'a>(values: impl Iterator<Item = &'a str>) -> Result<Option<u64>, String> {
-    let values: Vec<&str> = values.map(str::trim).collect();
-    let Some(first) = values.first() else {
-        return Ok(None);
-    };
-    if values.iter().any(|value| value != first) {
-        return Err("message cannot contain multiple Content-Length headers".to_string());
-    }
-    let length = if first.is_empty() {
-        Err("invalid empty Content-Length".to_string())
-    } else if !first.bytes().all(|byte| byte.is_ascii_digit()) {
-        // Go's ParseUint: no sign.
-        Err(format!("bad Content-Length {first:?}"))
-    } else {
-        first
-            .parse::<u64>()
-            .map_err(|_| format!("bad Content-Length {first:?}"))
-    };
-    let length = length?;
-    if length > i64::MAX as u64 {
-        return Err(format!("bad Content-Length {first:?}"));
-    }
-    Ok(Some(length))
 }
 
 /// The authority of an absolute request target, as Go's `URL.Host` keeps it.
