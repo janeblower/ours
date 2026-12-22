@@ -2017,6 +2017,7 @@ dependencies = [
  "ours-api",
  "ours-bufpool",
  "ours-codec",
+ "ours-ktls-sys",
  "ours-mod-tls",
  "ours-net-sys",
  "ours-runtime",

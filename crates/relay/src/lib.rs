@@ -1409,7 +1409,7 @@ mod tests {
     }
 
     /// A plain client, spliced into a connection whose TLS the kernel handles, to a TLS server
-    /// that asks for a key update midway; then both close.
+    /// that asks for a key update midway where the kernel can take one; then both close.
     #[tokio::test]
     #[cfg(feature = "unstable-ktls")]
     async fn splices_into_kernel_tls() {
@@ -1452,6 +1452,11 @@ mod tests {
             &ours_mod_tls::Certificates::new(None).unwrap(),
         )
         .unwrap();
+        // Before Linux 6.14 the kernel keeps its first keys and the connection fails at a
+        // KeyUpdate (ours-tls13 `kernel_rekey`); `OURS_KERNEL_TLS_NO_REKEY` stands in for that.
+        let rekey = !kernel
+            || std::env::var_os("OURS_KERNEL_TLS_NO_REKEY").is_none()
+                && ours_ktls_sys::supports_key_update();
         let (far, near) = tcp_pair().await;
         let size = 4 * 1024 * 1024;
         let serving = tokio::spawn(async move {
@@ -1470,7 +1475,7 @@ mod tests {
                 }
                 received.extend_from_slice(&buf[..read]);
                 stream.write_all(&buf[..read]).await.unwrap();
-                if !updated && received.len() > size / 2 {
+                if !updated && rekey && received.len() > size / 2 {
                     stream.get_mut().1.refresh_traffic_keys().unwrap();
                     updated = true;
                 }
