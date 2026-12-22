@@ -675,7 +675,13 @@ async fn refuse(
     answer: impl Fn(u8, u8, bool) -> Vec<u8>,
     buffer: &mut Vec<u8>,
 ) -> Result<bool, String> {
-    let body = discardable(request).filter(|_| request.keep_alive());
+    let body = discardable(request).filter(|&length| {
+        // A client that waited for `100 Continue` may send its next request instead of the body.
+        let unasked = length > 0
+            && (request.major, request.minor) != (1, 0)
+            && request.has_token("expect", "100-continue");
+        request.keep_alive() && !unasked
+    });
     // Answered first: the client may be waiting for `100 Continue` before it sends the body.
     write(
         stream,
@@ -839,6 +845,21 @@ mod tests {
             }
             drop(client);
             serving.await.unwrap();
+        }
+    }
+
+    /// Whether the body behind `Expect: 100-continue` still comes is not known.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_expectation_ends_the_connection() {
+        for (fields, expected) in [
+            ("Content-Length: 5\r\nExpect: 100-continue", CLOSED),
+            ("Content-Length: 0\r\nExpect: 100-continue", KEPT),
+            ("Content-Length: 5", KEPT),
+        ] {
+            let (mut client, _serving) = serve();
+            let head = format!("POST / HTTP/1.1\r\nHost: a\r\n{fields}\r\n\r\n");
+            client.write_all(head.as_bytes()).await.unwrap();
+            assert_eq!(answer(&mut client).await, expected, "{fields:?}");
         }
     }
 
