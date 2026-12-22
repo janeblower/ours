@@ -127,10 +127,21 @@ pub fn warn(config: &Config) {
             hint(
                 &format!("dns upstream `{}`", text(field(&server.value, "tag"))),
                 of_dial("interface"),
-                u32::from_str_radix(of_dial("fwmark").trim_start_matches("0x"), 16).unwrap_or(0),
+                mark(dial.and_then(|dial| field(dial, "fwmark"))),
                 !of_dial("netns").is_empty(),
             );
         }
+    }
+}
+
+/// A mark as `FwMark` reads it: a number, or a string in any base; 0 for none or a bad one.
+fn mark(value: Option<&Value>) -> u32 {
+    match value {
+        Some(Value::Number(number)) => number.as_str().parse().unwrap_or(0),
+        Some(Value::String(text)) => {
+            ours_codec::strconv::parse_uint(text, 0, 32).map_or(0, |mark| mark as u32)
+        }
+        _ => 0,
     }
 }
 
@@ -148,5 +159,25 @@ fn text(value: Option<&Value>) -> &str {
     match value {
         Some(Value::String(text)) => text,
         _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mark_is_read_in_every_form_it_is_written() {
+        for (written, expected) in [
+            ("100", 100),
+            ("\"0x64\"", 100),
+            ("\"100\"", 100),
+            ("\"0o144\"", 100),
+            ("\"x\"", 0),
+            ("null", 0),
+        ] {
+            let value = ours_json::parse(written.as_bytes()).unwrap().value;
+            assert_eq!(mark(Some(&value)), expected, "{written}");
+        }
     }
 }
