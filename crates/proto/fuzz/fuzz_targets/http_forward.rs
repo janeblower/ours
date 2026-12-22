@@ -111,8 +111,9 @@ fn plain(data: &[u8]) {
     let _ = http1::target(&text);
     let _ = http1::path(&text);
     http1::canonical(&text);
-    let escaped = http1::escape_path(&text);
-    assert_eq!(http1::path(&escaped).unwrap(), text);
+    // Only what starts with a slash is a path of its own, not an authority or an opaque target.
+    let path = format!("/{text}");
+    assert_eq!(http1::path(&http1::escape_path(&path)).unwrap(), path);
 }
 
 fuzz_target!(|data: &[u8]| {
