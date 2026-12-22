@@ -1,5 +1,6 @@
 """Each rule of tests/layers.py fires on a crafted violation and stays quiet without one."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -86,6 +87,19 @@ class Layers(unittest.TestCase):
     def test_wire_without_tokio(self):
         self.assertEqual(layers.check_wire_without_tokio(metadata(crate("ours-wire"))), [])
         self.assertTrue(layers.check_wire_without_tokio(metadata(crate("ours-wire", "tokio"))))
+
+    def test_test_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tests = Path(directory) / "tests"
+            tests.mkdir()
+            (tests / "main.rs").write_text("mod a;\n")
+            (tests / "a.rs").write_text("")
+            (tests / "alone.rs").write_text("")
+            targets = [{"kind": ["test"], "src_path": str(tests / name)} for name in ("main.rs", "alone.rs")]
+            one = dict(crate("ours-a"), manifest_path=f"{directory}/Cargo.toml", targets=targets)
+            self.assertEqual(layers.check_test_files(metadata(one)), [])
+            (tests / "forgotten.rs").write_text("")
+            self.assertTrue(layers.check_test_files(metadata(one)))
 
 
 if __name__ == "__main__":

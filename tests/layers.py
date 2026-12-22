@@ -9,7 +9,9 @@ module.
 quinn is reached through ours-quic and rustls through the TLS crates.
 The sans-IO codecs in ours-wire take no tokio, and destinations are read and written by ours-wire
 and the contract's bridge to it, not by the modules or the shared crates.
-That a module requires the modules its crate depends on is a test of the binary's module list."""
+That a module requires the modules its crate depends on is a test of the binary's module list.
+A crate whose tests are one binary (`tests/main.rs`) declares every file of tests/ there or as a
+target of its own: with `autotests = false` Cargo would skip a forgotten one silently."""
 import json
 import re
 from pathlib import Path
@@ -366,9 +368,24 @@ def main():
     violations += check_wire_without_tokio(metadata)
     violations += check_quinn_behind_quic(metadata)
     violations += check_address_codecs(root)
+    violations += check_test_files(metadata)
     for violation in violations:
         print(f"layer violation: {violation}", file=sys.stderr)
     return 1 if violations else 0
+
+
+def check_test_files(metadata):
+    violations = []
+    for package in metadata["packages"]:
+        targets = {Path(t["src_path"]) for t in package["targets"] if "test" in t["kind"]}
+        main = Path(package["manifest_path"]).parent / "tests" / "main.rs"
+        if main not in targets:
+            continue
+        declared = set(re.findall(r"^mod (\w+);", main.read_text(), re.M))
+        for path in sorted(main.parent.glob("*.rs")):
+            if path not in targets and path.stem not in declared:
+                violations.append(f"{package['name']}: tests/{path.name} is in no test target (a `mod` line in tests/main.rs)")
+    return violations
 
 
 if __name__ == "__main__":
