@@ -10,9 +10,7 @@ use crate::request::{EEXIST, ENOENT, ESRCH};
 use std::io;
 use std::net::IpAddr;
 
-use crate::request::{
-    Attributes, Message, NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, NLM_F_REPLACE, Socket,
-};
+use crate::request::{Attributes, Message, NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, NLM_F_REPLACE};
 
 const RTM_DELLINK: u16 = 17;
 const RTM_DELADDR: u16 = 21;
@@ -25,10 +23,6 @@ const RT_SCOPE_LINK: u8 = 253;
 const RTN_UNICAST: u8 = 1;
 const ENODEV: i32 = 19;
 const EADDRNOTAVAIL: i32 = 99;
-
-fn transact(message: Message) -> io::Result<()> {
-    Socket::open(crate::request::ROUTE)?.transact(&[message])
-}
 
 fn exists(error: &io::Error) -> bool {
     crate::request::errno(error) == Some(EEXIST)
@@ -111,7 +105,7 @@ fn add_link_message(name: &str, kind: &str) -> Message {
 
 /// `ip link add <name> type <kind>`: the kernel loads the module of the kind if it can.
 pub fn add(name: &str, kind: &str) -> io::Result<u32> {
-    transact(add_link_message(name, kind))?;
+    crate::request::transact(add_link_message(name, kind))?;
     index(name)
 }
 
@@ -127,7 +121,7 @@ fn delete_link_message(index: u32) -> Message {
 
 /// `ip link del <index>`; an interface already gone is no error.
 pub fn delete(index: u32) -> io::Result<()> {
-    match transact(delete_link_message(index)) {
+    match crate::request::transact(delete_link_message(index)) {
         Err(error) if gone(&error) => Ok(()),
         result => result,
     }
@@ -151,7 +145,7 @@ fn link_message(index: u32, mtu: Option<u32>) -> Message {
 
 /// `ip link set <index> up [mtu <mtu>]`.
 pub fn set_up(index: u32, mtu: Option<u32>) -> io::Result<()> {
-    transact(link_message(index, mtu))
+    crate::request::transact(link_message(index, mtu))
 }
 
 /// `ip address del <address>/<prefix> dev <index>`; one already gone is no error.
@@ -159,7 +153,7 @@ pub fn delete_address(index: u32, address: IpAddr, prefix: u8) -> io::Result<()>
     let mut message = address_message(index, address, prefix);
     message.kind = RTM_DELADDR;
     message.flags = NLM_F_ACK;
-    match transact(message) {
+    match crate::request::transact(message) {
         Err(error) if gone(&error) => Ok(()),
         result => result,
     }
@@ -183,7 +177,7 @@ fn address_message(index: u32, address: IpAddr, prefix: u8) -> Message {
 /// `ip address replace <address>/<prefix> dev <index>`; IPv6 skips duplicate address detection,
 /// so the address can be bound at once.
 pub fn add_address(index: u32, address: IpAddr, prefix: u8) -> io::Result<()> {
-    transact(address_message(index, address, prefix))
+    crate::request::transact(address_message(index, address, prefix))
 }
 
 fn route_message(index: u32, destination: IpAddr, prefix: u8, table: u32, metric: u32) -> Message {
@@ -224,7 +218,7 @@ pub fn add_route(
     table: u32,
     metric: u32,
 ) -> io::Result<()> {
-    match transact(route_message(index, destination, prefix, table, metric)) {
+    match crate::request::transact(route_message(index, destination, prefix, table, metric)) {
         Err(error) if exists(&error) => Ok(()),
         result => result,
     }
@@ -242,7 +236,7 @@ pub fn delete_route(
     let mut message = route_message(index, destination, prefix, table, metric);
     message.kind = RTM_DELROUTE;
     message.flags = NLM_F_ACK;
-    match transact(message) {
+    match crate::request::transact(message) {
         Err(error) if gone(&error) => Ok(()),
         result => result,
     }

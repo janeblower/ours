@@ -114,6 +114,11 @@ impl Attributes {
     }
 }
 
+/// Sends one `NETLINK_ROUTE` message and waits for what it asks.
+pub(crate) fn transact(message: Message) -> io::Result<()> {
+    Socket::open(ROUTE)?.transact(&[message])
+}
+
 /// A netlink socket of one protocol, for requests that change something.
 pub struct Socket {
     fd: OwnedFd,

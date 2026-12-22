@@ -85,10 +85,6 @@ fn route_message(kind: u16, flags: u16, route: &LocalRoute) -> Message {
     }
 }
 
-fn transact(message: Message) -> io::Result<()> {
-    Socket::open(crate::request::ROUTE)?.transact(&[message])
-}
-
 /// Deletes what `message` names until there is none left; how many there were.
 fn delete_all(message: impl Fn() -> Message) -> io::Result<usize> {
     let socket = Socket::open(crate::request::ROUTE)?;
@@ -109,7 +105,7 @@ fn is_errno(error: &io::Error, errno: i32) -> bool {
 }
 
 pub fn add_rule(rule: &Rule) -> io::Result<()> {
-    match transact(rule_message(RTM_NEWRULE, NLM_F_CREATE | NLM_F_EXCL, rule)) {
+    match crate::request::transact(rule_message(RTM_NEWRULE, NLM_F_CREATE | NLM_F_EXCL, rule)) {
         Err(error) if is_errno(&error, EEXIST) => Ok(()),
         result => result,
     }
@@ -253,7 +249,7 @@ fn fib_rule_message(kind: u16, flags: u16, rule: &FibRule) -> Message {
 
 /// Adds the rule; one already there is no error.
 pub fn add_fib_rule(rule: &FibRule) -> io::Result<()> {
-    match transact(fib_rule_message(
+    match crate::request::transact(fib_rule_message(
         RTM_NEWRULE,
         NLM_F_CREATE | NLM_F_EXCL,
         rule,
@@ -354,7 +350,7 @@ fn host_route_message(kind: u16, flags: u16, route: &HostRoute) -> Message {
 }
 
 pub fn add_host_route(route: &HostRoute) -> io::Result<()> {
-    match transact(host_route_message(
+    match crate::request::transact(host_route_message(
         RTM_NEWROUTE,
         NLM_F_CREATE | NLM_F_EXCL,
         route,
@@ -370,7 +366,7 @@ pub fn delete_host_route(route: &HostRoute) -> io::Result<()> {
 }
 
 pub fn add_local_route(route: &LocalRoute) -> io::Result<()> {
-    match transact(route_message(
+    match crate::request::transact(route_message(
         RTM_NEWROUTE,
         NLM_F_CREATE | NLM_F_EXCL,
         route,
