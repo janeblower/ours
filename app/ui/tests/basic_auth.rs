@@ -90,7 +90,13 @@ fn users_sign_in_with_basic_authentication() {
     let head = get(&address, "/", Some("admin:wrong"));
     assert_eq!(status(&head), "401", "wrong password: {head}");
     let head = get(&address, "/", Some("admin:secret"));
-    assert_eq!(status(&head), "200", "admin on /: {head}");
+    // Without the dashboard there is no page at `/`, but the sign-in let the request through.
+    let page = if cfg!(feature = "dashboard") {
+        "200"
+    } else {
+        "404"
+    };
+    assert_eq!(status(&head), page, "admin on /: {head}");
     let head = get(&address, "/api/v1/status", Some("admin:secret"));
     assert_eq!(
         status(&head),
