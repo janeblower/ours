@@ -66,7 +66,7 @@ async fn a_request_gets_caddys_empty_answer_and_the_connection_stays() {
         .unwrap();
     let expected = "HTTP/1.1 200 OK\r\nServer: Caddy\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n";
     assert_eq!(head(&mut client).await, expected, "first request");
-    client.write_all(b"POST /x HTTP/1.1\r\nHost: example.com\r\nContent-Length: 3\r\n\r\nabcHEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n").await.unwrap();
+    client.write_all(b"POST /\xe9 HTTP/1.1\r\nHost: example.com\r\nContent-Length: 3\r\n\r\nabcHEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n").await.unwrap();
     assert_eq!(head(&mut client).await, expected, "request with a body");
     // Go sets no length on an answer to HEAD whose handler wrote nothing.
     let closing = "HTTP/1.1 200 OK\r\nServer: Caddy\r\nDate: <date>\r\nConnection: close\r\n\r\n";

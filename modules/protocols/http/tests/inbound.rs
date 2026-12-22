@@ -844,15 +844,13 @@ async fn a_rejected_request_is_not_answered() {
     instance.close(&runtime).await;
 }
 
-/// A refusal does not wait for a body the client holds back until it is asked for.
+/// A refusal does not wait for the request's body.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_comes_before_the_body() {
     let pair = pair("http", "", false).await;
     let mut stream = TcpStream::connect(("127.0.0.1", pair.port)).await.unwrap();
     stream
-        .write_all(
-            b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n",
-        )
+        .write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\n")
         .await
         .unwrap();
     let mut answer = Vec::new();

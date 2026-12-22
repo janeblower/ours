@@ -184,7 +184,7 @@ async fn read_head(
 
 fn request_line(line: &[u8]) -> bool {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    std::str::from_utf8(line).is_ok_and(http1::request_line)
+    http1::request_line(&String::from_utf8_lossy(line))
 }
 
 /// Go's HTTP/2 server's settings; the order and `SETTINGS_HEADER_TABLE_SIZE` are ours-h2's.

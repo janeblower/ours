@@ -337,10 +337,34 @@ pub fn request_line(line: &str) -> bool {
     let target_ok = match target {
         "*" => true,
         _ if target.starts_with('/') => path(target).is_ok(),
-        _ if method == "CONNECT" => !target.is_empty(),
-        _ => scheme(target).is_some() && path(target).is_ok(),
+        _ if method == "CONNECT" => !target.is_empty() && numeric_port(target),
+        _ => {
+            scheme(target).is_some_and(|scheme| {
+                let rest = target[scheme.len() + 1..].strip_prefix("//");
+                rest.is_none_or(numeric_port)
+            }) && path(target).is_ok()
+        }
     };
-    parts.next().is_none() && token && target_ok && version(protocol).is_some()
+    parts.next().is_none()
+        && token
+        && target_ok
+        && !target.bytes().any(|b| b.is_ascii_control())
+        && version(protocol).is_some()
+}
+
+/// Whether the authority `target` begins with has a port of digits, if any, as Go's `url.Parse`
+/// demands.
+fn numeric_port(target: &str) -> bool {
+    let end = target.find(['/', '?']).unwrap_or(target.len());
+    let host = target[..end].rsplit('@').next().unwrap_or("");
+    let port = match (host.contains('['), host.rfind(']')) {
+        (true, Some(end)) => &host[end + 1..],
+        _ => host.rfind(':').map_or("", |at| &host[at..]),
+    };
+    port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|port| port.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// `HTTP/d.d` as Go's `ParseHTTPVersion` reads it.
@@ -416,10 +440,17 @@ pub fn empty_answer(
     let chunked = request.headers.contains_key("transfer-encoding");
     let too_big = chunked || length >= SKIPPED_BODY;
     // A body behind `Expect: 100-continue` was never asked for: Go closes rather than read it.
-    let continues = has_token(request, "expect", "100-continue");
+    // Of several fields it looks at the first, whose tokens spaces part too.
+    let expect = request
+        .headers
+        .get("expect")
+        .map_or(&b""[..], |v| v.as_bytes());
+    let continues = expect
+        .split(|byte| b" \t,".contains(byte))
+        .any(|token| token.eq_ignore_ascii_case(b"100-continue"));
     let unasked = !old && (length > 0 || chunked) && continues;
     // Go's server answers any other expectation itself, before the handler.
-    let expects = !continues && !request.get("expect").is_empty();
+    let expects = !continues && !expect.is_empty();
     let close = too_big
         || unasked
         || expects
@@ -635,6 +666,7 @@ pub fn path(target: &str) -> io::Result<String> {
         if raw[n] == b'%' {
             let pair = raw
                 .get(n + 1..n + 3)
+                .filter(|pair| pair.iter().all(u8::is_ascii_hexdigit))
                 .ok_or_else(|| bad("bad path escape"))?;
             let text = std::str::from_utf8(pair).map_err(|_| bad("bad path escape"))?;
             out.push(u8::from_str_radix(text, 16).map_err(|_| bad("bad path escape"))?);
@@ -814,7 +846,9 @@ mod tests {
         const NO_HOST: &str = "HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header";
         const BAD_VERSION: &str = "HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version";
         const BAD_TE: &str = "HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding";
-        let cases: [(&str, &[u8], &str, bool); 33] = [
+        const BAD_HOST: &str = "HTTP/1.1 400 Bad Request: malformed Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: malformed Host header";
+        const EXPECT_FAILED: &str = "HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n";
+        let cases: [(&str, &[u8], &str, bool); 43] = [
             ("head", b"HEAD / HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\n\r\n", true),
             ("options-star", b"OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nDate: <date>\r\n\r\n", true),
             ("absolute", b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
@@ -828,7 +862,17 @@ mod tests {
             ("fold-first", b"GET / HTTP/1.1\r\n X: a\r\nHost: example.com\r\n\r\n", BAD_REQUEST, false),
             ("space-in-name", b"GET / HTTP/1.1\r\nHost: example.com\r\nX : a\r\n\r\n", "HTTP/1.1 400 Bad Request: invalid header name\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: invalid header name", false),
             ("space-in-name-no-host", b"GET / HTTP/1.1\r\nX : a\r\n\r\n", "HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header", false),
-            ("expect-other", b"POST / HTTP/1.1\r\nHost: example.com\r\nExpect: x\r\n\r\n", "HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n", false),
+            ("expect-other", b"POST / HTTP/1.1\r\nHost: example.com\r\nExpect: x\r\n\r\n", EXPECT_FAILED, false),
+            ("expect-bytes", b"GET / HTTP/1.1\r\nHost: example.com\r\nExpect: \xff\r\n\r\n", EXPECT_FAILED, false),
+            ("expect-second", b"GET / HTTP/1.1\r\nHost: example.com\r\nExpect: x\r\nExpect: 100-continue\r\n\r\n", EXPECT_FAILED, false),
+            ("expect-folded", b"GET / HTTP/1.1\r\nHost: example.com\r\nExpect: 100-continue\r\n x\r\n\r\n", NOT_FOUND, true),
+            ("fold-blank-host", b"GET / HTTP/1.1\r\nHost: a\r\n \r\n\r\n", BAD_HOST, false),
+            ("fold-blank-te", b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n \r\n\r\n", BAD_TE, false),
+            ("signed-escape", b"GET /%+1 HTTP/1.1\r\nHost: example.com\r\n\r\n", BAD_REQUEST, false),
+            ("control-in-target", b"GET /\x01 HTTP/1.1\r\nHost: example.com\r\n\r\n", BAD_REQUEST, false),
+            ("port", b"GET http://a:b/ HTTP/1.1\r\nHost: example.com\r\n\r\n", BAD_REQUEST, false),
+            ("connect-port", b"CONNECT a:b HTTP/1.1\r\nHost: example.com\r\n\r\n", BAD_REQUEST, false),
+            ("ports", b"GET http://u:p@[::1]:80/ HTTP/1.1\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
             ("http10-kept", b"GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n", "HTTP/1.0 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n", true),
             ("body-too-long", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 262144\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", false),
             ("lf-only", b"GET / HTTP/1.1\nHost: example.com\n\n", NOT_FOUND, true),

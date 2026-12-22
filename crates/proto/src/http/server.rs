@@ -13,6 +13,7 @@ use std::time::Duration;
 use ours_api::dispatch::Refused;
 use ours_api::session::unmap;
 use ours_api::{Dispatch, Metadata, Network, Stream};
+use ours_runtime::listen::HANDSHAKE_TIMEOUT;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::Instant;
 
@@ -32,7 +33,7 @@ pub const SOCKS4_VERSION: u8 = 4;
 pub const SOCKS5_VERSION: u8 = 5;
 
 /// How long the client has to finish a request body once the origin has answered, as the
-/// reference's `discardBodyTimeout`.
+/// reference's `discardBodyTimeout`; also how long a peer that makes no progress is waited for.
 const FINISH_BODY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How much of a refused request's body is skipped before the connection is closed instead: the
@@ -340,7 +341,7 @@ impl Server {
             };
             if result.is_err() {
                 // An origin waiting for the rest of the body learns that there is none.
-                let _ = write.shutdown().await;
+                let _ = tokio::time::timeout(FINISH_BODY_TIMEOUT, write.shutdown()).await;
             }
             (source, write, result)
         })));
@@ -674,40 +675,207 @@ async fn refuse(
     answer: impl Fn(u8, u8, bool) -> Vec<u8>,
     buffer: &mut Vec<u8>,
 ) -> Result<bool, String> {
-    let body = discardable(request).filter(|_| request.keep_alive());
+    let body = discardable(request).filter(|&length| {
+        // A client that waited for `100 Continue` may send its next request instead of the body.
+        let unasked = length > 0
+            && (request.major, request.minor) != (1, 0)
+            && request.has_token("expect", "100-continue");
+        request.keep_alive() && !unasked
+    });
     // Answered first: the client may be waiting for `100 Continue` before it sends the body.
     write(
         stream,
         &answer(request.major, request.minor, body.is_some()),
     )
     .await?;
-    let Some(length) = body else {
-        linger(stream).await;
-        return Ok(false);
+    let kept = match body {
+        // Once authenticated, a connection has no other deadline.
+        Some(length) => tokio::time::timeout(HANDSHAKE_TIMEOUT, skip_body(stream, length, buffer))
+            .await
+            .unwrap_or(false),
+        None => false,
     };
-    tokio::time::timeout(FINISH_BODY_TIMEOUT, skip_body(stream, length, buffer))
-        .await
-        .unwrap_or(Ok(false))
+    if !kept {
+        linger(stream).await;
+    }
+    Ok(kept)
 }
 
 /// Skips the `length` bytes of body of a refused request so the connection can carry the next
-/// one. `false` when the connection ends first.
-async fn skip_body(stream: &mut Stream, length: u64, buffer: &mut Vec<u8>) -> Result<bool, String> {
+/// one. `false` when the connection ends or the client stops sending first.
+async fn skip_body(stream: &mut Stream, length: u64, buffer: &mut Vec<u8>) -> bool {
     let buffered = std::mem::take(buffer);
     let take = (buffered.len() as u64).min(length);
     let mut remaining = length - take;
     if remaining == 0 {
         *buffer = buffered[take as usize..].to_vec();
-        return Ok(true);
+        return true;
     }
     let mut chunk = [0u8; 8192];
     while remaining > 0 {
         let want = (chunk.len() as u64).min(remaining) as usize;
-        match ours_runtime::listen::handshake(stream.read(&mut chunk[..want])).await {
-            Ok(0) => return Ok(false),
-            Ok(read) => remaining -= read as u64,
-            Err(_) => return Ok(false),
+        let read = ours_runtime::listen::handshake(stream.read(&mut chunk[..want]));
+        match tokio::time::timeout(FINISH_BODY_TIMEOUT, read).await {
+            Ok(Ok(read)) if read > 0 => remaining -= read as u64,
+            _ => return false,
         }
     }
-    Ok(true)
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ours_api::dispatch::{Connected, Guard, Release};
+    use ours_api::{BoxFuture, PacketConn};
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
+
+    /// An origin that takes a request, never answers and never takes the end of the stream.
+    struct Stuck;
+
+    impl AsyncRead for Stuck {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for Stuck {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            data: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(data.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl Release for Stuck {
+        fn release(&self, _: usize) {}
+    }
+
+    /// Connects every request to [`Stuck`].
+    impl Dispatch for Stuck {
+        fn route_stream(&self, _: Stream, _: Metadata) {}
+
+        fn route_packet(&self, _: Box<dyn PacketConn>, _: Metadata, _: Duration) {}
+
+        fn connect(&self, metadata: Metadata) -> BoxFuture<'static, Result<Connected, Refused>> {
+            Box::pin(async {
+                Ok(Connected {
+                    stream: Stream::Boxed(Box::new(Stuck)),
+                    metadata,
+                    tracked: Guard::new(Arc::new(Stuck), 0),
+                })
+            })
+        }
+
+        fn inject(&self, _: &str, _: Stream, _: SocketAddr) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+
+        fn inject_packet(&self, _: &str, _: Box<dyn PacketConn>, _: SocketAddr) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    /// The client's end of a connection to an inbound without users, and the serving of it.
+    fn serve() -> (DuplexStream, tokio::task::JoinHandle<()>) {
+        let (client, stream) = tokio::io::duplex(1 << 16);
+        let server = Arc::new(Server {
+            kind: Kind::Http,
+            tag: "in".into(),
+            authenticator: Arc::new(arc_swap::ArcSwap::from_pointee(Authenticator::new(&[]))),
+            udp_timeout: Duration::from_secs(300),
+            socks: None,
+            tls: None,
+        });
+        let serving = server.serve(
+            Stream::Boxed(Box::new(stream)),
+            ([127, 0, 0, 1], 1).into(),
+            Arc::new(Stuck),
+        );
+        (client, ours_api::task::spawn(serving))
+    }
+
+    async fn answer(client: &mut DuplexStream) -> String {
+        let mut answer = Vec::new();
+        while !answer.ends_with(b"\r\n\r\n") {
+            assert_ne!(client.read_buf(&mut answer).await.unwrap(), 0);
+        }
+        String::from_utf8(answer).unwrap()
+    }
+
+    const KEPT: &str = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+    const CLOSED: &str =
+        "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+
+    /// The body of a refused request is waited for while it comes, though not for ever.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_body_may_come_slowly() {
+        for (length, pause, kept) in [(10, 4, true), (10, 6, false), (100, 4, false)] {
+            let (mut client, serving) = serve();
+            let head = format!("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {length}\r\n\r\n");
+            client.write_all(head.as_bytes()).await.unwrap();
+            assert_eq!(answer(&mut client).await, KEPT);
+            let mut sent = 0;
+            while sent < length && client.write_all(b"b").await.is_ok() {
+                sent += 1;
+                tokio::time::sleep(Duration::from_secs(pause)).await;
+            }
+            let name = format!("{length} bytes, one in {pause} s, {sent} sent");
+            assert_eq!(sent == length, kept, "{name}");
+            if kept {
+                let next = b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+                client.write_all(next).await.unwrap();
+                assert_eq!(answer(&mut client).await, CLOSED, "{name}");
+            }
+            drop(client);
+            serving.await.unwrap();
+        }
+    }
+
+    /// Whether the body behind `Expect: 100-continue` still comes is not known.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_expectation_ends_the_connection() {
+        for (fields, expected) in [
+            ("Content-Length: 5\r\nExpect: 100-continue", CLOSED),
+            ("Content-Length: 0\r\nExpect: 100-continue", KEPT),
+            ("Content-Length: 5", KEPT),
+        ] {
+            let (mut client, _serving) = serve();
+            let head = format!("POST / HTTP/1.1\r\nHost: a\r\n{fields}\r\n\r\n");
+            client.write_all(head.as_bytes()).await.unwrap();
+            assert_eq!(answer(&mut client).await, expected, "{fields:?}");
+        }
+    }
+
+    /// A client gone in the middle of its body ends the exchange, whatever the origin does.
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_origin_is_let_go() {
+        let (mut client, serving) = serve();
+        client
+            .write_all(b"POST http://a/ HTTP/1.1\r\nHost: a\r\nContent-Length: 50\r\n\r\nzz")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(15), serving)
+            .await
+            .expect("the exchange outlives its client")
+            .unwrap();
+    }
 }
