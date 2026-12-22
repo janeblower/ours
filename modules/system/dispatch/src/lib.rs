@@ -22,7 +22,7 @@ use tracing::{debug, error, info, warn};
 
 use ours_api::adapter::{BoxFuture, Outbound};
 pub use ours_api::dispatch::{
-    Connected, ConnectionImpact, Dispatch, DispatchControl, Policies, Routing,
+    Connected, ConnectionImpact, Dispatch, DispatchControl, Policies, Refused, Routing,
 };
 use ours_api::dns::{Dns, FakeHold, FakeIp, Lookup, Resolver};
 use ours_api::route::{Evaluation, RejectMethod, Rules, Sniff};
@@ -331,7 +331,7 @@ impl Dispatcher {
         mut metadata: Metadata,
         mut input: Input<'_>,
         tracked: &Tracked,
-    ) -> Result<Route, RejectMethod> {
+    ) -> Result<Route, Refused> {
         let mut sniffing = Sniffing::default();
         let first = self.routing.load();
         translate_fake_ip(&first.dns, &mut metadata)?;
@@ -383,7 +383,7 @@ impl Dispatcher {
                                 });
                                 debug!("[{}] connection closed: {error}", metadata.id);
                                 metrics::add("inbound_failed", &metadata.inbound, 1);
-                                return Err(RejectMethod::Default);
+                                return Err(Refused::Rejected(RejectMethod::Default));
                             }
                         }
                         Step::Resolve(resolver) => {
@@ -401,7 +401,7 @@ impl Dispatcher {
                                     false => error!("[{}] {error}", metadata.id),
                                 }
                                 metrics::add("inbound_failed", &metadata.inbound, 1);
-                                return Err(RejectMethod::Default);
+                                return Err(Refused::Failed);
                             }
                         }
                     }
@@ -421,7 +421,7 @@ impl Dispatcher {
                     s.state = "rejected".into();
                     s.reason = reason.clone();
                 });
-                return Err(RejectMethod::Default);
+                return Err(Refused::Rejected(RejectMethod::Default));
             }
             let outbound: Arc<dyn Outbound> = match &decision {
                 Decision::Reject(method) => {
@@ -434,7 +434,7 @@ impl Dispatcher {
                         s.state = "rejected".into();
                         s.reason = method.name().into();
                     });
-                    return Err(*method);
+                    return Err(Refused::Rejected(*method));
                 }
                 Decision::HijackDns => Arc::new(DnsOutbound),
                 _ => match routing.outbound(&decision, &metadata) {
@@ -449,7 +449,7 @@ impl Dispatcher {
                             s.reason = format!("outbound not found: {tag}");
                         });
                         metrics::add("inbound_failed", &metadata.inbound, 1);
-                        return Err(RejectMethod::Default);
+                        return Err(Refused::Failed);
                     }
                 },
             };
@@ -516,7 +516,8 @@ impl Dispatcher {
                 Ok(Route::HijackDns { metadata, dns }) => {
                     return hijack_stream(stream, &metadata, dns.as_ref(), tracked).await;
                 }
-                Err(method) => return reject_stream(id, stream, method),
+                Err(Refused::Rejected(method)) => return reject_stream(id, stream, method),
+                Err(Refused::Failed) => return reject_stream(id, stream, RejectMethod::Default),
             };
             let remote = match connect(&metadata, outbound.as_ref()).await {
                 Ok(remote) => remote,
@@ -565,10 +566,7 @@ impl Dispatcher {
     /// Routes a connection and connects where it was routed, handing back the stream to its
     /// origin without relaying it: a request that is answered by more than one exchange on it.
     /// The connection is tracked for as long as the stream lives.
-    async fn connect_routed(
-        self: Arc<Self>,
-        metadata: Metadata,
-    ) -> Result<Connected, RejectMethod> {
+    async fn connect_routed(self: Arc<Self>, metadata: Metadata) -> Result<Connected, Refused> {
         log_inbound(&metadata);
         let tracked = self.tracker.register(Arc::new(metadata.clone()), None);
         let mut empty = Stream::Boxed(Box::new(tokio::io::empty()));
@@ -577,7 +575,7 @@ impl Dispatcher {
             metadata, outbound, ..
         } = match routed {
             Route::Relay(routed) => routed,
-            Route::HijackDns { .. } => return Err(RejectMethod::Default),
+            Route::HijackDns { .. } => return Err(Refused::Rejected(RejectMethod::Default)),
         };
         let remote = connect(&metadata, outbound.as_ref())
             .await
@@ -586,7 +584,10 @@ impl Dispatcher {
                     s.state = "failed".into();
                     s.reason = error;
                 });
-                RejectMethod::Default
+                match dialing(outbound.as_ref()).kind() {
+                    "block" => Refused::Rejected(RejectMethod::Default),
+                    _ => Refused::Failed,
+                }
             })?;
         tracked.observe(|s| {
             s.state = "active".into();
@@ -634,7 +635,7 @@ impl Dispatcher {
                 Ok(Route::HijackDns { metadata, dns }) => {
                     return hijack_packet(conn, queued, &metadata, dns, idle, tracked).await;
                 }
-                Err(RejectMethod::Reply) => {
+                Err(Refused::Rejected(RejectMethod::Reply)) => {
                     return unsupported_reply(id, "UDP");
                 }
                 Err(_) => return debug!("[{id}] packet connection closed: rejected"),
@@ -747,12 +748,12 @@ impl Dispatch for Dispatcher {
         }
     }
 
-    fn connect(&self, metadata: Metadata) -> BoxFuture<'static, Result<Connected, RejectMethod>> {
+    fn connect(&self, metadata: Metadata) -> BoxFuture<'static, Result<Connected, Refused>> {
         let me = self.me.upgrade();
         Box::pin(async move {
             match me {
                 Some(me) => me.connect_routed(metadata).await,
-                None => Err(RejectMethod::Default),
+                None => Err(Refused::Rejected(RejectMethod::Default)),
             }
         })
     }
@@ -895,7 +896,7 @@ fn is_local_source(host: &dyn ours_api::host::Host, address: std::net::IpAddr) -
 /// Takes a fake destination address for the domain it was given out for (sing-box's
 /// `found fakeip domain`), or, with `reverse_mapping`, learns the domain a real one was last
 /// answered for. A fake address nobody was given closes the connection.
-fn translate_fake_ip(dns: &Arc<dyn Dns>, metadata: &mut Metadata) -> Result<(), RejectMethod> {
+fn translate_fake_ip(dns: &Arc<dyn Dns>, metadata: &mut Metadata) -> Result<(), Refused> {
     let Destination::Socket(addr) = metadata.destination else {
         return Ok(());
     };
@@ -913,7 +914,7 @@ fn translate_fake_ip(dns: &Arc<dyn Dns>, metadata: &mut Metadata) -> Result<(), 
                 "[{}] missing fakeip record, keep fake addresses across restarts with `cache: {{store: [fakeip]}}`",
                 metadata.id
             );
-            return Err(RejectMethod::Default);
+            return Err(Refused::Failed);
         }
         FakeIp::Real if metadata.domain().is_none() => {
             if let Some(domain) = dns.reverse(addr.ip()) {
@@ -2109,7 +2110,7 @@ mod tests {
         }
     }
 
-    fn connect(destination: &str) -> (Metadata, Result<(), RejectMethod>) {
+    fn connect(destination: &str) -> (Metadata, Result<(), Refused>) {
         let dns: Arc<dyn Dns> = Arc::new(Pool);
         let mut metadata = Metadata::new(
             "transparent".into(),

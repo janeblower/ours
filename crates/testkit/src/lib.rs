@@ -10,8 +10,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use ours_api::config::{Config, Decoders};
-use ours_api::dispatch::Connected;
-use ours_api::route::RejectMethod;
+use ours_api::dispatch::{Connected, Refused};
 use ours_api::{BoxFuture, Destination, Dispatch, Inbound, Metadata, PacketConn, Stream};
 use ours_bufpool::Buf;
 use tokio::io::DuplexStream;
@@ -116,8 +115,8 @@ impl Dispatch for Recorder {
         let _ = self.0.send(Routed::Packet(conn, metadata, idle));
     }
 
-    fn connect(&self, _metadata: Metadata) -> BoxFuture<'static, Result<Connected, RejectMethod>> {
-        Box::pin(async { Err(RejectMethod::Default) })
+    fn connect(&self, _metadata: Metadata) -> BoxFuture<'static, Result<Connected, Refused>> {
+        Box::pin(async { Err(Refused::Failed) })
     }
 
     fn inject(&self, _tag: &str, _stream: Stream, _source: SocketAddr) -> io::Result<()> {

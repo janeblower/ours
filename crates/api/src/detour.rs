@@ -8,8 +8,7 @@ use std::time::Duration;
 use tracing::error;
 
 use crate::adapter::BoxFuture;
-use crate::dispatch::{Connected, Dispatch, Guard, Release};
-use crate::route::RejectMethod;
+use crate::dispatch::{Connected, Dispatch, Guard, Refused, Release};
 use crate::session::Metadata;
 use crate::stream::{PacketConn, Stream};
 
@@ -58,7 +57,7 @@ impl Dispatch for Detour {
 
     /// A request its inbound answers itself, such as a plain HTTP proxy request, reaches the
     /// detour as a stream too: one end of a pipe goes there, the inbound writes to the other.
-    fn connect(&self, metadata: Metadata) -> BoxFuture<'static, Result<Connected, RejectMethod>> {
+    fn connect(&self, metadata: Metadata) -> BoxFuture<'static, Result<Connected, Refused>> {
         let (near, far) = tokio::io::duplex(PIPE);
         let result =
             match self
@@ -72,7 +71,7 @@ impl Dispatch for Detour {
                 }),
                 Err(error) => {
                     self.refuse(&metadata, &error);
-                    Err(RejectMethod::Default)
+                    Err(Refused::Failed)
                 }
             };
         Box::pin(async move { result })
@@ -120,11 +119,8 @@ mod tests {
         fn route_packet(&self, _conn: Box<dyn PacketConn>, _metadata: Metadata, _idle: Duration) {
             *lock(&self.routed) += 1;
         }
-        fn connect(
-            &self,
-            _metadata: Metadata,
-        ) -> BoxFuture<'static, Result<Connected, RejectMethod>> {
-            Box::pin(async { Err(RejectMethod::Default) })
+        fn connect(&self, _metadata: Metadata) -> BoxFuture<'static, Result<Connected, Refused>> {
+            Box::pin(async { Err(Refused::Failed) })
         }
         fn inject(&self, tag: &str, stream: Stream, source: SocketAddr) -> io::Result<()> {
             if tag == "missing" {
