@@ -41,7 +41,7 @@ ours-mod-dns = { workspace = true, features = ["hosts"] }
 ours-mod-direct.workspace = true
 ours-mod-router.workspace = true
 ours-mod-tls = { workspace = true, features = ["implementation"] }
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true
