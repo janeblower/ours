@@ -20,6 +20,7 @@ LimitNOFILE=1048576
 # What a proxy that parses untrusted traffic needs: the network capabilities (tproxy, tun,
 # auto_nft, wireguard), keeping the owner of a file it rewrites, reading other processes for
 # process rules. The configuration directory is the one place it writes under /etc.
+# netns needs CAP_SYS_ADMIN, left to a drop-in: it could mount over what is kept read-only.
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_SYS_RESOURCE
 NoNewPrivileges=yes
 ProtectSystem=full

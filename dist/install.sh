@@ -95,7 +95,8 @@ if [ "$UNINSTALL" = 1 ]; then
 		if command -v systemctl >/dev/null 2>&1; then
 			systemctl disable --now ours 2>/dev/null || true
 		fi
-		rm -f /etc/systemd/system/ours.service
+		rm -f /etc/systemd/system/ours.service /etc/systemd/system/ours.service.d/netns.conf
+		rmdir /etc/systemd/system/ours.service.d 2>/dev/null || true
 		if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload 2>/dev/null || true; fi
 	fi
 	rm -f "$BIN"
@@ -197,7 +198,7 @@ have=$(sha256sum "$tmp/$ASSET" | awk '{print $1}')
 chmod 755 "$tmp/$ASSET"
 # An update is checked before it replaces anything: a binary that refuses the configuration
 # would only restart and fail, with the old one gone.
-if [ -e "$CONF" ] && ! "$tmp/$ASSET" check -c "$CONF"; then
+if [ -e "$CONF" ] && ! as_service "$tmp/$ASSET" check -c "$CONF"; then
 	[ "$FORCE" = 1 ] || die "the new binary rejects $CONF; nothing was changed (--force installs it anyway)"
 	echo "warning: installing a binary that rejects $CONF (--force)" >&2
 fi
@@ -239,6 +240,13 @@ if [ "$SERVICE" = y ]; then
 		/etc/init.d/ours restart
 	else
 		service_file ours.service dist/systemd
+		# netns needs CAP_SYS_ADMIN, which the unit leaves out; a drop-in outlives updates.
+		dropin=/etc/systemd/system/ours.service.d/netns.conf
+		if [ ! -e "$dropin" ] && grep -q netns "$CONF"; then
+			mkdir -p "${dropin%/*}"
+			printf '[Service]\nCapabilityBoundingSet=CAP_SYS_ADMIN\n' >"$dropin"
+			echo "Added $dropin: the configuration uses netns, which needs CAP_SYS_ADMIN"
+		fi
 		sed -e "s|/usr/local/bin/ours|$BIN|g" -e "s|/etc/ours/config.yaml|$CONF|g" \
 			-e "s|^ReadWritePaths=/etc/ours\$|ReadWritePaths=$CONFDIR|" \
 			"$tmp/ours.service" >/etc/systemd/system/ours.service
@@ -250,6 +258,32 @@ fi
 
 echo "Done. Installed $("$BIN" version 2>/dev/null | head -n 1)"
 echo "License: GPL-3.0-or-later, $URL/LICENSE; the third-party code in it: $URL/THIRD-PARTY-LICENSES-$ARCH.txt"
+}
+
+# as_service COMMAND...: runs COMMAND with the environment of the running service added, so that
+# the ${NAME} values the service is given count, not this shell's.
+as_service() {
+	pid=0
+	if command -v systemctl >/dev/null 2>&1; then
+		pid=$(systemctl show -p MainPID --value ours 2>/dev/null) || pid=0
+	fi
+	if [ "${pid:-0}" = 0 ]; then
+		for dir in /proc/[0-9]*; do
+			read -r comm 2>/dev/null <"$dir/comm" || continue
+			if [ "$comm" = "${BIN##*/}" ]; then pid=${dir#/proc/}; break; fi
+		done
+	fi
+	(
+		if [ "${pid:-0}" != 0 ] && tr '\0' '\n' <"/proc/$pid/environ" >"$tmp/environ" 2>/dev/null; then
+			while IFS= read -r var; do
+				# export of a bad name ends the shell.
+				case ${var%%=*} in '' | [0-9]* | *[!A-Za-z0-9_]*) continue ;; esac
+				# shellcheck disable=SC2163 # NAME=value, exported as given
+				export "$var"
+			done <"$tmp/environ"
+		fi
+		exec "$@"
+	)
 }
 
 # service_file NAME DIR: the service file of the release, checked against its SHA256SUMS; from the

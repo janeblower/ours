@@ -27,3 +27,5 @@ name directly; the section is there to give a namespace a convenient name.
 The namespace is checked when the outbound or inbound is built: if the process cannot enter it (no
 file or no permission; `CAP_SYS_ADMIN` is needed), loading ends with an error rather than silently
 opening sockets in its own namespace. A namespace that is declared but not used is not checked.
+The systemd unit of the release grants `CAP_SYS_ADMIN` only by a drop-in; see
+[Running as a service](../install.md#running-as-a-service).
