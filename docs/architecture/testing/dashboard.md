@@ -44,9 +44,9 @@ It prints `DEMO …: http://127.0.0.1:<port>/#token=<token>`.
 
 ## Browser (`.mjs`)
 
-`test_browser.py` runs every scenario but `basic-auth`, `connections` and `texts`, which need
-fixtures of their own. It starts headless Chromium with a temporary profile and, for each scenario,
-a fresh `ours` process or `demo.py` on a port of its own. It requires Node
+`test_browser.py` runs every scenario. It starts headless Chromium with a temporary profile and,
+for each scenario, a fresh `ours` process with the configuration of `test_admin.py` and what the
+scenario needs added to it, or `demo.py` on a port of its own. It requires Node
 with built-in WebSocket support, Chromium and a built dashboard-enabled `ours` binary.
 
 The scenarios read and change the page through the names in `page.mjs` (`state`, `tab()`,

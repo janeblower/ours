@@ -44,9 +44,9 @@ python3 tests/dashboard/demo.py [--binary …] [--config tests/dashboard/example
 
 ## Браузер (`.mjs`)
 
-`test_browser.py` запускает все сценарии, кроме `basic-auth`, `connections` и `texts`, которым нужны
-свои фикстуры. Он поднимает headless Chromium с временным профилем и для каждого сценария — новый
-процесс `ours` или `demo.py` на своём порту. Нужны
+`test_browser.py` запускает все сценарии. Он поднимает headless Chromium с временным профилем и
+для каждого сценария — новый процесс `ours` с конфигурацией `test_admin.py` и тем, что сценарию
+нужно сверх неё, или `demo.py` на своём порту. Нужны
 Node со встроенным WebSocket, Chromium и собранный `ours` с дашбордом.
 
 Сценарии читают и меняют состояние страницы через имена из `page.mjs` (`state`, `tab()`,

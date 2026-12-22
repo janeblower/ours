@@ -56,7 +56,7 @@ await check('a day-long connection reads as days and hours',`(r=>/1\\s?д\\s?1\\
 await evaluate(`(${open}).click()`);
 await check('connection detail shows when it started','(t=>/Начало/.test(t)&&/\\d{1,2}:\\d{2}:\\d{2}/.test(t)||t)($("connection-detail").textContent)');
 await capture('texts-connections');
-await evaluate(`(${blocked}).click();ours.flush();$("connection-detail").querySelector('[data-events]')?.click()`);
+await evaluate(`ours.showConnection(state.connections.find(c=>c.destination.startsWith("blocked.test")).id);ours.flush();$("connection-detail").querySelector('[data-events]')?.click()`);
 await until('$("event-rows").querySelectorAll(".event").length>0');
 await check('a rejected connection links to its events','(()=>{const id=state.connections.find(c=>c.destination.startsWith("blocked.test")).id;return !$("events").hidden&&$("event-filter").value==="["+id+"]"&&$("event-rows").querySelectorAll(".event").length>0||{events:!$("events").hidden,filter:$("event-filter").value};})()');
 

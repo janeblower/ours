@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -12,6 +13,16 @@ import time
 import unittest
 
 import test_admin
+
+
+def refused(proxy, host, port):
+    """Asks the SOCKS inbound on `proxy` for `host`:`port`, which the route refuses."""
+    with socket.create_connection(('127.0.0.1', proxy), timeout=3) as conn:
+        conn.sendall(b'\x05\x01\x00')
+        assert conn.recv(2) == b'\x05\x00'
+        conn.sendall(b'\x05\x01\x00\x03' + bytes([len(host)]) + host + port.to_bytes(2, 'big'))
+        reply = conn.recv(10)
+        assert reply[1:2] != b'\x00', reply
 
 
 class Browser(unittest.TestCase):
@@ -52,12 +63,19 @@ class Browser(unittest.TestCase):
             process.kill()
             process.wait()
 
-    def run_scenario(self, name, connection=False):
+    def run_scenario(self, name, connection=False, blocked=False, env=None, **config):
+        """`name` against a fresh process of the test_admin configuration, `config` passed to
+        its `config`; with a SOCKS `connection` open and one to `blocked`.test:443 tried."""
+        test_admin.Dashboard.config_args = config
+        self.addCleanup(setattr, test_admin.Dashboard, 'config_args', {})
         test_admin.Dashboard.setUpClass()
         self.addCleanup(test_admin.Dashboard.tearDownClass)
         fixture = test_admin.Dashboard()
         url_file = Path(fixture.temp.name) / 'url'
-        url_file.write_text(f'http://127.0.0.1:{fixture.admin}/#token={fixture.token}')
+        token = f'#token={fixture.token}' if fixture.token else ''
+        url_file.write_text(f'http://127.0.0.1:{fixture.admin}/{token}')
+        if blocked:
+            refused(fixture.proxy, b'blocked.test', 443)
         with closing(fixture.socks()) if connection else nullcontext():
             subprocess.run(
                 ['node', Path(__file__).with_name(name)],
@@ -67,6 +85,7 @@ class Browser(unittest.TestCase):
                     'DASHBOARD_URL_FILE': str(url_file),
                     'OURS_PID': str(fixture.process.pid),
                     'FREE_PORT': str(test_admin.port()),
+                    **(env or {}),
                 },
                 check=True, timeout=90,
             )
@@ -128,6 +147,30 @@ class Browser(unittest.TestCase):
 
     def test_clients_and_adblock(self):
         self.run_scenario('tabs.mjs')
+
+    def test_connections(self):
+        long = 'a-group-whose-name-is-long-enough-to-fill-the-route-column'
+        self.run_scenario(
+            'connections.mjs', connection=True, final=f'group: {long}',
+            groups=f'  {long}:\n    members: [A]\n',
+        )
+
+    def test_texts(self):
+        self.run_scenario(
+            'texts.mjs', connection=True, blocked=True,
+            rules='    - match:\n        domain_suffix: blocked.test\n      to: block\n',
+        )
+
+    def test_basic_auth(self):
+        hashed = subprocess.run(
+            [test_admin.BINARY, 'generate', 'password-hash'], input='secret\n',
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.run_scenario(
+            'basic-auth.mjs',
+            extra=f'admin:\n  users:\n    - username: admin\n      password_hash: "{hashed}"\n',
+            env={'ADMIN_USER': 'admin', 'ADMIN_PASSWORD': 'secret'},
+        )
 
     def test_first_open(self):
         self.run_scenario('first-open.mjs')

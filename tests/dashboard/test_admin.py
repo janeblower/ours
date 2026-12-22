@@ -20,8 +20,9 @@ from ports import free_port  # noqa: E402
 TARGET = os.environ.get('CARGO_TARGET_DIR', str(Path(__file__).resolve().parents[2] / 'target'))
 BINARY = os.environ.get('OURS_BINARY', str(Path(TARGET) / 'debug' / 'ours'))
 
-def config(proxy, final='group: choice', groups=''):
-    """The configuration the dashboard starts with; `groups` adds to its groups."""
+def config(proxy, final='group: choice', groups='', rules='', extra=''):
+    """The configuration the dashboard starts with; `groups` adds to its groups, `rules` to its
+    rules and `extra` its own sections."""
     return f"""log:
   level: debug
   timestamp: true
@@ -46,18 +47,21 @@ groups:
 {groups}
 route:
   rules:
-    - match:
+{rules}    - match:
         domain_suffix: example.org
       to:
         outbound: B
   final:
     {final}
-"""
+{extra}"""
 
 def port():
     return free_port()
 
 class Dashboard(unittest.TestCase):
+    # What `config` is called with besides the proxy port.
+    config_args = {}
+
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix='ours-dashboard-')
@@ -80,7 +84,7 @@ class Dashboard(unittest.TestCase):
                             except OSError: return
                 threading.Thread(target=exchange, args=(conn,), daemon=True).start()
         threading.Thread(target=serve, daemon=True).start()
-        cls.base = config(cls.proxy)
+        cls.base = config(cls.proxy, **cls.config_args)
         cls.path.write_text('# written by hand\n'+cls.base)
         cls.log = open(Path(cls.temp.name) / 'process.log', 'w+')
         # Under systemd (a CI runner is a service) ours keeps the token out of the journal.
@@ -88,7 +92,9 @@ class Dashboard(unittest.TestCase):
         cls.process = subprocess.Popen([BINARY, 'run', '-c', str(cls.path), '--dashboard', f'127.0.0.1:{cls.admin}'], stdout=cls.log, stderr=cls.log, env=env)
         for _ in range(100):
             cls.log.seek(0)
-            match = re.search(r'#token=([a-f0-9]{64})', cls.log.read())
+            printed = cls.log.read()
+            # With admin.users there is no token: users sign in.
+            match = re.search(r'#token=([a-f0-9]{64})|(sign in as one of admin.users)', printed)
             if match:
                 cls.token = match[1]
                 break
