@@ -221,7 +221,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - Adblock: a pause longer than a week is refused; a huge number of minutes overflowed.
 - UDP over VLESS, Trojan, sing-mux and UDP over TCP lets go of what it sent while more is queued: on
   a saturated stream the send buffer grew with all the traffic past the queue's limit. An idle flow
-  gives back the memory a burst took instead of keeping it until it closes.
+  gives back the memory a burst took, and its 64 KiB read buffer, instead of keeping them until it
+  closes.
 - A group's prober is tried again after a failed start; a sticky group forgets only its oldest
   choice when full.
 - `ours client remove` and `add`, and the dashboard's edits, no longer break or refuse a list whose

@@ -1135,7 +1135,7 @@ mod tests {
         let (turn, done) = (AtomicU32::new(0), AtomicU32::new(0));
         let wait = |count: &AtomicU32, until: u32| {
             while count.load(Ordering::Acquire) != until {
-                std::hint::spin_loop();
+                std::thread::yield_now();
             }
         };
         std::thread::scope(|scope| {

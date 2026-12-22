@@ -579,8 +579,6 @@ mod tests {
         packet
     }
 
-    /// One source walking its ports takes its share of the table, not all of it, and is refused
-    /// past it without a walk over the table.
     #[test]
     fn what_a_peer_picks_is_hashed_with_a_secret() {
         use std::hash::BuildHasher;
@@ -598,6 +596,8 @@ mod tests {
         assert!(one.iter().zip(&other).all(|(one, other)| one != other));
     }
 
+    /// One source walking its ports takes its share of the table, not all of it, and is refused
+    /// past it without a walk over the table.
     #[test]
     fn a_source_holds_no_more_than_its_share_of_ports() {
         let nat = Nat::new(vec!["10.0.0.1".parse().unwrap()], Duration::from_secs(60));
