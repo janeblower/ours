@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ours_api::{Destination, Metadata, Network, Stream, unavailable};
+use ours_api::{Destination, Metadata, Network, Stream};
 use ours_codec::types::Listable;
 use ours_tls_options::{InboundTLSOptions, OutboundTLSOptions};
 use std::sync::LazyLock;
@@ -20,64 +20,23 @@ use x25519_dalek::{PublicKey, StaticSecret};
 
 const UUID: &str = "b831381d-6324-4d53-ad4f-8cda48b30811";
 
+/// The VLESS inbound as the module builds it.
 fn registry_inbound(
     tag: &str,
     blocks: &ours_api::config::Blocks,
     services: &ours_api::Services,
 ) -> Result<Arc<dyn ours_api::Inbound>, String> {
-    match blocks.kind().unwrap_or_default() {
-        "vless" => ours_mod_vless::build_inbound(tag, blocks.protocol()?, blocks, services),
-        other => Err(unavailable("inbound", other, &["vless"])),
-    }
+    ours_mod_vless::build_inbound(tag, blocks.protocol()?, blocks, services)
 }
-const REGISTRY_OUTBOUND: ours_api::module::OutboundFactory =
-    |tag, blocks, cx| match blocks.kind().unwrap_or_default() {
-        "direct" => ours_mod_direct::build_context(tag, blocks.protocol()?, blocks, cx),
-        "vless" => ours_mod_vless::build_outbound(tag, blocks.protocol()?, blocks, cx),
-        other => Err(unavailable("outbound", other, &["direct", "vless"])),
-    };
 static REGISTRY_LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
     ours_mod_dial::MODULE,
     ours_mod_tls::MODULE,
     ours_mod_cache::MODULE,
     ours_mod_router::MODULE,
-    Module {
-        name: "test",
-        requires: &[],
-        provides: &[
-            Provide::Inbound {
-                key: "vless",
-                decode: ours_mod_vless::decode_inbound,
-                build: |tag, blocks, cx| registry_inbound(tag, blocks, cx.services),
-            },
-            Provide::Outbound {
-                key: "direct",
-                decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Outbound {
-                key: "vless",
-                decode: ours_mod_vless::decode_outbound,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "direct",
-                blocks: &["dial"],
-            },
-            Provide::Blocks {
-                section: "inbounds",
-                key: "vless",
-                blocks: &["tls", "transport", "mux"],
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "vless",
-                blocks: &["tls", "transport", "mux", "dial"],
-            },
-        ],
-    },
+    ours_mod_direct::OUTBOUND,
+    ours_mod_vless::INBOUND,
+    ours_mod_vless::OUTBOUND,
     ours_mod_transport::MODULE,
     ours_mod_mux::MODULE,
 ];
@@ -592,7 +551,8 @@ impl Pair {
             services: &services_for(&certificates),
             host: None,
         };
-        REGISTRY_OUTBOUND("proxy", outbound, &cx).unwrap()
+        ours_mod_vless::build_outbound("proxy", outbound.protocol().unwrap(), outbound, &cx)
+            .unwrap()
     }
 
     /// A TCP connection to `destination` through the client and the server.
