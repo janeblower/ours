@@ -478,13 +478,13 @@ jobs:
           path: '**/fuzz/artifacts/'
 
   # A release replays every target and fuzzes each, continuing from the corpus of the last weekly
-  # campaign (fuzz.yml), in two halves so that a growing number of targets stays in the time. It
-  # only restores caches: what it downloads never reaches one.
+  # campaign (fuzz.yml), in shards so that a release does not wait an hour for it. It only
+  # restores caches: what it downloads never reaches one.
   fuzz-release:
     name: fuzzing (release, ${{ matrix.shard }})
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 60
     permissions:
       contents: read
       # The campaign's corpus is an artifact of its run.
@@ -492,7 +492,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: [0, 1, 2, 3, 4, 5]
     env:
       FUZZ_TOOLCHAIN: nightly-2026-11-02
       FUZZ_SECONDS: 60
@@ -500,7 +500,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 tests/fuzz_affected.py | awk -v i="${{ matrix.shard }}" 'NR % 2 == i' > "$RUNNER_TEMP/fuzz-crates"
+      - run: python3 tests/fuzz_affected.py | awk -v n="${{ strategy.job-total }}" -v i="${{ matrix.shard }}" 'NR % n == i' > "$RUNNER_TEMP/fuzz-crates"
       - run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

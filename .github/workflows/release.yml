@@ -69,7 +69,7 @@ jobs:
     needs: build
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    # The tag's CI fuzzes every target and takes about two hours.
+    # The tag's CI takes about half an hour, but its jobs are allowed much longer.
     timeout-minutes: 300
     permissions:
       contents: write
