@@ -84,6 +84,7 @@ TCP-сегменты, отвергается, а любой мусор сбра�
 |---|---|---|---|---|
 | `http` вход | `set_system_proxy` | **нет** | `crates/proto/src/http/inbound.rs` | платформа: на роутере не нужно |
 | `http`, `mixed` вход | `domain_resolver` | **нет** | там же | не доделано |
+| `http`, `mixed` вход | пересылаемый запрос с `Transfer-Encoding` рядом с `Content-Length` или по HTTP/1.0 | **иначе**: пересылается как у эталона (только `chunked`, длина отбрасывается; в HTTP/1.0 кодирований нет), но после ответа соединение клиента закрывается, как требует RFC 9112 (раздел 6.1); эталон его оставляет | `crates/proto/src/http/head.rs` (`keep_alive`) | — |
 | `mixed` вход | SOCKS поверх TLS | **нет**: ``SOCKS over TLS on a mixed inbound is not supported`` (в эталоне работает) | `modules/protocols/mixed/src/lib.rs` | не доделано: SOCKS-сторона обслуживает только голый TCP |
 | `socks` вход | `domain_resolver` | **нет** | `crates/proto/src/socks/inbound.rs` | не доделано: вместе с `http` |
 | `socks`, `mixed` вход | имя пользователя SOCKS4 без `users` | **иначе**: эталон берёт его пользователем для `auth_user`; у нас непроверенное имя не учитывается, и клиент не выбирает себе маршрут и метку метрик | `crates/proto/src/socks/inbound.rs` | — |

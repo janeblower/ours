@@ -373,24 +373,35 @@ async fn a_407_keeps_the_connection_it_announces() {
         .expect("the retry with credentials on the same connection is answered");
     assert_eq!(&response, b"HTTP/1.1 200 Connection established\r\n\r\n");
 
-    let mut stream = TcpStream::connect(("127.0.0.1", pair.port)).await.unwrap();
-    stream
-        .write_all(
-            b"POST http://a/ HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-        )
-        .await
-        .unwrap();
-    let mut response = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
-        .await
-        .unwrap()
-        .unwrap();
-    let text = String::from_utf8_lossy(&response);
-    assert!(
-        text.starts_with("HTTP/1.1 407 ") && text.contains("Connection: close\r\n"),
-        "{text}"
-    );
+    for framing in [
+        "Transfer-Encoding: chunked",
+        "Transfer-Encoding: chunked\r\nContent-Length: 5",
+        "Content-Length: 5\r\nContent-Length: 6",
+        "Content-Length: +5",
+        "Content-Length: 5, 5",
+    ] {
+        let request = format!("POST http://a/ HTTP/1.1\r\nHost: a\r\n{framing}\r\n\r\n");
+        let text = until_closed(pair.port, &request).await;
+        assert!(
+            text.starts_with("HTTP/1.1 407 ") && text.contains("Connection: close\r\n"),
+            "{framing:?}: {text}"
+        );
+    }
     pair.instance.close(&pair._runtime).await;
+}
+
+/// What the inbound at `port` answers `request` with once it closes the connection.
+async fn until_closed(port: u16, request: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    let read = stream.read_to_end(&mut response);
+    let closed = tokio::time::timeout(Duration::from_secs(5), read).await;
+    let text = String::from_utf8_lossy(&response).into_owned();
+    closed
+        .unwrap_or_else(|_| panic!("the connection was kept after {request:?}: {text:?}"))
+        .unwrap();
+    text
 }
 
 /// Answers an origin server's purpose: records the request head it is sent, then writes `answer`.
@@ -584,6 +595,59 @@ async fn forward_keeps_the_connection_alive() {
         "{heads}"
     );
     inbound.close().await;
+}
+
+/// A request framed two ways goes on by its coding alone, and is the last on its connection
+/// (RFC 9112, section 6.1); one whose lengths differ goes nowhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_doubtful_request_ends_its_connection() {
+    let chunked = "Transfer-Encoding: chunked\r\n";
+    for (version, framing, status, forwarded_as) in [
+        (
+            "1.1",
+            format!("{chunked}Content-Length: 5\r\n"),
+            200,
+            Some(chunked),
+        ),
+        (
+            "1.0",
+            format!("Connection: keep-alive\r\n{chunked}"),
+            200,
+            None,
+        ),
+        (
+            "1.1",
+            "Content-Length: 5\r\nContent-Length: 6\r\n".into(),
+            400,
+            None,
+        ),
+        ("1.1", "Content-Length: +5\r\n".into(), 400, None),
+    ] {
+        let (origin, seen) =
+            origin_server(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".to_vec()).await;
+        let (port, inbound) = forwarded("http", "", Arc::new(ToOrigin(origin)));
+        let text = until_closed(
+            port,
+            &format!("POST http://a/ HTTP/{version}\r\nHost: a\r\n{framing}\r\n0\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            text.starts_with(&format!("HTTP/{version} {status} "))
+                && text.contains("Connection: close\r\n"),
+            "{framing:?}: {text}"
+        );
+        let head = String::from_utf8(seen.lock().unwrap().clone()).unwrap();
+        let fields: Vec<&str> = head
+            .split_inclusive("\r\n")
+            .filter(|line| line.starts_with("Content-Length") || line.starts_with("Transfer-"))
+            .collect();
+        assert_eq!(
+            fields,
+            Vec::from_iter(forwarded_as),
+            "{framing:?}: {head:?}"
+        );
+        inbound.close().await;
+    }
 }
 
 /// A forward request followed by a `CONNECT` on the same connection: the connection the forward

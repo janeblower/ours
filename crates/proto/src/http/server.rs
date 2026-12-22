@@ -17,6 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use crate::http::auth::Authenticator;
 use crate::http::head::{self, HeadError, Read, Request};
 use crate::http::response;
+use crate::http1::content_length;
 use ours_api::stream::Prefixed;
 
 pub const TYPE_HTTP: &str = "http";
@@ -639,19 +640,13 @@ async fn read_head(stream: &mut Stream, buffer: &mut Vec<u8>) -> Result<Option<R
 
 /// The length of the body of a refused request, when it is short enough to read past and keep
 /// the connection. A request with neither `Content-Length` nor `Transfer-Encoding` has no body
-/// (RFC 9112, section 6.3); a chunked one is not read past.
+/// (RFC 9112, section 6.3); a chunked one, or one of a doubtful length, is not read past.
 fn discardable(request: &Request) -> Option<u64> {
     if request.header("transfer-encoding").is_some() {
         return None;
     }
-    match request.header("content-length") {
-        None => Some(0),
-        Some(length) => length
-            .trim()
-            .parse()
-            .ok()
-            .filter(|&length| length <= MAX_DISCARD_BODY),
-    }
+    let length = content_length(request.header_all("content-length")).ok()?;
+    Some(length.unwrap_or(0)).filter(|&length| length <= MAX_DISCARD_BODY)
 }
 
 /// Skips the `length` bytes of body of a refused request so the connection can carry the next

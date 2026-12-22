@@ -212,6 +212,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   beside `chunked` before closing the connection (it closed without an answer), and closes the
   connection after a packet sent over HTTP/1.0 or with `Connection: close`. A peer that does not
   finish the body of a refused request is disconnected at the handshake timeout.
+- The HTTP proxy closes the client's connection after a request with `Transfer-Encoding` beside
+  `Content-Length` or over HTTP/1.0, and after a refused one whose lengths differ or are malformed:
+  it took the first and read on.
 - Header fields of HTTP/1 are trimmed of spaces and tabs only and refused with other control
   characters, as Go does. In responses the HTTP client and the HTTP proxy read, a space before the
   colon no longer makes `Transfer-Encoding` or `Content-Length` count, and a folded line continues

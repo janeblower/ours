@@ -107,7 +107,13 @@ impl Request {
     /// Whether the connection stays open after this request: the client asked for it, and the
     /// body has no other framing that a front end could have gone by (RFC 9112, section 6.1).
     pub fn keep_alive(&self) -> bool {
-        if self.major == 1 && self.minor == 0 {
+        let http10 = self.major == 1 && self.minor == 0;
+        if self.header("transfer-encoding").is_some()
+            && (http10 || self.header("content-length").is_some())
+        {
+            return false;
+        }
+        if http10 {
             return self.has_token("connection", "keep-alive")
                 || self.has_token("proxy-connection", "keep-alive");
         }
@@ -465,6 +471,20 @@ mod tests {
         assert!(!http10.keep_alive());
         let (kept, _) = done(b"GET / HTTP/1.0\r\nProxy-Connection: keep-alive\r\n\r\n");
         assert!(kept.keep_alive());
+        for (head, expected) in [
+            ("1.1\r\nTransfer-Encoding: chunked", true),
+            (
+                "1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5",
+                false,
+            ),
+            (
+                "1.0\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked",
+                false,
+            ),
+        ] {
+            let (request, _) = done(format!("POST / HTTP/{head}\r\n\r\n").as_bytes());
+            assert_eq!(request.keep_alive(), expected, "{head:?}");
+        }
     }
 
     #[test]
