@@ -28,7 +28,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - A value written exactly as `${NAME}` is the environment variable `NAME`, so secrets can stay out
   of the file: `password: ${SS_PASSWORD}`. Only the configuration's own text; servers of
   subscriptions are taken as written. Under systemd, set the variables in a drop-in
-  (`Environment=` or `EnvironmentFile=`).
+  (`Environment=` or `EnvironmentFile=`); on OpenWrt, in `/etc/ours/env` (see
+  [docs/usage/install.md](docs/usage/install.md#on-openwrt)).
 - `ours generate tls-keypair <server_name> [--months N]`: a key and a self-signed certificate for a
   server's `tls` (ECDSA P-256; sing-box makes RSA 2048).
 - `ours check` warns of what the host will refuse at run time: an `interface` the host lacks, an
@@ -178,7 +179,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   [docs/usage/install.md](docs/usage/install.md#running-as-a-service)).
 - `install.sh` checks an update against the configuration, in the environment of the running
   service, and replaces nothing if it is refused; it installs the service files of the release
-  being installed, and writes a new configuration readable by root only.
+  being installed, and writes a new configuration readable by root only. It stops before an update
+  that would drop variables written into the init script or the unit itself, and on OpenWrt a
+  service that does not keep running after it is an error.
 - The files of `examples/` are named for what they hold.
 - **Breaking:** a WireGuard peer `public_key` of low order (such as `AAAA…=`, all zeros) is a load
   error: such a key is no peer's. Write the peer's real public key.

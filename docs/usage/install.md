@@ -30,6 +30,9 @@ environment of the running service (where `${NAME}` values come from), and if it
 nothing is replaced (`--force` installs anyway). They are taken only from the `ours` service of
 systemd or procd, running the installed binary as root: with `${NAME}` in the configuration, start
 it before the update; if it is stopped, runs as another user or is started otherwise, use `--force`.
+Variables written into the init script or the unit itself, which an update writes anew, stop it too:
+move them to [the env file](#on-openwrt) or a drop-in. A service that does not run after the
+installation is an error.
 If there is no configuration, the installer writes the one from [First run](#first-run), readable
 by root only, and checks it with `ours check`. Without `systemctl` (Alpine, Void) it asks for `--no-service`.
 
@@ -226,6 +229,34 @@ systemctl daemon-reload && systemctl restart ours
 The capabilities of a drop-in add to those of the unit. The installer writes the unit anew on each
 update, and leaves drop-ins alone: keep changes there (`systemctl edit ours`) — `ReadWritePaths=`,
 and `Environment=` or `EnvironmentFile=` for the `${NAME}` values of the configuration.
+`ExecStopPost` gets them too.
+
+### On OpenWrt
+
+The installer writes `/etc/init.d/ours` anew on each update. The variables for the `${NAME}` values
+go into the file `env` in the configuration directory, `/etc/ours/env`, which it leaves alone:
+
+```sh
+(umask 077; cat >/etc/ours/env) <<'EOF'
+# a comment
+SS_PASSWORD=any text, "quotes" and $signs included
+EOF
+/etc/init.d/ours restart
+```
+
+- A line is `NAME=value`, the name of letters, digits and `_`, not starting with a digit. Empty
+  lines and those starting with `#` are skipped; any other line is left out with a warning in the
+  log (`logread -e ours`).
+- The value is everything after the first `=` to the end of the line, as it is written: quotes,
+  spaces and `\` are part of it, and nothing is expanded or run. In an `EnvironmentFile=` of
+  systemd quotes are removed. Of two lines with one name the last counts.
+- The file is read at a start: after a change `restart`, not `reload`. `ours clean`, which the
+  script runs after a stop, gets the same variables.
+- Keep it readable by root only (`chmod 600`); otherwise the script warns.
+
+`sysupgrade` keeps neither the configuration nor this file unless told to:
+`echo /etc/ours/ >>/etc/sysupgrade.conf`. The binary and the init script are not kept: run the
+installer again after it, with `--force` if the configuration has `${NAME}`.
 
 ## Server and client
 

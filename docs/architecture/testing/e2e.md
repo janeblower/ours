@@ -105,7 +105,8 @@ by; `ours clean` leaves the rules of others at the `tun` priorities; what a SIGK
 `auto_nft` (with another mark at the next start) and of a WireGuard interface in kernel mode is
 removed, and a WireGuard interface ours did not make is neither taken over nor removed;
 `dist/install.sh`, against a local release, keeps the old binary when the new one rejects the
-configuration. Needs the `wireguard` module for its part.
+configuration; `dist/openwrt/ours.init`, on a stand-in for procd, gives the service and `ours clean`
+the variables of its env file. Needs the `wireguard` module for its part.
 
 `host.sh` needs the real root of a disposable host (`sudo OURS_BIN=… tests/e2e/host.sh`): the
 dashboard's save keeps the owner and mode of the file; a step of the system clock does not move
