@@ -313,13 +313,23 @@ fn peer(
                         .value
                         .rsplit_once(':')
                         .ok_or_else(|| format!("Endpoint: `{}` is not host:port", entry.value))?;
-                    peer.address = host
-                        .trim_start_matches('[')
-                        .trim_end_matches(']')
-                        .to_string();
+                    let bracketed = host.strip_prefix('[').map(|host| host.strip_suffix(']'));
+                    let host = match bracketed {
+                        Some(Some(host)) => host,
+                        Some(None) => "",
+                        None => host,
+                    };
+                    if host.is_empty()
+                        || host.contains(|c: char| c.is_whitespace() || "[]".contains(c))
+                    {
+                        return Err(format!("Endpoint: `{}` is not host:port", entry.value));
+                    }
+                    peer.address = host.to_string();
                     peer.port = port
                         .parse()
-                        .map_err(|_| format!("Endpoint: `{port}` is not a port"))?;
+                        .ok()
+                        .filter(|&port| port != 0)
+                        .ok_or_else(|| format!("Endpoint: `{port}` is not a port"))?;
                 }
                 "persistentkeepalive" => {
                     let value = if entry.value.eq_ignore_ascii_case("off") {
@@ -578,6 +588,43 @@ mod tests {
     }
 
     #[cfg(feature = "awg")]
+    /// Found by fuzzing: `[ host:port` read as the host ` host`, port 0 written back as 51820.
+    #[test]
+    fn an_endpoint_with_unbalanced_brackets_spaces_or_port_0_is_refused() {
+        for endpoint in [
+            "[ vpn.example.com:51820",
+            "[vpn.example.com:1",
+            "vpn.example.com]:1",
+            "a b:1",
+            ":1",
+            "[]:1",
+        ] {
+            let text = text(
+                "",
+                &format!("[Peer]\nPublicKey = {PEER}\nEndpoint = {endpoint}\n"),
+            );
+            let error = parse("wg0.conf", &text).unwrap_err();
+            assert!(error.contains("is not host:port"), "{endpoint}: {error}");
+        }
+        let zero = text(
+            "",
+            &format!("[Peer]\nPublicKey = {PEER}\nEndpoint = vpn.example.com:0\n"),
+        );
+        assert!(
+            parse("wg0.conf", &zero)
+                .unwrap_err()
+                .contains("is not a port")
+        );
+        let bracketed = text(
+            "",
+            &format!("[Peer]\nPublicKey = {PEER}\nEndpoint = [2001:db8::1]:51820\n"),
+        );
+        assert_eq!(
+            parse("wg0.conf", &bracketed).unwrap().peers[0].address,
+            "2001:db8::1"
+        );
+    }
+
     #[test]
     fn awg_and_cipher_keys_are_taken_in_either_spelling() {
         let text = text(

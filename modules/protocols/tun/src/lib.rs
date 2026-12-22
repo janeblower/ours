@@ -2,6 +2,8 @@
 //! sing-box's `auto_route`, `strict_route`, the include and exclude fields, and `auto_redirect`.
 
 mod config;
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
 mod nat;
 pub mod options;
 mod packet;

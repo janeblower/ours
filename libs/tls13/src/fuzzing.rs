@@ -430,7 +430,7 @@ pub fn x509(data: &[u8]) {
     store.add_parsable_certificates([CertificateDer::from(certificates[0].to_vec())]);
     let roots = (flags & 8 == 0).then(|| {
         Roots::Own(
-            WebPkiServerVerifier::builder_with_provider(Arc::new(store), provider.clone())
+            WebPkiServerVerifier::builder_with_provider(Arc::new(store), Arc::clone(&provider))
                 .build()
                 .ok(),
         )
@@ -526,14 +526,8 @@ impl AsyncWrite for Chunked {
     }
 }
 
-/// What a stream makes of `wire`, read from in the sizes of `chunks` and read in those of
-/// `reads`: the plaintext and how it ended.
-async fn read_stream(
-    suite: usize,
-    wire: &[u8],
-    chunks: &[usize],
-    reads: &[usize],
-) -> (Vec<u8>, String) {
+/// A stream that reads `wire` in the sizes of `chunks`.
+fn chunked_stream(suite: usize, wire: &[u8], chunks: &[usize]) -> TlsStream<Chunked> {
     let suite = SUITES[suite % SUITES.len()];
     let done = Done {
         read: Keys::new(suite, vec![1; suite.hash.len()]),
@@ -550,7 +544,18 @@ async fn read_stream(
         chunks: chunks.to_vec(),
         next: 0,
     };
-    let mut stream = TlsStream::new(io, Incoming::default(), done);
+    TlsStream::new(io, Incoming::default(), done)
+}
+
+/// What a stream makes of `wire`, read from in the sizes of `chunks` and read in those of
+/// `reads`: the plaintext and how it ended.
+async fn read_stream(
+    suite: usize,
+    wire: &[u8],
+    chunks: &[usize],
+    reads: &[usize],
+) -> (Vec<u8>, String) {
+    let mut stream = chunked_stream(suite, wire, chunks);
     let mut out = Vec::new();
     let mut buf = vec![0; record::MAX_PLAINTEXT * 2];
     for step in 0.. {
@@ -562,6 +567,55 @@ async fn read_stream(
         match stream.read(&mut buf[..size]).await {
             Ok(0) => return (out, "eof".into()),
             Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(error) => return (out, format!("{:?}", error.kind())),
+        }
+    }
+    unreachable!()
+}
+
+/// The same through `poll_read_ranges`: an even size in `reads` gives a buffer of that many bytes
+/// over what the direct path needs, or under it, an odd one a plain read in between.
+async fn read_ranges(
+    suite: usize,
+    wire: &[u8],
+    chunks: &[usize],
+    reads: &[usize],
+) -> (Vec<u8>, String) {
+    let mut stream = chunked_stream(suite, wire, chunks);
+    let floor = 2 * (record::HEADER + record::MAX_CIPHERTEXT);
+    let mut out = Vec::new();
+    let mut buf = vec![0; floor + 4096];
+    let mut ranges = Vec::new();
+    for step in 0.. {
+        let size = reads.get(step).copied().unwrap_or(0);
+        let read = if size % 2 == 1 {
+            let n = size.clamp(1, buf.len());
+            match stream.read(&mut buf[..n]).await {
+                Ok(n) => {
+                    out.extend_from_slice(&buf[..n]);
+                    Ok(n)
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            let length = if size % 4 == 0 {
+                floor + size % 4096
+            } else {
+                (size % floor).max(1)
+            };
+            ranges.clear();
+            let read = std::future::poll_fn(|cx| {
+                stream.poll_read_ranges(cx, &mut buf[..length], &mut ranges)
+            })
+            .await;
+            for range in &ranges {
+                out.extend_from_slice(&buf[range.clone()]);
+            }
+            read
+        };
+        match read {
+            Ok(0) => return (out, "eof".into()),
+            Ok(_) => {}
             Err(error) => return (out, format!("{:?}", error.kind())),
         }
     }
@@ -602,6 +656,8 @@ pub async fn records(
     let whole = read_stream(suite, &wire, &[], &[]).await;
     let split = read_stream(suite, &wire, chunks, reads).await;
     assert_eq!(whole, split, "chunking changed what was read");
+    let ranged = read_ranges(suite, &wire, chunks, reads).await;
+    assert_eq!(whole, ranged, "reading into ranges changed what was read");
     if untouched && messages.iter().all(|(_, kind, _)| kind % 8 > 1) {
         assert_eq!(whole.0, plain);
     }
