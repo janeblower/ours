@@ -135,6 +135,16 @@ fn arguments_are_checked_before_the_configuration() {
             &["generate", "rand", "16", "--base64", "--hex"],
             "give `--base64` or `--hex`, not both",
         ),
+        (
+            &["check", "ok.yaml", "--view", "--fetch"],
+            "--view and --fetch",
+        ),
+        (
+            &["check", "ok.yaml", "--view", "--diff", "ok.yaml"],
+            "--view and --diff",
+        ),
+        (&["check", "-", "--diff", "-"], "stdin is read once"),
+        (&["check", "/dev/zero"], "larger than 64 MiB"),
     ] {
         let error = failure(args, &dir);
         assert!(
@@ -157,6 +167,13 @@ fn arguments_are_checked_before_the_configuration() {
         failure(&["check", "-c", "d.yaml"], &dir).contains(
             "d.yaml is a directory: a directory of configuration files is given with `-C`"
         )
+    );
+    ok(&["check", "--", "ok.yaml"], &dir);
+    let output = ours(&["generate", "rand"], &dir, b"");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "generate rand without a length"
     );
     let output = ours(&[], &dir, b"");
     assert_eq!(output.status.code(), Some(2));
@@ -541,4 +558,43 @@ route:
     );
     let resolved = explain(&["--resolved", "127.0.0.1"]);
     assert!(resolved.ends_with("=> reject (rule[2])\n"), "{resolved}");
+}
+
+#[test]
+fn output_that_cannot_be_written_ends_one_way() {
+    let dir = dir("output");
+    for args in [&["version"][..], &["schema"], &["generate", "uuid"]] {
+        let run = |stdout: Stdio| {
+            Command::new(env!("CARGO_BIN_EXE_ours"))
+                .args(args)
+                .current_dir(&dir)
+                .stdin(Stdio::null())
+                .stdout(stdout)
+                .stderr(Stdio::piped())
+                .output()
+                .unwrap()
+        };
+        let full = run(std::fs::File::create("/dev/full").unwrap().into());
+        let stderr = String::from_utf8_lossy(&full.stderr);
+        assert_eq!(
+            full.status.code(),
+            Some(1),
+            "{args:?} > /dev/full: {stderr}"
+        );
+        assert!(
+            stderr.starts_with("FATAL write output"),
+            "{args:?} > /dev/full: {stderr}"
+        );
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let closed = run(writer.into());
+        assert_eq!(
+            (
+                closed.status.code(),
+                String::from_utf8_lossy(&closed.stderr)
+            ),
+            (Some(0), "".into()),
+            "{args:?} to a pipe nobody reads"
+        );
+    }
 }

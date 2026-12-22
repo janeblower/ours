@@ -18,6 +18,14 @@ use ours_quic::{IdleTimeout, TransportConfig, VarInt};
 
 /// `hysteria.MbpsToBps`: bytes per second in a megabit per second.
 const MBPS: u64 = 125_000;
+/// `mbps` of the option `field` in bytes per second.
+fn bps(field: &str, mbps: i64) -> Result<u64, String> {
+    u64::try_from(mbps)
+        .ok()
+        .and_then(|mbps| mbps.checked_mul(MBPS))
+        .ok_or_else(|| format!("{field}: {mbps} is out of range"))
+}
+
 /// `C.TCPTimeout`: how long the handshake and the authentication may take.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -182,3 +190,13 @@ pub const OUTBOUND: ours_api::Module = ours_api::Module {
         },
     ],
 };
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_rate_out_of_range_is_refused() {
+        assert_eq!(super::bps("up_mbps", 8), Ok(1_000_000));
+        assert!(super::bps("up_mbps", -5).is_err());
+        assert!(super::bps("up_mbps", i64::MAX).is_err());
+    }
+}

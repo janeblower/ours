@@ -121,8 +121,12 @@ fn locate<'a>(document: &'a Node, path: &[Segment]) -> Result<Located<'a>> {
 
 /// Where an inline node's text ends: a flow collection with its closing bracket.
 fn inline_end(source: &str, node: &Node) -> usize {
-    let flow = matches!(node.value, Value::Array(_) | Value::Object(_))
-        && source[node.span.start..].starts_with(['[', '{']);
+    // An empty `[]` or `{}` already ends at its bracket: past it is the next one's.
+    let flow = match &node.value {
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(members) => !members.is_empty(),
+        _ => false,
+    } && source[node.span.start..].starts_with(['[', '{']);
     let end = content_end(node);
     if flow {
         source[end..]

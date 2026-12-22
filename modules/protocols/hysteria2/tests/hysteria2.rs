@@ -953,3 +953,28 @@ async fn a_failed_authentication_closes_the_connection() {
         "the client kept the connection open after its authentication failed"
     );
 }
+
+#[test]
+fn options_out_of_range_are_refused() {
+    for (extra, wanted) in [
+        (
+            r#""masquerade": {"type": "string", "status_code": 99999, "content": "hi"},"#,
+            "status_code 99999",
+        ),
+        (r#""up_mbps": 9223372036854775807,"#, "up_mbps"),
+        (r#""down_mbps": -5,"#, "down_mbps"),
+    ] {
+        let server = format!(
+            r#"{{"inbounds": {{"in": {{"hysteria2": {{"listen": "127.0.0.1:1", {extra}
+                "users": [{{"name": "alice", "password": "password"}}],
+                "tls": {{"certificate": {cert:?}, "key": {key:?}}}}}}}}},
+                "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#,
+            cert = text("server.pem"),
+            key = text("server.key"),
+        );
+        let error = Instance::new(&native(&server), &REGISTRY)
+            .err()
+            .unwrap_or_else(|| panic!("{extra} was accepted"));
+        assert!(error.contains(wanted), "{extra}: {error}");
+    }
+}

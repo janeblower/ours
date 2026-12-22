@@ -147,12 +147,14 @@ pub fn run(
                 .change
                 .as_ref()
                 .expect("an added client changes the peers");
+            // The key is shown before the peer is saved: a peer whose key nobody got is useless.
+            print_output(&output)?;
             ours_mod_clients::persist(change, path)?;
             eprintln!(
                 "{}; the private key is shown only now. Reload the running ours (SIGHUP) to apply.",
                 saved(change)
             );
-            output
+            return Ok(());
         }
         ("remove", [tag, who]) => {
             let reply = ours_mod_clients::remove(config, source, tag, who)?;
@@ -195,11 +197,14 @@ pub fn run(
         }
         _ => return Err(format!("usage:\n{USAGE}")),
     };
-    print!("{output}");
-    if !output.ends_with('\n') {
-        println!();
+    print_output(&output)
+}
+
+fn print_output(output: &str) -> Result<(), String> {
+    match output.ends_with('\n') {
+        true => crate::log::out(output.as_bytes()),
+        false => crate::log::out(format!("{output}\n").as_bytes()),
     }
-    Ok(())
 }
 
 fn saved(change: &Change) -> String {

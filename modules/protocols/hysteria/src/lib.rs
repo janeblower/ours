@@ -26,11 +26,14 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// `DefaultALPN`.
 const ALPN: &str = "hysteria";
 
-/// A rate given as `up`/`down`, else in megabits per second.
-fn rate(bytes: Option<&NetworkBytesCompat>, mbps: i64) -> u64 {
+/// A rate given as `up`/`down`, else in megabits per second as the option `field`.
+fn rate(bytes: Option<&NetworkBytesCompat>, field: &str, mbps: i64) -> Result<u64, String> {
     match bytes.map(|bytes| bytes.value()).filter(|&bps| bps > 0) {
-        Some(bps) => bps,
-        None => u64::try_from(mbps).unwrap_or(0) * MBPS,
+        Some(bps) => Ok(bps),
+        None => u64::try_from(mbps)
+            .ok()
+            .and_then(|mbps| mbps.checked_mul(MBPS))
+            .ok_or_else(|| format!("{field}: {mbps} is out of range")),
     }
 }
 
@@ -178,3 +181,13 @@ pub const OUTBOUND: ours_api::Module = ours_api::Module {
         },
     ],
 };
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_rate_out_of_range_is_refused() {
+        assert_eq!(super::rate(None, "up_mbps", 8), Ok(1_000_000));
+        assert!(super::rate(None, "up_mbps", -5).is_err());
+        assert!(super::rate(None, "up_mbps", i64::MAX).is_err());
+    }
+}

@@ -58,7 +58,7 @@ they are the error ``` `update` belongs inside the `remote` block ```:
 | Field of the `remote` block | Meaning |
 |---|---|
 | `url` | An `http://` or `https://` URL; required |
-| `update` | How often to download again; `1h` by default |
+| `update` | How often to download again; `1h` by default, `1m` at least |
 | `via` | The outbound or group to download through; without it, directly |
 | `headers` | Request headers: a mapping "name → value" |
 | `hwid` | What to send in the `X-HWID` header, see below |

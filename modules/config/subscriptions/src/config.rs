@@ -38,6 +38,8 @@ const REMOTE_FIELDS: &[&str] = &["update", "via", "headers", "hwid"];
 
 /// How often a remote subscription is downloaded again unless `update` says otherwise.
 pub const UPDATE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// What `update` may ask at most: a provider is not polled in a loop.
+const SHORTEST_UPDATE: Duration = Duration::from_secs(60);
 
 /// Blocks of an outbound other than the protocol's that a patch may set.
 const PATCH_BLOCKS: &[&str] = &["tls", "transport", "dial", "mux"];
@@ -488,9 +490,9 @@ fn remote(member: Member) -> Result<(Source, Remote)> {
             .map_err(|message| error(update.value.span, format!("update: {message}")))?;
         remote.update = u64::try_from(parsed.as_nanos())
             .ok()
-            .filter(|nanos| *nanos > 0)
             .map(Duration::from_nanos)
-            .ok_or_else(|| error(update.value.span, "update: a positive duration"))?;
+            .filter(|update| *update >= SHORTEST_UPDATE)
+            .ok_or_else(|| error(update.value.span, "update: at least 1m"))?;
     }
     remote.via = config::take(&mut fields, "via")
         .map(|via| config::string(&via.value, "via"))
@@ -573,6 +575,12 @@ pub struct Candidate {
     pub outbound: Node,
 }
 
+/// `name` as part of a tag: no pattern characters, and no control characters a provider could
+/// forge log lines or drive a terminal with.
+fn tag_part(name: &str) -> String {
+    name.replace(|c: char| PATTERN_CHARS.contains(&c) || c.is_control(), "_")
+}
+
 /// The servers `imported` turn into under `settings`, and those dropped on the way.
 pub fn candidates(
     settings: &Settings,
@@ -604,7 +612,7 @@ pub fn candidates(
                 .as_ref()
                 .is_none_or(|protocols| protocols.contains(&protocol));
         if wanted {
-            kept.push((index, name.replace(PATTERN_CHARS, "_"), server));
+            kept.push((index, tag_part(&name), server));
         }
     }
     let mut taken = HashSet::new();
@@ -732,11 +740,7 @@ fn groups(
             here.then(|| {
                 let base = format!(
                     "{prefix}{}",
-                    group
-                        .name
-                        .trim()
-                        .replace(PATTERN_CHARS, "_")
-                        .replace(SUBSCRIPTION_SEPARATOR, "_")
+                    tag_part(group.name.trim()).replace(SUBSCRIPTION_SEPARATOR, "_")
                 );
                 let name = std::iter::once(base.clone())
                     .chain((1..).map(|suffix| format!("{base}-{suffix}")))
@@ -1031,6 +1035,11 @@ mod tests {
                 r#"{"shadowsocks":{"server":"a:1","method":"none"},"dial":{"fwmark":1}}"#
             ))
         );
+    }
+
+    #[test]
+    fn a_name_cannot_carry_control_characters_into_a_tag() {
+        assert_eq!(tag_part("evil\nFATAL \u{1b}[31m*"), "evil_FATAL __31m_");
     }
 
     #[test]

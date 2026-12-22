@@ -241,7 +241,7 @@ fn leaf_blocks_take_exact_names_and_report_positions() {
     );
     assert_eq!(
         error(&outbound("      server: a.example:443\n      uuid: 123\n")),
-        "7:13: expected a string, found a number"
+        "7:13: expected a string, found a number (quote it to keep it text: \"…\")"
     );
     assert_eq!(
         error(&outbound("      server: a.example:99999\n")),

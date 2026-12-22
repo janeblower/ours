@@ -191,7 +191,11 @@ fn add_to_source(source: &str, tag: &str, peer: &WireGuardPeer) -> Result<String
     match ours_native_config::fragment(source, &path) {
         Ok(list) => {
             let list = list.trim_end();
-            let text = match list {
+            let bare = list
+                .split_once(" #")
+                .map_or(list, |(list, _)| list)
+                .trim_end();
+            let text = match bare {
                 "" | "[]" => item,
                 list if list.starts_with("- ") || list.starts_with("-\n") => {
                     format!("{list}\n{item}")

@@ -23,7 +23,7 @@ mod subscriptions;
 #[cfg(feature = "tools")]
 mod tools;
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -198,6 +198,24 @@ fn parse_args() -> Result<Args, String> {
     if parsed.secrets && !parsed.view {
         return Err(usage("--secrets goes with --view".to_string()));
     }
+    let stdin = |path: &str| path == "-" || path == "stdin";
+    if parsed.diff.as_deref().is_some_and(stdin) && parsed.configs.iter().any(|path| stdin(path)) {
+        return Err(usage(
+            "stdin is read once: give one of the two as a file".to_string(),
+        ));
+    }
+    let shown = [
+        ("--view", parsed.view),
+        ("--diff", parsed.diff.is_some()),
+        ("--fetch", parsed.fetch),
+    ];
+    if let [(first, _), (second, _), ..] =
+        shown.iter().filter(|(_, given)| *given).collect::<Vec<_>>()[..]
+    {
+        return Err(usage(format!(
+            "{first} and {second} show different things: give one"
+        )));
+    }
     if parsed.configs.len() + parsed.directories.len() > 1 {
         return Err(usage(
             "one configuration: give `-c` or `-C` once".to_string(),
@@ -244,13 +262,21 @@ fn read_config_at(path: String) -> Result<Loaded, String> {
             "{path} is a directory: a directory of configuration files is given with `-C`"
         ));
     }
-    let source = if path == "stdin" || path == "-" {
-        let mut buffer = Vec::new();
-        std::io::stdin().read_to_end(&mut buffer).map(|_| buffer)
+    // A configuration is text a person writes: past this it is a device or the wrong file.
+    const LARGEST: u64 = 64 << 20;
+    let mut source = Vec::new();
+    if path == "stdin" || path == "-" {
+        std::io::stdin().take(LARGEST + 1).read_to_end(&mut source)
     } else {
-        std::fs::read(&path)
+        std::fs::File::open(&path).and_then(|file| file.take(LARGEST + 1).read_to_end(&mut source))
     }
     .map_err(|error| format!("read config at {path}: {error}"))?;
+    if source.len() as u64 > LARGEST {
+        return Err(format!(
+            "{path}: larger than {} MiB, not a configuration",
+            LARGEST >> 20
+        ));
+    }
     if let Some(hint) = ours_native_config::foreign_format(&source) {
         return Err(format!("{path}: {hint}"));
     }
@@ -332,9 +358,7 @@ fn run() -> Result<(), String> {
     if args.command == "schema" {
         let text = ours_native_config::json_schema(&modules::get().decoders());
         return match args.positional.as_slice() {
-            [] => std::io::stdout()
-                .write_all(text.as_bytes())
-                .map_err(|error| error.to_string()),
+            [] => log::out(text.as_bytes()),
             [output] => {
                 std::fs::write(output, text).map_err(|error| format!("write output: {error}"))
             }
@@ -413,9 +437,7 @@ fn run() -> Result<(), String> {
                     ours_json::Member::new("config", config),
                     ours_json::Member::new("objects", objects),
                 ]);
-                std::io::stdout()
-                    .write_all(ours_json::to_string_pretty(&view).as_bytes())
-                    .map_err(|error| error.to_string())
+                log::out(ours_json::to_string_pretty(&view).as_bytes())
             }
             None if args.fetch => {
                 let options = native_options(&loaded)?;
@@ -1011,7 +1033,8 @@ impl ui::Host for Admin<'_> {
 fn main() -> ExitCode {
     log::hook_panics();
     ours_api::memory::set_purge(ours_alloc::purge);
-    let ran = run();
+    // What `println!` left buffered fails here, not unseen at exit.
+    let ran = run().and_then(|()| log::out(b""));
     log::flush(log::FLUSH);
     match ran {
         Ok(()) => ExitCode::SUCCESS,

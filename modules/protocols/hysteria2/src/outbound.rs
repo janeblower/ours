@@ -17,8 +17,8 @@ use ours_quic::{Connection, Endpoint, SendStream};
 use ours_quinn_ext::{BiStream, Obfs, h3};
 use tracing::debug;
 
+use crate::HANDSHAKE_TIMEOUT;
 use crate::protocol::{self, Codec};
-use crate::{HANDSHAKE_TIMEOUT, MBPS};
 
 /// An authenticated connection.
 struct Session {
@@ -149,8 +149,8 @@ pub fn build(
         hop_interval: duration(&options.hop.interval),
         hop_interval_max: duration(&options.hop.interval_max),
         password: options.password.clone(),
-        send_bps: u64::try_from(options.up_mbps).unwrap_or(0) * MBPS,
-        receive_bps: u64::try_from(options.down_mbps).unwrap_or(0) * MBPS,
+        send_bps: crate::bps("up_mbps", options.up_mbps)?,
+        receive_bps: crate::bps("down_mbps", options.down_mbps)?,
         tcp: networks.contains(&"tcp"),
         udp: networks.contains(&"udp"),
         sessions: Pool::per_thread(HANDSHAKE_TIMEOUT),

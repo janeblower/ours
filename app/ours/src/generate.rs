@@ -2,7 +2,7 @@
 //! X25519 key pairs of REALITY and WireGuard; the ML-DSA-65 key of REALITY as `xray mldsa65` makes it;
 //! the argon2id hash of a password of `admin.users`; a self-signed TLS certificate.
 
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{BufRead, IsTerminal, Read};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -42,7 +42,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         "rand" => {
             let [length] = rest else {
-                return Err("usage: ours generate rand <length> [--base64 | --hex]".to_string());
+                return Err(
+                    "generate rand takes a length: ours generate rand <length> [--base64 | --hex]"
+                        .to_string(),
+                );
             };
             let length: usize = length
                 .parse()
@@ -60,9 +63,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         .collect::<String>()
                 );
             } else {
-                std::io::stdout()
-                    .write_all(&bytes)
-                    .map_err(|error| error.to_string())?;
+                crate::log::out(&bytes)?;
             }
             Ok(())
         }
