@@ -3,8 +3,10 @@
 from contextlib import closing, nullcontext
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
@@ -64,9 +66,41 @@ class Browser(unittest.TestCase):
                     'CDP_URL': self.cdp,
                     'DASHBOARD_URL_FILE': str(url_file),
                     'OURS_PID': str(fixture.process.pid),
+                    'FREE_PORT': str(test_admin.port()),
                 },
                 check=True, timeout=90,
             )
+
+    def run_demo(self, name, config='example.yaml'):
+        """`name` against demo.py on its own port, with `config`."""
+        here = Path(__file__).parent
+        directory = Path(self.enterContext(TemporaryDirectory(prefix='ours-demo-')))
+        log = self.enterContext((directory / 'demo.log').open('w+'))
+        demo = subprocess.Popen(
+            [sys.executable, here / 'demo.py', '--config', here / config,
+             '--port', str(test_admin.port())],
+            stdout=log, stderr=log,
+        )
+        self.addCleanup(self.stop, demo)
+        for _ in range(200):
+            log.seek(0)
+            if match := re.search(r'^DEMO .*: (http://\S+)$', log.read(), re.M):
+                break
+            if demo.poll() is not None:
+                break
+            time.sleep(.05)
+        else:
+            match = None
+        if not match:
+            log.seek(0)
+            raise RuntimeError('demo.py did not start\n' + log.read())
+        url_file = directory / 'url'
+        url_file.write_text(match[1])
+        subprocess.run(
+            ['node', here / name],
+            env={**os.environ, 'CDP_URL': self.cdp, 'DASHBOARD_URL_FILE': str(url_file)},
+            check=True, timeout=90,
+        )
 
     def test_dashboard(self):
         self.run_scenario('browser.mjs', connection=True)
@@ -76,6 +110,36 @@ class Browser(unittest.TestCase):
 
     def test_draft_offline(self):
         self.run_scenario('draft-offline.mjs')
+
+    def test_graph_theme(self):
+        self.run_scenario('graph-theme.mjs')
+
+    def test_graph_groups(self):
+        self.run_scenario('graph-groups.mjs')
+
+    def test_graph_zoom(self):
+        self.run_scenario('graph-zoom.mjs')
+
+    def test_config_errors(self):
+        self.run_scenario('config-errors.mjs')
+
+    def test_phone(self):
+        self.run_scenario('phone.mjs')
+
+    def test_clients_and_adblock(self):
+        self.run_scenario('tabs.mjs')
+
+    def test_first_open(self):
+        self.run_scenario('first-open.mjs')
+
+    def test_demo(self):
+        self.run_demo('demo-browser.mjs')
+
+    def test_direction_drag(self):
+        self.run_demo('direction-drag.mjs')
+
+    def test_diagram(self):
+        self.run_demo('diagram.mjs', 'diagram.yaml')
 
 
 if __name__ == '__main__':

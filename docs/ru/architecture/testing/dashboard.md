@@ -44,8 +44,9 @@ python3 tests/dashboard/demo.py [--binary …] [--config tests/dashboard/example
 
 ## Браузер (`.mjs`)
 
-`test_browser.py` запускает три сценария: `browser`, `diagram-edit` и `draft-offline`. Он поднимает
-headless Chromium с временным профилем и новый процесс `ours` для каждого сценария. Нужны
+`test_browser.py` запускает все сценарии, кроме `basic-auth`, `connections` и `texts`, которым нужны
+свои фикстуры. Он поднимает headless Chromium с временным профилем и для каждого сценария — новый
+процесс `ours` или `demo.py` на своём порту. Нужны
 Node со встроенным WebSocket, Chromium и собранный `ours` с дашбордом.
 
 Сценарии читают и меняют состояние страницы через имена из `page.mjs` (`state`, `tab()`,
@@ -59,8 +60,7 @@ python3 tests/run.py -- python3 tests/dashboard/test_browser.py
 ```
 
 Если Chromium находится вне `PATH`, укажите `CHROMIUM_BINARY`. `OURS_BINARY` и
-`CARGO_TARGET_DIR` работают так же, как в проверках Python. Остальные сценарии
-запускаются вручную:
+`CARGO_TARGET_DIR` работают так же, как в проверках Python. Запуск сценария вручную:
 
 1. Запустить headless Chromium с `--remote-debugging-port=18773` (адрес CDP можно сменить
    `CDP_URL`, по умолчанию `http://127.0.0.1:18773/json`).
@@ -86,6 +86,7 @@ python3 tests/run.py -- python3 tests/dashboard/test_browser.py
 | `graph-zoom.mjs` | живой `run … --dashboard` (большой конфиг только черновиком) | вписывание и масштаб большого графа |
 | `graph-groups.mjs` | живой `run … --dashboard` (применяет группы из восьми участников: `manual`, `delay` с `pick: 3` и `pick: 7`, пробы — к локальному HTTP-серверу сценария) | свёрнутые и раскрытые группы, сохранённые масштаб и положение |
 | `config-errors.mjs` | живой `run … --dashboard` | ошибка с позицией ведёт к своей строке в редакторе |
+| `tabs.mjs` | живой `run … --dashboard`, `FREE_PORT` для входа vless | вкладка «Клиенты» со ссылками входа vless, вкладка Adblock от списка правил, откат |
 
 - Дашборд спрашивает подтверждение при уходе со страницы с изменённым черновиком. Сценарий,
   который оставляет черновик изменённым после ввода с клавиатуры или мыши через CDP, задержит

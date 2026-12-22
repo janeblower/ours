@@ -44,8 +44,9 @@ It prints `DEMO …: http://127.0.0.1:<port>/#token=<token>`.
 
 ## Browser (`.mjs`)
 
-`test_browser.py` runs three scenarios: `browser`, `diagram-edit` and `draft-offline`. It starts headless
-Chromium with a temporary profile and a fresh `ours` process for each scenario. It requires Node
+`test_browser.py` runs every scenario but `basic-auth`, `connections` and `texts`, which need
+fixtures of their own. It starts headless Chromium with a temporary profile and, for each scenario,
+a fresh `ours` process or `demo.py` on a port of its own. It requires Node
 with built-in WebSocket support, Chromium and a built dashboard-enabled `ours` binary.
 
 The scenarios read and change the page through the names in `page.mjs` (`state`, `tab()`,
@@ -58,7 +59,7 @@ python3 tests/run.py -- python3 tests/dashboard/test_browser.py
 ```
 
 Set `CHROMIUM_BINARY` if Chromium is outside `PATH`. `OURS_BINARY` and `CARGO_TARGET_DIR` work
-as above. The other scenarios are run by hand:
+as above. To run a scenario by hand:
 
 1. Start headless Chromium with `--remote-debugging-port=18773` (the CDP address can be changed with
    `CDP_URL`, by default `http://127.0.0.1:18773/json`).
@@ -84,6 +85,7 @@ as above. The other scenarios are run by hand:
 | `graph-zoom.mjs` | a live `run … --dashboard` (a large config only as a draft) | fitting and zooming a large graph |
 | `graph-groups.mjs` | a live `run … --dashboard` (applies groups of eight members: `manual`, `delay` with `pick: 3` and `pick: 7`, probes — to the scenario's local HTTP server) | collapsed and expanded groups, the saved zoom and position |
 | `config-errors.mjs` | a live `run … --dashboard` | an error with a position leads to its line in the editor |
+| `tabs.mjs` | a live `run … --dashboard`, `FREE_PORT` for a vless inbound | the Clients tab with a vless inbound's links, the Adblock tab a rule list brings, rollback |
 
 - The dashboard asks for confirmation when leaving a page with a changed draft. A scenario
   that leaves the draft changed after keyboard or mouse input through CDP will delay the
