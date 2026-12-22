@@ -278,12 +278,31 @@ check "unless forced" 0 "$("$work/bin/ours" version >/dev/null 2>&1; echo $?)"
 mkdir -p "$work/service"
 cp "$(command -v sleep)" "$work/service/ours"
 # shellcheck disable=SC2016 # ${NAME} is for ours to read
-printf 'outbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: ${OURS_E2E_FINAL}\n' >"$work/etc/config.yaml"
-OURS_E2E_FINAL=direct "$work/service/ours" 60 &
+cat >"$work/etc/config.yaml" <<'CONFIG'
+outbounds:
+  direct:
+    direct:
+  proxy:
+    trojan:
+      server: 192.0.2.1:443
+      password: secret
+      tls:
+        certificate: ${OURS_E2E_CERTIFICATE}
+route:
+  final:
+    outbound: ${OURS_E2E_FINAL}
+CONFIG
+printf '#!/bin/sh\necho old\n' >"$work/bin/ours"
+run_installer && status=0 || status=$?
+check "without the service its variables are missed, and it says so" "1 old 1" \
+	"$status $("$work/bin/ours") $(grep -c 'ours is not running' "$work/install.log")"
+certificate=$("$OURS_BIN" generate tls-keypair example.com | sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p')
+OURS_E2E_FINAL=direct OURS_E2E_CERTIFICATE=$certificate "$work/service/ours" 60 &
 service=$!
 pids="$pids $service"
 run_installer && status=0 || status=$?
 check "the check takes the environment of the running service" 0 "$status"
+check "after the update too" 0 "$(grep -c 'check failed' "$work/install.log" || true)"
 kill "$service"
 
 if [ $failed = 0 ]; then echo PASS; else echo FAIL; exit 1; fi

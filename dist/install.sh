@@ -198,7 +198,11 @@ have=$(sha256sum "$tmp/$ASSET" | awk '{print $1}')
 chmod 755 "$tmp/$ASSET"
 # An update is checked before it replaces anything: a binary that refuses the configuration
 # would only restart and fail, with the old one gone.
-if [ -e "$CONF" ] && ! as_service "$tmp/$ASSET" check -c "$CONF"; then
+if [ -e "$CONF" ] && ! check_as_service "$tmp/$ASSET"; then
+	if [ "$pid" = 0 ]; then
+		# shellcheck disable=SC2016 # the notation, not a variable
+		echo 'note: ours is not running: the ${NAME} values its service is given were not seen' >&2
+	fi
 	[ "$FORCE" = 1 ] || die "the new binary rejects $CONF; nothing was changed (--force installs it anyway)"
 	echo "warning: installing a binary that rejects $CONF (--force)" >&2
 fi
@@ -228,7 +232,7 @@ CONFIG
 else
 	echo "Kept existing $CONF"
 fi
-"$BIN" check -c "$CONF" || echo "warning: ours check failed for $CONF" >&2
+check_as_service "$BIN" || echo "warning: ours check failed for $CONF" >&2
 umask 022
 
 if [ "$SERVICE" = y ]; then
@@ -260,9 +264,9 @@ echo "Done. Installed $("$BIN" version 2>/dev/null | head -n 1)"
 echo "License: GPL-3.0-or-later, $URL/LICENSE; the third-party code in it: $URL/THIRD-PARTY-LICENSES-$ARCH.txt"
 }
 
-# as_service COMMAND...: runs COMMAND with the environment of the running service added, so that
-# the ${NAME} values the service is given count, not this shell's.
-as_service() {
+# check_as_service BIN: BIN's check of the configuration with the environment of the running
+# service added, so that the ${NAME} values the service is given count, not this shell's.
+check_as_service() {
 	pid=0
 	if command -v systemctl >/dev/null 2>&1; then
 		pid=$(systemctl show -p MainPID --value ours 2>/dev/null) || pid=0
@@ -273,17 +277,14 @@ as_service() {
 			if [ "$comm" = "${BIN##*/}" ]; then pid=${dir#/proc/}; break; fi
 		done
 	fi
-	(
-		if [ "${pid:-0}" != 0 ] && tr '\0' '\n' <"/proc/$pid/environ" >"$tmp/environ" 2>/dev/null; then
-			while IFS= read -r var; do
-				# export of a bad name ends the shell.
-				case ${var%%=*} in '' | [0-9]* | *[!A-Za-z0-9_]*) continue ;; esac
-				# shellcheck disable=SC2163 # NAME=value, exported as given
-				export "$var"
-			done <"$tmp/environ"
-		fi
-		exec "$@"
-	)
+	if [ "${pid:-0}" != 0 ] && cat "/proc/$pid/environ" >"$tmp/environ" 2>/dev/null; then
+		# shellcheck disable=SC2016 # expanded by the inner shell
+		xargs -0 sh -c 'bin=$1 conf=$2; shift 2; exec env "$@" "$bin" check -c "$conf"' \
+			sh "$1" "$CONF" <"$tmp/environ"
+	else
+		pid=0
+		"$1" check -c "$CONF"
+	fi
 }
 
 # service_file NAME DIR: the service file of the release, checked against its SHA256SUMS; from the
