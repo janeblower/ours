@@ -173,10 +173,12 @@ if [ "$YES" = 0 ]; then
 	case $ans in n|N|no|No) echo aborted; exit 1 ;; esac
 fi
 
+if [ "$INIT" = procd ]; then UNIT=/etc/init.d/ours; else UNIT=/etc/systemd/system/ours.service; fi
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+new="$BIN.new $UNIT.new" script=$UNIT # $new: written first, removed unless all of it is
+trap 'rm -rf "$tmp"; if [ -n "$new" ]; then rm -f $new; echo "error: nothing was installed" >&2; fi' EXIT
 # Exit, not go on: the name in /tmp is free for anyone once the directory is removed.
-trap 'exit 1' INT TERM
+trap 'exit 1' HUP INT PIPE TERM
 
 fetch() {
 	if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$2" "$1"
@@ -198,20 +200,27 @@ have=$(sha256sum "$tmp/$ASSET" | awk '{print $1}')
 [ "$want" = "$have" ] || die "checksum mismatch for $ASSET"
 
 chmod 755 "$tmp/$ASSET"
-if [ "$SERVICE" = y ] && lost=$(own_variables); then
-	[ "$FORCE" = 1 ] || die "$lost; nothing was changed (--force goes on without them)"
-	echo "warning: $lost" >&2
+if [ "$SERVICE" = y ] && grep -Eq "^[^#]*procd_[a-z]*_param[[:space:]\"']+(command[^#]*[[:space:]\"'/])?env[[:space:]\"']|^[[:space:]]*[A-Za-z]*Environment[A-Za-z]*[[:space:]]*=" "$UNIT" 2>/dev/null; then
+	[ "$FORCE" = 1 ] || die "$UNIT sets variables for the service, and the update writes it anew: move them to $CONFDIR/env (OpenWrt) or a drop-in (systemctl edit ours) (--force goes on without them)"
+	mkdir -p "$CONFDIR"
+	old=$(mktemp "$CONFDIR/${UNIT##*/}.old.XXXXXX")
+	new="$new $old"
+	cat "$UNIT" >"$old"
+	echo "warning: the service loses the variables set in $UNIT, kept as $old" >&2
 fi
-if [ "$INIT" = procd ]; then
+if [ "$SERVICE$INIT" = yprocd ]; then
 	service_file ours.init dist/openwrt
-	sed -e "s|^PROG=.*|PROG=$BIN|" -e "s|^CONF=.*|CONF=$CONF|" "$tmp/ours.init" >"$tmp/service"
+	script=$UNIT.new
+	sed -e "s|^PROG=.*|PROG=$BIN|" -e "s|^CONF=.*|CONF=$CONF|" "$tmp/ours.init" >"$script"
+	chmod 755 "$script"
+	[ "$FORCE" = 1 ] || [ ! -e "$CONFDIR/env" ] || reads_env || die "the init script of $VERSION does not read $CONFDIR/env (--force installs it anyway)"
 fi
 # An update is checked before it replaces anything: a binary that refuses the configuration
 # would only restart and fail, with the old one gone.
 # Asked once: with $BIN a symbolic link, the service does not run what replaces it.
 if service_environ; then seen=1; else seen=0; fi
 if [ -e "$CONF" ] && ! check_as_service "$tmp/$ASSET"; then
-	if [ "$seen" = 0 ] && { [ "$INIT" = systemd ] || [ ! -e "$CONFDIR/env" ]; }; then
+	if [ "$seen" = 0 ] && ! reads_env; then
 		echo "note: the ours service is not running $BIN as root: the \${NAME} values it is given were not seen" >&2
 	fi
 	[ "$FORCE" = 1 ] || die "the new binary rejects $CONF; nothing was changed (--force installs it anyway)"
@@ -219,12 +228,12 @@ if [ -e "$CONF" ] && ! check_as_service "$tmp/$ASSET"; then
 fi
 # A running binary cannot be overwritten in place (ETXTBSY); rename replaces it.
 mv "$tmp/$ASSET" "$BIN.new" 2>/dev/null || cp "$tmp/$ASSET" "$BIN.new"
-mv "$BIN.new" "$BIN"
 
 # The configuration will hold passwords and keys: readable by root only.
 umask 077
 mkdir -p "$CONFDIR"
 if [ ! -e "$CONF" ]; then
+	new="$new $CONF"
 	cat >"$CONF" <<'CONFIG'
 inbounds:
   local:
@@ -243,33 +252,36 @@ CONFIG
 else
 	echo "Kept existing $CONF"
 fi
-check_as_service "$BIN" || echo "warning: ours check failed for $CONF" >&2
+check_as_service "$BIN.new" || echo "warning: ours check failed for $CONF" >&2
 umask 022
 
 if [ "$SERVICE" = y ]; then
 	if [ "$INIT" = procd ]; then
-		replace_service /etc/init.d/ours
-		chmod 755 /etc/init.d/ours
+		replace
 		/etc/init.d/ours enable
 		/etc/init.d/ours restart
 		service_stays || die "installed, but the service does not keep running: see logread -e ours"
 	else
+		[ "$(readlink "$UNIT")" != /dev/null ] || die "the service is masked: systemctl unmask ours"
 		service_file ours.service dist/systemd
 		# netns needs CAP_SYS_ADMIN, which the unit leaves out; a drop-in outlives updates.
 		dropin=/etc/systemd/system/ours.service.d/netns.conf
 		if [ ! -e "$dropin" ] && grep -q netns "$CONF"; then
 			mkdir -p "${dropin%/*}"
+			new="$new $dropin"
 			printf '[Service]\nCapabilityBoundingSet=CAP_SYS_ADMIN\n' >"$dropin"
 			echo "Added $dropin: the configuration uses netns, which needs CAP_SYS_ADMIN"
 		fi
 		sed -e "s|/usr/local/bin/ours|$BIN|g" -e "s|/etc/ours/config.yaml|$CONF|g" \
 			-e "s|^ReadWritePaths=/etc/ours\$|ReadWritePaths=$CONFDIR|" \
-			"$tmp/ours.service" >"$tmp/service"
-		replace_service /etc/systemd/system/ours.service
+			"$tmp/ours.service" >"$UNIT.new"
+		replace
 		systemctl daemon-reload
 		systemctl enable ours
-		systemctl restart ours || die "installed, but the service does not start: see journalctl -u ours"
+		systemctl restart ours
 	fi
+else
+	replace
 fi
 
 echo "Done. Installed $("$BIN" version 2>/dev/null | head -n 1)"
@@ -286,44 +298,26 @@ service_pid() {
 	fi
 }
 
-# service_stays: whether procd's service runs on after a start, which procd does not tell: whether
-# one process of it lasts 4 s, within 13 s. One that fails is started again 2 s later, as another.
+# service_stays: whether one process of procd's service lasts 4 s, within 12 s: procd does not tell.
 service_stays() {
-	pid=''
-	for wait in 1 4 4 4; do
-		sleep "$wait"
-		was=$pid
-		pid=$(service_pid)
-		if [ -n "$pid" ] && [ "$pid" = "$was" ]; then return 0; fi
+	for _ in 1 2 3; do
+		was=$(service_pid)
+		sleep 4
+		if [ -n "$was" ] && [ "$(service_pid)" = "$was" ]; then return 0; fi
 	done
 	return 1
 }
 
-# replace_service FILE: puts $tmp/service in the place of FILE. What the user wrote into the old
-# one, a password perhaps, may be nowhere else, so one that differs is kept, for root only; not
-# beside it, where it could be taken for a service.
-replace_service() {
-	if [ -e "$1" ] && ! cmp -s "$tmp/service" "$1"; then
-		old=$(mktemp "$CONFDIR/${1##*/}.old.XXXXXX")
-		cat "$1" >"$old"
-		echo "Kept the previous $1 as $old"
-	fi
-	cat "$tmp/service" >"$1"
+# replace: puts what is written in its place. From here on the installer goes on to the end.
+replace() {
+	trap '' HUP INT PIPE TERM
+	mv "$BIN.new" "$BIN"
+	new=''
+	if [ "$SERVICE" = y ]; then mv "$UNIT.new" "$UNIT"; fi
 }
 
-# own_variables: says that the service file, which an update writes anew, gives the service
-# variables of the user's own, when it does.
-own_variables() {
-	if [ "$INIT" = procd ]; then
-		var="^[^#]*procd_[a-z]*_param.*[[:space:]\"'/]env[[:space:]\"']"
-		file=/etc/init.d/ours keep="$CONFDIR/env (NAME=value lines)"
-	else
-		var='^[[:space:]]*[A-Za-z]*Environment[A-Za-z]*[[:space:]]*='
-		file=/etc/systemd/system/ours.service keep="a drop-in (systemctl edit ours)"
-	fi
-	grep -q "$var" "$file" 2>/dev/null || return 1
-	echo "$file sets variables for the service, and the update writes it anew: move them to $keep"
-}
+# reads_env: whether there is an env file and the init script of the service reads it.
+reads_env() { [ -e "$CONFDIR/env" ] && grep -qs '^env_run()' "$script"; }
 
 # service_environ: the environment of the running service to $tmp/environ. Only of the process the
 # service manager names, of root and running $BIN: anyone can start a process called ours.
@@ -341,7 +335,7 @@ service_environ() {
 
 # check_as_service BIN: BIN's check of the configuration with the environment of the running
 # service, when seen, added, so that the ${NAME} values the service is given count, not this
-# shell's. When not, with what the new init script reads from the env file.
+# shell's.
 check_as_service() {
 	if [ "$seen" = 1 ]; then
 		# An entry without = would be a command to env. -s: by default xargs splits what is over
@@ -361,9 +355,9 @@ check_as_service() {
 				esac
 			done
 			exec env "$@" "$bin" check -c "$conf"' sh "$1" "$CONF" <"$tmp/environ"
-	elif [ "$INIT" = procd ] && grep -q '^env_run()' "$tmp/service"; then
-		# shellcheck disable=SC1091
-		(. "$tmp/service" && env_run "$1" check -c "$CONF")
+	elif reads_env; then
+		# shellcheck disable=SC1090
+		(. "$script" && env_run "$1" check -c "$CONF")
 	else
 		"$1" check -c "$CONF"
 	fi
