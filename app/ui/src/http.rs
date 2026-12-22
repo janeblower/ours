@@ -17,7 +17,8 @@ use tokio::{
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_HEAD: usize = 16 * 1024;
 /// How long a client has to send its request; short, since a connection holds one of few places.
-const READING: Duration = Duration::from_secs(5);
+/// The check of its credentials is not counted: hashes are checked one at a time.
+const READING: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
 const WRITING: Duration = Duration::from_secs(15);
 
 /// Requests that passed authentication, waiting for the signal loop. Dropped, it stops listening.
@@ -97,27 +98,21 @@ pub async fn listen(addr: &str, users: &[AdminUser]) -> Result<Requests, String>
                 let mut head = false;
                 // Only reading and writing are timed: a request the signal loop has taken runs
                 // to its end, and its answer is not dropped for having waited.
-                let reply = match tokio::time::timeout(
-                    READING,
-                    read(&mut socket, &auth, peer, &authority, &mut head),
-                )
-                .await
-                {
-                    Err(_) => Reply::error(408, "request not received in time"),
-                    Ok(Ok(Incoming::Static(reply))) => {
+                let reply = match read(&mut socket, &auth, peer, &authority, &mut head).await {
+                    Ok(Incoming::Static(reply)) => {
                         if reply.status == 401 && auth.basic() {
                             challenge = CHALLENGE;
                         }
                         reply
                     }
                     #[cfg(feature = "dashboard")]
-                    Ok(Ok(Incoming::Asset(asset))) => {
+                    Ok(Incoming::Asset(asset)) => {
                         let _ =
                             tokio::time::timeout(WRITING, write_asset(&mut socket, asset, head))
                                 .await;
                         return;
                     }
-                    Ok(Ok(Incoming::Api(method, path, body))) => {
+                    Ok(Incoming::Api(method, path, body)) => {
                         let (respond, receive) = oneshot::channel();
                         if sender
                             .try_send(Request {
@@ -137,7 +132,7 @@ pub async fn listen(addr: &str, users: &[AdminUser]) -> Result<Requests, String>
                             }
                         }
                     }
-                    Ok(Err((status, reason))) => {
+                    Err((status, reason)) => {
                         if status == 401 && auth.basic() {
                             challenge = CHALLENGE;
                         }
@@ -169,6 +164,7 @@ async fn read<S: AsyncReadExt + Unpin>(
     authority: &str,
     bodiless: &mut bool,
 ) -> Result<Incoming, (u16, String)> {
+    let mut deadline = tokio::time::Instant::now() + READING;
     let mut data = Vec::new();
     let end = loop {
         if let Some(pos) = data.windows(4).position(|s| s == b"\r\n\r\n") {
@@ -178,10 +174,7 @@ async fn read<S: AsyncReadExt + Unpin>(
             return Err((431, "headers too large".into()));
         }
         let mut buffer = [0u8; 2048];
-        let count = socket
-            .read(&mut buffer)
-            .await
-            .map_err(|e| (400, e.to_string()))?;
+        let count = timed(deadline, socket.read(&mut buffer)).await?;
         if count == 0 {
             return Err((400, "incomplete headers".into()));
         }
@@ -249,6 +242,7 @@ async fn read<S: AsyncReadExt + Unpin>(
         true => Ok(Incoming::Static(refused_page(status, &reason))),
         false => Err((status, reason)),
     };
+    let checking = tokio::time::Instant::now();
     let role = match auth.basic() {
         true => match authorize(auth, &headers, peer).await {
             Ok(role) => Some(role),
@@ -276,16 +270,14 @@ async fn read<S: AsyncReadExt + Unpin>(
     if role.is_none() {
         authorize(auth, &headers, peer).await?;
     }
+    deadline += checking.elapsed();
     if method != "GET" && method != "POST" {
         return Err((405, "method not allowed".into()));
     }
     while data.len() < end + length {
         let mut buffer = [0u8; 8192];
         let remaining = (end + length - data.len()).min(buffer.len());
-        let count = socket
-            .read(&mut buffer[..remaining])
-            .await
-            .map_err(|e| (400, e.to_string()))?;
+        let count = timed(deadline, socket.read(&mut buffer[..remaining])).await?;
         if count == 0 {
             return Err((400, "incomplete body".into()));
         }
@@ -296,6 +288,16 @@ async fn read<S: AsyncReadExt + Unpin>(
         path,
         data[end..end + length].to_vec(),
     ))
+}
+/// A read of the request that ends by `deadline`.
+async fn timed(
+    deadline: tokio::time::Instant,
+    reading: impl Future<Output = io::Result<usize>>,
+) -> Result<usize, (u16, String)> {
+    match tokio::time::timeout_at(deadline, reading).await {
+        Ok(read) => read.map_err(|e| (400, e.to_string())),
+        Err(_) => Err((408, "request not received in time".into())),
+    }
 }
 /// Whether `host` names the listener on `authority` from this machine: by its address, as
 /// `localhost`, or by a loopback address and another port, as an SSH tunnel forwards it. A name
@@ -519,6 +521,84 @@ mod tests {
         let packed = Asset::find("/", Some("gzip")).unwrap();
         assert!(packed.gzip && packed.body.len() < asset.body.len());
         assert!(Asset::find("/missing", None).is_none());
+    }
+}
+
+#[cfg(test)]
+mod reading {
+    use super::*;
+    use argon2::{Argon2, PasswordHasher};
+    use base64::Engine;
+
+    const AUTHORITY: &str = "127.0.0.1:9090";
+
+    fn auth() -> Auth {
+        let hash = Argon2::default()
+            .hash_password_with_salt(b"secret", b"0123456789abcdef")
+            .unwrap()
+            .to_string();
+        let users = [AdminUser {
+            username: "admin".into(),
+            password_hash: hash,
+            role: AdminRole::Admin,
+        }];
+        Auth::new("t0ken".into(), [7; 32], AUTHORITY.into(), &users)
+    }
+
+    fn request(body: &str, sent: usize) -> Vec<u8> {
+        let credentials = base64::engine::general_purpose::STANDARD.encode("admin:secret");
+        let mut request = format!(
+            "POST /api/v1/apply HTTP/1.1\r\nHost: {AUTHORITY}\r\nAuthorization: Basic {credentials}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        request.extend_from_slice(&body.as_bytes()[..sent]);
+        request
+    }
+
+    #[tokio::test]
+    async fn a_request_waiting_for_its_sign_in_is_not_late() {
+        let auth = auth();
+        let held = auth.hashing().acquire().await.unwrap();
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        client.write_all(&request("{}", 2)).await.unwrap();
+        let peer = SocketAddr::from(([127, 0, 0, 1], 1));
+        let mut head = false;
+        let reading = read(&mut server, &auth, peer, AUTHORITY, &mut head);
+        let release = async {
+            tokio::time::sleep(READING * 3).await;
+            drop(held);
+            std::future::pending::<()>().await
+        };
+        let read = tokio::select! {
+            read = reading => read,
+            () = release => unreachable!(),
+        };
+        assert!(
+            matches!(&read, Ok(Incoming::Api(method, path, body)) if method == "POST" && path == "/api/v1/apply" && body == b"{}"),
+            "after a sign-in that waited {:?}: {:?}",
+            READING * 3,
+            read.err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_not_sent_in_time_is_answered_408() {
+        let auth = auth();
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        client.write_all(&request("{\"a\":1}", 2)).await.unwrap();
+        let peer = SocketAddr::from(([127, 0, 0, 1], 1));
+        let read = tokio::time::timeout(
+            READING * 10,
+            read(&mut server, &auth, peer, AUTHORITY, &mut false),
+        )
+        .await
+        .expect("no answer to a body that never ends");
+        assert!(
+            matches!(&read, Err((408, _))),
+            "a body cut short: {:?}",
+            read.err()
+        );
     }
 }
 

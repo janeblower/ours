@@ -258,6 +258,11 @@ impl Auth {
     }
 
     #[cfg(test)]
+    pub(crate) fn hashing(&self) -> &Semaphore {
+        &self.hashing
+    }
+
+    #[cfg(test)]
     fn remembered(&self) -> usize {
         self.lock().remembered.len()
     }
