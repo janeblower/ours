@@ -20,7 +20,7 @@ client 10.200.1.10 ──lan── proxy 10.200.1.254 / 10.200.2.254 ──wan�
 - `bin/gateway.sh` in the proxy container writes the nftables tproxy rules for port 7895, policy
   routing, and starts the implementation: `sing-box run -c` with the scenario's `sing-box.json` or
   `ours run -c` with its `ours.yaml`.
-- The images — `tests/e2e/Dockerfile`: Alpine with tools (`curl`, `socat`, `iperf3`, `nft`,
+- The images — `tests/e2e/Dockerfile`: Alpine with tools (`curl`, `socat`, `iperf3`, `nft`, `openssl`,
   `python3`), the `sing-box` target — the binary from the official v1.14.4 image by digest, `xray` —
   a release by sha256, `ours` — the binary is mounted from the host.
 - `PROXY_CPUS`, `PEER_CPUS` — the cpusets of the proxy and the peers.
