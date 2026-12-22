@@ -4,6 +4,8 @@
 //!
 //! Lookups on a set read from a file only touch what its header check vouches for; past that
 //! they fail to match instead of panicking.
+//!
+//! openacid/succinct: Copyright (c) 2020 openacid; MIT, see `LICENSES/succinct.txt` and `NOTICE`.
 
 use std::collections::HashMap;
 #[cfg(feature = "binary")]

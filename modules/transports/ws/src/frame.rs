@@ -5,6 +5,9 @@
 //! final and at most 125 bytes, RSV zero (no extension is negotiated), frames from the client
 //! masked and from the server not. They are repeated here so a malformed peer fails with one
 //! clear error rather than somewhere inside a dependency.
+//!
+//! Framing follows gobwas/ws: Copyright (c) 2017-2021 Sergey Kamardin; MIT, see
+//! `LICENSES/gobwas-ws.txt` and `NOTICE`.
 
 use std::io;
 

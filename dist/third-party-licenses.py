@@ -6,7 +6,7 @@ license and notice files the crate ships.
     python3 dist/third-party-licenses.py [--target T] [-o FILE] [-- <cargo feature flags>]
 
 The crates are those `ours` reaches by normal and build dependencies for the target, as
-`cargo metadata` resolves them; the feature flags after `--` are the ones the release is built
+`cargo tree` resolves them; the feature flags after `--` are the ones the release is built
 with. A crate that declares no license at all fails the run: it cannot be distributed."""
 import argparse
 import json
@@ -63,19 +63,16 @@ def metadata(target, cargo_args):
                                      text=True).stdout)
 
 
-def linked_packages(meta, root_name):
-    packages = {p["id"]: p for p in meta["packages"]}
-    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+def linked_packages(meta, root_name, target, cargo_args):
+    """The third-party packages the build links: `cargo tree` resolves features for this build
+    alone, where `cargo metadata` unifies them with dev-dependencies across the workspace."""
+    command = ["cargo", "tree", "--locked", "-p", root_name, "-e", "normal,build", "--target", target,
+               "--prefix", "none", "--format", "{p}", *cargo_args]
+    tree = subprocess.run(command, cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    linked = {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
     workspace = set(meta["workspace_members"])
-    root = next(i for i in workspace if packages[i]["name"] == root_name)
-    seen, stack = {root}, [root]
-    while stack:
-        for dep in nodes[stack.pop()]["deps"]:
-            kinds = {k["kind"] for k in dep["dep_kinds"]}
-            if kinds & {None, "build"} and dep["pkg"] not in seen:
-                seen.add(dep["pkg"])
-                stack.append(dep["pkg"])
-    third = [packages[i] for i in seen if i not in workspace]
+    third = [p for p in meta["packages"]
+             if p["id"] not in workspace and (p["name"], "v" + p["version"]) in linked]
     return sorted(third, key=lambda p: (p["name"], p["version"]))
 
 
@@ -124,7 +121,7 @@ def main():
     args = parser.parse_args()
 
     meta = metadata(args.target, args.cargo_args)
-    packages = linked_packages(meta, args.package)
+    packages = linked_packages(meta, args.package, args.target, args.cargo_args)
     out = [section("ours", (ROOT / "LICENSE").read_text().splitlines()[0] + "\nGPL-3.0-or-later: "
                    "the full text is in the file LICENSE shipped with this binary.")]
     out.append(section("ours: NOTICE", (ROOT / "NOTICE").read_text()))

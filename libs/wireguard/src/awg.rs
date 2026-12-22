@@ -2,6 +2,9 @@
 //! version) send and receive it: junk and signature datagrams before each initiation, random
 //! prefixes before messages (S1-S4), message types drawn from ranges (H1-H4), header
 //! protection, random trailers and content padding. Older parameter sets are subsets of it.
+//!
+//! A port of amneziawg-go, a fork of wireguard-go: Copyright (C) 2017-2025 WireGuard LLC; MIT, see
+//! `LICENSES/wireguard-go.txt` and `NOTICE`.
 
 use chacha20::ChaCha20;
 use chacha20::cipher::{KeyIvInit, StreamCipher};

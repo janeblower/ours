@@ -75,7 +75,7 @@ Debian, Ubuntu and OpenWrt; x86_64 and aarch64. The script asks before it change
 One CPU core per proxy on each side, two cloud machines with a link of about 19 Gbit/s, iperf3 with
 4 streams, median of three runs. CPU is the client-side proxy's time per gigabyte of upload; memory
 is the client-side proxy's. <span class="ours-cap">19.3</span> is the link's limit, not the core's;
-the ceiling of download over TLS is about 9.8, as the client decrypts. ours master `f4a8d82f`,
+the ceiling of download over TLS is about 9.8, as the client decrypts. ours master `f4a8d82f` (before v0.1.0),
 sing-box 1.14.7, Xray 26.11.9, December 2026. [How we measure](architecture/testing/benchmarks.md)
 { .ours-small }
 

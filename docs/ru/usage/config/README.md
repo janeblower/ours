@@ -197,7 +197,9 @@ inbound `typo`, which is not in the configuration``). На сервер подп
 ours check -c config.yaml
 ```
 
-Готовые конфигурации — в [examples](../../../../examples/): `client.yaml`, `server.yaml`,
-`router.yaml`. Проверить одну: `ours check examples/client.yaml`.
+Небольшие конфигурации для начала — в [examples](../../../../examples/): `socks-server.yaml`
+(SOCKS-сервер на loopback), `socks-client.yaml` (локальный прокси через него) и `web-only.yaml`
+(локальный прокси, выпускающий только веб-порты). Проверить одну: `ours check examples/socks-client.yaml`.
+Полные настройки — в [Примерах](../examples/README.md): сервер, роутер, десктоп.
 
 Для редактора — JSON Schema: `ours schema schema.json` (см. [Командная строка](../cli.md#schema)).
