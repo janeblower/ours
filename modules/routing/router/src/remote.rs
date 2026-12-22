@@ -166,7 +166,10 @@ impl Remote {
 
     /// Downloads the rules; `None` when they have not changed.
     pub async fn fetch(&self, tag: &str, client: &Client) -> Result<Option<Content>, String> {
-        debug!("updating rule-set {tag} from URL: {}", self.url);
+        debug!(
+            "updating rule-set {tag} from URL: {}",
+            ours_http::redact(&self.url)
+        );
         let etag = lock(&self.etag).clone();
         let headers: &[(&str, &str)] = if etag.is_empty() {
             &[]

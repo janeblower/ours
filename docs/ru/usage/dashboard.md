@@ -305,6 +305,11 @@ curl -s -u admin http://127.0.0.1:9090/api/v1/status | jq .revision   # с admin
 | `ours_user_connections_total` | `user` | Соединения аутентифицированного пользователя |
 | `ours_inbound_bytes_total`, `ours_outbound_bytes_total`, `ours_user_bytes_total` | `inbound`/`outbound`/`user`, `direction` (`up`, `down`) | Байты соединений |
 | `ours_panics_total` | — | Паники; каждая — ошибка в ours |
+| `ours_inbound_rejected_total` | `inbound` | Соединения, переданные входом маршрутизации и отклонённые правилом, `route.final` или запретом |
+| `ours_inbound_errors_total` | `inbound` | Соединения, переданные входом маршрутизации и не дошедшие до выхода: имя не разрешилось, sniff не удался, выхода больше нет |
+| `ours_log_lost_total` | — | Строки журнала, не попавшие в него: вывод их не принял или не успевал |
+| `ours_build_info` | `version`, `commit` | Всегда 1: какая сборка работает |
+| `ours_start_time_seconds` | — | Когда запущен процесс, секунды Unix: после его смены счётчики начинаются заново |
 
 - Байты прибавляются, когда соединение закрывается: долгая загрузка видна в счётчике после
   своего конца, а живые соединения — в `/api/v1/connections`.

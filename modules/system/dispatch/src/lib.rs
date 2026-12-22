@@ -382,6 +382,7 @@ impl Dispatcher {
                                     s.reason = error.to_string();
                                 });
                                 debug!("[{}] connection closed: {error}", metadata.id);
+                                metrics::add("inbound_failed", &metadata.inbound, 1);
                                 return Err(RejectMethod::Default);
                             }
                         }
@@ -394,7 +395,12 @@ impl Dispatcher {
                                     s.state = "error".into();
                                     s.reason = error.clone();
                                 });
-                                error!("[{}] {error}", metadata.id);
+                                // A name that does not exist is the client's to send, not a fault here.
+                                match error.contains("NXDOMAIN") {
+                                    true => info!("[{}] {error}", metadata.id),
+                                    false => error!("[{}] {error}", metadata.id),
+                                }
+                                metrics::add("inbound_failed", &metadata.inbound, 1);
                                 return Err(RejectMethod::Default);
                             }
                         }
@@ -410,6 +416,7 @@ impl Dispatcher {
                     .and_then(|veto| veto.refuse(&metadata))
             {
                 debug!("[{}] connection refused: {reason}", metadata.id);
+                metrics::add("inbound_rejected", &metadata.inbound, 1);
                 tracked.observe(|s| {
                     s.state = "rejected".into();
                     s.reason = reason.clone();
@@ -422,6 +429,7 @@ impl Dispatcher {
                         Some(index) => info!("[{}] rejected by rule[{index}]", metadata.id),
                         None => info!("[{}] rejected by route.final", metadata.id),
                     }
+                    metrics::add("inbound_rejected", &metadata.inbound, 1);
                     tracked.observe(|s| {
                         s.state = "rejected".into();
                         s.reason = method.name().into();
@@ -436,6 +444,11 @@ impl Dispatcher {
                             unreachable!("the default outbound always exists")
                         };
                         error!("[{}] outbound not found: {tag}", metadata.id);
+                        tracked.observe(|s| {
+                            s.state = "error".into();
+                            s.reason = format!("outbound not found: {tag}");
+                        });
+                        metrics::add("inbound_failed", &metadata.inbound, 1);
                         return Err(RejectMethod::Default);
                     }
                 },
@@ -507,8 +520,11 @@ impl Dispatcher {
             };
             let remote = match connect(&metadata, outbound.as_ref()).await {
                 Ok(remote) => remote,
-                Err(()) => {
-                    tracked.observe(|s| s.state = "failed".into());
+                Err(error) => {
+                    tracked.observe(|s| {
+                        s.state = "failed".into();
+                        s.reason = error;
+                    });
                     debug!("[{id}] connection closed: the outbound did not open");
                     return close_unanswered(stream);
                 }
@@ -563,10 +579,15 @@ impl Dispatcher {
             Route::Relay(routed) => routed,
             Route::HijackDns { .. } => return Err(RejectMethod::Default),
         };
-        let remote = connect(&metadata, outbound.as_ref()).await.map_err(|()| {
-            tracked.observe(|s| s.state = "failed".into());
-            RejectMethod::Default
-        })?;
+        let remote = connect(&metadata, outbound.as_ref())
+            .await
+            .map_err(|error| {
+                tracked.observe(|s| {
+                    s.state = "failed".into();
+                    s.reason = error;
+                });
+                RejectMethod::Default
+            })?;
         tracked.observe(|s| {
             s.state = "active".into();
             s.reason = "no counters".into();
@@ -636,7 +657,7 @@ impl Dispatcher {
                 Ok(remote) => remote,
                 Err(error) => {
                     tracked.observe(|s| {
-                        s.state = "error".into();
+                        s.state = "failed".into();
                         s.reason = error.to_string();
                     });
                     return log_error(&metadata, outbound.as_ref(), &error);
@@ -1585,8 +1606,8 @@ fn connection_kind(metadata: &Metadata) -> &'static str {
 /// a proxy that accepts and stays silent must not hold the inbound connection forever.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Connects where `metadata` was routed to, logging it. `Err` when the outbound could not.
-async fn connect(metadata: &Metadata, outbound: &dyn Outbound) -> Result<Stream, ()> {
+/// Connects where `metadata` was routed to, logging it. `Err` says why the outbound could not.
+async fn connect(metadata: &Metadata, outbound: &dyn Outbound) -> Result<Stream, String> {
     log_outbound(metadata, outbound);
     let connected = tokio::time::timeout(CONNECT_TIMEOUT, outbound.connect_stream(metadata))
         .await
@@ -1600,7 +1621,7 @@ async fn connect(metadata: &Metadata, outbound: &dyn Outbound) -> Result<Stream,
         Ok(remote) => Ok(remote),
         Err(error) => {
             log_error(metadata, outbound, &error);
-            Err(())
+            Err(error.to_string())
         }
     }
 }
@@ -1661,7 +1682,26 @@ fn log_outbound(metadata: &Metadata, outbound: &dyn Outbound) {
 
 fn log_error(metadata: &Metadata, outbound: &dyn Outbound, error: &std::io::Error) {
     metrics::add("outbound_failed", outbound.tag(), 1);
-    error!("{}", open_error(metadata, outbound, error));
+    match destination_failed(outbound, error) {
+        true => info!("{}", open_error(metadata, outbound, error)),
+        false => error!("{}", open_error(metadata, outbound, error)),
+    }
+}
+
+/// Whether a connection failed at the destination the client chose rather than at the outbound:
+/// it went straight there, and the destination refused or could not be reached. That is the
+/// client's business; an outbound that fails to reach its own server is not.
+fn destination_failed(outbound: &dyn Outbound, error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    dialing(outbound).server().is_none()
+        && matches!(
+            error.kind(),
+            ErrorKind::ConnectionRefused
+                | ErrorKind::ConnectionReset
+                | ErrorKind::TimedOut
+                | ErrorKind::HostUnreachable
+                | ErrorKind::NetworkUnreachable
+        )
 }
 
 fn open_error(metadata: &Metadata, outbound: &dyn Outbound, error: &std::io::Error) -> String {
@@ -2342,6 +2382,79 @@ mod fake_hold_tests {
         );
         metadata.id = 7;
         metadata
+    }
+
+    struct Refusing;
+    impl Outbound for Refusing {
+        fn kind(&self) -> &'static str {
+            "direct"
+        }
+        fn tag(&self) -> &str {
+            "direct"
+        }
+        fn connect_stream<'a>(&'a self, _: &'a Metadata) -> BoxFuture<'a, std::io::Result<Stream>> {
+            Box::pin(async { Err(std::io::ErrorKind::ConnectionRefused.into()) })
+        }
+        fn connect_packet<'a>(
+            &'a self,
+            _: &'a Metadata,
+        ) -> BoxFuture<'a, std::io::Result<Box<dyn PacketConn>>> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_outbound_that_did_not_open_is_shown_failed_with_why() {
+        let dispatcher = Dispatcher::new(Routing {
+            rules: Arc::new(NoRules),
+            outbounds: Default::default(),
+            default: Arc::new(Refusing),
+            policies: Default::default(),
+            dns: Arc::new(Pool(Arc::new(AtomicUsize::new(0)))),
+            host: None,
+            inbounds: Default::default(),
+            veto: None,
+            half_close_timeout: ours_api::dispatch::HALF_CLOSE_TIMEOUT,
+        });
+        let monitor = dispatcher.tracker().enable_monitor();
+        let (_client, inbound) = tokio::io::duplex(64);
+        let metadata = Metadata::new(
+            "in".into(),
+            "tproxy",
+            Network::Tcp,
+            "192.0.2.1:1000".parse().unwrap(),
+            Destination::Socket("192.0.2.9:443".parse().unwrap()),
+        );
+        dispatcher.route_stream(Stream::Boxed(Box::new(inbound)), metadata);
+        let shown = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(sample) = monitor
+                    .snapshot()
+                    .into_iter()
+                    .find(|s| s.state != "routing" && !s.state.is_empty())
+                {
+                    return (sample.state.clone(), sample.reason);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the connection is recorded");
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused).to_string();
+        assert_eq!(shown, ("failed".to_string(), refused));
+    }
+
+    #[test]
+    fn a_destination_that_refuses_is_not_an_error_of_the_outbound() {
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        let direct = named("direct", "direct", None, None);
+        assert!(destination_failed(direct.as_ref(), &refused));
+        let proxy = named("trojan", "proxy", Some("203.0.113.5:443"), None);
+        assert!(!destination_failed(proxy.as_ref(), &refused));
+        let group = named("selector", "auto", None, Some(proxy));
+        assert!(!destination_failed(group.as_ref(), &refused));
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(!destination_failed(direct.as_ref(), &denied));
     }
 
     #[test]

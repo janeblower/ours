@@ -515,7 +515,7 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
     let mut listening = admin_listen(args, options);
     if listening.is_some() {
         log::enable_events();
-        ours_metrics::enable();
+        ours_metrics::enable(env!("CARGO_PKG_VERSION"), env!("OURS_COMMIT"));
     }
     let logger = log::init(
         log::prepare(options.sections.get("log")).map_err(|error| placed(loaded, error))?,

@@ -183,9 +183,8 @@ pub fn prepare(options: Option<&LogOptions>) -> Result<Prepared, String> {
     }
     let level = level(&options)?;
     let to_stderr = matches!(options.output.as_str(), "" | "stderr");
-    let timestamp = options
-        .timestamp
-        .unwrap_or(!(to_stderr && std::env::var_os("JOURNAL_STREAM").is_some()));
+    let journal = to_stderr && stderr_is_journal();
+    let timestamp = options.timestamp.unwrap_or(!journal);
     let (sink, terminal) = match options.output.as_str() {
         "" | "stderr" => (Sink::Stderr, std::io::stderr().is_terminal()),
         "stdout" => (Sink::Stdout, std::io::stdout().is_terminal()),
@@ -207,10 +206,34 @@ pub fn prepare(options: Option<&LogOptions>) -> Result<Prepared, String> {
             timestamp,
             ansi: terminal && !json,
             events: true,
+            journal,
             sink,
         }),
         stderr: to_stderr,
     })
+}
+
+/// Whether stderr is the systemd journal: `JOURNAL_STREAM` names its device and inode, and is
+/// inherited by children whose stderr may be anything else.
+fn stderr_is_journal() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(stream) = std::env::var_os("JOURNAL_STREAM") else {
+        return false;
+    };
+    journal_stream_is(
+        &stream.to_string_lossy(),
+        std::fs::metadata("/proc/self/fd/2")
+            .ok()
+            .map(|meta| (meta.dev(), meta.ino())),
+    )
+}
+
+/// Whether `JOURNAL_STREAM` (`<device>:<inode>`) names the file `stderr` is.
+fn journal_stream_is(stream: &str, stderr: Option<(u64, u64)>) -> bool {
+    let named = stream
+        .split_once(':')
+        .and_then(|(dev, ino)| Some((dev.parse().ok()?, ino.parse().ok()?)));
+    named.is_some() && named == stderr
 }
 
 enum Sink {
@@ -225,12 +248,23 @@ struct Output {
     ansi: bool,
     /// Whether the dashboard's event stream sees what is written.
     events: bool,
+    /// Whether the sink is the systemd journal, which takes a line's priority from `<N>`.
+    journal: bool,
     sink: Sink,
 }
 
 impl Output {
     fn line(&self, event: &Event<'_>) -> String {
         let mut line = String::new();
+        if self.journal {
+            // sd-daemon's priority prefix, which journald takes off the line.
+            line.push_str(match *event.metadata().level() {
+                Level::ERROR => "<3>",
+                Level::WARN => "<4>",
+                Level::INFO => "<6>",
+                Level::DEBUG | Level::TRACE => "<7>",
+            });
+        }
         if self.json {
             json_line(&mut line, event, self.timestamp);
         } else {
@@ -239,13 +273,12 @@ impl Output {
         line
     }
 
-    fn write(&self, line: &str) {
-        // A line nobody can be told about is dropped, as tracing-subscriber's fmt drops it.
-        let _ = match &self.sink {
+    fn write(&self, line: &str) -> std::io::Result<()> {
+        match &self.sink {
             Sink::Stderr => std::io::stderr().lock().write_all(line.as_bytes()),
             Sink::Stdout => std::io::stdout().lock().write_all(line.as_bytes()),
             Sink::File(file) => lock(file).write_all(line.as_bytes()),
-        };
+        }
     }
 
     /// The layout of tracing-subscriber's `fmt` without targets, which scenarios and log readers
@@ -348,9 +381,51 @@ fn json_line(line: &mut String, event: &Event<'_>, timestamp: bool) {
     }
     let mut fields = JsonFields(Vec::new());
     event.record(&mut fields);
+    let message = fields
+        .0
+        .iter()
+        .find_map(|member| match &member.value.value {
+            Value::String(text) if member.key == "message" => Some(text.as_str()),
+            _ => None,
+        });
+    let (id, component) = message.map_or((None, None), connection_of);
+    if let Some(id) = id {
+        record.push(Member::new(
+            "id",
+            Value::Number(Number::from_literal(id.to_string())),
+        ));
+    }
+    if let Some(component) = component {
+        record.push(Member::new(
+            "component",
+            Value::String(component.to_string()),
+        ));
+    }
     record.push(Member::new("fields", Value::Object(fields.0)));
     ours_json::write_compact(line, &Value::Object(record));
     line.push('\n');
+}
+
+/// The connection id and the component a line is about, as its message begins:
+/// `[42] outbound/direct[direct]: …`. A collector filters JSON by them without parsing text.
+fn connection_of(message: &str) -> (Option<u64>, Option<&str>) {
+    let (id, rest) = match message
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once("] "))
+        .and_then(|(id, rest)| Some((id.parse().ok()?, rest)))
+    {
+        Some((id, rest)) => (Some(id), rest),
+        None => (None, message),
+    };
+    let component = rest.split_once(": ").map(|(head, _)| head).filter(|head| {
+        head.split_once('/').is_some_and(|(kind, name)| {
+            !kind.is_empty()
+                && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+                && name.ends_with(']')
+                && name.contains('[')
+        })
+    });
+    (id, component)
 }
 
 /// RFC 3339 in UTC with microseconds, as tracing-subscriber's `SystemTime` writes it.
@@ -414,6 +489,15 @@ impl Visit for JsonFields {
             field.name(),
             Value::Number(Number::from_literal(value.to_string())),
         ));
+    }
+
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        // JSON has no NaN or infinity: those stay strings.
+        let value = match value.is_finite() {
+            true => Value::Number(Number::from_literal(value.to_string())),
+            false => Value::String(value.to_string()),
+        };
+        self.0.push(Member::new(field.name(), value));
     }
 }
 
@@ -524,16 +608,58 @@ fn enqueue(queued: Queued) {
 }
 
 fn write_queued(queued: Receiver<Queued>) {
+    let mut failing = Failing::default();
     for queued in queued {
         match queued {
-            Queued::Line(output, line) => output.write(&line),
+            Queued::Line(output, line) => failing.wrote(&output, output.write(&line)),
             Queued::Flush(done) => {
                 let _ = done.send(());
             }
         }
         let dropped = DROPPED.swap(0, Ordering::Relaxed);
         if dropped > 0 {
+            ours_metrics::log_lost(dropped as u64);
             tracing::warn!("{dropped} log lines dropped: the log output does not keep up");
+        }
+    }
+}
+
+/// Lines the output refused (a full disk, a quota, a file system turned read-only), which the log
+/// itself cannot tell of: stderr is told when it starts and at most once a minute, the log once
+/// the output takes lines again.
+#[derive(Default)]
+struct Failing {
+    lost: u64,
+    told: Option<Instant>,
+}
+
+impl Failing {
+    const EVERY: Duration = Duration::from_secs(60);
+
+    fn wrote(&mut self, output: &Output, written: std::io::Result<()>) {
+        match written {
+            Ok(()) if self.lost > 0 => {
+                tracing::warn!(
+                    "{} log lines were lost: the log output refused them",
+                    self.lost
+                );
+                *self = Self::default();
+            }
+            Ok(()) => {}
+            Err(error) => {
+                self.lost += 1;
+                ours_metrics::log_lost(1);
+                if !matches!(output.sink, Sink::Stderr)
+                    && self.told.is_none_or(|told| told.elapsed() >= Self::EVERY)
+                {
+                    self.told = Some(Instant::now());
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "log: write: {error}; {} lines lost so far",
+                        self.lost
+                    );
+                }
+            }
         }
     }
 }
@@ -587,6 +713,7 @@ pub fn init_check() {
             timestamp: false,
             ansi: std::io::stderr().is_terminal(),
             events: false,
+            journal: false,
             sink: Sink::Stderr,
         }),
     );
@@ -646,7 +773,10 @@ fn record_event(event: &Event<'_>) {
     }
     let mut fields = Fields(String::new());
     event.record(&mut fields);
-    fields.0.truncate(fields.0.floor_char_boundary(2048));
+    if fields.0.len() > 2048 {
+        fields.0.truncate(fields.0.floor_char_boundary(2048));
+        fields.0.push_str("… (cut)");
+    }
     let time = std::time::SystemTime::now();
     let mut events = lock(events);
     if events.len() == 256 {
@@ -683,6 +813,7 @@ mod tests {
                 timestamp: false,
                 ansi: false,
                 events: false,
+                journal: false,
                 sink: Sink::File(Mutex::new(file)),
             }),
         );
@@ -713,6 +844,7 @@ mod tests {
                 timestamp: false,
                 ansi: false,
                 events: false,
+                journal: false,
                 sink: Sink::File(Mutex::new(File::from(std::os::fd::OwnedFd::from(writer)))),
             }),
         );
@@ -729,12 +861,131 @@ mod tests {
         let returned = logged.recv_timeout(Duration::from_secs(10));
         drop(reader);
         flush(Duration::from_secs(10));
+        // The pipe refused what was left; a line that is taken has the writer tell of that, here
+        // rather than in the output of the next test.
+        set(
+            LevelFilter::INFO,
+            Some(Output {
+                json: false,
+                timestamp: false,
+                ansi: false,
+                events: false,
+                journal: false,
+                sink: Sink::File(Mutex::new(File::create("/dev/null").unwrap())),
+            }),
+        );
+        tracing::subscriber::with_default(Subscriber, || tracing::info!("taken"));
+        flush(Duration::from_secs(10));
+        flush(Duration::from_secs(10));
         set(LevelFilter::OFF, None);
         assert!(
             returned.is_ok(),
             "logging {} lines blocked on a pipe nobody reads",
             2 * QUEUED
         );
+    }
+
+    #[test]
+    fn the_journal_is_the_stream_journal_stream_names() {
+        assert!(journal_stream_is("8:12345", Some((8, 12345))));
+        assert!(
+            !journal_stream_is("8:12345", Some((8, 999))),
+            "inherited by a child writing elsewhere"
+        );
+        assert!(!journal_stream_is("8:12345", None));
+        assert!(!journal_stream_is("junk", Some((8, 12345))));
+    }
+
+    #[test]
+    fn the_journal_gets_the_priority_of_each_line() {
+        let _logger = lock(&LOGGER);
+        let path = std::env::temp_dir().join(format!("ours-log-journal-{}", std::process::id()));
+        set(
+            LevelFilter::INFO,
+            Some(Output {
+                json: false,
+                timestamp: false,
+                ansi: false,
+                events: false,
+                journal: true,
+                sink: Sink::File(Mutex::new(File::create(&path).unwrap())),
+            }),
+        );
+        tracing::subscriber::with_default(Subscriber, || {
+            tracing::error!("e");
+            tracing::warn!("w");
+            tracing::info!("i");
+        });
+        flush(Duration::from_secs(5));
+        set(LevelFilter::OFF, None);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(written, "<3>ERROR e\n<4> WARN w\n<6> INFO i\n");
+    }
+
+    #[test]
+    fn lines_an_output_refused_are_counted_and_told_of() {
+        let _logger = lock(&LOGGER);
+        let output = |file: File| Output {
+            json: false,
+            timestamp: false,
+            ansi: false,
+            events: false,
+            journal: false,
+            sink: Sink::File(Mutex::new(file)),
+        };
+        let lost = || {
+            ours_metrics::render(0)
+                .lines()
+                .find_map(|line| line.strip_prefix("ours_log_lost_total "))
+                .and_then(|n| n.parse::<u64>().ok())
+                .unwrap()
+        };
+        // The writer tells of the loss from its own thread, through the process' subscriber.
+        let _ = tracing::subscriber::set_global_default(Subscriber);
+        let before = lost();
+        let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+        set(LevelFilter::INFO, Some(output(full)));
+        tracing::subscriber::with_default(Subscriber, || {
+            tracing::info!("one");
+            tracing::info!("two");
+        });
+        flush(Duration::from_secs(5));
+        assert_eq!(lost() - before, 2, "lines /dev/full refused");
+        let path = std::env::temp_dir().join(format!("ours-log-lost-{}", std::process::id()));
+        set(
+            LevelFilter::INFO,
+            Some(output(File::create(&path).unwrap())),
+        );
+        tracing::subscriber::with_default(Subscriber, || tracing::info!("three"));
+        flush(Duration::from_secs(5));
+        tracing::subscriber::with_default(Subscriber, || tracing::info!("four"));
+        flush(Duration::from_secs(5));
+        set(LevelFilter::OFF, None);
+        let written = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            written.contains("2 log lines were lost: the log output refused them"),
+            "{written}"
+        );
+    }
+
+    #[test]
+    fn json_lines_name_the_connection_and_component_apart() {
+        assert_eq!(
+            connection_of("[42] outbound/direct[direct]: outbound connection to a:1"),
+            (Some(42), Some("outbound/direct[direct]"))
+        );
+        assert_eq!(
+            connection_of("inbound/socks[a[b]]: process connection from x"),
+            (None, Some("inbound/socks[a[b]]"))
+        );
+        assert_eq!(connection_of("[7] rejected by rule[2]"), (Some(7), None));
+        assert_eq!(
+            connection_of("ours started (0.02s, 4 threads)"),
+            (None, None)
+        );
+        assert_eq!(connection_of("reload: 3: bad: thing"), (None, None));
     }
 
     #[test]

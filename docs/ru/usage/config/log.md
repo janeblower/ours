@@ -14,7 +14,7 @@ log:
 | `level` | `trace`, `debug`, `info`, `warn`, `error` | `info` |
 | `output` | `stderr`, `stdout` или путь к файлу (дописывается) | `stderr` |
 | `format` | `text` или `json` (один объект на строку) | `text` |
-| `timestamp` | Печатать время (UTC) в каждой строке | `true`; в stderr под systemd (`JOURNAL_STREAM`) — `false`: время ставит журнал |
+| `timestamp` | Печатать время (UTC) в каждой строке | `true`; когда stderr — журнал systemd (поток, названный в `JOURNAL_STREAM`), — `false`: время ставит журнал |
 | `disabled` | Выключить журнал | `false` |
 
 - `warning` — то же, что `warn`; `fatal` и `panic` — то же, что `error`.
@@ -23,14 +23,18 @@ log:
 - Неизвестный уровень или формат — ошибка `check`, запуска или перезагрузки.
 
 При `format: json` у каждого события есть поля `level` и `fields`, а при включённых метках
-времени — `timestamp`. Адреса, номер соединения и другие подробности могут входить в
-`fields.message`:
+времени — `timestamp`. У строки о соединении есть его номер в `id`, у строки о компоненте
+(`inbound/trojan[in]`, `outbound/direct[direct]`) — он сам в `component`: сборщик фильтрует по ним,
+не разбирая `fields.message`, где остаётся весь текст:
 
 ```json
-{"level":"INFO","fields":{"message":"[12] rejected by rule[3]"}}
+{"level":"INFO","id":12,"fields":{"message":"[12] rejected by rule[3]"}}
+{"level":"INFO","id":12,"component":"outbound/direct[direct]","fields":{"message":"[12] outbound/direct[direct]: outbound connection to 192.0.2.1:443"}}
 ```
 
-Для службы под systemd оставьте `output: stderr` и настройте срок хранения в journald.
+Для службы под systemd оставьте `output: stderr` и настройте срок хранения в journald. Каждая
+строка тогда несёт свой приоритет (`<3>` ошибка … `<7>` отладка), и `journalctl -u ours -p warning`
+показывает только предупреждения и ошибки.
 Для файла настройте внешнюю ротацию. После переименования отправьте `SIGUSR1`, чтобы
 переоткрыть журнал по действующему пути. Например, в `postrotate` для logrotate вызовите
 `systemctl kill --kill-who=main --signal=SIGUSR1 ours`. При ошибке открытия ours продолжит

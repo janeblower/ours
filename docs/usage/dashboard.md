@@ -312,6 +312,11 @@ kept and cost nothing.
 | `ours_user_connections_total` | `user` | Connections of an authenticated user |
 | `ours_inbound_bytes_total`, `ours_outbound_bytes_total`, `ours_user_bytes_total` | `inbound`/`outbound`/`user`, `direction` (`up`, `down`) | Bytes of connections |
 | `ours_panics_total` | — | Panics; each one is a bug in ours |
+| `ours_inbound_rejected_total` | `inbound` | Connections the inbound passed to routing that a rule, the route's final or a veto refused |
+| `ours_inbound_errors_total` | `inbound` | Connections the inbound passed to routing that failed before an outbound: a name that did not resolve, a failed sniff, an outbound that is gone |
+| `ours_log_lost_total` | — | Log lines that never reached the log: its output refused them or did not keep up |
+| `ours_build_info` | `version`, `commit` | Always 1: the build that runs |
+| `ours_start_time_seconds` | — | When the process started, Unix seconds: counters begin again after it changes |
 
 - Bytes are added when a connection closes: a long download shows in the counter after it ends,
   and live connections are in `/api/v1/connections`.

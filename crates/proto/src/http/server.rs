@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ours_api::session::unmap;
-use ours_api::{Destination, Dispatch, Metadata, Network, Stream};
+use ours_api::{Dispatch, Metadata, Network, Stream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::http::auth::Authenticator;
@@ -61,7 +61,7 @@ pub trait Socks: Send + Sync {
         &self,
         stream: Stream,
         read: Vec<u8>,
-        metadata: Metadata,
+        source: SocketAddr,
         dispatcher: Arc<dyn Dispatch>,
         udp_timeout: Duration,
     ) -> ours_api::BoxFuture<'static, io::Result<()>>;
@@ -166,16 +166,9 @@ impl Server {
             Err(error) if is_closed(&error) => {}
             Err(error) => return Err(error.to_string()),
         }
-        let metadata = Metadata::new(
-            Arc::clone(&self.tag),
-            self.kind.type_name(),
-            Network::Tcp,
-            source,
-            Destination::Socket(SocketAddr::from(([0, 0, 0, 0], 0))),
-        );
         let pending = std::mem::replace(stream, Stream::Boxed(Box::new(tokio::io::empty())));
         Arc::clone(socks)
-            .serve(pending, read, metadata, dispatcher, self.udp_timeout)
+            .serve(pending, read, source, dispatcher, self.udp_timeout)
             .await
             .map_err(|error| error.to_string())?;
         Ok(Handed::Socks)
