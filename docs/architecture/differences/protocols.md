@@ -37,6 +37,7 @@ module is the error ``unknown inbound type `x` ``.
 | `netns` on `tproxy` | **different**: every UDP reply socket (one per flow destination address) is created by a separate thread that entered the namespace; `auto_nft` with `netns` is an error: the rules are installed in the process's own namespace | `libs/net-sys/src/tproxy.rs`, `crates/relay/src/tproxy.rs` | — |
 | Packets that reach a new UDP flow before its outbound session opens | **different**: they wait in the flow's queue (up to 256 packets and 256 KiB) and leave once it opens; the reference (`udpnat2` in sing) may drop them | `crates/relay/src/udpnat.rs`; `expect_udp_start` in `tests/e2e/run.sh` (ours only) | — |
 | `shadowtls` v3: a ClientHello with no server name | **different**: it goes to the default handshake server, as any connection that is not a client's; the reference closes it, which no TLS server does | `modules/protocols/shadowtls/src/inbound.rs`; `app/ours/tests/handshake.rs` | — |
+| `shadowtls`: a stranger carried to the handshake server | **different**: let go after 5 minutes without a byte either way and when the inbound closes, as a REALITY visitor; it stays outside routing, since its connection to the server is already open mid-handshake (the reference has neither limit) | `modules/protocols/shadowtls/src/inbound.rs` | — |
 
 ## Answering a foreign client on inbounds with TLS
 
