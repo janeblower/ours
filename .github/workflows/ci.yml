@@ -491,7 +491,7 @@ jobs:
 
   # A release checks itself against the references on loopback: sing-box (VLESS with its
   # transports and multiplexing, the later protocols) and Xray (VLESS with mux.cool), at the
-  # versions e2e pins. A release build: a debug one trips debug assertions of quinn.
+  # versions e2e pins. A debug build, so that quinn's debug assertions run too.
   interop:
     name: interop
     if: github.ref_type == 'tag'
@@ -505,7 +505,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false
-      - run: python3 tests/run.py -- cargo build -p ours --release
+      - run: python3 tests/run.py -- cargo build -p ours
       - name: Take the references
         run: |
           set -eu
@@ -520,7 +520,7 @@ jobs:
           unzip -o "$RUNNER_TEMP/xray.zip" xray -d "$RUNNER_TEMP/bin"
       - working-directory: tests/interop
         run: |
-          ours=$GITHUB_WORKSPACE/target/release/ours
+          ours=$GITHUB_WORKSPACE/target/debug/ours
           python3 vless_singbox.py --ours "$ours" --sing-box "$RUNNER_TEMP/bin/sing-box"
           python3 protocols_singbox.py --ours "$ours" --sing-box "$RUNNER_TEMP/bin/sing-box"
           python3 vless_xray_mux.py --ours "$ours" --xray "$RUNNER_TEMP/bin/xray"
