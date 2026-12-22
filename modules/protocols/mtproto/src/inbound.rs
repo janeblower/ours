@@ -253,7 +253,7 @@ async fn serve(tcp: TcpStream, source: SocketAddr, shared: &Shared) -> io::Resul
                 source,
                 target.destination.clone(),
             );
-            let stream = Prefixed::new(pending, Box::new(stream));
+            let stream = Prefixed::new(pending, Stream::Boxed(Box::new(stream)));
             shared
                 .dispatcher
                 .route_stream(Stream::Boxed(Box::new(stream)), metadata);

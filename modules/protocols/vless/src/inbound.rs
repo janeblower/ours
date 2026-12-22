@@ -370,7 +370,7 @@ async fn serve_protocol(mut conn: Conn, peer: Peer, shared: Arc<Shared>) -> io::
                 .fallback(&*shared.dispatcher, peer, target, first, |prefix| {
                     Stream::Boxed(Box::new(ours_api::stream::Prefixed::new(
                         prefix,
-                        Box::new(conn.into_stream()),
+                        conn.into_stream(),
                     )))
                 });
             return Ok(());

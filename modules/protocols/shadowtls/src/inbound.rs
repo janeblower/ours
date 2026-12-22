@@ -379,7 +379,7 @@ fn prefixed(conn: Io, read: Vec<u8>) -> Io {
     if read.is_empty() {
         conn
     } else {
-        Box::new(Prefixed::new(read, conn))
+        Box::new(Prefixed::new(read, Stream::Boxed(conn)))
     }
 }
 

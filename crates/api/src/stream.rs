@@ -163,15 +163,17 @@ pub trait PacketConn: Send {
     fn send(&mut self, packet: Buf, destination: &Destination) -> io::Result<()>;
 }
 
-/// A stream that first gives back data already read from it, for sniffing.
+/// A stream that first gives back data already read from it: what sniffing read, the rest of a
+/// `CONNECT` head. Once the data is out, the relay splices the stream under it or opens and seals
+/// its TLS records in place.
 pub struct Prefixed {
     prefix: Vec<u8>,
     read: usize,
-    inner: Box<dyn AsyncStream>,
+    inner: Stream,
 }
 
 impl Prefixed {
-    pub fn new(prefix: Vec<u8>, inner: Box<dyn AsyncStream>) -> Self {
+    pub fn new(prefix: Vec<u8>, inner: Stream) -> Prefixed {
         Prefixed {
             prefix,
             read: 0,
@@ -188,15 +190,16 @@ impl AsyncRead for Prefixed {
     ) -> Poll<io::Result<()>> {
         if self.read < self.prefix.len() {
             let n = buf.remaining().min(self.prefix.len() - self.read);
-            buf.put_slice(&self.prefix[self.read..self.read + n]);
-            self.read += n;
+            let (start, end) = (self.read, self.read + n);
+            buf.put_slice(&self.prefix[start..end]);
+            self.read = end;
             if self.read == self.prefix.len() {
                 self.prefix = Vec::new();
                 self.read = 0;
             }
             return Poll::Ready(Ok(()));
         }
-        Pin::new(self.inner.as_mut()).poll_read(cx, buf)
+        Pin::new(&mut self.inner).poll_read(cx, buf)
     }
 }
 
@@ -206,7 +209,7 @@ impl AsyncWrite for Prefixed {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(self.inner.as_mut()).poll_write(cx, buf)
+        Pin::new(&mut self.inner).poll_write(cx, buf)
     }
 
     fn poll_write_vectored(
@@ -214,7 +217,7 @@ impl AsyncWrite for Prefixed {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(self.inner.as_mut()).poll_write_vectored(cx, bufs)
+        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -222,11 +225,49 @@ impl AsyncWrite for Prefixed {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(self.inner.as_mut()).poll_flush(cx)
+        Pin::new(&mut self.inner).poll_flush(cx)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(self.inner.as_mut()).poll_shutdown(cx)
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+impl Splice for Prefixed {
+    fn copy_buffer_size(&self) -> Option<usize> {
+        self.inner.copy_buffer_size()
+    }
+
+    fn read_form(&mut self) -> ReadForm<'_> {
+        if self.read < self.prefix.len() {
+            return ReadForm::Copy;
+        }
+        self.inner.read_form()
+    }
+
+    fn take_read_pending(&mut self) -> Vec<u8> {
+        let mut pending = self.prefix.split_off(self.read.min(self.prefix.len()));
+        self.prefix = Vec::new();
+        self.read = 0;
+        // Bytes the TLS under the tunnel decrypted and did not hand over yet come after these.
+        pending.extend(self.inner.take_read_pending());
+        pending
+    }
+
+    fn write_form(&mut self) -> WriteForm<'_> {
+        self.inner.write_form()
+    }
+
+    fn take_write_head(&mut self) -> Vec<u8> {
+        self.inner.take_write_head()
+    }
+
+    fn put_back(&mut self, mut data: Vec<u8>) {
+        // What sniffing read goes before what the head left; the socket never saw any of it.
+        let rest = self.prefix.split_off(self.read.min(self.prefix.len()));
+        data.extend_from_slice(&rest);
+        self.prefix = data;
+        self.read = 0;
     }
 }
 
@@ -337,3 +378,64 @@ impl std::fmt::Display for ServerStatus {
 }
 
 impl std::error::Error for ServerStatus {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn the_prefix_comes_first() {
+        let inner = Stream::Boxed(Box::new(tokio::io::duplex(64).0));
+        let mut prefixed = Prefixed::new(b"\x16\x03\x01".to_vec(), inner);
+        let mut data = [0u8; 3];
+        prefixed.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"\x16\x03\x01");
+        // The prefix is dropped once given back.
+        assert!(prefixed.prefix.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_drained_prefix_lets_the_tunnel_splice() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, accepted) =
+            tokio::join!(tokio::net::TcpStream::connect(address), listener.accept());
+        let accepted = accepted.unwrap().0;
+        let mut tunnel = Stream::Spliced(Box::new(Prefixed::new(
+            b"\x16\x03\x01\x02".to_vec(),
+            Stream::Tcp(accepted),
+        )));
+        assert!(
+            tunnel.read_form().side().is_none(),
+            "the socket is not the tunnel's until the prefix is out"
+        );
+        assert!(
+            tunnel.write_form().side().is_some(),
+            "nothing is written before the tunnel"
+        );
+        assert_eq!(tunnel.take_read_pending(), b"\x16\x03\x01\x02");
+        assert!(
+            tunnel.read_form().side().is_some(),
+            "with the prefix drained the bytes come from the socket"
+        );
+        assert!(tunnel.write_form().side().is_some());
+        drop(client);
+    }
+
+    #[tokio::test]
+    async fn what_was_read_in_the_process_goes_first() {
+        let (near, mut far) = tokio::io::duplex(64);
+        let mut tunnel = Prefixed::new(b"\x16\x03\x01\x02".to_vec(), Stream::Boxed(Box::new(near)));
+        let mut first = [0u8; 2];
+        tunnel.read_exact(&mut first).await.unwrap();
+        assert_eq!(&first, b"\x16\x03");
+        far.write_all(b"body").await.unwrap();
+        // The rest of the prefix, then the connection.
+        tunnel.put_back(b"sniffed".to_vec());
+        assert_eq!(tunnel.take_read_pending(), b"sniffed\x01\x02");
+        let mut rest = [0u8; 4];
+        tunnel.read_exact(&mut rest).await.unwrap();
+        assert_eq!(&rest, b"body");
+    }
+}

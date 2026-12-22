@@ -22,7 +22,6 @@ mod inbound;
 pub mod options;
 mod response;
 mod server;
-pub mod tunnel;
 pub mod wire;
 
 pub use auth::{Authenticator, basic, parse_basic};
@@ -32,4 +31,3 @@ pub use head::{HeadError, MAX_HEADER_BYTES, Read, Request};
 pub use inbound::{HttpInbound, build, build_mixed};
 pub use response::REALM;
 pub use server::{Kind, SOCKS4_VERSION, SOCKS5_VERSION, Server, Socks, TYPE_HTTP, TYPE_MIXED};
-pub use tunnel::Buffered;

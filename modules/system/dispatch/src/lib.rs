@@ -1360,7 +1360,7 @@ async fn sniff_stream(
         match stream {
             Stream::Boxed(boxed) => {
                 let inner = std::mem::replace(boxed, Box::new(tokio::io::empty()));
-                *boxed = Box::new(Prefixed::new(data, inner));
+                *boxed = Box::new(Prefixed::new(data, Stream::Boxed(inner)));
             }
             Stream::Spliced(spliced) => spliced.put_back(data),
             Stream::Tcp(_) => {}

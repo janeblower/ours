@@ -17,7 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use crate::http::auth::Authenticator;
 use crate::http::head::{self, HeadError, Read, Request};
 use crate::http::response;
-use crate::http::tunnel::Buffered;
+use ours_api::stream::Prefixed;
 
 pub const TYPE_HTTP: &str = "http";
 pub const TYPE_MIXED: &str = "mixed";
@@ -312,10 +312,7 @@ impl Server {
                 let (_, client_stream) = client
                     .take_stream()
                     .ok_or_else(|| "forward: the connection was lost".to_string())?;
-                *stream = Stream::Spliced(Box::new(crate::http::tunnel::Buffered::new(
-                    prefix,
-                    client_stream,
-                )));
+                *stream = Stream::Spliced(Box::new(Prefixed::new(prefix, client_stream)));
                 let result = relay(stream, upstream).await;
                 result.map(|()| None).map_err(|error| error.to_string())
             }
@@ -422,9 +419,7 @@ impl Server {
                     upstream_write,
                 )));
                 if !buffered.is_empty() {
-                    upstream = Stream::Boxed(Box::new(crate::http::tunnel::Buffered::new(
-                        buffered, upstream,
-                    )));
+                    upstream = Stream::Boxed(Box::new(Prefixed::new(buffered, upstream)));
                 }
                 return Ok(Outcome::Tunnel(prefix, upstream));
             }
@@ -539,7 +534,7 @@ impl Server {
             metadata.learn().user = Some(user);
         }
         let pending = std::mem::replace(stream, Stream::Boxed(Box::new(tokio::io::empty())));
-        let stream = Buffered::new(rest, pending);
+        let stream = Prefixed::new(rest, pending);
         dispatcher.route_stream(Stream::Spliced(Box::new(stream)), metadata);
         Ok(())
     }
