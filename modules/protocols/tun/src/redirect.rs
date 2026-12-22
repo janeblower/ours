@@ -903,8 +903,14 @@ pub fn delete_table() -> io::Result<()> {
 /// routes of a table only [`free_table`] picks. With `left`, only when the table is there: its
 /// rule's table could be sing-tun's otherwise, which picks tables at random too.
 pub fn clean(left: bool) -> io::Result<()> {
+    // The table and rules steer traffic: they go first, whatever fw4 says after.
+    let steering = clean_steering(left);
     // The file is on flash and outlives a power cut that took the table with it.
-    openwrt("", true)?;
+    let file = openwrt("", true);
+    steering.and(file.map(drop))
+}
+
+fn clean_steering(left: bool) -> io::Result<()> {
     if !nft::delete_table_if_present(NFPROTO_INET, TABLE)? && left {
         return Ok(());
     }
