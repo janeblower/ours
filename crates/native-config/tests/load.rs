@@ -13,6 +13,34 @@ fn load_text(source: &str) -> Result<ours_api::config::Config, String> {
     load(source, &decoders()).map_err(|error| error.located(source.as_bytes()))
 }
 
+#[test]
+fn a_value_written_as_a_variable_is_taken_from_the_environment() {
+    let path = std::env::var("PATH").unwrap();
+    let config = load_text(
+        "outbounds:\n  s:\n    shadowsocks:\n      server: 192.0.2.1:8388\n      method: chacha20-ietf-poly1305\n      password: ${PATH}\nroute:\n  final:\n    outbound: s\n",
+    )
+    .unwrap();
+    let Some(ours_json::Value::Object(fields)) = config.outbounds[0].1.canonical_of("shadowsocks")
+    else {
+        panic!("no shadowsocks block");
+    };
+    let password = fields.iter().find(|field| field.key == "password").unwrap();
+    assert_eq!(
+        password.value.value,
+        ours_json::Value::String(path),
+        "the password is not $PATH"
+    );
+    let error = load_text(
+        "outbounds:\n  d:\n    direct:\n    dial:\n      interface: ${OURS_NO_SUCH_VARIABLE}\nroute:\n  final:\n    outbound: d\n",
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("5:18")
+            && error.contains("`${OURS_NO_SUCH_VARIABLE}`: the environment has no such variable"),
+        "{error}"
+    );
+}
+
 /// Configurations of every shape sing-box 1.14.4 accepts, written natively: each one loads.
 #[test]
 fn the_corpus_loads() {
