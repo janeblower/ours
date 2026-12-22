@@ -484,7 +484,7 @@ fn build(
     config.ignore_client_order = false;
     // Go's tickets: one per connection, self-contained, and no TLS 1.2 session IDs.
     config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
-    config.ticketer = GoTickets::shared()?;
+    config.ticketer = Arc::new(GoTickets::new(clock.clone()));
     config.send_tls13_tickets = 1;
     Ok(config)
 }
@@ -502,18 +502,32 @@ const GO_ORDER: [rustls::CipherSuite; 9] = [
     rustls::CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
 ];
 
-/// Tickets as long as Go's for the same session, with Go's lifetime; the key changes daily.
+/// Tickets as long as Go's for the same session, under Go's keys: a new one daily, each kept for
+/// the 7 days a ticket lives (`ticketKeyRotation`, `ticketKeyLifetime`).
 #[derive(Debug)]
-struct GoTickets(rustls::ticketer::TicketRotator);
+struct GoTickets {
+    clock: Clock,
+    /// Newest first, each with the time it was made.
+    keys: Mutex<Vec<(SystemTime, Sealer)>>,
+}
+
+const TICKET_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const TICKET_KEY_ROTATION: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Bytes a [`Sealer`] adds: the nonce and the tag.
 const SEALED: usize = 12 + 16;
 
 impl GoTickets {
-    fn shared() -> Result<Arc<dyn rustls::server::ProducesTickets>, String> {
-        let rotator = rustls::ticketer::TicketRotator::new(24 * 60 * 60, Sealer::generate)
-            .map_err(|error| error.to_string())?;
-        Ok(Arc::new(GoTickets(rotator)))
+    fn new(clock: Clock) -> GoTickets {
+        GoTickets {
+            clock,
+            keys: Mutex::default(),
+        }
+    }
+
+    /// How long ago `made` was; no time if the clock went back.
+    fn age(&self, made: SystemTime) -> Duration {
+        self.clock.now().duration_since(made).unwrap_or_default()
     }
 
     /// The length of Go's ticket (`SessionState.Bytes` between a 16-byte IV and a 32-byte MAC)
@@ -534,24 +548,38 @@ impl rustls::server::ProducesTickets for GoTickets {
     }
 
     fn lifetime(&self) -> u32 {
-        7 * 24 * 60 * 60
+        TICKET_LIFETIME.as_secs() as u32
     }
 
     /// Pads `plain` with 0x80 and zeros.
     fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
-        let mut padded = plain.to_vec();
+        let mut padded = zeroize::Zeroizing::new(plain.to_vec());
         padded.push(0x80);
         let go = GoTickets::go_len(plain).unwrap_or(0);
-        padded.resize(padded.len().max(go.saturating_sub(SEALED)), 0);
-        self.0.encrypt(&padded)
+        let len = padded.len().max(go.saturating_sub(SEALED));
+        padded.resize(len, 0);
+        let mut keys = lock(&self.keys);
+        if keys
+            .first()
+            .is_none_or(|(made, _)| self.age(*made) >= TICKET_KEY_ROTATION)
+        {
+            keys.insert(0, (self.clock.now(), Sealer::generate()?));
+            keys.retain(|(made, _)| self.age(*made) < TICKET_LIFETIME);
+        }
+        keys[0].1.seal(&padded)
     }
 
     fn decrypt(&self, ticket: &[u8]) -> Option<Vec<u8>> {
-        let mut padded = self.0.decrypt(ticket)?;
+        let mut padded = zeroize::Zeroizing::new(
+            lock(&self.keys)
+                .iter()
+                .filter(|(made, _)| self.age(*made) < TICKET_LIFETIME)
+                .find_map(|(_, sealer)| sealer.open(ticket))?,
+        );
         let end = padded.iter().rposition(|byte| *byte != 0)?;
         (padded[end] == 0x80).then(|| {
             padded.truncate(end);
-            padded
+            std::mem::take(&mut *padded)
         })
     }
 }
@@ -562,29 +590,15 @@ impl rustls::server::ProducesTickets for GoTickets {
 struct Sealer(ring::aead::LessSafeKey);
 
 impl Sealer {
-    fn generate()
-    -> Result<Box<dyn rustls::server::ProducesTickets>, rustls::crypto::GetRandomFailed> {
+    fn generate() -> Option<Sealer> {
         use ring::rand::SecureRandom;
-        let mut key = [0; 32];
-        ring::rand::SystemRandom::new()
-            .fill(&mut key)
-            .map_err(|_| rustls::crypto::GetRandomFailed)?;
-        let key = ring::aead::UnboundKey::new(&ring::aead::CHACHA20_POLY1305, &key)
-            .map_err(|_| rustls::crypto::GetRandomFailed)?;
-        Ok(Box::new(Sealer(ring::aead::LessSafeKey::new(key))))
-    }
-}
-
-impl rustls::server::ProducesTickets for Sealer {
-    fn enabled(&self) -> bool {
-        true
+        let mut key = zeroize::Zeroizing::new([0; 32]);
+        ring::rand::SystemRandom::new().fill(&mut *key).ok()?;
+        let key = ring::aead::UnboundKey::new(&ring::aead::CHACHA20_POLY1305, &*key).ok()?;
+        Some(Sealer(ring::aead::LessSafeKey::new(key)))
     }
 
-    fn lifetime(&self) -> u32 {
-        0
-    }
-
-    fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
+    fn seal(&self, plain: &[u8]) -> Option<Vec<u8>> {
         use ring::rand::SecureRandom;
         let mut nonce = [0; 12];
         ring::rand::SystemRandom::new().fill(&mut nonce).ok()?;
@@ -602,16 +616,16 @@ impl rustls::server::ProducesTickets for Sealer {
         Some(ticket)
     }
 
-    fn decrypt(&self, ticket: &[u8]) -> Option<Vec<u8>> {
+    fn open(&self, ticket: &[u8]) -> Option<Vec<u8>> {
         let nonce = ring::aead::Nonce::try_assume_unique_for_key(ticket.get(..12)?).ok()?;
-        let mut plain = ticket.get(12..)?.to_vec();
+        let mut plain = zeroize::Zeroizing::new(ticket.get(12..)?.to_vec());
         let len = self
             .0
             .open_in_place(nonce, ring::aead::Aad::empty(), &mut plain)
             .ok()?
             .len();
         plain.truncate(len);
-        Some(plain)
+        Some(std::mem::take(&mut *plain))
     }
 }
 
@@ -1367,6 +1381,30 @@ mod tests {
                 ticket12(&go12),
             );
         }
+    }
+
+    /// Go's ticket keys: a new one daily, each opening tickets for 7 days.
+    #[test]
+    fn ticket_keys_last_a_week() {
+        use rustls::server::ProducesTickets;
+        let clock = Clock::default();
+        let tickets = GoTickets::new(clock.clone());
+        let at = |days: u64, seconds: u64| {
+            let nanos = (days * 24 * 60 * 60 + seconds) * 1_000_000_000;
+            clock.set_offset(ours_clock::ClockOffset::from_nanos(i128::from(nanos)));
+        };
+        let first = tickets.encrypt(b"first").unwrap();
+        at(3, 0);
+        let second = tickets.encrypt(b"second").unwrap();
+        assert_eq!(lock(&tickets.keys).len(), 2, "a key a day");
+        assert_eq!(tickets.decrypt(&first).as_deref(), Some(&b"first"[..]));
+        at(6, 0);
+        assert_eq!(tickets.decrypt(&first).as_deref(), Some(&b"first"[..]));
+        at(7, 1);
+        assert_eq!(tickets.decrypt(&first), None, "past the key's 7 days");
+        assert_eq!(tickets.decrypt(&second).as_deref(), Some(&b"second"[..]));
+        tickets.encrypt(b"third").unwrap();
+        assert_eq!(lock(&tickets.keys).len(), 2, "the oldest key dropped");
     }
 
     #[test]
