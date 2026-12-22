@@ -1,0 +1,5 @@
+plain full 7
+plain resumed 5
+retried full 2 6
+certified full 7 1
+certified resumed 5

@@ -253,4 +253,4 @@ quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "01185594edbc
 quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "01185594edbc64634f63352a6d5b267aff4d6644" }
 # rustls 0.23.49 with a server handshake shaped like Go crypto/tls's (docs/architecture/build.md,
 # "The rustls fork").
-rustls = { git = "https://github.com/janeblower/rustls", rev = "3c72527ccc47c27587e041248382d18967125342" }
+rustls = { git = "https://github.com/janeblower/rustls", rev = "245c695ae080d5a981ad6313f8a89de6ebb510fa" }

@@ -108,7 +108,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   certificate over 256 KiB. Shadowsocks 2022 UDP keeps up to 65536 sessions per socket (was 1024).
 - TLS inbounds (TCP and QUIC) answer with Go's server flight: Go's order of extensions, a record per
   handshake message, the cipher suite and the key exchange group chosen as Go chooses (a
-  post-quantum one first, then one the client sent a share for), one session ticket instead of two.
+  post-quantum one first, then one the client sent a share for), one session ticket instead of two,
+  over TCP sent before the client's Finished unless a client certificate is asked for.
   TCP inbounds resume by tickets only, without TLS 1.2 session IDs; as in Go, a new ticket key comes
   every day and a ticket resumes for 7 days, across a certificate reload too. A client whose first
   suite Go knows is CBC, RC4, 3DES or RSA key exchange GCM gets ChaCha20 first, as from Go. Tickets
