@@ -198,6 +198,10 @@ have=$(sha256sum "$tmp/$ASSET" | awk '{print $1}')
 [ "$want" = "$have" ] || die "checksum mismatch for $ASSET"
 
 chmod 755 "$tmp/$ASSET"
+if [ "$SERVICE" = y ] && lost=$(own_variables); then
+	[ "$FORCE" = 1 ] || die "$lost; nothing was changed (--force goes on without them)"
+	echo "warning: $lost" >&2
+fi
 # An update is checked before it replaces anything: a binary that refuses the configuration
 # would only restart and fail, with the old one gone.
 # Asked once: with $BIN a symbolic link, the service does not run what replaces it.
@@ -208,10 +212,6 @@ if [ -e "$CONF" ] && ! check_as_service "$tmp/$ASSET"; then
 	fi
 	[ "$FORCE" = 1 ] || die "the new binary rejects $CONF; nothing was changed (--force installs it anyway)"
 	echo "warning: installing a binary that rejects $CONF (--force)" >&2
-fi
-if [ "$SERVICE" = y ] && lost=$(own_variables); then
-	[ "$FORCE" = 1 ] || die "$lost; nothing was changed (--force goes on without them)"
-	echo "warning: $lost" >&2
 fi
 # A running binary cannot be overwritten in place (ETXTBSY); rename replaces it.
 mv "$tmp/$ASSET" "$BIN.new" 2>/dev/null || cp "$tmp/$ASSET" "$BIN.new"
@@ -245,7 +245,8 @@ umask 022
 if [ "$SERVICE" = y ]; then
 	if [ "$INIT" = procd ]; then
 		service_file ours.init dist/openwrt
-		sed -e "s|^PROG=.*|PROG=$BIN|" -e "s|^CONF=.*|CONF=$CONF|" "$tmp/ours.init" >/etc/init.d/ours
+		sed -e "s|^PROG=.*|PROG=$BIN|" -e "s|^CONF=.*|CONF=$CONF|" "$tmp/ours.init" >"$tmp/service"
+		replace_service /etc/init.d/ours
 		chmod 755 /etc/init.d/ours
 		/etc/init.d/ours enable
 		/etc/init.d/ours restart
@@ -261,7 +262,8 @@ if [ "$SERVICE" = y ]; then
 		fi
 		sed -e "s|/usr/local/bin/ours|$BIN|g" -e "s|/etc/ours/config.yaml|$CONF|g" \
 			-e "s|^ReadWritePaths=/etc/ours\$|ReadWritePaths=$CONFDIR|" \
-			"$tmp/ours.service" >/etc/systemd/system/ours.service
+			"$tmp/ours.service" >"$tmp/service"
+		replace_service /etc/systemd/system/ours.service
 		systemctl daemon-reload
 		systemctl enable ours
 		systemctl restart ours || die "installed, but the service does not start: see journalctl -u ours"
@@ -292,15 +294,29 @@ service_stays() {
 	[ "$(service_pid)" = "$pid" ]
 }
 
+# replace_service FILE: puts $tmp/service in the place of FILE. What the user wrote into the old
+# one, a password perhaps, may be nowhere else, so one that differs is kept, for root only; not
+# beside it, where it could be taken for a service.
+replace_service() {
+	if [ -e "$1" ] && ! cmp -s "$tmp/service" "$1"; then
+		old=$(mktemp "$CONFDIR/${1##*/}.old.XXXXXX")
+		cat "$1" >"$old"
+		echo "Kept the previous $1 as $old"
+	fi
+	cat "$tmp/service" >"$1"
+}
+
 # own_variables: says that the service file, which an update writes anew, gives the service
 # variables of the user's own, when it does.
 own_variables() {
 	if [ "$INIT" = procd ]; then
-		file=/etc/init.d/ours var='procd_[a-z]*_param[[:space:]]*env[[:space:]]' keep="$CONFDIR/env (NAME=value lines)"
+		var="^[^#]*procd_[a-z]*_param.*[[:space:]\"'/]env[[:space:]\"']"
+		file=/etc/init.d/ours keep="$CONFDIR/env (NAME=value lines)"
 	else
-		file=/etc/systemd/system/ours.service var='[A-Za-z]*Environment[A-Za-z]*=' keep="a drop-in (systemctl edit ours)"
+		var='^[[:space:]]*[A-Za-z]*Environment[A-Za-z]*[[:space:]]*='
+		file=/etc/systemd/system/ours.service keep="a drop-in (systemctl edit ours)"
 	fi
-	grep -q "^[[:space:]]*$var" "$file" 2>/dev/null || return 1
+	grep -q "$var" "$file" 2>/dev/null || return 1
 	echo "$file sets variables for the service, and the update writes it anew: move them to $keep"
 }
 
