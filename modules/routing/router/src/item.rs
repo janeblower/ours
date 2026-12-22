@@ -294,6 +294,14 @@ impl Item {
             if suffixes.iter().any(String::is_empty) {
                 return Err("domain_suffix: empty item is not allowed".to_string());
             }
+            // The name a connection is matched by is in lower case; `Example.com` would never match.
+            let lower = |values: &[String]| -> Vec<String> {
+                values
+                    .iter()
+                    .map(|value| value.to_ascii_lowercase())
+                    .collect()
+            };
+            let (domains, suffixes) = (&lower(domains)[..], &lower(suffixes)[..]);
             let mut description = Vec::new();
             if !domains.is_empty() {
                 description.push(list("domain", domains, true));
@@ -370,6 +378,11 @@ impl Item {
     condition!(
         "rule-domain",
         fn domain_keyword(keywords: &[String]) -> Result<Item, String> {
+            let keywords: Vec<String> = keywords
+                .iter()
+                .map(|keyword| keyword.to_ascii_lowercase())
+                .collect();
+            let keywords = &keywords[..];
             let automaton =
                 AhoCorasick::new(keywords).map_err(|error| format!("domain_keyword: {error}"))?;
             Ok(Item {

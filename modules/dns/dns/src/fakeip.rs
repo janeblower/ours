@@ -529,7 +529,8 @@ impl Transport {
         if (!v6 && !self.v4) || (v6 && !self.v6) {
             return Ok(response::status(query, crate::message::RCODE_SUCCESS));
         }
-        let domain = question.name.domain();
+        // One address per name, whatever case a resolver asks it in.
+        let domain = question.name.to_ascii_lowercase().domain();
         if domain.len() > 255 {
             return Err("domain name too long for fakeip".to_string());
         }
@@ -593,6 +594,25 @@ mod tests {
             };
             assert!(error.starts_with(field), "{error}");
         }
+    }
+
+    #[test]
+    fn a_name_gets_one_address_in_any_case() {
+        let options = FakeIPDNSServerOptions {
+            inet4_range: Some(Prefix(
+                ours_codec::types::IpPrefix::parse("198.18.0.0/15").unwrap(),
+            )),
+            inet6_range: None,
+        };
+        let transport = Transport::new("fake", &options).unwrap();
+        let ask = |name: &str| {
+            let query = Message::query(crate::Question::new(
+                crate::Name::parse(name).unwrap(),
+                crate::message::TYPE_A,
+            ));
+            transport.answer(&query).unwrap().addresses()
+        };
+        assert_eq!(ask("a.example"), ask("A.Example"));
     }
 
     #[test]

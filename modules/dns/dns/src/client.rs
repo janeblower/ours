@@ -389,8 +389,12 @@ impl Client {
                 .or(self.client_subnet)
                 .or_else(|| Subnet::of(message))
         };
+        // One cache entry for every case of a name: resolvers vary it (0x20) on purpose.
         Key {
-            question: question.clone(),
+            question: Question {
+                name: question.name.to_ascii_lowercase(),
+                ..question.clone()
+            },
             server: server.id,
             subnet,
             environment: server.environment(),
@@ -524,6 +528,8 @@ impl Client {
                         None => log_response(id, "optimistic", &response, None),
                     }
                     response.id = message.id;
+                    in_case_of(&mut response, &question);
+                    fit_edns(&mut response, &request);
                     if let Some(cached) = cached {
                         cached.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -613,26 +619,7 @@ impl Client {
             );
         }
         response.id = message_id;
-        if let Some(answered) = response.edns() {
-            let (size, dnssec_ok, version) = (
-                answered.udp_size(),
-                answered.dnssec_ok(),
-                answered.edns_version(),
-            );
-            let asked = request.edns().map(Record::edns_version);
-            if asked.is_none_or(|asked| asked < version) {
-                response
-                    .additionals
-                    .retain(|record| record.rtype != TYPE_OPT);
-                if asked.is_some() {
-                    let mut opt = Record::opt(size);
-                    if dnssec_ok {
-                        opt.ttl |= 0x8000;
-                    }
-                    response.additionals.push(opt);
-                }
-            }
-        }
+        fit_edns(&mut response, request);
         log_response(id, "exchanged", &response, Some(ttl));
         Ok(response)
     }
@@ -798,6 +785,44 @@ impl Client {
         match response.rcode() {
             RCODE_SUCCESS => Ok(response.addresses()),
             rcode => Err(Error::Rcode(rcode)),
+        }
+    }
+}
+
+/// `response` with no OPT record of a later EDNS version than `request` asked in, and none at
+/// all for a request without one. The cache keeps the upstream's, which another asker may fit.
+fn fit_edns(response: &mut Message, request: &Message) {
+    if let Some(answered) = response.edns() {
+        let (size, dnssec_ok, version) = (
+            answered.udp_size(),
+            answered.dnssec_ok(),
+            answered.edns_version(),
+        );
+        let asked = request.edns().map(Record::edns_version);
+        if asked.is_none_or(|asked| asked < version) {
+            response
+                .additionals
+                .retain(|record| record.rtype != TYPE_OPT);
+            if asked.is_some() {
+                let mut opt = Record::opt(size);
+                if dnssec_ok {
+                    opt.ttl |= 0x8000;
+                }
+                response.additionals.push(opt);
+            }
+        }
+    }
+}
+
+/// `response`, cached for a question in another case, with the name as `question` writes it:
+/// a resolver that varies the case checks it comes back.
+fn in_case_of(response: &mut Message, question: &Question) {
+    let records = (response.answers.iter_mut()).chain(response.authorities.iter_mut());
+    for name in (response.questions.iter_mut().map(|asked| &mut asked.name))
+        .chain(records.map(|record| &mut record.name))
+    {
+        if name.eq_ignore_case(&question.name) {
+            *name = question.name.clone();
         }
     }
 }
@@ -981,6 +1006,9 @@ pub fn remove_client_subnet(message: &Message) -> Message {
 }
 
 /// The TTL to keep a response for: of a negative answer its SOA's, else the smallest record's.
+/// How long a negative answer is kept at most: the three hours RFC 2308 suggests.
+const MAX_NEGATIVE_TTL: u32 = 3 * 60 * 60;
+
 fn time_to_live(response: &Message) -> u32 {
     if response.answers.is_empty() {
         let soa = response
@@ -993,7 +1021,8 @@ fn time_to_live(response: &Message) -> u32 {
                     .try_into()
                     .expect("four bytes"),
             );
-            return soa.ttl.min(minimum);
+            // RFC 2308 §5: a negative answer is not held for days on a server's say.
+            return soa.ttl.min(minimum).min(MAX_NEGATIVE_TTL);
         }
     }
     let mut ttl = 0;
@@ -1152,6 +1181,23 @@ fn log_response(id: usize, what: &str, response: &Message, ttl: Option<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_negative_answer_is_kept_three_hours_at_most() {
+        let mut soa = vec![0; 20];
+        soa[16..].copy_from_slice(&86_400u32.to_be_bytes());
+        let response = Message {
+            authorities: vec![Record {
+                name: crate::message::Name::root(),
+                rtype: crate::message::TYPE_SOA,
+                class: 1,
+                ttl: 86_400,
+                data: soa,
+            }],
+            ..Message::default()
+        };
+        assert_eq!(time_to_live(&response), MAX_NEGATIVE_TTL);
+    }
 
     #[test]
     fn client_subnets_pack_as_miekg_packs_them() {

@@ -273,6 +273,11 @@ const MAX_WAITING: usize = 4096;
 const RESEND: std::time::Duration = std::time::Duration::from_secs(1);
 #[cfg(feature = "udp")]
 const RESENDS: u8 = 3;
+/// How many queries in a row may go unanswered after every resend before the socket is
+/// dropped: a path that lost its way without an ICMP error (an expired NAT or proxy session)
+/// would otherwise keep it forever.
+#[cfg(feature = "udp")]
+const SILENT: u8 = 3;
 
 /// A query sent, and where its answer goes.
 #[cfg(feature = "udp")]
@@ -305,6 +310,7 @@ async fn serve(mut socket: PacketSocket, mut queue: mpsc::UnboundedReceiver<Pend
     let mut waiting: HashMap<u16, Waiting> = HashMap::new();
     let mut resend = tokio::time::interval(RESEND / 2);
     resend.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut silent = 0;
     let failure = 'serve: loop {
         tokio::select! {
             pending = queue.recv() => {
@@ -343,6 +349,16 @@ async fn serve(mut socket: PacketSocket, mut queue: mpsc::UnboundedReceiver<Pend
                     }
                     (waiting.sent, waiting.resent) = (now, waiting.resent + 1);
                 }
+                for waiting in waiting
+                    .values_mut()
+                    .filter(|waiting| waiting.resent == RESENDS && now >= waiting.sent + RESEND)
+                {
+                    waiting.resent += 1;
+                    silent += 1;
+                }
+                if silent >= SILENT {
+                    break format!("no answer to {SILENT} queries in a row");
+                }
             }
             received = socket.recv() => {
                 let data = match received {
@@ -354,6 +370,7 @@ async fn serve(mut socket: PacketSocket, mut queue: mpsc::UnboundedReceiver<Pend
                         if waiting.get(&response.id).is_some_and(|waiting| answers(waiting.question.as_ref(), &response))
                             && let Some(waiting) = waiting.remove(&response.id)
                         {
+                            silent = 0;
                             let _ = waiting.answer.send(Ok(response));
                         } else {
                             debug!("discarded UDP response to no waiting query");

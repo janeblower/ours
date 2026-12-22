@@ -24,6 +24,7 @@ All fields of v1.14.4's `option/rule.go` are decoded; the refusal comes when the
 | `user`, `user_id`, `process_*` | present (Linux, through `inet_diag`/procfs) | `modules/routing/rule-process` | — |
 | `dns_server_address`, `dns_search_domain` (also in `dns.rules`) | **no**: ``unknown field`` | — (not decoded) | missing |
 | `source_mac_address`, `source_hostname` | present (neighbours and DHCP leases) | `router/src/item.rs` | — |
+| `domain`, `domain_suffix`, `domain_keyword` written with capitals | **different**: lowercased when the rule is built, so `Example.com` matches `www.example.com`; in sing-box such an entry never matches (the name is compared in lower case) | `router/src/item.rs` (`domain`, `domain_keyword`) | — (a dead rule is a typo, not a choice) |
 
 ## Actions
 

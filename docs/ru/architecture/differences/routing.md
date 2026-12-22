@@ -24,6 +24,7 @@ rule-set'ы — `rule_set.rs`, `remote.rs`; процессные условия 
 | `user`, `user_id`, `process_*` | есть (Linux, через `inet_diag`/procfs) | `modules/routing/rule-process` | — |
 | `dns_server_address`, `dns_search_domain` (и в `dns.rules`) | **нет**: ``unknown field`` | — (не декодируются) | не доделано |
 | `source_mac_address`, `source_hostname` | есть (соседи и аренда DHCP) | `router/src/item.rs` | — |
+| `domain`, `domain_suffix`, `domain_keyword` с заглавными буквами | **иначе**: приводятся к нижнему регистру при сборке правила, `Example.com` совпадает с `www.example.com`; в sing-box такая запись не совпадает никогда (имя сравнивается в нижнем регистре) | `router/src/item.rs` (`domain`, `domain_keyword`) | — (мёртвое правило — опечатка, а не выбор) |
 
 ## Действия
 
