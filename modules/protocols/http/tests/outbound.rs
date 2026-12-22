@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use ours_api::{Metadata, Network, Outbound, unavailable};
 use ours_codec::types::Listable;
+use ours_testkit::transport::echo_server;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -169,28 +170,6 @@ fn reject(status: u16, challenge: bool) -> Vec<u8> {
 
 trait Streamish: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> Streamish for T {}
-
-/// Echoes every connection.
-async fn echo_server() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    ours_api::task::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                return;
-            };
-            ours_api::task::spawn(async move {
-                let mut buffer = vec![0u8; 65536];
-                while let Ok(read) = stream.read(&mut buffer).await {
-                    if read == 0 || stream.write_all(&buffer[..read]).await.is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-    });
-    address
-}
 
 /// A configuration as the runtime takes it: loaded with the TLS block's decoder.
 fn native(text: &str) -> ours_api::config::Config {

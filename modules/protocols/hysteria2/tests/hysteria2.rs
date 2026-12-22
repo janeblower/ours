@@ -2,7 +2,7 @@
 //! client instance whose outbound reaches it over QUIC, for TCP and UDP, with obfuscation, an
 //! agreed rate and a wrong password refused.
 
-use ours_testkit::transport::{echo_server, round_trip};
+use ours_testkit::transport::{echo_server, round_trip, udp_echo};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use ours_api::Module;
 use ours_api::{Metadata, Network, Stream};
 use ours_kernel::{Instance, Modules, Runtime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream};
 
 static REGISTRY_LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
@@ -245,15 +245,7 @@ async fn a_wrong_password_gets_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_gets_through() {
-    let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = target.local_addr().unwrap();
-    ours_api::task::spawn(async move {
-        let mut buf = [0u8; 65536];
-        loop {
-            let (read, from) = target.recv_from(&mut buf).await.unwrap();
-            target.send_to(&buf[..read], from).await.unwrap();
-        }
-    });
+    let address = udp_echo().await;
     let pair = pair("password", "").await;
     let options = native(&format!(
         r#"{{"outbounds": {{"proxy": {{"hysteria2": {{"server": "127.0.0.1:{}", "password": "password", "tls": {{"sni": "example.com", "insecure": true}}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#,
