@@ -362,6 +362,34 @@ fn shadowtls_v2_takes_no_ticket_for_data() {
     }
 }
 
+/// The end of a record the handshake ended in is waited for no longer than the handshake.
+#[test]
+fn shadowtls_v2_gives_up_on_a_record_cut_short() {
+    let (entry, site) = (ours_testkit::free_port(), ours_testkit::free_port());
+    let (outbound, server) = listener();
+    let limit = "        handshake_timeout: 2s\n";
+    let config = shadowtls_v2(entry, server, site, false, limit, "");
+    let running = run("shadowtls-v2-cut", &config, 3);
+    let mut stream = local(entry);
+    let (mut client, mut site) = (outbound.accept().unwrap().0, local(site));
+    site.write_all(&turn(&mut client)).unwrap();
+    let flight = turn(&mut site);
+    client.write_all(&flight[..flight.len() - 100]).unwrap();
+    let sent = Instant::now();
+    turn(&mut client);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let read = stream.read(&mut [0u8; 1]);
+    let took = sent.elapsed();
+    let silent = matches!(&read, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock);
+    assert!(
+        !silent && took > Duration::from_secs(1),
+        "{read:?} after {took:?}\n{}",
+        running.log.lock().unwrap().join("\n")
+    );
+}
+
 /// A ShadowTLS v2 client is known by what it had read when its handshake ended, though the
 /// handshake server sent more by the time of its first data, or the network cut that short.
 #[test]

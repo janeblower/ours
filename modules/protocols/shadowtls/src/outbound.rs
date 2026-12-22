@@ -4,6 +4,7 @@
 use ours_config::dial::DialerContext;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::options::ShadowTLSOutboundOptions;
 use ours_api::tls::{TlsClient, connect_inner};
@@ -14,11 +15,15 @@ use crate::Io;
 use crate::frame::{invalid, sign_client_hello};
 use crate::v3::{HandshakeStream, VerifiedStream, chains};
 
+/// `C.TCPTimeout`: the TLS handshake timeout when the options set none.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+
 pub struct ShadowTlsOutbound {
     tag: String,
     dialer: Arc<dyn ours_api::dial::Dialer>,
     server: Destination,
     tls: Arc<dyn TlsClient>,
+    handshake_timeout: Duration,
     version: i64,
     password: String,
 }
@@ -74,6 +79,10 @@ pub fn build(
         dialer: cx.dialer(tag, blocks)?,
         server: destination,
         tls: client,
+        handshake_timeout: tls
+            .handshake_timeout
+            .positive()
+            .unwrap_or(HANDSHAKE_TIMEOUT),
         version,
         password: options.password.clone(),
     }))
@@ -85,9 +94,17 @@ impl ShadowTlsOutbound {
         let conn = crate::into_io(self.dialer.stream(&to_server).await?);
         match self.version {
             1 => connect_inner(&*self.tls, conn).await,
-            2 => Ok(Box::new(
-                crate::v2::connect(&*self.tls, conn, &self.password).await?,
-            )),
+            2 => {
+                // The TLS client's own limit does not cover the end of a record read after it.
+                let connecting = crate::v2::connect(&*self.tls, conn, &self.password);
+                match tokio::time::timeout(self.handshake_timeout, connecting).await {
+                    Ok(stream) => Ok(Box::new(stream?)),
+                    Err(_) => Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "TLS handshake: timed out",
+                    )),
+                }
+            }
             _ => {
                 let handshake =
                     connect_inner(&*self.tls, HandshakeStream::new(conn, &self.password))
