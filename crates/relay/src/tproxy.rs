@@ -77,13 +77,7 @@ pub async fn receive(
         if tproxy::is_own_listener(destination, port, &options) {
             continue;
         }
-        let reply = || {
-            Box::new(Replies {
-                batching: false,
-                sockets: HashMap::new(),
-                options: options.clone(),
-            }) as Box<dyn ReplySender>
-        };
+        let reply = || Box::new(Replies::new(options.clone())) as Box<dyn ReplySender>;
         if let Some(flow) = nat.push(source, destination.into(), packet, reply) {
             let metadata = Metadata::new(
                 Arc::clone(&tag),
@@ -113,28 +107,45 @@ pub async fn receive(
     }
 }
 
-/// The reply sockets of one flow, one per remote address it has heard from.
+/// Reply sockets one flow keeps at most: a flow that hears from many addresses, as a DHT node
+/// does, would otherwise hold a descriptor for each and walk them all on every send.
+const MAX_REPLY_SOCKETS: usize = 64;
+
+/// The reply sockets of one flow, one per remote address it has heard from lately; the one
+/// used longest ago goes, with any replies it still held, to make room for a new one.
 struct Replies {
     batching: bool,
-    sockets: HashMap<SocketAddr, (UdpSocket, ours_net_sys::batch::Sender)>,
+    sockets: HashMap<SocketAddr, (UdpSocket, ours_net_sys::batch::Sender, u64)>,
+    used: u64,
     options: SocketOptions,
+}
+
+impl Replies {
+    fn new(options: SocketOptions) -> Replies {
+        Replies {
+            batching: false,
+            sockets: HashMap::new(),
+            used: 0,
+            options,
+        }
+    }
 }
 
 impl ReplySender for Replies {
     fn enable_batching(&mut self) {
         self.batching = true;
-        for (_, sender) in self.sockets.values_mut() {
+        for (_, sender, _) in self.sockets.values_mut() {
             sender.enable_batching();
         }
     }
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
-        for (socket, sender) in self.sockets.values_mut() {
+        for (socket, sender, _) in self.sockets.values_mut() {
             std::task::ready!(sender.poll_ready(socket, cx))?;
         }
         std::task::Poll::Ready(Ok(()))
     }
     fn poll_flush(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
-        for (socket, sender) in self.sockets.values_mut() {
+        for (socket, sender, _) in self.sockets.values_mut() {
             std::task::ready!(sender.poll_flush(socket, cx))?;
         }
         std::task::Poll::Ready(Ok(()))
@@ -151,6 +162,17 @@ impl ReplySender for Replies {
                 "reply from a domain",
             ));
         };
+        if self.sockets.len() >= MAX_REPLY_SOCKETS
+            && !self.sockets.contains_key(from)
+            && let Some(oldest) = self
+                .sockets
+                .iter()
+                .min_by_key(|(_, (_, _, used))| *used)
+                .map(|(address, _)| *address)
+        {
+            self.sockets.remove(&oldest);
+        }
+        self.used += 1;
         let socket = match self.sockets.entry(*from) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert((
@@ -160,12 +182,48 @@ impl ReplySender for Replies {
                 } else {
                     Default::default()
                 },
+                0,
             )),
         };
+        socket.2 = self.used;
         if self.batching {
             socket.1.send(&socket.0, packet, to)
         } else {
             ours_net_sys::udp::send_one(&socket.0, &packet, to)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flow that hears from more addresses than it keeps sockets for keeps the latest.
+    #[tokio::test]
+    async fn a_flow_keeps_reply_sockets_for_its_latest_addresses() {
+        let mut replies = Replies::new(SocketOptions::default());
+        let to: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let from = |n: usize| SocketAddr::from(([127, 0, 0, 2], 20_000 + n as u16));
+        let packet = || {
+            let mut packet = ours_bufpool::Buf::new(1, 0);
+            packet.extend_from_slice(b"x").unwrap();
+            packet
+        };
+        let first = replies.send_reply(packet(), &Destination::Socket(from(0)), to);
+        let denied = first
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
+        if !ours_testkit::skip_unless("net_admin", !denied) {
+            return;
+        }
+        first.unwrap();
+        for n in 1..MAX_REPLY_SOCKETS + 8 {
+            replies
+                .send_reply(packet(), &Destination::Socket(from(n)), to)
+                .unwrap();
+        }
+        assert_eq!(replies.sockets.len(), MAX_REPLY_SOCKETS);
+        assert!(replies.sockets.contains_key(&from(MAX_REPLY_SOCKETS + 7)));
+        assert!(!replies.sockets.contains_key(&from(0)));
     }
 }
