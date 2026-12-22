@@ -21,6 +21,7 @@ tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
+ours-ktls-sys.workspace = true
 ours-mod-tls.workspace = true
 ours-testkit.workspace = true
 ours-tls-options.workspace = true
