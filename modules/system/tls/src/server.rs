@@ -112,7 +112,10 @@ impl Server {
         }
         match &self.mode {
             Mode::Rustls(config) => {
-                let accepting = rustls_accept(config.load_full(), stream);
+                // The connection stays with rustls: its secrets are not wanted.
+                let mut config = ServerConfig::clone(&config.load());
+                config.key_log = Arc::new(rustls::NoKeyLog);
+                let accepting = rustls_accept(Arc::new(config), stream);
                 match tokio::time::timeout(self.handshake_timeout, accepting).await {
                     Ok(result) => result
                         .map(|stream| ServerStream::Rustls(Box::new(stream)))
@@ -783,5 +786,35 @@ impl ResolvesServerCert for SelfSigned {
         }
         issued.insert(name, (Arc::clone(&key), generated.expires));
         Some(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ours_tls_options::{InboundTLSOptions, OutboundTLSOptions};
+
+    use super::*;
+    use crate::{Certificates, Client};
+
+    /// A handshake whose connection stays with rustls leaves no traffic secret behind.
+    #[tokio::test]
+    async fn a_connection_left_to_rustls_logs_no_secrets() {
+        let server = Server::new(&InboundTLSOptions {
+            insecure: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let options = OutboundTLSOptions {
+            insecure: true,
+            server_name: "example.com".to_string(),
+            ..Default::default()
+        };
+        let client = Client::new(&options, "", &Certificates::new(None).unwrap()).unwrap();
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let (served, connected) = tokio::join!(server.accept(far), client.connect(near));
+        served.unwrap();
+        connected.unwrap();
+        assert_eq!(server.secrets.waiting(), 0, "server");
+        assert_eq!(client.logged_secrets(), 0, "client");
     }
 }
