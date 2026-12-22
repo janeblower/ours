@@ -47,6 +47,22 @@ pub fn poll_drain<W: AsyncWrite + Unpin + ?Sized>(
     Poll::Ready(Ok(()))
 }
 
+/// [`poll_drain`] for a queue that is added to while it drains: what was sent is let go of once
+/// it is half of `buf`, so the queue stays bounded and the moves cost less than the sends did.
+pub fn poll_drain_queue<W: AsyncWrite + Unpin + ?Sized>(
+    io: &mut W,
+    cx: &mut Context<'_>,
+    buf: &mut Vec<u8>,
+    at: &mut usize,
+) -> Poll<io::Result<()>> {
+    let drained = poll_drain(io, cx, buf, at);
+    if *at >= buf.len() - *at {
+        buf.drain(..*at);
+        *at = 0;
+    }
+    drained
+}
+
 pub use ours_net_sys::splice::Side;
 
 pub use ours_net_sys::ReadInto;
@@ -359,7 +375,7 @@ pub struct Framed<S, C> {
 impl<S: AsyncRead + AsyncWrite + Unpin, C: PacketCodec> Framed<S, C> {
     /// Queued up to this, packets wait for a flush to go out together.
     const BATCH: usize = 64 * 1024;
-    /// Queued beyond this, sending waits; a packet that does not fit even so is dropped.
+    /// Held beyond this, sending waits; a packet that does not fit even so is dropped.
     const QUEUE_SOFT: usize = 256 * 1024;
     const QUEUE_HARD: usize = 1024 * 1024;
     const READ_CHUNK: usize = 64 * 1024;
@@ -401,7 +417,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin, C: PacketCodec> Framed<S, C> {
     }
 
     fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        ready!(poll_drain(
+        ready!(poll_drain_queue(
             &mut self.stream,
             cx,
             &mut self.out,
@@ -470,7 +486,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send, C: PacketCodec> PacketConn for Fr
         {
             return Poll::Ready(Err(error));
         }
-        if self.out.len() - self.out_at < Self::QUEUE_SOFT {
+        if self.out.len() < Self::QUEUE_SOFT {
             Poll::Ready(Ok(()))
         } else {
             Poll::Pending
@@ -482,7 +498,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send, C: PacketCodec> PacketConn for Fr
     }
 
     fn send(&mut self, packet: Buf, destination: &Destination) -> io::Result<()> {
-        if self.out.len() - self.out_at + packet.len() > Self::QUEUE_HARD {
+        if self.out.len() + packet.len() > Self::QUEUE_HARD {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         self.codec.encode(&packet, destination, &mut self.out)
@@ -574,7 +590,7 @@ mod tests {
         assert!(prefixed.prefix.is_empty());
     }
 
-    /// Each packet after a byte of its length.
+    /// Reads each packet after a byte of its length, writes them as they are.
     struct Lengths;
 
     impl PacketCodec for Lengths {
@@ -589,8 +605,38 @@ mod tests {
             }))
         }
 
-        fn encode(&mut self, _: &[u8], _: &Destination, _: &mut Vec<u8>) -> io::Result<()> {
-            unreachable!("the test only receives")
+        fn encode(&mut self, data: &[u8], _: &Destination, out: &mut Vec<u8>) -> io::Result<()> {
+            out.extend_from_slice(data);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_saturated_packet_flow_lets_go_of_what_it_sent() {
+        let (near, mut far) = tokio::io::duplex(8 * 1024);
+        let mut flow = Framed::new(near, Lengths, Vec::new());
+        let to = Destination::Domain("example.com".into(), 53);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut wire = [0; 8 * 1024];
+        let (mut sent, mut received) = (0u32, 0u32);
+        while received < 8 * 1024 * 1024 {
+            while flow.poll_send_ready(&mut cx).is_ready() {
+                let mut packet = packet_buf(1024);
+                for _ in 0..256 {
+                    packet.extend_from_slice(&sent.to_be_bytes()).unwrap();
+                    sent += 4;
+                }
+                flow.send(packet, &to).unwrap();
+            }
+            let held = flow.out.capacity();
+            assert!(held <= 1024 * 1024, "{held} bytes held after {received}");
+            far.read_exact(&mut wire).await.unwrap();
+            for word in wire.as_chunks().0 {
+                assert_eq!(u32::from_be_bytes(*word), received);
+                received += 4;
+            }
+            // Each round has the task's whole budget, or the pipe stops taking the packets.
+            tokio::task::yield_now().await;
         }
     }
 
