@@ -145,7 +145,6 @@ pub fn build(
     let multi = !users.is_empty();
     let injected = Sessions::new(UDP_SESSION_TIMEOUT, method.udp_block(method.client_psk()));
     let address = listen.address()?;
-    let networks = options.network.build();
     let udp_timeout = listen.udp_timeout();
     Ok(Arc::new(ShadowsocksInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
@@ -156,8 +155,8 @@ pub fn build(
         method,
         users: Arc::new(ArcSwap::from_pointee(users)),
         multi,
-        tcp: networks.contains(&"tcp"),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp"),
+        udp: options.network.supports("udp"),
         udp_timeout: udp_timeout.map_or(UDP_TIMEOUT, Duration::from_nanos),
         replay: Arc::new(ReplayFilter::new()),
         injected: Arc::new(injected),

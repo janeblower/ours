@@ -73,7 +73,6 @@ pub fn build(
     // The connection to the server is the dialer's: its `detour`, `netns`, bind addresses and
     // `override_*` mean here what they mean for a direct outbound.
     let dialer = cx.dialer(tag, blocks)?;
-    let networks = options.network.build();
     Ok(Arc::new(SocksOutbound {
         tag: tag.to_string(),
         dialer,
@@ -81,8 +80,8 @@ pub fn build(
         version,
         username: options.username.clone(),
         password: options.password.clone(),
-        tcp: networks.contains(&"tcp"),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp"),
+        udp: options.network.supports("udp"),
         uot,
     }))
 }

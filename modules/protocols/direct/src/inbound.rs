@@ -47,14 +47,13 @@ pub fn build(
 ) -> Result<Arc<dyn Inbound>, String> {
     let listen = &options.listen;
     let address = listen.address()?;
-    let networks = options.network.build();
     let udp_timeout = listen.udp_timeout();
     Ok(Arc::new(DirectInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),
         listen: SocketAddr::new(address, listen.listen_port),
-        tcp: networks.contains(&"tcp"),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp"),
+        udp: options.network.supports("udp"),
         udp_timeout: udp_timeout.map_or(UDP_TIMEOUT, Duration::from_nanos),
         socket: SocketOptions {
             bind_interface: Some(listen.listener.bind_interface.clone())

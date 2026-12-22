@@ -80,7 +80,6 @@ pub fn build(
     // The connection to the server is the dialer's: `detour`, `netns`, bind addresses and
     // `domain_resolver` mean here what they mean for a direct outbound.
     let dialer = cx.dialer(tag, blocks)?;
-    let networks = options.network.build();
     let outbound = Arc::new(TrojanOutbound {
         tag: tag.to_string(),
         dialer,
@@ -88,15 +87,15 @@ pub fn build(
         server: destination,
         key: key(&options.password),
         tls,
-        tcp: networks.contains(&"tcp") || multiplex.is_some(),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp") || multiplex.is_some(),
+        udp: options.network.supports("udp"),
     });
     match multiplex {
         #[cfg(feature = "mux")]
         Some(client) => client.0.wrap(
             outbound,
-            networks.contains(&"tcp"),
-            networks.contains(&"udp"),
+            options.network.supports("tcp"),
+            options.network.supports("udp"),
         ),
         _ => Ok(outbound),
     }

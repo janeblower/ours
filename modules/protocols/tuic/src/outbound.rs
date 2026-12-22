@@ -98,7 +98,6 @@ pub fn build(
         true => quic.client_early(tls_options, &server.server, &[])?,
         false => quic.client(tls_options, &server.server, &[])?,
     };
-    let networks = options.network.build();
     Ok(Arc::new(TUICOutbound {
         tag: tag.to_string(),
         dialer: cx.dialer(tag, blocks)?,
@@ -115,8 +114,8 @@ pub fn build(
         relay,
         zero_rtt: options.zero_rtt_handshake,
         heartbeat: options.heartbeat.positive().unwrap_or(HEARTBEAT),
-        tcp: networks.contains(&"tcp"),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp"),
+        udp: options.network.supports("udp"),
         sessions: Pool::per_thread(HANDSHAKE_TIMEOUT),
     }))
 }

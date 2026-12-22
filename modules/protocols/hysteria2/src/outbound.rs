@@ -132,7 +132,6 @@ pub fn build(
             (Tls::Chrome { ipv4, ipv6 }, tls.server_name().to_string())
         }
     };
-    let networks = options.network.build();
     let duration = |value: &ours_codec::types::Duration| {
         u64::try_from(value.as_nanos())
             .map(Duration::from_nanos)
@@ -151,8 +150,8 @@ pub fn build(
         password: options.password.clone(),
         send_bps: crate::bps("up_mbps", options.up_mbps)?,
         receive_bps: crate::bps("down_mbps", options.down_mbps)?,
-        tcp: networks.contains(&"tcp"),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp"),
+        udp: options.network.supports("udp"),
         sessions: Pool::per_thread(HANDSHAKE_TIMEOUT),
     }))
 }
