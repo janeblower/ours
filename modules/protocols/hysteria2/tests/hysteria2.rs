@@ -890,3 +890,66 @@ async fn a_silent_stream_does_not_hold_the_next_ones() {
     connection.close(0u32.into(), b"");
     instance.close(&runtime).await;
 }
+
+/// A server that completes QUIC but answers the authentication with something that is not
+/// HTTP/3 gets its connection closed, not kept alive by the client's tasks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_authentication_closes_the_connection() {
+    use quinn::crypto::rustls::QuicServerConfig;
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    #[allow(deprecated, reason = "a test needs no post-quantum group")]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from_pem_slice(text("server.pem").as_bytes()).unwrap()],
+            PrivateKeyDer::from_pem_slice(text("server.key").as_bytes()).unwrap(),
+        )
+        .unwrap();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    let config =
+        quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls).unwrap()));
+    let server = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let closed = tokio::spawn(async move {
+        let connection = server.accept().await.unwrap().await.unwrap();
+        let (mut send, _receive) = connection.accept_bi().await.unwrap();
+        send.write_all(b"\xff\xff\xff\xff not http/3")
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), connection.closed()).await
+    });
+    let client = format!(
+        r#"{{"outbounds": {{"proxy": {{"hysteria2": {{"server": "127.0.0.1:{port}",
+            "password": "password", "up_mbps": 100, "down_mbps": 100,
+            "disable_chrome_parrot": true, "tls": {{"sni": "example.com", "insecure": true}}}}}}}},
+            "route": {{"final": {{"outbound": "proxy"}}}}}}"#
+    );
+    let client = Instance::new(&native(&client), &REGISTRY).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (user, accepted) = tokio::join!(
+        TcpStream::connect(listener.local_addr().unwrap()),
+        listener.accept()
+    );
+    let (accepted, source) = accepted.unwrap();
+    let metadata = Metadata::new(
+        "test".into(),
+        "test",
+        Network::Tcp,
+        source,
+        "127.0.0.1:9".parse::<SocketAddr>().unwrap().into(),
+    );
+    client
+        .dispatcher()
+        .route_stream(Stream::Tcp(accepted), metadata);
+    let _user = user.unwrap();
+    assert!(
+        closed.await.unwrap().is_ok(),
+        "the client kept the connection open after its authentication failed"
+    );
+}
