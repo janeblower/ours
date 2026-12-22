@@ -1412,8 +1412,10 @@ mod tests {
         let go = vec![(23, open(&go_secret("SERVER_TRAFFIC_SECRET_0"), 0, go))];
         let go12 = read("flight12.bin");
         let ticket12 = |flight: &[u8]| -> Vec<_> {
+            // Past ChangeCipherSpec the first byte is of a random nonce, not of a message.
             records(flight)
                 .iter()
+                .take_while(|record| record[0] != 20)
                 .filter(|record| record[0] == 22 && record[5] == 4)
                 .map(|record| (22, record[5..].to_vec()))
                 .collect()
