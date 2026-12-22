@@ -104,7 +104,13 @@ jobs:
           OURS_EXPECT: ktls,zerocopy
       # Reads the kernel's global TLS counters, so it runs alone.
       - run: python3 tests/run.py -- cargo test -p ours-mod-http --features unstable-ktls --test inbound -- --ignored --exact the_inbound_honors_kernel_tls_options
-      - run: python3 tests/run.py -- cargo test -p ours-mod-vless --features unstable-ktls --test vless -- --ignored --exact server_ktls_key_update_under_load
+      # kTLS takes new keys only from Linux 6.14; an older runner kernel skips it and says so.
+      - run: |
+          if [ "$(printf '6.14\n%s\n' "$(uname -r)" | sort -V | head -n 1)" = 6.14 ]; then
+            python3 tests/run.py -- cargo test -p ours-mod-vless --features unstable-ktls --test vless -- --ignored --exact server_ktls_key_update_under_load
+          else
+            echo "::notice::server_ktls_key_update_under_load skipped: kernel $(uname -r) has no kTLS rekey (6.14+)"
+          fi
         env:
           OURS_EXPECT: ktls
       - run: python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
