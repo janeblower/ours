@@ -740,19 +740,8 @@ fn hysteria2(proxy: &Value) -> Result<Outbound, String> {
         .number("down_mbps", bandwidth_mbps(&string(proxy, "down")))
         .string("password", &string(proxy, "password"));
     let obfs = string(proxy, "obfs");
-    if !obfs.is_empty() {
-        if obfs != "salamander" && obfs != "gecko" {
-            return Err(format!("unsupported Hysteria 2 obfuscation: {obfs}"));
-        }
-        outbound = outbound.object(
-            "obfs",
-            Some(
-                Object::new()
-                    .string("type", &obfs)
-                    .string("password", &string(proxy, "obfs-password")),
-            ),
-        );
-    }
+    let password = string(proxy, "obfs-password");
+    outbound = outbound.object("obfs", common::hysteria2_obfs(&obfs, &password)?);
     Ok(outbound.tls(Some(quic_tls(proxy))))
 }
 

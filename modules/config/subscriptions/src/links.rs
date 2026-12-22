@@ -622,19 +622,8 @@ fn hysteria2(line: &str) -> Result<(String, Outbound), String> {
         .number("down_mbps", bandwidth_mbps(&query.get(&["down"])))
         .string("password", &password);
     let obfs = query.get(&["obfs"]);
-    if !obfs.is_empty() {
-        if obfs != "salamander" && obfs != "gecko" {
-            return Err(format!("unsupported obfuscation: {obfs}"));
-        }
-        outbound = outbound.object(
-            "obfs",
-            Some(
-                Object::new()
-                    .string("type", &obfs)
-                    .string("password", &query.get(&["obfs-password", "obfs_password"])),
-            ),
-        );
-    }
+    let password = query.get(&["obfs-password", "obfs_password"]);
+    outbound = outbound.object("obfs", common::hysteria2_obfs(&obfs, &password)?);
     Ok((link.fragment, outbound.tls(Some(tls))))
 }
 
