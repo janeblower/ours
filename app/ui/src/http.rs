@@ -527,13 +527,15 @@ mod tests {
 #[cfg(test)]
 mod reading {
     use super::*;
-    use argon2::{Argon2, PasswordHasher};
+    use argon2::{Algorithm, Argon2, Params, PasswordHasher, Version};
     use base64::Engine;
 
     const AUTHORITY: &str = "127.0.0.1:9090";
 
     fn auth() -> Auth {
-        let hash = Argon2::default()
+        // The least cost there is: under emulation a hash of the default one takes seconds.
+        let cost = Params::new(8, 1, 1, None).unwrap();
+        let hash = Argon2::new(Algorithm::Argon2id, Version::V0x13, cost)
             .hash_password_with_salt(b"secret", b"0123456789abcdef")
             .unwrap()
             .to_string();

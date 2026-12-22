@@ -33,6 +33,8 @@ if [ "${OURS_LEFTOVERS_INSIDE:-}" != 1 ]; then
 	exec unshare --user --map-root-user --net --mount --pid --fork --kill-child --mount-proc sh ${OURS_TRACE:+-x} "$0" "$@"
 fi
 
+# An env file in a directory its group may write is refused.
+umask 022
 work=$(mktemp -d)
 pids=""
 proxy=""
