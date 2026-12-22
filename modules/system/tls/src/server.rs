@@ -384,7 +384,9 @@ async fn rebuild(server: Weak<Server>, mut watcher: Watcher) {
             return;
         };
         match build(&server.options, Arc::clone(&server.secrets), &server.clock) {
-            Ok(config) => {
+            Ok(mut config) => {
+                // As with Go, the tickets given out stay good.
+                config.ticketer = Arc::clone(&current.load().ticketer);
                 current.store(Arc::new(config));
                 info!("reloaded TLS certificate");
             }
@@ -1405,6 +1407,46 @@ mod tests {
         assert_eq!(tickets.decrypt(&second).as_deref(), Some(&b"second"[..]));
         tickets.encrypt(b"third").unwrap();
         assert_eq!(lock(&tickets.keys).len(), 2, "the oldest key dropped");
+    }
+
+    /// Tickets given out before the certificate is read again resume after it.
+    #[tokio::test]
+    async fn a_reloaded_certificate_keeps_the_tickets() {
+        let dir = std::env::temp_dir().join(format!("ours-tls-tickets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (certificate, key) = (dir.join("cert.pem"), dir.join("cert.key"));
+        std::fs::copy(format!("{GO}../server.pem"), &certificate).unwrap();
+        std::fs::copy(format!("{GO}../server.key"), &key).unwrap();
+        let server = Server::new(&InboundTLSOptions {
+            certificate_path: certificate.to_string_lossy().into_owned(),
+            key_path: key.to_string_lossy().into_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+        server.watch();
+        let Mode::Rustls(config) = &server.mode else {
+            unreachable!()
+        };
+        let before = config.load_full();
+        let client = client(&[TLS13_AES_128_GCM_SHA256]);
+        drive(&client, &before);
+
+        std::fs::copy(format!("{GO}../server.pem"), &certificate).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while Arc::ptr_eq(&before, &config.load_full()) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the certificate read again");
+        let (resumed, _) = drive(&client, &config.load_full());
+        server.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            resumed.handshake_kind(),
+            Some(rustls::HandshakeKind::Resumed)
+        );
     }
 
     #[test]
