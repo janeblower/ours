@@ -93,13 +93,11 @@ fn closed_after(port: u16, first: &[u8], limit: Duration) -> Option<Duration> {
     }
 }
 
-#[test]
-fn a_silent_or_slow_first_request_is_closed() {
-    let ports: Vec<u16> = (0..9).map(|_| ours_testkit::free_port()).collect();
-    let dir = std::env::temp_dir().join(format!("ours-handshake-{}", std::process::id()));
+/// Runs `ours` on `config` until each of its `inbounds` started.
+fn run(name: &str, config: &str, inbounds: usize) -> Running {
+    let dir = std::env::temp_dir().join(format!("ours-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
-    let (config, inbounds) = inbounds(&ports);
     std::fs::write(&path, config).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_ours"))
         .args(["run", "-c"])
@@ -126,7 +124,7 @@ fn a_silent_or_slow_first_request_is_closed() {
         .iter()
         .filter(|line| line.contains("server started"))
         .count()
-        < inbounds.len()
+        < inbounds
     {
         assert!(
             Instant::now() < deadline,
@@ -135,6 +133,15 @@ fn a_silent_or_slow_first_request_is_closed() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+    running
+}
+
+#[test]
+fn a_silent_or_slow_first_request_is_closed() {
+    let ports: Vec<u16> = (0..9).map(|_| ours_testkit::free_port()).collect();
+    let (config, inbounds) = inbounds(&ports);
+    let running = run("handshake", &config, inbounds.len());
 
     let limit = Duration::from_secs(5);
     let mut failures = Vec::new();
@@ -152,11 +159,73 @@ fn a_silent_or_slow_first_request_is_closed() {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(
         failures.is_empty(),
         "{}\n{}",
         failures.join("\n"),
+        running.log.lock().unwrap().join("\n")
+    );
+}
+
+/// A TLS record that carries no hello a server could name.
+const NAMELESS_HELLO: &[u8] = b"\x16\x03\x01\x00\x04\x01\x00\x00\x00";
+
+/// A handshake server that answers nothing and hands back what it read, until the client closed.
+fn handshake_server(close_at_once: bool) -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut read = vec![0u8; 4096];
+            let length = stream.read(&mut read).unwrap_or(0);
+            read.truncate(length);
+            let _ = send.send(read);
+            if !close_at_once {
+                let mut rest = Vec::new();
+                let _ = stream.read_to_end(&mut rest);
+            }
+        }
+    });
+    (port, receive)
+}
+
+/// A ShadowTLS v2 client that never proves itself is closed when its handshake time runs out,
+/// even after the handshake server it was carried to closed.
+#[test]
+fn shadowtls_v2_closes_a_client_the_handshake_server_left() {
+    let (server, _) = handshake_server(true);
+    let port = ours_testkit::free_port();
+    let config = format!(
+        "inbounds:\n  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{port}\n      version: 2\n      password: secret\n      handshake:\n        server: 127.0.0.1:{server}\n    listener:\n      first_request:\n        timeout: 500ms\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n"
+    );
+    let running = run("shadowtls-v2", &config, 1);
+    let closed = closed_after(port, NAMELESS_HELLO, Duration::from_secs(5));
+    assert!(
+        closed.is_some(),
+        "still open after 5 s\n{}",
+        running.log.lock().unwrap().join("\n")
+    );
+}
+
+/// A ShadowTLS v3 hello that names no server goes to the default handshake server, as anything
+/// else that is not a client's does, instead of being cut off.
+#[test]
+fn shadowtls_v3_gives_a_nameless_hello_to_the_handshake_server() {
+    let (server, received) = handshake_server(false);
+    let port = ours_testkit::free_port();
+    let config = format!(
+        "inbounds:\n  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{port}\n      version: 3\n      users:\n        - name: alice\n          password: secret\n      handshake:\n        server: 127.0.0.1:{server}\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n"
+    );
+    let running = run("shadowtls-v3", &config, 1);
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(NAMELESS_HELLO).unwrap();
+    let got = received.recv_timeout(Duration::from_secs(5));
+    assert_eq!(
+        got.as_deref().ok(),
+        Some(NAMELESS_HELLO),
+        "{}",
         running.log.lock().unwrap().join("\n")
     );
 }

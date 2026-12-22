@@ -36,6 +36,7 @@
 | `detour` UDP-потока | **иначе**: у эталона нет `UDPInjectableInbound`, поток отбрасывается (``inbound detour is not UDP injectable``); у нас его принимают `shadowsocks` и `direct`, остальные — ``this inbound cannot be a UDP detour`` | `Inbound::inject_packet`; `tests/e2e/scenarios/detour` (только ours) | — |
 | `netns` у `tproxy` | **иначе**: каждый сокет ответа UDP (по одному на адрес назначения потока) создаётся отдельным потоком, вошедшим в пространство имён; `auto_nft` с `netns` — ошибка: правила ставятся в пространстве самого процесса | `libs/net-sys/src/tproxy.rs`, `crates/relay/src/tproxy.rs` | — |
 | Пакеты, пришедшие в новый UDP-поток до открытия сессии выхода | **иначе**: ждут в очереди потока (до 256 пакетов и 256 КиБ) и уходят, когда она откроется; эталон (`udpnat2` в sing) может их отбросить | `crates/relay/src/udpnat.rs`; `expect_udp_start` в `tests/e2e/run.sh` (только ours) | — |
+| `shadowtls` v3: ClientHello без имени сервера | **иначе**: уходит на handshake-сервер по умолчанию, как любое соединение не клиента; эталон закрывает его, чего не делает ни один TLS-сервер | `modules/protocols/shadowtls/src/inbound.rs`; `app/ours/tests/handshake.rs` | — |
 
 ## Ответ чужому клиенту на входах с TLS
 
