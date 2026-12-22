@@ -60,6 +60,12 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - `ours check --view` hides every `path` (of a transport or a file) and gRPC `service_name` unless
   `--secrets` is given: a transport's path lets a prober find the server.
 
+### Removed
+
+- The deprecated `session_per_shard` and `share_session` of the `http` and `grpc` transports:
+  a configuration with them no longer loads; `session_mode: per_shard` and
+  `session_mode: shared` say the same.
+
 ### Fixed
 
 - `ours` ends quietly instead of panicking when the reader of its output leaves early
