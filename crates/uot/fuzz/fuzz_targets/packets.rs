@@ -37,7 +37,7 @@ fuzz_target!(|data: &[u8]| {
         let (near, mut far) = tokio::io::duplex(1 << 20);
         far.write_all(data).await.unwrap();
         far.shutdown().await.unwrap();
-        let Ok(mut conn) = PacketStream::server(Stream::Boxed(Box::new(near)), version).await
+        let Ok(mut conn) = ours_uot::server(Stream::Boxed(Box::new(near)), version).await
         else {
             return;
         };
@@ -56,7 +56,7 @@ fuzz_target!(|data: &[u8]| {
         }
 
         let (near, mut far) = tokio::io::duplex(1 << 22);
-        let mut writer = PacketStream::new(Stream::Boxed(Box::new(near)));
+        let mut writer = ours_uot::client(Stream::Boxed(Box::new(near)));
         for (packet, destination) in &packets {
             let mut buf = ours_bufpool::packet_buf(packet.len());
             buf.extend_from_slice(packet).unwrap();
@@ -72,7 +72,7 @@ fuzz_target!(|data: &[u8]| {
         let (near, mut far) = tokio::io::duplex(1 << 22);
         far.write_all(&written).await.unwrap();
         far.shutdown().await.unwrap();
-        let mut again = PacketStream::server(Stream::Boxed(Box::new(near)), 1)
+        let mut again = ours_uot::server(Stream::Boxed(Box::new(near)), 1)
             .await
             .unwrap();
         assert_eq!(read_all(&mut again).await, packets);

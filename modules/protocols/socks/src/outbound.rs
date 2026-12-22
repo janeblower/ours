@@ -290,7 +290,7 @@ impl Outbound for SocksOutbound {
                     metadata.destination.write(Variant::SOCKS5, &mut request)?;
                     stream.write_all(&request).await?;
                 }
-                return Ok(Box::new(ours_uot::PacketStream::new(stream)) as Box<dyn PacketConn>);
+                return Ok(Box::new(ours_uot::client(stream)) as Box<dyn PacketConn>);
             }
             if self.version != Version::V5 {
                 return Err(io::Error::new(

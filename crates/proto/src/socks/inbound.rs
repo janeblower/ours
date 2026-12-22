@@ -353,7 +353,7 @@ async fn route_connection(
     };
     let mut conn = tokio::time::timeout(
         shared.udp_timeout,
-        ours_uot::PacketStream::server(Stream::Spliced(Box::new(stream)), version),
+        ours_uot::server(Stream::Spliced(Box::new(stream)), version),
     )
     .await??;
     metadata.network = Network::Udp;

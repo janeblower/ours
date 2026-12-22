@@ -174,11 +174,7 @@ impl Outbound for TrojanOutbound {
             }
             let conn = self.connect(metadata).await?;
             let request = self.request(COMMAND_UDP, metadata.destination.clone());
-            Ok(Box::new(udp::PacketConn::client(
-                conn,
-                request.encode(),
-                metadata.destination.clone(),
-            )) as Box<dyn PacketFlow>)
+            Ok(Box::new(udp::client(conn, request.encode())) as Box<dyn PacketFlow>)
         })
     }
 

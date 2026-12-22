@@ -89,7 +89,7 @@ impl Outbound for Multiplex {
                 return Err(io::ErrorKind::Unsupported.into());
             }
             let stream = self.client.connect_packet(metadata).await?;
-            Ok(Box::new(crate::packet::MuxPacketConn::new(
+            Ok(Box::new(crate::packet::packet_conn(
                 stream,
                 true,
                 metadata.destination.clone(),

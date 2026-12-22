@@ -342,11 +342,7 @@ async fn route(
         shared.dispatcher.route_stream(stream, metadata);
         return Ok(());
     };
-    let mut conn = tokio::time::timeout(
-        shared.udp_timeout,
-        uot::PacketStream::server(stream, version),
-    )
-    .await??;
+    let mut conn = tokio::time::timeout(shared.udp_timeout, uot::server(stream, version)).await??;
     metadata.network = Network::Udp;
     metadata.destination =
         tokio::time::timeout(shared.udp_timeout, conn.first_destination()).await??;

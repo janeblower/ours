@@ -263,8 +263,7 @@ impl Session {
             return Ok(());
         };
         let udp_timeout = self.settings.udp_timeout;
-        let mut conn =
-            tokio::time::timeout(udp_timeout, uot::PacketStream::server(stream, version)).await??;
+        let mut conn = tokio::time::timeout(udp_timeout, uot::server(stream, version)).await??;
         metadata.network = Network::Udp;
         metadata.destination =
             tokio::time::timeout(udp_timeout, conn.first_destination()).await??;

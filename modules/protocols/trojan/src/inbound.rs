@@ -468,7 +468,7 @@ async fn route(
                 "{}: [{label}] inbound packet connection to {destination}",
                 shared.front.name
             );
-            let conn = udp::PacketConn::server(conn, pending, destination.clone());
+            let conn = udp::server(conn, pending);
             let metadata = metadata(shared, user, Network::Udp, source, destination);
             shared
                 .dispatcher

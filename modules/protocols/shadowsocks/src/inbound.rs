@@ -418,11 +418,8 @@ async fn serve(mut stream: Stream, source: SocketAddr, shared: &Shared) -> io::R
         return config.serve(Box::new(stream), socket, route).await;
     }
     if let Some(version) = ours_uot::version_of(&destination) {
-        let mut conn = tokio::time::timeout(
-            shared.udp_timeout,
-            ours_uot::PacketStream::server(stream, version),
-        )
-        .await??;
+        let mut conn =
+            tokio::time::timeout(shared.udp_timeout, ours_uot::server(stream, version)).await??;
         let destination =
             tokio::time::timeout(shared.udp_timeout, conn.first_destination()).await??;
         let mut metadata = Metadata::new(

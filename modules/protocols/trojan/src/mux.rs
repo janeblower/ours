@@ -96,7 +96,7 @@ async fn serve_stream(mut stream: Stream, router: &Router) -> io::Result<()> {
             router.tag
         );
         router.dispatcher.route_packet(
-            Box::new(crate::udp::PacketConn::server(conn, pending, destination)),
+            Box::new(crate::udp::server(conn, pending)),
             metadata,
             router.udp_timeout,
         );

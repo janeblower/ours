@@ -1,14 +1,15 @@
 //! Connections as protocols hand them over: byte streams and packet flows.
 
 use std::io;
+use std::ops::Range;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
 use crate::session::Destination;
-use ours_bufpool::Buf;
+use ours_bufpool::{Buf, packet_buf};
 
 pub use ours_net_sys::stream::{
     AsyncStream, ReadForm, ReadPieces, ReadRanges, Splice, WriteForm, WriteFrom, WriteOwned,
@@ -328,6 +329,155 @@ impl PacketConn for Queued {
 
     fn send(&mut self, packet: Buf, destination: &Destination) -> io::Result<()> {
         self.inner.send(packet, destination)
+    }
+}
+
+/// How a protocol lays one packet into a stream.
+pub trait PacketCodec: Send {
+    /// The next whole packet at the front of `input`: its payload's range, its address and how
+    /// much of `input` it takes; `None` while some of it is still to come.
+    fn parse(&self, input: &[u8]) -> io::Result<Option<(Range<usize>, Destination, usize)>>;
+
+    /// Appends `packet` for `to` to `out`.
+    fn encode(&mut self, packet: &[u8], to: &Destination, out: &mut Vec<u8>) -> io::Result<()>;
+}
+
+/// Packets over a byte stream, laid out by `C`. Packets taken while the stream cannot write are
+/// queued and go out together, so a burst fills TLS records rather than taking one each.
+pub struct Framed<S, C> {
+    stream: S,
+    codec: C,
+    out: Vec<u8>,
+    out_at: usize,
+    /// What was read and not taken: `input[start..end]`.
+    input: Vec<u8>,
+    start: usize,
+    end: usize,
+    closed: bool,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin, C: PacketCodec> Framed<S, C> {
+    /// Queued up to this, packets wait for a flush to go out together.
+    const BATCH: usize = 64 * 1024;
+    /// Queued beyond this, sending waits; a packet that does not fit even so is dropped.
+    const QUEUE_SOFT: usize = 256 * 1024;
+    const QUEUE_HARD: usize = 1024 * 1024;
+    const READ_CHUNK: usize = 64 * 1024;
+
+    /// `read` is what came on the stream already, ahead of the packets.
+    pub fn new(stream: S, codec: C, read: Vec<u8>) -> Self {
+        Framed {
+            stream,
+            codec,
+            out: Vec::new(),
+            out_at: 0,
+            end: read.len(),
+            input: read,
+            start: 0,
+            closed: false,
+        }
+    }
+
+    pub fn codec(&self) -> &C {
+        &self.codec
+    }
+
+    /// The destination of the first packet, which stays queued: what a flow whose packets carry
+    /// their addresses is routed by.
+    pub async fn first_destination(&mut self) -> io::Result<Destination> {
+        std::future::poll_fn(|cx| {
+            loop {
+                if let Some((_, destination, _)) = self.parse()? {
+                    return Poll::Ready(Ok(destination));
+                }
+                ready!(self.poll_fill(cx))?;
+            }
+        })
+        .await
+    }
+
+    fn parse(&self) -> io::Result<Option<(Range<usize>, Destination, usize)>> {
+        self.codec.parse(&self.input[self.start..self.end])
+    }
+
+    fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        ready!(poll_drain(
+            &mut self.stream,
+            cx,
+            &mut self.out,
+            &mut self.out_at
+        ))?;
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    /// Reads more after what is unread, which moves to the front first.
+    fn poll_fill(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.start > 0 {
+            self.input.copy_within(self.start..self.end, 0);
+            self.end -= self.start;
+            self.start = 0;
+        }
+        if self.input.len() - self.end < Self::READ_CHUNK {
+            self.input.resize(self.end + Self::READ_CHUNK, 0);
+        }
+        let mut read = ReadBuf::new(&mut self.input[self.end..]);
+        ready!(Pin::new(&mut self.stream).poll_read(cx, &mut read))?;
+        let n = read.filled().len();
+        if n == 0 {
+            self.closed = true;
+            return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+        }
+        self.end += n;
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin + Send, C: PacketCodec> PacketConn for Framed<S, C> {
+    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<(Buf, Destination)>> {
+        // The relay polls receiving whenever it wakes: queued packets go out from here too.
+        if let Poll::Ready(Err(error)) = self.poll_send(cx) {
+            return Poll::Ready(Err(error));
+        }
+        loop {
+            if let Some((payload, destination, used)) = self.parse()? {
+                let payload = &self.input[self.start + payload.start..self.start + payload.end];
+                let mut packet = packet_buf(payload.len());
+                packet
+                    .extend_from_slice(payload)
+                    .expect("a packet buffer holds its size class");
+                self.start += used;
+                return Poll::Ready(Ok((packet, destination)));
+            }
+            if self.closed {
+                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+            }
+            ready!(self.poll_fill(cx))?;
+        }
+    }
+
+    fn poll_send_ready(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let queued = self.out.len() - self.out_at;
+        if queued >= Self::BATCH
+            && let Poll::Ready(Err(error)) = self.poll_send(cx)
+        {
+            return Poll::Ready(Err(error));
+        }
+        if self.out.len() - self.out_at < Self::QUEUE_SOFT {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
+    }
+
+    fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll_send(cx)
+    }
+
+    fn send(&mut self, packet: Buf, destination: &Destination) -> io::Result<()> {
+        if self.out.len() - self.out_at + packet.len() > Self::QUEUE_HARD {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.codec.encode(&packet, destination, &mut self.out)
     }
 }
 

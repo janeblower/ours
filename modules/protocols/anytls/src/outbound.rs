@@ -291,10 +291,7 @@ impl Outbound for AnyTlsOutbound {
             let stream = self
                 .open(metadata, &magic, &uot::request(&metadata.destination)?)
                 .await?;
-            Ok(
-                Box::new(uot::PacketStream::new(Stream::Spliced(Box::new(stream))))
-                    as Box<dyn PacketConn>,
-            )
+            Ok(Box::new(uot::client(Stream::Spliced(Box::new(stream)))) as Box<dyn PacketConn>)
         })
     }
 

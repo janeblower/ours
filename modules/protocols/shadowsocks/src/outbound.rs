@@ -149,7 +149,7 @@ impl Outbound for ShadowsocksOutbound {
                         .write_all(&ours_uot::request(&metadata.destination)?)
                         .await?;
                 }
-                return Ok(Box::new(ours_uot::PacketStream::new(stream)) as Box<dyn PacketConn>);
+                return Ok(Box::new(ours_uot::client(stream)) as Box<dyn PacketConn>);
             }
             let to_server = metadata.to_server(metadata.network, &self.server);
             let conn = self.dialer.packet(&to_server).await?;

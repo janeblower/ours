@@ -295,7 +295,7 @@ impl Outbound for TUICOutbound {
                     &uot::request(&metadata.destination)?,
                 )
                 .await?;
-                return Ok(Box::new(uot::PacketStream::new(stream)) as Box<dyn PacketConn>);
+                return Ok(Box::new(uot::client(stream)) as Box<dyn PacketConn>);
             }
             let (session, _) = self.sessions.get(self.connect(metadata)).await?;
             let flow = session.next_flow.fetch_add(1, Ordering::Relaxed);
