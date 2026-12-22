@@ -206,7 +206,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   `Content-Length` and, in chunked bodies, signed sizes, sizes over 16 digits, a bare LF, a stray
   CR, malformed trailers, lines and trailers over 4 KiB and framing out of proportion to the data;
   both ignore `Transfer-Encoding` in an HTTP/1.0 head. The client also refuses a space before a
-  chunk extension, repeated lengths that differ and a transfer coding other than one `chunked`.
+  chunk extension, repeated lengths that differ and a transfer coding other than one `chunked`;
+  a wrong length is refused beside `chunked` and in a response without a body too.
   XHTTP no longer drops a request with a length repeated alike or sent beside `chunked`, which
   overrides it, but closes the connection after answering the latter, and after a packet sent over
   HTTP/1.0.

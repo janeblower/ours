@@ -141,27 +141,40 @@ impl<R: AsyncRead + Unpin> Body<R> {
 }
 
 /// Go's `transfer.go`: one coding, and that `chunked`, which overrides a length; lengths that
-/// differ or carry a sign are refused.
+/// differ or carry a sign are refused, whatever frames the body.
 fn framing(head: &Head, max: u64) -> Result<Framing, Error> {
-    if matches!(head.status, 100..=199 | 204 | 304) {
-        return Ok(Framing::Done);
-    }
-    let mut codings = head.values("Transfer-Encoding");
-    if let Some(coding) = codings.next() {
-        if codings.next().is_some() || !coding.eq_ignore_ascii_case("chunked") {
+    let codings: Vec<&str> = head.values("Transfer-Encoding").collect();
+    let chunked = match codings[..] {
+        [] => false,
+        [coding] if coding.eq_ignore_ascii_case("chunked") => true,
+        [coding] => {
             return Err(Error::Failed(format!(
                 "unsupported transfer encoding: \"{coding}\""
             )));
         }
+        _ => {
+            return Err(Error::Failed(format!(
+                "too many transfer encodings: {codings:?}"
+            )));
+        }
+    };
+    let length = head.header("Content-Length").map(|text| {
+        text.parse::<u64>()
+            .ok()
+            .filter(|&length| length <= i64::MAX as u64 && !text.starts_with('+'))
+            .filter(|_| head.values("Content-Length").all(|v| v == text))
+            .ok_or_else(|| Error::Failed(format!("bad Content-Length \"{text}\"")))
+    });
+    let length = length.transpose()?;
+    if matches!(head.status, 100..=199 | 204 | 304) {
+        return Ok(Framing::Done);
+    }
+    if chunked {
         return Ok(Framing::Chunked(Chunked::default()));
     }
-    let Some(text) = head.header("Content-Length") else {
+    let Some(length) = length else {
         return Ok(Framing::Close);
     };
-    let length = text.parse::<u64>().ok();
-    let length = length
-        .filter(|_| !text.starts_with('+') && head.values("Content-Length").all(|v| v == text))
-        .ok_or_else(|| Error::Failed(format!("bad Content-Length \"{text}\"")))?;
     if length > max {
         return Err(Error::Failed(format!(
             "response body of {length} bytes exceeds the {max}-byte limit"
@@ -309,9 +322,14 @@ mod tests {
             (head.status_text.as_str(), &*body),
             ("200 OK", &b"until the end"[..])
         );
-        for (headers, expected) in [("", "5\r\nhello"), ("Content-Length: 4\r\n", "5\r\nh")] {
+        for (headers, expected) in [
+            ("chunked\r\n", "5\r\nhello"),
+            ("chunked\r\nContent-Length: 4\r\n", "5\r\nh"),
+            ("identity\r\n", "5\r\nhello"),
+            ("gzip, chunked\r\nContent-Length: 4\r\n", "5\r\nh"),
+        ] {
             let (_, body) = response(&format!(
-                "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n{headers}\r\n5\r\nhello"
+                "HTTP/1.0 200 OK\r\nTransfer-Encoding: {headers}\r\n5\r\nhello"
             ))
             .await
             .unwrap();
@@ -363,7 +381,15 @@ mod tests {
             ),
             (
                 "Transfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\n0\r\n\r\n",
-                "unsupported transfer encoding: \"chunked\"",
+                "too many transfer encodings: [\"chunked\", \"gzip\"]",
+            ),
+            (
+                "Transfer-Encoding: chunked\r\nContent-Length: +5\r\n\r\n0\r\n\r\n",
+                "bad Content-Length \"+5\"",
+            ),
+            (
+                "Transfer-Encoding: chunked\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n0\r\n\r\n",
+                "bad Content-Length \"5\"",
             ),
             (
                 "Transfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n",
