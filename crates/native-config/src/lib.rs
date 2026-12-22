@@ -66,14 +66,7 @@ pub fn load_with(source: &str, decoders: &Decoders) -> Result<Loaded> {
 fn environment(node: &mut ours_json::Node) -> Result<()> {
     match &mut node.value {
         ours_json::Value::String(text) => {
-            if let Some(name) = text
-                .strip_prefix("${")
-                .and_then(|rest| rest.strip_suffix('}'))
-                .filter(|name| {
-                    name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
-                        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                })
-            {
+            if let Some(name) = variable(text) {
                 *text = std::env::var(name).map_err(|_| {
                     Error::at_span(
                         node.span,
@@ -95,6 +88,35 @@ fn environment(node: &mut ours_json::Node) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// The name of the variable a value written as `${NAME}` takes.
+fn variable(text: &str) -> Option<&str> {
+    text.strip_prefix("${")
+        .and_then(|rest| rest.strip_suffix('}'))
+        .filter(|name| {
+            name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
+/// The variables of the environment `source` takes values from; none when it does not parse.
+pub fn variables(source: &str) -> Vec<String> {
+    fn walk(node: &ours_json::Node, names: &mut Vec<String>) {
+        match &node.value {
+            ours_json::Value::String(text) => names.extend(variable(text).map(str::to_string)),
+            ours_json::Value::Object(members) => {
+                members.iter().for_each(|member| walk(&member.value, names))
+            }
+            ours_json::Value::Array(items) => items.iter().for_each(|item| walk(item, names)),
+            _ => {}
+        }
+    }
+    let mut names = Vec::new();
+    if let Ok(document) = yaml::parse(source) {
+        walk(&document, &mut names);
+    }
+    names
 }
 
 /// A module decodes its block in the shape the runtime takes, whose field names are not all the
