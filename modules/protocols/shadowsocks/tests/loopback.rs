@@ -5,40 +5,17 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ours_api::{Destination, Metadata, Network, Stream, unavailable};
+use ours_api::{Destination, Metadata, Network, Stream};
 use std::sync::LazyLock;
 
-use ours_api::{Module, Provide};
+use ours_api::Module;
 use ours_kernel::{Instance, Modules, Runtime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-fn registry_inbound(
-    tag: &str,
-    blocks: &ours_api::config::Blocks,
-) -> Result<Arc<dyn ours_api::Inbound>, String> {
-    match blocks.kind().unwrap_or_default() {
-        "shadowsocks" => ours_mod_shadowsocks::build_inbound(
-            tag,
-            blocks.protocol()?,
-            blocks,
-            &ours_api::Services::new(),
-        ),
-        other => Err(unavailable("inbound", other, &["shadowsocks"])),
-    }
-}
+/// The shadowsocks outbound as the module builds it.
 const REGISTRY_OUTBOUND: ours_api::module::OutboundFactory =
-    |tag, blocks, cx| match blocks.kind().unwrap_or_default() {
-        "direct" => ours_mod_direct::build(
-            tag,
-            blocks.protocol()?,
-            cx.default_mark,
-            cx.dns,
-            &ours_mod_dial::Factory,
-        ),
-        "shadowsocks" => ours_mod_shadowsocks::build_outbound(tag, blocks.protocol()?, blocks, cx),
-        other => Err(unavailable("outbound", other, &["direct", "shadowsocks"])),
-    };
+    |tag, blocks, cx| ours_mod_shadowsocks::build_outbound(tag, blocks.protocol()?, blocks, cx);
 static REGISTRY_LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
     ours_mod_dial::MODULE,
@@ -46,46 +23,12 @@ static REGISTRY_LIST: &[Module] = &[
     ours_mod_cache::MODULE,
     ours_mod_router::MODULE,
     ours_mod_mux::MODULE,
-    Module {
-        name: "test",
-        requires: &[],
-        provides: &[
-            Provide::Blocks {
-                section: "inbounds",
-                key: "shadowsocks",
-                blocks: &["mux"],
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "shadowsocks",
-                blocks: &["dial", "mux"],
-            },
-            Provide::Inbound {
-                key: "shadowsocks",
-                decode: ours_config::listener::<
-                    ours_mod_shadowsocks::options::ShadowsocksInboundOptions,
-                >,
-                build: |tag, blocks, _| registry_inbound(tag, blocks),
-            },
-            Provide::Inbound {
-                key: "direct",
-                decode: ours_mod_direct::decode_inbound,
-                build: |tag, blocks, cx| {
-                    ours_mod_direct::build_inbound(tag, blocks.protocol()?, cx.services)
-                },
-            },
-            Provide::Outbound {
-                key: "direct",
-                decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Outbound {
-                key: "shadowsocks",
-                decode: ours_mod_shadowsocks::decode_outbound,
-                build: REGISTRY_OUTBOUND,
-            },
-        ],
-    },
+    ours_mod_transport::MODULE,
+    ours_mod_transport_ws::MODULE,
+    ours_mod_direct::INBOUND,
+    ours_mod_direct::OUTBOUND,
+    ours_mod_shadowsocks::INBOUND,
+    ours_mod_shadowsocks::OUTBOUND,
 ];
 static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST).unwrap());
 
@@ -427,7 +370,14 @@ async fn one_udp_flow_carries_several_destinations() {
         ),
         &REGISTRY.decoders(),
     );
-    let inbound = registry_inbound("in", &options.inbounds[0].1).unwrap();
+    let blocks = &options.inbounds[0].1;
+    let inbound = ours_mod_shadowsocks::build_inbound(
+        "in",
+        blocks.protocol().unwrap(),
+        blocks,
+        &ours_api::Services::new(),
+    )
+    .unwrap();
     let mut served = ours_testkit::serve(inbound);
     let source: SocketAddr = "192.0.2.1:4000".parse().unwrap();
     let server = Destination::Socket("198.51.100.1:8388".parse().unwrap());

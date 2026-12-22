@@ -51,6 +51,7 @@ ours-mod-direct.workspace = true
 ours-mod-router = { workspace = true, features = ["rule-metadata"] }
 ours-sniff = { workspace = true, features = ["all"] }
 ours-mod-tls.workspace = true
+ours-mod-transport.workspace = true
 ours-mod-transport-ws.workspace = true
 ours-tls-options.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

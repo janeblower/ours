@@ -1469,6 +1469,7 @@ dependencies = [
  "ours-mod-mux",
  "ours-mod-router",
  "ours-mod-tls",
+ "ours-mod-transport",
  "ours-mod-transport-ws",
  "ours-net-sys",
  "ours-proto",
