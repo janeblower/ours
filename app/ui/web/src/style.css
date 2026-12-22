@@ -283,7 +283,7 @@ tr.off td:not(:first-child){opacity:.55}
 .graph,.graph *{-webkit-user-select:none;user-select:none;-webkit-user-drag:none}
 #graph-view.max{position:fixed;inset:0;z-index:40;display:flex;flex-direction:column;margin:0;padding:10px 12px;background:var(--bg)}
 #graph-view.max .graphwrap{flex:1;display:flex}#graph-view.max .graph{flex:1;height:auto}#graph-view.max #object-editor{display:none}
-body.graph-max{overflow:hidden}
+body.graph-max{overflow:hidden}html:has(>body.graph-max){scrollbar-gutter:auto}
 @media(max-width:860px){.graph{height:60vh;min-height:360px}}
 :root{--dns:#0d807b;--dns-bg:#edf9f7}
 :root[data-theme=dark]{--dns:#55bfb0;--dns-bg:#192e2b}
