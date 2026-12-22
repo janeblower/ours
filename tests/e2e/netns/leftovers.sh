@@ -3,7 +3,8 @@
 # namespace of a user namespace of its own:
 #   - a tproxy inbound drops a flow to its own listener (by the kernel's own source, so neither
 #     ip_nonlocal_bind nor an AnyIP route fools it, and a remote address on the port passes);
-#   - `ours clean` leaves the ip rules of others at the tun priorities alone;
+#   - `ours clean` leaves the ip rules of others at the tun priorities alone, and removes the
+#     tables even when OpenWrt's fw4 fails;
 #   - what a killed process left (auto_nft's table and rules of another mark, a WireGuard
 #     interface in kernel mode) is removed by `ours clean` or the next start, and a WireGuard
 #     interface ours did not make is neither taken over nor removed;
@@ -146,6 +147,20 @@ ip rule del pref 9000
 ip rule del pref 9005
 ip -6 rule del pref 9001
 ip rule del pref 32768
+
+echo "clean: a failed fw4 reload"
+# An OpenWrt host whose fw4 fails, over /etc of this mount namespace only.
+mkdir -p "$work/fw4"
+printf '#!/bin/sh\necho broken >&2\nexit 1\n' >"$work/fw4/fw4"
+chmod 755 "$work/fw4/fw4"
+mount -t tmpfs tmpfs /etc
+mkdir /etc/nftables.d
+: >/etc/nftables.d/0-ours-tun-auto-redirect.nft
+nft add table inet ours-tun
+PATH=$work/fw4:$PATH "$OURS_BIN" clean -c "$work/tproxy.yaml" >"$work/clean.log" 2>&1 && status=0 || status=$?
+umount /etc
+check "the table goes before fw4 fails" "0 1" "$(nft list tables | grep -c 'inet ours-tun$' || true) $(grep -c 'fw4 reload: broken' "$work/clean.log" || true)"
+nft delete table inet ours-tun 2>/dev/null || true
 
 echo "auto_nft: what a killed process left"
 ip link add br-lan type dummy
