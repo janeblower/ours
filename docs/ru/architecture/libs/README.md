@@ -41,20 +41,20 @@ undocumented_unsafe_blocks = "deny"
 
 | Библиотека | Назначение |
 |---|---|
-| `alloc` | глобальный аллокатор бинарника: jemalloc на x86_64 и aarch64 (см. [Сборка](../build.md)) |
+| [alloc](alloc.md) | глобальный аллокатор бинарника: jemalloc на x86_64 и aarch64 (см. [Сборка](../build.md)) |
 | [atomic64](atomic64.md) | 64-битный счётчик на любой цели, включая MIPS32 |
 | [clock](clock.md) | время процесса: системные часы со смещением от `ntp` |
 | [bufpool](bufpool.md) | буферы с запасом спереди и их пулы |
 | [codec](codec.md) | декодирование/кодирование опций по правилам Go `encoding/json` |
 | [codec-derive](codec-derive.md) | `#[derive(Options)]` для `ours-codec` |
 | [dns-wire](dns-wire.md) | DNS-сообщения RFC 1035 |
-| `geodat` | `geosite.dat` и `geoip.dat` V2Ray/Xray |
+| [geodat](geodat.md) | `geosite.dat` и `geoip.dat` V2Ray/Xray |
 | [h2](h2.md) | HTTP/2 для транспортов, без копий на пути данных |
 | [http-client](http-client.md) | HTTP/1.1 и пул HTTP/2-соединений поверх своего потока |
 | [journal](journal.md) | append-only журнал записей с CRC |
 | [json](json.md) | JSON как его читает и пишет sing-box, с позициями |
 | [ktls-sys](ktls-sys.md) | `unsafe`: системные вызовы kTLS |
-| `metrics` | счётчики по потокам и их текст Prometheus для `metrics` в Admin API |
+| [metrics](metrics.md) | счётчики по потокам и их текст Prometheus для `metrics` в Admin API |
 | [net-info](net-info.md) | сеть хоста: netlink, `INET_DIAG`, `/proc`, nftables, conntrack |
 | [net-sys](net-sys.md) | сокеты Linux: tproxy, mark, splice, zerocopy, netns |
 | [ntp-wire](ntp-wire.md) | SNTP-пакет, расчёт смещения часов |

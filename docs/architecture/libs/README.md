@@ -41,20 +41,20 @@ crate that needs it.
 
 | Library | Purpose |
 |---|---|
-| `alloc` | the global allocator of the binary: jemalloc on x86_64 and aarch64 (see [Build](../build.md)) |
+| [alloc](alloc.md) | the global allocator of the binary: jemalloc on x86_64 and aarch64 (see [Build](../build.md)) |
 | [atomic64](atomic64.md) | a 64-bit counter on any target, including MIPS32 |
 | [clock](clock.md) | the process time: the system clock moved by the `ntp` offset |
 | [bufpool](bufpool.md) | buffers with headroom and their pools |
 | [codec](codec.md) | decoding/encoding options by Go's `encoding/json` rules |
 | [codec-derive](codec-derive.md) | `#[derive(Options)]` for `ours-codec` |
 | [dns-wire](dns-wire.md) | RFC 1035 DNS messages |
-| `geodat` | V2Ray/Xray `geosite.dat` and `geoip.dat` |
+| [geodat](geodat.md) | V2Ray/Xray `geosite.dat` and `geoip.dat` |
 | [h2](h2.md) | HTTP/2 for transports, without copies on the data path |
 | [http-client](http-client.md) | HTTP/1.1 and an HTTP/2 connection pool over its own stream |
 | [journal](journal.md) | an append-only journal of records with CRC |
 | [json](json.md) | JSON as sing-box reads and writes it, with positions |
 | [ktls-sys](ktls-sys.md) | `unsafe`: kTLS system calls |
-| `metrics` | per-thread counters and their Prometheus text for the Admin API's `metrics` |
+| [metrics](metrics.md) | per-thread counters and their Prometheus text for the Admin API's `metrics` |
 | [net-info](net-info.md) | the host's network: netlink, `INET_DIAG`, `/proc`, nftables, conntrack |
 | [net-sys](net-sys.md) | Linux sockets: tproxy, mark, splice, zerocopy, netns |
 | [ntp-wire](ntp-wire.md) | the SNTP packet, computing the clock offset |

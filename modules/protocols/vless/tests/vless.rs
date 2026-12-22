@@ -734,7 +734,6 @@ fn cases() -> Vec<Case> {
         vision: false,
         kernel: false,
     }];
-    #[cfg(feature = "tls")]
     for vision in [false, true] {
         for kernel in [false, true]
             .into_iter()
@@ -802,7 +801,6 @@ async fn tcp_gets_through_in_memory() {
 
 /// Each case over a socket; plain VLESS is the in-memory test above.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[cfg(feature = "tls")]
 async fn tcp_gets_through() {
     let target = echo_server(None).await;
     for case in cases().into_iter().filter(|case| case.reality) {
@@ -837,7 +835,6 @@ async fn a_half_closed_connection_carries_on() {
 
 /// TLS 1.3 inside: Vision goes direct both ways, and the data still arrives whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[cfg(feature = "tls")]
 async fn tls_inside_goes_direct() {
     let target = echo_server(Some(tls_server())).await;
     let store = ours_mod_tls::CertificateOptions {
@@ -983,7 +980,7 @@ async fn udp_gets_through() {
 /// A burst of datagrams without waiting for replies, as QUIC sends: with Vision and kernel TLS,
 /// sending moves to the kernel midway and the burst keeps flowing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[cfg(all(feature = "tls", feature = "mux-cool"))]
+#[cfg(feature = "mux-cool")]
 async fn udp_burst_gets_through() {
     let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let target_address = target.local_addr().unwrap();

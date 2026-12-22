@@ -34,7 +34,7 @@ tracing = { workspace = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
 ours-mod-transport.workspace = true
-ours-mod-tls.workspace = true
+ours-mod-tls = { workspace = true, features = ["implementation"] }
 ours-mod-dial.workspace = true
 ours-mod-direct.workspace = true
 ours-testkit.workspace = true
@@ -54,10 +54,9 @@ x25519-dalek.workspace = true
 workspace = true
 
 [features]
-default = ["mux-cool", "tls", "mux", "mux-xray", "vlessenc"]
+default = ["mux-cool", "mux", "mux-xray", "vlessenc"]
 mux = []
 mux-xray = ["mux"]
 vlessenc = ["dep:ours-vlessenc"]
-tls = ["ours-mod-tls/implementation"]
-unstable-ktls = ["tls", "ours-mod-tls/unstable-ktls", "ours-tls13/unstable-ktls"]
+unstable-ktls = ["ours-mod-tls/unstable-ktls", "ours-tls13/unstable-ktls"]
 mux-cool = []

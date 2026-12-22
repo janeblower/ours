@@ -78,6 +78,21 @@ The dev edges widen what a change rebuilds for tests.
 
 **When.** Test rebuild time becomes the bottleneck (see the build measurements of round 2).
 
+## Shared crates on the runtime
+
+**Divergence.** The order under `crates/` has no rule: the transport contract `ours-transport-api`
+depends on the implementations `ours-runtime` and (under a feature) `ours-quic`, `ours-proto` on
+`ours-relay` and `ours-runtime`. Thirteen modules call `ours-runtime` directly (`listen::accept`,
+`balance::spawn*` with per-thread state) rather than the `Host` of their context, so an inbound
+cannot be built in a test without the real runtime.
+
+**Why.** One implementation of the runtime; a rule now would only freeze today's edges.
+
+**Plan.** Reach accept and placement through the context, then let `layers.py` keep contracts off
+implementations.
+
+**When.** A module or a test that needs an inbound without the runtime.
+
 ## `CONFIG_READERS`
 
 **Divergence.** Seven shared crates read `ours-config` (`tests/layers.py`, P-6). The list only shrinks.

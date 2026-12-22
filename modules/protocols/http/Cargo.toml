@@ -18,7 +18,7 @@ ours-tls-options.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-ours-mod-tls.workspace = true
+ours-mod-tls = { workspace = true, features = ["implementation"] }
 ours-mod-dial.workspace = true
 ours-testkit.workspace = true
 ours-native-config.workspace = true
@@ -33,7 +33,5 @@ tokio = { workspace = true, features = ["rt-multi-thread", "io-util"] }
 workspace = true
 
 [features]
-default = ["tls"]
-
-tls = ["ours-mod-tls/implementation"]
-unstable-ktls = ["tls", "ours-mod-tls/unstable-ktls"]
+default = []
+unstable-ktls = ["ours-mod-tls/unstable-ktls"]

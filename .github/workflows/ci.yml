@@ -165,6 +165,22 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # The binary's feature sets that build.toml promises: each feature alone, the minimal build
+  # without the omitted implementations and default minus one. Some 160 checks, so not on a pull
+  # request.
+  features:
+    name: feature sets of the binary
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-hack
+      - run: python3 tests/run.py -- python3 tests/features.py
+
   # rust-version in Cargo.toml is a promise: the oldest Rust that builds the tree.
   msrv:
     name: oldest supported Rust

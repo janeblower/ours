@@ -33,6 +33,7 @@ tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
+ours-sniff = { workspace = true, features = ["all"] }
 flate2.workspace = true
 ours-testkit.workspace = true
 ours-mod-cache = { workspace = true, features = ["persistence"] }
@@ -51,8 +52,7 @@ ours-tls-options.workspace = true
 workspace = true
 
 [features]
-default = ["rule-conditions", "sniff", "rule-set-inline", "rule-set-local", "rule-set-remote", "rule-set-binary", "rule-set-dat"]
-sniff = ["ours-sniff/all"]
+default = ["rule-conditions", "rule-set-inline", "rule-set-local", "rule-set-remote", "rule-set-binary", "rule-set-dat"]
 rule-set-inline = []
 rule-set-local = ["dep:ours-atomic64"]
 rule-set-remote = ["dep:ours-clock", "dep:ours-http", "dep:ours-tls-options"]
@@ -83,7 +83,7 @@ name = "dns_live"
 required-features = ["rule-conditions", "rule-dns", "rule-set-inline"]
 [[test]]
 name = "live"
-required-features = ["rule-conditions", "sniff"]
+required-features = ["rule-conditions"]
 
 [[test]]
 name = "rules"

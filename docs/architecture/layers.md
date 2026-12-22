@@ -51,7 +51,8 @@ Reusable parts with no notion of "connection", "inbound" or "sing-box configurat
 (`ours-net-sys`, `ours-sys`, `ours-net-info`), buffer pools (`ours-bufpool`), an on-disk journal (`ours-journal`),
 `ours-atomic64` and others. In detail — [Libraries](libs/README.md).
 
-Rule: a library depends only on other `libs/` crates (and external crates).
+Rule: a library depends only on other `libs/` crates (and external crates). That it knows nothing of
+proxying is checked by review: `layers.py` sees dependencies, not what a library names.
 
 The platform is Linux only. `ours-runtime` implements the host and socket runtime using
 `ours-net-info` and `ours-net-sys`. The contract describes the host in its own types and still
@@ -65,7 +66,8 @@ streams, the decoded configuration (`ours_api::config`), shared option types (`o
 the service registry. See [Contract](contract/README.md).
 
 Rule: `ours-api` depends only on `libs/` and, of external crates, only on `arc-swap`, `tokio` and
-`tracing`. Whatever the contract pulls in ends up in every build, so the list is short.
+`tracing`; the libraries under it add `bytes`, `libc`, `rustix` and `socket2` (`ours-net-sys`).
+Whatever the contract pulls in ends up in every build, so the list (`API_EXTERNAL`) is short.
 
 `ours-api` is internal and evolves with the in-tree modules. TLS, transport and mux modules
 own their shared option types, block decoders and schema parts. See
@@ -149,7 +151,8 @@ crates under `app/` may depend on `ours-kernel`. See [Building the binary](build
 `tests/layers.py` catches:
 
 - `libs/` → anything outside `libs/`;
-- `ours-api` → a module, or an external crate outside its list;
+- `ours-api` → a module; an external crate outside `API_EXTERNAL` under `ours-api`, through the
+  libraries too;
 - `ours-kernel` → anything other than `ours-api`, `ours-config`, `ours-runtime` and `libs/`;
 - anyone outside `app/` → `ours-kernel`;
 - an `ours-mod-*` crate not under `modules/`, and vice versa;
@@ -167,5 +170,7 @@ The table "module → modules whose crates its crate depends on" is built by the
 (`uses.rs`) from the manifests' `[dependencies]`; in detail in [Building the binary](build.md).
 
 For `libs/`, `layers.py` checks dependencies of every kind, including dev and build; the other
-rules — only normal dependencies (a module's dev dependency on `ours-testkit` or on the kernel in tests
-is allowed).
+rules — normal and build dependencies (a module's dev dependency on `ours-testkit`, another module or
+the kernel in tests is allowed, see [Layers tested through a full instance](debt.md#layers-tested-through-a-full-instance)).
+The order of the crates under `crates/` has no rule beyond the ones above: see
+[Shared crates on the runtime](debt.md#shared-crates-on-the-runtime).

@@ -277,7 +277,6 @@ fn route_options_change_what_later_rules_see() {
 }
 
 #[test]
-#[cfg(feature = "sniff")]
 fn sniff_bypass_and_reject() {
     let rules = rules(
         r#"[{"action": "sniff"},
@@ -308,7 +307,6 @@ fn sniff_bypass_and_reject() {
 }
 
 #[test]
-#[cfg(feature = "sniff")]
 fn descriptions_follow_sing_box() {
     let rules = rules(
         r#"[{"port": [80, 443], "source_ip_cidr": "10.0.0.0/8", "domain_suffix": ["a", "b", "c", "d"], "inbound": "in", "network": "tcp", "outbound": "x"},

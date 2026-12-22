@@ -9,7 +9,7 @@ What verifies the correctness of ours, where it lives and how to run it. Details
 |---|---|---|
 | Shared runner: log in `/tmp`, short summary | `tests/run.py` | [runner](testing/runner.md) |
 | Rust unit and integration tests | `src/`, `tests/` of every crate | [workspace](testing/workspace.md) |
-| Clippy, layers, feature sets, MIPS build (by hand) | `tests/layers.py`, `tests/features.py` | [workspace](testing/workspace.md) |
+| Clippy, layers, feature sets, MIPS build (MIPS by hand) | `tests/layers.py`, `tests/features.py` | [workspace](testing/workspace.md) |
 | End-to-end scenarios in Docker against the reference | `tests/e2e/` | [e2e](testing/e2e.md) |
 | On-the-wire compatibility with sing-box | `tests/interop/` | [interop](testing/interop.md) |
 | Admin API and dashboard (Python and browser) | `tests/dashboard/` | [dashboard](testing/dashboard.md) |
@@ -73,7 +73,9 @@ decide whether it is compatible with the GPL and to add it to `allow`; the licen
 
 `.github/workflows/ci.yml` runs on pushes to `master`, on `v*` release tags, on pull requests and manually
 (`workflow_dispatch`). It checks formatting, builds the workspace, runs `cargo test --workspace`, Clippy,
-`tests/layers.py`, `tests/tracked.py`, the Python tests in `tests/` and the dashboard tests, builds a static musl
+`tests/layers.py`, `tests/tracked.py`, the Python tests in `tests/` and the dashboard tests, each feature of
+the crates (`tests/features.py --crates`) and, except on a pull request, the binary's feature sets
+(`tests/features.py`), builds a static musl
 binary, checks the build with the oldest supported Rust version (`rust-version`) and the aarch64 cross build,
 runs the tests on big-endian 32-bit PowerPC under qemu,
 checks dependencies against `deny.toml`, fuzzes and runs E2E on `ours` and `sing-box`.

@@ -262,6 +262,33 @@ def check_wire_without_tokio(metadata):
     return []
 
 
+# The external crates every build has: the contract's own and those of the libraries under it.
+API_EXTERNAL = {"arc-swap", "tokio", "tracing", "bytes", "libc", "rustix", "socket2"}
+
+
+def check_api_externals(metadata, members):
+    """The contract and the workspace crates it builds on take no external crate outside
+    API_EXTERNAL; a proc-macro runs at build time and ends up in no build."""
+    packages = {package["name"]: package for package in metadata["packages"]}
+    violations, seen, todo = [], set(), ["ours-api"]
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if any("proc-macro" in target["kind"] for target in packages[name].get("targets", ())):
+            continue
+        for dependency in packages[name]["dependencies"]:
+            if dependency["kind"] == "dev":
+                continue
+            if dependency["name"] in members:
+                todo.append(dependency["name"])
+            elif dependency["name"] not in API_EXTERNAL:
+                violations.append(f"{name} -> {dependency['name']} (an external crate the contract"
+                                  " brings into every build; not in API_EXTERNAL)")
+    return sorted(set(violations))
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     metadata = json.loads(subprocess.run(
@@ -279,8 +306,6 @@ def main():
             if location is not None and not location.is_relative_to(libs):
                 kind = dependency["kind"] or "normal"
                 violations.append(f"{package['name']} -> {dependency['name']} ({kind})")
-    # Every module builds against the contract: what it pulls in, every build has.
-    api_external = {"arc-swap", "tokio", "tracing"}
     kernel_allowed = {"ours-api", "ours-config", "ours-runtime"}
     runtime_allowed = {"ours-api"}
     api_implementation = {"ours-net-info", "ours-sniff", "ours-tls13"}
@@ -291,12 +316,10 @@ def main():
             violations.append(f"{name} at {location.relative_to(root)} (modules are the ours-mod-* crates under modules/)")
     for package in metadata["packages"]:
         for dependency in package["dependencies"]:
-            if dependency["kind"] is not None:
+            if dependency["kind"] == "dev":
                 continue
             location = members.get(dependency["name"])
             if location is None:
-                if package["name"] == "ours-api" and dependency["name"] not in api_external:
-                    violations.append(f"ours-api -> {dependency['name']} (an external crate the contract does not allow)")
                 continue
             if package["name"] == "ours-api" and not location.is_relative_to(libs):
                 violations.append(f"ours-api -> {dependency['name']} (the contract depends on a module)")
@@ -307,6 +330,7 @@ def main():
                 violations.append(f"{package['name']} -> {dependency['name']} (depends on a module or auxiliary crate)")
             if dependency["name"] == "ours-kernel" and not members[package["name"]].is_relative_to(app):
                 violations.append(f"{package['name']} -> ours-kernel (a module depends on the kernel)")
+    violations += check_api_externals(metadata, members)
     violations += check_outside_modules(metadata, members, root)
     violations += check_module_edges(metadata, members, root)
     contract = members["ours-api"] / "src"

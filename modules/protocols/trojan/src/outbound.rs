@@ -187,7 +187,7 @@ impl Outbound for TrojanOutbound {
     }
 }
 
-#[cfg(all(test, feature = "tls"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

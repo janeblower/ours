@@ -232,15 +232,12 @@ fn outbound_with(proxy: SocketAddr, members: &str, blocks: &str) -> Arc<dyn Outb
         proxy.port()
     );
     let options = native(&config);
-    #[cfg(feature = "tls")]
     let certificates = ours_mod_tls::Certificates::new(Some(&ours_mod_tls::CertificateOptions {
         store: "none".to_string(),
         certificate: Listable(vec![text("ca.pem")]),
         ..Default::default()
     }))
     .unwrap();
-    #[cfg(not(feature = "tls"))]
-    let certificates = ours_mod_tls::Certificates::new(None).unwrap();
     let dns = Arc::new(ours_api::DnsCell::new());
     let cx = ours_api::Context {
         default_mark: 0,
@@ -338,7 +335,6 @@ async fn path_and_headers_reach_the_proxy() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[cfg(feature = "tls")]
 async fn tls_between_the_outbound_and_the_proxy() {
     let target = echo_server().await;
     let server = ours_mod_tls::Server::new(&ours_tls_options::InboundTLSOptions {
