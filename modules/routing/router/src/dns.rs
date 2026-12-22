@@ -349,23 +349,13 @@ fn default(
     if !raw.protocol.is_empty() {
         groups.push(Group::Each, Item::protocol(&raw.protocol)?);
     }
-    if !raw.domain.is_empty() || !raw.domain_suffix.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain(&raw.domain, &raw.domain_suffix)?,
-        );
-    }
-    if !raw.domain_keyword.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain_keyword(&raw.domain_keyword)?,
-        );
-    }
-    if !raw.domain_regex.is_empty() {
-        let item = Item::domain_regex(&raw.domain_regex)
-            .map_err(|error| format!("domain_regex: {error}"))?;
-        groups.push(Group::DestinationAddress, item);
-    }
+    crate::domains(
+        &mut groups,
+        &raw.domain,
+        &raw.domain_suffix,
+        &raw.domain_keyword,
+        &raw.domain_regex,
+    )?;
     if !raw.geosite.is_empty() {
         return Err("geosite database is no longer supported, use rule sets instead".to_string());
     }
@@ -392,22 +382,13 @@ fn default(
     if raw.ip_accept_any {
         groups.push(Group::DestinationIp, Item::accept_any()?);
     }
-    if !raw.source_port.is_empty() {
-        groups.push(Group::SourcePort, Item::ports(true, &raw.source_port)?);
-    }
-    if !raw.source_port_range.is_empty() {
-        let item = Item::port_ranges(true, &raw.source_port_range)
-            .map_err(|error| format!("source_port_range: {error}"))?;
-        groups.push(Group::SourcePort, item);
-    }
-    if !raw.port.is_empty() {
-        groups.push(Group::DestinationPort, Item::ports(false, &raw.port)?);
-    }
-    if !raw.port_range.is_empty() {
-        let item = Item::port_ranges(false, &raw.port_range)
-            .map_err(|error| format!("port_range: {error}"))?;
-        groups.push(Group::DestinationPort, item);
-    }
+    crate::ports(
+        &mut groups,
+        &raw.source_port,
+        &raw.source_port_range,
+        &raw.port,
+        &raw.port_range,
+    )?;
     if !raw.network_type.is_empty() {
         groups.push(Group::Each, Item::network_type(&raw.network_type)?);
     }

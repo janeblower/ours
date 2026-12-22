@@ -110,23 +110,13 @@ fn headless_default(raw: &DefaultHeadlessRule, foreign: &Foreign) -> Result<Cond
     if !raw.network.is_empty() {
         groups.push(Group::Each, Item::network(&raw.network)?);
     }
-    if !raw.domain.is_empty() || !raw.domain_suffix.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain(&raw.domain, &raw.domain_suffix)?,
-        );
-    }
-    if !raw.domain_keyword.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain_keyword(&raw.domain_keyword)?,
-        );
-    }
-    if !raw.domain_regex.is_empty() {
-        let item = Item::domain_regex(&raw.domain_regex)
-            .map_err(|error| format!("domain_regex: {error}"))?;
-        groups.push(Group::DestinationAddress, item);
-    }
+    crate::domains(
+        &mut groups,
+        &raw.domain,
+        &raw.domain_suffix,
+        &raw.domain_keyword,
+        &raw.domain_regex,
+    )?;
     if !raw.source_ip_cidr.is_empty() {
         let item = Item::cidr(true, &raw.source_ip_cidr)
             .map_err(|error| format!("source_ip_cidr: {error}"))?;
@@ -138,7 +128,7 @@ fn headless_default(raw: &DefaultHeadlessRule, foreign: &Foreign) -> Result<Cond
             Item::cidr(false, &raw.ip_cidr).map_err(|error| format!("ip_cidr: {error}"))?,
         );
     }
-    ports(
+    crate::ports(
         &mut groups,
         &raw.source_port,
         &raw.source_port_range,
@@ -152,33 +142,6 @@ fn headless_default(raw: &DefaultHeadlessRule, foreign: &Foreign) -> Result<Cond
         groups.push(Group::Each, Item::network_type(&raw.network_type)?);
     }
     Ok(Condition::Default(groups))
-}
-
-fn ports(
-    groups: &mut Groups,
-    source: &[u16],
-    source_ranges: &[String],
-    port: &[u16],
-    ranges: &[String],
-) -> Result<(), String> {
-    if !source.is_empty() {
-        groups.push(Group::SourcePort, Item::ports(true, source)?);
-    }
-    if !source_ranges.is_empty() {
-        let item = Item::port_ranges(true, source_ranges)
-            .map_err(|error| format!("source_port_range: {error}"))?;
-        groups.push(Group::SourcePort, item);
-    }
-    if !port.is_empty() {
-        groups.push(Group::DestinationPort, Item::ports(false, port)?);
-    }
-    if !ranges.is_empty() {
-        groups.push(
-            Group::DestinationPort,
-            Item::port_ranges(false, ranges).map_err(|error| format!("port_range: {error}"))?,
-        );
-    }
-    Ok(())
 }
 
 /// A rule read from a binary rule-set, compiled as `NewHeadlessRule` compiles it.
@@ -214,7 +177,10 @@ pub(super) fn binary(rule: ours_srs::Rule, foreign: &Foreign) -> Result<Conditio
     feature = "rule-set-binary",
     any(feature = "rule-set-local", feature = "rule-set-remote")
 ))]
-pub(super) fn binary_default(raw: ours_srs::DefaultRule, foreign: &Foreign) -> Result<Condition, String> {
+pub(super) fn binary_default(
+    raw: ours_srs::DefaultRule,
+    foreign: &Foreign,
+) -> Result<Condition, String> {
     let unsupported = [
         (
             !raw.package_name.is_empty(),
@@ -292,7 +258,7 @@ pub(super) fn binary_default(raw: ours_srs::DefaultRule, foreign: &Foreign) -> R
     if let Some(set) = raw.ip_cidr {
         groups.push(Group::DestinationIp, Item::cidr_set(false, set)?);
     }
-    ports(
+    crate::ports(
         &mut groups,
         &raw.source_port,
         &raw.source_port_range,
