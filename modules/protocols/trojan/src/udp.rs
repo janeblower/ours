@@ -94,16 +94,12 @@ impl PacketConn {
     }
 
     fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.out_at < self.out.len() {
-            let written =
-                ready!(Pin::new(&mut self.conn).poll_write(cx, &self.out[self.out_at..]))?;
-            if written == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.out_at += written;
-        }
-        self.out.clear();
-        self.out_at = 0;
+        ready!(ours_api::stream::poll_drain(
+            &mut self.conn,
+            cx,
+            &mut self.out,
+            &mut self.out_at
+        ))?;
         Pin::new(&mut self.conn).poll_flush(cx)
     }
 

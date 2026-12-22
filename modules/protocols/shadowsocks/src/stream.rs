@@ -789,16 +789,12 @@ impl AsyncWrite for Stream {
 impl Stream {
     /// Writes out what is queued, then clears it.
     fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.out_at < self.out.len() {
-            match Pin::new(&mut self.inner).poll_write(cx, &self.out[self.out_at..]) {
-                Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
-                Poll::Ready(Ok(count)) => self.out_at += count,
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-        self.out.clear();
-        self.out_at = 0;
+        ready!(ours_api::stream::poll_drain(
+            &mut self.inner,
+            cx,
+            &mut self.out,
+            &mut self.out_at
+        ))?;
         if let Some(lent) = &mut self.lent {
             while !lent.is_empty() {
                 match Pin::new(&mut self.inner).poll_write(cx, lent) {

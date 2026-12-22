@@ -25,6 +25,27 @@ pub enum Stream {
     Boxed(Box<dyn AsyncStream>),
 }
 
+/// Writes `buf` from `at` on to `io`, then empties it: what a writer queued and the connection has
+/// not taken yet.
+pub fn poll_drain<W: AsyncWrite + Unpin + ?Sized>(
+    io: &mut W,
+    cx: &mut Context<'_>,
+    buf: &mut Vec<u8>,
+    at: &mut usize,
+) -> Poll<io::Result<()>> {
+    while *at < buf.len() {
+        match Pin::new(&mut *io).poll_write(cx, &buf[*at..]) {
+            Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
+            Poll::Ready(Ok(count)) => *at += count,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Pending => return Poll::Pending,
+        }
+    }
+    buf.clear();
+    *at = 0;
+    Poll::Ready(Ok(()))
+}
+
 pub use ours_net_sys::splice::Side;
 
 pub use ours_net_sys::ReadInto;

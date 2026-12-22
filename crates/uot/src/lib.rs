@@ -83,16 +83,12 @@ impl PacketStream {
     }
 
     fn flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.written < self.output.len() {
-            let n =
-                ready!(Pin::new(&mut self.stream).poll_write(cx, &self.output[self.written..]))?;
-            if n == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.written += n;
-        }
-        self.output.clear();
-        self.written = 0;
+        ready!(ours_api::stream::poll_drain(
+            &mut self.stream,
+            cx,
+            &mut self.output,
+            &mut self.written
+        ))?;
         Pin::new(&mut self.stream).poll_flush(cx)
     }
 }
