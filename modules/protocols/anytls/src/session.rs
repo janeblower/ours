@@ -34,7 +34,8 @@ const QUEUE_LIMIT: usize = 4 * WRITE_LIMIT;
 const MAX_STREAMS: usize = 1024;
 /// Bytes a stream holds unread before the session stops reading the connection.
 const READ_LIMIT: usize = 256 * 1024;
-/// How long a version 2 server has to acknowledge a stream on a session used before.
+/// How long a version 2 server has to acknowledge a stream on a session used before, or to
+/// answer the client's settings.
 const SYNACK_TIMEOUT: Duration = Duration::from_secs(3);
 /// The settings key by which an ours end says a FIN ends only its own way. The reference ignores
 /// keys it does not know and takes a FIN for the end of both ways.
@@ -158,6 +159,21 @@ impl Shared {
         self.writer.notify_one();
         let tasks: Vec<_> = lock(&self.tasks).drain(..).collect();
         tasks.iter().for_each(AbortHandle::abort);
+    }
+
+    /// Takes the server for one that ends both ways at a FIN, as the reference does: a stream
+    /// already shut would wait for a FIN it never sends.
+    fn keeps_no_halves(&self) {
+        self.peer_halves.store(HALVES_NOT_KEPT, Ordering::Release);
+        let shut: Vec<_> = lock(&self.streams)
+            .values()
+            .filter(|half| half.shut.load(Ordering::Acquire))
+            .cloned()
+            .collect();
+        for half in shut {
+            finish(&half, End::Finished);
+            self.release(&half, false);
+        }
     }
 
     /// Ends `half` for this session, telling the peer when it does not know yet.
@@ -287,6 +303,17 @@ impl Session {
                 shared.padding.load().md5
             );
             anytls::put(&mut packet, SETTINGS, 0, settings.as_bytes());
+            // A version 1 server answers the settings with nothing at all.
+            let watched = Arc::downgrade(shared);
+            let watch = ours_api::task::spawn(async move {
+                tokio::time::sleep(SYNACK_TIMEOUT).await;
+                if let Some(shared) = watched.upgrade()
+                    && shared.peer_halves.load(Ordering::Acquire) == HALVES_UNTOLD
+                {
+                    shared.keeps_no_halves();
+                }
+            });
+            lock(&shared.tasks).push(watch.abort_handle());
         } else if shared.peer_version.load(Ordering::Acquire) >= 2 {
             let watched = Arc::downgrade(shared);
             let watch = ours_api::task::spawn(async move {
@@ -603,17 +630,7 @@ async fn read_frames(
                 if settings.get(HALF_CLOSE).is_some_and(|value| value == "1") {
                     shared.peer_halves.store(HALVES_KEPT, Ordering::Release);
                 } else {
-                    shared.peer_halves.store(HALVES_NOT_KEPT, Ordering::Release);
-                    // A stream shut before the answer came waits for a FIN this server never sends.
-                    let shut: Vec<_> = lock(&shared.streams)
-                        .values()
-                        .filter(|half| half.shut.load(Ordering::Acquire))
-                        .cloned()
-                        .collect();
-                    for half in shut {
-                        finish(&half, End::Finished);
-                        shared.release(&half, false);
-                    }
+                    shared.keeps_no_halves();
                 }
             }
             // The reference reads no payload for a command it does not know.
@@ -1097,5 +1114,23 @@ mod tests {
             .expect("a stream shut after the settings came ends at once")
             .unwrap();
         assert!(got.is_empty(), "{got:?}");
+    }
+
+    /// A version 1 server sends no settings and no FIN after the client's: a shut stream ends
+    /// once the settings are overdue, not at the relay's half-close timeout.
+    #[tokio::test(start_paused = true)]
+    async fn a_shut_stream_ends_with_a_server_that_sends_no_settings() {
+        let (near, _far) = tokio::io::duplex(1 << 20);
+        let padding = Arc::new(ArcSwap::from_pointee(Padding::default_scheme()));
+        let session = Session::client(Box::new(near), padding, Hooks::default());
+        let mut stream = session.open(b"first", "test").unwrap();
+        stream.shutdown().await.unwrap();
+        let mut got = Vec::new();
+        tokio::time::timeout(2 * SYNACK_TIMEOUT, stream.read_to_end(&mut got))
+            .await
+            .expect("a stream shut on a version 1 session ends when the settings are overdue")
+            .unwrap();
+        assert!(got.is_empty(), "{got:?}");
+        assert!(!session.is_closed());
     }
 }
