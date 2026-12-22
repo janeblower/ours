@@ -31,8 +31,8 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 static MALLOC_CONF: &u8 = &b"lg_extent_max_active_fit:9,narenas:1\0"[0];
 
 /// Hands the pages freed since the last purge back to the kernel now, rather than over
-/// jemalloc's decay time: a rule-set build frees tens of MiB of scratch in one go, much of it in
-/// arenas of threads that build nothing else. Nothing on other allocators.
+/// jemalloc's decay time: a rule-set build frees tens of MiB of scratch in one go, which would
+/// otherwise stay with the process until it decays. Nothing on other allocators.
 pub fn purge() {
     #[cfg(all(
         feature = "jemalloc",
@@ -47,5 +47,30 @@ pub fn purge() {
             std::ptr::null_mut(),
             0,
         );
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "jemalloc",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod tests {
+    /// jemalloc reads the options above only under the symbol name its build expects.
+    #[test]
+    fn jemalloc_runs_with_its_options() {
+        let mut arenas: u32 = 0;
+        let mut size = size_of::<u32>();
+        // SAFETY: `opt.narenas` is an `unsigned`, written into `arenas` of `size` bytes.
+        let read = unsafe {
+            tikv_jemalloc_sys::mallctl(
+                c"opt.narenas".as_ptr(),
+                (&raw mut arenas).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!((read, arenas), (0, 1));
     }
 }

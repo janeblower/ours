@@ -192,7 +192,8 @@ pub fn socket_addr(bytes: &[u8]) -> Option<SocketAddr> {
             Some(SocketAddrV4::new(Ipv4Addr::from(ip), port).into())
         }
         libc::AF_INET6 => {
-            let flowinfo = u32::from_be_bytes(field(4..8)?.try_into().ok()?);
+            // As std and socket2 keep it: the field's bytes as they are.
+            let flowinfo = u32::from_ne_bytes(field(4..8)?.try_into().ok()?);
             let ip: [u8; 16] = field(8..24)?.try_into().ok()?;
             let scope = u32::from_ne_bytes(field(24..28)?.try_into().ok()?);
             Some(SocketAddrV6::new(Ipv6Addr::from(ip), port, flowinfo, scope).into())
@@ -231,11 +232,12 @@ mod tests {
         let mut v6 = [0u8; 28];
         v6[..2].copy_from_slice(&(libc::AF_INET6 as u16).to_ne_bytes());
         v6[2..4].copy_from_slice(&443u16.to_be_bytes());
+        v6[4..8].copy_from_slice(&5u32.to_ne_bytes());
         v6[8..24].copy_from_slice(&"2001:db8::1".parse::<Ipv6Addr>().unwrap().octets());
         v6[24..28].copy_from_slice(&3u32.to_ne_bytes());
         assert_eq!(
             socket_addr(&v6),
-            Some(SocketAddrV6::new("2001:db8::1".parse().unwrap(), 443, 0, 3).into())
+            Some(SocketAddrV6::new("2001:db8::1".parse().unwrap(), 443, 5, 3).into())
         );
         assert_eq!(socket_addr(&v6[..20]), None, "a short sockaddr_in6");
         assert_eq!(socket_addr(&[0; 16]), None, "AF_UNSPEC");
