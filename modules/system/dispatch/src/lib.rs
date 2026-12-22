@@ -653,7 +653,11 @@ impl Dispatcher {
             };
             let idle = udp_timeout(&evaluation, &metadata).map_or(idle, |routed| routed.min(idle));
             log_outbound(&metadata, outbound.as_ref());
-            let remote = match outbound.connect_packet(&metadata).await {
+            let connected =
+                tokio::time::timeout(CONNECT_TIMEOUT, outbound.connect_packet(&metadata))
+                    .await
+                    .unwrap_or_else(|_| Err(timed_out()));
+            let remote = match connected {
                 Ok(remote) => remote,
                 Err(error) => {
                     tracked.observe(|s| {
@@ -1606,17 +1610,19 @@ fn connection_kind(metadata: &Metadata) -> &'static str {
 /// a proxy that accepts and stays silent must not hold the inbound connection forever.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
+fn timed_out() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "the outbound did not open in time",
+    )
+}
+
 /// Connects where `metadata` was routed to, logging it. `Err` says why the outbound could not.
 async fn connect(metadata: &Metadata, outbound: &dyn Outbound) -> Result<Stream, String> {
     log_outbound(metadata, outbound);
     let connected = tokio::time::timeout(CONNECT_TIMEOUT, outbound.connect_stream(metadata))
         .await
-        .unwrap_or_else(|_| {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "the outbound did not open in time",
-            ))
-        });
+        .unwrap_or_else(|_| Err(timed_out()));
     match connected {
         Ok(remote) => Ok(remote),
         Err(error) => {
@@ -2282,8 +2288,66 @@ mod fake_hold_tests {
             &'a self,
             _: &'a Metadata,
         ) -> BoxFuture<'a, std::io::Result<Box<dyn PacketConn>>> {
-            unreachable!()
+            Box::pin(std::future::pending())
         }
+    }
+
+    /// An inbound flow that never sends, and tells when it is let go.
+    struct Watched(Arc<AtomicUsize>);
+    impl PacketConn for Watched {
+        fn poll_recv(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<(Buf, Destination)>> {
+            std::task::Poll::Pending
+        }
+        fn poll_send_ready(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn send(&mut self, _: Buf, _: &Destination) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Drop for Watched {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_packet_outbound_that_never_opens_is_given_up() {
+        let dispatcher = Dispatcher::new(Routing {
+            rules: Arc::new(NoRules),
+            outbounds: Default::default(),
+            default: Arc::new(Silent),
+            policies: Default::default(),
+            dns: Arc::new(Pool(Arc::new(AtomicUsize::new(0)))),
+            host: None,
+            inbounds: Default::default(),
+            veto: None,
+            half_close_timeout: ours_api::dispatch::HALF_CLOSE_TIMEOUT,
+        });
+        let metadata = Metadata::new(
+            "in".into(),
+            "tproxy",
+            Network::Udp,
+            "192.0.2.1:1000".parse().unwrap(),
+            Destination::Socket("203.0.113.7:443".parse().unwrap()),
+        );
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let idle = Duration::from_secs(24 * 60 * 60);
+        dispatcher.route_packet(Box::new(Watched(Arc::clone(&dropped))), metadata, idle);
+        tokio::time::sleep(CONNECT_TIMEOUT / 2).await;
+        assert_eq!(dropped.load(Ordering::SeqCst), 0, "held while it opens");
+        tokio::time::sleep(CONNECT_TIMEOUT).await;
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the inbound flow is let go once the outbound did not open in time"
+        );
     }
 
     #[tokio::test(start_paused = true)]
