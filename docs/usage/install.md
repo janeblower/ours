@@ -32,11 +32,14 @@ systemd or procd, running the installed binary as root: with `${NAME}` in the co
 it before the update; if it is stopped, runs as another user or is started otherwise, use `--force`.
 On OpenWrt they are also taken from [the env file](#on-openwrt) when the service is not running, and
 `--force` is not needed. Variables written into the init script or the unit itself, which an update
-writes anew, stop it too: move them to the env file or a drop-in. An init script or unit that differs
-from the new one is kept in the configuration directory, readable by root only, as `ours.old.*` or
-`ours.service.old.*`; the installer names the file. A service that does not start is an error: on
-OpenWrt, when no process of it lasts 4 seconds within 13. A later failure is not noticed: see
-`logread -e ours`.
+writes anew, stop it too: move them to the env file or a drop-in. With `--force` the update drops
+them and keeps the old script or unit in the configuration directory, readable by root only, as
+`ours.old.*` or `ours.service.old.*`; the installer names the file, and only `--uninstall --purge`
+removes it. An env file also stops, without `--force`, the installation of a version whose init
+script does not read it (v0.1.3 and before). With `--no-service` the script or unit stays as it is,
+and the check is with what that script reads. Interrupted or out of space before it replaces the
+binary, the installer changes nothing. A service that does not start is an error: on OpenWrt, when no
+process of it lasts 4 seconds within 12. A later failure is not noticed: see `logread -e ours`.
 If there is no configuration, the installer writes the one from [First run](#first-run), readable
 by root only, and checks it with `ours check`. Without `systemctl` (Alpine, Void) it asks for `--no-service`.
 
