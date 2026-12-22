@@ -197,7 +197,7 @@ fn add_to_source(source: &str, tag: &str, peer: &WireGuardPeer) -> Result<String
                 .trim_end();
             let text = match bare {
                 "" | "[]" => item,
-                list if list.starts_with("- ") || list.starts_with("-\n") => {
+                bare if bare.starts_with("- ") || bare.starts_with("-\n") => {
                     format!("{list}\n{item}")
                 }
                 _ => {

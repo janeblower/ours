@@ -508,3 +508,32 @@ fn an_empty_inline_list_of_peers_takes_a_client() {
         );
     }
 }
+
+#[test]
+fn a_comment_in_the_peers_keeps_every_peer() {
+    let source = yaml(&format!(
+        "        - name: phone  # the first
+          public_key: {PEER}
+          allowed_ips: [10.8.0.2/32]
+        - name: tablet
+          public_key: {SERVER_KEY}
+          allowed_ips: [10.8.0.3/32]"
+    ));
+    let reply = add(&config(&source), &source, "wg", "laptop", &[]).unwrap();
+    let Some(Change::Source(next)) = reply.change else {
+        panic!("a YAML change")
+    };
+    let peers = endpoint(&config(&next), "wg").unwrap().peers.clone();
+    assert_eq!(
+        peers
+            .iter()
+            .map(|peer| (peer.name.as_str(), peer.public_key.clone()))
+            .collect::<Vec<_>>()[..2],
+        [
+            ("phone", PEER.to_owned()),
+            ("tablet", SERVER_KEY.to_owned())
+        ],
+        "{next}"
+    );
+    assert_eq!(peers.len(), 3, "{next}");
+}
