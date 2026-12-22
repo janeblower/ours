@@ -688,26 +688,19 @@ fn groups(
     total: usize,
 ) -> (Vec<Entity>, Vec<(String, String)>) {
     use crate::Grouped;
-    // A provider's groups may contain each other; the members that close such a loop are cut.
-    let reaches = |from: usize, to: usize| {
-        let mut seen = vec![false; described.len()];
+    // A provider's groups may contain each other: a member is cut when the members kept so far
+    // lead back from it, so a loop loses one member, not each one in it.
+    let mut kept: Vec<Vec<usize>> = vec![Vec::new(); described.len()];
+    let reaches = |kept: &[Vec<usize>], from: usize, to: usize| {
+        let mut seen = vec![false; kept.len()];
         let mut next = vec![from];
         while let Some(group) = next.pop() {
             if group == to {
                 return true;
             }
-            if std::mem::replace(&mut seen[group], true) {
-                continue;
+            if !std::mem::replace(&mut seen[group], true) {
+                next.extend(&kept[group]);
             }
-            next.extend(
-                described[group]
-                    .members
-                    .iter()
-                    .filter_map(|member| match member {
-                        Grouped::Group(other) if *other < described.len() => Some(*other),
-                        _ => None,
-                    }),
-            );
         }
         false
     };
@@ -797,13 +790,15 @@ fn groups(
             .iter()
             .filter_map(|member| match member {
                 Grouped::Server(index) => server(*index),
-                Grouped::Group(other) if reaches(*other, own) => {
-                    if let Some(member) = &names[*other] {
-                        cut.push((name.clone(), member.clone()));
+                Grouped::Group(other) => {
+                    let member = names.get(*other)?.clone()?;
+                    if reaches(&kept, *other, own) {
+                        cut.push((name.clone(), member));
+                        return None;
                     }
-                    None
+                    kept[own].push(*other);
+                    Some(member)
                 }
-                Grouped::Group(other) => names[*other].clone(),
             })
             .map(|member| text(&member))
             .collect();
