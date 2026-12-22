@@ -186,6 +186,9 @@ impl Server {
                 .collect();
         }
         config.max_early_data_size = u32::MAX;
+        // rustls takes early data only on a session it keeps itself.
+        config.session_storage = rustls::server::ServerSessionMemoryCache::new(256);
+        config.ticketer = Arc::new(NoTickets);
         config.key_log = Arc::new(rustls::NoKeyLog);
         if !self.options.certificate_path.is_empty() || !self.options.key_path.is_empty() {
             let live = Live {
@@ -415,7 +418,17 @@ fn build(
     clock: &Clock,
 ) -> Result<ServerConfig, String> {
     reject_unimplemented(options)?;
-    let provider = crate::provider(&options.cipher_suites, &options.curve_preferences)?;
+    let mut provider = Arc::unwrap_or_clone(crate::provider(
+        &options.cipher_suites,
+        &options.curve_preferences,
+    )?);
+    provider.cipher_suites.sort_by_key(|suite| {
+        GO_ORDER
+            .iter()
+            .position(|go| *go == suite.suite())
+            .unwrap_or(GO_ORDER.len())
+    });
+    let provider = Arc::new(provider);
     let versions = crate::versions(&options.min_version, &options.max_version)?;
     let verifier = client_verifier(options, &provider)?;
     let builder = ServerConfig::builder_with_details(
@@ -456,10 +469,165 @@ fn build(
     // kernel, is carried on by this crate's own stream from its keys.
     config.enable_secret_extraction = true;
     config.key_log = secrets;
-    // rustls takes the client's order, as Go does when the client puts ChaCha20 first; only the
-    // suites this server offers limit the choice.
+    // Our rustls fork then chooses as Go does: from `GO_ORDER`, ChaCha20 first for a client
+    // that prefers it or a CPU without AES-GCM.
     config.ignore_client_order = false;
+    // Go's tickets: one per connection, self-contained, and no TLS 1.2 session IDs.
+    config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    config.ticketer = GoTickets::shared()?;
+    config.send_tls13_tickets = 1;
     Ok(config)
+}
+
+/// Go crypto/tls's preference among the suites rustls has (`cipherSuitesPreferenceOrder`).
+const GO_ORDER: [rustls::CipherSuite; 9] = [
+    rustls::CipherSuite::TLS13_AES_128_GCM_SHA256,
+    rustls::CipherSuite::TLS13_AES_256_GCM_SHA384,
+    rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+    rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    rustls::CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+];
+
+/// Tickets as long as Go's for the same session, with Go's lifetime; the key changes daily.
+#[derive(Debug)]
+struct GoTickets(rustls::ticketer::TicketRotator);
+
+/// Bytes a [`Sealer`] adds: the nonce and the tag.
+const SEALED: usize = 12 + 16;
+
+impl GoTickets {
+    fn shared() -> Result<Arc<dyn rustls::server::ProducesTickets>, String> {
+        let rotator = rustls::ticketer::TicketRotator::new(24 * 60 * 60, Sealer::generate)
+            .map_err(|error| error.to_string())?;
+        Ok(Arc::new(GoTickets(rotator)))
+    }
+
+    /// The length of Go's ticket (`SessionState.Bytes` between a 16-byte IV and a 32-byte MAC)
+    /// for the session rustls encoded as `plain` (`ServerSessionValue`: SNI, version, suite,
+    /// secret, extended master secret, client certificates...); none with client certificates.
+    fn go_len(plain: &[u8]) -> Option<usize> {
+        let at = match *plain.first()? {
+            0 => 1,
+            _ => 2 + usize::from(*plain.get(1)?),
+        };
+        let tls12 = plain.get(at..at + 2)? == [3, 3];
+        let secret = usize::from(*plain.get(at + 4)?);
+        let certificates = *plain.get(at + 5 + secret + 1)?;
+        (certificates == 0).then_some(16 + 25 + secret + if tls12 { 2 } else { 0 } + 32)
+    }
+}
+
+impl rustls::server::ProducesTickets for GoTickets {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn lifetime(&self) -> u32 {
+        7 * 24 * 60 * 60
+    }
+
+    /// Pads `plain` with 0x80 and zeros.
+    fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
+        let mut padded = plain.to_vec();
+        padded.push(0x80);
+        let go = GoTickets::go_len(plain).unwrap_or(0);
+        padded.resize(padded.len().max(go.saturating_sub(SEALED)), 0);
+        self.0.encrypt(&padded)
+    }
+
+    fn decrypt(&self, ticket: &[u8]) -> Option<Vec<u8>> {
+        let mut padded = self.0.decrypt(ticket)?;
+        let end = padded.iter().rposition(|byte| *byte != 0)?;
+        (padded[end] == 0x80).then(|| {
+            padded.truncate(end);
+            padded
+        })
+    }
+}
+
+/// ChaCha20-Poly1305 under a random key, the nonce in front: shorter than rustls' own tickets,
+/// so that ours fit in the length of Go's.
+#[derive(Debug)]
+struct Sealer(ring::aead::LessSafeKey);
+
+impl Sealer {
+    fn generate()
+    -> Result<Box<dyn rustls::server::ProducesTickets>, rustls::crypto::GetRandomFailed> {
+        use ring::rand::SecureRandom;
+        let mut key = [0; 32];
+        ring::rand::SystemRandom::new()
+            .fill(&mut key)
+            .map_err(|_| rustls::crypto::GetRandomFailed)?;
+        let key = ring::aead::UnboundKey::new(&ring::aead::CHACHA20_POLY1305, &key)
+            .map_err(|_| rustls::crypto::GetRandomFailed)?;
+        Ok(Box::new(Sealer(ring::aead::LessSafeKey::new(key))))
+    }
+}
+
+impl rustls::server::ProducesTickets for Sealer {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn lifetime(&self) -> u32 {
+        0
+    }
+
+    fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
+        use ring::rand::SecureRandom;
+        let mut nonce = [0; 12];
+        ring::rand::SystemRandom::new().fill(&mut nonce).ok()?;
+        let mut ticket = nonce.to_vec();
+        ticket.extend_from_slice(plain);
+        let tag = self
+            .0
+            .seal_in_place_separate_tag(
+                ring::aead::Nonce::assume_unique_for_key(nonce),
+                ring::aead::Aad::empty(),
+                &mut ticket[12..],
+            )
+            .ok()?;
+        ticket.extend_from_slice(tag.as_ref());
+        Some(ticket)
+    }
+
+    fn decrypt(&self, ticket: &[u8]) -> Option<Vec<u8>> {
+        let nonce = ring::aead::Nonce::try_assume_unique_for_key(ticket.get(..12)?).ok()?;
+        let mut plain = ticket.get(12..)?.to_vec();
+        let len = self
+            .0
+            .open_in_place(nonce, ring::aead::Aad::empty(), &mut plain)
+            .ok()?
+            .len();
+        plain.truncate(len);
+        Some(plain)
+    }
+}
+
+/// Turns tickets off, leaving resumption to the session cache.
+#[derive(Debug)]
+struct NoTickets;
+
+impl rustls::server::ProducesTickets for NoTickets {
+    fn enabled(&self) -> bool {
+        false
+    }
+
+    fn lifetime(&self) -> u32 {
+        0
+    }
+
+    fn encrypt(&self, _: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn decrypt(&self, _: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// Go's `ClientAuth` as sing-box sets it: client certificates or their pinned keys turn on
@@ -783,5 +951,347 @@ impl ResolvesServerCert for SelfSigned {
         }
         issued.insert(name, (Arc::clone(&key), generated.expires));
         Some(key)
+    }
+}
+
+/// The flight of a Go 1.26 crypto/tls server (`tests/data/go/capture.go`) and ours, message by
+/// message: the random, the key share, signatures, Finished and ticket contents differ by nature.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ours_codec::types::Listable;
+    use rustls::CipherSuite::*;
+
+    const GO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/go/");
+
+    fn read(name: &str) -> Vec<u8> {
+        std::fs::read(format!("{GO}{name}")).unwrap()
+    }
+
+    /// The server's secrets of TLS 1.3 by key log label.
+    #[derive(Debug, Default)]
+    struct Secrets(Mutex<HashMap<String, Vec<u8>>>);
+
+    impl rustls::KeyLog for Secrets {
+        fn log(&self, label: &str, _: &[u8], secret: &[u8]) {
+            lock(&self.0).insert(label.to_string(), secret.to_vec());
+        }
+    }
+
+    fn go_secret(label: &str) -> Vec<u8> {
+        let keys = String::from_utf8(read("keys13.txt")).unwrap();
+        keys.lines()
+            .find_map(|line| line.strip_prefix(label)?.strip_prefix(' '))
+            .and_then(|line| line.split(' ').nth(1))
+            .map(|hex| crate::hex_decode(hex).unwrap())
+            .unwrap()
+    }
+
+    /// Ours with Go's certificate and ALPN, its secrets going to `secrets`.
+    fn config(secrets: &Arc<Secrets>) -> Arc<ServerConfig> {
+        let pem = |name| std::fs::read_to_string(format!("{GO}../{name}")).unwrap();
+        let options = InboundTLSOptions {
+            certificate: Listable(vec![pem("server.pem")]),
+            key: Listable(vec![pem("server.key")]),
+            alpn: Listable(vec!["h2".into(), "http/1.1".into()]),
+            ..Default::default()
+        };
+        let mut config = build(&options, Arc::default(), &Clock::default()).unwrap();
+        config.key_log = Arc::clone(secrets) as _;
+        Arc::new(config)
+    }
+
+    /// HKDF-Expand-Label of TLS 1.3 with SHA-256, for at most one block.
+    fn expand(secret: &[u8], label: &str, len: usize) -> Vec<u8> {
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret);
+        let mut info = vec![0, len as u8, 6 + label.len() as u8];
+        info.extend_from_slice(b"tls13 ");
+        info.extend_from_slice(label.as_bytes());
+        info.extend_from_slice(&[0, 1]);
+        ring::hmac::sign(&key, &info).as_ref()[..len].to_vec()
+    }
+
+    fn records(mut flight: &[u8]) -> Vec<&[u8]> {
+        let mut out = Vec::new();
+        while !flight.is_empty() {
+            let (record, rest) =
+                flight.split_at(5 + usize::from(u16::from_be_bytes([flight[3], flight[4]])));
+            out.push(record);
+            flight = rest;
+        }
+        out
+    }
+
+    /// The handshake message in a TLS 1.3 `record`, the `sequence`th sealed with `secret`
+    /// (AES-128-GCM-SHA256).
+    fn open(secret: &[u8], sequence: u64, record: &[u8]) -> Vec<u8> {
+        let key = ring::aead::UnboundKey::new(&ring::aead::AES_128_GCM, &expand(secret, "key", 16));
+        let mut nonce = [0; 12];
+        nonce.copy_from_slice(&expand(secret, "iv", 12));
+        for (byte, seq) in nonce[4..].iter_mut().zip(sequence.to_be_bytes()) {
+            *byte ^= seq;
+        }
+        let mut body = record[5..].to_vec();
+        let len = ring::aead::LessSafeKey::new(key.unwrap())
+            .open_in_place(
+                ring::aead::Nonce::assume_unique_for_key(nonce),
+                ring::aead::Aad::from(&record[..5]),
+                &mut body,
+            )
+            .unwrap()
+            .len();
+        body.truncate(len);
+        assert_eq!(body.pop(), Some(22), "a handshake record");
+        body
+    }
+
+    /// The messages of `flight` up to `last` (a handshake type), each with its record's type;
+    /// TLS 1.3 records are opened with `secret`. Every record must carry exactly one message.
+    fn messages(flight: &[u8], secret: Option<&[u8]>, last: u8) -> Vec<(u8, Vec<u8>)> {
+        let mut out: Vec<(u8, Vec<u8>)> = Vec::new();
+        let mut sequence = 0;
+        for record in records(flight) {
+            let body = match record[0] {
+                23 => {
+                    sequence += 1;
+                    open(secret.unwrap(), sequence - 1, record)
+                }
+                _ => record[5..].to_vec(),
+            };
+            if record[0] != 20 {
+                let len = 4 + u32::from_be_bytes([0, body[1], body[2], body[3]]) as usize;
+                assert_eq!(body.len(), len, "one message in record {}", out.len());
+            }
+            out.push((record[0], body));
+            if out.last().unwrap().1[0] == last {
+                break;
+            }
+        }
+        out
+    }
+
+    fn mask(messages: &mut [(u8, Vec<u8>)]) {
+        for (record, message) in messages {
+            match (*record, message[0]) {
+                (20, _) => {}
+                (_, 2) => {
+                    message[6..38].fill(0);
+                    let mut at = 39 + usize::from(message[38]) + 3 + 2;
+                    while at < message.len() {
+                        let kind = u16::from_be_bytes([message[at], message[at + 1]]);
+                        let len =
+                            usize::from(u16::from_be_bytes([message[at + 2], message[at + 3]]));
+                        if kind == 51 {
+                            message[at + 8..at + 4 + len].fill(0);
+                        }
+                        at += 4 + len;
+                    }
+                }
+                // TLS 1.3 NewSessionTicket: age_add, the ticket.
+                (23, 4) => {
+                    message[8..12].fill(0);
+                    let at = 13 + usize::from(message[12]);
+                    let len = usize::from(u16::from_be_bytes([message[at], message[at + 1]]));
+                    message[at + 2..at + 2 + len].fill(0);
+                }
+                // TLS 1.2 NewSessionTicket: the ticket.
+                (22, 4) => message[10..].fill(0),
+                // TLS 1.2 ServerKeyExchange: the curve and the scheme.
+                (_, 12) => {
+                    let key = usize::from(message[7]);
+                    message[8..8 + key].fill(0);
+                    message.truncate(8 + key + 2);
+                    message[1..4].fill(0);
+                }
+                // CertificateVerify: the scheme.
+                (_, 15) => {
+                    message.truncate(6);
+                    message[1..4].fill(0);
+                }
+                (_, 20) => message.truncate(4),
+                _ => {}
+            }
+        }
+    }
+
+    fn assert_same(case: &str, mut ours: Vec<(u8, Vec<u8>)>, mut go: Vec<(u8, Vec<u8>)>) {
+        mask(&mut ours);
+        mask(&mut go);
+        let kinds = |messages: &[(u8, Vec<u8>)]| -> Vec<_> {
+            messages
+                .iter()
+                .map(|(record, message)| (*record, message[0]))
+                .collect()
+        };
+        assert_eq!(
+            kinds(&ours),
+            kinds(&go),
+            "{case}: (record type, handshake type)"
+        );
+        for (index, ((_, ours), (_, go))) in ours.iter().zip(&go).enumerate() {
+            let at = ours.iter().zip(go).position(|(a, b)| a != b);
+            assert!(
+                ours == go,
+                "{case}: message {index} differs at {at:?} (ours {} bytes, Go {})",
+                ours.len(),
+                go.len()
+            );
+        }
+    }
+
+    /// Ours answering the ClientHello `hello`.
+    fn answer(hello: &[u8]) -> (Vec<u8>, Arc<Secrets>) {
+        let secrets = Arc::default();
+        let mut server = rustls::ServerConnection::new(config(&secrets)).unwrap();
+        server.read_tls(&mut &hello[..]).unwrap();
+        server.process_new_packets().unwrap();
+        let mut flight = Vec::new();
+        server.write_tls(&mut flight).unwrap();
+        (flight, secrets)
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        ignore = "captured where Go prefers AES-GCM"
+    )]
+    fn the_tls13_flight_is_gos() {
+        let (flight, secrets) = answer(&read("hello13.bin"));
+        let secret = lock(&secrets.0)["SERVER_HANDSHAKE_TRAFFIC_SECRET"].clone();
+        let go = go_secret("SERVER_HANDSHAKE_TRAFFIC_SECRET");
+        let go = messages(&read("flight13.bin"), Some(&go), 20);
+        assert_same("TLS 1.3", messages(&flight, Some(&secret), 20), go);
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        ignore = "captured where Go prefers AES-GCM"
+    )]
+    fn the_tls12_flight_is_gos() {
+        let (flight, _) = answer(&read("hello12.bin"));
+        let go = messages(&read("flight12.bin"), None, 14);
+        assert_same("TLS 1.2", messages(&flight, None, 14), go);
+    }
+
+    /// A rustls client offering `suites` in this order.
+    fn client(suites: &[rustls::CipherSuite]) -> Arc<rustls::ClientConfig> {
+        let mut provider = ours_tls13::ring_provider();
+        provider.cipher_suites = suites
+            .iter()
+            .map(|id| {
+                *provider
+                    .cipher_suites
+                    .iter()
+                    .find(|suite| suite.suite() == *id)
+                    .unwrap()
+            })
+            .collect();
+        let mut roots = rustls::RootCertStore::empty();
+        let ca = std::fs::read(format!("{GO}../ca.pem")).unwrap();
+        roots.add(crate::certificates(&ca).remove(0)).unwrap();
+        let client = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Arc::new(client)
+    }
+
+    /// A handshake in memory; the client and the server's flights.
+    fn drive(
+        client: &Arc<rustls::ClientConfig>,
+        server: &Arc<ServerConfig>,
+    ) -> (rustls::ClientConnection, Vec<Vec<u8>>) {
+        let mut client =
+            rustls::ClientConnection::new(Arc::clone(client), "example.com".try_into().unwrap())
+                .unwrap();
+        let mut server = rustls::ServerConnection::new(Arc::clone(server)).unwrap();
+        let mut flights = Vec::new();
+        for _ in 0..4 {
+            let mut flight = Vec::new();
+            client.write_tls(&mut flight).unwrap();
+            server.read_tls(&mut flight.as_slice()).unwrap();
+            server.process_new_packets().unwrap();
+            let mut flight = Vec::new();
+            server.write_tls(&mut flight).unwrap();
+            client.read_tls(&mut flight.as_slice()).unwrap();
+            client.process_new_packets().unwrap();
+            flights.push(flight);
+        }
+        (client, flights)
+    }
+
+    fn handshake(
+        suites: &[rustls::CipherSuite],
+        secrets: &Arc<Secrets>,
+    ) -> (rustls::ClientConnection, Vec<Vec<u8>>) {
+        drive(&client(suites), &config(secrets))
+    }
+
+    #[test]
+    fn the_suite_is_chosen_as_go_does() {
+        let chosen = |suites: &[rustls::CipherSuite]| {
+            let (client, _) = handshake(suites, &Arc::default());
+            client.negotiated_cipher_suite().unwrap().suite()
+        };
+        let chacha = TLS13_CHACHA20_POLY1305_SHA256;
+        assert_eq!(chosen(&[chacha, TLS13_AES_256_GCM_SHA384]), chacha);
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("aes") && std::is_x86_feature_detected!("pclmulqdq") {
+            // OpenSSL's order; Go takes its own first suite.
+            assert_eq!(
+                chosen(&[TLS13_AES_256_GCM_SHA384, chacha, TLS13_AES_128_GCM_SHA256]),
+                TLS13_AES_128_GCM_SHA256
+            );
+        }
+    }
+
+    #[test]
+    fn the_tickets_are_gos() {
+        let secrets = Arc::default();
+        let (client, flights) = handshake(&[TLS13_AES_128_GCM_SHA256], &secrets);
+        assert_eq!(client.tls13_tickets_received(), 1);
+        let secret = lock(&secrets.0)["SERVER_TRAFFIC_SECRET_0"].clone();
+        let ours = records(&flights[1])
+            .iter()
+            .map(|record| (23, open(&secret, 0, record)))
+            .collect();
+        let go_flight = read("flight13.bin");
+        let go = *records(&go_flight).last().unwrap();
+        let go = vec![(23, open(&go_secret("SERVER_TRAFFIC_SECRET_0"), 0, go))];
+        assert_same("TLS 1.3", ours, go);
+
+        let suite = TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256;
+        let (_, flights) = handshake(&[suite], &Arc::default());
+        let ticket = |flight: &[u8]| -> Vec<_> {
+            records(flight)
+                .iter()
+                .filter(|record| record[0] == 22 && record[5] == 4)
+                .map(|record| (22, record[5..].to_vec()))
+                .collect()
+        };
+        assert_same(
+            "TLS 1.2",
+            ticket(&flights[1]),
+            ticket(&read("flight12.bin")),
+        );
+    }
+
+    #[test]
+    fn our_tickets_resume() {
+        for suite in [
+            TLS13_AES_128_GCM_SHA256,
+            TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+        ] {
+            let (client, server) = (client(&[suite]), config(&Arc::default()));
+            drive(&client, &server);
+            let (resumed, _) = drive(&client, &server);
+            assert_eq!(
+                resumed.handshake_kind(),
+                Some(rustls::HandshakeKind::Resumed),
+                "{suite:?}"
+            );
+        }
     }
 }
