@@ -62,9 +62,8 @@ textarea{display:block;width:100%;font:12.5px/1.65 var(--mono);resize:vertical;t
 @media(min-width:1761px){.app{border-inline:1px solid var(--rule)}}
 aside{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;padding:14px 10px;background:var(--surface);border-right:1px solid var(--rule)}
 .brand{display:flex;align-items:center;gap:8px;padding:2px 8px 14px}
-.brand b{font-size:16px;font-weight:700}
 .brand .ver{margin-left:auto;font:11px var(--mono);color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.logo{width:22px;height:22px;flex:none}.logo circle{fill:none;stroke:var(--flow);stroke-width:2.4}.logo circle+circle{fill:var(--flow);stroke:none}
+.logo{height:20px;flex:none;fill:var(--ink)}.logo .core{fill:var(--flow)}
 .tabs{display:flex;flex-direction:column;gap:1px}
 .tabs button{display:flex;align-items:center;gap:10px;width:100%;padding:7px 10px;border:0;border-radius:6px;background:none;color:var(--muted);font-weight:500;text-align:left}
 .tabs button:hover{background:var(--sunk);color:var(--ink)}
@@ -83,7 +82,8 @@ main{min-width:0;display:flex;flex-direction:column}
 main.stale .view .body>:not(#notice){opacity:.55}
 .view{display:flex;flex-direction:column;min-height:100vh}
 .top{position:sticky;top:0;z-index:8;display:flex;align-items:center;gap:10px;min-height:52px;padding:8px 24px;background:var(--surface);border-bottom:1px solid var(--rule);flex-wrap:wrap}
-.top h2{font-size:16px;margin-right:4px}
+.top h2{font-size:16px;margin-right:4px}.top .logo{display:none}
+@media(min-width:360px) and (max-width:860px){.top .logo{display:block}}
 .body{width:100%;max-width:var(--content);margin:0 auto;padding:20px 24px 32px;display:flex;flex-direction:column;gap:16px}
 .view.wide .body{max-width:none}
 .alert{padding:10px 14px;border-radius:var(--r);border-left:4px solid;overflow-wrap:anywhere}
@@ -222,7 +222,7 @@ tr.off td:not(:first-child){opacity:.55}
 .login{display:grid;place-items:center;min-height:100vh;padding:16px}
 .login .card{width:min(420px,100%);padding:24px;display:flex;flex-direction:column;gap:10px}
 .login h3{font-size:17px}.login p{margin:0;font-size:13px}.login p.bad:empty{display:none}
-.login .logo{width:28px;height:28px}
+.login .logo{width:32px;height:32px}
 .login.over{min-height:0;padding:20px 24px 0}
 
 #toast{position:fixed;right:16px;bottom:16px;z-index:30;max-width:min(460px,calc(100vw - 32px));background:var(--surface);border:1px solid var(--rule);border-left:4px solid var(--ok);border-radius:0 6px 6px 0;padding:10px 14px;box-shadow:var(--gshadow)}

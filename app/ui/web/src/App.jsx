@@ -114,12 +114,22 @@ export function Notice() {
 export function Page(props) {
   return (
     <section id={props.name} class={['view', props.class]} role="tabpanel" aria-labelledby={'tab-' + props.name} hidden={view.get() !== props.name}>
-      <header class="top"><h2>{TITLES[props.name]}</h2>{props.top}<TopLive /></header>
+      <header class="top"><Logo mark /><h2>{TITLES[props.name]}</h2>{props.top}<TopLive /></header>
       <div class="body">
         <Show when={view.get() === props.name}><Notice /></Show>
         {props.children}
       </div>
     </section>
+  );
+}
+
+// The mark is the word's first letter: the same drawing, cut by the view box.
+function Logo(props) {
+  return (
+    <svg class="logo" viewBox={props.mark ? '1 1 58 58' : '1 1 221 58'} role="img" aria-label={props.mark ? undefined : 'ours'} aria-hidden={props.mark ? 'true' : undefined}>
+      <path d="M30.73 13.17 19.52 1.1h23.02l15.71 15.71-12.04 7.61Zm16.36 13.29L58.9 19v23.54L43.68 57.76l-2.55-12.94Zm-8 19.39 2.57 13.05H18.34l2.57-13.05Zm-20.4-.11-2.37 12.02-13.4-13.4Zm-.24-2.23L1.1 41.99V19l11.81 7.46Zm-4.66-19.09L1.75 16.81 16.97 1.58l11.38 12.26ZM68.1 1.1h13.8v40.04l-13.8 3.45Zm1.05 45.5 12.58-3.15-1.57 14.15Zm14.83-3.5h22.04l1.75 15.8H82.23Zm24.12-42h13.8v44.44L109.84 57.6l-1.74-15.66Zm23.82 12.54L144.46 1.1h7.57l1.79 14.3-7.88 4.37Zm-.82 2.04 13.8 6.04V58.9h-13.8ZM154.25 1.1h6.27l10.23 11.17-1.51 4.52-13.25-1.77Zm51.49 0h14.01l-1.73 13.85-18.34.87Zm-12.28 0h9.9l-6.23 15.11-17.03 8.97V14.46Zm-12.27 25.99 16.76-8.82 22.86 14.64-16.76 8.82Zm40.71 7.73v10.72L208.54 58.9h-9.9l6.23-15.11ZM196.26 58.9h-14.01l1.73-13.85 18.34-.87Z" />
+      <path class="core" d="m30 18.6 11.79 8.57-4.5 13.86H22.71l-4.5-13.86Z" />
+    </svg>
   );
 }
 
@@ -129,7 +139,7 @@ function Login() {
     <div class={['login', { over: !!snap.get() }]}>
       <Show when={auth.get()} fallback={<><Notice /><p class="muted">{T('Подключение…')}</p></>}>
         <form id="auth" class="card" onSubmit={e => { e.preventDefault(); login(input.value); }}>
-          <svg class="logo" viewBox="0 0 22 22" aria-hidden="true"><circle cx="11" cy="11" r="9" /><circle cx="11" cy="11" r="3.2" /></svg>
+          <Logo mark />
           <h3>{T('Подключение к ours')}</h3>
           <p class="muted">{T('Откройте ссылку')} <code>Dashboard: http://…/#token=…</code> {T('из вывода процесса или вставьте токен. Под systemd токен в журнал не пишется: задайте пользователей в')} <code>admin.users</code>.</p>
           <p class="bad" role="alert" id="auth-error">{auth.get()}</p>
@@ -180,8 +190,7 @@ export function App() {
       <div class={['app', { signin: !snap.get() }]}>
         <aside>
           <div class="brand">
-            <svg class="logo" viewBox="0 0 22 22" aria-hidden="true"><circle cx="11" cy="11" r="9" /><circle cx="11" cy="11" r="3.2" /></svg>
-            <b>ours</b>
+            <Logo />
             <span class="ver" title={snap.get()?.version}>{(snap.get()?.version || '').replace(/^ours\s+/, '').split(/\s/)[0]}</span>
           </div>
           <Show when={snap.get()}><Nav items={tabs()} /></Show>
