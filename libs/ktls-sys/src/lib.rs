@@ -3,11 +3,12 @@
 //! `TLS_SET_RECORD_TYPE` control message, and the kernel's own view of the TLS version decides
 //! whether it can be handed new keys.
 
-use std::io;
+use std::io::{self, IoSlice};
 use std::os::fd::{AsRawFd, BorrowedFd};
-use zeroize::Zeroize;
 
-use libc::c_void;
+use ours_sys::{Control, cmsg};
+use socket2::{MsgHdr, SockRef};
+use zeroize::Zeroize;
 
 /// Whether the kernel re-keys a TLS 1.3 connection on a second `TLS_TX` or `TLS_RX`: Linux 6.14.
 /// Older kernels answer `EBUSY` and break the connection silently, so they are refused here.
@@ -30,38 +31,16 @@ fn kernel_version() -> Option<(u32, u32)> {
 /// much was sent. The socket may be non-blocking, in which case this can fail with
 /// `WouldBlock`.
 pub fn send_record(fd: BorrowedFd<'_>, record_type: u8, data: &[u8]) -> io::Result<usize> {
-    // Room for one control message of one byte, aligned as `cmsghdr` wants.
-    let mut control = [0u64; 4];
-    // SAFETY: CMSG_SPACE and CMSG_LEN only compute sizes.
-    let (space, length) = unsafe { (libc::CMSG_SPACE(1) as usize, libc::CMSG_LEN(1) as usize) };
-    debug_assert!(space <= std::mem::size_of_val(&control));
-    let mut iov = libc::iovec {
-        iov_base: data.as_ptr() as *mut c_void,
-        iov_len: data.len(),
-    };
-    // SAFETY: an all-zero msghdr is valid, and musl's padding fields stay zero.
-    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
-    message.msg_iov = &mut iov;
-    message.msg_iovlen = 1;
-    message.msg_control = control.as_mut_ptr().cast();
-    message.msg_controllen = space as _;
-    // SAFETY: `message` points at `control`, which is large enough for one header and one byte
-    // of data, so CMSG_FIRSTHDR is not null and CMSG_DATA stays inside `control`.
-    unsafe {
-        let header = libc::CMSG_FIRSTHDR(&message);
-        (*header).cmsg_level = libc::SOL_TLS;
-        (*header).cmsg_type = libc::TLS_SET_RECORD_TYPE;
-        (*header).cmsg_len = length as _;
-        *libc::CMSG_DATA(header) = record_type;
-    }
-    // SAFETY: every pointer in `message` refers to memory that outlives the call; the kernel
-    // only reads from the iovec and the control buffer.
-    let sent = unsafe { libc::sendmsg(fd.as_raw_fd(), &message, libc::MSG_NOSIGNAL) };
-    if sent < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(sent as usize)
-    }
+    let mut control = [0; cmsg::space(1)];
+    cmsg::put(
+        &mut control,
+        libc::SOL_TLS,
+        libc::TLS_SET_RECORD_TYPE,
+        &[record_type],
+    );
+    let data = [IoSlice::new(data)];
+    let message = MsgHdr::new().with_buffers(&data).with_control(&control);
+    SockRef::from(&fd).sendmsg(&message, libc::MSG_NOSIGNAL)
 }
 
 /// Attaches the kernel's TLS upper layer protocol to a TCP socket: the first step before keys.
@@ -88,50 +67,26 @@ pub fn attach(fd: BorrowedFd<'_>) -> io::Result<()> {
 /// control message (application data when there is none) and its length. A record that fails
 /// to decrypt is `InvalidData`.
 pub fn recv_record(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(u8, usize)> {
-    let mut control = [0u64; 4];
-    let mut iov = libc::iovec {
-        iov_base: buf.as_mut_ptr().cast(),
-        iov_len: buf.len(),
-    };
-    // SAFETY: an all-zero msghdr is valid, and musl's padding fields stay zero.
-    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
-    message.msg_iov = &mut iov;
-    message.msg_iovlen = 1;
-    message.msg_control = control.as_mut_ptr().cast();
-    message.msg_controllen = std::mem::size_of_val(&control) as _;
-    // SAFETY: `iov` and `control` outlive the call and `message` tells the kernel their sizes.
-    let received = unsafe { libc::recvmsg(fd.as_raw_fd(), &mut message, 0) };
-    if received < 0 {
-        let error = io::Error::last_os_error();
-        return Err(match error.raw_os_error() {
+    let mut control = Control::<{ cmsg::space(1) }>::default();
+    let message = ours_sys::recvmsg(fd, buf, &mut control, 0).map_err(|error| {
+        match error.raw_os_error() {
             Some(libc::EBADMSG) => {
                 io::Error::new(io::ErrorKind::InvalidData, "tls: bad record MAC")
             }
             _ => error,
-        });
-    }
-    if message.msg_flags & libc::MSG_CTRUNC != 0 {
+        }
+    })?;
+    if message.flags & libc::MSG_CTRUNC != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "truncated control message",
         ));
     }
-    let mut kind = 23;
-    // SAFETY: the kernel filled `msg_controllen` bytes of `control` with whole control
-    // messages; CMSG_FIRSTHDR and CMSG_NXTHDR stay inside them and return null past the end.
-    unsafe {
-        let mut header = libc::CMSG_FIRSTHDR(&message);
-        while !header.is_null() {
-            if (*header).cmsg_level == libc::SOL_TLS
-                && (*header).cmsg_type == libc::TLS_GET_RECORD_TYPE
-                && (*header).cmsg_len as usize >= libc::CMSG_LEN(1) as usize
-            {
-                kind = *libc::CMSG_DATA(header);
-            }
-            header = libc::CMSG_NXTHDR(&message, header);
-        }
-    }
-    Ok((kind, received as usize))
+    let kind = cmsg::messages(&control.0[..message.control_len])
+        .filter(|&(level, kind, _)| level == libc::SOL_TLS && kind == libc::TLS_GET_RECORD_TYPE)
+        .find_map(|(_, _, data)| data.first().copied())
+        .unwrap_or(23);
+    Ok((kind, message.len))
 }
 
 /// A TLS 1.3 cipher suite, as the kernel names it.

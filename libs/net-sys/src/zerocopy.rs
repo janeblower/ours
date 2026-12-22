@@ -1,7 +1,7 @@
 //! Owned TCP/UDP zerocopy writes. The completion collector, not the sending task, owns buffers
 //! until Linux releases them. Shared UDP sockets share one ID sequence via SO_COOKIE.
-use crate::cmsg;
 use crate::lock;
+use ours_sys::cmsg;
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::{self, IoSlice},

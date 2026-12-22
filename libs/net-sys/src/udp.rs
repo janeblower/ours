@@ -1,6 +1,6 @@
 //! Bounded Linux UDP message batches: `recvmmsg` and `recvmsg` through `ours-sys`, `sendmmsg`
 //! through rustix and `sendmsg` with its control message through socket2.
-use crate::cmsg;
+use ours_sys::cmsg;
 use socket2::{MsgHdr, SockAddr, SockRef};
 use std::{
     io::{self, IoSlice, IoSliceMut},

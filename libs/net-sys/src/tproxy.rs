@@ -13,7 +13,8 @@ use socket2::{Protocol, Socket, Type};
 use tokio::io::Interest;
 use tokio::net::{TcpListener, UdpSocket};
 
-use crate::{SocketOptions, TcpRole, bind_listener, cmsg, new_socket, new_tcp_socket, set_int};
+use crate::{SocketOptions, TcpRole, bind_listener, new_socket, new_tcp_socket, set_int};
+use ours_sys::cmsg;
 
 /// Lets the socket accept traffic for, and send from, addresses that are not local. A dual-stack
 /// socket needs the IPv4 option as well, for the IPv4 traffic it gets.

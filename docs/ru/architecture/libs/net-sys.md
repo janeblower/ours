@@ -23,8 +23,6 @@
 - `tproxy` — сокеты прозрачного прокси (`IP_TRANSPARENT`): TCP-listener (исходный адрес
   назначения — локальный адрес принятого соединения), UDP с `IP_ORIGDSTADDR`, `reply_socket`
   — ответ с адреса исходного назначения; варианты `*_handed`/`inherited_*` для reload.
-- `cmsg` — управляющие сообщения в байтах: чтение того, что заполнил `recvmsg` (длина за
-  пределами заполненного или короче заголовка завершает обход), и запись одного для `sendmsg`.
 - `udp` — пачки UDP (`recvmmsg`/`sendmmsg`, GSO/GRO): `MAX_BATCH`, `receive`, `send`,
   `poll_send_with_zerocopy`, `offloads_enabled`; одиночные `sendmsg`/`recvmsg` с GSO/GRO для WireGuard:
   `send_segments`, `receive_segments`, `segments_control`, `enable_gro`.

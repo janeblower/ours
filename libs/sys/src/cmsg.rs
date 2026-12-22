@@ -13,13 +13,13 @@ const fn align(len: usize) -> usize {
 }
 
 /// `CMSG_SPACE`: the room a message of `len` data bytes takes.
-pub(crate) const fn space(len: usize) -> usize {
+pub const fn space(len: usize) -> usize {
     HEADER + align(len)
 }
 
 /// The messages in `control` as level, type and data. A length that runs past the bytes or
 /// short of a header ends them: what the kernel truncated is not read.
-pub(crate) fn messages(control: &[u8]) -> impl Iterator<Item = (i32, i32, &[u8])> {
+pub fn messages(control: &[u8]) -> impl Iterator<Item = (i32, i32, &[u8])> {
     let mut rest = control;
     std::iter::from_fn(move || {
         let header = rest.get(..HEADER)?;
@@ -33,7 +33,7 @@ pub(crate) fn messages(control: &[u8]) -> impl Iterator<Item = (i32, i32, &[u8])
 }
 
 /// Writes one message of `data` at the start of `control`; the bytes it took.
-pub(crate) fn put(control: &mut [u8], level: i32, kind: i32, data: &[u8]) -> usize {
+pub fn put(control: &mut [u8], level: i32, kind: i32, data: &[u8]) -> usize {
     let len = HEADER + data.len();
     control[..ALIGN].copy_from_slice(&len.to_ne_bytes());
     control[ALIGN..ALIGN + 4].copy_from_slice(&level.to_ne_bytes());
@@ -44,7 +44,7 @@ pub(crate) fn put(control: &mut [u8], level: i32, kind: i32, data: &[u8]) -> usi
 }
 
 /// The first 4 bytes of `data` as a native `int`.
-pub(crate) fn int(data: &[u8]) -> Option<i32> {
+pub fn int(data: &[u8]) -> Option<i32> {
     Some(i32::from_ne_bytes(data.get(..4)?.try_into().ok()?))
 }
 

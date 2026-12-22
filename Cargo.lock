@@ -974,7 +974,9 @@ name = "ours-ktls-sys"
 version = "0.1.3"
 dependencies = [
  "libc",
+ "ours-sys",
  "rustix",
+ "socket2",
  "zeroize",
 ]
 
