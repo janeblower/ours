@@ -66,15 +66,9 @@ const TCP_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(75);
 const TCP_FASTOPEN_QUEUE: i32 = 1024;
 
 /// An `int` socket option, which is what most of them take.
-pub(crate) fn set_int(socket: impl AsFd, level: i32, name: i32, value: i32) -> io::Result<()> {
-    ours_sys::setsockopt(socket, level, name, &value.to_ne_bytes())
-}
+pub(crate) use ours_sys::set_int;
 
-fn int(socket: impl AsFd, level: i32, name: i32) -> io::Result<i32> {
-    let mut value = [0; 4];
-    ours_sys::getsockopt(socket, level, name, &mut value)?;
-    Ok(i32::from_ne_bytes(value))
-}
+use ours_sys::get_int as int;
 
 /// Which side of a TCP connection a socket will take, as the options differ.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -803,30 +797,6 @@ pub fn reset_on_close(stream: &TcpStream) -> io::Result<()> {
     socket2::SockRef::from(stream).set_linger(Some(std::time::Duration::ZERO))
 }
 
-/// `struct tcp_brutal_params` of the tcp-brutal kernel module.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct BrutalParams {
-    /// Bytes per second.
-    pub rate: u64,
-    pub cwnd_gain: u32,
-}
-
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<BrutalParams>() == 16);
-
-const TCP_BRUTAL_PARAMS: i32 = 23301;
-
-impl BrutalParams {
-    /// The structure as the kernel reads it, padding included.
-    fn bytes(&self) -> [u8; 16] {
-        let mut bytes = [0; 16];
-        bytes[..8].copy_from_slice(&self.rate.to_ne_bytes());
-        bytes[8..12].copy_from_slice(&self.cwnd_gain.to_ne_bytes());
-        bytes
-    }
-}
-
 /// Hands the socket's congestion control to TCP Brutal at `rate` bytes per second, as sing-mux
 /// does; the cwnd gain is Hysteria 2's default.
 pub fn set_tcp_brutal(socket: &impl AsFd, rate: u64) -> io::Result<()> {
@@ -836,17 +806,7 @@ pub fn set_tcp_brutal(socket: &impl AsFd, rate: u64) -> io::Result<()> {
             format!("setsockopt IPPROTO_TCP TCP_CONGESTION brutal: {error}: please make sure you have installed the tcp-brutal kernel module"),
         )
     })?;
-    let params = BrutalParams {
-        rate,
-        cwnd_gain: 20,
-    };
-    ours_sys::setsockopt(
-        socket,
-        libc::IPPROTO_TCP,
-        TCP_BRUTAL_PARAMS,
-        &params.bytes(),
-    )
-    .map_err(|error| {
+    ours_sys::set_tcp_brutal_params(socket, rate, 20).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("setsockopt IPPROTO_TCP TCP_BRUTAL_PARAMS: {error}"),
