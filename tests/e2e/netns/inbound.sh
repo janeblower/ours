@@ -75,7 +75,7 @@ mkdir -p "$work/www"
 echo ok >"$work/www/index.html"
 (cd "$work/www" && exec python3 -m http.server --bind 127.0.0.1 8080) >/dev/null 2>&1 &
 pids="$pids $!"
-socat -T 10 UDP4-LISTEN:9000,bind=127.0.0.1,reuseaddr,fork EXEC:cat >/dev/null 2>&1 &
+python3 "$root/tests/e2e/bin/udp_batch.py" echo 127.0.0.1 9000 >/dev/null 2>&1 &
 pids="$pids $!"
 wait_port self 8080
 
