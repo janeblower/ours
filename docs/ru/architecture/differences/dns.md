@@ -48,9 +48,8 @@ DNS-правил компилирует `modules/routing/router/src/dns.rs`. Э�
 | `independent_cache` | **иначе**: всегда `true` (устарело в эталоне 1.14); поле — ошибка с пояснением | `modules/dns/dns/src/syntax.rs` | — |
 | `cache_capacity` меньше 1024 | **есть**: поднимается до 1024, как у эталона | `modules/dns/dns/src/client.rs` | — |
 | `store_rdrc` | **есть**: с предупреждением об устаревании | `modules/system/cache/src/enabled.rs` | мусор после удаления в эталоне |
-| Отрицательный ответ в кэше | **иначе**: хранится по TTL и минимуму своей SOA, но не дольше 3 ч (RFC 2308 §5); эталон хранит столько, сколько велит SOA | `modules/dns/dns/src/client.rs` (`MAX_NEGATIVE_TTL`) | — |
 | Хранение кэша | **иначе**: журналы в каталоге, не bbolt | `modules/system/cache/src/enabled.rs` | — (дизайн) |
-| Отрицательные ответы (NXDOMAIN, NODATA) | **иначе**: хранятся по TTL из SOA, но не дольше 3 ч (RFC 2308 §5); эталон хранит их столько, сколько говорит SOA | `modules/dns/dns/src/client.rs` (`MAX_NEGATIVE_TTL`) | — (SOA сервера не должна закреплять отсутствие имени на дни) |
+| Отрицательные ответы (NXDOMAIN, NODATA) | **иначе**: хранятся по TTL и минимуму своей SOA, но не дольше 3 ч (RFC 2308 §5); эталон хранит их столько, сколько говорит SOA | `modules/dns/dns/src/client.rs` (`MAX_NEGATIVE_TTL`) | — (SOA сервера не должна закреплять отсутствие имени на дни) |
 
 ## Сверх эталона
 
