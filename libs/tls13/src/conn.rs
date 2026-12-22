@@ -1041,7 +1041,12 @@ impl<S: AsyncWrite + Unpin> TlsStream<S> {
             let len = (amount - index * max).min(max);
             let (at, address) = pieces.longest(len);
             let start = self.batch.place(index, max, at, address);
-            pieces.copy(&mut self.batch.slots()[start + HEADER..start + HEADER + len]);
+            let slot = &mut self.batch.slots()[start + HEADER..start + HEADER + len];
+            let mut at = 0;
+            pieces.take(len, |piece| {
+                slot[at..at + piece.len()].copy_from_slice(piece);
+                at += piece.len();
+            });
             let length =
                 self.write
                     .seal_in_place(APPLICATION_DATA, &mut self.batch.slots()[start..], len);
@@ -1064,7 +1069,7 @@ impl<S: AsyncWrite + Unpin> TlsStream<S> {
             let len = (amount - taken).min(self.max_plaintext);
             self.write
                 .seal_with(APPLICATION_DATA, len, 0, &mut self.outgoing, |out| {
-                    pieces.extend(out, len)
+                    pieces.take(len, |piece| out.extend_from_slice(piece))
                 });
             taken += len;
         }
@@ -1103,30 +1108,16 @@ impl<'a> Pieces<'a> {
         (best.1, best.2)
     }
 
-    /// Appends the next `len` bytes to `out`.
-    fn extend(&mut self, out: &mut Vec<u8>, mut len: usize) {
+    /// Hands the next `len` bytes to `sink`, a piece at a time.
+    fn take(&mut self, mut len: usize, mut sink: impl FnMut(&[u8])) {
         while len > 0 {
             while self.current.is_empty() {
                 self.current = self.slices.next().expect("slices hold the amount");
             }
             let n = len.min(self.current.len());
-            out.extend_from_slice(&self.current[..n]);
+            sink(&self.current[..n]);
             self.current = &self.current[n..];
             len -= n;
-        }
-    }
-
-    /// Fills `out` with the next bytes.
-    fn copy(&mut self, out: &mut [u8]) {
-        let mut at = 0;
-        while at < out.len() {
-            while self.current.is_empty() {
-                self.current = self.slices.next().expect("slices hold the amount");
-            }
-            let n = (out.len() - at).min(self.current.len());
-            out[at..at + n].copy_from_slice(&self.current[..n]);
-            self.current = &self.current[n..];
-            at += n;
         }
     }
 }
