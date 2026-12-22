@@ -57,3 +57,10 @@ path = "fuzz_targets/records.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "quic_client"
+path = "fuzz_targets/quic_client.rs"
+test = false
+doc = false
+bench = false

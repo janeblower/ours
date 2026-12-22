@@ -123,6 +123,38 @@ fn client(short_id: [u8; 8]) -> Config {
     }
 }
 
+/// A QUIC client's handshake fed the server's CRYPTO data in pieces of the sizes `data` begins
+/// with: never a panic, and once it failed, the same failure for whatever comes next.
+pub fn quic_client(data: &[u8]) {
+    let Some((&size, data)) = data.split_first() else {
+        return;
+    };
+    let config = Config {
+        preset: &crate::quic::CHROME,
+        reality: None,
+        ..client([0; 8])
+    };
+    let mut quic =
+        crate::quic::Client::new(Arc::new(config), Some(NAME), server_name(), Vec::new());
+    let mut out = Vec::new();
+    quic.write(&mut out);
+    let mut failed: Option<(u8, String)> = None;
+    for piece in data.chunks(usize::from(size).max(1)) {
+        match quic.read(piece) {
+            Ok(_) => assert!(failed.is_none(), "read after {failed:?}"),
+            Err(error) => {
+                let error = (error.alert, error.message);
+                assert!(failed.as_ref().is_none_or(|first| *first == error));
+                failed = Some(error);
+            }
+        }
+        while quic.write(&mut out).is_some() {}
+    }
+    quic.transport_parameters();
+    quic.alpn();
+    quic.export(&mut [0; 32], b"EXPORTER-fuzz", b"");
+}
+
 fn server_name() -> ServerName<'static> {
     ServerName::try_from(NAME).expect("a name")
 }
