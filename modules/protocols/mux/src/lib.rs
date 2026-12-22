@@ -39,6 +39,11 @@ pub use session::{AnySession, ClientStream, Options, ServerStream};
 
 use std::io;
 
+/// The streams a yamux or h2mux session keeps open at once; the peer's next one is refused.
+/// Each is a task on the serving side, and windows alone do not bound how many there are.
+#[cfg(any(feature = "yamux", feature = "h2mux"))]
+const MAX_STREAMS: usize = 1024;
+
 /// Spawns a task of a session. A server's reads frames anyone may send: a panic there runs
 /// `close` and ends the session, not the process. A client's session waits in a pool, which
 /// would keep one whose task died: there a panic stays the process's.

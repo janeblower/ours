@@ -394,6 +394,8 @@ impl Session {
         {
             return Err(self.inner.closed_error());
         }
+        // Dropped before the answer, the entry would stay for the session's life.
+        let _unlisted = Unlist(&self.inner, id);
         match reply_rx.await {
             Ok(()) => Ok(start.elapsed()),
             Err(_) => Err(self.inner.closed_error()),
@@ -574,6 +576,15 @@ async fn read_loop<R: AsyncRead + Unpin>(
     }
 }
 
+/// Takes a ping off the list of those waiting for an answer.
+struct Unlist<'a>(&'a Shared, u32);
+
+impl Drop for Unlist<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.pings).remove(&self.1);
+    }
+}
+
 /// Handles a data or window-update frame; returns whether the session goes on.
 async fn handle_stream_frame<R: AsyncRead + Unpin>(
     shared: &Arc<Shared>,
@@ -594,6 +605,9 @@ async fn handle_stream_frame<R: AsyncRead + Unpin>(
     if flags & FLAG_SYN != 0 {
         // The backlog slot is taken before the stream exists: a SYN the backlog cannot hold
         // leaves nothing in the session, and no Stream is built that its drop would close.
+        if shared.num_streams.load(Ordering::SeqCst) >= crate::MAX_STREAMS {
+            return reject_stream(shared, reader, msg_type, sid, length).await;
+        }
         let Ok(permit) = accepted.try_reserve() else {
             return reject_stream(shared, reader, msg_type, sid, length).await;
         };
@@ -1028,6 +1042,16 @@ fn encode_frame(msg_type: u8, flags: u16, sid: u32, length: u32, payload: &[u8])
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn a_ping_given_up_leaves_no_entry() {
+        let (conn, _peer) = tokio::io::duplex(1 << 16);
+        let session = Session::client(conn, Config::default()).unwrap();
+        let unanswered = tokio::time::timeout(Duration::from_millis(10), session.ping()).await;
+        assert!(unanswered.is_err(), "the peer never answers");
+        assert!(lock(&session.inner.pings).is_empty());
+        session.close();
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn parallel_echo_flows_do_not_stall() {

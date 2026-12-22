@@ -34,7 +34,7 @@ brutal = ["dep:ours-net-sys"]
 padding = ["dep:getrandom", "dep:rand_core"]
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [[test]]
 name = "interop"

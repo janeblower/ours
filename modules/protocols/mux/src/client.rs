@@ -11,13 +11,16 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use ours_wire::sing_mux::{self, Request};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::sync::Notify;
 use tokio::time::Instant;
+
+/// How long opening a session may take, the Brutal exchange included.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[cfg(feature = "padding")]
 use rand_core::Rng;
@@ -156,6 +159,10 @@ impl Client {
     /// Picks a session with room, opening one when every session is full and another may open.
     async fn offer(&self, metadata: &ours_api::Metadata) -> io::Result<Arc<AnySession>> {
         loop {
+            // A session with room is taken without queueing behind a dial in progress.
+            if let Ok(session) = self.choose() {
+                return Ok(session);
+            }
             // Reserve creation across the await; cancellation releases the guard too.
             let dialing = self.dialing.lock().await;
             // Registered before the list is inspected, so a release that lands between the check
@@ -163,41 +170,54 @@ impl Client {
             let notified = self.released.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let chosen = {
-                let mut sessions = lock(&self.sessions);
-                sessions.retain(|entry| {
-                    if entry.session.is_closed() {
-                        entry.session.close();
-                        false
-                    } else {
-                        true
-                    }
-                });
-                match self.pick(&sessions) {
-                    Some(index) => {
-                        let entry = &mut sessions[index];
-                        entry.streams += 1;
-                        entry.last_empty = Instant::now();
-                        return Ok(Arc::clone(&entry.session));
-                    }
-                    None if !self.may_open(sessions.len()) => false,
-                    None => true,
+            match self.choose() {
+                Ok(session) => return Ok(session),
+                Err(true) => {
+                    // Room for another connection, so open one outside the lock.
+                    let session = tokio::time::timeout(OPEN_TIMEOUT, self.open_session(metadata))
+                        .await
+                        .map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "multiplex: the connection did not open in time",
+                            )
+                        })??;
+                    let mut sessions = lock(&self.sessions);
+                    sessions.push(Entry {
+                        session: Arc::clone(&session),
+                        streams: 1,
+                        last_empty: Instant::now(),
+                    });
+                    return Ok(session);
                 }
-            };
-            if chosen {
-                // Room for another connection, so open one outside the lock.
-                let session = self.open_session(metadata).await?;
-                let mut sessions = lock(&self.sessions);
-                sessions.push(Entry {
-                    session: Arc::clone(&session),
-                    streams: 1,
-                    last_empty: Instant::now(),
-                });
-                return Ok(session);
+                Err(false) => {}
             }
             // Every session is full and none may open: wait for a place to be freed.
             drop(dialing);
             notified.await;
+        }
+    }
+
+    /// Takes a place on a session with room; `Err(true)` when there is none and another session
+    /// may open, `Err(false)` when there is none and none may.
+    fn choose(&self) -> Result<Arc<AnySession>, bool> {
+        let mut sessions = lock(&self.sessions);
+        sessions.retain(|entry| {
+            if entry.session.is_closed() {
+                entry.session.close();
+                false
+            } else {
+                true
+            }
+        });
+        match self.pick(&sessions) {
+            Some(index) => {
+                let entry = &mut sessions[index];
+                entry.streams += 1;
+                entry.last_empty = Instant::now();
+                Ok(Arc::clone(&entry.session))
+            }
+            None => Err(self.may_open(sessions.len())),
         }
     }
 
@@ -323,6 +343,8 @@ impl Client {
         for session in closing {
             session.close();
         }
+        // A stream waiting for room under `max_connections` may open a session in their place.
+        self.released.notify_waiters();
     }
 
     /// Closes every session, as a reload of the outbound does.
@@ -339,12 +361,7 @@ impl Client {
     }
 
     pub fn num_streams(&self) -> usize {
-        self.sessions
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|entry| entry.streams)
-            .sum()
+        lock(&self.sessions).iter().map(|entry| entry.streams).sum()
     }
 }
 
@@ -460,21 +477,23 @@ impl<C: AsyncWrite + Unpin> AsyncWrite for RequestStream<C> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if this.head.is_empty() {
-            return Pin::new(&mut this.inner).poll_write(cx, buf);
-        }
-        let head = this.head.len();
-        let mut framed = Vec::with_capacity(head + buf.len());
-        framed.extend_from_slice(&this.head);
-        framed.extend_from_slice(buf);
-        match Pin::new(&mut this.inner).poll_write(cx, &framed) {
-            Poll::Ready(Ok(written)) if written >= head => {
-                this.head = Vec::new();
-                Poll::Ready(Ok(written - head))
+        // A connection that takes less than the request keeps the rest for its next write.
+        while !this.head.is_empty() {
+            let head = this.head.len();
+            let mut framed = Vec::with_capacity(head + buf.len());
+            framed.extend_from_slice(&this.head);
+            framed.extend_from_slice(buf);
+            match ready!(Pin::new(&mut this.inner).poll_write(cx, &framed))? {
+                0 => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
+                written if written > head || (written == head && buf.is_empty()) => {
+                    this.head = Vec::new();
+                    return Poll::Ready(Ok(written - head));
+                }
+                written if written == head => this.head = Vec::new(),
+                written => drop(this.head.drain(..written)),
             }
-            Poll::Ready(Ok(_)) => Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
-            other => other,
         }
+        Pin::new(&mut this.inner).poll_write(cx, buf)
     }
 
     fn poll_write_vectored(

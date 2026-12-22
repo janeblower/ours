@@ -448,6 +448,12 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ClientStream<S> {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        // A client that closes without a write still owes the server its request.
+        if !this.request_written {
+            this.pending = this.request(this.network)?;
+            this.pending_written = 0;
+            this.request_written = true;
+        }
         ready!(flush_pending(
             &mut this.inner,
             &mut this.pending,
