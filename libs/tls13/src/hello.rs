@@ -28,6 +28,8 @@ pub enum Ext {
     Alpn,
     StatusRequest,
     SignatureAlgorithms(&'static [u16]),
+    /// What a certificate may be signed with, where it differs from the handshake's schemes.
+    SignatureAlgorithmsCert(&'static [u16]),
     SignedCertificateTimestamp,
     KeyShare(&'static [u16]),
     PskModes,
@@ -364,6 +366,9 @@ impl Hello {
             }
             Ext::StatusRequest => extension(out, 0x0005, |w| w.slice(&[1, 0, 0, 0, 0])),
             Ext::SignatureAlgorithms(schemes) => extension(out, 0x000d, |w| {
+                w.prefixed(2, |w| schemes.iter().for_each(|&scheme| w.u16(scheme)))
+            }),
+            Ext::SignatureAlgorithmsCert(schemes) => extension(out, 0x0032, |w| {
                 w.prefixed(2, |w| schemes.iter().for_each(|&scheme| w.u16(scheme)))
             }),
             Ext::SignedCertificateTimestamp => extension(out, 0x0012, |_| {}),

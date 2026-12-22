@@ -52,6 +52,8 @@ fn dial(
     ours_quic::transport(&mut parameters, &Default::default(), budget)?;
     // XHTTP keeps connections idle across sessions, as quic-go's HTTP/3 client does.
     parameters.keep_alive_interval(Some(std::time::Duration::from_secs(10)));
+    // quic-go's HTTP/3 client takes no streams from the server.
+    parameters.max_concurrent_bidi_streams(0u32.into());
     let config = tls.config(Arc::new(parameters))?;
     Ok(Arc::new(move || {
         let (dialer, config, metadata, name) = (

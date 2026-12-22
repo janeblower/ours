@@ -82,6 +82,7 @@ pub fn transport(config: &mut TransportConfig, remote: SocketAddr) {
     config.coalesce_packets(false);
     config.handshake_acks_alone(true);
     config.packet_number_window(Some(WINDOW_PACKETS * u64::from(size)));
+    config.quic_go(false);
 }
 
 /// A client's configuration with Chrome's TLS, sending `sni` in its hello if any.
@@ -90,7 +91,11 @@ pub fn client_config(
     sni: bool,
     transport: Arc<TransportConfig>,
 ) -> quinn::ClientConfig {
-    let mut config = quinn::ClientConfig::new(Arc::new(ChromeTls { tls, sni }));
+    let mut config = quinn::ClientConfig::new(Arc::new(OwnTls {
+        tls,
+        sni,
+        parameters: chrome_parameters,
+    }));
     config.transport_config(transport);
     config.initial_dst_cid_provider(Arc::new(|| {
         let mut id = [0; INITIAL_DST_CID_LEN];
@@ -100,12 +105,15 @@ pub fn client_config(
     config
 }
 
-struct ChromeTls {
-    tls: Arc<ours_tls13::Config>,
-    sni: bool,
+/// A client whose hello is `ours-tls13`'s, carrying quinn's transport parameters as
+/// `parameters` encodes them.
+pub(crate) struct OwnTls {
+    pub(crate) tls: Arc<ours_tls13::Config>,
+    pub(crate) sni: bool,
+    pub(crate) parameters: fn(&[u8]) -> Vec<u8>,
 }
 
-impl crypto::ClientConfig for ChromeTls {
+impl crypto::ClientConfig for OwnTls {
     fn start_session(
         self: Arc<Self>,
         version: u32,
@@ -124,7 +132,7 @@ impl crypto::ClientConfig for ChromeTls {
             Arc::clone(&self.tls),
             sni,
             name,
-            chrome_parameters(&encoded),
+            (self.parameters)(&encoded),
         );
         Ok(Box::new(Session { client, next: None }))
     }

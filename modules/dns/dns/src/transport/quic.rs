@@ -17,7 +17,7 @@ use ours_dns_types::options::RemoteHTTPSDNSServerOptions;
 #[cfg(feature = "quic")]
 use ours_dns_types::options::RemoteTLSDNSServerOptions;
 use ours_quic::socket::{AsyncUdpSocket, RecvMeta, Runtime, TokioRuntime, Transmit, UdpPoller};
-use ours_quic::{ConnectionError, Endpoint, EndpointConfig};
+use ours_quic::{ConnectionError, Endpoint};
 #[cfg(feature = "h3")]
 use ours_quinn_ext::h3;
 
@@ -48,9 +48,16 @@ impl Connector {
         address: Address,
         dialer: Arc<Dialer>,
         tls: ours_quic::tls::ClientTls,
+        http3: bool,
     ) -> Result<Connector, String> {
+        let mut transport = ours_quic::TransportConfig::default();
+        ours_quic::go::transport(&mut transport);
+        if http3 {
+            // quic-go's HTTP/3 client takes no streams from the server.
+            transport.max_concurrent_bidi_streams(0u32.into());
+        }
         let config = tls
-            .config(Default::default())
+            .config(Arc::new(transport))
             .map_err(|error| format!("DNS server {tag}: {error}"))?;
         Ok(Connector {
             address,
@@ -112,8 +119,12 @@ impl Connector {
                 )
             }
         };
-        let endpoint =
-            Endpoint::new_with_abstract_socket(EndpointConfig::default(), None, socket, runtime)?;
+        let endpoint = Endpoint::new_with_abstract_socket(
+            ours_quic::go::endpoint_config(false),
+            None,
+            socket,
+            runtime,
+        )?;
         let connecting = endpoint
             .connect_with(self.config.clone(), remote, &self.server_name)
             .map_err(|error| io::Error::other(format!("establish QUIC connection: {error}")))?;
@@ -259,7 +270,7 @@ pub(super) fn build_quic(
     let tls = ours_quic::tls::Factory::of(&context.services)?.client(&tls, server, &["doq"])?;
     Ok(Doq {
         tag: tag.to_string(),
-        connector: Connector::new(tag, address, dialer, tls)?,
+        connector: Connector::new(tag, address, dialer, tls, false)?,
         pool: Pool::new(),
     })
 }
@@ -437,7 +448,7 @@ pub(super) fn build_h3(
             .path_and_query()
             .map_or_else(|| "/".to_string(), |path| path.to_string()),
         headers,
-        connector: Connector::new(tag, address, dialer, config)?,
+        connector: Connector::new(tag, address, dialer, config, true)?,
         pool: Pool::new(),
     })
 }

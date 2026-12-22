@@ -51,6 +51,9 @@ fn transport_config(
         // The reference sets no limit. quinn keeps state for every stream a peer may open, so
         // the limit is what one client's connections at a time can reasonably be.
         config.max_concurrent_bidi_streams(VarInt::from_u32(1024));
+    } else {
+        // The client's HTTP/3, as quic-go's, takes no streams from the server.
+        config.max_concurrent_bidi_streams(VarInt::from_u32(0));
     }
     let bbr = ours_quinn_ext::congestion::BoundedFactory::new(ours_quinn_ext::congestion::bbr(
         bbr_profile,
@@ -60,6 +63,9 @@ fn transport_config(
         None => ours_quinn_ext::congestion::SwitchFactory::new(bbr),
     });
     ours_quic::transport(&mut config, options, budget)?;
+    // The reference's windows are fixed: its transport parameters give them whole.
+    config.initial_stream_receive_window(None);
+    config.initial_receive_window(None);
     Ok(config)
 }
 

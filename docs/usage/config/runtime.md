@@ -62,19 +62,20 @@ effect.
 
 ## QUIC receive windows
 
-`hysteria`, `hysteria2` and `tuic` connections start with small receive windows (512 KiB per
-stream, 1 MiB per connection) and double them up to the protocol's maximums (8/20 MiB for
-`hysteria2`) while the sender is bound by the window. The window is how much data the peer may keep
-in flight, and so how much may pile up in memory on the reading side (and on the sender, if it is
-ours). `quic_window_budget` limits the total window growth of the connections of the whole process:
-a connection grows its window only while there is room in the budget, and returns what it took on
-close. Without a budget, every connection, one per shard or more, could grow to the maximum at
-once and use a lot of memory.
+QUIC connections start with the receive windows quic-go starts with, which their transport
+parameters show: `tuic`, DNS and XHTTP with 2 MiB per stream and 3 MiB per connection, doubled up
+to the protocol's maximums while the sender is bound by the window; `hysteria` and `hysteria2` with
+their whole 8/20 MiB; a window the `quic` options set, with all of it. The window is how much data
+the peer may keep in flight, and so how much may pile up in memory on the reading side (and on the
+sender, if it is ours). `quic_window_budget` limits the total window growth of the connections of
+the whole process: a connection grows its window only while there is room in the budget, and
+returns what it took on close. Without a budget, every connection, one per shard or more, could
+grow to the maximum at once and use a lot of memory.
 
 The initial windows are not part of the budget: a connection works even with the budget exhausted,
-but no faster than 1 MiB per round trip allows. 16 MiB is enough for one connection for about
-1.3 Gbit/s at an RTT of 100 ms. A larger budget is for many fast connections on long paths; a
-smaller one for a router with little memory.
+but no faster than its initial window per round trip allows. 16 MiB is enough for one connection
+for about 1.3 Gbit/s at an RTT of 100 ms. A larger budget is for many fast connections on long
+paths; a smaller one for a router with little memory.
 
 ## Zerocopy
 

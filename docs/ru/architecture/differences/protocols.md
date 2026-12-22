@@ -98,7 +98,7 @@ TCP-сегменты, отвергается, а любой мусор сбра�
 | `hysteria2` выход | рукопожатие как у Chrome (`ChromeParrot`): датаграммы после рукопожатия | **иначе**: первый пакет 1-RTT у нас — проба PMTUD quinn (~1350 байт), у эталона — короткий ACK; Initial и Handshake совпадают | `crates/quic/src/chrome.rs`, форк quinn | редко нужно |
 | `hysteria2` вход и выход | `bbr_profile`: учёт потерь при разгоне, агрегация ACK, защита от переоценки | **нет**: у BBR quinn этих ручек нет; усиления и длина разгона — как в эталоне | `libs/quinn-ext/src/congestion.rs` | — |
 | `hysteria2` вход | `masquerade: {type: file}`: несколько диапазонов `Range`, `If-None-Match`/`If-Match`/`If-Range`, типы из `/etc/mime.types` | **нет**: несколько диапазонов — весь файл, тип — встроенная таблица Go и сигнатуры | `modules/protocols/hysteria2/src/masquerade.rs` | — |
-| `hysteria2` вход | HTTP/3 сервера: SETTINGS, `date` и `content-length` в ответах маскировки — как у quic-go | **иначе**: транспортные параметры QUIC и кодирование QPACK — quinn и свои, не quic-go: зонд, читающий их, отличит сервер | `libs/quinn-ext/src/h3.rs`, `modules/protocols/hysteria2/src/masquerade.rs` | — |
+| `hysteria2` вход | HTTP/3 сервера: SETTINGS, `date` и `content-length` в ответах маскировки — как у quic-go | **иначе**: кодирование QPACK — своё, не quic-go: зонд, читающий его, отличит сервер. Транспортные параметры — как у quic-go, см. [QUIC](#quic) | `libs/quinn-ext/src/h3.rs`, `modules/protocols/hysteria2/src/masquerade.rs` | — |
 | `hysteria2` вход | `masquerade: {type: proxy}` по HTTP/2 к `https`-сайту | **нет**: всегда HTTP/1.1 | `modules/protocols/hysteria2/src/masquerade.rs` | — |
 | `shadowtls` вход | v1/v2 с TLS 1.3 у handshake-сервера | **нет** (как в эталоне) | `modules/protocols/shadowtls/src/inbound.rs` | — |
 | `direct` выход | `override_address`, `override_port` | **нет** (удалены и в эталоне) | `crates/config/src/options/direct.rs` | мусор: есть `do: options` |
@@ -125,9 +125,33 @@ TCP-сегменты, отвергается, а любой мусор сбра�
 
 ## QUIC
 
-QUIC для Hysteria, TUIC и Hysteria2 реализован на quinn, а в sing-box его реализует
-quic-go. Обычные подключения quinn используют rustls. Режим ChromeParrot доступен
-клиенту Hysteria2 и отключается параметром `disable_chrome_parrot`.
+Hysteria, TUIC, Hysteria2, DNS поверх QUIC и HTTP/3 и XHTTP поверх HTTP/3 у нас работают на
+quinn, в sing-box и Xray — на quic-go. На проводе они выглядят как quic-go v0.61 из
+sing-box 1.14.4 (`crates/quic/src/go.rs`, `TransportConfig::quic_go` форка quinn):
+
+- hello клиента — hello `crypto/tls` Go 1.26 поверх QUIC, байт в байт кроме случайных частей
+  (`ours_tls13::quic::GO`); ChromeParrot клиента Hysteria2 оставляет hello Chrome
+  (`disable_chrome_parrot` переключает на Go);
+- транспортные параметры — в порядке quic-go, первым его зарезервированный параметр, его
+  `max_ack_delay`, `max_udp_payload_size`, `active_connection_id_limit` и размер датаграмм, и
+  окна, с которых начинает quic-go: 2 и 3 МиБ (TUIC, DNS, XHTTP), сразу все 8 и 20 МиБ у
+  Hysteria и Hysteria2, окно из опций `quic` — сразу целиком;
+- идентификаторы соединения клиента пустые, первый идентификатор назначения — 8–20 случайных
+  байт, у сервера — 4 байта;
+- датаграммы рукопожатия по 1280 байт, дополнение в пакете Initial после ACK, имя сервера в
+  ClientHello разрезано пополам и вторая половина уходит последней, номера пакетов в два байта
+  с 0, ACK пакетов Initial и Handshake без задержки; сервер отдаёт первые идентификаторы
+  соединения вместе с пакетами Handshake, обе стороны подтверждают первый пакет 1-RTT сразу.
+
+`crates/quic/tests/quic_go.rs` сверяет первые полёты обеих сторон с полётами выхода и входа
+tuic sing-box, снятыми с loopback.
+
+| Что | У нас | Вердикт |
+|---|---|---|
+| ServerHello сервера | **иначе**: rustls ставит `key_share` перед `supported_versions`, Go — после | — (порядок в rustls не настраивается; так же во всех TLS-входах) |
+| Пределы потоков в транспортных параметрах | **иначе**: эталон разрешает серверу 2^60 потоков (TUIC — обоих видов, Hysteria и Hysteria2 — двунаправленных) и клиенту TUIC — однонаправленных; у нас 1024 | — quinn держит состояние каждого потока, который может открыть собеседник |
+| TUIC с `zero_rtt_handshake`; заданы `tls.cipher_suites` или `tls.curve_preferences` | **иначе**: hello rustls — он умеет ранние данные и показывает эти опции | — |
+| Сервер просит HelloRetryRequest'ом SecP256r1MLKEM768, SecP384r1MLKEM1024 или P-521, которые hello Go предлагает без ключа | **нет**: рукопожатие не состоится | редко нужно: серверы берут один из присланных ключей |
 
 ## Блоки протоколов
 

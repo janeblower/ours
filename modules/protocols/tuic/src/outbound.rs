@@ -98,7 +98,12 @@ pub fn build(
         (false, other) => return Err(format!("unknown udp relay mode: {other}")),
     };
     let destination = server.destination();
-    let tls = ours_quic::tls::Factory::of(cx.services)?.client(tls_options, &server.server, &[])?;
+    let quic = ours_quic::tls::Factory::of(cx.services)?;
+    // Go's hello sends no early data; rustls' can.
+    let tls = match options.zero_rtt_handshake {
+        true => quic.client_early(tls_options, &server.server, &[])?,
+        false => quic.client(tls_options, &server.server, &[])?,
+    };
     let networks = options.network.build();
     Ok(Arc::new(TUICOutbound {
         tag: tag.to_string(),

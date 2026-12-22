@@ -1017,3 +1017,26 @@ async fn fragment_with_disabled_sni_preserves_identity_check() {
         );
     }
 }
+
+/// QUIC clients take Go's hello, as quic-go's do, unless the options name curves or cipher
+/// suites of their own, which rustls' hello shows.
+#[test]
+fn a_quic_client_takes_go_s_hello_unless_the_options_shape_it() {
+    let client = Client::new(&client_options("example.com"), "", &store(None)).unwrap();
+    let (config, sni, _) = client.quic_go(&["h3"]).unwrap().expect("Go's hello");
+    assert!(sni);
+    assert_eq!(config.alpn, [b"h3".to_vec()]);
+    for options in [
+        OutboundTLSOptions {
+            cipher_suites: Listable(vec!["TLS_AES_128_GCM_SHA256".to_string()]),
+            ..client_options("example.com")
+        },
+        OutboundTLSOptions {
+            curve_preferences: Listable(vec![ours_tls_options::CurvePreference::X25519]),
+            ..client_options("example.com")
+        },
+    ] {
+        let client = Client::new(&options, "", &store(None)).unwrap();
+        assert!(client.quic_go(&["h3"]).unwrap().is_none());
+    }
+}

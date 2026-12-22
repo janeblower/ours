@@ -1,7 +1,7 @@
 //! The TLS 1.3 handshake as QUIC carries it (RFC 9001): CRYPTO data in place of records,
 //! secrets for QUIC's packet protection in place of record keys, transport parameters in the
 //! hello, an empty session ID and no ChangeCipherSpec. [`CHROME`] is the hello Chrome sends over
-//! QUIC, as sing-box 1.14.4's ChromeParrot builds it.
+//! QUIC, as sing-box 1.14.4's ChromeParrot builds it, [`GO`] the one quic-go sends.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -84,6 +84,50 @@ pub static CHROME: Preset = Preset {
     reuse_x25519: false,
     user_agent: crate::presets::CHROME_133_AGENT,
 };
+
+/// Go's hello over QUIC, as quic-go sends it from Go 1.26's `crypto/tls` in sing-box 1.14.4: a
+/// fixed order, TLS 1.3 alone, the three hybrid groups but one key share of them, its X25519
+/// half sent again as the X25519 share.
+pub static GO: Preset = Preset {
+    ciphers: &[0x1301, 0x1302, 0x1303],
+    extensions: &[
+        ServerName,
+        PointFormats,
+        RenegotiationInfo,
+        ExtendedMasterSecret,
+        SignedCertificateTimestamp,
+        QuicTransportParameters,
+        StatusRequest,
+        SupportedGroups(&[
+            X25519MLKEM768,
+            SECP256R1MLKEM768,
+            SECP384R1MLKEM1024,
+            X25519,
+            SECP256R1,
+            SECP384R1,
+            SECP521R1,
+        ]),
+        SignatureAlgorithms(&[0x0804, 0x0403, 0x0807, 0x0805, 0x0806, 0x0503, 0x0603]),
+        SignatureAlgorithmsCert(&[
+            0x0804, 0x0403, 0x0807, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601, 0x0503, 0x0603, 0x0201,
+            0x0203,
+        ]),
+        Alpn,
+        SupportedVersions(&[0x0304]),
+        KeyShare(&[X25519MLKEM768, X25519]),
+    ],
+    shuffle: false,
+    // Go offers what it is given, nothing of its own.
+    alpn: &[],
+    client: "Go",
+    reuse_x25519: true,
+    user_agent: "Go-http-client/1.1",
+};
+
+/// Groups Go offers that this client has no key share of: a server that asks for one fails.
+const SECP256R1MLKEM768: u16 = 0x11eb;
+const SECP384R1MLKEM1024: u16 = 0x11ed;
+const SECP521R1: u16 = 0x0019;
 
 /// Why a handshake failed: the TLS alert QUIC closes the connection with (RFC 9001, section 4.8).
 #[derive(Debug, Clone)]
@@ -676,6 +720,57 @@ mod tests {
         assert_eq!(hex(&keys.header), "9f50449e04a0e810283a1e9933adedd2");
         let keys = secrets.keys(&secrets.server);
         assert_eq!(hex(&keys.key), "cf3a5331653c364c88f0f379b6067e37");
+    }
+
+    /// The hello of a tuic outbound of sing-box 1.14.4 to `example.com` (Go 1.26.10, quic-go
+    /// v0.61.0-sing-box-mod.12), taken off its Initial packets: byte for byte with the random,
+    /// the key shares and the transport parameters, which it carries, aside.
+    #[test]
+    fn hello_is_gos_over_quic() {
+        let text = include_str!("../testdata/go-quic-hello.hex").trim();
+        let go: Vec<u8> = (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect();
+        let (parameters, shares) = {
+            let mut r = Reader::new(&go[4 + 2 + 32 + 1 + 2 + 6 + 2..]);
+            r.u16().unwrap();
+            let (mut parameters, mut shares) = (None, None);
+            while !r.is_empty() {
+                let (kind, body) = (r.u16().unwrap(), r.u16_prefixed().unwrap());
+                match kind {
+                    0x0039 => parameters = Some(body.to_vec()),
+                    0x0033 => shares = Some(body.len()),
+                    _ => {}
+                }
+            }
+            (parameters.unwrap(), shares.unwrap())
+        };
+        let hello = Hello::for_quic(&GO, Some("example.com"), &[b"h3".to_vec()], parameters);
+        let ours = hello.encode();
+        assert_eq!(ours.len(), go.len());
+        let share = |hello: &[u8]| {
+            hello
+                .windows(4)
+                .position(|window| window == [0x00, 0x33, (shares >> 8) as u8, shares as u8])
+                .unwrap()
+        };
+        let mask = |hello: &[u8]| {
+            let mut masked = hello.to_vec();
+            masked[6..38].fill(0);
+            let at = share(hello) + 4;
+            masked[at..at + shares].fill(0);
+            masked
+        };
+        assert_eq!(share(&ours), share(&go));
+        assert_eq!(mask(&ours), mask(&go));
+        let at = share(&ours) + 4 + 2;
+        assert_eq!(ours[at..at + 4], [0x11, 0xec, 0x04, 0xc0]);
+        assert_eq!(
+            ours[at + 4 + 1184..at + 4 + 1216],
+            ours[at + 4 + 1216 + 4..at + 4 + 1216 + 4 + 32],
+            "the X25519 half sent again"
+        );
     }
 
     /// The hello sing-box's ChromeParrot sends, its random parts aside.
