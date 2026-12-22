@@ -22,7 +22,7 @@ ours-clock.workspace = true
 ours-transport-api = { workspace = true, features = ["quic"] }
 ours-proto = { workspace = true, features = ["h2", "http1"] }
 ours-quinn-ext.workspace = true
-ours-wire = { workspace = true, features = ["varint"] }
+ours-wire = { workspace = true, features = ["chunked", "varint"] }
 ours-quic.workspace = true
 ours-tls-options.workspace = true
 http.workspace = true

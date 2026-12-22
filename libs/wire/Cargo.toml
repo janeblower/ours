@@ -15,6 +15,7 @@ autotests = false
 default = []
 addr = []
 anytls = []
+chunked = []
 cool = ["addr"]
 frag = []
 sing-mux = ["addr", "varint"]

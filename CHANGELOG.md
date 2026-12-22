@@ -201,6 +201,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   reply a write took only part of is resumed; a hysteria2 connection whose login failed is closed;
   a VLESS mux END is sent when the queue is full; AnyTLS ends both ways with a peer that keeps no
   half-open connection.
+- XHTTP over HTTP/1.1 and the HTTP client read chunked bodies as strictly as Go: no signed sizes,
+  bare LF, stray CR or malformed trailers, and lines of at most 4 KiB. The client also refuses a
+  signed or repeated and differing `Content-Length` and a transfer coding other than `chunked`.
 - TLS session tickets of a server have the same length whatever the client's server name and ALPN
   protocol, as Go's; they grew with them.
 - An XHTTP client reusing a connection reports a failed download leg as an error instead of dialing

@@ -82,6 +82,7 @@ modules; here are the bytes, with the protocol's constants:
 | `anytls` | `anytls` | 7 bytes: command, stream id, length, big endian | `decode` takes every header; `put` appends a header and its data |
 | `cool` (with `addr`) | `cool` | metadata length, session, status, option, then network and address (`VMESS`), then the data length | `Frame::parse` — the frame at the start of a slice, `Ok(None)` until it is all there; the address is read at once, what follows it in the metadata (Xray's global ID) is passed over; `put_header` appends the header |
 | `sing-mux` (with `addr`, `varint`) | `sing_mux` | session `Request` (version, protocol, padding); `StreamRequest` (flags, address in `SING_MUX`); response status and LEB128 error length | `Request::decode` refuses a short slice; `StreamRequest::decode`; `ResponseReader` takes the response a byte at a time so nothing past it is read |
+| `chunked` | `chunked` | HTTP/1.1 chunked coding: size lines, the CRLF after data, trailers | `Chunked::next` says what comes (framing, data, the end), `feed` takes framing cut anywhere, `took` counts data its caller read past it; as strict as Go's `net/http/internal/chunked.go` |
 
 A length past 16 bits keeps its low bits in smux and AnyTLS headers, as the Go implementations do; the sessions never
 write one. `ResponseReader` takes any status but error as success, as sing-mux's
@@ -104,7 +105,8 @@ Through it: `ours-proto` (SOCKS and HTTP CONNECT), `ours-uot`, `ours-http` (the 
 (also `sing-mux`, and `smux`, `yamux`, `cool` under its features of those names),
 `ours-mod-vless` and `ours-mod-tuic` (also `uuid`, `frag`), `ours-mod-hysteria2` (text, `varint`,
 `frag`), `ours-mod-hysteria` (text, `frag`). Directly: `ours-quinn-ext`,
-`ours-mod-transport-xhttp` (`varint`), `ours-http-client` (text: a URL's host and port),
+`ours-mod-transport-xhttp` (`varint`, `chunked`), `ours-http-client` (text: a URL's host and port;
+`chunked`),
 `ours-mod-clients` (text: the WireGuard client endpoint).
 
 ## Specifics
@@ -119,5 +121,6 @@ inputs, cut at every byte, before they shared this crate. `WIRE_BLESS=1` rewrite
 current answers. Fragment vectors feed fragments at given times and cut packets of given
 sizes. Text vectors (`text-*.txt`) are what each text reader answered for
 the same hosts and `host:port` texts; the modules keep their own test of them too, since their
-errors are worded there. Fuzzing — `fuzz/` (the targets `addr`, `text`, `frag`, `uuid`, `varint`,
+errors are worded there. `tests/chunked.rs` cuts its bodies at every byte too; its fuzz target is
+`chunked_roundtrip` of `ours-http-client`. Fuzzing — `fuzz/` (the targets `addr`, `text`, `frag`, `uuid`, `varint`,
 `smux`, `yamux`, `anytls`, `cool`, `sing_mux`).
