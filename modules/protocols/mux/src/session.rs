@@ -203,16 +203,7 @@ impl AnySession {
     }
 
     pub fn can_take_new_request(&self) -> bool {
-        match self {
-            #[cfg(feature = "smux")]
-            AnySession::Smux(session) => session.can_take_new_request(),
-            #[cfg(feature = "yamux")]
-            AnySession::Yamux(session) => session.can_take_new_request(),
-            #[cfg(feature = "h2mux")]
-            AnySession::H2Mux(session) => !session.is_closed(),
-            #[cfg(not(any(feature = "smux", feature = "yamux", feature = "h2mux")))]
-            _ => match *self {},
-        }
+        each_session!(self, session => session.can_take_new_request())
     }
 
     pub fn close(&self) {
