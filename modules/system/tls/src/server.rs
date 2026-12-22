@@ -761,12 +761,13 @@ impl ResolvesServerCert for SelfSigned {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let name = hello.server_name().unwrap_or_default().to_string();
         let now = self.clock.now();
-        let mut issued = lock(&self.issued);
-        if let Some((key, expires)) = issued.get(&name)
+        if let Some((key, expires)) = lock(&self.issued).get(&name)
             && *expires > now + Duration::from_secs(60)
         {
             return Some(Arc::clone(key));
         }
+        // Made outside the lock: a client changing its name each hello must not queue every
+        // handshake behind a key generation.
         let generated = match keypair::generate(&name, now) {
             Ok(generated) => generated,
             Err(error) => {
@@ -778,6 +779,7 @@ impl ResolvesServerCert for SelfSigned {
             CertifiedKey::from_der(vec![generated.certificate], generated.key, &self.provider)
                 .ok()?;
         let key = Arc::new(key);
+        let mut issued = lock(&self.issued);
         if issued.len() >= SELF_SIGNED_NAMES {
             issued.retain(|_, (_, expires)| *expires > now);
             if issued.len() >= SELF_SIGNED_NAMES {

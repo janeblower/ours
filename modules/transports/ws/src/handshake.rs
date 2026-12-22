@@ -153,8 +153,10 @@ where
 
     let mut bytes = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
+    // Where the search for the blank line resumes: what was searched holds none.
+    let mut searched = 0;
     loop {
-        if let Some(end) = find_head_end(&bytes) {
+        if let Some(end) = find_head_end(&bytes[searched..]).map(|end| searched + end) {
             let head = parse_head(&bytes[..end])?;
             return Ok(ReadHead {
                 head,
@@ -171,6 +173,7 @@ where
                 "connection closed in the handshake",
             ));
         }
+        searched = bytes.len().saturating_sub(3);
         bytes.extend_from_slice(&chunk[..read]);
     }
 }
@@ -514,6 +517,31 @@ mod tests {
                 "case {n}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_blank_line_split_across_reads_ends_the_head() {
+        let bytes = b"HTTP/1.1 101 OK\r\nA: b\r\n\r\nframe";
+        for split in 1..bytes.len() {
+            let (first, second) = bytes.split_at(split);
+            let mut read = tokio_test_reader(first, second);
+            let head = read_head(&mut read).await.unwrap();
+            assert_eq!(head.head.header("a"), Some("b"), "split at {split}");
+            // What came in the read that ended the head, and no more.
+            let end = bytes.len() - b"frame".len();
+            let expected = if split < end {
+                &bytes[end..]
+            } else {
+                &bytes[end..split]
+            };
+            assert_eq!(head.leftover, expected, "split at {split}");
+        }
+    }
+
+    /// A reader that gives `first`, then `second`, each in its own read.
+    fn tokio_test_reader(first: &[u8], second: &[u8]) -> impl tokio::io::AsyncRead + Unpin {
+        use tokio::io::AsyncReadExt;
+        std::io::Cursor::new(first.to_vec()).chain(std::io::Cursor::new(second.to_vec()))
     }
 
     #[test]

@@ -454,6 +454,35 @@ async fn http2_reuses_its_connection() {
     client.close_idle();
 }
 
+/// `max_concurrent_streams` holds every request on a connection, not only the one that
+/// opened it.
+#[tokio::test]
+async fn max_concurrent_streams_holds_requests_on_an_open_connection() {
+    let address = h2_server(&["h2"]).await;
+    let mut options = Options {
+        version: Version::Http2,
+        tls: OutboundTLSOptions {
+            certificate: Listable(vec![text(CA)]),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    options.http2.max_concurrent_streams = 1;
+    let client = Client::with_dialer(options, &store(), Arc::new(Direct)).unwrap();
+    let request = RequestHead::get(&format!("https://127.0.0.1:{}/a", address.port())).unwrap();
+    let first = client.send(&request).await.unwrap();
+    let second =
+        tokio::time::timeout(std::time::Duration::from_millis(300), client.send(&request)).await;
+    assert!(
+        second.is_err(),
+        "a request went past max_concurrent_streams"
+    );
+    drop(first);
+    let third = client.send(&request).await.unwrap();
+    assert_eq!(third.read_all().await.unwrap().body, b"hello over h2");
+    client.close_idle();
+}
+
 #[tokio::test]
 async fn http2_carries_a_request_and_its_body() {
     let address = h2_server(&["h2"]).await;

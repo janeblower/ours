@@ -33,6 +33,17 @@ pub const USER_AGENT: &str = concat!("ours/", env!("CARGO_PKG_VERSION"));
 /// How many redirects a request follows, as Go's client does.
 const MAX_REDIRECTS: usize = 10;
 
+/// Whether a redirect left the host the request began at (a subdomain of it stays, as Go's
+/// `shouldCopyHeaderOnRedirect` has it) or went from TLS to plain HTTP.
+fn moved_away(first: &Url, to: &Url) -> bool {
+    let (from, host) = (
+        first.host.to_ascii_lowercase(),
+        to.host.to_ascii_lowercase(),
+    );
+    let same = host == from || host.ends_with(&format!(".{from}"));
+    !same || (first.https && !to.https)
+}
+
 /// How long [`Client::get`] waits for the response, and then for each piece of its body: a
 /// server that took the request and went silent must not hold a periodic download forever.
 const STALL: std::time::Duration = std::time::Duration::from_secs(30);
@@ -421,12 +432,19 @@ impl Client {
         max_bytes: u64,
     ) -> Result<FullResponse, String> {
         let mut location = url.to_string();
+        let mut first: Option<Url> = None;
         for _ in 0..=MAX_REDIRECTS {
             let target = Url::parse(&location)
                 .map_err(|error| format!("Get \"{}\": {error}", redact(&location)))?;
+            let first = first.get_or_insert_with(|| target.clone());
             let mut request = RequestHead::new(http::Method::GET, target.clone());
+            // A redirect to another host, or off TLS, carries none of the caller's headers but
+            // `User-Agent`: they may hold a token or the device's id.
+            let trusted = !moved_away(first, &target);
             for (name, value) in headers {
-                request.headers.push((name.to_string(), value.to_string()));
+                if trusted || name.eq_ignore_ascii_case("user-agent") {
+                    request.headers.push((name.to_string(), value.to_string()));
+                }
             }
             let response = match tokio::time::timeout(STALL, self.once(outbound, &request)).await {
                 Ok(response) => response,
@@ -481,9 +499,6 @@ impl Client {
         }
         match self.options.version {
             Version::Http1 => self.send_http1(request).await,
-            Version::Http3 => Err(Error::VersionRefused(
-                "HTTP/3 is not implemented".to_string(),
-            )),
             Version::Http2 => {
                 if self.is_fallback(&request.url) {
                     return self.send_http1(request).await;

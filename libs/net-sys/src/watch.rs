@@ -22,7 +22,12 @@ pub struct Watcher {
 }
 
 enum Target {
-    File(OsString),
+    /// A file by name; `linked` when it is a symbolic link, whose target may be swapped by
+    /// renaming another name (a Kubernetes volume's `..data`).
+    File {
+        name: OsString,
+        linked: bool,
+    },
     Directory(Option<fn(&OsStr) -> bool>),
 }
 
@@ -35,7 +40,14 @@ impl Watcher {
                 "not a file path",
             ));
         };
-        Watcher::open(directory, Target::File(name.to_owned()))
+        let linked = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink());
+        Watcher::open(
+            directory,
+            Target::File {
+                name: name.to_owned(),
+                linked,
+            },
+        )
     }
 
     /// Watches every file in the directory at `path`.
@@ -52,7 +64,8 @@ impl Watcher {
         let inotify = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
         // fsnotify's Create and Write: what fswatch calls back on.
         let mut flags = WatchFlags::CREATE | WatchFlags::MOVED_TO | WatchFlags::MODIFY;
-        if let Target::Directory(Some(_)) = target {
+        // A file leaving a directory changes what it holds: a root taken away is no longer trusted.
+        if let Target::Directory(_) = target {
             flags |= WatchFlags::DELETE | WatchFlags::MOVED_FROM;
         }
         inotify::add_watch(&inotify, directory, flags)?;
@@ -108,7 +121,10 @@ impl Target {
             .map(|name| OsStr::from_bytes(name.to_bytes()));
         mask.contains(ReadFlags::QUEUE_OVERFLOW)
             || match self {
-                Target::File(file) => name == Some(file.as_os_str()),
+                Target::File { name: file, linked } => {
+                    name == Some(file.as_os_str())
+                        || (*linked && mask.intersects(ReadFlags::CREATE | ReadFlags::MOVED_TO))
+                }
                 Target::Directory(None) => true,
                 Target::Directory(Some(matches)) => {
                     !mask.contains(ReadFlags::ISDIR) && name.is_some_and(matches)
@@ -149,6 +165,43 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), watcher.changed())
                 .await
                 .expect("the write to the watched file was not seen")
+                .unwrap();
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A link whose target directory is swapped by a rename, as Kubernetes updates a Secret.
+    #[test]
+    fn a_link_retargeted_by_a_rename_is_seen() {
+        let dir = directory("link");
+        std::fs::create_dir(dir.join("v1")).unwrap();
+        std::fs::write(dir.join("v1/tls.crt"), b"1").unwrap();
+        std::os::unix::fs::symlink("v1", dir.join("..data")).unwrap();
+        std::os::unix::fs::symlink("..data/tls.crt", dir.join("tls.crt")).unwrap();
+        runtime().block_on(async {
+            let mut watcher = Watcher::new(&dir.join("tls.crt")).unwrap();
+            std::fs::create_dir(dir.join("v2")).unwrap();
+            std::fs::write(dir.join("v2/tls.crt"), b"2").unwrap();
+            std::os::unix::fs::symlink("v2", dir.join("..data_tmp")).unwrap();
+            std::fs::rename(dir.join("..data_tmp"), dir.join("..data")).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), watcher.changed())
+                .await
+                .expect("the swap was not seen")
+                .unwrap();
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_removed_from_a_watched_directory_is_seen() {
+        let dir = directory("removed");
+        std::fs::write(dir.join("root.pem"), b"x").unwrap();
+        runtime().block_on(async {
+            let mut watcher = Watcher::directory(&dir).unwrap();
+            std::fs::remove_file(dir.join("root.pem")).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), watcher.changed())
+                .await
+                .expect("the removal was not seen")
                 .unwrap();
         });
         std::fs::remove_dir_all(dir).unwrap();

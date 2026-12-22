@@ -304,8 +304,14 @@ fn read(path: &str) -> Result<Vec<u8>, String> {
 /// The certificates in PEM text, skipping blocks of other types as Go does.
 #[cfg(feature = "implementation")]
 fn certificates(pem: &[u8]) -> Vec<CertificateDer<'static>> {
+    // A broken block is skipped, as Go skips it, but not without a word: a file that loads
+    // without one of its roots looks like it loaded whole.
     CertificateDer::pem_slice_iter(pem)
-        .filter_map(Result::ok)
+        .filter_map(|block| {
+            block
+                .inspect_err(|error| tracing::warn!("tls: skipped a broken PEM block: {error}"))
+                .ok()
+        })
         .collect()
 }
 

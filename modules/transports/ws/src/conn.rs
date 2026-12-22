@@ -613,7 +613,9 @@ impl AsyncWrite for Conn {
         if let Frame::Copied(bytes) = frame.bytes {
             this.spare = bytes;
         }
-        Poll::Ready(Ok(frame.payload_len))
+        // A frame built for a write that was given up on is still sent whole; the write that
+        // finishes it is told no more than its own length, as `AsyncWrite` promises.
+        Poll::Ready(Ok(frame.payload_len.min(buf.len())))
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -1232,5 +1234,34 @@ mod tests {
         let mut read = [0u8; 10];
         server.read_exact(&mut read).await.unwrap();
         assert_eq!(&read, b"early data");
+    }
+
+    #[tokio::test]
+    async fn a_write_after_one_given_up_is_told_at_most_its_length() {
+        let (client, server) = tokio::io::duplex(64);
+        let mut conn = Conn::new(Stream::Boxed(Box::new(server)), Vec::new(), Side::Server);
+        let mut first = std::pin::pin!(conn.write(&[7u8; 4096]));
+        assert!(
+            futures_poll(first.as_mut()).is_none(),
+            "a frame larger than the pipe waits"
+        );
+        let reading = tokio::spawn(async move {
+            let mut client = client;
+            let mut sink = Vec::new();
+            let _ = client.read_to_end(&mut sink).await;
+        });
+        let written = conn.write(b"ab").await.unwrap();
+        assert!(written <= 2, "told {written} bytes of a 2-byte write");
+        drop(conn);
+        reading.await.unwrap();
+    }
+
+    fn futures_poll<F: std::future::Future + Unpin>(future: F) -> Option<F::Output> {
+        let waker = std::task::Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        match std::pin::Pin::new(&mut { future }).poll(&mut cx) {
+            Poll::Ready(output) => Some(output),
+            Poll::Pending => None,
+        }
     }
 }
