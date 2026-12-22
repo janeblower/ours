@@ -18,7 +18,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from obfs_server import obfs_server  # noqa: E402
-from pair import HOST, Entity, write  # noqa: E402
+from pair import HOST, Entity, check_sing_box, write  # noqa: E402
 from vless_singbox import DATA, echo, exact, exchange, port, socks  # noqa: E402
 
 PASSWORD = 'eXr2FpZxq1'
@@ -303,6 +303,7 @@ def main():
     parser.add_argument('--match', help='run labels containing this text')
     parser.add_argument('--v2ray-plugin', help='a v2ray-plugin binary, for its server; without it those cases are skipped')
     args = parser.parse_args()
+    check_sing_box(args.sing_box)
     global V2RAY_PLUGIN
     V2RAY_PLUGIN = args.v2ray_plugin
     count = 0
