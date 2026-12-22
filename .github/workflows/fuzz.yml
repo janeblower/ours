@@ -54,19 +54,22 @@ jobs:
             target/fuzz
           key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: fuzz-${{ env.FUZZ_TOOLCHAIN }}-
-      # Every shard's corpus of the last run: a crate that moved to another shard keeps its own.
+      # Every shard's corpus of the last run on master that left one: a crate that moved to another
+      # shard keeps its own, and a run cancelled before packing or of another branch is passed over.
       - name: Take the previous corpus
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          run=$(gh run list --workflow fuzz.yml --status completed --limit 20 --json databaseId \
-            --jq "map(select(.databaseId != $GITHUB_RUN_ID))[0].databaseId // empty")
-          if [ -z "$run" ] || ! gh run download "$run" -p 'fuzz-corpus-*' -D "$RUNNER_TEMP/download"; then
-            echo "no previous corpus: starting from the seeds"
-            exit 0
-          fi
-          tests/fuzz_corpus.sh "$RUNNER_TEMP/fuzz-crates" "$RUNNER_TEMP/download"
+          for run in $(gh run list --workflow fuzz.yml --branch master --status completed --limit 20 \
+            --json databaseId --jq "map(select(.databaseId != $GITHUB_RUN_ID))[].databaseId"); do
+            if gh run download "$run" -p 'fuzz-corpus-*' -D "$RUNNER_TEMP/download"; then
+              tests/fuzz_corpus.sh "$RUNNER_TEMP/fuzz-crates" "$RUNNER_TEMP/download"
+              exit 0
+            fi
+            rm -rf "$RUNNER_TEMP/download"
+          done
+          echo "no previous corpus: starting from the seeds"
       - name: Fuzz the shard's targets
         run: tests/fuzz_run.sh "$RUNNER_TEMP/fuzz-crates" "$GITHUB_WORKSPACE/target/fuzz" "$FUZZ_SECONDS"
       - name: Pack the corpus

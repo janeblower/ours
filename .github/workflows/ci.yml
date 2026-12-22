@@ -191,14 +191,17 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup toolchain install
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-hack
       - run: python3 tests/run.py -- python3 tests/features.py
 
-  # What runs on a live kernel and nowhere in Docker: the tun, wireguard, netns-inbound and
-  # auto-nft scenarios and the netns tests, each in network namespaces of a user namespace.
+  # What runs on a live kernel and nowhere in Docker: the tun, wireguard, netns-inbound,
+  # auto-nft and leftovers scenarios and the netns tests, each in network namespaces of a user
+  # namespace.
   system:
     name: system checks (netns)
     runs-on: ubuntu-24.04
@@ -210,7 +213,7 @@ jobs:
       # Ubuntu's AppArmor keeps an unprivileged process out of user namespaces.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: sudo apt-get update && sudo apt-get install -y nftables socat
-      - run: sudo modprobe -a nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_fib_inet
+      - run: sudo modprobe -a nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_fib_inet wireguard
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -221,7 +224,7 @@ jobs:
           unshare -rn sh -c 'ip link set lo up &&
           OURS_NETNS_TESTS=1 python3 tests/run.py -- cargo test --offline -p ours-auto-nft -p ours-mod-tun --test netns -- --ignored --test-threads 1'
       - run: |
-          for scenario in tun wireguard inbound auto-nft; do
+          for scenario in tun wireguard inbound auto-nft leftovers; do
             OURS_BIN=target/debug/ours python3 tests/run.py -- sh "tests/e2e/netns/$scenario.sh"
           done
 
@@ -490,19 +493,22 @@ jobs:
             target/fuzz
           key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: fuzz-${{ env.FUZZ_TOOLCHAIN }}-
-      # Only from a scheduled or manual run of fuzz.yml, which a pull request cannot start.
+      # Only from a scheduled or manual run of fuzz.yml on master, which a pull request cannot
+      # start: the last one that left a corpus.
       - name: Take the campaign's corpus
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          run=$(gh run list --workflow fuzz.yml --branch master --status completed --limit 1 \
-            --json databaseId --jq '.[0].databaseId // empty')
-          if [ -z "$run" ] || ! gh run download "$run" -p 'fuzz-corpus-*' -D "$RUNNER_TEMP/download"; then
-            echo "no campaign corpus: starting from the seeds"
-            exit 0
-          fi
-          tests/fuzz_corpus.sh "$RUNNER_TEMP/fuzz-crates" "$RUNNER_TEMP/download"
+          for run in $(gh run list --workflow fuzz.yml --branch master --status completed --limit 20 \
+            --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$run" -p 'fuzz-corpus-*' -D "$RUNNER_TEMP/download"; then
+              tests/fuzz_corpus.sh "$RUNNER_TEMP/fuzz-crates" "$RUNNER_TEMP/download"
+              exit 0
+            fi
+            rm -rf "$RUNNER_TEMP/download"
+          done
+          echo "no campaign corpus: starting from the seeds"
       - name: Fuzz every target
         run: tests/fuzz_run.sh "$RUNNER_TEMP/fuzz-crates" "$GITHUB_WORKSPACE/target/fuzz" "$FUZZ_SECONDS"
       - name: Keep the crashes
