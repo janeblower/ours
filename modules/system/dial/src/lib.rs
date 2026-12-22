@@ -82,20 +82,11 @@ pub fn network_namespaces(
     Ok(ours_net_sys::netns::Namespaces::new(paths))
 }
 
-/// The guard that takes a dial's tag off the detour stack when it ends, cancellation included.
-struct DetourGuard;
-
-impl Drop for DetourGuard {
-    fn drop(&mut self) {
-        let _ = DETOURS.try_with(|stack| {
-            stack.borrow_mut().pop();
-        });
-    }
-}
-
 tokio::task_local! {
-    /// The outbounds a dial is already inside, so a detour loop stops instead of recursing.
-    static DETOURS: std::cell::RefCell<Vec<String>>;
+    /// The outbounds a dial is already inside, so a detour loop stops instead of recursing. Each
+    /// detour runs in a scope of its own chain: dials side by side in one task (A and AAAA of a
+    /// lookup) do not see each other's.
+    static DETOURS: Vec<String>;
 }
 
 /// Opens connections for one outbound or DNS transport.
@@ -179,23 +170,18 @@ impl Dialer {
         })
     }
 
-    /// Records that this dial is inside `self.tag` and returns the guard that pops it, or the error
-    /// for a loop. The stack is per task, so concurrent dials do not see each other's; the guard
-    /// pops on cancellation too, which a `leave` call after the await would not.
-    fn enter_detour(&self) -> io::Result<DetourGuard> {
-        DETOURS.with(|stack| {
-            let mut stack = stack.borrow_mut();
-            if stack.iter().any(|tag| tag == &self.tag) {
-                let mut chain = stack.clone();
-                chain.push(self.tag.clone());
-                return Err(io::Error::other(format!(
-                    "outbound detour loop: {}",
-                    chain.join(" -> ")
-                )));
-            }
-            stack.push(self.tag.clone());
-            Ok(DetourGuard)
-        })
+    /// The chain of detours a dial through this one's detour runs in; an error if it is in it.
+    fn detour_chain(&self) -> io::Result<Vec<String>> {
+        let mut chain = DETOURS.try_with(Clone::clone).unwrap_or_default();
+        let looped = chain.contains(&self.tag);
+        chain.push(self.tag.clone());
+        match looped {
+            true => Err(io::Error::other(format!(
+                "outbound detour loop: {}",
+                chain.join(" -> ")
+            ))),
+            false => Ok(chain),
+        }
     }
 
     /// Resolves the destination before a detour sees it, as sing-box's `NewResolveDialer` does
@@ -218,17 +204,7 @@ impl Dialer {
 
     /// A stream to what `metadata` goes to.
     pub fn stream<'a>(&'a self, metadata: &'a Metadata) -> BoxFuture<'a, io::Result<Stream>> {
-        Box::pin(async move {
-            if DETOURS.try_with(|_| ()).is_ok() {
-                return self.dial_stream(metadata).await;
-            }
-            DETOURS
-                .scope(
-                    std::cell::RefCell::new(Vec::new()),
-                    self.dial_stream(metadata),
-                )
-                .await
-        })
+        Box::pin(self.dial_stream(metadata))
     }
 
     /// A packet flow to what `metadata` goes to.
@@ -236,17 +212,7 @@ impl Dialer {
         &'a self,
         metadata: &'a Metadata,
     ) -> BoxFuture<'a, io::Result<Box<dyn PacketConn>>> {
-        Box::pin(async move {
-            if DETOURS.try_with(|_| ()).is_ok() {
-                return self.dial_packet(metadata).await;
-            }
-            DETOURS
-                .scope(
-                    std::cell::RefCell::new(Vec::new()),
-                    self.dial_packet(metadata),
-                )
-                .await
-        })
+        Box::pin(self.dial_packet(metadata))
     }
 
     /// The network options of this connection: those of the dialer, overridden by what the
@@ -303,10 +269,14 @@ impl Dialer {
 
     async fn dial_stream(&self, metadata: &Metadata) -> io::Result<Stream> {
         if let Some(outbound) = self.detour()? {
-            let _guard = self.enter_detour()?;
-            let resolved = self.for_detour(metadata).await?;
-            let metadata = resolved.as_ref().unwrap_or(metadata);
-            return outbound.connect_stream(metadata).await;
+            let chain = self.detour_chain()?;
+            return DETOURS
+                .scope(chain, async {
+                    let resolved = self.for_detour(metadata).await?;
+                    let metadata = resolved.as_ref().unwrap_or(metadata);
+                    outbound.connect_stream(metadata).await
+                })
+                .await;
         }
         let network = self.network(metadata);
         let (primary, fallback) = self.socket_candidates(metadata)?;
@@ -363,10 +333,14 @@ impl Dialer {
 
     async fn dial_packet(&self, metadata: &Metadata) -> io::Result<Box<dyn PacketConn>> {
         if let Some(outbound) = self.detour()? {
-            let _guard = self.enter_detour()?;
-            let resolved = self.for_detour(metadata).await?;
-            let metadata = resolved.as_ref().unwrap_or(metadata);
-            return outbound.connect_packet(metadata).await;
+            let chain = self.detour_chain()?;
+            return DETOURS
+                .scope(chain, async {
+                    let resolved = self.for_detour(metadata).await?;
+                    let metadata = resolved.as_ref().unwrap_or(metadata);
+                    outbound.connect_packet(metadata).await
+                })
+                .await;
         }
         let domain = match &metadata.destination {
             Destination::Domain(domain, port) => {
@@ -1158,11 +1132,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cancelled_detour_leaves_the_stack_clean() {
-        // A dial dropped mid-detour must pop its tag, or the next dial in the same task sees a
-        // loop that is not there. The second dial runs in the scope the first one was cancelled
-        // in: `stream` opens a scope of its own only when none is open, which is what a nested
-        // outbound (a detour re-entering the dialer) looks like.
+    async fn detours_side_by_side_or_cancelled_are_no_loop() {
+        // A dial dropped mid-detour must leave no tag behind, or the next dial in the same task
+        // sees a loop that is not there. The second dial runs in the scope the first one was
+        // cancelled in, as a dial after a detoured one does.
         struct Hanging;
         impl Outbound for Hanging {
             fn kind(&self) -> &'static str {
@@ -1189,8 +1162,24 @@ mod tests {
         table.set(std::collections::HashMap::from([("b".to_string(), b)]));
         let dialer = Dialer::new("a", detour_to("b"), None);
         dialer.set_table(&table);
+        // Two dials side by side in one task, as the A and AAAA lookups of a detoured DNS
+        // server dial: neither is inside the other.
+        let example = metadata("example.com");
+        let (one, two) = DETOURS
+            .scope(Vec::new(), async {
+                tokio::join!(
+                    tokio::time::timeout(Duration::from_millis(10), dialer.stream(&example)),
+                    tokio::time::timeout(Duration::from_millis(10), dialer.stream(&example)),
+                )
+            })
+            .await;
+        assert!(
+            one.is_err() && two.is_err(),
+            "a dial beside another was taken for a loop: {:?}",
+            two.map(|result| result.map(|_| ()).map_err(|error| error.to_string()))
+        );
         DETOURS
-            .scope(std::cell::RefCell::new(Vec::new()), async {
+            .scope(Vec::new(), async {
                 let cancelled = tokio::time::timeout(
                     Duration::from_millis(10),
                     dialer.stream(&metadata("example.com")),

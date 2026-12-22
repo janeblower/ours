@@ -37,8 +37,9 @@ route:
 ```
 
 The fields are as in sing-box (`name` is the interface name, `wg-<name>` by default). Hostnames in
-`peers[].address` are resolved by the system resolver when the endpoint is built, and again
-whenever a handshake starts, so a peer behind DDNS keeps working. Extensions:
+`peers[].address` are looked up through the `dns` section (by `dial.domain_resolver`, if set)
+once the endpoint runs, and again whenever a handshake starts, so a peer behind DDNS keeps
+working; until its name resolves, the peer is not reached. Extensions:
 
 - `mode`: `userspace` (default) — its own implementation on a TUN device; `kernel` — an interface
   of the `wireguard` or `amneziawg` kernel module (kmod-wireguard / kmod-amneziawg on OpenWrt),

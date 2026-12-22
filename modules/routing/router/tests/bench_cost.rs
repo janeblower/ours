@@ -1,6 +1,6 @@
 //! The cost of deciding a connection with the new conditions, ignored unless asked for:
 //!
-//!     cargo test --release -p ours-mod-router --test bench_cost -- --ignored --nocapture
+//!     cargo test --release -p ours-mod-router --test integration bench_cost:: -- --ignored --nocapture
 //!
 //! The walk itself is what a connection pays; the host lookups behind process, neighbour and
 //! interface conditions are made only when a rule needs them, and their cost is the netlink or
@@ -21,7 +21,7 @@ fn decision_cost() {
         "route",
     )
     .unwrap();
-    let rules = ours_mod_router::compile_with(&written.rules, &Default::default(), None).unwrap();
+    let rules = ours_mod_router::compile(&written.rules, &Default::default()).unwrap();
     let metadata = ours_api::Metadata::new(
         "in".into(),
         "tproxy",

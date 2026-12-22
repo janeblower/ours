@@ -127,6 +127,8 @@ struct PeerState {
     /// Repeated initiations of the attempts in progress, and how many may be.
     attempts: u32,
     max_attempts: u32,
+    /// When the last attempts ran out unanswered: only data sent after it starts new ones.
+    gave_up: Option<Instant>,
     previous: Option<Arc<Keypair>>,
     current: Option<Arc<Keypair>>,
     next: Option<Arc<Keypair>>,
@@ -353,6 +355,12 @@ impl Device {
     /// The peer and session a transport message is addressed to.
     pub fn transport(&self, index: u32) -> Option<(Arc<Peer>, Arc<Keypair>)> {
         match read(&self.indices).get(&index)? {
+            // A session older than reject-after takes no more data, as wireguard-go's receive.
+            Slot::Keypair(_, keypair)
+                if keypair.created.elapsed() >= self.timings.reject_after() =>
+            {
+                None
+            }
             Slot::Keypair(peer, keypair) => {
                 Some((Arc::clone(&self.peers[*peer]), Arc::clone(keypair)))
             }
@@ -723,6 +731,7 @@ impl Device {
                             self.unregister(old.local_index);
                         }
                         state.attempting_since = None;
+                        state.gave_up = Some(now);
                         state.staged.clear();
                     } else {
                         state.attempts += 1;
@@ -741,9 +750,12 @@ impl Device {
                     && state.initiated.is_none()
                 {
                     let age = now.saturating_duration_since(current.created);
+                    let since = state
+                        .gave_up
+                        .map_or(age, |at| age.min(now.saturating_duration_since(at)));
                     let sent_since = self
                         .elapsed(peer.last_data_sent.load(Ordering::Relaxed), now)
-                        .is_some_and(|ago| ago < age);
+                        .is_some_and(|ago| ago < since);
                     if sent_since && age >= seconds(self.timings.rekey_after.pick()) {
                         initiate = true;
                     }
@@ -839,6 +851,7 @@ fn jitter() -> Duration {
 mod tests {
     use super::*;
     use crate::ext::{Plain, Vanilla};
+    use crate::session::PADDING;
 
     /// The keys of two devices that are each other's peer, to build either of them again.
     struct Keys {
@@ -888,6 +901,15 @@ mod tests {
         (keys.one(Arc::new(Vanilla)), keys.two(Arc::new(Vanilla)))
     }
 
+    fn sealed(keypair: &Keypair, payload: &[u8]) -> Vec<u8> {
+        let (len, padded) = (payload.len(), payload.len().next_multiple_of(PADDING));
+        let mut message = vec![0u8; 16 + padded + 16];
+        message[16..16 + len].copy_from_slice(payload);
+        let counter = keypair.reserve(1).unwrap();
+        keypair.seal_padded(&Plain, counter, &mut message, len, padded);
+        message
+    }
+
     fn transport(
         sender: &Device,
         receiver: &Device,
@@ -895,11 +917,7 @@ mod tests {
         from: &str,
     ) -> Option<Vec<u8>> {
         let keypair = sender.sending(&sender.peers[0])?;
-        let mut message = vec![0u8; Keypair::sealed_len(payload.len())];
-        message[16..16 + payload.len()].copy_from_slice(payload);
-        let counter = keypair.reserve(1)?;
-        let len = keypair.seal(&Plain, counter, &mut message, payload.len());
-        message.truncate(len);
+        let mut message = sealed(&keypair, payload);
         sender.sent(&sender.peers[0], true, Instant::now());
         let index = crate::session::receiver(&message)?;
         let (peer, keypair) = receiver.transport(index)?;
@@ -1006,14 +1024,7 @@ mod tests {
                 .established,
             Some(0)
         );
-        let sealed = || {
-            let keypair = one.sending(&one.peers[0]).unwrap();
-            let mut message = vec![0u8; Keypair::sealed_len(20)];
-            message[16..36].copy_from_slice(&[0x45; 20]);
-            let len = keypair.seal(&Plain, keypair.reserve(1).unwrap(), &mut message, 20);
-            message.truncate(len);
-            message
-        };
+        let sealed = || sealed(&one.sending(&one.peers[0]).unwrap(), &[0x45; 20]);
         let template = sealed();
         crate::hostile::hostile_inputs(&template, |bytes| {
             let mut message = transplant(&template, bytes, &sealed());
@@ -1081,6 +1092,76 @@ mod tests {
             )
             .reply
             .is_none()
+        );
+    }
+
+    #[test]
+    fn a_session_past_reject_after_takes_no_data() {
+        let keys = Keys::new();
+        let one = keys.one(Arc::new(Vanilla));
+        let two = keys.two(Arc::new(Vanilla)).with_timings(Timings {
+            reject_after: Range::one(1),
+            ..Timings::default()
+        });
+        let now = Instant::now();
+        let mut initiation = one
+            .initiate(&one.peers[0], now, false)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let mut response = two
+            .handshake(
+                &mut initiation,
+                Kind::Initiation,
+                0,
+                "192.0.2.1:1".parse().unwrap(),
+                false,
+            )
+            .reply
+            .unwrap();
+        one.handshake(
+            &mut response,
+            Kind::Response,
+            0,
+            "192.0.2.2:2".parse().unwrap(),
+            false,
+        );
+        assert!(transport(&one, &two, b"ping", "192.0.2.1:1").is_some());
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(
+            transport(&one, &two, b"late", "192.0.2.1:1").is_none(),
+            "a session past reject-after opened data"
+        );
+    }
+
+    /// An initiator whose rekey goes unanswered stops after its attempts, as wireguard-go
+    /// does, and does not start over each tick until it has data to send again.
+    #[test]
+    fn unanswered_rekeys_stop_after_the_attempts() {
+        let (one, two) = pair();
+        let start = Instant::now();
+        let mut initiation = one
+            .initiate(&one.peers[0], start, false)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let from_one = "192.0.2.1:1".parse().unwrap();
+        let mut response = two
+            .handshake(&mut initiation, Kind::Initiation, 0, from_one, false)
+            .reply
+            .unwrap();
+        let from_two = "192.0.2.2:2".parse().unwrap();
+        one.handshake(&mut response, Kind::Response, 0, from_two, false);
+        // The data must follow the handshake by more than the timers' millisecond.
+        std::thread::sleep(Duration::from_millis(20));
+        transport(&one, &two, b"ping", "192.0.2.1:1").unwrap();
+        let initiations = (121..600)
+            .flat_map(|second| one.tick(start + Duration::from_secs(second)))
+            .filter(|action| matches!(action, Action::Initiate(..)))
+            .count();
+        assert!(
+            initiations <= MAX_HANDSHAKE_ATTEMPTS as usize + 2,
+            "{initiations} initiations to a peer that never answers"
         );
     }
 
@@ -1261,10 +1342,7 @@ mod tests {
                 ),
             ] {
                 let old = one.sending(&one.peers[0]).unwrap();
-                let mut in_flight = vec![0u8; Keypair::sealed_len(3)];
-                in_flight[16..19].copy_from_slice(b"old");
-                let len = old.seal(&Plain, old.reserve(1).unwrap(), &mut in_flight, 3);
-                in_flight.truncate(len);
+                let mut in_flight = sealed(&old, b"old");
                 std::thread::sleep(HANDSHAKE_INITIATION_RATE);
                 one.negotiation = offer(list);
                 assert_eq!(shake(&one, &two), expected);

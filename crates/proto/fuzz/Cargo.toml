@@ -10,9 +10,11 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
-ours-proto = { path = "..", features = ["h2", "http-server", "socks-server"] }
+ours-proto = { path = "..", features = ["h2", "http-server", "socks-server", "decoy"] }
+ours-api = { path = "../../api" }
+ours-clock = { path = "../../../libs/clock" }
 ours-codec = { path = "../../../libs/codec" }
-tokio = { version = "1", features = ["rt", "io-util"] }
+tokio = { version = "1", features = ["rt", "io-util", "time", "test-util"] }
 
 [workspace]
 members = ["."]
@@ -62,6 +64,13 @@ bench = false
 [[bin]]
 name = "http_destination"
 path = "fuzz_targets/http_destination.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decoy"
+path = "fuzz_targets/decoy.rs"
 test = false
 doc = false
 bench = false

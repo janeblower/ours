@@ -17,7 +17,8 @@ pub use ours_api::config::{Config, Decoders};
 use ours_yaml as yaml;
 
 pub use edit::{
-    fragment, move_object, object_fragment, objects, path_text, place, replace, replace_object,
+    fragment, move_object, object_fragment, objects, path_text, place, remove_item, replace,
+    replace_object,
 };
 pub use schema::json_schema;
 pub use tree::{Origin, Segment};
@@ -50,13 +51,73 @@ pub struct Loaded {
 
 /// Loads a native configuration, with where its objects were written and the load's warnings.
 pub fn load_with(source: &str, decoders: &Decoders) -> Result<Loaded> {
-    let document = yaml::parse(source)?;
+    let mut document = yaml::parse(source)?;
+    environment(&mut document)?;
     // An empty file is more likely a wrong path or a template that wrote nothing than a
     // configuration missing its `route`.
     if matches!(document.value, ours_json::Value::Null) {
         return Err(Error::new("the configuration is empty"));
     }
     entity::lower(document, decoders).map_err(|error| native_names(error, source, decoders))
+}
+
+/// Puts the variable in place of a value written as `${NAME}`, so that secrets can stay out of the
+/// file. Only the configuration's own text: what a subscription brings is not read here, or a
+/// server could have the environment sent to it.
+fn environment(node: &mut ours_json::Node) -> Result<()> {
+    match &mut node.value {
+        ours_json::Value::String(text) => {
+            if let Some(name) = variable(text) {
+                *text = std::env::var(name).map_err(|_| {
+                    Error::at_span(
+                        node.span,
+                        format!("`${{{name}}}`: the environment has no such variable"),
+                    )
+                })?;
+            }
+        }
+        ours_json::Value::Object(members) => {
+            for member in members {
+                environment(&mut member.value)?;
+            }
+        }
+        ours_json::Value::Array(items) => {
+            for item in items {
+                environment(item)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The name of the variable a value written as `${NAME}` takes.
+fn variable(text: &str) -> Option<&str> {
+    text.strip_prefix("${")
+        .and_then(|rest| rest.strip_suffix('}'))
+        .filter(|name| {
+            name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
+/// The variables of the environment `source` takes values from; none when it does not parse.
+pub fn variables(source: &str) -> Vec<String> {
+    fn walk(node: &ours_json::Node, names: &mut Vec<String>) {
+        match &node.value {
+            ours_json::Value::String(text) => names.extend(variable(text).map(str::to_string)),
+            ours_json::Value::Object(members) => {
+                members.iter().for_each(|member| walk(&member.value, names))
+            }
+            ours_json::Value::Array(items) => items.iter().for_each(|item| walk(item, names)),
+            _ => {}
+        }
+    }
+    let mut names = Vec::new();
+    if let Ok(document) = yaml::parse(source) {
+        walk(&document, &mut names);
+    }
+    names
 }
 
 /// A module decodes its block in the shape the runtime takes, whose field names are not all the

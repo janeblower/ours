@@ -152,6 +152,11 @@ impl Name {
     pub fn eq_ignore_case(&self, other: &Name) -> bool {
         self.0.eq_ignore_ascii_case(&other.0)
     }
+
+    /// The name in lower case: label lengths stay below `A`, so the wire bytes can be folded whole.
+    pub fn to_ascii_lowercase(&self) -> Name {
+        Name(self.0.to_ascii_lowercase())
+    }
 }
 
 impl fmt::Display for Name {
@@ -313,6 +318,19 @@ impl Record {
             rest = &rest[4 + length..];
         }
         options
+    }
+
+    /// Keeps the options whose code `keep` takes, in their order.
+    pub fn retain_options(&mut self, keep: impl Fn(u16) -> bool) {
+        let mut data = Vec::with_capacity(self.data.len());
+        for (code, value) in self.options() {
+            if keep(code) {
+                data.extend_from_slice(&code.to_be_bytes());
+                data.extend_from_slice(&(value.len() as u16).to_be_bytes());
+                data.extend_from_slice(value);
+            }
+        }
+        self.data = data;
     }
 
     pub fn set_options(&mut self, options: &[(u16, &[u8])]) {
@@ -711,6 +729,10 @@ impl Reader<'_> {
             Some(parts) => expand_data(self.message, start, end, parts)?,
             None => self.message[start..end].to_vec(),
         };
+        // Names expanded can take data past what a length in a message says.
+        if data.len() > usize::from(u16::MAX) {
+            return error("rdata too long once its names are expanded");
+        }
         self.at = end;
         Ok(Record {
             name,
@@ -937,6 +959,24 @@ mod tests {
         assert!(Name::parse(&["a"; 128].join(".")).is_err());
     }
 
+    /// Rdata whose names expand past 65535 bytes would be written with a cut length.
+    #[test]
+    fn rdata_too_long_once_expanded_is_refused() {
+        let long: Vec<u8> = (0..4)
+            .flat_map(|_| [62].into_iter().chain([b'a'; 62]))
+            .chain([0])
+            .collect();
+        let rest = 65_535 - 2 * long.len() + 1;
+        let mut wire = vec![0, 1, 0x81, 0x80, 0, 0, 0, 1, 0, 0, 0, 0];
+        wire.extend_from_slice(&long);
+        wire.extend_from_slice(&[0, 6, 0, 1, 0, 0, 0, 60]);
+        wire.extend_from_slice(&u16::try_from(4 + rest).unwrap().to_be_bytes());
+        wire.extend_from_slice(&[0xc0, 12, 0xc0, 12]);
+        wire.resize(wire.len() + rest, 0);
+        assert!(wire.len() <= 65_535, "{} bytes", wire.len());
+        assert!(Message::parse(&wire).is_err());
+    }
+
     #[test]
     fn compressed_names_expand_in_records_and_compress_again() {
         let mut message =
@@ -1154,6 +1194,14 @@ mod tests {
             message.write().len() > 60000,
             "record {kept} would still fit"
         );
+    }
+
+    #[test]
+    fn options_are_dropped_and_the_rest_keep_their_order() {
+        let mut opt = Record::opt(1232);
+        opt.set_options(&[(8, &[1, 2]), (12, &[0; 3]), (10, &[9])]);
+        opt.retain_options(|code| code != 12);
+        assert_eq!(opt.options(), [(8, &[1, 2][..]), (10, &[9][..])]);
     }
 
     #[test]

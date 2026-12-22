@@ -90,7 +90,7 @@ pub async fn connect_early(
     zero_rtt: bool,
 ) -> io::Result<(Endpoint, quinn::Connection, Option<quinn::ZeroRttAccepted>)> {
     connect_on(
-        EndpointConfig::default(),
+        crate::go::endpoint_config(false),
         socket,
         remote,
         config,
@@ -139,7 +139,7 @@ pub fn listen(
         None => TokioRuntime.wrap_udp_socket(udp.into_std()?)?,
     };
     Endpoint::new_with_abstract_socket(
-        EndpointConfig::default(),
+        crate::go::endpoint_config(true),
         Some(config),
         socket,
         Arc::new(TokioRuntime),
@@ -153,17 +153,12 @@ pub fn transport(
     options: &QUICOptions,
     budget: &QuicWindowBudget,
 ) -> Result<(), String> {
-    let duration = |value: &ours_codec::types::Duration| {
-        u64::try_from(value.as_nanos())
-            .ok()
-            .filter(|&nanos| nanos > 0)
-            .map(Duration::from_nanos)
-    };
+    let duration = |value: &ours_codec::types::Duration| value.positive();
     let window =
         |bytes: u64| VarInt::from_u64(bytes).map_err(|_| "receive window too large".to_string());
-    // The configured windows are what a long fat path needs; with them from the start, every
-    // connection buffers that much whenever its reader lags. They grow there while they hold
-    // the peer back instead.
+    crate::go::transport(config);
+    // The windows start where quic-go's do, which its transport parameters show, and grow
+    // towards the protocol's while they hold the peer back.
     config.initial_stream_receive_window(Some(VarInt::from_u32(INITIAL_STREAM_WINDOW)));
     config.initial_receive_window(Some(VarInt::from_u32(INITIAL_WINDOW)));
     // Under a shared budget: throttled CPU makes the round trip look long, and every shard's
@@ -176,7 +171,9 @@ pub fn transport(
         .map(|bytes| bytes.value())
         .filter(|&bytes| bytes > 0)
     {
+        // A window of the options is the window from the start, as `ApplyQUICOptions` sets it.
         config.stream_receive_window(window(bytes)?);
+        config.initial_stream_receive_window(None);
     }
     if let Some(bytes) = options
         .http2
@@ -186,6 +183,7 @@ pub fn transport(
         .filter(|&bytes| bytes > 0)
     {
         config.receive_window(window(bytes)?);
+        config.initial_receive_window(None);
     }
     if let Ok(streams) = u32::try_from(options.http2.max_concurrent_streams)
         && streams > 0
@@ -204,6 +202,7 @@ pub fn transport(
         && size > 0
     {
         config.initial_mtu(size.max(1200));
+        config.min_mtu(size.max(1200));
     }
     if options.disable_path_mtu_discovery {
         config.mtu_discovery_config(None);
@@ -336,5 +335,6 @@ pub fn hopping(
 /// does not slow down for what the socket drops. The kernel doubles the size asked for, and holds
 /// memory only for what is queued.
 const RECEIVE_BUFFER: usize = 4 << 20;
-const INITIAL_STREAM_WINDOW: u32 = 512 << 10;
-const INITIAL_WINDOW: u32 = 1 << 20;
+/// quic-go's `DefaultInitialMaxStreamData` and `DefaultInitialMaxData`.
+const INITIAL_STREAM_WINDOW: u32 = 2 << 20;
+const INITIAL_WINDOW: u32 = 3 << 20;

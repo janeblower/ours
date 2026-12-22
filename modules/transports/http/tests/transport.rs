@@ -27,13 +27,13 @@ async fn h1_and_h2_early_bulk_half_close() {
             let client = Client::new(o.clone(), setup.clone());
             let server = Server::new(o, setup);
             let (c, s) = pair().await;
-            let task = tokio::spawn(async move {
+            let task = ours_api::task::spawn(async move {
                 let mut incoming = server
                     .accept_session(s, "127.0.0.1:80".parse().unwrap())
                     .await
                     .unwrap();
                 let conn = incoming.receiver.recv().await.unwrap().unwrap();
-                let worker = tokio::spawn(echo(conn.stream));
+                let worker = ours_api::task::spawn(echo(conn.stream));
                 if tls {
                     let _ = incoming.receiver.recv().await;
                 }
@@ -66,7 +66,7 @@ async fn h2_reuses_one_connection_for_multiple_streams() {
         let client = Client::new(o.clone(), setup.clone());
         let server = Server::new(o, setup);
         let (c, s) = pair().await;
-        let task = tokio::spawn(async move {
+        let task = ours_api::task::spawn(async move {
             let mut incoming = server
                 .accept_session(s, "127.0.0.1:80".parse().unwrap())
                 .await
@@ -74,7 +74,7 @@ async fn h2_reuses_one_connection_for_multiple_streams() {
             let mut workers = Vec::new();
             for _ in 0..3 {
                 let conn = incoming.receiver.recv().await.unwrap().unwrap();
-                workers.push(tokio::spawn(echo(conn.stream)));
+                workers.push(ours_api::task::spawn(echo(conn.stream)));
             }
             let _ = incoming.receiver.recv().await;
             for t in workers {
@@ -110,7 +110,7 @@ async fn h2_reuses_one_connection_for_multiple_streams() {
 async fn h1_content_length_is_returned_before_coalesced_tunnel_bytes() {
     let server = Server::new(Options::new(&Config::default()).unwrap(), Setup::default());
     let (mut c, s) = pair().await;
-    let task = tokio::spawn(async move {
+    let task = ours_api::task::spawn(async move {
         let mut conn = server
             .accept(s, "127.0.0.1:80".parse().unwrap())
             .await
@@ -128,7 +128,7 @@ async fn h1_content_length_is_returned_before_coalesced_tunnel_bytes() {
 async fn h1_rejects_oversized_body_before_allocating() {
     let server = Server::new(Options::new(&Config::default()).unwrap(), Setup::default());
     let (mut c, s) = pair().await;
-    let task = tokio::spawn(async move {
+    let task = ours_api::task::spawn(async move {
         assert!(
             server
                 .accept(s, "127.0.0.1:80".parse().unwrap())
@@ -191,7 +191,7 @@ async fn h2_responds_early_before_body_and_driver_survives_single_accept() {
         let client = Client::new(o.clone(), setup.clone());
         let server = Server::new(o, setup);
         let (c, s) = pair().await;
-        let task = tokio::spawn(async move {
+        let task = ours_api::task::spawn(async move {
             let conn = server
                 .accept(s, "127.0.0.1:80".parse().unwrap())
                 .await
@@ -235,7 +235,7 @@ fn sessions_per_shard_stay_with_their_thread() {
         let server = Server::new(o, setup);
         let reused = runtime.block_on(async {
             let (c, s) = pair().await;
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut incoming = server
                     .accept_session(s, "127.0.0.1:80".parse().unwrap())
                     .await
@@ -296,14 +296,14 @@ async fn busy_sessions_are_not_shared_and_extra_ones_close_with_their_stream() {
         let server = std::sync::Arc::new(Server::new(o, setup));
         let serve = |s: Stream| {
             let server = std::sync::Arc::clone(&server);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut incoming = server
                     .accept_session(s, "127.0.0.1:80".parse().unwrap())
                     .await
                     .unwrap();
                 let mut streams = 0;
                 while let Some(conn) = incoming.receiver.recv().await {
-                    tokio::spawn(echo(conn.unwrap().stream));
+                    ours_api::task::spawn(echo(conn.unwrap().stream));
                     streams += 1;
                 }
                 streams
@@ -347,46 +347,67 @@ async fn busy_sessions_are_not_shared_and_extra_ones_close_with_their_stream() {
     .unwrap();
 }
 
-#[test]
-fn session_mode_and_its_deprecated_flags() {
-    use SessionMode::*;
-    for (mode, per_shard, share, expected) in [
-        ("", false, false, Ok(SessionMode::default())),
-        ("per_shard", false, false, Ok(PerShard)),
-        ("shared", false, false, Ok(Shared)),
-        ("per_stream", false, false, Ok(PerStream)),
-        ("", true, false, Ok(PerShard)),
-        ("", false, true, Ok(Shared)),
-        ("per_shard", true, false, Ok(PerShard)),
-        ("shared", false, true, Ok(Shared)),
-        ("", true, true, Err(())),
-        ("shared", true, false, Err(())),
-        ("per_stream", false, true, Err(())),
-        ("per_shard", true, true, Err(())),
-        ("pooled", false, false, Err(())),
-    ] {
-        let got = SessionMode::resolve(mode, per_shard, share).map_err(|_| ());
-        assert_eq!(
-            got, expected,
-            "session_mode = {mode:?}, session_per_shard = {per_shard}, share_session = {share}"
+#[tokio::test]
+async fn a_dialed_connection_carries_its_stream_though_a_session_has_room() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let setup = Setup {
+            tls: true,
+            ..Default::default()
+        };
+        let o = Options::new(&Config {
+            session_mode: "shared".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let client = Client::new(o.clone(), setup.clone());
+        let server = std::sync::Arc::new(Server::new(o, setup));
+        let serve = |s: Stream| {
+            let server = std::sync::Arc::clone(&server);
+            ours_api::task::spawn(async move {
+                let mut incoming = server
+                    .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                    .await
+                    .unwrap();
+                let conn = incoming.receiver.recv().await.unwrap().unwrap();
+                echo(conn.stream).await;
+            })
+        };
+        let (c1, s1) = pair().await;
+        let first_session = serve(s1);
+        let first = client
+            .connect(c1, request().with_early(b"one".to_vec()))
+            .await
+            .unwrap();
+        let (c2, s2) = pair().await;
+        let second_session = serve(s2);
+        let second = client
+            .connect(c2, request().with_early(b"two".to_vec()))
+            .await
+            .unwrap();
+        tokio::join!(
+            exchange(first.stream, b"one"),
+            exchange(second.stream, b"two")
         );
-    }
+        first_session.await.unwrap();
+        second_session.await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[test]
-fn deprecated_flags_reach_the_options() {
-    let config = Config {
-        session_per_shard: true,
-        share_session: true,
-        ..Default::default()
-    };
-    assert!(Options::new(&config).is_err());
-    let config = Config {
-        session_mode: "shared".into(),
-        session_per_shard: true,
-        ..Default::default()
-    };
-    assert!(Options::new(&config).is_err());
+fn session_modes() {
+    use SessionMode::*;
+    for (mode, expected) in [
+        ("", Ok(SessionMode::default())),
+        ("per_shard", Ok(PerShard)),
+        ("shared", Ok(Shared)),
+        ("per_stream", Ok(PerStream)),
+        ("pooled", Err(())),
+    ] {
+        let got = SessionMode::resolve(mode).map_err(|_| ());
+        assert_eq!(got, expected, "session_mode = {mode:?}");
+    }
 }
 
 /// What came back until the peer stopped for a moment, with the `Date` value as `<date>`.
@@ -427,7 +448,7 @@ async fn h1_answers_as_go_does() {
     .unwrap();
     let server = Server::new(options, Setup::default());
     let (mut client, stream) = pair().await;
-    let task = tokio::spawn(async move {
+    let task = ours_api::task::spawn(async move {
         server
             .accept(stream, "127.0.0.1:80".parse().unwrap())
             .await
@@ -455,14 +476,14 @@ async fn h1_answers_as_go_does() {
 async fn h2_server_limits_the_streams_of_a_connection() {
     let server = Server::new(Options::new(&Config::default()).unwrap(), Setup::default());
     let (c, s) = pair().await;
-    let accepted = tokio::spawn(async move {
+    let accepted = ours_api::task::spawn(async move {
         server
             .accept_session(s, "127.0.0.1:80".parse().unwrap())
             .await
     });
     let (sender, connection) =
-        ours_h2::client::handshake(ours_proto::h2::H2Io(c), ours_h2::Config::default());
-    tokio::spawn(connection);
+        ours_h2::client::handshake(ours_proto::h2::H2Io::new(c), ours_h2::Config::default());
+    ours_api::task::spawn(connection);
     tokio::time::timeout(Duration::from_secs(5), async {
         while sender.max_send_streams() == u32::MAX as usize {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -491,14 +512,14 @@ async fn h2_wrong_paths_do_not_hold_the_first_request_deadline() {
         },
     );
     let (c, s) = pair().await;
-    let accepted = tokio::spawn(async move {
+    let accepted = ours_api::task::spawn(async move {
         server
             .accept_session(s, "127.0.0.1:80".parse().unwrap())
             .await
     });
     let (sender, connection) =
-        ours_h2::client::handshake(ours_proto::h2::H2Io(c), ours_h2::Config::default());
-    tokio::spawn(connection);
+        ours_h2::client::handshake(ours_proto::h2::H2Io::new(c), ours_h2::Config::default());
+    ours_api::task::spawn(connection);
     let _incoming = accepted.await.unwrap().unwrap();
     let wrong = ours_h2::Fields::new()
         .with(":method", "GET")
@@ -522,4 +543,140 @@ async fn h2_wrong_paths_do_not_hold_the_first_request_deadline() {
         "the connection lived {:?} past a deadline of 200ms",
         started.elapsed()
     );
+}
+
+/// Go's `x/net/http2` order: its pseudo-headers, then the configured fields, repeats together;
+/// those of the connection stay out.
+#[tokio::test]
+async fn the_h2_client_sends_configured_fields_in_order() {
+    let headers = [
+        ("Connection", &["close"][..]),
+        ("Content-Length", &["1"]),
+        ("Host", &["other.example"]),
+        ("Transfer-Encoding", &["chunked"]),
+        ("X-Upper", &["0"]),
+        ("a-first", &["1"]),
+        ("cookie", &["b=2", "a=1", "b=2"]),
+        ("te", &["trailers"]),
+        ("user-agent", &["test"]),
+        ("x-last", &["z", "y"]),
+    ]
+    .map(|(name, values)| {
+        let values: Vec<_> = values.iter().map(|value| value.to_string()).collect();
+        (name.to_owned(), values.into())
+    });
+    let options = Options::new(&Config {
+        host: vec!["example.com".to_owned()].into(),
+        path: "/tunnel".into(),
+        headers: headers.into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let client = Client::new(
+        options,
+        Setup {
+            tls: true,
+            ..Default::default()
+        },
+    );
+    let (c, s) = pair().await;
+    let fields = ours_api::task::spawn(async move {
+        let mut connection =
+            ours_h2::server::handshake(ours_proto::h2::H2Io::new(s), ours_h2::Config::default());
+        let (request, _stream) = connection.accept().await.unwrap().unwrap();
+        request
+            .iter()
+            .map(|(name, value)| {
+                let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+                format!("{}={}", text(name), text(value))
+            })
+            .collect::<Vec<_>>()
+    });
+    let _stream = client.connect(c, request()).await;
+    assert_eq!(
+        fields.await.unwrap(),
+        [
+            ":authority=example.com",
+            ":method=PUT",
+            ":path=/tunnel",
+            ":scheme=https",
+            "x-upper=0",
+            "a-first=1",
+            "cookie=b=2",
+            "cookie=a=1",
+            "cookie=b=2",
+            "te=trailers",
+            "user-agent=test",
+            "x-last=z",
+            "x-last=y",
+        ]
+    );
+}
+
+/// Each way of a stream goes on after the other ended, over HTTP/1.1 and HTTP/2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_stream_carries_on() {
+    for tls in [false, true] {
+        let options = Options::new(&Config {
+            path: "/test".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let setup = Setup {
+            tls,
+            ..Default::default()
+        };
+        let server = std::sync::Arc::new(Server::new(options.clone(), setup.clone()));
+        let case = if tls { "h2" } else { "h1" };
+        ours_testkit::transport::half_close(case, true, async |target| {
+            let (c, s) = pair().await;
+            let server = std::sync::Arc::clone(&server);
+            ours_api::task::spawn(async move {
+                let mut incoming = server
+                    .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                    .await
+                    .unwrap();
+                let connection = incoming.receiver.recv().await.unwrap().unwrap();
+                ours_testkit::transport::relay(connection.stream, target).await;
+            });
+            // A client each: one would carry the next stream in the session of the last.
+            let client = Client::new(options.clone(), setup.clone());
+            client.connect(c, request()).await.unwrap().stream
+        })
+        .await;
+    }
+}
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back_by_the_stream() {
+    for tls in [false, true] {
+        let options = Options::new(&Config {
+            path: "/test".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let setup = Setup {
+            tls,
+            ..Default::default()
+        };
+        let server = std::sync::Arc::new(Server::new(options.clone(), setup.clone()));
+        let case = if tls { "h2" } else { "h1" };
+        ours_testkit::transport::held(case, async |target| {
+            let (c, s) = pair().await;
+            let server = std::sync::Arc::clone(&server);
+            ours_api::task::spawn(async move {
+                let mut incoming = server
+                    .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                    .await
+                    .unwrap();
+                let connection = incoming.receiver.recv().await.unwrap().unwrap();
+                ours_testkit::transport::relay(connection.stream, target).await;
+            });
+            // A client each: one would carry the next stream in the session of the last.
+            let client = Client::new(options.clone(), setup.clone());
+            client.connect(c, request()).await.unwrap().stream
+        })
+        .await;
+    }
 }

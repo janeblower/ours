@@ -64,7 +64,7 @@ pub(super) fn build(
     } else {
         format!("{host}:{port}")
     };
-    let url = format!("https://{authority}{}", target(&options.path)?);
+    let url = format!("https://{authority}{}", http_target(&options.path)?);
     ours_http::Url::parse(&url)?;
     let method = match options.method.as_str() {
         "" | "POST" => http::Method::POST,
@@ -102,7 +102,7 @@ pub(super) fn build(
     })
 }
 /// The request target of `path`, `/dns-query` when empty, escaped as Go's `url.URL` writes it.
-use super::http_target as target;
+use super::http_target;
 
 impl Transport for Https {
     fn kind(&self) -> &'static str {

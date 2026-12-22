@@ -26,6 +26,7 @@ pub mod request;
 pub mod wan;
 pub mod wireguard;
 
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -93,6 +94,8 @@ pub struct Network {
     sys_class_net: PathBuf,
     state: RwLock<State>,
     processes: Mutex<proc::Cache>,
+    /// What each source was last found to be: a rule on MAC or hostname asks for every connection.
+    neighbours: Mutex<HashMap<std::net::IpAddr, (Instant, Option<Neighbour>)>>,
 }
 
 #[derive(Default)]
@@ -119,6 +122,7 @@ impl Network {
                 error: None,
             }),
             processes: Mutex::new(proc::Cache::default()),
+            neighbours: Mutex::default(),
         }))
     }
 
@@ -133,6 +137,7 @@ impl Network {
                 error: None,
             }),
             processes: Mutex::new(proc::Cache::default()),
+            neighbours: Mutex::default(),
         })
     }
 
@@ -146,6 +151,7 @@ impl Network {
                 error: None,
             }),
             processes: Mutex::new(proc::Cache::default()),
+            neighbours: Mutex::default(),
         })
     }
 
@@ -156,6 +162,7 @@ impl Network {
             sys_class_net: PathBuf::from("/sys/class/net"),
             state: RwLock::new(State::default()),
             processes: Mutex::new(proc::Cache::default()),
+            neighbours: Mutex::default(),
         })
     }
 
@@ -244,6 +251,26 @@ impl Network {
     /// What a local address is known by: the neighbour table first, then the lease files, then
     /// the MAC an IPv6 address embeds.
     pub fn neighbour(
+        &self,
+        address: std::net::IpAddr,
+        configured: &[String],
+    ) -> io::Result<Option<Neighbour>> {
+        let now = Instant::now();
+        if let Some((read, found)) = lock(&self.neighbours).get(&address)
+            && now.duration_since(*read) < REFRESH
+        {
+            return Ok(found.clone());
+        }
+        let found = self.read_neighbour(address, configured)?;
+        let mut cached = lock(&self.neighbours);
+        if cached.len() >= 4096 {
+            cached.retain(|_, (read, _)| now.duration_since(*read) < REFRESH);
+        }
+        cached.insert(address, (now, found.clone()));
+        Ok(found)
+    }
+
+    fn read_neighbour(
         &self,
         address: std::net::IpAddr,
         configured: &[String],

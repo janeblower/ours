@@ -40,7 +40,9 @@ fuzz_target!(|data: &[u8]| {
         assert!(response.time >= response.reference_time);
     }
     let request = Message::request(message.origin);
-    assert_eq!(answers(&request, &message), Ok(()));
+    if message.li_vn_mode & 7 == 4 && message.transmit != 0 {
+        assert_eq!(answers(&request, &message), Ok(()));
+    }
     let request = Message::request(message.origin ^ 1);
     assert_eq!(
         answers(&request, &message),

@@ -11,13 +11,16 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use ours_wire::sing_mux::{self, Request};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::sync::Notify;
 use tokio::time::Instant;
+
+/// How long opening a session may take, the Brutal exchange included.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[cfg(feature = "padding")]
 use rand_core::Rng;
@@ -29,8 +32,12 @@ use crate::session::{AnySession, Options, SessionConfig};
 use crate::{AsyncStream, Protocol};
 
 /// Opens the connection a session runs over.
-pub type Dialer =
-    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = io::Result<Stream>> + Send>> + Send + Sync>;
+/// Opens the connection a session runs over, for the connection whose `Metadata` asked for it.
+pub type Dialer = Arc<
+    dyn Fn(&ours_api::Metadata) -> Pin<Box<dyn Future<Output = io::Result<Stream>> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// How the client behaves beyond the configuration.
 #[derive(Clone, Debug)]
@@ -98,40 +105,44 @@ impl Client {
     /// session's stream slot returns to the pool when the returned stream is dropped.
     pub async fn connect(
         self: &Arc<Self>,
-        destination: ours_api::Destination,
+        metadata: &ours_api::Metadata,
     ) -> io::Result<Box<dyn Splice>> {
-        self.connect_keeping(destination, false).await
+        self.connect_keeping(metadata, false).await
     }
 
     /// As [`Client::connect`], but the session is kept even when its stream count reaches zero.
     pub async fn connect_keeping(
         self: &Arc<Self>,
-        destination: ours_api::Destination,
+        metadata: &ours_api::Metadata,
         keep: bool,
     ) -> io::Result<Box<dyn Splice>> {
-        let stream = self.open_stream(keep).await?;
+        let stream = self.open_stream(metadata, keep).await?;
         Ok(Box::new(crate::session::ClientStream::new(
             stream,
-            destination,
+            metadata.destination.clone(),
         )))
     }
 
     /// Opens an address-carrying UDP stream, sharing the TCP session pool.
     pub async fn connect_packet(
         self: &Arc<Self>,
-        destination: ours_api::Destination,
+        metadata: &ours_api::Metadata,
     ) -> io::Result<Box<dyn AsyncStream>> {
-        let stream = self.open_stream(false).await?;
+        let stream = self.open_stream(metadata, false).await?;
         Ok(Box::new(crate::session::ClientStream::packet(
             stream,
-            destination,
+            metadata.destination.clone(),
         )))
     }
 
-    async fn open_stream(self: &Arc<Self>, keep: bool) -> io::Result<ReleasedStream> {
+    async fn open_stream(
+        self: &Arc<Self>,
+        metadata: &ours_api::Metadata,
+        keep: bool,
+    ) -> io::Result<ReleasedStream> {
         let mut last_error = None;
         for _ in 0..2 {
-            let session = self.offer().await?;
+            let session = self.offer(metadata).await?;
             match session.open().await {
                 Ok(stream) => {
                     return Ok(ReleasedStream::new(Arc::clone(self), session, stream, keep));
@@ -146,8 +157,12 @@ impl Client {
     }
 
     /// Picks a session with room, opening one when every session is full and another may open.
-    async fn offer(&self) -> io::Result<Arc<AnySession>> {
+    async fn offer(&self, metadata: &ours_api::Metadata) -> io::Result<Arc<AnySession>> {
         loop {
+            // A session with room is taken without queueing behind a dial in progress.
+            if let Ok(session) = self.choose() {
+                return Ok(session);
+            }
             // Reserve creation across the await; cancellation releases the guard too.
             let dialing = self.dialing.lock().await;
             // Registered before the list is inspected, so a release that lands between the check
@@ -155,41 +170,54 @@ impl Client {
             let notified = self.released.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let chosen = {
-                let mut sessions = lock(&self.sessions);
-                sessions.retain(|entry| {
-                    if entry.session.is_closed() {
-                        entry.session.close();
-                        false
-                    } else {
-                        true
-                    }
-                });
-                match self.pick(&sessions) {
-                    Some(index) => {
-                        let entry = &mut sessions[index];
-                        entry.streams += 1;
-                        entry.last_empty = Instant::now();
-                        return Ok(Arc::clone(&entry.session));
-                    }
-                    None if !self.may_open(sessions.len()) => false,
-                    None => true,
+            match self.choose() {
+                Ok(session) => return Ok(session),
+                Err(true) => {
+                    // Room for another connection, so open one outside the lock.
+                    let session = tokio::time::timeout(OPEN_TIMEOUT, self.open_session(metadata))
+                        .await
+                        .map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "multiplex: the connection did not open in time",
+                            )
+                        })??;
+                    let mut sessions = lock(&self.sessions);
+                    sessions.push(Entry {
+                        session: Arc::clone(&session),
+                        streams: 1,
+                        last_empty: Instant::now(),
+                    });
+                    return Ok(session);
                 }
-            };
-            if chosen {
-                // Room for another connection, so open one outside the lock.
-                let session = self.open_session().await?;
-                let mut sessions = lock(&self.sessions);
-                sessions.push(Entry {
-                    session: Arc::clone(&session),
-                    streams: 1,
-                    last_empty: Instant::now(),
-                });
-                return Ok(session);
+                Err(false) => {}
             }
             // Every session is full and none may open: wait for a place to be freed.
             drop(dialing);
             notified.await;
+        }
+    }
+
+    /// Takes a place on a session with room; `Err(true)` when there is none and another session
+    /// may open, `Err(false)` when there is none and none may.
+    fn choose(&self) -> Result<Arc<AnySession>, bool> {
+        let mut sessions = lock(&self.sessions);
+        sessions.retain(|entry| {
+            if entry.session.is_closed() {
+                entry.session.close();
+                false
+            } else {
+                true
+            }
+        });
+        match self.pick(&sessions) {
+            Some(index) => {
+                let entry = &mut sessions[index];
+                entry.streams += 1;
+                entry.last_empty = Instant::now();
+                Ok(Arc::clone(&entry.session))
+            }
+            None => Err(self.may_open(sessions.len())),
         }
     }
 
@@ -255,9 +283,12 @@ impl Client {
         self.released.notify_waiters();
     }
 
-    #[cfg_attr(not(feature = "brutal"), allow(unused_variables))]
-    async fn open_session(&self) -> io::Result<Arc<AnySession>> {
-        let (conn, socket) = ours_api::stream::capture_socket((self.dial)()).await;
+    #[cfg_attr(
+        not(feature = "brutal"),
+        allow(unused_variables, reason = "only brutal needs the socket")
+    )]
+    async fn open_session(&self, metadata: &ours_api::Metadata) -> io::Result<Arc<AnySession>> {
+        let (conn, socket) = ours_api::stream::capture_socket((self.dial)(metadata)).await;
         let conn = conn?;
         let protocol = self.config.options.protocol();
         let padding = cfg!(feature = "padding") && self.config.options.padding;
@@ -315,6 +346,8 @@ impl Client {
         for session in closing {
             session.close();
         }
+        // A stream waiting for room under `max_connections` may open a session in their place.
+        self.released.notify_waiters();
     }
 
     /// Closes every session, as a reload of the outbound does.
@@ -331,12 +364,7 @@ impl Client {
     }
 
     pub fn num_streams(&self) -> usize {
-        self.sessions
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|entry| entry.streams)
-            .sum()
+        lock(&self.sessions).iter().map(|entry| entry.streams).sum()
     }
 }
 
@@ -452,21 +480,23 @@ impl<C: AsyncWrite + Unpin> AsyncWrite for RequestStream<C> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if this.head.is_empty() {
-            return Pin::new(&mut this.inner).poll_write(cx, buf);
-        }
-        let head = this.head.len();
-        let mut framed = Vec::with_capacity(head + buf.len());
-        framed.extend_from_slice(&this.head);
-        framed.extend_from_slice(buf);
-        match Pin::new(&mut this.inner).poll_write(cx, &framed) {
-            Poll::Ready(Ok(written)) if written >= head => {
-                this.head = Vec::new();
-                Poll::Ready(Ok(written - head))
+        // A connection that takes less than the request keeps the rest for its next write.
+        while !this.head.is_empty() {
+            let head = this.head.len();
+            let mut framed = Vec::with_capacity(head + buf.len());
+            framed.extend_from_slice(&this.head);
+            framed.extend_from_slice(buf);
+            match ready!(Pin::new(&mut this.inner).poll_write(cx, &framed))? {
+                0 => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
+                written if written > head || (written == head && buf.is_empty()) => {
+                    this.head = Vec::new();
+                    return Poll::Ready(Ok(written - head));
+                }
+                written if written == head => this.head = Vec::new(),
+                written => drop(this.head.drain(..written)),
             }
-            Poll::Ready(Ok(_)) => Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
-            other => other,
         }
+        Pin::new(&mut this.inner).poll_write(cx, buf)
     }
 
     fn poll_write_vectored(
@@ -559,7 +589,10 @@ fn padded_request(protocol: Protocol) -> Request {
 }
 
 /// As in sing-mux, the request goes out before the padded frames the session writes.
-#[cfg_attr(not(feature = "padding"), allow(unused_variables))]
+#[cfg_attr(
+    not(feature = "padding"),
+    allow(unused_variables, reason = "the parameter is of padding")
+)]
 fn with_request(conn: Stream, request: Request, padding: bool) -> Stream {
     #[cfg(feature = "padding")]
     if padding {
@@ -601,8 +634,7 @@ pub async fn accept_server(
     config: &ServerConfig,
 ) -> io::Result<Arc<AnySession>> {
     let mut conn = conn;
-    let (request, used) = read_request_prefix(&mut conn).await?;
-    let _ = used;
+    let (request, _) = read_request_prefix(&mut conn).await?;
     if config.padding_required && !request.padding {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

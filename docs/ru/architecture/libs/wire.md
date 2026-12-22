@@ -60,6 +60,10 @@ CONNECT, URL HTTP-клиента, SOCKS4a, точка подключения к�
 как `binary.ReadUvarint` в Go) для длин sing-mux и `varint::quic` (`put`, `get`, `len` по первому
 байту; RFC 9000 §16) для HTTP/3 и Hysteria 2.
 
+Фича `field` — `field::push` добавляет к списку строку поля из головы HTTP/1, как её читает
+`net/textproto` в Go: свёрнутые строки, пробелы перед двоеточием, управляющие символы. Значение —
+байты: от 0x80 и выше принимаются в любой кодировке.
+
 Фича `frag` — UDP-пакеты, разрезанные на части по одной QUIC-датаграмме, и их сборка, как
 `fragUDPMessage` и `udpDefragger` в sing-quic. `frag::pieces(data, header, limit)` режет пакет,
 данные которого не помещаются рядом с заголовком (ничего, если помещаются или данным не остаётся
@@ -82,6 +86,7 @@ CONNECT, URL HTTP-клиента, SOCKS4a, точка подключения к�
 | `anytls` | `anytls` | 7 байт: команда, id потока, длина, big endian | `decode` берёт любой заголовок; `put` дописывает заголовок и данные |
 | `cool` (с `addr`) | `cool` | длина метаданных, сессия, статус, опция, затем сеть и адрес (`VMESS`), затем длина данных | `Frame::parse` — кадр в начале среза, `Ok(None)`, пока он не пришёл целиком; адрес читается сразу, то, что идёт за ним в метаданных (глобальный ID Xray), пропускается; `put_header` дописывает заголовок |
 | `sing-mux` (с `addr`, `varint`) | `sing_mux` | `Request` сессии (версия, протокол, паддинг); `StreamRequest` (флаги, адрес в `SING_MUX`); статус ответа и LEB128-длина ошибки | `Request::decode` отвергает короткий срез; `StreamRequest::decode`; `ResponseReader` берёт ответ по байту, чтобы не прочитать лишнего |
+| `chunked` | `chunked` | chunked-кодирование HTTP/1.1: строки размера, CRLF после данных, трейлеры | `Chunked::next` говорит, что дальше (служебное, данные, конец), `feed` берёт служебные байты, разрезанные где угодно, `took` учитывает данные, прочитанные вызывающим мимо него; строгость — как у `net/http/internal/chunked.go` в Go |
 
 Длина больше 16 бит в заголовках smux и AnyTLS сохраняет младшие биты, как в реализациях на Go; сессии такую
 не пишут. `ResponseReader` считает успехом любой статус, кроме ошибки, как `ReadStreamResponse`
@@ -98,12 +103,13 @@ write, write_optional, written_len, written_len_optional}` в заданном `
 адреса (`read_address`, `write_destination`, `host_port`, `parse_address`, ...) в `modules/` и
 общие крейты; исключения — списком с причиной (net/url в подписках и в опциях Hysteria 2).
 
-Через него: `ours-proto` (SOCKS и HTTP CONNECT), `ours-uot`, `ours-http` (хост, к которому он
+Через него: `ours-proto` (SOCKS и HTTP-прокси, ещё `chunked`, `field`), `ours-uot`, `ours-http` (хост, к которому он
 подключается), `ours-mod-socks`, `ours-mod-shadowsocks`, `ours-mod-trojan`, `ours-mod-anytls`,
 `ours-mod-mux` (ещё `sing-mux`, а `smux`, `yamux`, `cool` — под своими одноимёнными фичами),
 `ours-mod-vless` и `ours-mod-tuic` (ещё `uuid`, `frag`), `ours-mod-hysteria2` (текст, `varint`,
 `frag`), `ours-mod-hysteria` (текст, `frag`). Напрямую: `ours-quinn-ext`,
-`ours-mod-transport-xhttp` (`varint`), `ours-http-client` (текст: хост и порт URL),
+`ours-mod-transport-xhttp` (`varint`, `chunked`), `ours-http-client` (текст: хост и порт URL;
+`chunked`, `field`),
 `ours-mod-clients` (текст: точка подключения клиента WireGuard).
 
 ## Особенности
@@ -118,5 +124,6 @@ write, write_optional, written_len, written_len_optional}` в заданном `
 ответам. Векторы фрагментов подают фрагменты в заданные моменты и режут пакеты заданных
 размеров. Текстовые векторы (`text-*.txt`) — ответы каждой реализации чтения текста на одни и
 те же хосты и `host:port`; модули держат и свой тест по ним, потому что тексты ошибок — у них.
-Фаззинг — `fuzz/` (цели `addr`, `text`, `frag`, `uuid`, `varint`, `smux`, `yamux`, `anytls`,
+`tests/chunked.rs` тоже режет тела на каждом байте; его цель фаззинга — `chunked_roundtrip` в
+`ours-http-client`. Фаззинг — `fuzz/` (цели `addr`, `text`, `frag`, `uuid`, `varint`, `smux`, `yamux`, `anytls`,
 `cool`, `sing_mux`).

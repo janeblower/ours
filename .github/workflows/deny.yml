@@ -1,4 +1,5 @@
-# New advisories land without a commit here, so the dependencies are checked weekly too.
+# New advisories land without a commit here, so the dependencies are checked weekly; so is the
+# build with the newest stable Rust, which rust-version promises and most users build with.
 
 name: Dependencies
 
@@ -25,3 +26,16 @@ jobs:
       - run: cargo deny check advisories licenses bans sources
       # cargo deny passes the quinn fork, a git source, unchecked.
       - run: python3 tests/git_advisories.py
+
+  stable:
+    name: newest stable Rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable check --locked --workspace --all-targets

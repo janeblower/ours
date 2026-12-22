@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ use ours_api::{
     SocketIdentity, Stream,
 };
 use ours_net_sys::SocketOptions;
-use ours_relay::udpnat::{Injected, ReplySender, UdpNat, UdpNatConfig};
+use ours_relay::udpnat::{Injected, ReplySender, SocketReplies, UdpNat, UdpNatConfig};
 use ours_runtime::listen::{self, Binding, Tasks};
 use tokio::net::{TcpListener, UdpSocket};
 use tracing::info;
@@ -144,14 +144,8 @@ pub fn build(
     let users = users_of(options, &method)?;
     let multi = !users.is_empty();
     let injected = Sessions::new(UDP_SESSION_TIMEOUT, method.udp_block(method.client_psk()));
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
-    let networks = options.network.build();
-    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0);
+    let address = listen.address()?;
+    let udp_timeout = listen.udp_timeout();
     Ok(Arc::new(ShadowsocksInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),
@@ -161,8 +155,8 @@ pub fn build(
         method,
         users: Arc::new(ArcSwap::from_pointee(users)),
         multi,
-        tcp: networks.contains(&"tcp"),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp"),
+        udp: options.network.supports("udp"),
         udp_timeout: udp_timeout.map_or(UDP_TIMEOUT, Duration::from_nanos),
         replay: Arc::new(ReplayFilter::new()),
         injected: Arc::new(injected),
@@ -423,11 +417,8 @@ async fn serve(mut stream: Stream, source: SocketAddr, shared: &Shared) -> io::R
         return config.serve(Box::new(stream), socket, route).await;
     }
     if let Some(version) = ours_uot::version_of(&destination) {
-        let mut conn = tokio::time::timeout(
-            shared.udp_timeout,
-            ours_uot::PacketStream::server(stream, version),
-        )
-        .await??;
+        let mut conn =
+            tokio::time::timeout(shared.udp_timeout, ours_uot::server(stream, version)).await??;
         let destination =
             tokio::time::timeout(shared.udp_timeout, conn.first_destination()).await??;
         let mut metadata = Metadata::new(
@@ -480,10 +471,7 @@ async fn receive(socket: UdpSocket, shared: Arc<Shared>) {
         let (datagram, meta) = receiver.recv_retry(&socket, &name).await;
         let source = meta.source;
         let source = unmap(source);
-        let replies = || SocketReplies {
-            socket: Arc::clone(&socket),
-            sender: Default::default(),
-        };
+        let replies = || SocketReplies::new(Arc::clone(&socket));
         if let Err(error) = push(&shared, &sessions, &nat, source, &datagram, replies) {
             rejected(source, &error);
         }
@@ -617,32 +605,6 @@ impl<T: ReplySender> ReplySender for UdpReplies<T> {
             self.writer
                 .seal(&self.method, &self.psk, self.client_session, from, &packet)?;
         self.out.send_reply(packet_of(&sealed), from, to)
-    }
-}
-
-/// Sealed replies leave from the socket the client's datagrams came to.
-struct SocketReplies {
-    socket: Arc<UdpSocket>,
-    sender: ours_net_sys::batch::Sender,
-}
-
-impl ReplySender for SocketReplies {
-    fn enable_batching(&mut self) {
-        self.sender.enable_batching();
-    }
-    fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
-        self.sender.poll_ready(&self.socket, cx)
-    }
-    fn poll_flush(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
-        self.sender.poll_flush(&self.socket, cx)
-    }
-    fn send_reply(
-        &mut self,
-        packet: ours_bufpool::Buf,
-        _from: &Destination,
-        to: SocketAddr,
-    ) -> io::Result<()> {
-        self.sender.send(&self.socket, packet, to)
     }
 }
 

@@ -21,11 +21,9 @@ const ADDONS_SEED: u8 = (2 << 3) | 2;
 /// takes a user's `uuid`.
 pub fn parse_uuid(text: &str) -> [u8; 16] {
     ours_wire::uuid::parse(text).unwrap_or_else(|| {
-        let digest = ring::digest::digest(
-            &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
-            &[&[0u8; 16][..], text.as_bytes()].concat(),
-        );
-        let mut uuid: [u8; 16] = digest.as_ref()[..16].try_into().expect("16 bytes");
+        let digest =
+            <sha1::Sha1 as sha1::Digest>::digest([&[0u8; 16][..], text.as_bytes()].concat());
+        let mut uuid: [u8; 16] = digest[..16].try_into().expect("16 bytes");
         uuid[6] = uuid[6] & 0x0f | 0x50;
         uuid[8] = uuid[8] & 0x3f | 0x80;
         uuid
@@ -36,10 +34,8 @@ pub fn parse_uuid(text: &str) -> [u8; 16] {
 /// is not an error, only a different user, and the server refuses it without saying why.
 pub fn configured_uuid(text: &str, what: &str) -> [u8; 16] {
     if ours_wire::uuid::parse(text).is_none() {
-        tracing::warn!(
-            "{what}: uuid `{text}` is not a UUID; it is taken as the name-based UUID {}",
-            ours_wire::uuid::format(&parse_uuid(text))
-        );
+        // Neither the text nor the UUID made of it: both sign in as this user.
+        tracing::warn!("{what}: uuid is not a UUID; the name-based UUID made of it is used");
     }
     parse_uuid(text)
 }

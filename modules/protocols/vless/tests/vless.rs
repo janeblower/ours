@@ -7,77 +7,37 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ours_api::{Destination, Metadata, Network, Stream, unavailable};
+use ours_api::{Destination, Metadata, Network, Stream};
 use ours_codec::types::Listable;
 use ours_tls_options::{InboundTLSOptions, OutboundTLSOptions};
 use std::sync::LazyLock;
 
-use ours_api::{Module, Provide};
+use ours_api::Module;
 use ours_kernel::{Instance, Modules, Runtime};
+use ours_testkit::transport::{echo_server, round_trip, udp_echo};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 const UUID: &str = "b831381d-6324-4d53-ad4f-8cda48b30811";
 
+/// The VLESS inbound as the module builds it.
 fn registry_inbound(
     tag: &str,
     blocks: &ours_api::config::Blocks,
     services: &ours_api::Services,
 ) -> Result<Arc<dyn ours_api::Inbound>, String> {
-    match blocks.kind().unwrap_or_default() {
-        "vless" => ours_mod_vless::build_inbound(tag, blocks.protocol()?, blocks, services),
-        other => Err(unavailable("inbound", other, &["vless"])),
-    }
+    ours_mod_vless::build_inbound(tag, blocks.protocol()?, blocks, services)
 }
-const REGISTRY_OUTBOUND: ours_api::module::OutboundFactory =
-    |tag, blocks, cx| match blocks.kind().unwrap_or_default() {
-        "direct" => ours_mod_direct::build_context(tag, blocks.protocol()?, blocks, cx),
-        "vless" => ours_mod_vless::build_outbound(tag, blocks.protocol()?, blocks, cx),
-        other => Err(unavailable("outbound", other, &["direct", "vless"])),
-    };
 static REGISTRY_LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
     ours_mod_dial::MODULE,
     ours_mod_tls::MODULE,
     ours_mod_cache::MODULE,
     ours_mod_router::MODULE,
-    Module {
-        name: "test",
-        requires: &[],
-        provides: &[
-            Provide::Inbound {
-                key: "vless",
-                decode: ours_mod_vless::decode_inbound,
-                build: |tag, blocks, cx| registry_inbound(tag, blocks, cx.services),
-            },
-            Provide::Outbound {
-                key: "direct",
-                decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Outbound {
-                key: "vless",
-                decode: ours_mod_vless::decode_outbound,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "direct",
-                blocks: &["dial"],
-            },
-            Provide::Blocks {
-                section: "inbounds",
-                key: "vless",
-                blocks: &["tls", "transport", "mux"],
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "vless",
-                blocks: &["tls", "transport", "mux", "dial"],
-            },
-        ],
-    },
+    ours_mod_direct::OUTBOUND,
+    ours_mod_vless::INBOUND,
+    ours_mod_vless::OUTBOUND,
     ours_mod_transport::MODULE,
     ours_mod_mux::MODULE,
 ];
@@ -112,22 +72,18 @@ fn base64_url(data: &[u8]) -> String {
     out
 }
 
-/// Echoes every connection, through TLS if `tls` is given.
-async fn echo_server(tls: Option<Arc<ours_mod_tls::Server>>) -> SocketAddr {
+/// Echoes every connection through TLS.
+async fn tls_echo_server() -> SocketAddr {
+    let tls = tls_server();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (tcp, _) = listener.accept().await.unwrap();
-            let tls = tls.clone();
-            tokio::spawn(async move {
-                match tls {
-                    Some(tls) => {
-                        if let Ok(stream) = tls.accept(tcp).await {
-                            echo(stream).await;
-                        }
-                    }
-                    None => echo(tcp).await,
+            let tls = Arc::clone(&tls);
+            ours_api::task::spawn(async move {
+                if let Ok(stream) = tls.accept(tcp).await {
+                    echo(stream).await;
                 }
             });
         }
@@ -170,6 +126,7 @@ struct Pair {
     server: Instance,
     client: Instance,
     client_config: String,
+    #[cfg(feature = "mux-cool")]
     port: u16,
 }
 
@@ -186,7 +143,7 @@ async fn pair_mux(case: Case, protocol: Option<&str>) -> Pair {
         ""
     };
     let (server_tls, client_tls) = if case.reality {
-        let site = echo_server(Some(tls_server())).await;
+        let site = tls_echo_server().await;
         let private = StaticSecret::random_from_rng(&mut rand_core::UnwrapErr(getrandom::SysRng));
         let public = base64_url(PublicKey::from(&private).as_bytes());
         (
@@ -238,6 +195,7 @@ async fn pair_mux(case: Case, protocol: Option<&str>) -> Pair {
         server,
         client,
         client_config,
+        #[cfg(feature = "mux-cool")]
         port,
     }
 }
@@ -282,12 +240,12 @@ async fn a_stalled_udp_mux_session_does_not_block_a_tcp_neighbor() {
             name: "test",
             requires: &[],
             provides: &[
-                Provide::Inbound {
+                ours_api::Provide::Inbound {
                     key: "vless",
                     decode: ours_mod_vless::decode_inbound,
                     build: |tag, blocks, cx| registry_inbound(tag, blocks, cx.services),
                 },
-                Provide::Outbound {
+                ours_api::Provide::Outbound {
                     key: "direct",
                     decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
                     build: |_, _, _| Ok(Arc::new(Stalled)),
@@ -301,7 +259,7 @@ async fn a_stalled_udp_mux_session_does_not_block_a_tcp_neighbor() {
     let runtime = Runtime::new(&[]).unwrap();
     let instance = Instance::new(&config, &registry).unwrap();
     instance.start(&runtime).await.unwrap();
-    let target = echo_server(None).await;
+    let target = echo_server().await;
     let mut conn = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut bytes = Vec::new();
     write_request(
@@ -350,15 +308,8 @@ async fn a_stalled_udp_mux_session_does_not_block_a_tcp_neighbor() {
 #[cfg(feature = "mux-cool")]
 async fn mux_multiple_sessions_and_early_open() {
     use ours_mod_vless::protocol::{COMMAND_MUX, Request, parse_uuid, write_request};
-    let tcp_target = echo_server(None).await;
-    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let udp_target = udp.local_addr().unwrap();
-    tokio::spawn(async move {
-        let mut bytes = [0; 2048];
-        while let Ok((len, source)) = udp.recv_from(&mut bytes).await {
-            let _ = udp.send_to(&bytes[..len], source).await;
-        }
-    });
+    let tcp_target = echo_server().await;
+    let udp_target = udp_echo().await;
     let pair = pair(Case {
         reality: false,
         vision: false,
@@ -429,7 +380,7 @@ async fn mux_multiple_sessions_and_early_open() {
 #[cfg(feature = "mux-cool")]
 async fn mux_tcp_carries_large_bidirectional_stream() {
     use ours_mod_vless::protocol::{COMMAND_MUX, Request, parse_uuid, write_request};
-    let target = echo_server(None).await;
+    let target = echo_server().await;
     let pair = pair(Case {
         reality: false,
         vision: false,
@@ -501,7 +452,7 @@ async fn server_ktls_key_update_under_load() {
         std::path::Path::new("/sys/module/tls").exists() && ours_ktls_sys::supports_key_update(),
         "kernel TLS rekey is unavailable"
     );
-    let target = echo_server(None).await;
+    let target = echo_server().await;
     let port = ours_testkit::free_port();
     let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../system/tls/tests/data");
     let config = format!(
@@ -570,7 +521,8 @@ impl Pair {
         encoding: &str,
         network: Option<&str>,
     ) -> Arc<dyn ours_api::Outbound> {
-        let text = self.client_config.replacen(
+        let config = self.client_config.replace(r#", "packet_encoding": """#, "");
+        let text = config.replacen(
             r#""vless": {"#,
             &format!(r#""vless": {{"packet_encoding": "{encoding}","#),
             1,
@@ -592,7 +544,8 @@ impl Pair {
             services: &services_for(&certificates),
             host: None,
         };
-        REGISTRY_OUTBOUND("proxy", outbound, &cx).unwrap()
+        ours_mod_vless::build_outbound("proxy", outbound.protocol().unwrap(), outbound, &cx)
+            .unwrap()
     }
 
     /// A TCP connection to `destination` through the client and the server.
@@ -636,7 +589,7 @@ async fn a_half_closed_multiplexed_stream_carries_on() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg(feature = "mux")]
 async fn configured_multiplex_tcp_reaches_target() {
-    let target = echo_server(None).await;
+    let target = echo_server().await;
     for case in cases() {
         for protocol in ["h2mux", "smux", "yamux"] {
             let pair = pair_mux(case, Some(protocol)).await;
@@ -644,7 +597,7 @@ async fn configured_multiplex_tcp_reaches_target() {
                 let mut tasks = tokio::task::JoinSet::new();
                 for _ in 0..8 {
                     let stream = pair.connect(target).await;
-                    tasks.spawn(async move {
+                    ours_api::task::spawn_in(&mut tasks, async move {
                         let mut stream = stream;
                         tokio::time::timeout(
                             Duration::from_secs(15),
@@ -666,17 +619,7 @@ async fn configured_multiplex_tcp_reaches_target() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg(feature = "mux")]
 async fn configured_multiplex_udp_reaches_multiple_targets() {
-    let mut targets = Vec::new();
-    for _ in 0..2 {
-        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        targets.push(socket.local_addr().unwrap());
-        tokio::spawn(async move {
-            let mut buf = vec![0; 65536];
-            while let Ok((n, source)) = socket.recv_from(&mut buf).await {
-                socket.send_to(&buf[..n], source).await.unwrap();
-            }
-        });
-    }
+    let targets = [udp_echo().await, udp_echo().await];
     for case in cases() {
         for protocol in ["h2mux", "smux", "yamux"] {
             let pair = pair_mux(case, Some(protocol)).await;
@@ -686,19 +629,32 @@ async fn configured_multiplex_udp_reaches_multiple_targets() {
             let mut tasks = tokio::task::JoinSet::new();
             for id in 0..8 {
                 let outbound = Arc::clone(&outbound);
-                let targets = targets.clone();
-                tasks.spawn(async move {
-                    let metadata = Metadata::new("test".into(), "test", Network::Udp, format!("127.0.0.1:{}", 10000 + u16::from(id)).parse().unwrap(), targets[0].into());
+                ours_api::task::spawn_in(&mut tasks, async move {
+                    let metadata = Metadata::new(
+                        "test".into(),
+                        "test",
+                        Network::Udp,
+                        format!("127.0.0.1:{}", 10000 + u16::from(id))
+                            .parse()
+                            .unwrap(),
+                        targets[0].into(),
+                    );
                     let mut conn = outbound.connect_packet(&metadata).await.unwrap();
                     for size in [0usize, 1, 1200, 9000].repeat(2) {
                         for target in &targets {
                             let mut buf = ours_bufpool::packet_buf(size);
                             let payload = vec![id; size];
                             buf.extend_from_slice(&payload).unwrap();
-                            std::future::poll_fn(|cx| conn.poll_send_ready(cx)).await.unwrap();
+                            std::future::poll_fn(|cx| conn.poll_send_ready(cx))
+                                .await
+                                .unwrap();
                             conn.send(buf, &(*target).into()).unwrap();
                             let (back, from) = tokio::time::timeout(Duration::from_secs(10), std::future::poll_fn(|cx| conn.poll_recv(cx))).await.unwrap_or_else(|_| panic!("timeout: {case:?} {protocol} size={size} id={id} target={target}")).unwrap();
-                            assert_eq!((&back[..], from), (&payload[..], Destination::Socket(*target)), "{case:?} {protocol}");
+                            assert_eq!(
+                                (&back[..], from),
+                                (&payload[..], Destination::Socket(*target)),
+                                "{case:?} {protocol}"
+                            );
                         }
                     }
                 });
@@ -711,30 +667,12 @@ async fn configured_multiplex_udp_reaches_multiple_targets() {
     }
 }
 
-async fn round_trip<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, size: usize) {
-    let data: Vec<u8> = (0..size as u32).map(|i| (i * 7 + i / 4093) as u8).collect();
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let (_, back) = tokio::join!(
-        async {
-            writer.write_all(&data).await.unwrap();
-            writer.flush().await.unwrap();
-        },
-        async {
-            let mut back = vec![0u8; data.len()];
-            reader.read_exact(&mut back).await.unwrap();
-            back
-        }
-    );
-    assert!(back == data, "echo differs");
-}
-
 fn cases() -> Vec<Case> {
     let mut cases = vec![Case {
         reality: false,
         vision: false,
         kernel: false,
     }];
-    #[cfg(feature = "tls")]
     for vision in [false, true] {
         for kernel in [false, true]
             .into_iter()
@@ -783,7 +721,7 @@ async fn tcp_gets_through_in_memory() {
         (metadata.source, &metadata.destination, metadata.user()),
         (source, &destination, Some("alice"))
     );
-    tokio::spawn(echo(stream));
+    ours_api::task::spawn(echo(stream));
     let mut back = [0u8; 7];
     client.read_exact(&mut back).await.unwrap();
     assert_eq!(
@@ -802,9 +740,8 @@ async fn tcp_gets_through_in_memory() {
 
 /// Each case over a socket; plain VLESS is the in-memory test above.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[cfg(feature = "tls")]
 async fn tcp_gets_through() {
-    let target = echo_server(None).await;
+    let target = echo_server().await;
     for case in cases().into_iter().filter(|case| case.reality) {
         let pair = pair(case).await;
         let mut stream = pair.connect(target).await;
@@ -837,9 +774,8 @@ async fn a_half_closed_connection_carries_on() {
 
 /// TLS 1.3 inside: Vision goes direct both ways, and the data still arrives whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[cfg(feature = "tls")]
 async fn tls_inside_goes_direct() {
-    let target = echo_server(Some(tls_server())).await;
+    let target = tls_echo_server().await;
     let store = ours_mod_tls::CertificateOptions {
         store: "none".to_string(),
         certificate: Listable(vec![text("ca.pem")]),
@@ -896,14 +832,14 @@ async fn tls_shaped_bulk_goes_direct_inside_a_chunk() {
             &vec![index as u8; 16384 - (index as usize % 7)],
         ));
     }
-    let target = echo_server(None).await;
+    let target = echo_server().await;
     for case in cases().into_iter().filter(|case| case.vision) {
         let pair = pair(case).await;
         let stream = pair.connect(target).await;
         let (mut reader, mut writer) = stream.into_split();
         let sent = data.clone();
         let handshake = handshake.clone();
-        let writing = tokio::spawn(async move {
+        let writing = ours_api::task::spawn(async move {
             // Vision reads the handshake off writes of their own, as the messages of a real one.
             for message in &handshake {
                 writer.write_all(message).await.unwrap();
@@ -929,18 +865,11 @@ async fn tls_shaped_bulk_goes_direct_inside_a_chunk() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_gets_through() {
-    let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target_address = target.local_addr().unwrap();
-    tokio::spawn(async move {
-        let mut buf = [0u8; 65536];
-        loop {
-            let (read, from) = target.recv_from(&mut buf).await.unwrap();
-            target.send_to(&buf[..read], from).await.unwrap();
-        }
-    });
+    let target_address = udp_echo().await;
     for case in cases() {
         for encoding in ["xudp", "", "packetaddr"] {
-            if case.vision && encoding != "xudp" {
+            let xudp = encoding == "xudp";
+            if case.vision && !xudp || xudp && !cfg!(feature = "mux-cool") {
                 continue;
             }
             let pair = pair(case).await;
@@ -983,17 +912,9 @@ async fn udp_gets_through() {
 /// A burst of datagrams without waiting for replies, as QUIC sends: with Vision and kernel TLS,
 /// sending moves to the kernel midway and the burst keeps flowing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[cfg(all(feature = "tls", feature = "mux-cool"))]
+#[cfg(feature = "mux-cool")]
 async fn udp_burst_gets_through() {
-    let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target_address = target.local_addr().unwrap();
-    tokio::spawn(async move {
-        let mut buf = [0u8; 65536];
-        loop {
-            let (read, from) = target.recv_from(&mut buf).await.unwrap();
-            let _ = target.send_to(&buf[..read], from).await;
-        }
-    });
+    let target_address = udp_echo().await;
     for case in [false, true]
         .into_iter()
         .filter(|kernel| !*kernel || cfg!(feature = "unstable-ktls"))
@@ -1083,7 +1004,7 @@ async fn a_detour_through_another_vless_outbound_carries_the_stream() {
         &REGISTRY,
     )
     .unwrap();
-    let target = echo_server(None).await;
+    let target = echo_server().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (user, accepted) = tokio::join!(
         TcpStream::connect(listener.local_addr().unwrap()),
@@ -1145,7 +1066,7 @@ async fn vlessenc_key_reload_keeps_live_streams_and_rejects_invalid_keys() {
     let key1 = StaticSecret::random_from_rng(&mut rand_core::UnwrapErr(getrandom::SysRng));
     let key2 = StaticSecret::random_from_rng(&mut rand_core::UnwrapErr(getrandom::SysRng));
     let port = ours_testkit::free_port();
-    let target = echo_server(None).await;
+    let target = echo_server().await;
     let config = |key: &StaticSecret| {
         format!(
             r#"{{"inbounds": {{"encrypted": {{"vless": {{"listen": "127.0.0.1:{port}", "decryption": "mlkem768x25519plus.random.60s.100-35-35.{}", "users": [{{"uuid": "{UUID}"}}]}}}}}}, "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#,
@@ -1271,10 +1192,10 @@ fn users_and_a_rotated_key_rebuild_nothing() {
 async fn named_server(name: &'static str) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut buf = [0u8; 1024];
                 if stream.read(&mut buf).await.is_ok_and(|read| read > 0) {
                     let _ = stream.write_all(name.as_bytes()).await;
@@ -1365,8 +1286,8 @@ async fn what_is_not_vless_falls_back_by_name_alpn_and_path() {
         named_server("h2").await,
         named_server("ws").await,
     );
-    let site = echo_server(None).await;
-    let target = echo_server(None).await;
+    let site = echo_server().await;
+    let target = echo_server().await;
     let port = ours_testkit::free_port();
     let server = format!(
         r#"{{"inbounds": {{"in": {{"vless": {{"listen": "127.0.0.1:{port}", "users": [{{"name": "alice", "uuid": "{UUID}"}}],
@@ -1492,4 +1413,29 @@ fn services_for(certificates: &std::sync::Arc<ours_mod_tls::Certificates>) -> ou
     ours_tls_options::Tls::new(std::sync::Arc::clone(certificates) as _).publish(&mut services);
     ours_config::dial::publish(&mut services, std::sync::Arc::new(ours_mod_dial::Factory));
     services
+}
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg(feature = "mux")]
+async fn a_stalled_peer_is_held_back_by_the_multiplexed_stream() {
+    let case = cases()[0];
+    for protocol in ["h2mux", "smux", "yamux"] {
+        let pair = pair_mux(case, Some(protocol)).await;
+        ours_testkit::transport::held(protocol, async |target| pair.connect(target).await).await;
+        pair.server.close(&pair._runtime).await;
+    }
+}
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back() {
+    for case in cases() {
+        let pair = pair(case).await;
+        ours_testkit::transport::held(&format!("{case:?}"), async |target| {
+            pair.connect(target).await
+        })
+        .await;
+        pair.server.close(&pair._runtime).await;
+    }
 }

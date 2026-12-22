@@ -20,8 +20,6 @@ pub enum Version {
     /// HTTP/2, unless the fallback is disabled and the server does not speak it.
     #[default]
     Http2,
-    /// HTTP/3. Independent of the HTTP/2 work; a client of this version is refused for now.
-    Http3,
 }
 
 impl Version {
@@ -32,7 +30,9 @@ impl Version {
         match version {
             0 | 2 => Ok(Version::Http2),
             1 => Ok(Version::Http1),
-            3 => Ok(Version::Http3),
+            // sing-box's QUIC client is not here: refused when the configuration loads, not on
+            // each request.
+            3 => Err("http_client: version 3 (HTTP/3) is not supported".to_string()),
             other => Err(format!("unknown HTTP version: {other}")),
         }
     }
@@ -41,7 +41,6 @@ impl Version {
         match self {
             Version::Http1 => "HTTP/1.1",
             Version::Http2 => "HTTP/2",
-            Version::Http3 => "HTTP/3",
         }
     }
 }
@@ -157,19 +156,13 @@ impl Options {
     /// connection — as how long a connection may sit without a stream. The caller picks the
     /// default when the options name none.
     pub fn idle_timeout(&self) -> Option<std::time::Duration> {
-        u64::try_from(self.http2.idle_timeout.as_nanos())
-            .ok()
-            .filter(|&nanos| nanos > 0)
-            .map(std::time::Duration::from_nanos)
+        self.http2.idle_timeout.positive()
     }
 
     /// `keep_alive_period`, as sing-box hands it to `ReadIdleTimeout`: a PING goes out after
     /// this much read idleness, not on a blind timer.
     pub fn keep_alive_period(&self) -> Option<std::time::Duration> {
-        u64::try_from(self.http2.keep_alive_period.as_nanos())
-            .ok()
-            .filter(|&nanos| nanos > 0)
-            .map(std::time::Duration::from_nanos)
+        self.http2.keep_alive_period.positive()
     }
 
     /// The largest response body a request accepts.
@@ -205,7 +198,10 @@ mod tests {
         assert_eq!(Version::from_client(0).unwrap(), Version::Http2);
         assert_eq!(Version::from_client(1).unwrap(), Version::Http1);
         assert_eq!(Version::from_client(2).unwrap(), Version::Http2);
-        assert_eq!(Version::from_client(3).unwrap(), Version::Http3);
+        assert_eq!(
+            Version::from_client(3).unwrap_err(),
+            "http_client: version 3 (HTTP/3) is not supported"
+        );
         assert_eq!(
             Version::from_client(4).unwrap_err(),
             "unknown HTTP version: 4"

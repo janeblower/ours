@@ -21,7 +21,12 @@ use crate::tls13;
 use crate::verify::{Roots, ServerVerifier};
 
 enum Engine {
-    Rustls(TlsConnector),
+    /// The connector whose key log keeps traffic secrets, for connections this crate's own
+    /// stream carries on, and one that keeps none, for connections that stay with rustls.
+    Rustls {
+        own: TlsConnector,
+        plain: TlsConnector,
+    },
     /// The TLS 1.3 client of this crate, for uTLS fingerprints.
     Own(Arc<tls13::Config>),
 }
@@ -176,6 +181,8 @@ struct ChromeQuic {
     verifier: Arc<ServerVerifier>,
     identity: Option<Arc<CertifiedKey>>,
     alpn: Vec<Vec<u8>>,
+    /// Whether the options leave the hello alone: Go's has curves and suites of its own.
+    plain: bool,
 }
 
 impl Client {
@@ -392,6 +399,7 @@ impl Client {
             {
                 return Err("uTLS speaks TLS 1.3 only, but max_version is older".to_string());
             }
+            let sessions = reality.is_none().then(Arc::default);
             let config = tls13::Config {
                 preset,
                 alpn,
@@ -400,6 +408,7 @@ impl Client {
                 reality,
                 session_id: None,
                 fragment,
+                sessions,
             };
             let kernel = (options.ktls.tx, options.ktls.rx);
             return Ok(Client {
@@ -418,6 +427,7 @@ impl Client {
             verifier: Arc::clone(&verifier),
             identity: certified,
             alpn: alpn.clone(),
+            plain: options.cipher_suites.is_empty() && options.curve_preferences.is_empty(),
         };
         let versions = crate::versions(&options.min_version, &options.max_version)?;
         let builder = ClientConfig::builder_with_details(
@@ -439,10 +449,14 @@ impl Client {
         // Kept for every connection: one that a protocol needs to reach under, or hands to the
         // kernel, is carried on by this crate's own stream from its keys.
         config.enable_secret_extraction = true;
+        let plain = TlsConnector::from(Arc::new(config.clone()));
         let secrets = Arc::new(crate::ktls::Secrets::default());
         config.key_log = Arc::clone(&secrets) as _;
         Ok(Client {
-            engine: Engine::Rustls(TlsConnector::from(Arc::new(config))),
+            engine: Engine::Rustls {
+                own: TlsConnector::from(Arc::new(config)),
+                plain,
+            },
             disable_sni: options.disable_sni,
             kernel: (options.ktls.tx, options.ktls.rx),
             secrets,
@@ -457,7 +471,10 @@ impl Client {
     /// itself: offered `alpn` unless the options name protocols, early data allowed. uTLS,
     /// REALITY, fragmentation and kTLS shape TLS over TCP and are refused.
     pub fn quic(&self, alpn: &[&str]) -> Result<(ClientConfig, ServerName<'static>), String> {
-        let Engine::Rustls(connector) = &self.engine else {
+        let Engine::Rustls {
+            plain: connector, ..
+        } = &self.engine
+        else {
             return Err("uTLS and REALITY are not supported over QUIC".to_string());
         };
         if self.fragment.enabled() {
@@ -489,6 +506,26 @@ impl Client {
         &self,
         alpn: &[&str],
     ) -> Result<(Arc<tls13::Config>, bool, ServerName<'static>), String> {
+        self.quic_own(alpn, false)
+    }
+
+    /// As `quic_chrome`, with the hello quic-go sends; `None` where the options name cipher
+    /// suites or curves, which Go's hello would not show.
+    pub fn quic_go(
+        &self,
+        alpn: &[&str],
+    ) -> Result<Option<(Arc<tls13::Config>, bool, ServerName<'static>)>, String> {
+        match self.chrome_quic.as_ref().is_some_and(|own| own.plain) {
+            true => self.quic_own(alpn, true).map(Some),
+            false => self.quic(alpn).map(|_| None),
+        }
+    }
+
+    fn quic_own(
+        &self,
+        alpn: &[&str],
+        go: bool,
+    ) -> Result<(Arc<tls13::Config>, bool, ServerName<'static>), String> {
         let (_, server_name) = self.quic(alpn)?;
         let chrome = self
             .chrome_quic
@@ -502,13 +539,17 @@ impl Client {
             false => chrome.alpn.clone(),
         };
         let config = tls13::Config {
-            preset: &tls13::quic::CHROME,
+            preset: match go {
+                true => &tls13::quic::GO,
+                false => &tls13::quic::CHROME,
+            },
             alpn,
             verifier: Arc::clone(&chrome.verifier),
             identity: chrome.identity.clone(),
             reality: None,
             session_id: None,
             fragment: self.fragment,
+            sessions: None,
         };
         Ok((Arc::new(config), !self.disable_sni, server_name))
     }
@@ -537,6 +578,11 @@ impl Client {
         stream: S,
     ) -> io::Result<S> {
         Ok(self.handshake(stream, None).await?.into_inner())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn logged_secrets(&self) -> usize {
+        self.secrets.waiting()
     }
 
     async fn handshake<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
@@ -579,7 +625,7 @@ impl Client {
         };
         let handshake = async {
             match &self.engine {
-                Engine::Rustls(connector) if self.fragment.enabled() => connector
+                Engine::Rustls { plain, .. } if self.fragment.enabled() => plain
                     .connect(
                         server_name,
                         crate::ktls::Boundary::fragmented(stream, self.fragment),
@@ -587,7 +633,7 @@ impl Client {
                     .await
                     .map(|stream| ClientStream::Fragmented(Box::new(stream)))
                     .map_err(crate::handshake_error),
-                Engine::Rustls(connector) => connector
+                Engine::Rustls { plain, .. } => plain
                     .connect(server_name, stream)
                     .await
                     .map(|stream| ClientStream::Rustls(Box::new(stream)))
@@ -659,6 +705,7 @@ impl Client {
             reality: config.reality.clone(),
             session_id: Some(seal),
             fragment: config.fragment,
+            sessions: None,
         }));
         Ok(self)
     }
@@ -704,8 +751,8 @@ impl Client {
             None
         };
         let stream = match &self.engine {
-            Engine::Rustls(connector) => {
-                let mut stream = connector
+            Engine::Rustls { own, .. } => {
+                let mut stream = own
                     .connect(
                         server_name,
                         crate::ktls::Boundary::fragmented(tcp, self.fragment).keeping(),

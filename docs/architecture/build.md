@@ -172,6 +172,7 @@ cargo build -p ours --release --no-default-features --features direct-outbound,s
   - jemalloc returns dirty pages after `dirty_decay_ms` (10 s), so memory stays higher for a while
     after load.
 - `quinn`, `quinn-proto` and `quinn-udp` come from a fork — see [The quinn fork](#the-quinn-fork).
+- `rustls` comes from a fork — see [The rustls fork](#the-rustls-fork).
 - 32-bit MIPS (MT7621) has no 64-bit atomics: counters go through `ours-atomic64`
   (a standard atomic or a lock); `ours-mod-ntp` takes the 32-bit `tv_nsec` into account. There is no MIPS target in
   `rust-toolchain.toml`, and cross-building is not automated in the repository.
@@ -179,8 +180,9 @@ cargo build -p ours --release --no-default-features --features direct-outbound,s
 ## Licenses for a binary release
 
 The binary statically includes third-party crates, the Rust standard library and (for `*-linux-musl`)
-musl; their licenses (MIT, BSD, ISC, Apache-2.0 and others) require the texts to accompany the binary. Next to
-the binary, the release archive contains `LICENSE` and `THIRD-PARTY-LICENSES.txt`:
+musl; their licenses (MIT, BSD, ISC, Apache-2.0 and others) require the texts to accompany the binary. The
+release carries `LICENSE` and `THIRD-PARTY-LICENSES-<arch>.txt` next to the binaries, and `dist/install.sh` names
+both when it is done:
 
 ```sh
 python3 dist/third-party-licenses.py --target x86_64-unknown-linux-musl -o THIRD-PARTY-LICENSES.txt \
@@ -188,12 +190,13 @@ python3 dist/third-party-licenses.py --target x86_64-unknown-linux-musl -o THIRD
 ```
 
 Without arguments after `--` the default features are used. The script walks the normal and build dependencies
-of `ours` for the target via `cargo metadata --locked` and writes the project's `NOTICE` and `LICENSES/`, then for every
+of `ours` for the target as `cargo tree --locked` resolves them for this build (`cargo metadata` would add what
+dev-dependencies turn on) and writes the project's `NOTICE` and `LICENSES/`, then for every
 crate: the license expression, the source and the `LICENSE*`/`COPYING*`/`NOTICE*` files from its package, plus the
 nested ones the script's `NESTED` lists (jemalloc's own license, the parts of ring).
 A crate with no license at all is an error (exit code 1). The `musl` CI job builds the file and puts it in the
 artifact next to the binary. GPL-3.0 §6 additionally requires providing the source: the release tag, and for the quinn
-fork — its pinned commit (or `cargo vendor` in the source archive).
+and rustls forks — their pinned commits (or `cargo vendor` in the source archive).
 
 ## Vendored source archives
 
@@ -224,7 +227,8 @@ patterns. RustCrypto is one generation (`x25519-dalek` 3, `ml-kem` 0.3, `rand_co
 QUIC (Hysteria, Hysteria 2, TUIC, VLESS and XHTTP over QUIC, DNS over QUIC) goes through `quinn`
 0.11 from the fork `github.com/janeblower/quinn`: `[patch.crates-io]` in the root `Cargo.toml`, branch
 `ours/0.11.12`, the commit pinned with `rev`. The base is the release commit of quinn-proto 0.11.19 / quinn-udp
-0.5.16 (quinn 0.11.12), with a set of our own commits on top.
+0.5.16 (quinn 0.11.12) with upstream's later, not yet released `0.11.x` commits merged in, and a set of
+our own commits on top. The fork's README says what it changes.
 The fork keeps those upstream package versions. Identify the exact source by the Git revision
 in `Cargo.toml` and `Cargo.lock`. The fork includes Quinn's `LICENSE-MIT` and `LICENSE-APACHE`.
 
@@ -238,15 +242,17 @@ What differs from upstream:
   and up to 64 per pass (was 20) — on veth and virtual NICs every call costs an interrupt on a neighbouring
   core; the endpoint receives up to 8 datagrams (each up to a GRO batch) per call rather than 32 — the receive
   buffer holds on to every page ever written to, and 32 GRO batches held ~3 MiB per
-  endpoint; the search for data in the send buffer starts from the last segment; in-order stream
-  acknowledgements bypass the range set;
+  endpoint;
 - receive windows grow from a smaller initial value within a shared per-endpoint budget
   (`WindowBudget`, `receive_window_budget`);
 - BBR: the gain coefficients and the number of startup rounds are configurable;
 - Chrome mimicry: the number of the first Initial packet (`initial_packet_number`), the packet number
   size in long headers chosen by window (`packet_number_window`), scrambling of the client's Initial CRYPTO
   data (`chaos_protection`), separate Handshake ACKs (`handshake_acks_alone`), packets
-  not coalesced into one datagram (`coalesce_packets`).
+  not coalesced into one datagram (`coalesce_packets`);
+- fixes: a port-only change of an IPv4 peer seen as `::ffff:a.b.c.d` keeps the path's congestion and
+  RTT state, as for plain IPv4; a GSO batch whose first datagram is too small for another packet ends
+  there.
 
 `ours-quic` calls this API directly, so the project does not build without the fork.
 
@@ -256,7 +262,57 @@ Consequences:
   building from git. An offline build needs a prior `cargo fetch` (or `cargo vendor`);
 - quinn security fixes are carried over to the fork by hand: some of the changes touch
   `connection` and `streams`;
-- the fork is rebased on each 0.11.x release.
+- upstream's `0.11.x` is merged into the fork, not rebased onto, so every revision pinned before stays
+  reachable from the branch.
 
 Only `ours-quic` and `ours-quinn-ext` depend on `quinn` (`tests/layers.py`, no exceptions): the modules name its types through `ours-quic`, and the fork's
 own API (`WindowBudget`, the Chrome mimicry) is called by `ours-quic` alone.
+
+
+## The rustls fork
+
+Every rustls connection — TLS over TCP, QUIC, inbounds and outbounds without `utls` — goes through
+`rustls` 0.23.49 from the fork `github.com/janeblower/rustls`: `[patch.crates-io]` in the root
+`Cargo.toml`, branch `ours/0.23.49`, the commit pinned with `rev`. The base is the release tag
+`v/0.23.49`; on top, small commits make a rustls server's handshake look like one of Go's
+`crypto/tls` (1.26), which sing-box and Caddy servers are built on:
+
+- ServerHello, HelloRetryRequest and EncryptedExtensions list their extensions in Go's order
+  (`supported_versions` before `key_share`; ALPN before `server_name`; in TLS 1.2
+  `session_ticket`, `renegotiation_info`, `extended_master_secret`, ALPN, `ec_point_formats`,
+  `server_name`) — only the order of fields in two structures changes;
+- every handshake message goes in a record of its own (rustls put a flight in one record): seen
+  passively, as the number and lengths of the records;
+- a TLS 1.2 server answers the client's `ec_point_formats`, as Go does;
+- with `ignore_client_order = false` the server chooses the cipher suite as Go does: its own
+  order, ChaCha20 first unless the CPU has AES-GCM and the client's first known suite is AES-GCM;
+  and the TLS 1.3 key exchange group: post-quantum first, then one the client sent a share for
+  (rustls 0.23.49 would rather send a HelloRetryRequest for P-384), then its own order;
+- the first TLS 1.3 session ticket has an empty nonce and a TLS 1.2 ticket no lifetime hint;
+- TLS 1.3 tickets over TCP go right after the server's Finished, before the client answers (rustls
+  sent them after the client's Finished); after the client's Finished still if the server asked for
+  a certificate or took early data, and in QUIC. The client's Finished is checked as before;
+- a session is resumed only while its client certificate passes the current verifier at the current
+  time; otherwise the handshake is a full one (rustls takes the certificate from the ticket
+  unchecked).
+
+The rest is set in `modules/system/tls/src/server.rs` without the fork: Go's suite order, one
+session ticket per connection, carrying the session in Go's length with Go's lifetime (no TLS 1.2
+session IDs); QUIC keeps rustls' stored sessions, which its early data needs. `server::tests` of
+`ours-mod-tls` compares our flight message by message, and the number of records in each flight
+(full, resumed, after a HelloRetryRequest, with a client certificate), with a Go 1.26 capture
+(`tests/data/go/capture.go`).
+
+Why a fork: rustls has no settings for these, and the order of extensions is fixed by its code; a
+vendored copy would carry the whole crate in the repository for a diff of about a hundred lines. The
+fork keeps the package version and the `LICENSE-APACHE`, `LICENSE-ISC`, `LICENSE-MIT` files; the API
+is upstream's, so the project builds with crates.io rustls too, only with rustls' own handshake.
+
+Rebasing on a rustls release: `git rebase --onto v/<new> v/0.23.49 ours/0.23.49` into a branch
+`ours/<new>`; the commits touch `msgs/handshake.rs`, `common_state.rs` (`HandshakeFlight::finish`),
+`server/hs.rs`, the tickets in `server/tls12.rs` and `server/tls13.rs`, the record counts in
+`tests/api.rs` and `tests/unbuffered.rs` and the group choices in `tests/api.rs`. Then `cargo test -p rustls --no-default-features
+--features ring,std,tls12,logging` in the fork, `cargo test -p ours-mod-tls --lib server::tests`
+here, and a new `rev` in `Cargo.toml`. `tests/git_advisories.py` checks the fork's version against
+RustSec, which `cargo deny` cannot do for a git source; security releases of rustls are carried over
+by that rebase.

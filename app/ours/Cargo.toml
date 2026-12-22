@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 publish.workspace = true
+# One binary for tests/: each file of its own links the whole graph again.
+autotests = false
 
 [package.metadata.docs.rs]
 targets = ["x86_64-unknown-linux-gnu"]
@@ -170,19 +172,19 @@ transport-xhttp = ["dep:ours-mod-transport-xhttp", "ours-mod-tls/quic", "ours-mo
 
 mux = ["mux-smux", "mux-yamux", "mux-h2", "mux-xray", "mux-brutal", "mux-padding"]
 # The multiplexers of the `mux` block, and its `brutal` and `padding`, one at a time.
-mux-smux = ["dep:ours-mod-mux", "ours-mod-mux/smux", "ours-mod-vless?/mux-smux", "ours-mod-trojan?/mux-smux", "ours-mod-shadowsocks?/mux-smux"]
-mux-yamux = ["dep:ours-mod-mux", "ours-mod-mux/yamux", "ours-mod-vless?/mux-yamux", "ours-mod-trojan?/mux-yamux", "ours-mod-shadowsocks?/mux-yamux"]
-mux-h2 = ["dep:ours-mod-mux", "ours-mod-mux/h2mux", "ours-mod-vless?/mux-h2", "ours-mod-trojan?/mux-h2", "ours-mod-shadowsocks?/mux-h2"]
+mux-smux = ["dep:ours-mod-mux", "ours-mod-mux/smux", "ours-mod-vless?/mux", "ours-mod-trojan?/mux-smux", "ours-mod-shadowsocks?/mux"]
+mux-yamux = ["dep:ours-mod-mux", "ours-mod-mux/yamux", "ours-mod-vless?/mux", "ours-mod-trojan?/mux", "ours-mod-shadowsocks?/mux"]
+mux-h2 = ["dep:ours-mod-mux", "ours-mod-mux/h2mux", "ours-mod-vless?/mux", "ours-mod-trojan?/mux", "ours-mod-shadowsocks?/mux"]
 # The mux.cool client: the `xray` key of a VLESS outbound and `v2ray-plugin` (`mux-cool` is the
 # server of a VLESS inbound).
-mux-xray = ["dep:ours-mod-mux", "ours-mod-mux/cool", "ours-mod-vless?/mux-xray", "ours-mod-trojan?/mux-xray", "ours-mod-shadowsocks?/mux-xray"]
-mux-brutal = ["dep:ours-mod-mux", "ours-mod-mux/brutal", "ours-mod-vless?/mux-brutal", "ours-mod-trojan?/mux-brutal", "ours-mod-shadowsocks?/mux-brutal"]
-mux-padding = ["dep:ours-mod-mux", "ours-mod-mux/padding", "ours-mod-vless?/mux-padding", "ours-mod-trojan?/mux-padding", "ours-mod-shadowsocks?/mux-padding"]
+mux-xray = ["dep:ours-mod-mux", "ours-mod-mux/cool", "ours-mod-vless?/mux-xray", "ours-mod-trojan?/mux", "ours-mod-shadowsocks?/mux"]
+mux-brutal = ["dep:ours-mod-mux", "ours-mod-mux/brutal", "ours-mod-vless?/mux", "ours-mod-trojan?/mux", "ours-mod-shadowsocks?/mux"]
+mux-padding = ["dep:ours-mod-mux", "ours-mod-mux/padding", "ours-mod-vless?/mux", "ours-mod-trojan?/mux", "ours-mod-shadowsocks?/mux"]
 # Shadowsocks `v2ray-plugin`: WebSocket, TLS and mux.cool.
 ss-v2ray-plugin = ["mux-xray", "tls", "transport-ws", "ours-mod-shadowsocks?/v2ray-plugin"]
 vlessenc = ["ours-mod-vless?/vlessenc"]
 
-sniff = ["ours-sniff/all", "ours-mod-dispatch/sniff"]
+sniff = ["ours-sniff/all"]
 sniff-dns = ["ours-sniff/dns"]
 sniff-tls = ["ours-sniff/tls"]
 sniff-http = ["ours-sniff/http"]
@@ -226,3 +228,7 @@ ours-testkit.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"

@@ -3,7 +3,7 @@
 # ours-ktls-sys
 
 `libs/ktls-sys` — крейт workspace с `unsafe`: системные вызовы kernel TLS, которых
-нет в `rustix`.
+нет в `rustix` и `socket2`.
 
 ## Что делает
 
@@ -20,8 +20,10 @@
 
 ## Почему отдельный крейт
 
-В workspace `unsafe` запрещён. Вызовам kTLS он нужен, поэтому они живут в этом маленьком крейте
-со своими `[lints]`; см. [`unsafe`](README.md#unsafe).
+В workspace `unsafe` запрещён. `attach` и `set_keys` он нужен (`setsockopt` со значением, которое не
+`int`), поэтому они живут в этом маленьком крейте со своими `[lints]`; см.
+[`unsafe`](README.md#unsafe). `send_record` и `recv_record` — безопасный код над `sendmsg` из
+`socket2`, `recvmsg` из [`ours-sys`](sys.md) и его `cmsg`.
 
 ## Кто использует
 
@@ -30,7 +32,7 @@
 
 ## Особенности
 
-- Зависимости: `libc` и `rustix` (для `uname`).
+- Зависимости: `libc`, `ours-sys`, `socket2` и `rustix` (для `uname`).
 - Работает только на Linux; когда kTLS недоступен, решение остаться в пользовательском TLS
   принимает `ours-tls13`, а не этот крейт.
 

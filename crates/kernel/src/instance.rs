@@ -267,7 +267,8 @@ impl Instance {
         config: &Config,
         modules: &Modules,
     ) -> Result<(Plan, ConnectionImpact), String> {
-        let built = build(config, modules, Some(self), &self.units, &self.own, false)?;
+        // Checking mode: a preview opens no files a configuration names, as `check` opens none.
+        let built = build(config, modules, Some(self), &self.units, &self.own, true)?;
         let impact = self.dispatcher.preview(&built.routing);
         Ok((built.plan, impact))
     }
@@ -288,16 +289,10 @@ impl Instance {
         let mut built = build(config, modules, Some(self), &self.units, &self.own, false)?;
         // Every failure must leave the routing as it was, so the point where everything has
         // committed is the one place the table may move: it swaps with the routing, below.
-        let fresh_rule_sets = built.fresh_rule_sets();
-        if let Err(error) = start_rule_sets(&fresh_rule_sets, &self.dispatcher, runtime).await {
-            close_rule_sets(&fresh_rule_sets);
-            return Err(error);
-        }
-        if !Arc::ptr_eq(&built.dns, &self.dns)
-            && let Err(error) = built.dns.start()
-        {
-            close_rule_sets(&fresh_rule_sets);
-            return Err(error);
+        let mut fresh_rule_sets = Unrouted(built.fresh_rule_sets());
+        start_rule_sets(&fresh_rule_sets.0, &self.dispatcher, runtime).await?;
+        if !Arc::ptr_eq(&built.dns, &self.dns) {
+            built.dns.start()?;
         }
 
         let kept: HashSet<&ComponentId> = built
@@ -320,9 +315,13 @@ impl Instance {
             .partition(|started| replaced_by(&fresh, started).is_some());
         // An inbound nothing takes over lets go of its address before its successors open; one a
         // successor replaces keeps accepting until the successor has the socket, then stops.
+        // The list follows each step: a reload dropped half way, as a stopping process drops it,
+        // leaves `close` the inbounds that are open, once each.
         for started in closed.iter().rev() {
             started.inbound.close().await;
             runtime.handover().release(&started.id);
+            self.inbounds
+                .retain(|listed| !Arc::ptr_eq(&listed.inbound, &started.inbound));
         }
 
         if let Err((error, closing)) = start_replacing(&fresh, &replaced, &self.dispatcher, runtime)
@@ -338,11 +337,14 @@ impl Instance {
                 }
                 error!("reopen inbounds after a failed reload: {restore}");
             }
-            close_rule_sets(&fresh_rule_sets);
+            self.inbounds.extend(closed);
             return Err(error);
         }
+        self.inbounds.extend(fresh.iter().cloned());
         for started in replaced.iter().rev() {
             started.inbound.close().await;
+            self.inbounds
+                .retain(|listed| !Arc::ptr_eq(&listed.inbound, &started.inbound));
         }
         // The units' parts start once the inbounds opened: a replaced service keeps running until
         // its successor does.
@@ -355,6 +357,7 @@ impl Instance {
             .dns_cell
             .set(Arc::clone(&built.dns), built.default_resolver.clone());
         let (closed, kept) = self.dispatcher.reload(built.routing);
+        fresh_rule_sets.0.clear();
         // The detour table moves with the routing, never before it: a detour must not resolve to
         // an outbound the running configuration does not route to yet, nor to one a failed reload
         // never started.
@@ -386,6 +389,7 @@ impl Instance {
                 .inbounds
                 .iter()
                 .find(|previous| previous.id == started.id)
+                && Arc::ptr_eq(&previous.inbound, &started.inbound)
                 && previous.blocks != *blocks
             {
                 previous.inbound.hot_changed(blocks);
@@ -538,6 +542,11 @@ fn build(
         };
         stages.push(unit.build(&mut build)?);
     }
+    services.insert(Arc::new(ours_api::Dialing {
+        default_mark,
+        dns: Arc::clone(dns_cell),
+        host: Arc::clone(&host),
+    }));
     let cx = Context {
         default_mark,
         dns: dns_cell,
@@ -945,6 +954,11 @@ fn check_outbound_dependencies(graph: &Graph) -> Result<(), String> {
     Ok(())
 }
 
+/// The outbound a build error is about and the error itself, when one outbound failed to build.
+pub fn failed_outbound(error: &str) -> Option<(&str, &str)> {
+    error.strip_prefix("outbound `")?.split_once("`: ")
+}
+
 /// What an inbound's successor must share with it to take its sockets over: the same identity
 /// and type, and listening sockets bound the same, so the sockets it listens on are the sockets
 /// the running one holds.
@@ -1089,6 +1103,15 @@ async fn start_rule_sets(
         result.map_err(|error| format!("rule-set `{tag}`: {error}"))?;
     }
     Ok(())
+}
+
+/// Rule-sets a reload started, closed unless the routing moves to them.
+struct Unrouted(Vec<(String, Arc<dyn RuleSet>)>);
+
+impl Drop for Unrouted {
+    fn drop(&mut self) {
+        close_rule_sets(&self.0);
+    }
 }
 
 fn close_rule_sets(rule_sets: &[(String, Arc<dyn RuleSet>)]) {

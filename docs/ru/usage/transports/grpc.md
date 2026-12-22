@@ -24,8 +24,8 @@ sing-box (HTTP/2-сервер Go), но, как grpc-go, предел не об�
 | `ping_timeout` | длительность | `15s` | Сколько ждать ответа на пинг, прежде чем закрыть сессию |
 | `permit_without_stream` | bool | `false` | Слать пинги и при отсутствии потоков |
 | `session_mode` | строка | `per_shard` | Как клиент раскладывает потоки по HTTP/2-сессиям (расширение ours, см. ниже) |
-| `session_per_shard` | bool | `false` | Устарело: то же, что `session_mode: per_shard` |
-| `share_session` | bool | `false` | Устарело: то же, что `session_mode: shared` |
+| `session_per_shard` | bool | `false` | Устарело: принимается с предупреждением в журнале и ни на что не влияет; используйте `session_mode` |
+| `share_session` | bool | `false` | Устарело: принимается с предупреждением в журнале и ни на что не влияет; используйте `session_mode` |
 | `trusted_proxies` | список адресов и префиксов | loopback | Сервер: от каких пиров `X-Forwarded-For` называет клиента, см. [адрес клиента](README.md#адрес-клиента-за-прокси) |
 
 Значения `session_mode`:
@@ -41,9 +41,6 @@ sing-box (HTTP/2-сервер Go), но, как grpc-go, предел не об�
 
 Каждая сессия работает на одном ядре; см.
 [`runtime.stream_placement`](../config/runtime.md#потоки-http2-сессий).
-
-Устаревшие флаги принимаются с предупреждением в журнале; `session_per_shard` вместе с
-`share_session` или флаг, противоречащий `session_mode`, — ошибка конфигурации.
 
 ## Пример
 

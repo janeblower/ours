@@ -4,9 +4,10 @@
 //! listener reads the original addresses back from the table, and the replies are rewritten back
 //! on their way to the peer. Nothing in the kernel is configured for it.
 
+use ours_api::fnv::Fnv;
 use ours_api::lock;
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::BuildHasherDefault;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -23,6 +24,11 @@ const FRAGMENT: u8 = 44;
 const FRAGMENT_TIME: Duration = Duration::from_secs(30);
 const FRAGMENTS_MAX: usize = 4096;
 const FIRST_PORT: u16 = 1024;
+/// The ports of one protocol.
+const PORTS: u32 = u16::MAX as u32 - FIRST_PORT as u32 + 1;
+/// The ports of one protocol a single source address may hold: a peer walking its source ports
+/// or destinations takes a quarter, and the other peers keep the rest.
+const PORTS_PER_SOURCE: u32 = PORTS / 4;
 /// How long a closed TCP flow keeps its port for the packets still on their way, as in
 /// sing-tun; open ones idle out with the UDP timeout, as there.
 const CLOSING: Duration = Duration::from_secs(10);
@@ -87,40 +93,38 @@ fn tcp_flags(packet: &[u8], parsed: &Parsed) -> u8 {
     }
 }
 
-/// FNV-1a: the table is looked up per packet, and its keys come from the endpoint's own peers.
-#[derive(Default)]
-struct Fnv(u64);
-
-impl Hasher for Fnv {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        let mut hash = if self.0 == 0 {
-            0xcbf2_9ce4_8422_2325
-        } else {
-            self.0
-        };
-        for byte in bytes {
-            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
-        }
-        self.0 = hash;
-    }
-}
-
-type Fast<K, V> = HashMap<K, V, BuildHasherDefault<Fnv>>;
-
 /// The pieces of one datagram: its identification, protocol and ends as it was sent.
 type Datagram = (u32, u8, IpAddr, IpAddr);
 
 #[derive(Default)]
 struct Table {
-    ports: Fast<(u8, u16), Entry>,
-    flows: Fast<(u8, SocketAddr, SocketAddr), u16>,
+    ports: HashMap<(u8, u16), Entry, BuildHasherDefault<Fnv>>,
+    /// Its keys, as those of `held` and `fragments`, are the peer's to pick: hashed without a
+    /// secret, they could be made to collide.
+    flows: HashMap<(u8, SocketAddr, SocketAddr), u16>,
+    /// The ports each protocol has given out, all and by source address.
+    held: HashMap<(u8, Option<IpAddr>), u32>,
     next: u16,
     /// The ends a datagram's first piece was rewritten to, for the pieces after it.
-    fragments: Fast<Datagram, (IpAddr, IpAddr, Instant)>,
+    fragments: HashMap<Datagram, (IpAddr, IpAddr, Instant)>,
+}
+
+impl Table {
+    fn count(&self, protocol: u8, source: Option<IpAddr>) -> u32 {
+        self.held.get(&(protocol, source)).copied().unwrap_or(0)
+    }
+
+    /// Takes back a port `source` held.
+    fn release(&mut self, protocol: u8, source: IpAddr) {
+        for source in [None, Some(source)] {
+            if let Some(count) = self.held.get_mut(&(protocol, source)) {
+                *count -= 1;
+                if *count == 0 {
+                    self.held.remove(&(protocol, source));
+                }
+            }
+        }
+    }
 }
 
 /// The listener of one address family: the endpoint's address and the ports of its sockets.
@@ -411,7 +415,17 @@ impl Nat {
             {
                 return Some(port);
             }
-            table.ports.remove(&(protocol, port));
+            if let Some(entry) = table.ports.remove(&(protocol, port)) {
+                table.release(protocol, entry.flow.source.ip());
+            }
+        }
+        if table.count(protocol, None) >= PORTS
+            || table.count(protocol, Some(flow.source.ip())) >= PORTS_PER_SOURCE
+        {
+            table
+                .flows
+                .remove(&(protocol, flow.source, flow.destination));
+            return None;
         }
         let start = table.next.max(FIRST_PORT);
         let mut candidate = start;
@@ -439,6 +453,9 @@ impl Nat {
         table
             .ports
             .insert((protocol, candidate), Entry::new(flow, now));
+        for source in [None, Some(flow.source.ip())] {
+            *table.held.entry((protocol, source)).or_default() += 1;
+        }
         table
             .flows
             .insert((protocol, flow.source, flow.destination), candidate);
@@ -524,6 +541,7 @@ impl Nat {
             table
                 .flows
                 .remove(&(protocol, flow.source, flow.destination));
+            table.release(protocol, flow.source.ip());
         }
         table
             .fragments
@@ -559,6 +577,47 @@ mod tests {
         let udp = !fold(sum(&packet[20..], pseudo(&source, &destination, UDP, 13)));
         packet[26..28].copy_from_slice(&udp.to_be_bytes());
         packet
+    }
+
+    #[test]
+    fn what_a_peer_picks_is_hashed_with_a_secret() {
+        use std::hash::BuildHasher;
+        let source = IpAddr::from([10, 8, 0, 2]);
+        let end = SocketAddr::new(source, 5000);
+        let hashes = || {
+            let table = Table::default();
+            [
+                table.flows.hasher().hash_one((UDP, end, end)),
+                table.held.hasher().hash_one((UDP, Some(source))),
+                table.fragments.hasher().hash_one((1, UDP, source, source)),
+            ]
+        };
+        let (one, other) = (hashes(), hashes());
+        assert!(one.iter().zip(&other).all(|(one, other)| one != other));
+    }
+
+    /// One source walking its ports takes its share of the table, not all of it, and is refused
+    /// past it without a walk over the table.
+    #[test]
+    fn a_source_holds_no_more_than_its_share_of_ports() {
+        let nat = Nat::new(vec!["10.0.0.1".parse().unwrap()], Duration::from_secs(60));
+        nat.listen(false, 7000, 7001);
+        let now = Instant::now();
+        let mut taken = 0;
+        for index in 0..PORTS_PER_SOURCE + 10 {
+            let (port, host) = ((index % 60000) as u16 + 1, (index / 60000) as u8 + 1);
+            let mut packet = udp4([10, 0, 0, 2], port, [1, 1, 1, host], 53);
+            taken += u32::from(nat.inbound(&mut packet, now));
+        }
+        assert_eq!(taken, PORTS_PER_SOURCE);
+        let mut other = udp4([10, 0, 0, 3], 5555, [1, 1, 1, 1], 53);
+        assert!(nat.inbound(&mut other, now), "another peer found no port");
+        nat.expire(now + Duration::from_secs(61));
+        let mut again = udp4([10, 0, 0, 2], 5555, [1, 1, 1, 1], 53);
+        assert!(
+            nat.inbound(&mut again, now + Duration::from_secs(61)),
+            "expired ports came back"
+        );
     }
 
     /// A peer's decrypted packet, truncated or garbled, is dropped or rewritten within itself.

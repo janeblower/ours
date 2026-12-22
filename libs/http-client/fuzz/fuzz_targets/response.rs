@@ -23,10 +23,10 @@ fuzz_target!(|data: &[u8]| {
         };
         let declared = head
             .header("Content-Length")
-            .and_then(|length| length.parse::<u64>().ok());
+            .and_then(|length| std::str::from_utf8(length).ok()?.parse::<u64>().ok());
         let chunked = head
             .header("Transfer-Encoding")
-            .is_some_and(|coding| coding.eq_ignore_ascii_case("chunked"));
+            .is_some_and(|coding| coding.eq_ignore_ascii_case(b"chunked"));
         let Ok(mut body) = Body::new(reader, &head, max) else {
             return;
         };

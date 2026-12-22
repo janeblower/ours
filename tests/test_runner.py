@@ -42,6 +42,16 @@ print('stderr detail', file=sys.stderr)
         self.assertIn(b"test success ... ok", log)
         self.assertIn(b"stderr detail", log)
 
+    def test_capability_skips_are_counted_and_listed(self):
+        source = """import os
+with open(os.environ['OURS_SKIP_LOG'], 'a') as skips:
+    skips.write('forms::spliced zerocopy\\n')
+print('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s')
+"""
+        output, log = self.run_check(source)
+        self.assertIn("1 skipped for a missing capability", output)
+        self.assertIn(b"skipped: forms::spliced zerocopy", log)
+
     def test_failure_keeps_exit_code_and_bounds_large_diagnostics(self):
         source = """import sys
 print('test broken ... FAILED')
@@ -63,6 +73,11 @@ sys.exit(101)
         output, _ = self.run_check(source, code=7)
         self.assertIn("E2E: 1 passed, 1 failed, 1 skipped", output)
         self.assertIn("FAIL second", output)
+
+    def test_e2e_counts_name_the_checks_passed_on_a_second_try(self):
+        source = "print('  ok   first\\n  ok   udp (second try: sing-box lost the first packet)')"
+        output, _ = self.run_check(source)
+        self.assertIn("E2E: 2 passed (1 on a second try), 0 failed, 0 skipped", output)
 
     def test_verbose_streams_output_and_still_retains_log(self):
         output, log = self.run_check("print('verbose payload')", "--verbose")
@@ -104,11 +119,12 @@ sys.exit(101)
             env["PATH"] = directory + os.pathsep + env["PATH"]
             env["CARGO_TARGET_DIR"] = str(target)
 
-            def prepare():
+            def prepare(recent=False):
                 shutil.rmtree(package, ignore_errors=True)
                 for index in range(10):
                     (package / f"h{index}").mkdir(parents=True)
-                    os.utime(package / f"h{index}", (1000 + index, 1000 + index))
+                    if not recent:
+                        os.utime(package / f"h{index}", (1000 + index, 1000 + index))
                 lock.touch()
 
             def run(disabled):
@@ -125,6 +141,8 @@ sys.exit(101)
                 fcntl.flock(held, fcntl.LOCK_EX)
                 self.assertEqual(run(False), sorted(f"h{i}" for i in range(10)))
             self.assertEqual(run(False), sorted(f"h{i}" for i in range(2, 10)))
+            prepare(recent=True)
+            self.assertEqual(run(False), sorted(f"h{i}" for i in range(10)))
 
     def test_e2e_entrypoint_reports_setup_failure_without_docker(self):
         with tempfile.TemporaryDirectory() as directory:

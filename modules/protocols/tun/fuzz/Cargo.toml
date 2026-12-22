@@ -1,0 +1,23 @@
+[package]
+name = "ours-tun-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ours-mod-tun = { path = "..", features = ["fuzzing"] }
+tokio = { version = "1", features = ["rt", "net"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "packets"
+path = "fuzz_targets/packets.rs"
+test = false
+doc = false
+bench = false

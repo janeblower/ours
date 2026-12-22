@@ -771,10 +771,13 @@ async fn utls_firefox_inflates_a_zstd_certificate() {
     static ZSTD: Zstd = Zstd(std::sync::atomic::AtomicUsize::new(0));
     let chain = vec![CertificateDer::from_pem_slice(text("server.pem").as_bytes()).unwrap()];
     let key = PrivateKeyDer::from_pem_slice(text("server.key").as_bytes()).unwrap();
-    let mut config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .unwrap();
+    let mut config =
+        rustls::ServerConfig::builder_with_provider(Arc::new(ours_tls13::ring_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .unwrap();
     config.cert_compressors = vec![&ZSTD];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let client = Client::new(&utls_options("firefox", "example.com"), "", &store(None)).unwrap();
@@ -1016,4 +1019,88 @@ async fn fragment_with_disabled_sni_preserves_identity_check() {
                 .is_err()
         );
     }
+}
+
+/// QUIC clients take Go's hello, as quic-go's do, unless the options name curves or cipher
+/// suites of their own, which rustls' hello shows.
+#[test]
+fn a_quic_client_takes_go_s_hello_unless_the_options_shape_it() {
+    let client = Client::new(&client_options("example.com"), "", &store(None)).unwrap();
+    let (config, sni, _) = client.quic_go(&["h3"]).unwrap().expect("Go's hello");
+    assert!(sni);
+    assert_eq!(config.alpn, [b"h3".to_vec()]);
+    for options in [
+        OutboundTLSOptions {
+            cipher_suites: Listable(vec!["TLS_AES_128_GCM_SHA256".to_string()]),
+            ..client_options("example.com")
+        },
+        OutboundTLSOptions {
+            curve_preferences: Listable(vec![ours_tls_options::CurvePreference::X25519]),
+            ..client_options("example.com")
+        },
+    ] {
+        let client = Client::new(&options, "", &store(None)).unwrap();
+        assert!(client.quic_go(&["h3"]).unwrap().is_none());
+    }
+}
+
+/// Whether the server took the client's next connection as a resumed one.
+async fn resumes(client: &Client, server: &Server) -> std::io::Result<bool> {
+    let (near, far) = tokio::io::duplex(64 * 1024);
+    let serving = async {
+        let mut stream = server.accept(far).await?;
+        let mut buf = [0u8; 5];
+        stream.read_exact(&mut buf).await?;
+        stream.write_all(&buf).await?;
+        stream.flush().await?;
+        let ours_mod_tls::ServerStream::Rustls(stream) = &stream else {
+            panic!("a REALITY server");
+        };
+        Ok::<_, std::io::Error>(stream.get_ref().1.handshake_kind())
+    };
+    let connecting = async {
+        let mut stream = client.connect(near).await?;
+        stream.write_all(b"hello").await?;
+        stream.flush().await?;
+        let mut buf = [0u8; 5];
+        stream.read_exact(&mut buf).await?;
+        Ok::<_, std::io::Error>(())
+    };
+    let (served, connected) = tokio::join!(serving, connecting);
+    connected?;
+    Ok(served? == Some(rustls::HandshakeKind::Resumed))
+}
+
+/// As a browser, the client resumes with a ticket the server gave, a ticket once.
+#[tokio::test]
+async fn utls_resumes_with_the_server_s_ticket() {
+    let mut options = server_options();
+    options.alpn = Listable(vec!["h2".to_string()]);
+    let server = Server::new(&options).unwrap();
+    for fingerprint in FINGERPRINTS {
+        let options = utls_options(fingerprint, "example.com");
+        let client = Client::new(&options, "", &store(None)).unwrap();
+        let mut kinds = Vec::new();
+        for _ in 0..4 {
+            kinds.push(
+                resumes(&client, &server)
+                    .await
+                    .unwrap_or_else(|error| panic!("{fingerprint}: {error}")),
+            );
+        }
+        // uTLS's Firefox, which `random` may be, offers no psk_key_exchange_modes, so no server
+        // resumes it.
+        let resumed =
+            !ours_mod_tls::browser(&options).is_some_and(|agent| agent.contains("Firefox"));
+        assert_eq!(kinds, [false, resumed, resumed, resumed], "{fingerprint}");
+    }
+    let mut retrying = server_options();
+    retrying.curve_preferences = Listable(vec![ours_tls_options::CurvePreference::P384]);
+    let server = Server::new(&retrying).unwrap();
+    let client = Client::new(&utls_options("chrome", "example.com"), "", &store(None)).unwrap();
+    assert!(!resumes(&client, &server).await.unwrap());
+    assert!(
+        resumes(&client, &server).await.unwrap(),
+        "resumed after a HelloRetryRequest"
+    );
 }

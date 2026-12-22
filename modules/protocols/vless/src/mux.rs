@@ -19,14 +19,11 @@ use tokio::task::JoinSet;
 use crate::conn::VlessStream;
 use crate::protocol::address_error;
 
-const NEW: u8 = 1;
-const KEEP: u8 = 2;
-const END: u8 = 3;
-const KEEP_ALIVE: u8 = 4;
-const DATA: u8 = 1;
-const ERROR: u8 = 2;
-const TCP: u8 = 1;
-const UDP: u8 = 2;
+use ours_wire::cool::{
+    NETWORK_TCP as TCP, NETWORK_UDP as UDP, OPTION_DATA as DATA, OPTION_ERROR as ERROR,
+    STATUS_END as END, STATUS_KEEP as KEEP, STATUS_KEEP_ALIVE as KEEP_ALIVE, STATUS_NEW as NEW,
+};
+
 const QUEUE: usize = 64;
 const MAX_SESSIONS: usize = 1024;
 const UDP_FLOW_BYTES: usize = 256 * 1024;
@@ -80,7 +77,16 @@ struct MuxPacket {
 impl Drop for MuxPacket {
     fn drop(&mut self) {
         if !self.remote_closed.swap(true, Ordering::AcqRel) {
-            let _ = self.output.try_send(frame(self.id, END, 0, None, None));
+            let end = frame(self.id, END, 0, None, None);
+            // A full queue must not lose the END: the client would keep the session open.
+            if let Err(mpsc::error::TrySendError::Full(end)) = self.output.try_send(end)
+                && tokio::runtime::Handle::try_current().is_ok()
+            {
+                let output = self.output.clone();
+                ours_api::task::spawn(async move {
+                    let _ = output.send(end).await;
+                });
+            }
         }
     }
 }
@@ -252,13 +258,16 @@ pub async fn serve(
                     if network == TCP {
                         let (routed, bridge) = tokio::io::duplex(64 * 1024);
                         dispatcher.route_stream(Stream::Boxed(Box::new(routed)), metadata);
-                        tasks.spawn(ours_api::task::boxed(bridge_tcp(
-                            id,
-                            bridge,
-                            incoming,
-                            output.clone(),
-                            Arc::clone(&closed),
-                        )));
+                        ours_api::task::spawn_in(
+                            &mut tasks,
+                            ours_api::panic::isolate(bridge_tcp(
+                                id,
+                                bridge,
+                                incoming,
+                                output.clone(),
+                                Arc::clone(&closed),
+                            )),
+                        );
                     } else {
                         dispatcher.route_packet(
                             Box::new(MuxPacket {
@@ -353,4 +362,28 @@ pub async fn serve(
     tasks.abort_all();
     writer_task.abort();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_end_of_a_session_waits_for_room_in_a_full_queue() {
+        let (output, mut written) = mpsc::channel(1);
+        output.try_send(b"data".to_vec()).unwrap();
+        let (_input, receiving) = mpsc::channel(1);
+        drop(MuxPacket {
+            id: 7,
+            input: receiving,
+            output,
+            remote_closed: Arc::new(AtomicBool::new(false)),
+        });
+        assert_eq!(written.recv().await.unwrap(), b"data");
+        assert_eq!(
+            written.recv().await.unwrap(),
+            frame(7, END, 0, None, None),
+            "the END after the queued frame"
+        );
+    }
 }

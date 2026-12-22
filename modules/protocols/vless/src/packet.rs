@@ -9,13 +9,15 @@ use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
+use ours_api::stream::PacketInput;
 use ours_api::{Destination, PacketConn};
 use ours_bufpool::{Buf, packet_buf};
 use ours_wire::addr::Variant;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+use ours_proto::cool::Frame;
 
 use crate::conn::VlessStream;
-use crate::protocol::address_error;
 
 use ours_wire::cool::{
     NETWORK_TCP, NETWORK_UDP, OPTION_DATA, OPTION_ERROR, STATUS_END, STATUS_KEEP,
@@ -24,10 +26,9 @@ use ours_wire::cool::{
 
 /// Queued up to this, packets wait for a flush to go out together.
 const BATCH: usize = 64 * 1024;
-/// Queued beyond this, sending waits; a packet that does not fit even so is dropped.
+/// Held beyond this, sending waits; a packet that does not fit even so is dropped.
 const QUEUE_SOFT: usize = 256 * 1024;
 const QUEUE_HARD: usize = 1024 * 1024;
-const READ_CHUNK: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
@@ -50,9 +51,7 @@ pub struct PacketStream<S = VlessStream> {
     new_sent: bool,
     out: Vec<u8>,
     out_at: usize,
-    input: Vec<u8>,
-    input_at: usize,
-    closed: bool,
+    input: PacketInput,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> PacketStream<S> {
@@ -65,9 +64,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> PacketStream<S> {
             new_sent: false,
             out: Vec::new(),
             out_at: 0,
-            input: Vec::new(),
-            input_at: 0,
-            closed: false,
+            input: PacketInput::default(),
         }
     }
 
@@ -77,11 +74,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> PacketStream<S> {
         std::future::poll_fn(|cx| {
             loop {
                 if self.encoding == Encoding::PacketAddr {
-                    if let Some((_, destination)) = self.parse()? {
-                        self.input_at = 0;
+                    if let Some(packet) = self.whole() {
+                        let (destination, _) = packet_address(packet)?;
                         return Poll::Ready(Ok(destination));
                     }
-                    ready!(self.poll_fill(cx))?;
+                    ready!(self.input.poll_fill(&mut self.stream, cx))?;
                     continue;
                 }
                 if self.session.is_some() {
@@ -90,77 +87,45 @@ impl<S: AsyncRead + AsyncWrite + Unpin> PacketStream<S> {
                 if self.peek_new_frame()? {
                     continue;
                 }
-                ready!(self.poll_fill(cx))?;
+                ready!(self.input.poll_fill(&mut self.stream, cx))?;
             }
         })
         .await
     }
 
     fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.out_at < self.out.len() {
-            let written =
-                ready!(Pin::new(&mut self.stream).poll_write(cx, &self.out[self.out_at..]))?;
-            if written == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.out_at += written;
-        }
-        self.out.clear();
-        self.out_at = 0;
+        ready!(ours_api::stream::poll_drain_queue(
+            &mut self.stream,
+            cx,
+            &mut self.out,
+            &mut self.out_at
+        ))?;
         Pin::new(&mut self.stream).poll_flush(cx)
     }
 
-    /// Reads more into the input; an error at the end of the stream.
-    fn poll_fill(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.input_at > 0 {
-            self.input.drain(..self.input_at);
-            self.input_at = 0;
-        }
-        let have = self.input.len();
-        self.input.resize(have + READ_CHUNK, 0);
-        let mut read = ReadBuf::new(&mut self.input[have..]);
-        let polled = Pin::new(&mut self.stream).poll_read(cx, &mut read);
-        let n = read.filled().len();
-        self.input.truncate(have + n);
-        ready!(polled)?;
-        if n == 0 {
-            self.closed = true;
-            return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
-        }
-        Poll::Ready(Ok(()))
-    }
-
-    fn unread(&self) -> &[u8] {
-        &self.input[self.input_at..]
+    /// What the next whole packet carries after its length.
+    fn whole(&self) -> Option<&[u8]> {
+        let (length, rest) = self.input.unread().split_first_chunk()?;
+        rest.get(..usize::from(u16::from_be_bytes(*length)))
     }
 
     fn parse(&mut self) -> io::Result<Option<(Buf, Destination)>> {
         match self.encoding {
             Encoding::Plain => {
-                let data = self.unread();
-                if data.len() < 2 {
-                    return Ok(None);
-                }
-                let length = usize::from(u16::from_be_bytes([data[0], data[1]]));
-                let Some(payload) = data.get(2..2 + length) else {
+                let Some(payload) = self.whole() else {
                     return Ok(None);
                 };
-                let packet = to_buf(payload);
-                self.input_at += 2 + length;
+                let (packet, used) = (to_buf(payload), 2 + payload.len());
+                self.input.consume(used);
                 Ok(Some((packet, self.destination.clone())))
             }
             Encoding::PacketAddr => {
-                let data = self.unread();
-                if data.len() < 2 {
-                    return Ok(None);
-                }
-                let length = usize::from(u16::from_be_bytes([data[0], data[1]]));
-                let Some(payload) = data.get(2..2 + length) else {
+                let Some(payload) = self.whole() else {
                     return Ok(None);
                 };
                 let (address, header) = packet_address(payload)?;
-                let packet = to_buf(&payload[header..]);
-                self.input_at += 2 + length;
+                let (packet, used) = (to_buf(&payload[header..]), 2 + payload.len());
+                self.input.consume(used);
                 Ok(Some((packet, address)))
             }
             Encoding::XudpClient => self.parse_from_server(),
@@ -171,7 +136,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> PacketStream<S> {
     /// A frame from an XUDP server, as `XUDPConn.ReadPacket` reads it.
     fn parse_from_server(&mut self) -> io::Result<Option<(Buf, Destination)>> {
         loop {
-            let data = self.unread();
+            let data = self.input.unread();
             let Some(frame) = Frame::parse(data)? else {
                 return Ok(None);
             };
@@ -195,7 +160,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> PacketStream<S> {
                 STATUS_END => return Err(io::ErrorKind::UnexpectedEof.into()),
                 status => return Err(invalid(&format!("unexpected frame: {status}"))),
             };
-            self.input_at += frame.len;
+            self.input.consume(frame.len);
             if packet.is_some() {
                 return Ok(packet);
             }
@@ -205,12 +170,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> PacketStream<S> {
     /// Takes in the client's New frame if it is next, leaving its packet in place; tells
     /// whether it did.
     fn peek_new_frame(&mut self) -> io::Result<bool> {
-        let data = self.unread();
+        let data = self.input.unread();
         let Some(frame) = Frame::parse(data)? else {
             return Ok(false);
         };
         if frame.status == STATUS_KEEP_ALIVE {
-            self.input_at += frame.len;
+            self.input.consume(frame.len);
             return Ok(true);
         }
         if frame.status != STATUS_NEW {
@@ -244,7 +209,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> PacketStream<S> {
     /// A frame from an XUDP client, as the server session of `mux.go` reads it.
     fn parse_from_client(&mut self) -> io::Result<Option<(Buf, Destination)>> {
         loop {
-            let data = self.unread();
+            let data = self.input.unread();
             let Some(frame) = Frame::parse(data)? else {
                 return Ok(None);
             };
@@ -260,7 +225,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> PacketStream<S> {
                 STATUS_END | STATUS_KEEP_ALIVE => false,
                 status => return Err(invalid(&format!("bad session status: {status}"))),
             };
-            let data = self.unread();
+            let data = self.input.unread();
             let destination = frame
                 .destination()
                 .unwrap_or_else(|| self.destination.clone());
@@ -268,7 +233,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> PacketStream<S> {
                 .payload(data)
                 .filter(|_| keep)
                 .map(|payload| (to_buf(payload), destination));
-            self.input_at += frame.len;
+            self.input.consume(frame.len);
             if packet.is_some() {
                 return Ok(packet);
             }
@@ -347,50 +312,6 @@ fn packet_address(data: &[u8]) -> io::Result<(Destination, usize)> {
     ))
 }
 
-/// A mux.cool frame, owning its address so the session can change while it is handled.
-struct Frame {
-    session: u16,
-    status: u8,
-    option: u8,
-    open: Option<(u8, Destination)>,
-    data: Option<std::ops::Range<usize>>,
-    /// The whole frame.
-    len: usize,
-}
-
-impl Frame {
-    fn parse(data: &[u8]) -> io::Result<Option<Frame>> {
-        let frame = match ours_wire::cool::Frame::parse(data) {
-            Ok(Some(frame)) => frame,
-            Ok(None) => return Ok(None),
-            Err(ours_wire::cool::Error::Address(error)) => {
-                return Err(invalid(&address_error(error)));
-            }
-            Err(error) => return Err(invalid(&error.to_string())),
-        };
-        Ok(Some(Frame {
-            session: frame.session,
-            status: frame.status,
-            option: frame.option,
-            open: frame
-                .open
-                .map(|(network, address)| (network, Destination::from(address))),
-            data: frame.data,
-            len: frame.len,
-        }))
-    }
-
-    fn destination(&self) -> Option<Destination> {
-        self.open
-            .as_ref()
-            .map(|(_, destination)| destination.clone())
-    }
-
-    fn payload<'a>(&self, data: &'a [u8]) -> Option<&'a [u8]> {
-        self.data.clone().map(|range| &data[range])
-    }
-}
-
 fn to_buf(payload: &[u8]) -> Buf {
     let mut packet = packet_buf(payload.len());
     packet
@@ -414,10 +335,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> PacketConn for PacketStream<S> {
             if let Some(packet) = self.parse()? {
                 return Poll::Ready(Ok(packet));
             }
-            if self.closed {
-                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
-            }
-            ready!(self.poll_fill(cx))?;
+            ready!(self.input.poll_fill(&mut self.stream, cx))?;
         }
     }
 
@@ -427,7 +345,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> PacketConn for PacketStream<S> {
         {
             return Poll::Ready(Err(error));
         }
-        if self.out.len() - self.out_at < QUEUE_SOFT {
+        if self.out.len() < QUEUE_SOFT {
             Poll::Ready(Ok(()))
         } else {
             Poll::Pending
@@ -452,9 +370,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> PacketConn for PacketStream<S> {
                 return Err(invalid("packetaddr: packet too large"));
             }
         }
-        if packet.len() > usize::from(u16::MAX)
-            || self.out.len() - self.out_at + packet.len() > QUEUE_HARD
-        {
+        if packet.len() > usize::from(u16::MAX) || self.out.len() + packet.len() > QUEUE_HARD {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         self.encode(&packet, destination)
@@ -494,7 +410,7 @@ mod tests {
         for (encoding, bytes) in cases {
             ours_testkit::hostile_inputs(&bytes, |bytes| {
                 let mut reader = stream(encoding, "1.1.1.1:53");
-                reader.input = bytes.to_vec();
+                reader.input = PacketInput::new(bytes.to_vec());
                 if matches!(reader.encoding, Encoding::XudpServer)
                     && !matches!(reader.peek_new_frame(), Ok(true))
                 {
@@ -527,6 +443,45 @@ mod tests {
         Destination::Socket(addr.parse().unwrap())
     }
 
+    #[tokio::test]
+    async fn a_saturated_stream_lets_go_of_what_it_sent() {
+        let (near, mut far) = tokio::io::duplex(8 * 1024);
+        let to = socket("1.1.1.1:53");
+        let mut conn = PacketStream::new(near, Encoding::Plain, to.clone());
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut wire = [0; 8 * 1024];
+        for round in 0..512 {
+            while conn.poll_send_ready(&mut cx).is_ready() {
+                conn.send(to_buf(&[7; 1024]), &to).unwrap();
+            }
+            let held = conn.out.capacity();
+            assert!(held <= QUEUE_HARD, "{held} bytes held in round {round}");
+            tokio::io::AsyncReadExt::read_exact(&mut far, &mut wire)
+                .await
+                .unwrap();
+            // Each round has the task's whole budget, or the pipe stops taking the packets.
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_idle_stream_gives_its_read_buffer_back() {
+        let (near, mut far) = tokio::io::duplex(64);
+        let mut conn = PacketStream::new(near, Encoding::Plain, socket("1.1.1.1:53"));
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        tokio::io::AsyncWriteExt::write_all(&mut far, b"\0\x02hi")
+            .await
+            .unwrap();
+        let Poll::Ready(Ok((packet, _))) = conn.poll_recv(&mut cx) else {
+            panic!("no packet")
+        };
+        assert_eq!(&packet[..], b"hi");
+        assert!(conn.poll_recv(&mut cx).is_pending());
+        // This thread's cache of vectors has no other source.
+        let returned = ours_bufpool::take_vec(1).capacity();
+        assert!(returned >= 64 * 1024, "{returned} bytes given back");
+    }
+
     #[test]
     fn xudp_frames_as_sing_vmess() {
         let mut client = stream(Encoding::XudpClient, "1.1.1.1:53");
@@ -557,7 +512,7 @@ mod tests {
         assert_eq!(client.out[18 + 4], STATUS_KEEP);
 
         let mut server = stream(Encoding::XudpServer, "0.0.0.0:0");
-        server.input = std::mem::take(&mut client.out);
+        server.input = PacketInput::new(std::mem::take(&mut client.out));
         assert!(server.peek_new_frame().unwrap());
         assert_eq!(server.destination, socket("1.1.1.1:53"));
         let (packet, to) = server.parse().unwrap().unwrap();
@@ -566,7 +521,7 @@ mod tests {
         assert_eq!((&packet[..], to), (&b"c"[..], socket("8.8.8.8:53")));
 
         server.encode(b"reply", &socket("8.8.8.8:53")).unwrap();
-        client.input = std::mem::take(&mut server.out);
+        client.input = PacketInput::new(std::mem::take(&mut server.out));
         let (packet, from) = client.parse().unwrap().unwrap();
         assert_eq!((&packet[..], from), (&b"reply"[..], socket("8.8.8.8:53")));
     }
@@ -574,12 +529,10 @@ mod tests {
     #[test]
     fn keepalive_before_first_xudp_session_is_skipped() {
         let mut server = stream(Encoding::XudpServer, "0.0.0.0:0");
-        server
-            .input
-            .extend_from_slice(&[0, 4, 0, 0, STATUS_KEEP_ALIVE, 0]);
         let mut client = stream(Encoding::XudpClient, "1.1.1.1:53");
         client.encode(b"a", &socket("1.1.1.1:53")).unwrap();
-        server.input.extend_from_slice(&client.out);
+        let keepalive = [0, 4, 0, 0, STATUS_KEEP_ALIVE, 0];
+        server.input = PacketInput::new([&keepalive[..], &client.out].concat());
         assert!(server.peek_new_frame().unwrap());
         assert!(server.session.is_none());
         assert!(server.peek_new_frame().unwrap());
@@ -595,7 +548,7 @@ mod tests {
         let mut client = stream(Encoding::Plain, "1.1.1.1:53");
         client.encode(b"abc", &socket("1.1.1.1:53")).unwrap();
         assert_eq!(client.out, [0, 3, b'a', b'b', b'c']);
-        client.input = std::mem::take(&mut client.out);
+        client.input = PacketInput::new(std::mem::take(&mut client.out));
         let (packet, from) = client.parse().unwrap().unwrap();
         assert_eq!((&packet[..], from), (&b"abc"[..], socket("1.1.1.1:53")));
         assert!(client.parse().unwrap().is_none());
@@ -607,18 +560,16 @@ mod tests {
         let address = socket("1.2.3.4:53");
         conn.encode(b"abc", &address).unwrap();
         assert_eq!(conn.out, [0, 10, 1, 1, 2, 3, 4, 0, 53, b'a', b'b', b'c']);
-        for byte in std::mem::take(&mut conn.out) {
-            conn.input.push(byte);
-            if conn.input.len() < 12 {
-                assert!(conn.parse().unwrap().is_none());
-            }
+        let wire = std::mem::take(&mut conn.out);
+        for cut in 0..wire.len() {
+            conn.input = PacketInput::new(wire[..cut].to_vec());
+            assert!(conn.parse().unwrap().is_none(), "{cut} bytes");
         }
+        conn.input = PacketInput::new(wire);
         let (packet, destination) = conn.parse().unwrap().unwrap();
         assert_eq!((&packet[..], destination), (&b"abc"[..], address));
-        conn.input.clear();
-        conn.input_at = 0;
         conn.encode(b"v6", &socket("[2001:db8::1]:443")).unwrap();
-        conn.input = std::mem::take(&mut conn.out);
+        conn.input = PacketInput::new(std::mem::take(&mut conn.out));
         let (packet, destination) = conn.parse().unwrap().unwrap();
         assert_eq!(
             (&packet[..], destination),

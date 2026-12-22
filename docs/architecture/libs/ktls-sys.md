@@ -3,7 +3,7 @@ English | [Русский](../../ru/architecture/libs/ktls-sys.md)
 # ours-ktls-sys
 
 `libs/ktls-sys` — a workspace crate with `unsafe`: kernel TLS system calls that
-are not in `rustix`.
+are not in `rustix` or `socket2`.
 
 ## What it does
 
@@ -20,8 +20,10 @@ Everything else (splice, reading records before the handover) is done by [`ours-
 
 ## Why a separate crate
 
-The workspace forbids `unsafe`. The kTLS calls need it, so they live in this small crate with its
-own `[lints]`; see [`unsafe`](README.md#unsafe).
+The workspace forbids `unsafe`. `attach` and `set_keys` need it (`setsockopt` with a value that is
+not an `int`), so they live in this small crate with its own `[lints]`; see
+[`unsafe`](README.md#unsafe). `send_record` and `recv_record` are safe code over `socket2`'s
+`sendmsg`, [`ours-sys`](sys.md)'s `recvmsg` and its `cmsg`.
 
 ## Who uses it
 
@@ -30,7 +32,7 @@ own `[lints]`; see [`unsafe`](README.md#unsafe).
 
 ## Specifics
 
-- Dependencies: `libc` and `rustix` (for `uname`).
+- Dependencies: `libc`, `ours-sys`, `socket2` and `rustix` (for `uname`).
 - Works only on Linux; when kTLS is unavailable, the decision to stay in userspace TLS
   is made by `ours-tls13`, not by this crate.
 

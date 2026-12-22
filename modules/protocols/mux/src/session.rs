@@ -111,7 +111,10 @@ fn not_built(protocol: Protocol) -> io::Error {
 
 impl AnySession {
     /// Starts a client session of `protocol` over `conn`.
-    #[cfg_attr(not(any(feature = "smux", feature = "yamux")), allow(unused_variables))]
+    #[cfg_attr(
+        not(any(feature = "smux", feature = "yamux")),
+        allow(unused_variables, reason = "only smux and yamux take settings")
+    )]
     pub fn client(
         protocol: Protocol,
         conn: ours_api::Stream,
@@ -141,7 +144,10 @@ impl AnySession {
     /// Starts a server session of `protocol` over `conn`.
     #[cfg_attr(
         not(any(feature = "smux", feature = "yamux", feature = "h2mux")),
-        allow(unused_variables)
+        allow(
+            unused_variables,
+            reason = "only the arms of the multiplexers use them"
+        )
     )]
     pub fn server(
         protocol: Protocol,
@@ -185,11 +191,25 @@ impl AnySession {
     }
 
     /// Opens a stream; the caller writes its request.
+    #[cfg_attr(
+        not(any(feature = "smux", feature = "yamux", feature = "h2mux")),
+        expect(
+            clippy::unused_async,
+            reason = "a session exists only with a multiplexer"
+        )
+    )]
     pub async fn open(&self) -> io::Result<Box<dyn Splice>> {
         each_session!(self, session => Ok(Box::new(session.open().await?)))
     }
 
     /// Waits for the next stream the peer opens; the caller reads its request.
+    #[cfg_attr(
+        not(any(feature = "smux", feature = "yamux", feature = "h2mux")),
+        expect(
+            clippy::unused_async,
+            reason = "a session exists only with a multiplexer"
+        )
+    )]
     pub async fn accept(&self) -> io::Result<Box<dyn Splice>> {
         each_session!(self, session => Ok(Box::new(session.accept().await?)))
     }
@@ -203,16 +223,7 @@ impl AnySession {
     }
 
     pub fn can_take_new_request(&self) -> bool {
-        match self {
-            #[cfg(feature = "smux")]
-            AnySession::Smux(session) => session.can_take_new_request(),
-            #[cfg(feature = "yamux")]
-            AnySession::Yamux(session) => session.can_take_new_request(),
-            #[cfg(feature = "h2mux")]
-            AnySession::H2Mux(session) => !session.is_closed(),
-            #[cfg(not(any(feature = "smux", feature = "yamux", feature = "h2mux")))]
-            _ => match *self {},
-        }
+        each_session!(self, session => session.can_take_new_request())
     }
 
     pub fn close(&self) {
@@ -395,11 +406,11 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ClientStream<S> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        ready!(flush_pending(
+        ready!(ours_api::stream::poll_drain(
             &mut this.inner,
+            cx,
             &mut this.pending,
-            &mut this.pending_written,
-            cx
+            &mut this.pending_written
         ))?;
         if this.request_written {
             return Pin::new(&mut this.inner).poll_write(cx, buf);
@@ -408,25 +419,15 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ClientStream<S> {
             Ok(request) => request,
             Err(error) => return Poll::Ready(Err(error)),
         };
-        let mut framed = Vec::with_capacity(request.len() + buf.len());
-        framed.extend_from_slice(&request);
-        framed.extend_from_slice(buf);
         this.request_written = true;
-        match Pin::new(&mut this.inner).poll_write(cx, &framed) {
-            // Whatever the connection did not take stays queued, request included, so the
-            // caller's bytes are all owned by the stream and `write_all` must not resend them.
-            Poll::Ready(Ok(written)) => {
-                this.pending = framed.split_off(written.min(framed.len()));
-                this.pending_written = 0;
-                Poll::Ready(Ok(buf.len()))
-            }
-            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
-            Poll::Pending => {
-                this.pending = framed;
-                this.pending_written = 0;
-                Poll::Ready(Ok(buf.len()))
-            }
-        }
+        poll_write_framed(
+            &mut this.inner,
+            cx,
+            &mut this.pending,
+            &mut this.pending_written,
+            &request,
+            buf,
+        )
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -437,22 +438,28 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ClientStream<S> {
             this.pending_written = 0;
             this.request_written = true;
         }
-        ready!(flush_pending(
+        ready!(ours_api::stream::poll_drain(
             &mut this.inner,
+            cx,
             &mut this.pending,
-            &mut this.pending_written,
-            cx
+            &mut this.pending_written
         ))?;
         Pin::new(&mut this.inner).poll_flush(cx)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        ready!(flush_pending(
+        // A client that closes without a write still owes the server its request.
+        if !this.request_written {
+            this.pending = this.request(this.network)?;
+            this.pending_written = 0;
+            this.request_written = true;
+        }
+        ready!(ours_api::stream::poll_drain(
             &mut this.inner,
+            cx,
             &mut this.pending,
-            &mut this.pending_written,
-            cx
+            &mut this.pending_written
         ))?;
         Pin::new(&mut this.inner).poll_shutdown(cx)
     }
@@ -492,25 +499,26 @@ impl<S: Splice> Splice for ClientStream<S> {
     }
 }
 
-/// Writes the frame `pending` still holds past `written`; `Pending` when the connection takes
-/// no more for now.
-fn flush_pending<W: AsyncWrite + Unpin>(
+/// Writes `head` and `buf` as one frame. Whatever the connection does not take stays queued in
+/// `pending`, head included, so all of `buf` is the stream's and `write_all` must not resend it.
+fn poll_write_framed<W: AsyncWrite + Unpin>(
     inner: &mut W,
-    pending: &mut Vec<u8>,
-    written: &mut usize,
     cx: &mut Context<'_>,
-) -> Poll<io::Result<()>> {
-    while *written < pending.len() {
-        match Pin::new(&mut *inner).poll_write(cx, &pending[*written..]) {
-            Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
-            Poll::Ready(Ok(count)) => *written += count,
-            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-            Poll::Pending => return Poll::Pending,
-        }
-    }
-    pending.clear();
-    *written = 0;
-    Poll::Ready(Ok(()))
+    pending: &mut Vec<u8>,
+    pending_written: &mut usize,
+    head: &[u8],
+    buf: &[u8],
+) -> Poll<io::Result<usize>> {
+    let mut framed = [head, buf].concat();
+    let written = match Pin::new(inner).poll_write(cx, &framed) {
+        Poll::Ready(Ok(written)) => written.min(framed.len()),
+        Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+        Poll::Pending => 0,
+    };
+    framed.drain(..written);
+    *pending = framed;
+    *pending_written = 0;
+    Poll::Ready(Ok(buf.len()))
 }
 
 /// A server stream: the request comes first, then the answer goes with the first data.
@@ -605,54 +613,44 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ServerStream<S> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        ready!(flush_pending(
+        ready!(ours_api::stream::poll_drain(
             &mut this.inner,
+            cx,
             &mut this.pending,
-            &mut this.pending_written,
-            cx
+            &mut this.pending_written
         ))?;
         if this.response_written {
             return Pin::new(&mut this.inner).poll_write(cx, buf);
         }
-        let mut framed = Vec::with_capacity(1 + buf.len());
-        framed.push(0);
-        framed.extend_from_slice(buf);
         this.response_written = true;
-        match Pin::new(&mut this.inner).poll_write(cx, &framed) {
-            // The status byte and the caller's data are queued together, so all of the data is
-            // taken even when the connection stops inside the frame.
-            Poll::Ready(Ok(written)) => {
-                this.pending = framed.split_off(written.min(framed.len()));
-                this.pending_written = 0;
-                Poll::Ready(Ok(buf.len()))
-            }
-            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
-            Poll::Pending => {
-                this.pending = framed;
-                this.pending_written = 0;
-                Poll::Ready(Ok(buf.len()))
-            }
-        }
+        poll_write_framed(
+            &mut this.inner,
+            cx,
+            &mut this.pending,
+            &mut this.pending_written,
+            &[0],
+            buf,
+        )
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        ready!(flush_pending(
+        ready!(ours_api::stream::poll_drain(
             &mut this.inner,
+            cx,
             &mut this.pending,
-            &mut this.pending_written,
-            cx
+            &mut this.pending_written
         ))?;
         Pin::new(&mut this.inner).poll_flush(cx)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        ready!(flush_pending(
+        ready!(ours_api::stream::poll_drain(
             &mut this.inner,
+            cx,
             &mut this.pending,
-            &mut this.pending_written,
-            cx
+            &mut this.pending_written
         ))?;
         Pin::new(&mut this.inner).poll_shutdown(cx)
     }
@@ -670,11 +668,11 @@ impl<S: AsyncWrite + Unpin> ServerStream<S> {
         }
         let this = &mut self;
         std::future::poll_fn(|cx| {
-            flush_pending(
+            ours_api::stream::poll_drain(
                 &mut this.inner,
+                cx,
                 &mut this.pending,
                 &mut this.pending_written,
-                cx,
             )
         })
         .await?;

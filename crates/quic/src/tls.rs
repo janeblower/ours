@@ -13,8 +13,16 @@ const UNAVAILABLE: &str = "TLS is not built in (feature `tls`)";
 /// Builds the TLS of QUIC clients and servers from options.
 pub trait QuicTls: Send + Sync {
     /// A client for the server `options` name, else `server_name`, offering `alpn` unless the
-    /// options name protocols.
+    /// options name protocols, with Go's hello unless the options shape it otherwise.
     fn client(
+        self: Arc<Self>,
+        options: &OutboundTLSOptions,
+        server_name: &str,
+        alpn: &[&str],
+    ) -> Result<ClientTls, String>;
+
+    /// As [`Self::client`], with rustls' hello, which can carry early data.
+    fn client_early(
         self: Arc<Self>,
         options: &OutboundTLSOptions,
         server_name: &str,
@@ -66,6 +74,16 @@ impl Factory {
         Arc::clone(&self.0).client(options, server_name, alpn)
     }
 
+    /// See [`QuicTls::client_early`].
+    pub fn client_early(
+        &self,
+        options: &OutboundTLSOptions,
+        server_name: &str,
+        alpn: &[&str],
+    ) -> Result<ClientTls, String> {
+        Arc::clone(&self.0).client_early(options, server_name, alpn)
+    }
+
     /// See [`QuicTls::client_chrome`].
     pub fn client_chrome(
         &self,
@@ -96,6 +114,10 @@ enum Hello {
         config: Arc<ours_tls13::Config>,
         sni: bool,
     },
+    Go {
+        config: Arc<ours_tls13::Config>,
+        sni: bool,
+    },
 }
 
 impl ClientTls {
@@ -119,6 +141,18 @@ impl ClientTls {
         }
     }
 
+    /// A client whose hello is Go's, carrying the server's name if `sni`.
+    pub fn go(
+        config: Arc<ours_tls13::Config>,
+        sni: bool,
+        server_name: &ServerName<'_>,
+    ) -> ClientTls {
+        ClientTls {
+            hello: Hello::Go { config, sni },
+            server_name: crate::server_name(server_name),
+        }
+    }
+
     /// The name quinn is to connect by; an address stands for itself.
     pub fn server_name(&self) -> &str {
         &self.server_name
@@ -131,6 +165,11 @@ impl ClientTls {
                 crate::endpoint::shared_client_config(Arc::clone(config), transport)
             }
             Hello::Chrome { config, sni } => Ok(crate::chrome::client_config(
+                Arc::clone(config),
+                *sni,
+                transport,
+            )),
+            Hello::Go { config, sni } => Ok(crate::go::client_config(
                 Arc::clone(config),
                 *sni,
                 transport,

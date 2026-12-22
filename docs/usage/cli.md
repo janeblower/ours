@@ -196,6 +196,7 @@ changed file is printed to stderr. A configuration from `stdin` cannot be writte
 | `generate reality-keypair` | X25519 `PrivateKey:` and `PublicKey:` in base64url without `=`, for the server's `reality.private_key` and the client's `public_key` |
 | `generate mldsa65-keypair` | ML-DSA-65 `Seed:` and `Verify:` in base64url without `=`, like `xray mldsa65`, for the server's `reality.mldsa65_seed` and the client's `mldsa65_verify` |
 | `generate wg-keypair` | WireGuard `PrivateKey:` and `PublicKey:` in base64 |
+| `generate tls-keypair <server_name> [--months N]` | A PEM private key, then a self-signed certificate for `<server_name>`, valid from an hour ago for `N` months (1 by default), for the server's `tls.key` and `tls.certificate`. The key is ECDSA P-256, where sing-box makes RSA 2048 |
 | `generate password-hash` | An argon2id password hash in PHC format (`m=19456,t=2,p=1`, per OWASP), for `password_hash` in [`admin.users`](config/admin.md). From a terminal it asks for the password twice without echo; if stdin is not a terminal it takes the first line of stdin |
 
 The output matches `sing-box generate`; `mldsa65-keypair` matches `xray mldsa65`.
@@ -274,7 +275,10 @@ ours clean -c config.yaml
 Removes what the process installs in the kernel and did not manage to remove because it was killed
 (SIGKILL, OOM, `panic`): the `inet ours` table and the `auto_nft` policy routing rules of the
 `tproxy` inbound, the `inet ours-tun` table, the `auto_redirect` rule and local routes, and the
-`auto_route` rules of the `tun` inbound at its priorities. The configuration is needed to learn
+`auto_route` rules of the `tun` inbound at its priorities, the OpenWrt firewall file of
+`auto_redirect`, and the interfaces of a `wireguard` endpoint in kernel mode with their tables,
+rules and routes (an interface counts as ours only while its table `inet ours-wg-<name>` is
+there: one made by `wg-quick` or netifd is left alone). The configuration is needed to learn
 the routing table, the mark and the priorities; if it cannot be read, the defaults are used. A
 configuration without a `tun` inbound with `auto_route` leaves the rules at those priorities alone,
 and without `auto_redirect` the `auto_redirect` rule is removed only with the `inet ours-tun`

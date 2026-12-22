@@ -20,7 +20,7 @@ impl PlanBetween for Plan {
                 None => {
                     plan.changes.insert(component.id.clone(), Change::Added);
                 }
-                Some(previous) if previous.fingerprint != component.fingerprint => {
+                Some(previous) if previous.options != component.options => {
                     plan.changes.insert(component.id.clone(), Change::Updated);
                 }
                 Some(_) => {}

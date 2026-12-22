@@ -2,41 +2,22 @@
 """Check the layers: the libraries under libs/ depend on no workspace crate outside libs/, the
 contract ours-api on libs/ and a few external crates, the kernel on ours-api, shared runtime services and libs/,
 no module on the kernel, the modules are the crates under modules/ and are named ours-mod-*, and
-the crates of the sing-box configuration model do not come back, and ours-config builds on ours-api. Every module has a level and depends
-only on lower levels, on another module only through the list of allowed edges, and no crate
-outside modules/ and app/ depends on a module.
+the crates of the sing-box configuration model do not come back, and ours-config builds on ours-api. A module
+depends on another module only through the list of allowed edges (the order between modules is
+their `requires`, which the kernel checks), and no crate outside modules/ and app/ depends on a
+module.
 quinn is reached through ours-quic and rustls through the TLS crates.
 The sans-IO codecs in ours-wire take no tokio, and destinations are read and written by ours-wire
 and the contract's bridge to it, not by the modules or the shared crates.
-That a module requires the modules its crate depends on is a test of the binary's module list."""
+That a module requires the modules its crate depends on is a test of the binary's module list.
+A crate whose tests are one binary (`tests/main.rs`) declares every file of tests/ there or as a
+target of its own: with `autotests = false` Cargo would skip a forgotten one silently."""
 import json
 import re
 from pathlib import Path
 import subprocess
 import sys
 
-
-LEVELS = {
-    "ours-mod-tls": 1, "ours-mod-dial": 1, "ours-mod-cache": 1,
-    "ours-mod-dispatch": 2, "ours-mod-ntp": 2,
-    "ours-mod-transport": 3,
-    "ours-mod-transport-ws": 4, "ours-mod-transport-grpc": 4, "ours-mod-transport-http": 4,
-    "ours-mod-transport-httpupgrade": 4, "ours-mod-transport-xhttp": 4,
-    "ours-mod-mux": 5,
-    "ours-mod-adblock": 6, "ours-mod-anytls": 6, "ours-mod-block": 6, "ours-mod-direct": 6,
-    "ours-mod-dns": 6, "ours-mod-group": 6, "ours-mod-http": 6, "ours-mod-hysteria": 6,
-    "ours-mod-hysteria2": 6, "ours-mod-mixed": 6, "ours-mod-mtproto": 6, "ours-mod-redirect": 6,
-    "ours-mod-router": 6, "ours-mod-rule-process": 6, "ours-mod-shadowsocks": 6,
-    "ours-mod-shadowtls": 6, "ours-mod-socks": 6, "ours-mod-tproxy": 6, "ours-mod-trojan": 6,
-    "ours-mod-tuic": 6, "ours-mod-tun": 6, "ours-mod-vless": 6, "ours-mod-wireguard": 6,
-    "ours-mod-clients": 7, "ours-mod-subscriptions": 7,
-}
-
-# Crates of one module: a parent may depend on its own options crate.
-NESTED = set()
-
-# Edges inside a level that are allowed, each with its reason.
-SAME_LEVEL = set()
 
 # The only edges from a module to another module's crate, each with its reason. Modules otherwise
 # take what a lower module offers from the services and extensions the kernel hands them. The list
@@ -58,7 +39,7 @@ def check_module_edges(metadata, members, root):
             continue
         for dependency in package["dependencies"]:
             target = dependency["name"]
-            if dependency["kind"] == "dev" or target not in members or (source, target) in NESTED:
+            if dependency["kind"] == "dev" or target not in members:
                 continue
             if members[target].is_relative_to(modules):
                 edges.add((source, target))
@@ -69,39 +50,19 @@ def check_module_edges(metadata, members, root):
     return violations
 
 
-def check_levels(metadata, members, root):
+def check_outside_modules(metadata, members, root):
+    """No crate outside modules/ and app/ depends on a module."""
+    modules, app = root / "modules", root / "app"
     violations = []
-    modules = root / "modules"
-    app = root / "app"
-    edges = set()
     for package in metadata["packages"]:
+        source = package["name"]
+        if members[source].is_relative_to(modules) or members[source].is_relative_to(app):
+            continue
         for dependency in package["dependencies"]:
-            if dependency["kind"] == "dev" or dependency["name"] not in members:
-                continue
-            edges.add((package["name"], dependency["name"]))
-    for name, location in members.items():
-        if location.is_relative_to(modules) and name not in LEVELS:
-            violations.append(f"{name} has no level (add it to LEVELS in tests/layers.py)")
-    for name in LEVELS:
-        if name not in members:
-            violations.append(f"{name} in LEVELS is not a workspace crate")
-    for source, target in sorted(edges):
-        source_in_modules = members[source].is_relative_to(modules)
-        if not members[target].is_relative_to(modules):
-            continue
-        if not source_in_modules:
-            if members[source].is_relative_to(app):
-                continue
-            violations.append(f"{source} -> {target} (a crate outside modules/ and app/ depends on a module)")
-            continue
-        if source not in LEVELS or target not in LEVELS or (source, target) in NESTED:
-            continue
-        if LEVELS[target] < LEVELS[source]:
-            continue
-        if (source, target) in SAME_LEVEL and LEVELS[target] == LEVELS[source]:
-            continue
-        violations.append(f"{source} (level {LEVELS[source]}) -> {target} (level {LEVELS[target]}) (a module depends on its own or a higher level)")
-    return violations
+            target = dependency["name"]
+            if dependency["kind"] != "dev" and target in members and members[target].is_relative_to(modules):
+                violations.append(f"{source} -> {target} (a crate outside modules/ and app/ depends on a module)")
+    return sorted(set(violations))
 
 
 # Shared crates that read the configuration; the list may only shrink.
@@ -303,6 +264,33 @@ def check_wire_without_tokio(metadata):
     return []
 
 
+# The external crates every build has: the contract's own and those of the libraries under it.
+API_EXTERNAL = {"arc-swap", "tokio", "tracing", "bytes", "libc", "rustix", "socket2"}
+
+
+def check_api_externals(metadata, members):
+    """The contract and the workspace crates it builds on take no external crate outside
+    API_EXTERNAL; a proc-macro runs at build time and ends up in no build."""
+    packages = {package["name"]: package for package in metadata["packages"]}
+    violations, seen, todo = [], set(), ["ours-api"]
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if any("proc-macro" in target["kind"] for target in packages[name].get("targets", ())):
+            continue
+        for dependency in packages[name]["dependencies"]:
+            if dependency["kind"] == "dev":
+                continue
+            if dependency["name"] in members:
+                todo.append(dependency["name"])
+            elif dependency["name"] not in API_EXTERNAL:
+                violations.append(f"{name} -> {dependency['name']} (an external crate the contract"
+                                  " brings into every build; not in API_EXTERNAL)")
+    return sorted(set(violations))
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     metadata = json.loads(subprocess.run(
@@ -320,8 +308,6 @@ def main():
             if location is not None and not location.is_relative_to(libs):
                 kind = dependency["kind"] or "normal"
                 violations.append(f"{package['name']} -> {dependency['name']} ({kind})")
-    # Every module builds against the contract: what it pulls in, every build has.
-    api_external = {"arc-swap", "tokio", "tracing"}
     kernel_allowed = {"ours-api", "ours-config", "ours-runtime"}
     runtime_allowed = {"ours-api"}
     api_implementation = {"ours-net-info", "ours-sniff", "ours-tls13"}
@@ -332,12 +318,10 @@ def main():
             violations.append(f"{name} at {location.relative_to(root)} (modules are the ours-mod-* crates under modules/)")
     for package in metadata["packages"]:
         for dependency in package["dependencies"]:
-            if dependency["kind"] is not None:
+            if dependency["kind"] == "dev":
                 continue
             location = members.get(dependency["name"])
             if location is None:
-                if package["name"] == "ours-api" and dependency["name"] not in api_external:
-                    violations.append(f"ours-api -> {dependency['name']} (an external crate the contract does not allow)")
                 continue
             if package["name"] == "ours-api" and not location.is_relative_to(libs):
                 violations.append(f"ours-api -> {dependency['name']} (the contract depends on a module)")
@@ -348,16 +332,17 @@ def main():
                 violations.append(f"{package['name']} -> {dependency['name']} (depends on a module or auxiliary crate)")
             if dependency["name"] == "ours-kernel" and not members[package["name"]].is_relative_to(app):
                 violations.append(f"{package['name']} -> ours-kernel (a module depends on the kernel)")
-    violations += check_levels(metadata, members, root)
+    violations += check_api_externals(metadata, members)
+    violations += check_outside_modules(metadata, members, root)
     violations += check_module_edges(metadata, members, root)
     contract = members["ours-api"] / "src"
     if (contract / "metrics.rs").exists() or "mod metrics" in (contract / "lib.rs").read_text():
         violations.append("ours-api has a metrics module (the counters live in libs/metrics)")
-    for source, names in (("route.rs", ("fn walk", "fn step")), ("rules.rs", ("Written", "Detached"))):
-        text = (contract / source).read_text()
-        for name in names:
-            if name in text:
-                violations.append(f"ours-api {source} has `{name}` (the rule walk and written conditions live in crates/route-api)")
+    for source, pattern in (("route.rs", r"\bfn\s+(walk|step)\b"),
+                            ("rules.rs", r"\b(struct|enum)\s+(Written|Detached)\b")):
+        found = re.search(pattern, (contract / source).read_text())
+        if found:
+            violations.append(f"ours-api {source} has `{found.group(0)}` (the rule walk and written conditions live in crates/route-api)")
     if (contract / "options").exists() or re.search(r"\bstruct\s+\w+Options\b", (contract / "options.rs").read_text()):
         violations.append("ours-api has an option struct (the structs live in crates/config)")
     if re.search(r"^pub (fn|const) ", (contract / "config.rs").read_text(), re.M):
@@ -383,9 +368,24 @@ def main():
     violations += check_wire_without_tokio(metadata)
     violations += check_quinn_behind_quic(metadata)
     violations += check_address_codecs(root)
+    violations += check_test_files(metadata)
     for violation in violations:
         print(f"layer violation: {violation}", file=sys.stderr)
     return 1 if violations else 0
+
+
+def check_test_files(metadata):
+    violations = []
+    for package in metadata["packages"]:
+        targets = {Path(t["src_path"]) for t in package["targets"] if "test" in t["kind"]}
+        main = Path(package["manifest_path"]).parent / "tests" / "main.rs"
+        if main not in targets:
+            continue
+        declared = set(re.findall(r"^mod (\w+);", main.read_text(), re.M))
+        for path in sorted(main.parent.glob("*.rs")):
+            if path not in targets and path.stem not in declared:
+                violations.append(f"{package['name']}: tests/{path.name} is in no test target (a `mod` line in tests/main.rs)")
+    return violations
 
 
 if __name__ == "__main__":

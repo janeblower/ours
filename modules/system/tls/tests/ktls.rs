@@ -179,7 +179,7 @@ async fn splice_carries_a_rustls_connection_both_ways() {
     let server = Server::new(&server_options((true, true))).unwrap();
     let (far, near) = pair().await;
     let size = 4 * 1024 * 1024;
-    let serving = tokio::spawn(async move {
+    let serving = ours_api::task::spawn(async move {
         let stream = server.accept(far).await.unwrap();
         assert_eq!(stream.kernel(), (true, true), "server");
         let mut tls = stream
@@ -257,7 +257,7 @@ async fn key_update_under_load() {
     let total = 4 * 1024 * 1024;
     let serving = {
         let chunk = chunk.clone();
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(config))
                 .accept(far)
                 .await
@@ -315,6 +315,103 @@ async fn key_update_under_load() {
         let error = read.await.unwrap_err();
         assert!(error.to_string().contains("Linux 6.14"), "{error}");
     }
+}
+
+/// Counts what is read through it.
+struct Tap {
+    inner: TcpStream,
+    read: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl tokio::io::AsyncRead for Tap {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        let read = buf.filled().len() - before;
+        self.read
+            .fetch_add(read, std::sync::atomic::Ordering::SeqCst);
+        polled
+    }
+}
+
+impl tokio::io::AsyncWrite for Tap {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// A connection that only receives, with the kernel reading for it, answers a KeyUpdate the
+/// peer asked to be answered.
+#[tokio::test]
+async fn a_receiving_kernel_connection_answers_a_key_update() {
+    if !kernel() || !rekey() {
+        return;
+    }
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(ours_tls13::ring_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![
+                rustls::pki_types::pem::PemObject::from_pem_slice(text("server.pem").as_bytes())
+                    .unwrap(),
+            ],
+            rustls::pki_types::pem::PemObject::from_pem_slice(text("server.key").as_bytes())
+                .unwrap(),
+        )
+        .unwrap();
+    let (far, near) = pair().await;
+    let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tap = Tap {
+        inner: far,
+        read: Arc::clone(&read),
+    };
+    let serving = ours_api::task::spawn(async move {
+        let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(config))
+            .accept(tap)
+            .await
+            .unwrap();
+        stream.write_all(b"before").await.unwrap();
+        stream.flush().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let handshake = read.load(std::sync::atomic::Ordering::SeqCst);
+        stream.get_mut().1.refresh_traffic_keys().unwrap();
+        stream.write_all(b"after").await.unwrap();
+        stream.flush().await.unwrap();
+        let mut buf = [0u8; 16];
+        let _ =
+            tokio::time::timeout(std::time::Duration::from_secs(1), stream.read(&mut buf)).await;
+        read.load(std::sync::atomic::Ordering::SeqCst) - handshake
+    });
+    let mut stream = client(false, (false, true)).connect(near).await.unwrap();
+    let mut got = [0u8; 11];
+    stream.read_exact(&mut got).await.unwrap();
+    assert_eq!(&got, b"beforeafter");
+    let answered = serving.await.unwrap();
+    assert!(answered > 0, "the client sent nothing after the KeyUpdate");
+    drop(stream);
 }
 
 /// A peer's KeyUpdate on a kernel that cannot re-key: the connection fails with an error
@@ -932,8 +1029,10 @@ async fn a_record_begun_before_the_handover_reaches_the_new_stream() {
         let (client_side, near) = pair().await;
         let (client_read, mut client_write) = client_side.into_split();
         let (mut server_read, server_write) = server_side.into_split();
-        tokio::spawn(cut_records(client_read, server_write));
-        tokio::spawn(async move { tokio::io::copy(&mut server_read, &mut client_write).await });
+        ours_api::task::spawn(cut_records(client_read, server_write));
+        ours_api::task::spawn(
+            async move { tokio::io::copy(&mut server_read, &mut client_write).await },
+        );
         let serving = async {
             let (ours_mod_tls::TcpTls::Own(mut stream), _) =
                 server.accept_tcp(far, false).await.unwrap()

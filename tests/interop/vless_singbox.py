@@ -17,16 +17,16 @@ import threading
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from pair import Entity, write  # noqa: E402
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from pair import Entity, check_sing_box, write  # noqa: E402
+from ports import free_port  # noqa: E402
 
 UUID = 'b831381d-6324-4d53-ad4f-8cda48b30811'
 DATA = pathlib.Path(__file__).resolve().parents[2] / 'modules/system/tls/tests/data'
 
 
 def port():
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        return sock.getsockname()[1]
+    return free_port()
 
 
 def exact(sock, count):
@@ -230,6 +230,7 @@ def main():
     args = parser.parse_args()
     args.ours = str(pathlib.Path(args.ours).resolve())
     args.sing_box = str(pathlib.Path(args.sing_box).resolve())
+    check_sing_box(args.sing_box)
     cases = [('tcp', 'plain', mux, False, False) for mux in ['h2mux', 'smux', 'yamux']]
     if not args.quick:
         cases += [(transport, protection, mux, detour, padding)

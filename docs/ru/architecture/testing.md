@@ -9,7 +9,7 @@
 |---|---|---|
 | Общий runner: лог в `/tmp`, краткая сводка | `tests/run.py` | [runner](testing/runner.md) |
 | Юнит- и интеграционные тесты Rust | `src/`, `tests/` каждого крейта | [workspace](testing/workspace.md) |
-| Clippy, слои, наборы features, сборка под MIPS (вручную) | `tests/layers.py`, `tests/features.py` | [workspace](testing/workspace.md) |
+| Clippy, слои, наборы features, сборка под MIPS (MIPS вручную) | `tests/layers.py`, `tests/features.py` | [workspace](testing/workspace.md) |
 | Сквозные сценарии в Docker против эталона | `tests/e2e/` | [e2e](testing/e2e.md) |
 | Совместимость на проводе с sing-box | `tests/interop/` | [interop](testing/interop.md) |
 | Admin API и дашборд (Python и браузер) | `tests/dashboard/` | [dashboard](testing/dashboard.md) |
@@ -20,7 +20,7 @@
 
 ## Окружение
 
-- Toolchain закреплён в `rust-toolchain.toml` (1.100.0, Clippy, rustfmt, target
+- Toolchain закреплён в `rust-toolchain.toml` (1.100.1, Clippy, rustfmt, target
   `x86_64-unknown-linux-musl` для E2E). [Проверка MIPS](testing/workspace.md#сборка-под-mips) запускается вручную и требует nightly.
 - `CARGO_TARGET_DIR` необязателен: без него сборка идёт в `target/` в корне репозитория. Если
   несколько рабочих деревьев делят один каталог сборки, экспортировать его до любой сборки: от
@@ -73,18 +73,35 @@ cargo deny check
 
 `.github/workflows/ci.yml` запускается на push в `master`, на релизные теги `v*`, на pull request'ы и вручную
 (`workflow_dispatch`). Он проверяет форматирование, собирает workspace, гоняет `cargo test --workspace`, Clippy,
-`tests/layers.py`, `tests/tracked.py`, Python-тесты из `tests/` и тесты дашборда, собирает статический
+`tests/layers.py`, `tests/tracked.py`, Python-тесты из `tests/` и тесты дашборда, каждую feature крейтов
+(`tests/features.py --crates`) и, кроме pull request'ов, наборы features бинаря (`tests/features.py`),
+собирает статический
 musl-бинарь, проверяет сборку самой старой поддерживаемой версией Rust (`rust-version`) и кросс-сборку aarch64,
 гоняет тесты на big-endian 32-битном PowerPC под qemu,
-проверяет зависимости по `deny.toml`, фаззит и проходит E2E на `ours` и `sing-box`.
+проверяет зависимости по `deny.toml`, фаззит, гоняет сценарии netns (`tests/e2e/netns/*.sh`) и netns-тесты в
+user namespace, браузерные тесты дашборда и E2E на `ours` и `sing-box`. Релизный тег ещё гоняет `tests/interop`
+против sing-box и Xray.
 
 Pull request и push в `master` не фаззят: короткий прогон почти ничего не находит сверх того, что нашла
 многочасовая кампания. Каждая цель fuzz-крейтов, чей код или зависимости внутри workspace затронуты
 изменением (`tests/fuzz_affected.py`), один раз прогоняется на сохранённых вводах — прошлых падениях
 (`fuzz/regressions/`) и ужатых корпусах кампаний (`fuzz/seeds/`); заодно цели не перестают собираться.
-Изменение `Cargo.lock`, корневого `Cargo.toml`, toolchain'а или CI и ручной запуск берут все fuzz-крейты.
-Релизный тег прогоняет все цели и затем фаззит каждую по 60 секунд, начиная с корпуса, оставленного прошлым
-релизом (артефакт `fuzz-corpus` прогона релизного тега, хранится 90 дней; берутся только обычные файлы), и
-оставляет свой. Искать баги — дело кампаний. Nightly
-закреплён в `ci.yml` (`FUZZ_TOOLCHAIN`), чтобы кэш сторонних зависимостей с санитайзерами, который
-сохраняют прогоны `master`, собравшие все fuzz-крейты, оставался годным.
+Изменение `Cargo.lock`, корневого `Cargo.toml`, toolchain'а, CI или скриптов фаззинга и ручной запуск берут
+все fuzz-крейты. Искать баги — дело кампаний: `.github/workflows/fuzz.yml` раз в неделю фаззит каждую цель по
+десять минут в шесть шардов, начиная с корпуса, оставленного прошлыми прогонами (артефакты `fuzz-corpus-*`,
+хранятся 30 дней; `tests/fuzz_corpus.sh` берёт для каждого fuzz-крейта новейший, только обычные файлы).
+Релизный тег прогоняет все цели и затем фаззит каждую по 60 секунд с корпуса последней кампании. Nightly
+закреплён (`FUZZ_TOOLCHAIN`), чтобы
+кэш сторонних зависимостей с санитайзерами, который один раз на `Cargo.lock` сохраняет прогон `master`,
+собравший все fuzz-крейты, оставался годным.
+
+`binary size` (`tests/size.py`) запускается на pull request'ах и вручную. Задание собирает профили full и router
+и падает, если какой-то больше записанного в `tests/size.toml` сверх 3 % (full) или 2 % (router), но не менее
+16 КиБ; об уменьшении только сообщает. Проверка не обязательная и вливанию не мешает: рост нужно объяснить в
+описании pull request'а, а снимок обновить командой `python3 tests/size.py --update` или по сводке задания —
+там таблица, новое содержимое файла и размер по крейтам.
+
+`dependencies (cargo deny)` проверяет advisories на пушах, тегах и в PR, меняющих `Cargo.lock`; `deny.yml` —
+раз в неделю, вместе со сборкой на новейшем stable Rust. Пока `rust-version` равна закреплённому toolchain'у,
+задание `oldest supported Rust` ничего не собирает. Метка `e2e`, добавленная к PR позже, запускает только
+`e2e.yml`.

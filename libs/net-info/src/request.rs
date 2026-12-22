@@ -23,6 +23,7 @@ pub const NLM_F_ACK: u16 = 4;
 pub const NLM_F_REPLACE: u16 = 0x100;
 pub const NLM_F_EXCL: u16 = 0x200;
 pub const NLM_F_CREATE: u16 = 0x400;
+const NLM_F_DUMP_INTR: u16 = 0x10;
 /// Set on the kind of an attribute that holds attributes.
 pub const NLA_F_NESTED: u16 = 0x8000;
 
@@ -114,6 +115,11 @@ impl Attributes {
     }
 }
 
+/// Sends one `NETLINK_ROUTE` message and waits for what it asks.
+pub(crate) fn transact(message: Message) -> io::Result<()> {
+    Socket::open(ROUTE)?.transact(&[message])
+}
+
 /// A netlink socket of one protocol, for requests that change something.
 pub struct Socket {
     fd: OwnedFd,
@@ -193,25 +199,38 @@ impl Socket {
         }
     }
 
-    /// The messages a dump request answers with.
+    /// The messages a dump request answers with. A dump the kernel marks as changed while it
+    /// ran is taken again: it may have missed or repeated entries.
     pub fn dump(&self, kind: u16, payload: &[u8]) -> io::Result<Vec<OwnedMessage>> {
-        send(
-            &self.fd,
-            &netlink::pack_message(kind, NLM_F_REQUEST | NLM_F_DUMP, 1, payload)?,
-            SendFlags::empty(),
-        )?;
+        const TRIES: usize = 4;
         let mut buffer = vec![0u8; READ_SIZE];
-        let mut collected = Vec::new();
-        loop {
-            let received = self.receive(&mut buffer)?;
-            if let Some(&(_, errno)) = received.acks.iter().find(|(_, errno)| *errno != 0) {
-                return Err(io::Error::from_raw_os_error(-errno));
+        for _ in 0..TRIES {
+            send(
+                &self.fd,
+                &netlink::pack_message(kind, NLM_F_REQUEST | NLM_F_DUMP, 1, payload)?,
+                SendFlags::empty(),
+            )?;
+            let mut collected = Vec::new();
+            let mut interrupted = false;
+            loop {
+                let received = self.receive(&mut buffer)?;
+                if let Some(&(_, errno)) = received.acks.iter().find(|(_, errno)| *errno != 0) {
+                    return Err(io::Error::from_raw_os_error(-errno));
+                }
+                interrupted |= received.interrupted;
+                collected.extend(received.messages);
+                if received.done {
+                    break;
+                }
             }
-            collected.extend(received.messages);
-            if received.done {
+            if !interrupted {
                 return Ok(collected);
             }
         }
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "the table kept changing while it was read",
+        ))
     }
 
     /// Grows the send buffer to take a datagram: the kernel refuses one larger than it.
@@ -242,6 +261,7 @@ impl Socket {
         };
         let mut received = Received::default();
         for message in netlink::messages(&buffer[..length])? {
+            received.interrupted |= message.flags & NLM_F_DUMP_INTR != 0;
             match message.kind {
                 NLMSG_ERROR => received
                     .acks
@@ -259,6 +279,8 @@ struct Received {
     acks: Vec<(u32, i32)>,
     messages: Vec<OwnedMessage>,
     done: bool,
+    /// `NLM_F_DUMP_INTR`: the dump is not consistent.
+    interrupted: bool,
 }
 
 /// The error the kernel answered one message of a request with.

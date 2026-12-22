@@ -39,8 +39,7 @@ Syntax: [HTTP](../../usage/transports/http.md).
   core at both ends. `PerShard` (the default) keeps one session per shard, keyed by the shard's OS
   thread, so a shard's streams do not move between threads. `Shared` keeps one per outbound.
   `PerStream` does not share a busy session; a session beyond the first is held only by its own
-  streams and closes with a GOAWAY together with the last of them. `SessionMode::resolve` maps the
-  deprecated `session_per_shard`/`share_session`.
+  streams and closes with a GOAWAY together with the last of them.
 - `src/h2/tunnel.rs` (`ours-proto`) — an HTTP/2 stream as a duplex byte stream (raw or as gRPC-lite
   messages); writes are handed to the connection in pooled buffers as they are, reading gives out what the
   connection received; `Tunnel` implements `Splice`.

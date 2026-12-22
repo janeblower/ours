@@ -1,7 +1,7 @@
 //! The `http` and `mixed` inbounds: one TCP listener each, TCP only, with optional TLS.
 
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +15,6 @@ use ours_api::{BoxFuture, Dispatch, Inbound, ShardInfo, SocketIdentity, Stream};
 use ours_net_sys::SocketOptions;
 use ours_runtime::listen::{self, Binding, Tasks};
 use tokio::net::TcpListener;
-use tracing::info;
 
 use crate::http::auth::Authenticator;
 use crate::http::server::{Kind, Server, Socks};
@@ -77,14 +76,9 @@ fn build_with(
     if options.domain_resolver.is_some() {
         return Err("domain_resolver: not implemented yet".to_string());
     }
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
+    let address = listen.address()?;
     let tls = tls()?;
-    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0);
+    let udp_timeout = listen.udp_timeout();
     Ok(Arc::new(HttpInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),
@@ -126,14 +120,9 @@ impl Inbound for HttpInbound {
         sockets: &Handover,
     ) -> io::Result<()> {
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
+        let listener =
+            binding.tcp_server(&format!("inbound/{}[{}]", self.kind.type_name(), self.tag))?;
         if shard.index == 0 {
-            info!(
-                "inbound/{}[{}]: tcp server started at {}",
-                self.kind.type_name(),
-                self.tag,
-                listener.local_addr()?
-            );
             self.warn_if_open(self.users.load().required());
             if let Some(tls) = &self.tls {
                 Arc::clone(tls).watch();

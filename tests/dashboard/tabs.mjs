@@ -1,0 +1,49 @@
+// The Clients and Adblock tabs: a vless inbound's clients and their links, and the Adblock tab a
+// rule list brings, both applied as a draft through the page and rolled back. DASHBOARD_URL_FILE
+// contains the locally printed URL of `run … --dashboard` with the test_admin config; FREE_PORT a
+// port the vless inbound may listen on. Requires a running Chromium with
+// --remote-debugging-port=18773. Never prints the URL/token.
+import fs from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import { pageNames } from './page.mjs';
+const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
+await fs.mkdir(root,{recursive:true});
+const url=(await fs.readFile(process.env.DASHBOARD_URL_FILE||'/tmp/dashboard-live-url','utf8')).trim();
+const pages=await (await fetch(process.env.CDP_URL||'http://127.0.0.1:18773/json')).json();
+const ws=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);
+await new Promise(r=>ws.onopen=r);
+let seq=0;const pending=new Map(),errors=[],checks=[],failed=[];
+ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text);};
+const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));});
+async function evaluate(expression){const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true,replMode:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;}
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(expression){for(let i=0;i<120;i++){if(await evaluate(expression))return;await delay(50);}throw Error('Timeout: '+expression);}
+async function check(name,expression){const value=await evaluate(expression);if(value===true)checks.push(name);else failed.push(`${name}: ${JSON.stringify(value)}`);}
+async function capture(name){await delay(100);const r=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(root+'/'+name+'.png',Buffer.from(r.data,'base64'));}
+await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:pageNames});await send('Runtime.enable');
+await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
+await evaluate('tab("clients")');await until('$("client-list")');
+await check('without client endpoints the Clients tab says so','$("client-list").textContent.includes("Нет endpoint")||$("client-list").textContent');
+await check('without adblock there is no Adblock tab','!document.querySelector("[data-tab=adblock]")');
+const vless=`inbounds:\n  links:\n    vless:\n      listen: 127.0.0.1:${process.env.FREE_PORT}\n      users:\n        - name: u\n          uuid: b831381d-6324-4d53-ad4f-8cda48b30811\n`;
+const adblock=`adblock:\n  rules:\n    - '||ads.example^'\n`;
+await evaluate(`setSource(state.source.replace("inbounds:\\n",${JSON.stringify(vless)})+${JSON.stringify(adblock)});$("preview").click()`);
+await until('!busy&&!refreshing');await evaluate('$("apply").click()');await until('!busy&&!refreshing&&state.modules.includes("adblock")');
+await evaluate('tab("clients")');await until('$("client-list")?.textContent.includes("links")');
+await check('the inbound and its client are listed','$("client-list").textContent.includes("links")&&!!document.querySelector("[data-links=links][data-name=u]")||$("client-list").textContent');
+await evaluate('document.querySelector("[data-links=links]:not([data-name])").click()');await until('$("client-result")');
+await check('all links of the inbound are shown','$("client-result").textContent.includes("vless://b831381d-6324-4d53-ad4f-8cda48b30811@")&&!!$("client-result").querySelector("svg")||$("client-result").textContent');
+await capture('clients');
+await evaluate('document.querySelector("[data-tab=adblock]").click()');await until('$("adblock")&&!$("adblock").hidden&&$("adblock").textContent.includes("DNS-запросов")');
+await check('the Adblock tab opens on its summary','$("adblock").textContent.includes("Заблокировано")');
+await evaluate('[...$("adblock").querySelectorAll("button")].find(b=>b.textContent==="Списки и правила").click()');await until('$("adblock").textContent.includes("ads.example")');
+await check('its own rules are listed','$("adblock").textContent.includes("||ads.example^")||$("adblock").textContent.slice(0,300)');
+await capture('adblock');
+await evaluate('tab("config");window.confirm=()=>true;$("rollback").click()');await until('!busy&&!refreshing&&!state.modules.includes("adblock")');
+await check('rolled back, the Adblock tab is gone','!document.querySelector("[data-tab=adblock]")');
+await check('rolled back, the draft is the active configuration','!state.source.includes("links:")&&$("source").value===state.source||"draft differs"');
+assert.deepEqual(errors,[],'uncaught browser exceptions');
+await fs.writeFile(root+'/tabs-results.json',JSON.stringify({checks,failed},null,2));
+assert.deepEqual(failed,[],'failed checks');
+console.log(`PASS ${checks.length} browser checks; artifacts: ${root}`);ws.close();

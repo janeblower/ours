@@ -6,9 +6,7 @@
 //! servers). Its identity is its kind and its tag; a component without a tag is known by its
 //! index, as sing-box itself names it.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
-use std::hash::{Hash, Hasher};
 
 use ours_api::config::{Blocks, Config, Part};
 use ours_codec::{RefKind, Reference, References};
@@ -20,9 +18,9 @@ pub use ours_api::component::{ComponentId, ComponentKind};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Component {
     pub id: ComponentId,
-    /// A hash of the component's own options as `format` writes them: equal options, however they
-    /// were written, give an equal fingerprint.
-    pub fingerprint: u64,
+    /// The component's own options as `format` writes them: equal options, however they were
+    /// written, read the same. Compared whole, so no two options can collide.
+    pub options: String,
     pub dependencies: BTreeSet<ComponentId>,
     /// References naming no component; sing-box fails to start with any of them.
     pub unresolved: Vec<Reference>,
@@ -83,12 +81,6 @@ fn of_part(part: &Part, sections: &Blocks) -> Entry {
         defaults: part.defaults.clone(),
         implicit: None,
     }
-}
-
-fn fingerprint(options: &Value) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    ours_json::to_string_pretty(options).hash(&mut hasher);
-    hasher.finish()
 }
 
 impl Graph {
@@ -250,7 +242,7 @@ impl Graph {
             dependencies.remove(&entry.id);
             let component = Component {
                 id: entry.id.clone(),
-                fingerprint: fingerprint(&entry.options),
+                options: ours_json::to_string_pretty(&entry.options),
                 dependencies,
                 unresolved,
             };

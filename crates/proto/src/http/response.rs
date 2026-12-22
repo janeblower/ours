@@ -4,23 +4,6 @@
 /// The realm a 407 names.
 pub const REALM: &str = "proxy";
 
-/// The reason phrase for the status codes the inbound answers with, as Go's `StatusText` has it.
-pub fn reason(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        404 => "Not Found",
-        407 => "Proxy Authentication Required",
-        413 => "Request Entity Too Large",
-        431 => "Request Header Fields Too Large",
-        500 => "Internal Server Error",
-        502 => "Bad Gateway",
-        505 => "HTTP Version Not Supported",
-        _ => "",
-    }
-}
-
 /// A response head with no body, already serialized: `Content-Length: 0`, and the connection
 /// kept or closed as `keep_alive` says, in the version the request came in.
 ///
@@ -33,7 +16,10 @@ pub fn head(
     headers: &[(&str, &str)],
     keep_alive: bool,
 ) -> Vec<u8> {
-    let mut text = format!("HTTP/{major}.{minor} {status} {}\r\n", reason(status));
+    let mut text = format!(
+        "HTTP/{major}.{minor} {status} {}\r\n",
+        crate::http1::reason(status)
+    );
     for (name, value) in headers {
         text.push_str(name);
         text.push_str(": ");

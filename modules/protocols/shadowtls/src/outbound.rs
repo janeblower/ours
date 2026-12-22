@@ -4,6 +4,7 @@
 use ours_config::dial::DialerContext;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::options::ShadowTLSOutboundOptions;
 use ours_api::tls::{TlsClient, connect_inner};
@@ -12,14 +13,17 @@ use ours_tls_options::OutboundUTLSOptions;
 
 use crate::Io;
 use crate::frame::{invalid, sign_client_hello};
-use crate::v2::{HashRead, ShadowStream};
 use crate::v3::{HandshakeStream, VerifiedStream, chains};
+
+/// `C.TCPTimeout`: the TLS handshake timeout when the options set none.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct ShadowTlsOutbound {
     tag: String,
     dialer: Arc<dyn ours_api::dial::Dialer>,
     server: Destination,
     tls: Arc<dyn TlsClient>,
+    handshake_timeout: Duration,
     version: i64,
     password: String,
 }
@@ -75,6 +79,10 @@ pub fn build(
         dialer: cx.dialer(tag, blocks)?,
         server: destination,
         tls: client,
+        handshake_timeout: tls
+            .handshake_timeout
+            .positive()
+            .unwrap_or(HANDSHAKE_TIMEOUT),
         version,
         password: options.password.clone(),
     }))
@@ -87,15 +95,15 @@ impl ShadowTlsOutbound {
         match self.version {
             1 => connect_inner(&*self.tls, conn).await,
             2 => {
-                let (conn, sum) = connect_inner(&*self.tls, HashRead::new(conn, &self.password))
-                    .await?
-                    .finish();
-                Ok(Box::new(ShadowStream::new(
-                    conn,
-                    Vec::new(),
-                    Vec::new(),
-                    Some(sum),
-                )))
+                // The TLS client's own limit does not cover the end of a record read after it.
+                let connecting = crate::v2::connect(&*self.tls, conn, &self.password);
+                match tokio::time::timeout(self.handshake_timeout, connecting).await {
+                    Ok(stream) => Ok(Box::new(stream?)),
+                    Err(_) => Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "TLS handshake: timed out",
+                    )),
+                }
             }
             _ => {
                 let handshake =

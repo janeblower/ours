@@ -5,40 +5,18 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ours_api::{Destination, Metadata, Network, Stream, unavailable};
+use ours_api::{Destination, Metadata, Network, Stream};
 use std::sync::LazyLock;
 
-use ours_api::{Module, Provide};
+use ours_api::Module;
 use ours_kernel::{Instance, Modules, Runtime};
+use ours_testkit::transport::{echo_server, udp_echo};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::TcpStream;
 
-fn registry_inbound(
-    tag: &str,
-    blocks: &ours_api::config::Blocks,
-) -> Result<Arc<dyn ours_api::Inbound>, String> {
-    match blocks.kind().unwrap_or_default() {
-        "shadowsocks" => ours_mod_shadowsocks::build_inbound(
-            tag,
-            blocks.protocol()?,
-            blocks,
-            &ours_api::Services::new(),
-        ),
-        other => Err(unavailable("inbound", other, &["shadowsocks"])),
-    }
-}
+/// The shadowsocks outbound as the module builds it.
 const REGISTRY_OUTBOUND: ours_api::module::OutboundFactory =
-    |tag, blocks, cx| match blocks.kind().unwrap_or_default() {
-        "direct" => ours_mod_direct::build(
-            tag,
-            blocks.protocol()?,
-            cx.default_mark,
-            cx.dns,
-            &ours_mod_dial::Factory,
-        ),
-        "shadowsocks" => ours_mod_shadowsocks::build_outbound(tag, blocks.protocol()?, blocks, cx),
-        other => Err(unavailable("outbound", other, &["direct", "shadowsocks"])),
-    };
+    |tag, blocks, cx| ours_mod_shadowsocks::build_outbound(tag, blocks.protocol()?, blocks, cx);
 static REGISTRY_LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
     ours_mod_dial::MODULE,
@@ -46,46 +24,12 @@ static REGISTRY_LIST: &[Module] = &[
     ours_mod_cache::MODULE,
     ours_mod_router::MODULE,
     ours_mod_mux::MODULE,
-    Module {
-        name: "test",
-        requires: &[],
-        provides: &[
-            Provide::Blocks {
-                section: "inbounds",
-                key: "shadowsocks",
-                blocks: &["mux"],
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "shadowsocks",
-                blocks: &["dial", "mux"],
-            },
-            Provide::Inbound {
-                key: "shadowsocks",
-                decode: ours_config::listener::<
-                    ours_mod_shadowsocks::options::ShadowsocksInboundOptions,
-                >,
-                build: |tag, blocks, _| registry_inbound(tag, blocks),
-            },
-            Provide::Inbound {
-                key: "direct",
-                decode: ours_mod_direct::decode_inbound,
-                build: |tag, blocks, cx| {
-                    ours_mod_direct::build_inbound(tag, blocks.protocol()?, cx.services)
-                },
-            },
-            Provide::Outbound {
-                key: "direct",
-                decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Outbound {
-                key: "shadowsocks",
-                decode: ours_mod_shadowsocks::decode_outbound,
-                build: REGISTRY_OUTBOUND,
-            },
-        ],
-    },
+    ours_mod_transport::MODULE,
+    ours_mod_transport_ws::MODULE,
+    ours_mod_direct::INBOUND,
+    ours_mod_direct::OUTBOUND,
+    ours_mod_shadowsocks::INBOUND,
+    ours_mod_shadowsocks::OUTBOUND,
 ];
 static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST).unwrap());
 
@@ -127,35 +71,6 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     out
-}
-
-/// Echoes everything, over TCP or UDP.
-async fn tcp_echo() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let (stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
-                let (mut reader, mut writer) = stream.into_split();
-                let _ = tokio::io::copy(&mut reader, &mut writer).await;
-            });
-        }
-    });
-    address
-}
-
-async fn udp_echo() -> SocketAddr {
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = socket.local_addr().unwrap();
-    tokio::spawn(async move {
-        let mut buf = [0u8; 65536];
-        loop {
-            let (read, from) = socket.recv_from(&mut buf).await.unwrap();
-            let _ = socket.send_to(&buf[..read], from).await;
-        }
-    });
-    address
 }
 
 /// A server instance with the inbound, the client configuration that reaches it, and the outbound
@@ -243,25 +158,17 @@ impl Pair {
 /// A round trip of several sizes on one connection: each write is echoed before the next, so the
 /// connection stays open across them.
 async fn round_trip<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) {
-    for size in [1usize, 5, 1500, 70_000] {
-        let data: Vec<u8> = (0..size as u32).map(|i| (i * 7 + i / 4093) as u8).collect();
-        let echoed = async {
-            stream.write_all(&data).await.unwrap();
-            stream.flush().await.unwrap();
-            let mut back = vec![0u8; data.len()];
-            stream.read_exact(&mut back).await.unwrap();
-            back
-        };
-        let back = tokio::time::timeout(Duration::from_secs(10), echoed)
+    for size in [1, 5, 1500, 70_000] {
+        let echoed = ours_testkit::transport::round_trip(stream, size);
+        tokio::time::timeout(Duration::from_secs(10), echoed)
             .await
             .unwrap_or_else(|_| panic!("no echo at {size}"));
-        assert!(back == data, "echo differs at {size}");
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tcp_gets_through_for_every_method() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     for (method, password) in cases() {
         let pair = pair(method, &password, "").await;
         let mut stream = pair.connect_stream(target).await;
@@ -316,15 +223,15 @@ async fn udp_gets_through_for_every_method() {
 }
 
 /// A multi-user server: the client sends `server:user`, the identity header names the user, and
-/// the server seals the session with that user's PSK.
+/// the server seals the session with that user's PSK. Only a route for `alice` gets through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_multi_user_server_names_its_user() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     let server_psk = base64_16();
     let user_psk = base64(&[9u8; 16]);
     let port = ours_testkit::free_port();
     let server_config = format!(
-        r#"{{"inbounds": {{"in": {{"shadowsocks": {{"listen": "127.0.0.1:{port}", "method": "2022-blake3-aes-128-gcm", "password": "{server_psk}", "users": [{{"name": "alice", "password": "{user_psk}"}}]}}}}}}, "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#
+        r#"{{"inbounds": {{"in": {{"shadowsocks": {{"listen": "127.0.0.1:{port}", "method": "2022-blake3-aes-128-gcm", "password": "{server_psk}", "users": [{{"name": "alice", "password": "{user_psk}"}}]}}}}}}, "outbounds": {{"direct": {{"direct": null}}, "nowhere": {{"shadowsocks": {{"server": "127.0.0.1:1", "method": "aes-128-gcm", "password": "x"}}}}}}, "route": {{"rules": [{{"match": {{"auth_user": ["alice"]}}, "to": {{"outbound": "direct"}}}}], "final": {{"outbound": "nowhere"}}}}}}"#
     );
     let client_config = format!(
         r#"{{"outbounds": {{"proxy": {{"shadowsocks": {{"server": "127.0.0.1:{port}", "method": "2022-blake3-aes-128-gcm", "password": "{server_psk}:{user_psk}"}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#
@@ -361,7 +268,7 @@ async fn a_multi_user_server_names_its_user() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wrong_password_does_not_get_through() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     for (method, password) in [
         ("2022-blake3-aes-128-gcm", base64_16()),
         ("aes-256-gcm", "test-password".to_string()),
@@ -427,7 +334,14 @@ async fn one_udp_flow_carries_several_destinations() {
         ),
         &REGISTRY.decoders(),
     );
-    let inbound = registry_inbound("in", &options.inbounds[0].1).unwrap();
+    let blocks = &options.inbounds[0].1;
+    let inbound = ours_mod_shadowsocks::build_inbound(
+        "in",
+        blocks.protocol().unwrap(),
+        blocks,
+        &ours_api::Services::new(),
+    )
+    .unwrap();
     let mut served = ours_testkit::serve(inbound);
     let source: SocketAddr = "192.0.2.1:4000".parse().unwrap();
     let server = Destination::Socket("198.51.100.1:8388".parse().unwrap());
@@ -507,7 +421,7 @@ async fn a_udp_detour_to_the_inbound_gets_through() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replayed_request_is_refused() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     let method = "2022-blake3-aes-128-gcm";
     let password = base64_16();
     let port = ours_testkit::free_port();
@@ -564,7 +478,7 @@ async fn a_replayed_request_is_refused() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tcp_carries_a_large_body() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     for (method, password) in [
         ("2022-blake3-aes-128-gcm", base64_16()),
         ("aes-256-gcm", "test-password".to_string()),
@@ -598,7 +512,7 @@ async fn tcp_carries_a_large_body() {
 /// server reacts would tell a prober what it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn garbage_of_any_length_is_closed_at_the_deadline() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     for (method, password) in [
         ("2022-blake3-aes-128-gcm", base64_16()),
         ("2022-blake3-aes-256-gcm", base64_32()),
@@ -667,7 +581,7 @@ async fn garbage_of_any_length_is_closed_at_the_deadline() {
 async fn shadowsocks_sniff_case(sniff: bool) -> Result<Vec<u8>, tokio::time::error::Elapsed> {
     let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target_addr = target.local_addr().unwrap();
-    let capture = tokio::spawn(async move {
+    let capture = ours_api::task::spawn(async move {
         let (mut stream, _) = target.accept().await.unwrap();
         let mut data = vec![0; 1024];
         let result =
@@ -772,7 +686,7 @@ async fn shadowsocks_server_does_not_reuse_target_resolution() {
 }
 
 async fn tcp_and_udp_round_trip(pair: &Pair, label: &str) {
-    let (tcp, udp) = (tcp_echo().await, udp_echo().await);
+    let (tcp, udp) = (echo_server().await, udp_echo().await);
     let mut stream = pair.connect_stream(tcp).await;
     round_trip(&mut stream).await;
     let mut conn = pair.connect_packet(udp).await;
@@ -859,7 +773,7 @@ async fn udp_over_tcp_gets_through() {
 /// sing-mux does, and the client then has no session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn brutal_is_negotiated_over_the_session() {
-    let target = tcp_echo().await;
+    let target = echo_server().await;
     let client = r#", "mux": {"h2mux": {"brutal": {"up_mbps": 100, "down_mbps": 100}}}"#;
     let available = std::fs::read_to_string("/proc/sys/net/ipv4/tcp_available_congestion_control")
         .unwrap_or_default();
@@ -896,4 +810,15 @@ fn services_for(certificates: &std::sync::Arc<ours_mod_tls::Certificates>) -> ou
     ours_tls_options::Tls::new(std::sync::Arc::clone(certificates) as _).publish(&mut services);
     ours_config::dial::publish(&mut services, std::sync::Arc::new(ours_mod_dial::Factory));
     services
+}
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back_for_every_method() {
+    for (method, password) in cases() {
+        let pair = pair(method, &password, "").await;
+        ours_testkit::transport::held(method, async |target| pair.connect_stream(target).await)
+            .await;
+        pair.server.close(&pair._runtime).await;
+    }
 }

@@ -21,7 +21,7 @@ use tracing::warn;
 
 use crate::item::{Asked, Item, Scope, Subject};
 use crate::rule_set::{Metadata, RuleSet, RuleSetItem, Validator};
-use crate::{Condition, Group, Groups, duration};
+use crate::{Condition, Group, Groups};
 
 const ACCEPT_EMPTY: &str = "legacy `rule_set_ip_cidr_accept_empty` DNS rule item is deprecated";
 const OUTBOUND_ITEM: &str = "outbound DNS rule item is deprecated, use `domain_resolver` instead";
@@ -141,42 +141,24 @@ fn compile_rule(
     } else {
         Action::RouteOptions(RouteOptions::default())
     };
-    match rule.type_name.as_str() {
+    let mut address_limit = false;
+    let condition = match rule.type_name.as_str() {
         "logical" => {
             let raw = &rule.logical_options.raw;
-            let and = match raw.mode.as_str() {
-                "and" => true,
-                "or" => false,
-                mode => return Err(format!("unknown logical mode: {mode}")),
-            };
-            let subs = raw
-                .rules
-                .iter()
-                .enumerate()
-                .map(|(index, rule)| {
-                    compile_rule(rule, rule_sets, false)
-                        .map_err(|error| format!("sub rule[{index}]: {error}"))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let address_limit = subs.iter().any(|sub| sub.address_limit);
-            let condition = Condition::Logical {
-                and,
-                rules: subs.into_iter().map(|sub| sub.condition).collect(),
-                invert: raw.invert,
-            };
-            let rule = Rule {
-                action: compiled_action,
-                description: condition.describe(),
-            };
-            Ok(Compiled {
-                condition,
-                rule,
-                address_limit,
-            })
+            crate::logical(
+                crate::is_and(&raw.mode)?,
+                raw.invert,
+                raw.rules.iter(),
+                |rule| {
+                    let sub = compile_rule(rule, rule_sets, false)?;
+                    address_limit |= sub.address_limit;
+                    Ok(sub.condition)
+                },
+            )?
         }
         "" | "default" => {
             let groups = default(&rule.default_options.raw, rule_sets)?;
-            let address_limit = groups
+            address_limit = groups
                 .items
                 .iter()
                 .any(|(group, _)| matches!(group, Group::DestinationIp))
@@ -184,19 +166,18 @@ fn compile_rule(
                     .rule_set
                     .as_ref()
                     .is_some_and(RuleSetItem::has_destination_ip);
-            let condition = Condition::Default(groups);
-            let rule = Rule {
-                action: compiled_action,
-                description: condition.describe(),
-            };
-            Ok(Compiled {
-                condition,
-                rule,
-                address_limit,
-            })
+            Condition::Default(groups)
         }
-        other => Err(format!("unknown rule type: {other}")),
-    }
+        other => return Err(format!("unknown rule type: {other}")),
+    };
+    Ok(Compiled {
+        rule: Rule {
+            action: compiled_action,
+            description: condition.describe(),
+        },
+        condition,
+        address_limit,
+    })
 }
 
 fn validate_action(action: &DNSRuleAction) -> Result<(), String> {
@@ -224,7 +205,7 @@ fn route_options(options: &ours_dns_types::options::AbstractDNSRouteActionOption
         disable_cache: options.disable_cache,
         disable_optimistic_cache: options.disable_optimistic_cache,
         rewrite_ttl: options.rewrite_ttl,
-        timeout: duration(options.timeout),
+        timeout: options.timeout.positive(),
         client_subnet: options
             .client_subnet
             .as_ref()
@@ -250,74 +231,32 @@ fn compile_action(action: &DNSRuleAction) -> Result<Action, String> {
     })
 }
 
-/// The DNS conditions this build cannot match on, with the reason: the same mechanisms route
-/// rules lack, and the same Android-only ones.
-fn unsupported(raw: &RawDefaultDNSRule) -> Option<String> {
-    let set = [
-        (
-            raw.match_response.is_some() || raw.response_rcode.is_some(),
-            "match_response",
-            "DNS rules do not match an evaluated answer",
-        ),
-        (
-            !raw.clash_mode.is_empty(),
-            "clash_mode",
-            "clash mode is not available until the clash API lands",
-        ),
-        (
-            raw.network_is_expensive,
-            "network_is_expensive",
-            "the host does not report metered networks",
-        ),
-        (
-            raw.network_is_constrained,
-            "network_is_constrained",
-            "the host does not report constrained networks",
-        ),
-        (
-            !raw.wifi_ssid.is_empty(),
-            "wifi_ssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            !raw.wifi_bssid.is_empty(),
-            "wifi_bssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            raw.interface_address.is_some(),
-            "interface_address",
-            "not implemented yet",
-        ),
-        (
-            raw.network_interface_address.is_some(),
-            "network_interface_address",
-            "not implemented yet",
-        ),
-        (
-            !raw.default_interface_address.is_empty(),
-            "default_interface_address",
-            "not implemented yet",
-        ),
-        (
-            !raw.preferred_by.is_empty(),
-            "preferred_by",
-            "not implemented yet",
-        ),
-    ];
-    set.into_iter()
-        .find(|(present, _, _)| *present)
-        .map(|(_, name, reason)| format!("{name}: {reason}"))
-}
-
 /// `NewDefaultDNSRule`, in its order.
 fn default(
     raw: &RawDefaultDNSRule,
     rule_sets: &HashMap<&str, Arc<RuleSet>>,
 ) -> Result<Groups, String> {
-    if let Some(reason) = unsupported(raw) {
-        return Err(reason);
-    }
+    crate::supported(&[
+        (
+            "match_response",
+            raw.match_response.is_some() || raw.response_rcode.is_some(),
+        ),
+        ("clash_mode", !raw.clash_mode.is_empty()),
+        ("network_is_expensive", raw.network_is_expensive),
+        ("network_is_constrained", raw.network_is_constrained),
+        ("wifi_ssid", !raw.wifi_ssid.is_empty()),
+        ("wifi_bssid", !raw.wifi_bssid.is_empty()),
+        ("interface_address", raw.interface_address.is_some()),
+        (
+            "network_interface_address",
+            raw.network_interface_address.is_some(),
+        ),
+        (
+            "default_interface_address",
+            !raw.default_interface_address.is_empty(),
+        ),
+        ("preferred_by", !raw.preferred_by.is_empty()),
+    ])?;
     let mut groups = Groups::new(raw.invert);
     if !raw.inbound.is_empty() {
         groups.push(Group::Each, Item::inbound(&raw.inbound)?);
@@ -349,23 +288,13 @@ fn default(
     if !raw.protocol.is_empty() {
         groups.push(Group::Each, Item::protocol(&raw.protocol)?);
     }
-    if !raw.domain.is_empty() || !raw.domain_suffix.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain(&raw.domain, &raw.domain_suffix)?,
-        );
-    }
-    if !raw.domain_keyword.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain_keyword(&raw.domain_keyword)?,
-        );
-    }
-    if !raw.domain_regex.is_empty() {
-        let item = Item::domain_regex(&raw.domain_regex)
-            .map_err(|error| format!("domain_regex: {error}"))?;
-        groups.push(Group::DestinationAddress, item);
-    }
+    crate::domains(
+        &mut groups,
+        &raw.domain,
+        &raw.domain_suffix,
+        &raw.domain_keyword,
+        &raw.domain_regex,
+    )?;
     if !raw.geosite.is_empty() {
         return Err("geosite database is no longer supported, use rule sets instead".to_string());
     }
@@ -392,22 +321,13 @@ fn default(
     if raw.ip_accept_any {
         groups.push(Group::DestinationIp, Item::accept_any()?);
     }
-    if !raw.source_port.is_empty() {
-        groups.push(Group::SourcePort, Item::ports(true, &raw.source_port)?);
-    }
-    if !raw.source_port_range.is_empty() {
-        let item = Item::port_ranges(true, &raw.source_port_range)
-            .map_err(|error| format!("source_port_range: {error}"))?;
-        groups.push(Group::SourcePort, item);
-    }
-    if !raw.port.is_empty() {
-        groups.push(Group::DestinationPort, Item::ports(false, &raw.port)?);
-    }
-    if !raw.port_range.is_empty() {
-        let item = Item::port_ranges(false, &raw.port_range)
-            .map_err(|error| format!("port_range: {error}"))?;
-        groups.push(Group::DestinationPort, item);
-    }
+    crate::ports(
+        &mut groups,
+        &raw.source_port,
+        &raw.source_port_range,
+        &raw.port,
+        &raw.port_range,
+    )?;
     if !raw.network_type.is_empty() {
         groups.push(Group::Each, Item::network_type(&raw.network_type)?);
     }

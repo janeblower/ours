@@ -436,7 +436,7 @@ pub fn clear_priorities(priorities: &[u32]) -> io::Result<()> {
 #[expect(clippy::disallowed_methods, reason = "a seed, not a time")]
 fn free_table() -> io::Result<u32> {
     let routes = ours_net_info::netlink::routes()?;
-    let used: Vec<u32> = routes.iter().map(|route| u32::from(route.table)).collect();
+    let used: Vec<u32> = routes.iter().map(|route| route.table).collect();
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.subsec_nanos());

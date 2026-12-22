@@ -28,6 +28,9 @@ cannot be read as another. Then the records: length (u32 LE), CRC32 (`crc32fast`
   either the whole old file or the whole new one.
 - `codec` — `Encoder`/`Decoder`: fixed-width little-endian numbers and length-prefixed
   bytes/strings.
+- `saved` — files of one download each, beside the journals: a four-byte kind, the version (`1`), the
+  fields, CRC32. `load` gives nothing for a file that is not whole; `directory` and `file_name` say
+  where in the cache directory a file is.
 
 ## Who uses it
 
@@ -36,7 +39,7 @@ fakeip table (`fakeip/<server>`), of DNS responses and of rejected responses (`<
 The directory format is described in `modules/system/cache/src/enabled.rs`. `ours_api::cache` has its own
 `Journal` and `Snapshot` traits, which the cache module implements over this journal, so `ours-api`
 does not depend on it; `dns` encodes its records with its codec; `ours-mod-subscriptions` (the `cache`
-feature) encodes saved subscriptions with its codec.
+feature) and the cache module keep downloads with `saved`.
 
 ## Specifics
 

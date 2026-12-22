@@ -24,9 +24,28 @@ accepts all defaults.
 
 The installer downloads the binary from the GitHub release, checks it against `SHA256SUMS`, and
 installs the [systemd unit](#running-as-a-service) or the procd script
-[`dist/openwrt/ours.init`](../../dist/openwrt/ours.init). An existing configuration is never
-overwritten; if there is none, it writes the one from [First run](#first-run) and checks it with
-`ours check`.
+[`dist/openwrt/ours.init`](../../dist/openwrt/ours.init) of the same release, checked the same
+way. An existing configuration is never overwritten; the new binary checks it first, with the
+environment of the running service (where `${NAME}` values come from), and if it refuses it,
+nothing is replaced (`--force` installs anyway). They are taken only from the `ours` service of
+systemd or procd, running the installed binary as root: with `${NAME}` in the configuration, start
+it before the update; if it is stopped, runs as another user or is started otherwise, use `--force`.
+On OpenWrt they are also taken from [the env file](#on-openwrt) when the service is not running, and
+`--force` is not needed. Variables written into the init script or the unit itself, which an update
+writes anew, stop it too: move them to the env file or a drop-in. With `--force` the update drops
+them and keeps the old script or unit in the configuration directory, readable by root only, as
+`ours.old.*` or `ours.service.old.*`; the installer names the file, and only `--uninstall --purge`
+removes it. An env file also stops, without `--force`, the installation of a version whose init
+script does not read it (v0.1.3 and before). With `--no-service` the script or unit stays as it is,
+and the check is with what that script reads. Interrupted or out of space before it replaces the
+binary, the installer changes nothing. If it then cannot replace the script or unit, it says that
+the update is half done: run it again to finish. A unit masked by `systemctl mask` stops the
+installation: `systemctl unmask ours` first; an empty file in its place does not, and is replaced.
+A symbolic link in place of the script or unit becomes a regular file, and what it points to stays
+as it is. A service that does not start is an error: on OpenWrt, when no
+process of it lasts 4 seconds within 12. A later failure is not noticed: see `logread -e ours`.
+If there is no configuration, the installer writes the one from [First run](#first-run), readable
+by root only, and checks it with `ours check`. Without `systemctl` (Alpine, Void) it asks for `--no-service`.
 
 | Flag | Meaning |
 |---|---|
@@ -36,6 +55,7 @@ overwritten; if there is none, it writes the one from [First run](#first-run) an
 | `--version <tag>` | Release tag instead of the latest |
 | `--bin <path>`, `--conf-dir <dir>` | Binary path, configuration directory |
 | `--no-service` | Do not install the service |
+| `--force` | Install even if the new binary rejects the existing configuration |
 | `--uninstall` | Remove the binary and the service, keep the configuration |
 | `--purge` | With `--uninstall`: remove the configuration directory too |
 
@@ -201,7 +221,61 @@ What matters in it:
 - `LimitNOFILE=1048576` — the open file limit. `ours run` itself raises the soft limit to the hard
   one at startup (as the Go runtime does), but only whoever starts the process sets the hard limit.
 
-The process runs as root: `tun`, `tproxy` and `auto_nft` need `CAP_NET_ADMIN`.
+The process runs as root: `tun`, `tproxy` and `auto_nft` need `CAP_NET_ADMIN`. The unit keeps it
+to the capabilities a proxy needs (the network ones, the owner of a file it rewrites, reading other
+processes for process rules), without new privileges, with `/usr`, `/boot` and `/etc` read-only
+except the configuration directory, and files created readable by root only. A configuration that
+writes elsewhere under `/etc` needs that path in `ReadWritePaths=`.
+
+`netns` in [`dial`](blocks/dial.md) or [`listener`](blocks/listen.md) needs `CAP_SYS_ADMIN` too,
+which the unit leaves out: with it the process could mount over what the unit keeps read-only. The
+installer adds it in a drop-in when the configuration mentions `netns`; otherwise add it yourself:
+
+```sh
+mkdir -p /etc/systemd/system/ours.service.d
+printf '[Service]\nCapabilityBoundingSet=CAP_SYS_ADMIN\n' >/etc/systemd/system/ours.service.d/netns.conf
+systemctl daemon-reload && systemctl restart ours
+```
+
+The capabilities of a drop-in add to those of the unit. The installer writes the unit anew on each
+update, and leaves drop-ins alone: keep changes there (`systemctl edit ours`) — `ReadWritePaths=`,
+and `Environment=` or `EnvironmentFile=` for the `${NAME}` values of the configuration.
+`ExecStopPost` gets them too.
+
+### On OpenWrt
+
+The installer writes `/etc/init.d/ours` anew on each update. The variables for the `${NAME}` values
+go into the file `env` in the configuration directory, `/etc/ours/env`, which it leaves alone:
+
+```sh
+(umask 077; cat >/etc/ours/env) <<'EOF'
+# a comment
+SS_PASSWORD=any text, "quotes" and $signs included
+EOF
+/etc/init.d/ours restart
+```
+
+- A line is `NAME=value`, the name of letters, digits and `_`, not starting with a digit. Empty
+  lines and those starting with `#` are skipped; any other line is left out with a warning in the
+  log (`logread -e ours`).
+- The value is everything after the first `=` to the end of the line, as it is written: quotes,
+  spaces and `\` are part of it, and nothing is expanded or run. Only the carriage return of a
+  Windows line end is dropped. In an `EnvironmentFile=` of
+  systemd quotes are removed. Of two lines with one name the last counts.
+- The file is read at a start: after a change `restart`, not `reload`. `ours clean`, which the
+  script runs after a stop, gets the same variables.
+- Keep it readable by root only (`chmod 600`); otherwise the script warns. A file or directory
+  that is not root's or that others may write, and a file that is a link, is not read at all, with a
+  warning.
+- During a start the values are for a moment in the arguments of `ubus`, which procd's scripts call:
+  another user of the router could catch them there.
+- To move variables out of an init script that does not read the file yet, write them to it, delete
+  their lines from the script and run the installer. Do not restart the service before that: it
+  would not have them.
+
+`sysupgrade` keeps neither the configuration nor this file unless told to:
+`echo /etc/ours/ >>/etc/sysupgrade.conf`. The binary and the init script are not kept: run the
+installer again after it.
 
 ## Server and client
 

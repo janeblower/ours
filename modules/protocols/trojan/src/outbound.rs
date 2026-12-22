@@ -32,15 +32,6 @@ pub fn build(
     blocks: &ours_api::config::Blocks,
     cx: &Context<'_>,
 ) -> Result<Arc<dyn Outbound>, String> {
-    if options
-        .transport
-        .as_ref()
-        .is_some_and(|transport| !transport.type_name.is_empty())
-    {
-        return Err(
-            "transport: set it in the native configuration's `transport` block".to_string(),
-        );
-    }
     if options.password.is_empty() {
         return Err("password is required".to_string());
     }
@@ -84,18 +75,11 @@ pub fn build(
     }
 
     let server = &options.server;
-    if server.server.is_empty() {
-        return Err("server is required".to_string());
-    }
-    if server.server_port == 0 {
-        return Err("server_port is required".to_string());
-    }
-    let destination = server.destination();
+    let destination = server.required()?;
     let tls = ours_tls_options::Tls::of(cx.services)?.client(&tls_options, &server.server)?;
     // The connection to the server is the dialer's: `detour`, `netns`, bind addresses and
     // `domain_resolver` mean here what they mean for a direct outbound.
     let dialer = cx.dialer(tag, blocks)?;
-    let networks = options.network.build();
     let outbound = Arc::new(TrojanOutbound {
         tag: tag.to_string(),
         dialer,
@@ -103,15 +87,15 @@ pub fn build(
         server: destination,
         key: key(&options.password),
         tls,
-        tcp: networks.contains(&"tcp") || multiplex.is_some(),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp") || multiplex.is_some(),
+        udp: options.network.supports("udp"),
     });
     match multiplex {
         #[cfg(feature = "mux")]
         Some(client) => client.0.wrap(
             outbound,
-            networks.contains(&"tcp"),
-            networks.contains(&"udp"),
+            options.network.supports("tcp"),
+            options.network.supports("udp"),
         ),
         _ => Ok(outbound),
     }
@@ -183,11 +167,7 @@ impl Outbound for TrojanOutbound {
             }
             let conn = self.connect(metadata).await?;
             let request = self.request(COMMAND_UDP, metadata.destination.clone());
-            Ok(Box::new(udp::PacketConn::client(
-                conn,
-                request.encode(),
-                metadata.destination.clone(),
-            )) as Box<dyn PacketFlow>)
+            Ok(Box::new(udp::client(conn, request.encode())) as Box<dyn PacketFlow>)
         })
     }
 
@@ -196,7 +176,7 @@ impl Outbound for TrojanOutbound {
     }
 }
 
-#[cfg(all(test, feature = "tls"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

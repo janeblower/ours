@@ -388,20 +388,6 @@ fn poll_send(
     }
 }
 
-/// Records opened in place in a buffer of the relay's, or the whole of it, left with the kernel.
-struct HeldRanges(Arc<Buf>, Vec<std::ops::Range<usize>>);
-
-impl zerocopy::Owned for HeldRanges {
-    fn slices<'a>(&'a self, out: &mut [io::IoSlice<'a>]) -> usize {
-        let mut count = 0;
-        for (slot, range) in out.iter_mut().zip(&self.1) {
-            *slot = io::IoSlice::new(&self.0[range.clone()]);
-            count += 1;
-        }
-        count
-    }
-}
-
 /// Pieces a reader handed over, left with the kernel: each keeps the allocation it lies in.
 struct HeldPieces(Vec<bytes::Bytes>);
 
@@ -414,6 +400,21 @@ impl zerocopy::Owned for HeldPieces {
         }
         count
     }
+}
+
+/// Counts what a write took into `total`; one that takes nothing fails the copy.
+fn wrote(
+    total: &mut u64,
+    unflushed: &mut bool,
+    polled: Poll<io::Result<usize>>,
+) -> Poll<io::Result<usize>> {
+    let written = ready!(polled)?;
+    if written == 0 {
+        return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+    }
+    *total += written as u64;
+    *unflushed = true;
+    Poll::Ready(Ok(written))
 }
 
 /// Drops `written` bytes from the front of `ranges`.
@@ -619,6 +620,8 @@ impl Copy {
                 match path {
                     Route::Owned => self.owned = Some(buf),
                     Route::Own(out) => {
+                        // A whole buffer is one range of it: one write loop serves both.
+                        self.ranges.push(0..received);
                         self.pending = Some(buf);
                         self.out = out;
                     }
@@ -633,19 +636,12 @@ impl Copy {
     fn poll_drain(&mut self, cx: &mut Context<'_>, to: &mut Stream) -> Poll<io::Result<()>> {
         if self.shared.is_none()
             && self.out == Out::Zerocopy
-            && let Some(pending) = &self.pending
+            && self.pending.is_some()
             && let Stream::Tcp(tcp) = &*to
         {
-            let held = if self.ranges.is_empty() {
-                pending.len()
-            } else {
-                self.ranges.iter().map(|range| range.len()).sum()
-            };
+            let held: usize = self.ranges.iter().map(|range| range.len()).sum();
             if held >= MIN_WRITE && self.zerocopy.prepare(tcp) {
                 let pending = self.pending.take().expect("checked above");
-                if self.ranges.is_empty() {
-                    self.ranges.push(0..pending.len());
-                }
                 self.shared = Some(Arc::new(pending));
             }
         }
@@ -655,35 +651,17 @@ impl Copy {
             };
             while !self.ranges.is_empty() {
                 let (zerocopy, ranges) = (&mut self.zerocopy, &self.ranges);
-                let polled = self.writable.poll_tcp(cx, tcp, |fd| {
+                let polled = self.writable.poll_tcp(cx, tcp, |_| {
                     let ranges = &ranges[..ranges.len().min(MAX_SLICES)];
-                    let held: usize = ranges.iter().map(|range| range.len()).sum();
-                    if held >= MIN_WRITE && zerocopy.prepare(tcp) {
-                        let owner = HeldRanges(Arc::clone(owner), ranges.to_vec());
-                        match zerocopy.send_tcp_owned(tcp, owner) {
-                            Err(e)
-                                if !matches!(
-                                    e.kind(),
-                                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                                ) => {}
-                            result => return result,
-                        }
-                    }
                     let mut iov = [io::IoSlice::new(&[]); MAX_SLICES];
                     for (slot, range) in iov.iter_mut().zip(ranges) {
                         *slot = io::IoSlice::new(&owner[range.clone()]);
                     }
-                    zerocopy::writev(fd, &iov[..ranges.len()])
+                    zerocopy.send_or_writev(tcp, &iov[..ranges.len()], || {
+                        zerocopy::Ranges(Arc::clone(owner), ranges.to_vec())
+                    })
                 });
-                let written = match polled {
-                    Poll::Ready(written) => written?,
-                    Poll::Pending => return Poll::Pending,
-                };
-                if written == 0 {
-                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-                }
-                self.total += written as u64;
-                self.unflushed = true;
+                let written = ready!(wrote(&mut self.total, &mut self.unflushed, polled))?;
                 advance(&mut self.ranges, written);
             }
             self.shared = None;
@@ -700,38 +678,8 @@ impl Copy {
                     *slot = io::IoSlice::new(&pending[range.clone()]);
                 }
                 let polled = poll_send(&mut self.writable, cx, to, self.out, &iov[..count]);
-                let written = match polled {
-                    Poll::Ready(written) => written?,
-                    Poll::Pending => return Poll::Pending,
-                };
-                if written == 0 {
-                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-                }
-                self.total += written as u64;
-                self.unflushed = true;
+                let written = ready!(wrote(&mut self.total, &mut self.unflushed, polled))?;
                 advance(&mut self.ranges, written);
-            }
-            self.pending = None;
-        }
-        if let Some(pending) = &mut self.pending {
-            while !pending.is_empty() {
-                let polled = poll_send(
-                    &mut self.writable,
-                    cx,
-                    to,
-                    self.out,
-                    &[io::IoSlice::new(pending)],
-                );
-                let written = match polled {
-                    Poll::Ready(written) => written?,
-                    Poll::Pending => return Poll::Pending,
-                };
-                if written == 0 {
-                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-                }
-                pending.advance(written);
-                self.total += written as u64;
-                self.unflushed = true;
             }
             self.pending = None;
         }
@@ -762,34 +710,15 @@ impl Copy {
             let polled = match (self.out, &*to) {
                 (Out::Zerocopy, Stream::Tcp(tcp)) => {
                     let (zerocopy, received) = (&mut self.zerocopy, &self.received);
-                    let held: usize = iov[..count].iter().map(|piece| piece.len()).sum();
-                    self.writable.poll_tcp(cx, tcp, |fd| {
-                        if held >= MIN_WRITE && zerocopy.prepare(tcp) {
-                            let owner = HeldPieces(received.iter().take(count).cloned().collect());
-                            match zerocopy.send_tcp_owned(tcp, owner) {
-                                Err(e)
-                                    if !matches!(
-                                        e.kind(),
-                                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                                    ) => {}
-                                result => return result,
-                            }
-                        }
-                        zerocopy::writev(fd, &iov[..count])
+                    self.writable.poll_tcp(cx, tcp, |_| {
+                        zerocopy.send_or_writev(tcp, &iov[..count], || {
+                            HeldPieces(received.iter().take(count).cloned().collect())
+                        })
                     })
                 }
                 _ => poll_send(&mut self.writable, cx, to, self.out, &iov[..count]),
             };
-            let written = match polled {
-                Poll::Ready(written) => written?,
-                Poll::Pending => return Poll::Pending,
-            };
-            if written == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.total += written as u64;
-            self.unflushed = true;
-            let mut left = written;
+            let mut left = ready!(wrote(&mut self.total, &mut self.unflushed, polled))?;
             while left > 0 {
                 let front = self
                     .received
@@ -1118,10 +1047,10 @@ mod tests {
     async fn owned_large_copy_to_tcp_preserves_half_close_and_payload() {
         let (mut client, inbound) = duplex(64 * 1024);
         let (outbound, mut server) = tcp_pair().await;
-        let relay = tokio::spawn(relay_stream(boxed(inbound), Stream::Tcp(outbound)));
+        let relay = ours_api::task::spawn(relay_stream(boxed(inbound), Stream::Tcp(outbound)));
         let request: Vec<u8> = (0..512_000u32).map(|n| n as u8).collect();
         let expected = request.clone();
-        let client_job = tokio::spawn(async move {
+        let client_job = ours_api::task::spawn(async move {
             client.write_all(&request).await.unwrap();
             client.shutdown().await.unwrap();
             let mut response = Vec::new();
@@ -1142,7 +1071,7 @@ mod tests {
     async fn the_side_that_closes_first_is_reported() {
         let (mut client, inbound) = duplex(64);
         let (outbound, mut server) = duplex(64);
-        let relay = tokio::spawn(relay_stream_ended(
+        let relay = ours_api::task::spawn(relay_stream_ended(
             boxed(inbound),
             boxed(outbound),
             None,
@@ -1168,7 +1097,7 @@ mod tests {
 
         let (mut client, inbound) = duplex(64);
         let (outbound, mut server) = duplex(64);
-        let relay = tokio::spawn(relay_stream_ended(
+        let relay = ours_api::task::spawn(relay_stream_ended(
             boxed(inbound),
             boxed(outbound),
             None,
@@ -1193,7 +1122,7 @@ mod tests {
         // A target that ends without a word while the client goes on sending did not hang up.
         let (mut client, inbound) = duplex(64);
         let (outbound, server) = duplex(64);
-        let relay = tokio::spawn(relay_stream_ended(
+        let relay = ours_api::task::spawn(relay_stream_ended(
             boxed(inbound),
             boxed(outbound),
             None,
@@ -1221,7 +1150,7 @@ mod tests {
     async fn a_half_closed_connection_closes_once_the_other_way_idles() {
         let (mut client, inbound) = duplex(64);
         let (outbound, mut server) = duplex(64);
-        let relay = tokio::spawn(async move {
+        let relay = ours_api::task::spawn(async move {
             let ended = relay_stream_ended(
                 boxed(inbound),
                 boxed(outbound),
@@ -1261,7 +1190,7 @@ mod tests {
     async fn copies_both_ways_with_half_close_and_keeps_no_buffer_when_idle() {
         let (mut client, inbound) = duplex(1024);
         let (outbound, mut server) = duplex(1024);
-        let relay = tokio::spawn(relay_stream(boxed(inbound), boxed(outbound)));
+        let relay = ours_api::task::spawn(relay_stream(boxed(inbound), boxed(outbound)));
 
         let request: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
         let (_, received) = tokio::join!(
@@ -1346,7 +1275,7 @@ mod tests {
             inner: outbound,
             request: Some(b"request"),
         }));
-        let _relay = tokio::spawn(relay_stream(boxed(inbound), outbound));
+        let _relay = ours_api::task::spawn(relay_stream(boxed(inbound), outbound));
 
         let started = Instant::now();
         let mut request = [0u8; 7];
@@ -1375,7 +1304,7 @@ mod tests {
             inner: outbound,
             request: Some(b"request"),
         }));
-        let _relay = tokio::spawn(relay_stream(boxed(inbound), outbound));
+        let _relay = ours_api::task::spawn(relay_stream(boxed(inbound), outbound));
 
         let started = Instant::now();
         client.write_all(b"hello").await.unwrap();
@@ -1409,7 +1338,7 @@ mod tests {
     }
 
     /// A plain client, spliced into a connection whose TLS the kernel handles, to a TLS server
-    /// that asks for a key update midway; then both close.
+    /// that asks for a key update midway where the kernel can take one; then both close.
     #[tokio::test]
     #[cfg(feature = "unstable-ktls")]
     async fn splices_into_kernel_tls() {
@@ -1452,9 +1381,14 @@ mod tests {
             &ours_mod_tls::Certificates::new(None).unwrap(),
         )
         .unwrap();
+        // Before Linux 6.14 the kernel keeps its first keys and the connection fails at a
+        // KeyUpdate (ours-tls13 `kernel_rekey`); `OURS_KERNEL_TLS_NO_REKEY` stands in for that.
+        let rekey = !kernel
+            || std::env::var_os("OURS_KERNEL_TLS_NO_REKEY").is_none()
+                && ours_ktls_sys::supports_key_update();
         let (far, near) = tcp_pair().await;
         let size = 4 * 1024 * 1024;
-        let serving = tokio::spawn(async move {
+        let serving = ours_api::task::spawn(async move {
             let stream = server.accept(far).await.unwrap();
             let ours_mod_tls::ServerStream::Rustls(mut stream) = stream else {
                 panic!("rustls")
@@ -1470,7 +1404,7 @@ mod tests {
                 }
                 received.extend_from_slice(&buf[..read]);
                 stream.write_all(&buf[..read]).await.unwrap();
-                if !updated && received.len() > size / 2 {
+                if !updated && rekey && received.len() > size / 2 {
                     stream.get_mut().1.refresh_traffic_keys().unwrap();
                     updated = true;
                 }
@@ -1498,7 +1432,7 @@ mod tests {
         );
 
         let (mut user, inbound) = tcp_pair().await;
-        let relaying = tokio::spawn(relay_stream(Stream::Tcp(inbound), outbound));
+        let relaying = ours_api::task::spawn(relay_stream(Stream::Tcp(inbound), outbound));
         let request: Vec<u8> = (0..size as u32).map(|i| (i * 7 + i / 4093) as u8).collect();
         let expected = request.clone();
         let (mut reader, mut writer) = user.split();

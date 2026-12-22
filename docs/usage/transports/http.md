@@ -19,8 +19,8 @@ HTTP/2 connection, as Go's HTTP/2 server does.
 | `idle_timeout` | duration | `0` (off) | After how much idleness to check the HTTP/2 session with a ping |
 | `ping_timeout` | duration | `15s` | How long to wait for the ping answer |
 | `session_mode` | string | `per_shard` | As in [grpc](grpc.md#fields) |
-| `session_per_shard` | bool | `false` | Deprecated: the same as `session_mode: per_shard` |
-| `share_session` | bool | `false` | Deprecated: the same as `session_mode: shared` |
+| `session_per_shard` | bool | `false` | Deprecated: accepted with a warning in the log, has no effect; use `session_mode` |
+| `share_session` | bool | `false` | Deprecated: accepted with a warning in the log, has no effect; use `session_mode` |
 | `trusted_proxies` | list of addresses and prefixes | loopback | Server: the peers whose `X-Forwarded-For` names the client, see [the source address](README.md#client-address-behind-a-proxy) |
 
 The server accepts both HTTP/1.1 and HTTP/2 (prior knowledge or ALPN `h2`), checks the path, and,

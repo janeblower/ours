@@ -157,11 +157,7 @@ fn write(rules: &[HeadlessRule], version: u8) -> Result<Vec<u8>, String> {
 fn binary(rule: &HeadlessRule, legacy: bool) -> Result<Rule, String> {
     if rule.type_name == "logical" {
         let logical = &rule.logical_options;
-        let and = match logical.mode.as_str() {
-            "and" => true,
-            "or" => false,
-            mode => return Err(format!("unknown logical mode: {mode}")),
-        };
+        let and = crate::is_and(&logical.mode)?;
         let rules = logical
             .rules
             .iter()

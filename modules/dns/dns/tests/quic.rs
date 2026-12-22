@@ -69,10 +69,10 @@ fn doq_server(close_after: Option<usize>) -> (SocketAddr, Arc<AtomicUsize>) {
     let address = endpoint.local_addr().unwrap();
     let connections = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&connections);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
             counted.fetch_add(1, Ordering::SeqCst);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let connection = incoming.await.unwrap();
                 let mut answered = 0;
                 while let Ok((mut send, mut recv)) = connection.accept_bi().await {
@@ -188,7 +188,7 @@ async fn doq_keeps_one_connection_and_restores_ids() {
     let tasks: Vec<_> = (100..108)
         .map(|id| {
             let dns = Arc::clone(&dns);
-            tokio::spawn(async move { (id, ask(&dns, id).await) })
+            ours_api::task::spawn(async move { (id, ask(&dns, id).await) })
         })
         .collect();
     for task in tasks {
@@ -327,15 +327,15 @@ fn doh3_server(reply: Reply) -> (SocketAddr, Arc<AtomicUsize>, Arc<Mutex<Seen>>)
     let connections = Arc::new(AtomicUsize::new(0));
     let seen = Arc::new(Mutex::new(Seen::default()));
     let (counted, noted) = (Arc::clone(&connections), Arc::clone(&seen));
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         while let Some(incoming) = endpoint.accept().await {
             counted.fetch_add(1, Ordering::SeqCst);
             let seen = Arc::clone(&noted);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let connection = incoming.await.unwrap();
                 let mut control = h3::open_server_control(&connection).await.unwrap();
                 let (uni, uni_seen) = (connection.clone(), Arc::clone(&seen));
-                tokio::spawn(async move {
+                ours_api::task::spawn(async move {
                     while let Ok(mut stream) = uni.accept_uni().await {
                         let index = {
                             let mut seen = uni_seen.lock().unwrap();
@@ -343,7 +343,7 @@ fn doh3_server(reply: Reply) -> (SocketAddr, Arc<AtomicUsize>, Arc<Mutex<Seen>>)
                             seen.uni.len() - 1
                         };
                         let seen = Arc::clone(&uni_seen);
-                        tokio::spawn(async move {
+                        ours_api::task::spawn(async move {
                             let mut buffer = [0u8; 1024];
                             while let Ok(Some(read)) = stream.read(&mut buffer).await {
                                 seen.lock().unwrap().uni[index].extend_from_slice(&buffer[..read]);

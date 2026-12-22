@@ -93,13 +93,11 @@ fn closed_after(port: u16, first: &[u8], limit: Duration) -> Option<Duration> {
     }
 }
 
-#[test]
-fn a_silent_or_slow_first_request_is_closed() {
-    let ports: Vec<u16> = (0..9).map(|_| ours_testkit::free_port()).collect();
-    let dir = std::env::temp_dir().join(format!("ours-handshake-{}", std::process::id()));
+/// Runs `ours` on `config` until each of its `inbounds` started.
+fn run(name: &str, config: &str, inbounds: usize) -> Running {
+    let dir = std::env::temp_dir().join(format!("ours-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
-    let (config, inbounds) = inbounds(&ports);
     std::fs::write(&path, config).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_ours"))
         .args(["run", "-c"])
@@ -126,7 +124,7 @@ fn a_silent_or_slow_first_request_is_closed() {
         .iter()
         .filter(|line| line.contains("server started"))
         .count()
-        < inbounds.len()
+        < inbounds
     {
         assert!(
             Instant::now() < deadline,
@@ -135,6 +133,15 @@ fn a_silent_or_slow_first_request_is_closed() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+    running
+}
+
+#[test]
+fn a_silent_or_slow_first_request_is_closed() {
+    let ports: Vec<u16> = (0..9).map(|_| ours_testkit::free_port()).collect();
+    let (config, inbounds) = inbounds(&ports);
+    let running = run("handshake", &config, inbounds.len());
 
     let limit = Duration::from_secs(5);
     let mut failures = Vec::new();
@@ -152,11 +159,316 @@ fn a_silent_or_slow_first_request_is_closed() {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(
         failures.is_empty(),
         "{}\n{}",
         failures.join("\n"),
         running.log.lock().unwrap().join("\n")
     );
+}
+
+/// A TLS record that carries no hello a server could name.
+const NAMELESS_HELLO: &[u8] = b"\x16\x03\x01\x00\x04\x01\x00\x00\x00";
+
+/// A handshake server that answers nothing and hands back what it read, until the client closed.
+fn handshake_server() -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut read = vec![0u8; 4096];
+            let length = stream.read(&mut read).unwrap_or(0);
+            read.truncate(length);
+            let _ = send.send(read);
+            let _ = stream.read_to_end(&mut Vec::new());
+        }
+    });
+    (port, receive)
+}
+
+/// A ShadowTLS v2 client that has not proven itself sees the handshake server close when it
+/// does, whether or not that answered first, and not when a timer of ours runs out.
+#[test]
+fn shadowtls_v2_closes_a_client_the_handshake_server_left() {
+    for answer in [&b""[..], b"\x15\x03\x01\x00\x02\x02\x28"] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = stream.write_all(answer);
+            }
+        });
+        let port = ours_testkit::free_port();
+        let config = format!(
+            "inbounds:\n  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{port}\n      version: 2\n      password: secret\n      handshake:\n        server: 127.0.0.1:{server}\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n"
+        );
+        let running = run("shadowtls-v2", &config, 1);
+        let closed = closed_after(port, NAMELESS_HELLO, Duration::from_secs(5));
+        assert!(
+            closed.is_some(),
+            "still open after 5 s, the handshake server answered {answer:?}\n{}",
+            running.log.lock().unwrap().join("\n")
+        );
+    }
+}
+
+/// A ShadowTLS v2 stranger the handshake server answered is that server's client from then on:
+/// its quiet keep-alive is not cut off when the handshake time runs out.
+#[test]
+fn shadowtls_v2_keeps_a_stranger_the_handshake_server_answered() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut hello = [0u8; 4096];
+            let _ = stream.read(&mut hello);
+            let _ = stream.write_all(b"\x16\x03\x03\x00\x01\x02");
+            let _ = stream.read_to_end(&mut Vec::new());
+        }
+    });
+    let port = ours_testkit::free_port();
+    let config = format!(
+        "inbounds:\n  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{port}\n      version: 2\n      password: secret\n      handshake:\n        server: 127.0.0.1:{server}\n    listener:\n      first_request:\n        timeout: 500ms\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n"
+    );
+    let running = run("shadowtls-v2-answered", &config, 1);
+    let closed = closed_after(port, NAMELESS_HELLO, Duration::from_secs(2));
+    assert!(
+        closed.is_none(),
+        "closed after {closed:?}, though the handshake server answered\n{}",
+        running.log.lock().unwrap().join("\n")
+    );
+}
+
+/// A ShadowTLS v3 hello that names no server goes to the default handshake server, as anything
+/// else that is not a client's does, instead of being cut off.
+#[test]
+fn shadowtls_v3_gives_a_nameless_hello_to_the_handshake_server() {
+    let (server, received) = handshake_server();
+    let port = ours_testkit::free_port();
+    let config = format!(
+        "inbounds:\n  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{port}\n      version: 3\n      users:\n        - name: alice\n          password: secret\n      handshake:\n        server: 127.0.0.1:{server}\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n"
+    );
+    let running = run("shadowtls-v3", &config, 1);
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(NAMELESS_HELLO).unwrap();
+    let got = received.recv_timeout(Duration::from_secs(5));
+    assert_eq!(
+        got.as_deref().ok(),
+        Some(NAMELESS_HELLO),
+        "{}",
+        running.log.lock().unwrap().join("\n")
+    );
+}
+
+/// The TLS engines of an outbound, as lines of its `tls` block.
+const ENGINES: [&str; 2] = ["", "        utls:\n          fingerprint: chrome\n"];
+
+/// What the other side says next: from its first byte until it has been quiet for a while.
+fn turn(stream: &mut TcpStream) -> Vec<u8> {
+    let mut said = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    let mut patience = Duration::from_secs(10);
+    loop {
+        stream.set_read_timeout(Some(patience)).unwrap();
+        match stream.read(&mut chunk) {
+            Ok(0) => panic!("closed after {} bytes", said.len()),
+            Ok(read) => said.extend_from_slice(&chunk[..read]),
+            Err(error) if said.is_empty() => panic!("said nothing: {error}"),
+            Err(_) => return said,
+        }
+        patience = Duration::from_millis(300);
+    }
+}
+
+/// A listener on loopback and its port.
+fn listener() -> (std::net::TcpListener, u16) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
+fn local(port: u16) -> TcpStream {
+    TcpStream::connect(("127.0.0.1", port)).unwrap()
+}
+
+/// Inbounds `entry`, whose connections go into a ShadowTLS v2 outbound to `server`, and `site`, a
+/// TLS server, `tunnel`, which goes out directly, then `more` of them. A site that asks for a certificate sends its session ticket
+/// after the client's Finished, others with their first flight.
+fn shadowtls_v2(
+    entry: u16,
+    server: u16,
+    site: u16,
+    asks: bool,
+    engine: &str,
+    more: &str,
+) -> String {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/system/tls/tests/data");
+    let ask = if asks {
+        "        client_auth:\n          mode: request\n"
+    } else {
+        ""
+    };
+    format!(
+        "inbounds:\n  entry:\n    direct:\n      listen: 127.0.0.1:{entry}\n      override: 192.0.2.1:80\n  site:\n    http:\n      listen: 127.0.0.1:{site}\n      tls:\n        certificate_path: {}\n        key_path: {}\n{ask}  tunnel:\n    vless:\n      listen: 127.0.0.1:0\n      users:\n        - name: alice\n          uuid: 01010101-0101-0101-0101-010101010101\n{more}outbounds:\n  direct:\n    direct:\n  shadowtls:\n    shadowtls:\n      server: 127.0.0.1:{server}\n      version: 2\n      password: secret\n      tls:\n        insecure: true\n{engine}route:\n  rules:\n    - match:\n        inbound: [tunnel]\n      to:\n        outbound: direct\n  final:\n    outbound: shadowtls\n",
+        data.join("server.pem").display(),
+        data.join("server.key").display()
+    )
+}
+
+/// What the handshake server sends once the handshake is over, a session ticket here, is none of
+/// a ShadowTLS v2 client's data, with either TLS engine of the outbound. The ticket is kept, and
+/// the next connection resumes with it, as a browser's does.
+#[test]
+fn shadowtls_v2_takes_no_ticket_for_data() {
+    for engine in ENGINES {
+        let (entry, site) = (ours_testkit::free_port(), ours_testkit::free_port());
+        let (outbound, server) = listener();
+        let config = shadowtls_v2(entry, server, site, true, engine, "");
+        let running = run("shadowtls-v2-ticket", &config, 3);
+        let mut flights = Vec::new();
+        for _ in 0..2 {
+            let mut stream = local(entry);
+            let (mut client, mut site) = (outbound.accept().unwrap().0, local(site));
+            site.write_all(&turn(&mut client)).unwrap();
+            let flight = turn(&mut site);
+            client.write_all(&flight).unwrap();
+            flights.push(flight.len());
+            site.write_all(&turn(&mut client)).unwrap();
+            if flights.len() == 1 {
+                client.write_all(&turn(&mut site)).unwrap();
+            }
+            client.write_all(b"\x17\x03\x03\x00\x06banner").unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut got = [0u8; 6];
+            let read = stream.read_exact(&mut got);
+            assert!(
+                read.is_ok() && &got == b"banner",
+                "engine {engine:?}: {read:?}, {:?}\n{}",
+                String::from_utf8_lossy(&got),
+                running.log.lock().unwrap().join("\n")
+            );
+        }
+        assert!(
+            flights[1] + 400 < flights[0],
+            "engine {engine:?}: the second connection got a certificate, flights {flights:?}"
+        );
+    }
+}
+
+/// The end of a record the handshake ended in is waited for no longer than the handshake.
+#[test]
+fn shadowtls_v2_gives_up_on_a_record_cut_short() {
+    let (entry, site) = (ours_testkit::free_port(), ours_testkit::free_port());
+    let (outbound, server) = listener();
+    let limit = "        handshake_timeout: 2s\n";
+    let config = shadowtls_v2(entry, server, site, false, limit, "");
+    let running = run("shadowtls-v2-cut", &config, 3);
+    let mut stream = local(entry);
+    let (mut client, mut site) = (outbound.accept().unwrap().0, local(site));
+    site.write_all(&turn(&mut client)).unwrap();
+    let flight = turn(&mut site);
+    client.write_all(&flight[..flight.len() - 100]).unwrap();
+    let sent = Instant::now();
+    turn(&mut client);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let read = stream.read(&mut [0u8; 1]);
+    let took = sent.elapsed();
+    let silent = matches!(&read, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock);
+    assert!(
+        !silent && took > Duration::from_secs(1),
+        "{read:?} after {took:?}\n{}",
+        running.log.lock().unwrap().join("\n")
+    );
+}
+
+/// A ShadowTLS v2 client is known by what it had read when its handshake ended, though the
+/// handshake server sent more by the time of its first data, or the network cut that short.
+#[test]
+fn shadowtls_v2_knows_a_client_by_where_its_handshake_ended() {
+    let (target, port) = listener();
+    std::thread::spawn(move || {
+        let answer = |stream: std::io::Result<TcpStream>| {
+            let mut stream = stream.unwrap();
+            stream.write_all(b"banner").unwrap();
+            stream
+        };
+        target.incoming().map(answer).collect::<Vec<_>>()
+    });
+    // A VLESS client's: version, UUID, no addons, TCP, the target.
+    let request = [
+        &[0][..],
+        &[1; 16],
+        &[0, 1],
+        &port.to_be_bytes(),
+        &[1, 127, 0, 0, 1],
+    ]
+    .concat();
+    for engine in ENGINES {
+        for late in [true, false] {
+            let [entry, site, server] = std::array::from_fn(|_| ours_testkit::free_port());
+            let ((outbound, front), (inbound, back)) = (listener(), listener());
+            let more = format!(
+                "  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{server}\n      version: 2\n      password: secret\n      handshake:\n        server: 127.0.0.1:{back}\n      detour: tunnel\n"
+            );
+            let config = shadowtls_v2(entry, front, site, late, engine, &more);
+            let running = run("shadowtls-v2-ended", &config, 4);
+            let mut stream = local(entry);
+            let (mut client, mut server) = (outbound.accept().unwrap().0, local(server));
+            server.write_all(&turn(&mut client)).unwrap();
+            let (mut relay, mut site) = (inbound.accept().unwrap().0, local(site));
+            site.write_all(&turn(&mut relay)).unwrap();
+            relay.write_all(&turn(&mut site)).unwrap();
+            let flight = turn(&mut server);
+            if late {
+                // The ticket reaches the inbound in three pieces, the last after the client's
+                // data, and the client after that.
+                client.write_all(&flight).unwrap();
+                server.write_all(&turn(&mut client)).unwrap();
+                site.write_all(&turn(&mut relay)).unwrap();
+                let ticket = turn(&mut site);
+                let (sent, last) = ticket.split_at(ticket.len() - 10);
+                let mut held = Vec::new();
+                for piece in sent.chunks(sent.len().div_ceil(2)) {
+                    relay.write_all(piece).unwrap();
+                    held.extend(turn(&mut server));
+                }
+                stream.write_all(&request).unwrap();
+                server.write_all(&turn(&mut client)).unwrap();
+                let _ = relay.write_all(last);
+                client.write_all(&held).unwrap();
+            } else {
+                // The client's handshake ends with a part of the ticket read.
+                let (sent, last) = flight.split_at(flight.len() - 100);
+                client.write_all(sent).unwrap();
+                stream.write_all(&request).unwrap();
+                server.write_all(&turn(&mut client)).unwrap();
+                client.write_all(last).unwrap();
+            }
+            for (from, to) in [(&client, &server), (&server, &client)] {
+                from.set_read_timeout(None).unwrap();
+                let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+            }
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut got = [0u8; 8];
+            let read = stream.read_exact(&mut got);
+            assert!(
+                read.is_ok() && &got == b"\0\0banner",
+                "engine {engine:?}, late {late}: {read:?}, {:?}\n{}",
+                String::from_utf8_lossy(&got),
+                running.log.lock().unwrap().join("\n")
+            );
+        }
+    }
 }

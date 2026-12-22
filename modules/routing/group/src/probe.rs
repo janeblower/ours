@@ -3,7 +3,7 @@
 use super::{Delays, Health, Inner, Ranking};
 use ours_api::{lock, read, write};
 use std::{
-    sync::{Arc, OnceLock, Weak, atomic::Ordering},
+    sync::{Arc, Mutex, Weak, atomic::Ordering},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -24,9 +24,17 @@ pub(crate) struct Prober {
     _thread: std::thread::JoinHandle<()>,
 }
 impl Prober {
+    /// The process's prober, started by the first group that asks; a start that failed (no
+    /// thread to be had) is tried again by the next, not remembered until a restart.
     pub fn get() -> Result<Arc<Self>, String> {
-        static PROCESS: OnceLock<Result<Arc<Prober>, String>> = OnceLock::new();
-        PROCESS.get_or_init(Self::create).clone()
+        static PROCESS: Mutex<Option<Arc<Prober>>> = Mutex::new(None);
+        let mut process = ours_api::lock(&PROCESS);
+        if let Some(prober) = &*process {
+            return Ok(Arc::clone(prober));
+        }
+        let prober = Self::create()?;
+        *process = Some(Arc::clone(&prober));
+        Ok(prober)
     }
     fn create() -> Result<Arc<Self>, String> {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -85,10 +93,10 @@ fn launch(inner: Arc<Inner>, jobs: &mut JoinSet<()>, slots: &Arc<Semaphore>) {
         finished: false,
     };
     let slots = Arc::clone(slots);
-    jobs.spawn(ours_api::task::boxed(async move {
+    ours_api::task::spawn_in(jobs, async move {
         let result = check(&inner, slots).await;
         guard.finish(result);
-    }));
+    });
 }
 struct Checked {
     inner: Arc<Inner>,
@@ -212,7 +220,7 @@ async fn check(inner: &Arc<Inner>, slots: Arc<Semaphore>) -> Result<Delays, Stri
                 let slots = Arc::clone(&slots);
                 let url = test.url.clone();
                 let tls = inner.tls.clone();
-                jobs.spawn(ours_api::task::boxed(async move {
+                ours_api::task::spawn_in(&mut jobs, async move {
                     let delay = if let Some(outbound) = outbound {
                         let _permit = slots.acquire_owned().await.ok();
                         tokio::time::timeout(TIMEOUT, measure(outbound, url, tls))
@@ -223,7 +231,7 @@ async fn check(inner: &Arc<Inner>, slots: Arc<Semaphore>) -> Result<Delays, Stri
                         None
                     };
                     (tag, delay)
-                }));
+                });
             }
             let Some(result) = jobs.join_next().await else {
                 break;

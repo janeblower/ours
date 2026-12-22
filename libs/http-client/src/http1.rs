@@ -3,7 +3,13 @@
 //! chunked coding, or by the end of the connection.
 
 use crate::error::Error;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
+use ours_wire::chunked::{Chunked, Next};
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, BufReader, ReadBuf,
+};
 
 /// How long the status line and the headers may be.
 pub const MAX_HEAD: u64 = 1 << 20;
@@ -14,48 +20,55 @@ pub struct Head {
     pub status: u16,
     /// The status line after the code, as Go's `Response.Status` has it: `404 Not Found`.
     pub status_text: String,
-    pub headers: Vec<(String, String)>,
+    pub headers: Vec<(String, Vec<u8>)>,
 }
 
 impl Head {
     /// The first value of a header, named in any case.
-    pub fn header(&self, name: &str) -> Option<&str> {
+    pub fn header(&self, name: &str) -> Option<&[u8]> {
+        self.values(name).next()
+    }
+
+    fn values(&self, name: &str) -> impl Iterator<Item = &[u8]> {
         self.headers
             .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+            .filter(move |(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_slice())
     }
 }
 
 /// Reads a response head.
 pub async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Head, Error> {
     let mut head = reader.take(MAX_HEAD);
-    let mut line = String::new();
-    read_line(&mut head, &mut line).await?;
+    let mut field = Vec::new();
+    read_line(&mut head, &mut field).await?;
+    let line = String::from_utf8_lossy(&field).into_owned();
     let mut parts = line.splitn(3, ' ');
     let (version, code) = (
         parts.next().unwrap_or_default(),
         parts.next().unwrap_or_default(),
     );
+    let codings = version != "HTTP/1.0";
     if !version.starts_with("HTTP/1.") {
-        return Err(Error::Failed(format!("malformed HTTP response \"{line}\"")));
+        return Err(Error::Failed(format!("malformed HTTP response {line:?}")));
     }
     let status: u16 = code
         .parse()
-        .map_err(|_| Error::Failed(format!("malformed HTTP status code \"{code}\"")))?;
+        .map_err(|_| Error::Failed(format!("malformed HTTP status code {code:?}")))?;
     let status_text = line
         .split_once(' ')
         .map_or(String::new(), |(_, text)| text.to_string());
     let mut headers = Vec::new();
     loop {
-        read_line(&mut head, &mut line).await?;
-        if line.is_empty() {
+        read_line(&mut head, &mut field).await?;
+        if field.is_empty() {
             break;
         }
-        let (name, value) = line
-            .split_once(':')
-            .ok_or_else(|| Error::Failed(format!("malformed MIME header line: {line}")))?;
-        headers.push((name.trim().to_string(), value.trim().to_string()));
+        ours_wire::field::push(&mut headers, &field).map_err(Error::Failed)?;
+    }
+    if !codings {
+        // As Go: HTTP/1.0 has no transfer codings, whatever its head says.
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("Transfer-Encoding"));
     }
     Ok(Head {
         status,
@@ -82,29 +95,15 @@ pub async fn read_body<U: AsyncRead + Unpin>(
 }
 
 /// What frames the rest of the stream.
-#[derive(Clone, Copy)]
 enum Framing {
-    /// Nothing left: a `1xx`, `204` or `304`.
-    Empty,
     /// `Content-Length` bytes to go.
     Length(u64),
     /// Chunked coding.
-    Chunked(ChunkState),
+    Chunked(Chunked),
     /// Until the connection ends.
     Close,
+    /// Nothing left.
     Done,
-}
-
-#[derive(Clone, Copy)]
-enum ChunkState {
-    /// About to read a size line.
-    Size,
-    /// `n` bytes of the current chunk left.
-    Data(u64),
-    /// The CRLF after the current chunk.
-    AfterData,
-    /// The trailer section, after the last chunk.
-    Trailers,
 }
 
 /// The body of an HTTP/1.1 response as it arrives: a reader over the connection and the framing
@@ -116,24 +115,15 @@ pub struct Body<R> {
     max: u64,
     /// How many body bytes have been returned so far.
     read: u64,
-    /// The line being read, for the chunked framing.
-    line: Vec<u8>,
-    /// Whether `line` holds an unfinished line whose read was interrupted by `Pending`.
-    line_open: bool,
 }
-
-/// How long a chunk-size or trailer line may be, matching the head limit.
-const MAX_LINE: usize = MAX_HEAD as usize;
 
 impl<R: AsyncRead + Unpin> Body<R> {
     pub fn empty(reader: BufReader<R>, max: u64) -> Body<R> {
         Body {
             reader,
-            framing: Framing::Empty,
+            framing: Framing::Done,
             max,
             read: 0,
-            line: Vec::new(),
-            line_open: false,
         }
     }
 
@@ -144,270 +134,155 @@ impl<R: AsyncRead + Unpin> Body<R> {
             framing,
             max,
             read: 0,
-            line: Vec::new(),
-            line_open: false,
         })
     }
 }
 
+/// Go's `transfer.go`: one coding, and that `chunked`, which overrides a length; lengths that
+/// differ or carry a sign are refused, whatever frames the body.
 fn framing(head: &Head, max: u64) -> Result<Framing, Error> {
-    if matches!(head.status, 100..=199 | 204 | 304) {
-        return Ok(Framing::Empty);
-    }
-    let chunked = head
-        .header("Transfer-Encoding")
-        .is_some_and(|coding| coding.eq_ignore_ascii_case("chunked"));
-    if chunked {
-        return Ok(Framing::Chunked(ChunkState::Size));
-    }
-    if let Some(length) = head.header("Content-Length") {
-        let length: u64 = length
-            .parse()
-            .map_err(|_| Error::Failed(format!("bad Content-Length \"{length}\"")))?;
-        if length > max {
+    let codings: Vec<_> = head
+        .values("Transfer-Encoding")
+        .map(String::from_utf8_lossy)
+        .collect();
+    let chunked = match &codings[..] {
+        [] => false,
+        [coding] if coding.eq_ignore_ascii_case("chunked") => true,
+        [coding] => {
             return Err(Error::Failed(format!(
-                "response body of {length} bytes exceeds the {max}-byte limit"
+                "unsupported transfer encoding: {coding:?}"
             )));
         }
-        return Ok(Framing::Length(length));
+        _ => {
+            return Err(Error::Failed(format!(
+                "too many transfer encodings: {codings:?}"
+            )));
+        }
+    };
+    let length = head.header("Content-Length").map(|value| {
+        let text = String::from_utf8_lossy(value);
+        text.parse::<u64>()
+            .ok()
+            .filter(|&length| length <= i64::MAX as u64 && !text.starts_with('+'))
+            .filter(|_| head.values("Content-Length").all(|v| v == value))
+            .ok_or_else(|| Error::Failed(format!("bad Content-Length {text:?}")))
+    });
+    let length = length.transpose()?;
+    if matches!(head.status, 100..=199 | 204 | 304) {
+        return Ok(Framing::Done);
     }
-    Ok(Framing::Close)
+    if chunked {
+        return Ok(Framing::Chunked(Chunked::default()));
+    }
+    let Some(length) = length else {
+        return Ok(Framing::Close);
+    };
+    if length > max {
+        return Err(Error::Failed(format!(
+            "response body of {length} bytes exceeds the {max}-byte limit"
+        )));
+    }
+    Ok(Framing::Length(length))
 }
 
-impl<R: AsyncRead + Unpin> Body<R> {
-    /// Reads one line (without its line ending) into `line`, from the reader's own buffer. A line
-    /// split across reads is resumed rather than restarted: the bytes already taken stay in
-    /// `line` until its ending arrives.
-    fn poll_line(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        if !self.line_open {
-            self.line.clear();
-            self.line_open = true;
-        }
-        loop {
-            let available =
-                match std::task::ready!(std::pin::Pin::new(&mut self.reader).poll_fill_buf(cx)) {
-                    Ok(available) => available,
-                    Err(error) => return std::task::Poll::Ready(Err(error)),
-                };
-            if available.is_empty() {
-                return std::task::Poll::Ready(Err(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    "unexpected EOF",
-                )));
-            }
-            let (take, done) = match available.iter().position(|&byte| byte == b'\n') {
-                Some(at) => (at + 1, true),
-                None => (available.len(), false),
-            };
-            if self.line.len() + take > MAX_LINE {
-                return std::task::Poll::Ready(Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "header too long or cut short",
-                )));
-            }
-            self.line.extend_from_slice(&available[..take]);
-            std::pin::Pin::new(&mut self.reader).consume(take);
-            if done {
-                if self.line.last() == Some(&b'\n') {
-                    self.line.pop();
-                }
-                if self.line.last() == Some(&b'\r') {
-                    self.line.pop();
-                }
-                self.line_open = false;
-                return std::task::Poll::Ready(Ok(()));
-            }
-        }
-    }
-
-    fn poll_chunk_line(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        expect_empty: bool,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::ready!(self.poll_line(cx))?;
-        if expect_empty && !self.line.is_empty() {
-            return std::task::Poll::Ready(Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "malformed chunked encoding",
-            )));
-        }
-        std::task::Poll::Ready(Ok(()))
-    }
+fn invalid(text: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, text.into())
 }
 
 impl<R: AsyncRead + Unpin> AsyncRead for Body<R> {
     fn poll_read(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        loop {
-            if buf.remaining() == 0 {
-                return std::task::Poll::Ready(Ok(()));
-            }
-            match this.framing {
-                Framing::Empty | Framing::Done => return std::task::Poll::Ready(Ok(())),
-                Framing::Length(left) => {
-                    if left == 0 {
-                        this.framing = Framing::Done;
-                        return std::task::Poll::Ready(Ok(()));
+        let eof = || io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected EOF");
+        let over = |max| invalid(format!("response body exceeds the {max}-byte limit"));
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        let left = loop {
+            match &mut this.framing {
+                Framing::Done | Framing::Length(0) => return Poll::Ready(Ok(())),
+                Framing::Length(left) => break *left,
+                Framing::Close => break u64::MAX,
+                Framing::Chunked(chunked) => match chunked.next() {
+                    Next::End => return Poll::Ready(Ok(())),
+                    // `read` never exceeds `max`; adding a size the peer chose could overflow.
+                    Next::Data(left) if left > this.max - this.read => {
+                        return Poll::Ready(Err(over(this.max)));
                     }
-                    let want = buf.remaining().min(left as usize);
-                    let mut temp = [0u8; 8 << 10];
-                    let want = want.min(temp.len());
-                    let mut read = tokio::io::ReadBuf::new(&mut temp[..want]);
-                    std::task::ready!(
-                        std::pin::Pin::new(&mut this.reader).poll_read(cx, &mut read)
-                    )?;
-                    let n = read.filled().len();
-                    if n == 0 {
-                        return std::task::Poll::Ready(Err(std::io::Error::new(
-                            std::io::ErrorKind::UnexpectedEof,
-                            "unexpected EOF",
-                        )));
-                    }
-                    buf.put_slice(&temp[..n]);
-                    this.framing = Framing::Length(left - n as u64);
-                    return std::task::Poll::Ready(Ok(()));
-                }
-                Framing::Close => {
-                    let mut temp = [0u8; 8 << 10];
-                    let want = buf.remaining().min(temp.len());
-                    let mut read = tokio::io::ReadBuf::new(&mut temp[..want]);
-                    std::task::ready!(
-                        std::pin::Pin::new(&mut this.reader).poll_read(cx, &mut read)
-                    )?;
-                    let n = read.filled().len();
-                    if n == 0 {
-                        this.framing = Framing::Done;
-                        return std::task::Poll::Ready(Ok(()));
-                    }
-                    if this.read + n as u64 > this.max {
-                        return std::task::Poll::Ready(Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            format!("response body exceeds the {}-byte limit", this.max),
-                        )));
-                    }
-                    this.read += n as u64;
-                    buf.put_slice(&temp[..n]);
-                    return std::task::Poll::Ready(Ok(()));
-                }
-                Framing::Chunked(state) => match state {
-                    ChunkState::Size => {
-                        std::task::ready!(this.poll_line(cx))?;
-                        let text = String::from_utf8_lossy(&this.line);
-                        let size = text.split(';').next().unwrap_or_default().trim();
-                        let size = u64::from_str_radix(size, 16).map_err(|_| {
-                            std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "invalid byte in chunk length",
-                            )
-                        })?;
-                        if size == 0 {
-                            this.framing = Framing::Chunked(ChunkState::Trailers);
-                        } else {
-                            // `read` never exceeds `max`, so the subtraction cannot underflow;
-                            // adding an attacker-chosen size first would.
-                            if size > this.max.saturating_sub(this.read) {
-                                return std::task::Poll::Ready(Err(std::io::Error::new(
-                                    std::io::ErrorKind::InvalidData,
-                                    format!("response body exceeds the {}-byte limit", this.max),
-                                )));
-                            }
-                            this.framing = Framing::Chunked(ChunkState::Data(size));
+                    Next::Data(left) => break left,
+                    Next::Framing => {
+                        let input = ready!(Pin::new(&mut this.reader).poll_fill_buf(cx))?;
+                        if input.is_empty() {
+                            return Poll::Ready(Err(eof()));
                         }
-                    }
-                    ChunkState::Data(left) => {
-                        let mut temp = [0u8; 8 << 10];
-                        let want = buf.remaining().min(left as usize).min(temp.len());
-                        let mut read = tokio::io::ReadBuf::new(&mut temp[..want]);
-                        std::task::ready!(
-                            std::pin::Pin::new(&mut this.reader).poll_read(cx, &mut read)
-                        )?;
-                        let n = read.filled().len();
-                        if n == 0 {
-                            return std::task::Poll::Ready(Err(std::io::Error::new(
-                                std::io::ErrorKind::UnexpectedEof,
-                                "unexpected EOF",
-                            )));
-                        }
-                        this.read += n as u64;
-                        buf.put_slice(&temp[..n]);
-                        let left = left - n as u64;
-                        this.framing = if left == 0 {
-                            Framing::Chunked(ChunkState::AfterData)
-                        } else {
-                            Framing::Chunked(ChunkState::Data(left))
-                        };
-                        return std::task::Poll::Ready(Ok(()));
-                    }
-                    ChunkState::AfterData => {
-                        std::task::ready!(this.poll_chunk_line(cx, true))?;
-                        this.framing = Framing::Chunked(ChunkState::Size);
-                    }
-                    ChunkState::Trailers => {
-                        std::task::ready!(this.poll_line(cx))?;
-                        if this.line.is_empty() {
-                            this.framing = Framing::Done;
-                        }
+                        let used = chunked.feed(input).map_err(invalid)?;
+                        Pin::new(&mut this.reader).consume(used);
                     }
                 },
             }
+        };
+        let want = left.min(buf.remaining() as u64) as usize;
+        let mut part = ReadBuf::new(buf.initialize_unfilled_to(want));
+        ready!(Pin::new(&mut this.reader).poll_read(cx, &mut part))?;
+        let n = part.filled().len();
+        match &mut this.framing {
+            Framing::Close if n == 0 => this.framing = Framing::Done,
+            Framing::Close if n as u64 > this.max - this.read => {
+                return Poll::Ready(Err(over(this.max)));
+            }
+            _ if n == 0 => return Poll::Ready(Err(eof())),
+            Framing::Length(left) => *left -= n as u64,
+            Framing::Chunked(chunked) => chunked.took(n as u64),
+            Framing::Close | Framing::Done => {}
         }
+        this.read += n as u64;
+        buf.advance(n);
+        Poll::Ready(Ok(()))
     }
 }
 
 /// A line without its line ending; an error at the end of the stream.
 pub async fn read_line(
     reader: &mut (impl AsyncBufRead + Unpin),
-    line: &mut String,
+    line: &mut Vec<u8>,
 ) -> Result<(), Error> {
     line.clear();
     if reader
-        .read_line(line)
+        .read_until(b'\n', line)
         .await
         .map_err(|error| Error::Failed(error.to_string()))?
         == 0
     {
         return Err(Error::Failed("unexpected EOF".to_string()));
     }
-    if !line.ends_with('\n') {
+    if line.pop() != Some(b'\n') {
         return Err(Error::Failed("header too long or cut short".to_string()));
     }
-    let end = line.trim_end_matches(['\r', '\n']).len();
-    line.truncate(end);
+    line.pop_if(|byte| *byte == b'\r');
     Ok(())
 }
 
 impl<R: AsyncRead + Unpin> AsyncWrite for Body<R> {
     fn poll_write(
-        self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
         _data: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        std::task::Poll::Ready(Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::Unsupported,
             "a response body is read-only",
         )))
     }
 
-    fn poll_flush(
-        self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Ok(()))
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
     }
 
-    fn poll_shutdown(
-        self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Ok(()))
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -433,7 +308,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             (head.status, &*body, head.header("etag")),
-            (200, &b"hello"[..], Some("\"v1\""))
+            (200, &b"hello"[..], Some(&b"\"v1\""[..]))
         );
         let (_, body) = response(
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nX: y\r\n\r\n",
@@ -448,6 +323,19 @@ mod tests {
             (head.status_text.as_str(), &*body),
             ("200 OK", &b"until the end"[..])
         );
+        for (headers, expected) in [
+            ("chunked\r\n", "5\r\nhello"),
+            ("chunked\r\nContent-Length: 4\r\n", "5\r\nh"),
+            ("identity\r\n", "5\r\nhello"),
+            ("gzip, chunked\r\nContent-Length: 4\r\n", "5\r\nh"),
+        ] {
+            let (_, body) = response(&format!(
+                "HTTP/1.0 200 OK\r\nTransfer-Encoding: {headers}\r\n5\r\nhello"
+            ))
+            .await
+            .unwrap();
+            assert_eq!(body, expected.as_bytes(), "{headers:?}");
+        }
         let (head, body) = response("HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n")
             .await
             .unwrap();
@@ -474,6 +362,110 @@ mod tests {
                 .message(),
             "bad Content-Length \"x\""
         );
+    }
+
+    /// As Go's `ReadResponse` and its body refuse them.
+    #[tokio::test]
+    async fn ambiguous_framing_is_refused() {
+        for (rest, error) in [
+            (
+                "Content-Length: +5\r\n\r\nhello",
+                "bad Content-Length \"+5\"",
+            ),
+            (
+                "Content-Length: 5\r\nContent-Length: 6\r\n\r\nhello",
+                "bad Content-Length \"5\"",
+            ),
+            (
+                "Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+                "unsupported transfer encoding: \"gzip, chunked\"",
+            ),
+            (
+                "Transfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\n0\r\n\r\n",
+                "too many transfer encodings: [\"chunked\", \"gzip\"]",
+            ),
+            (
+                "Transfer-Encoding: chunked\r\nContent-Length: +5\r\n\r\n0\r\n\r\n",
+                "bad Content-Length \"+5\"",
+            ),
+            (
+                "Transfer-Encoding: chunked\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n0\r\n\r\n",
+                "bad Content-Length \"5\"",
+            ),
+            (
+                "Transfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n",
+                "invalid byte in chunk length",
+            ),
+            (
+                "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\n0\r\n\r\n",
+                "malformed chunked encoding",
+            ),
+        ] {
+            let got = response(&format!("HTTP/1.1 200 OK\r\n{rest}")).await;
+            assert_eq!(got.unwrap_err().message(), error, "{rest:?}");
+        }
+        let no_body = "HTTP/1.1 204 No Content\r\nContent-Length: +5\r\n\r\n";
+        assert_eq!(
+            response(no_body).await.unwrap_err().message(),
+            "bad Content-Length \"+5\""
+        );
+        let (_, body) = response(
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        assert_eq!(body, b"hello");
+    }
+
+    /// As Go's `ReadResponse` reads them, a field with a space before its colon frames nothing.
+    #[tokio::test]
+    async fn field_lines_are_read_as_go_reads_them() {
+        for (field, expected) in [
+            ("Transfer-Encoding : chunked", Some("5\r\nhello")),
+            ("Content-Length : 3", Some("5\r\nhello")),
+            ("X: a\r\n Content-Length: 3", Some("5\r\nhello")),
+            ("Content-Length:\r\n 3", Some("5\r\n")),
+            ("Transfer-Encoding: \x0bchunked", None),
+            ("Content-Length: 3\x0c", None),
+            (" Content-Length: 3", None),
+            ("Content-Length\t: 3", None),
+        ] {
+            let got = response(&format!("HTTP/1.1 200 OK\r\n{field}\r\n\r\n5\r\nhello")).await;
+            let body = got.ok().map(|(_, body)| String::from_utf8(body).unwrap());
+            assert_eq!(body.as_deref(), expected, "{field:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn field_values_are_bytes() {
+        let wire = b"HTTP/1.1 200 \xe9t\xe9\r\nX: \xe9\r\nY: \xc3\xa9\r\n\r\nok";
+        let mut reader = BufReader::new(&wire[..]);
+        let head = read_head(&mut reader).await.unwrap();
+        assert_eq!(head.header("x"), Some(&b"\xe9"[..]));
+        assert_eq!(head.header("y"), Some("é".as_bytes()));
+        let wire = b"HTTP/1.1 200 OK\r\nContent-Length: 2\xa0\r\n\r\nok";
+        let head = read_head(&mut &wire[..]).await.unwrap();
+        assert!(framing(&head, 9).is_err());
+    }
+
+    /// Every read of the connection cut to `step` bytes gives the same body.
+    #[tokio::test]
+    async fn a_chunked_body_is_read_whatever_the_reads_cut() {
+        let wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;a=b\r\nhello\r\n6 \r\n world\r\n0\r\nA: b\r\n\r\n";
+        for step in 1..=wire.len() {
+            let (mut near, far) = duplex(step);
+            let write = async {
+                near.write_all(wire).await.unwrap();
+                near.shutdown().await.unwrap();
+            };
+            let read = async {
+                let mut reader = BufReader::with_capacity(step, far);
+                let head = read_head(&mut reader).await.unwrap();
+                read_body(reader, &head, 11).await.unwrap()
+            };
+            let (body, ()) = tokio::join!(read, write);
+            assert_eq!(body, b"hello world", "step {step}");
+        }
     }
 
     #[tokio::test]
@@ -573,7 +565,7 @@ mod tests {
     #[tokio::test]
     async fn a_chunk_ending_split_across_reads_keeps_what_arrived_first() {
         let (mut near, far) = duplex(4096);
-        near.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloX")
+        near.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r")
             .await
             .unwrap();
         let mut reader = BufReader::new(far);

@@ -18,21 +18,19 @@ use ours_quic::{IdleTimeout, TransportConfig, VarInt};
 
 /// `hysteria.MbpsToBps`: bytes per second in a megabit per second.
 const MBPS: u64 = 125_000;
+/// `mbps` of the option `field` in bytes per second.
+fn bps(field: &str, mbps: i64) -> Result<u64, String> {
+    u64::try_from(mbps)
+        .ok()
+        .and_then(|mbps| mbps.checked_mul(MBPS))
+        .ok_or_else(|| format!("{field}: {mbps} is out of range"))
+}
+
 /// `C.TCPTimeout`: how long the handshake and the authentication may take.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The reference's transport parameters, with BBR of `bbr_profile` (bounded on heavy loss) until
 /// a rate is agreed, and Brutal's reports under `brutal_debug`'s label once one is.
-fn transport(
-    options: &ours_config::options::QUICOptions,
-    server: bool,
-    bbr_profile: &str,
-    brutal_debug: Option<&str>,
-    budget: &ours_quic::QuicWindowBudget,
-) -> Result<Arc<TransportConfig>, String> {
-    transport_config(options, server, bbr_profile, brutal_debug, budget).map(Arc::new)
-}
-
 fn transport_config(
     options: &ours_config::options::QUICOptions,
     server: bool,
@@ -51,6 +49,9 @@ fn transport_config(
         // The reference sets no limit. quinn keeps state for every stream a peer may open, so
         // the limit is what one client's connections at a time can reasonably be.
         config.max_concurrent_bidi_streams(VarInt::from_u32(1024));
+    } else {
+        // The client's HTTP/3, as quic-go's, takes no streams from the server.
+        config.max_concurrent_bidi_streams(VarInt::from_u32(0));
     }
     let bbr = ours_quinn_ext::congestion::BoundedFactory::new(ours_quinn_ext::congestion::bbr(
         bbr_profile,
@@ -60,6 +61,9 @@ fn transport_config(
         None => ours_quinn_ext::congestion::SwitchFactory::new(bbr),
     });
     ours_quic::transport(&mut config, options, budget)?;
+    // The reference's windows are fixed: its transport parameters give them whole.
+    config.initial_stream_receive_window(None);
+    config.initial_receive_window(None);
     Ok(config)
 }
 
@@ -186,3 +190,13 @@ pub const OUTBOUND: ours_api::Module = ours_api::Module {
         },
     ],
 };
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_rate_out_of_range_is_refused() {
+        assert_eq!(super::bps("up_mbps", 8), Ok(1_000_000));
+        assert!(super::bps("up_mbps", -5).is_err());
+        assert!(super::bps("up_mbps", i64::MAX).is_err());
+    }
+}

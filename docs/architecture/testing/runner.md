@@ -28,14 +28,14 @@ python3 tests/run.py [--verbose] [--log /path/new.log] -- <command> [arguments..
 - Sets `OURS_TEST_REPORT_ACTIVE=1` in the environment (from it `tests/e2e/run.sh` knows it is already
   inside the runner and does not enter it a second time) and `CARGO_TERM_COLOR=never` by default.
 - After every `cargo` command (if not interrupted) it prunes `<target>/*/build/<pkg>/`, keeping the
-  8 newest hash directories of each package: rebuilt test binaries get a new hash, and the old ones
-  pile up in the shared `target/`. A profile whose `.cargo-lock` is held (a build is running) is
+  8 newest hash directories of each package and every one built within a day: rebuilt test binaries
+  get a new hash, and the old ones pile up in the shared `target/`. A profile whose `.cargo-lock` is held (a build is running) is
   skipped. `OURS_SWEEP=0` turns this off.
 
 ## Examples
 
 ```sh
-python3 tests/run.py -- cargo test -p ours-mod-socks --test socks
+python3 tests/run.py -- cargo test -p ours-mod-socks --test integration
 python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
 python3 tests/run.py --verbose -- cargo test -p ours-json
 python3 tests/run.py -- python3 tests/dashboard/test_admin.py

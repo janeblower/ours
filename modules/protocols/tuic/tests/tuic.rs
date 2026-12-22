@@ -2,89 +2,29 @@
 //! client instance whose outbound reaches it over QUIC, for TCP and for UDP in every relay
 //! mode, with a wrong password refused.
 
-use ours_testkit::transport::{echo_server, round_trip};
+use ours_testkit::transport::{echo_server, round_trip, udp_echo};
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use std::sync::LazyLock;
 
-use ours_api::{Metadata, Network, Stream, unavailable};
-use ours_api::{Module, Provide};
+use ours_api::Module;
+use ours_api::{Metadata, Network, Stream};
 use ours_kernel::{Instance, Modules, Runtime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream};
 
-fn registry_inbound(
-    tag: &str,
-    blocks: &ours_api::config::Blocks,
-    services: &ours_api::Services,
-) -> Result<Arc<dyn ours_api::Inbound>, String> {
-    match blocks.kind().unwrap_or_default() {
-        "tuic" => ours_mod_tuic::build_inbound(tag, blocks.protocol()?, blocks, services),
-        other => Err(unavailable("inbound", other, &["tuic"])),
-    }
-}
-const REGISTRY_OUTBOUND: ours_api::module::OutboundFactory =
-    |tag, blocks, cx| match blocks.kind().unwrap_or_default() {
-        "direct" => ours_mod_direct::build(
-            tag,
-            blocks.protocol()?,
-            cx.default_mark,
-            cx.dns,
-            &ours_mod_dial::Factory,
-        ),
-        "tuic" => ours_mod_tuic::build_outbound(tag, blocks.protocol()?, blocks, cx),
-        other => Err(unavailable("outbound", other, &["direct", "tuic"])),
-    };
 static REGISTRY_LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
     ours_mod_dial::MODULE,
     ours_mod_tls::MODULE,
     ours_mod_cache::MODULE,
     ours_mod_router::MODULE,
-    Module {
-        name: "test",
-        requires: &[],
-        provides: &[
-            Provide::Inbound {
-                key: "tuic",
-                decode: ours_mod_tuic::decode_inbound,
-                build: |tag, blocks, cx| registry_inbound(tag, blocks, cx.services),
-            },
-            Provide::Blocks {
-                section: "inbounds",
-                key: "tuic",
-                blocks: &["tls"],
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "tuic",
-                blocks: &["tls"],
-            },
-            Provide::Outbound {
-                key: "direct",
-                decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Outbound {
-                key: "tuic",
-                decode: ours_mod_tuic::decode_outbound,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Dns(dns),
-            ours_api::Provide::Section {
-                key: "dns",
-                kind: None,
-                decode: ours_mod_dns::syntax::section,
-            },
-            ours_api::Provide::Source {
-                section: "dns",
-                expand: ours_mod_dns::syntax::listeners,
-            },
-        ],
-    },
+    ours_mod_dns::MODULE,
+    ours_mod_direct::OUTBOUND,
+    ours_mod_tuic::INBOUND,
+    ours_mod_tuic::OUTBOUND,
 ];
 static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST).unwrap());
 
@@ -92,25 +32,6 @@ static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST
 /// with the decoders of the test's modules.
 fn native(json: &str) -> ours_api::config::Config {
     ours_testkit::config(json, &REGISTRY.decoders())
-}
-
-fn dns(
-    sections: &ours_api::config::Blocks,
-    outbounds: &ours_api::Outbounds<'_>,
-    rule_sets: &std::collections::HashMap<String, Arc<dyn ours_api::RuleSet>>,
-    previous: Option<&Arc<dyn ours_api::Dns>>,
-    plan: &ours_api::Plan,
-    context: &ours_api::DnsContext,
-) -> Result<Arc<dyn ours_api::Dns>, String> {
-    ours_mod_dns::module::build_with_sections(
-        sections,
-        outbounds,
-        rule_sets,
-        previous,
-        plan,
-        ours_mod_router::compile_dns,
-        context,
-    )
 }
 
 fn text(name: &str) -> String {
@@ -214,19 +135,6 @@ async fn a_wrong_password_gets_nothing() {
     pair.server.close(&pair.runtime).await;
 }
 
-async fn udp_echo() -> SocketAddr {
-    let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = target.local_addr().unwrap();
-    tokio::spawn(async move {
-        let mut buf = [0u8; 65536];
-        loop {
-            let (read, from) = target.recv_from(&mut buf).await.unwrap();
-            target.send_to(&buf[..read], from).await.unwrap();
-        }
-    });
-    address
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_gets_through_in_every_relay_mode() {
     let address = udp_echo().await;
@@ -244,7 +152,10 @@ async fn udp_gets_through_in_every_relay_mode() {
             services: &services_for(&certificates),
             host: None,
         };
-        let outbound = REGISTRY_OUTBOUND("proxy", &options.outbounds[0].1, &cx).unwrap();
+        let blocks = &options.outbounds[0].1;
+        let outbound =
+            ours_mod_tuic::build_outbound("proxy", blocks.protocol().unwrap(), blocks, &cx)
+                .unwrap();
         let metadata = Metadata::new(
             "test".into(),
             "test",
@@ -287,4 +198,21 @@ fn services_for(certificates: &std::sync::Arc<ours_mod_tls::Certificates>) -> ou
     ours_quic::tls::Factory::new(std::sync::Arc::clone(certificates) as _).publish(&mut services);
     ours_config::dial::publish(&mut services, std::sync::Arc::new(ours_mod_dial::Factory));
     services
+}
+
+/// Each way of a stream goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on() {
+    let pair = pair("password", "").await;
+    ours_testkit::transport::half_close("tuic", true, async |target| pair.connect(target).await)
+        .await;
+    pair.server.close(&pair.runtime).await;
+}
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back() {
+    let pair = pair("password", "").await;
+    ours_testkit::transport::held("tuic", async |target| pair.connect(target).await).await;
+    pair.server.close(&pair.runtime).await;
 }

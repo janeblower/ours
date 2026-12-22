@@ -15,7 +15,6 @@ ours-codec.workspace = true
 ours-config.workspace = true
 ours-json.workspace = true
 ours-journal = { workspace = true, optional = true }
-crc32fast = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true, features = ["fs"] }
 tracing = { workspace = true, optional = true, default-features = false, features = ["std"] }
 
@@ -24,7 +23,7 @@ workspace = true
 
 [features]
 default = ["persistence"]
-persistence = ["dep:crc32fast", "dep:ours-journal", "dep:rustix", "dep:tracing"]
+persistence = ["dep:ours-journal", "dep:rustix", "dep:tracing"]
 
 [[test]]
 name = "preferences"

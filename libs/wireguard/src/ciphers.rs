@@ -4,6 +4,9 @@
 //! responder answers with the 1-based slot of its pick in the low nibble of its sender index,
 //! masked with a nibble of tau, and mixes the slot into the hash before sealing `Empty`. The
 //! handshake itself stays ChaCha20-Poly1305 and no message changes its size.
+//!
+//! After amneziawg-go, a fork of wireguard-go: Copyright (C) 2017-2025 WireGuard LLC; MIT, see
+//! `LICENSES/wireguard-go.txt` and `NOTICE`.
 
 use ring::aead::{AES_128_GCM, AES_256_GCM, Algorithm, CHACHA20_POLY1305};
 

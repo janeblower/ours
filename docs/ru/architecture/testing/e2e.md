@@ -20,7 +20,7 @@ client 10.200.1.10 ──lan── proxy 10.200.1.254 / 10.200.2.254 ──wan�
 - `bin/gateway.sh` в контейнере прокси пишет правила nftables tproxy на порт 7895, policy
   routing и запускает реализацию: `sing-box run -c` с `sing-box.json` или
   `ours run -c` с `ours.yaml` сценария.
-- Образы — `tests/e2e/Dockerfile`: Alpine с инструментами (`curl`, `socat`, `iperf3`, `nft`,
+- Образы — `tests/e2e/Dockerfile`: Alpine с инструментами (`curl`, `socat`, `iperf3`, `nft`, `openssl`,
   `python3`), цель `sing-box` — бинарь из официального образа v1.14.4 по digest, `xray` —
   релиз по sha256, `ours` — бинарь монтируется с хоста.
 - `PROXY_CPUS`, `PEER_CPUS` — cpuset прокси и пиров.
@@ -96,3 +96,20 @@ network namespace своего user namespace — netfilter и маршрути�
 тоже оставляет свою таблицу и правила).
 `PROXY=sing-box SING_BOX_BIN=<sing-box 1.14>` — тот же сценарий на эталоне; бинарь берётся,
 например, из образа `sbrs-e2e/sing-box`, который собирает `PROXY=sing-box tests/e2e/run.sh` (`docker cp`).
+
+## Без Docker: `tests/e2e/netns/leftovers.sh` и `tests/e2e/host.sh`
+
+`leftovers.sh`, без root, как скрипты выше: вход `tproxy` отбрасывает поток на свой же слушатель
+(в том числе при `ip_nonlocal_bind` и с AnyIP-маршрутом) и пропускает чужой адрес на том же
+порту; `ours clean` не трогает чужие правила на приоритетах `tun`; то, что после SIGKILL остаётся
+от `auto_nft` (и при следующем старте с другой меткой) и от интерфейса WireGuard в режиме ядра,
+снимается, а интерфейс WireGuard, созданный не ours, не перехватывается и не удаляется;
+`dist/install.sh` с локальным релизом оставляет старый бинарь, если новый отвергает конфигурацию;
+`dist/openwrt/ours.init` на заглушке procd передаёт службе и `ours clean` переменные из файла env.
+Для части WireGuard нужен модуль `wireguard`.
+
+`host.sh` нужен настоящий root одноразового хоста (`sudo OURS_BIN=… tests/e2e/host.sh`): сохранение
+из дашборда оставляет владельца и права файла; перевод системных часов не сдвигает время
+экземпляра, у которого `ntp` измерил смещение (часы хоста переводятся на год вперёд и обратно);
+`dist/systemd/ours.service` с ограничениями запускает `auto_nft` в своём сетевом пространстве имён,
+а его `ExecStopPost` снимает оставленное после SIGKILL.

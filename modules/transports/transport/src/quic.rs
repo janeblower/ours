@@ -52,6 +52,8 @@ fn dial(
     ours_quic::transport(&mut parameters, &Default::default(), budget)?;
     // XHTTP keeps connections idle across sessions, as quic-go's HTTP/3 client does.
     parameters.keep_alive_interval(Some(std::time::Duration::from_secs(10)));
+    // quic-go's HTTP/3 client takes no streams from the server.
+    parameters.max_concurrent_bidi_streams(0u32.into());
     let config = tls.config(Arc::new(parameters))?;
     Ok(Arc::new(move || {
         let (dialer, config, metadata, name) = (
@@ -254,7 +256,7 @@ mod tests {
         let upstream = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
         upstream.connect(address).await.unwrap();
         let relay_address = relay.local_addr().unwrap();
-        tokio::spawn({
+        ours_api::task::spawn({
             let upstream = Arc::clone(&upstream);
             async move {
                 let mut buf = [0; 2048];
@@ -264,7 +266,7 @@ mod tests {
             }
         });
         let (answers, mut answered) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let mut buf = [0; 2048];
             while let Ok(n) = upstream.recv(&mut buf).await {
                 if n > 0 && answers.send(buf[0]).is_err() {

@@ -27,10 +27,23 @@ use ours_wire::anytls::{
 use crate::padding::{Padding, Size, string_map};
 /// Bytes waiting for the connection before a stream's writes wait too.
 const WRITE_LIMIT: usize = 256 * 1024;
+/// Bytes waiting for the connection past which the session closes: answers the peer asks for,
+/// a heartbeat's or a stream's, do not wait, so a peer that never reads must not grow them.
+const QUEUE_LIMIT: usize = 4 * WRITE_LIMIT;
+/// Streams a peer may keep open on one session; a SYN past them is answered with FIN.
+const MAX_STREAMS: usize = 1024;
 /// Bytes a stream holds unread before the session stops reading the connection.
 const READ_LIMIT: usize = 256 * 1024;
-/// How long a version 2 server has to acknowledge a stream on a session used before.
+/// How long a version 2 server has to acknowledge a stream on a session used before, or to
+/// answer the client's settings.
 const SYNACK_TIMEOUT: Duration = Duration::from_secs(3);
+/// The settings key by which an ours end says a FIN ends only its own way. The reference ignores
+/// keys it does not know and takes a FIN for the end of both ways.
+const HALF_CLOSE: &str = "half-close";
+/// What the peer said of [`HALF_CLOSE`]: nothing yet, kept or not.
+const HALVES_UNTOLD: u8 = 0;
+const HALVES_KEPT: u8 = 1;
+const HALVES_NOT_KEPT: u8 = 2;
 
 type Conn = Box<dyn AsyncStream>;
 type Hook = Box<dyn Fn() + Send + Sync>;
@@ -99,6 +112,7 @@ struct Shared {
     streams: Mutex<HashMap<u32, Arc<Half>>>,
     next_stream: AtomicU32,
     peer_version: AtomicU8,
+    peer_halves: AtomicU8,
     tasks: Mutex<Vec<AbortHandle>>,
     synack: Mutex<Option<AbortHandle>>,
     on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -112,6 +126,11 @@ impl Shared {
 
     fn enqueue(&self, packet: Vec<u8>) {
         let mut queue = lock(&self.queue);
+        if queue.bytes + packet.len() > QUEUE_LIMIT {
+            drop(queue);
+            self.close();
+            return;
+        }
         queue.bytes += packet.len();
         queue.packets.push_back(packet.into());
         drop(queue);
@@ -140,6 +159,34 @@ impl Shared {
         self.writer.notify_one();
         let tasks: Vec<_> = lock(&self.tasks).drain(..).collect();
         tasks.iter().for_each(AbortHandle::abort);
+    }
+
+    /// Takes a server that sent no settings for one that keeps no halves; they may be coming in
+    /// on another thread, and what they say stands.
+    fn settings_overdue(&self) {
+        let untold = self.peer_halves.compare_exchange(
+            HALVES_UNTOLD,
+            HALVES_NOT_KEPT,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        if untold.is_ok() {
+            self.end_shut_streams();
+        }
+    }
+
+    /// For a server that ends both ways at a FIN, as the reference does: a stream already shut
+    /// would wait for a FIN it never sends.
+    fn end_shut_streams(&self) {
+        let shut: Vec<_> = lock(&self.streams)
+            .values()
+            .filter(|half| half.shut.load(Ordering::Acquire))
+            .cloned()
+            .collect();
+        for half in shut {
+            finish(&half, End::Finished);
+            self.release(&half, false);
+        }
     }
 
     /// Ends `half` for this session, telling the peer when it does not know yet.
@@ -211,6 +258,7 @@ impl Session {
             streams: Mutex::default(),
             next_stream: AtomicU32::new(0),
             peer_version: AtomicU8::new(0),
+            peer_halves: AtomicU8::new(HALVES_UNTOLD),
             tasks: Mutex::default(),
             synack: Mutex::default(),
             on_close: Mutex::new(hooks.on_close),
@@ -264,10 +312,19 @@ impl Session {
         let mut packet = Vec::with_capacity(3 * HEADER + first.len() + 96);
         if id == 1 {
             let settings = format!(
-                "v=2\nclient={client}\npadding-md5={}",
+                "v=2\nclient={client}\npadding-md5={}\n{HALF_CLOSE}=1",
                 shared.padding.load().md5
             );
             anytls::put(&mut packet, SETTINGS, 0, settings.as_bytes());
+            // A version 1 server answers the settings with nothing at all.
+            let watched = Arc::downgrade(shared);
+            let watch = ours_api::task::spawn(async move {
+                tokio::time::sleep(SYNACK_TIMEOUT).await;
+                if let Some(shared) = watched.upgrade() {
+                    shared.settings_overdue();
+                }
+            });
+            lock(&shared.tasks).push(watch.abort_handle());
         } else if shared.peer_version.load(Ordering::Acquire) >= 2 {
             let watched = Arc::downgrade(shared);
             let watch = ours_api::task::spawn(async move {
@@ -466,6 +523,10 @@ async fn read_frames(
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     return Ok(());
                 }
+                if lock(&shared.streams).len() >= MAX_STREAMS {
+                    shared.enqueue(frame(FIN, id, &[]));
+                    continue;
+                }
                 let half = Half::new(id);
                 let known = lock(&shared.streams).insert(id, Arc::clone(&half));
                 if let Some(known) = known {
@@ -498,10 +559,13 @@ async fn read_frames(
             FIN => {
                 let half = lock(&shared.streams).get(&id).cloned();
                 if let Some(half) = half {
-                    finish(&half, End::Finished);
-                    if half.shut.load(Ordering::Acquire) {
+                    // A peer that keeps no halves drops the stream at its FIN and sends no other.
+                    if half.shut.load(Ordering::Acquire)
+                        || shared.peer_halves.load(Ordering::Acquire) != HALVES_KEPT
+                    {
                         shared.release(&half, false);
                     }
+                    finish(&half, End::Finished);
                 }
             }
             WASTE => drop(payload(conn, length).await?),
@@ -512,6 +576,11 @@ async fn read_frames(
                 }
                 settled = true;
                 let settings = string_map(&data);
+                let halves = settings.get(HALF_CLOSE).is_some_and(|value| value == "1");
+                shared.peer_halves.store(
+                    if halves { HALVES_KEPT } else { HALVES_NOT_KEPT },
+                    Ordering::Release,
+                );
                 let padding = shared.padding.load_full();
                 if settings.get("padding-md5") != Some(&padding.md5) {
                     shared.enqueue(frame(UPDATE_PADDING_SCHEME, 0, &padding.raw));
@@ -522,7 +591,11 @@ async fn read_frames(
                     .filter(|&version| version >= 2)
                 {
                     shared.peer_version.store(version as u8, Ordering::Release);
-                    shared.enqueue(frame(SERVER_SETTINGS, 0, b"v=2"));
+                    let answer = match halves {
+                        true => format!("v=2\n{HALF_CLOSE}=1"),
+                        false => "v=2".to_string(),
+                    };
+                    shared.enqueue(frame(SERVER_SETTINGS, 0, answer.as_bytes()));
                 }
             }
             ALERT => {
@@ -555,12 +628,21 @@ async fn read_frames(
             HEART_RESPONSE => {}
             SERVER_SETTINGS => {
                 let data = payload(conn, length).await?;
-                if shared.client
-                    && let Some(version) = string_map(&data)
-                        .get("v")
-                        .and_then(|version| version.parse::<i64>().ok())
+                if !shared.client {
+                    continue;
+                }
+                let settings = string_map(&data);
+                if let Some(version) = settings
+                    .get("v")
+                    .and_then(|version| version.parse::<i64>().ok())
                 {
                     shared.peer_version.store(version as u8, Ordering::Release);
+                }
+                if settings.get(HALF_CLOSE).is_some_and(|value| value == "1") {
+                    shared.peer_halves.store(HALVES_KEPT, Ordering::Release);
+                } else {
+                    shared.peer_halves.store(HALVES_NOT_KEPT, Ordering::Release);
+                    shared.end_shut_streams();
                 }
             }
             // The reference reads no payload for a command it does not know.
@@ -724,7 +806,11 @@ impl AsyncWrite for Stream {
             return Poll::Ready(Ok(()));
         }
         let ended = lock(&self.half.received).end.is_some();
-        if ended {
+        if self.session.peer_halves.load(Ordering::Acquire) == HALVES_NOT_KEPT {
+            // The peer ends both ways at this FIN: so does this side, as the reference does.
+            finish(&self.half, End::Finished);
+            self.session.release(&self.half, true);
+        } else if ended {
             self.session.release(&self.half, true);
         } else if !self.half.released.load(Ordering::Acquire) && !self.session.is_closed() {
             self.session.enqueue(frame(FIN, self.half.id, &[]));
@@ -815,6 +901,7 @@ mod tests {
             streams: Mutex::default(),
             next_stream: AtomicU32::new(1),
             peer_version: AtomicU8::new(0),
+            peer_halves: AtomicU8::new(HALVES_UNTOLD),
             tasks: Mutex::default(),
             synack: Mutex::default(),
             on_close: Mutex::default(),
@@ -870,6 +957,57 @@ mod tests {
         ]
         .concat();
         ours_testkit::hostile_inputs(&from_server, |bytes| read(bytes, true));
+    }
+
+    fn settings() -> Vec<u8> {
+        let md5 = Padding::default_scheme().md5;
+        frame(
+            SETTINGS,
+            0,
+            format!("v=2\nclient=test\npadding-md5={md5}").as_bytes(),
+        )
+    }
+
+    /// Reads `frames` as a server session whose writer never runs, as when the peer never reads.
+    async fn read_unanswered(frames: Vec<u8>) -> (Arc<Shared>, Arc<AtomicU32>) {
+        let (near, mut far) = tokio::io::duplex(1 << 20);
+        let writing = ours_api::task::spawn(async move {
+            far.write_all(&frames).await.unwrap();
+            far
+        });
+        let (mut conn, _) = tokio::io::split(Box::new(near) as Conn);
+        let shared = shared(false);
+        let accepted = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&accepted);
+        let accept: Accept = Box::new(move |stream| {
+            count.fetch_add(1, Ordering::SeqCst);
+            std::mem::forget(stream);
+        });
+        let reading = read_frames(&mut conn, &shared, Some(accept));
+        let _ = tokio::time::timeout(Duration::from_secs(10), reading).await;
+        drop(writing);
+        (shared, accepted)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn heartbeats_a_peer_never_reads_the_answers_to_close_the_session() {
+        let heartbeats = frame(HEART_REQUEST, 0, &[]).repeat(QUEUE_LIMIT / HEADER + 1);
+        let (shared, _) = read_unanswered([settings(), heartbeats].concat()).await;
+        assert!(shared.is_closed(), "the session outlived its write queue");
+        let queued = lock(&shared.queue).bytes;
+        assert!(queued <= QUEUE_LIMIT, "{queued} bytes queued");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_past_the_limit_is_finished_at_once() {
+        let syns: Vec<u8> = (1..=MAX_STREAMS as u32 + 1)
+            .flat_map(|id| frame(SYN, id, &[]))
+            .collect();
+        let (shared, accepted) = read_unanswered([settings(), syns].concat()).await;
+        assert_eq!(accepted.load(Ordering::SeqCst) as usize, MAX_STREAMS);
+        assert!(!lock(&shared.streams).contains_key(&(MAX_STREAMS as u32 + 1)));
+        let last = lock(&shared.queue).packets.back().cloned().unwrap();
+        assert_eq!(&last[..], &frame(FIN, MAX_STREAMS as u32 + 1, &[])[..]);
     }
 
     /// A server's scheme may name a record larger than a WASTE frame's length holds: written as
@@ -936,5 +1074,106 @@ mod tests {
         .await
         .expect("the session closes");
         assert_eq!(*lock(&isolated), Some(true));
+    }
+
+    /// The reference's client takes its FIN for the end of both ways and drops the stream: the
+    /// server ends it too, rather than relaying to a stream nobody reads.
+    #[tokio::test]
+    async fn a_fin_ends_both_ways_from_a_peer_that_keeps_no_halves() {
+        let (near, mut far) = tokio::io::duplex(1 << 20);
+        let (streams, mut accepted) = tokio::sync::mpsc::unbounded_channel();
+        let padding = Arc::new(ArcSwap::from_pointee(Padding::default_scheme()));
+        let _session = Session::server(Box::new(near), padding, move |stream| {
+            let _ = streams.send(stream);
+        });
+        let md5 = Padding::default_scheme().md5;
+        let frames = [
+            frame(SETTINGS, 0, format!("v=2\npadding-md5={md5}").as_bytes()),
+            frame(SYN, 1, &[]),
+            frame(PSH, 1, b"hello"),
+            frame(FIN, 1, &[]),
+        ];
+        far.write_all(&frames.concat()).await.unwrap();
+        let mut stream = accepted.recv().await.unwrap();
+        let mut got = Vec::new();
+        stream.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"hello");
+        let error = stream.write_all(b"late").await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "{error}");
+    }
+
+    /// The reference's server sends no FIN after the client's: a shut stream ends once the
+    /// server's settings show it keeps no halves, not at the relay's half-close timeout.
+    #[tokio::test]
+    async fn a_shut_stream_ends_with_a_server_that_keeps_no_halves() {
+        let (near, mut far) = tokio::io::duplex(1 << 20);
+        let padding = Arc::new(ArcSwap::from_pointee(Padding::default_scheme()));
+        let session = Session::client(Box::new(near), padding, Hooks::default());
+        let mut early = session.open(b"first", "test").unwrap();
+        early.shutdown().await.unwrap();
+        far.write_all(&frame(SERVER_SETTINGS, 0, b"v=2"))
+            .await
+            .unwrap();
+        let mut got = Vec::new();
+        tokio::time::timeout(Duration::from_secs(1), early.read_to_end(&mut got))
+            .await
+            .expect("a stream shut before the settings came ends with them")
+            .unwrap();
+        let mut late = session.open(b"second", "test").unwrap();
+        late.shutdown().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), late.read_to_end(&mut got))
+            .await
+            .expect("a stream shut after the settings came ends at once")
+            .unwrap();
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    /// Settings that come in as they fall overdue are not overruled.
+    #[test]
+    fn overdue_settings_do_not_overrule_those_that_came() {
+        let sessions: Vec<_> = (0..20_000).map(|_| shared(true)).collect();
+        let (turn, done) = (AtomicU32::new(0), AtomicU32::new(0));
+        let wait = |count: &AtomicU32, until: u32| {
+            while count.load(Ordering::Acquire) != until {
+                std::thread::yield_now();
+            }
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for (round, session) in (1..).zip(&sessions) {
+                    wait(&turn, round);
+                    session.peer_halves.store(HALVES_KEPT, Ordering::Release);
+                    done.store(round, Ordering::Release);
+                }
+            });
+            for (round, session) in (1..).zip(&sessions) {
+                turn.store(round, Ordering::Release);
+                session.settings_overdue();
+                wait(&done, round);
+            }
+        });
+        let overruled = sessions
+            .iter()
+            .filter(|session| session.peer_halves.load(Ordering::Acquire) != HALVES_KEPT)
+            .count();
+        assert_eq!(overruled, 0, "of {} sessions", sessions.len());
+    }
+
+    /// A version 1 server sends no settings and no FIN after the client's: a shut stream ends
+    /// once the settings are overdue, not at the relay's half-close timeout.
+    #[tokio::test(start_paused = true)]
+    async fn a_shut_stream_ends_with_a_server_that_sends_no_settings() {
+        let (near, _far) = tokio::io::duplex(1 << 20);
+        let padding = Arc::new(ArcSwap::from_pointee(Padding::default_scheme()));
+        let session = Session::client(Box::new(near), padding, Hooks::default());
+        let mut stream = session.open(b"first", "test").unwrap();
+        stream.shutdown().await.unwrap();
+        let mut got = Vec::new();
+        tokio::time::timeout(2 * SYNACK_TIMEOUT, stream.read_to_end(&mut got))
+            .await
+            .expect("a stream shut on a version 1 session ends when the settings are overdue")
+            .unwrap();
+        assert!(got.is_empty(), "{got:?}");
+        assert!(!session.is_closed());
     }
 }

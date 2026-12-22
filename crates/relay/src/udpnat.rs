@@ -79,9 +79,41 @@ pub trait ReplySender: Send {
     fn send_reply(&mut self, packet: Buf, from: &Destination, to: SocketAddr) -> io::Result<()>;
 }
 
+/// Replies that leave from the socket the client's datagrams came to, as the client expects.
+pub struct SocketReplies {
+    socket: Arc<tokio::net::UdpSocket>,
+    sender: ours_net_sys::batch::Sender,
+}
+
+impl SocketReplies {
+    pub fn new(socket: Arc<tokio::net::UdpSocket>) -> Self {
+        SocketReplies {
+            socket,
+            sender: Default::default(),
+        }
+    }
+}
+
+impl ReplySender for SocketReplies {
+    fn enable_batching(&mut self) {
+        self.sender.enable_batching();
+    }
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.sender.poll_ready(&self.socket, cx)
+    }
+
+    fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.sender.poll_flush(&self.socket, cx)
+    }
+
+    fn send_reply(&mut self, packet: Buf, _from: &Destination, to: SocketAddr) -> io::Result<()> {
+        self.sender.send(&self.socket, packet, to)
+    }
+}
+
 pub struct UdpNat {
     config: UdpNatConfig,
-    max_flows: usize,
     flows: Mutex<Flows>,
     next_id: AtomicUsize,
     bytes: Arc<Semaphore>,
@@ -125,14 +157,12 @@ struct Flow {
 const _: () = assert!(size_of::<Flow>() == 80);
 
 impl UdpNat {
-    pub fn new(config: UdpNatConfig) -> Arc<Self> {
-        let max_flows = match config.max_flows {
-            0 => DEFAULT_UDP_NAT_MAX,
-            max => max,
-        };
+    pub fn new(mut config: UdpNatConfig) -> Arc<Self> {
+        if config.max_flows == 0 {
+            config.max_flows = DEFAULT_UDP_NAT_MAX;
+        }
         Arc::new(Self {
             config,
-            max_flows,
             flows: Mutex::new(Flows::default()),
             next_id: AtomicUsize::new(0),
             bytes: Arc::new(Semaphore::new(TOTAL_BYTES)),
@@ -196,7 +226,7 @@ impl UdpNat {
             }
         }
         // A closed flow below is replaced in place, so only a genuinely new key grows the table.
-        if flows.entries.len() >= self.max_flows && !flows.entries.contains_key(&key) {
+        if flows.entries.len() >= self.config.max_flows && !flows.entries.contains_key(&key) {
             flows.evict_oldest();
             self.evicted.fetch_add(1, Ordering::Relaxed);
         }

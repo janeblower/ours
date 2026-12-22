@@ -66,19 +66,14 @@ Different or partial:
 - The `tun` inbound has no `route_address_set`, `route_exclude_address_set` or `netns`;
   `dns_mode: native` is accepted with a warning. `tun` spends more CPU per byte than sing-tun:
   packets go one at a time, without offload; where speed is bound by the processor, `tproxy` or
-  `auto_redirect` is better ([tun](protocols/tun.md#performance-limitations)).
+  `auto_redirect` is better ([tun](protocols/tun.md#performance-limitations)). The `tun` stack
+  does not reassemble fragments: an IPv4 or IPv6 datagram from a client larger than the device's
+  MTU, which the kernel hands in fragments, is dropped. Replies go out unfragmented but without DF,
+  so the host can cut those it forwards to a LAN of a smaller MTU.
 - No `merge` of several configuration files: the configuration is one file.
 
 ## Network changes
 
-- The address of a [WireGuard](protocols/wireguard.md) peer given as a name is first resolved
-  by the system resolver when the configuration is built. If DNS is unavailable at that moment
-  (the router booted before the WAN came up, `/etc/resolv.conf` points to ours itself), startup,
-  `ours check` and a configuration reload fail with an error; where this can happen, give the
-  peer an IP address. After startup the name is looked up again whenever a handshake starts, so
-  an address change (DDNS) is picked up without a reload. Remote rule-sets do not have this
-  dependency: without a network they start empty and are downloaded later
-  ([rule-sets](config/rule-sets.md)).
 - ours does not watch for network changes (address, route, interface). DNS connections over
   TCP/DoT left over from the previous network are detected by their silence: the first query
   after the change waits up to 3 s and goes to a new connection, and connections older than 60 s

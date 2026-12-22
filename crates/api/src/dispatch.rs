@@ -38,7 +38,7 @@ pub trait Dispatch: Send + Sync {
 
     /// Routes a connection and connects where it was routed, handing back the stream to its
     /// origin without relaying it: a request that is answered by more than one exchange on it.
-    fn connect(&self, metadata: Metadata) -> BoxFuture<'static, Result<Connected, RejectMethod>>;
+    fn connect(&self, metadata: Metadata) -> BoxFuture<'static, Result<Connected, Refused>>;
 
     /// Hands `stream` to the inbound `tag`, an inbound's `detour`.
     fn inject(&self, tag: &str, stream: Stream, source: SocketAddr) -> io::Result<()>;
@@ -50,6 +50,15 @@ pub trait Dispatch: Send + Sync {
         conn: Box<dyn PacketConn>,
         source: SocketAddr,
     ) -> io::Result<()>;
+}
+
+/// Why a connection was not made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Turned down on purpose: by a rule, a module's veto or a `block` outbound.
+    Rejected(RejectMethod),
+    /// Its destination could not be reached.
+    Failed,
 }
 
 /// A connected stream, with what it was routed by.

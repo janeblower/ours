@@ -13,7 +13,8 @@ use socket2::{Protocol, Socket, Type};
 use tokio::io::Interest;
 use tokio::net::{TcpListener, UdpSocket};
 
-use crate::{SocketOptions, TcpRole, bind_listener, cmsg, new_socket, new_tcp_socket, set_int};
+use crate::{SocketOptions, TcpRole, bind_listener, new_socket, new_tcp_socket, set_int};
+use ours_sys::cmsg;
 
 /// Lets the socket accept traffic for, and send from, addresses that are not local. A dual-stack
 /// socket needs the IPv4 option as well, for the IPv4 traffic it gets.
@@ -48,26 +49,8 @@ fn receive_original_destination(socket: &Socket, addr: SocketAddr) -> io::Result
     Ok(())
 }
 
-pub fn tcp_listener(addr: SocketAddr, options: &SocketOptions) -> io::Result<TcpListener> {
-    let socket = new_tcp_socket(addr, options, TcpRole::Listen)?;
-    set_transparent(&socket, addr)?;
-    socket.set_reuse_address(true)?;
-    bind_listener(&socket, addr)?;
-    socket.listen(1024)?;
-    TcpListener::from_std(socket.into())
-}
-
-pub fn udp_socket(addr: SocketAddr, options: &SocketOptions) -> io::Result<UdpSocket> {
-    let socket = new_socket(addr, Type::DGRAM, Protocol::UDP, options, None)?;
-    set_transparent(&socket, addr)?;
-    socket.set_reuse_address(true)?;
-    receive_original_destination(&socket, addr)?;
-    bind_listener(&socket, addr)?;
-    UdpSocket::from_std(socket.into())
-}
-
-/// The same, keeping the socket's handle, so a reload can start the successor inbound on it
-/// before this one lets go.
+/// A transparent TCP listener, with the socket's handle kept, so a reload can start the
+/// successor inbound on it before this one lets go.
 pub fn tcp_listener_handed(
     addr: SocketAddr,
     options: &SocketOptions,

@@ -19,7 +19,7 @@ fn serve(read: &[u8], alpn: &'static str) -> DuplexStream {
 fn serve_by(read: &[u8], alpn: &'static str, clock: Clock) -> DuplexStream {
     let (client, server) = tokio::io::duplex(1 << 16);
     let read = read.to_vec();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         decoy::answer(Stream::Boxed(Box::new(server)), read, alpn, &clock).await;
     });
     client
@@ -66,9 +66,10 @@ async fn a_request_gets_caddys_empty_answer_and_the_connection_stays() {
         .unwrap();
     let expected = "HTTP/1.1 200 OK\r\nServer: Caddy\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n";
     assert_eq!(head(&mut client).await, expected, "first request");
-    client.write_all(b"POST /x HTTP/1.1\r\nHost: example.com\r\nContent-Length: 3\r\n\r\nabcHEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n").await.unwrap();
+    client.write_all(b"POST /\xe9 HTTP/1.1\r\nHost: example.com\r\nContent-Length: 3\r\n\r\nabcHEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n").await.unwrap();
     assert_eq!(head(&mut client).await, expected, "request with a body");
-    let closing = "HTTP/1.1 200 OK\r\nServer: Caddy\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    // Go sets no length on an answer to HEAD whose handler wrote nothing.
+    let closing = "HTTP/1.1 200 OK\r\nServer: Caddy\r\nDate: <date>\r\nConnection: close\r\n\r\n";
     assert_eq!(
         until_end(&mut client).await.as_deref(),
         Some(closing),
@@ -102,6 +103,22 @@ async fn an_old_request_is_answered_in_its_version_and_closed() {
     let mut client = serve(b"GET / HTTP/1.0\r\n\r\n", "");
     let expected = "HTTP/1.0 200 OK\r\nServer: Caddy\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n";
     assert_eq!(until_end(&mut client).await.as_deref(), Some(expected));
+}
+
+#[tokio::test]
+async fn a_connect_gets_no_length_and_ends_the_connection() {
+    for version in ["1.1", "1.0"] {
+        let request = format!(
+            "CONNECT a:443 HTTP/{version}\r\nHost: a:443\r\nConnection: keep-alive\r\n\r\n"
+        );
+        let mut client = serve(request.as_bytes(), "");
+        let expected = format!("HTTP/{version} 200 OK\r\nServer: Caddy\r\nDate: <date>\r\n\r\n");
+        assert_eq!(
+            until_end(&mut client).await.as_deref(),
+            Some(&*expected),
+            "HTTP/{version}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -176,7 +193,7 @@ async fn a_line_unended_is_waited_for_until_the_time_runs_out() {
 #[tokio::test(start_paused = true)]
 async fn a_peer_that_does_not_read_is_closed_in_time() {
     let (mut client, server) = tokio::io::duplex(4096);
-    let task = tokio::spawn(async move {
+    let task = ours_api::task::spawn(async move {
         let read = Vec::new();
         decoy::answer(Stream::Boxed(Box::new(server)), read, "", &Clock::default()).await;
     });
@@ -218,7 +235,7 @@ async fn h2_gets_caddys_empty_answer() {
     // The preface went with the bytes the inbound read; the h2 crate sends it again, so it
     // talks to the decoy through a pipe that drops it.
     let (ours, theirs) = tokio::io::duplex(1 << 16);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let (mut client_read, mut client_write) = tokio::io::split(client);
         let (mut their_read, mut their_write) = tokio::io::split(theirs);
         let mut preface = [0u8; 24];
@@ -229,7 +246,7 @@ async fn h2_gets_caddys_empty_answer() {
         )
     });
     let (mut sender, connection) = h2::client::handshake(ours).await.unwrap();
-    tokio::spawn(connection);
+    ours_api::task::spawn(connection);
     let request = http::Request::get("https://example.com/").body(()).unwrap();
     let (response, _) = sender.send_request(request, true).unwrap();
     let response = tokio::time::timeout(Duration::from_secs(5), response)

@@ -13,6 +13,7 @@ pub mod dial;
 pub mod dial_table;
 pub mod dispatch;
 pub mod dns;
+pub mod fnv;
 pub mod host;
 pub mod memory;
 pub mod module;
@@ -32,8 +33,8 @@ pub mod tls;
 pub mod udp;
 
 pub use adapter::{
-    BoxFuture, Context, Inbound, Networks, Outbound, Outbounds, RuleSet, SocketIdentity, Updated,
-    unavailable,
+    BoxFuture, Context, Dialing, Inbound, Networks, Outbound, Outbounds, RuleSet, SocketIdentity,
+    Updated, unavailable,
 };
 pub use component::{ComponentId, ComponentKind};
 pub use dial_table::DialTable;

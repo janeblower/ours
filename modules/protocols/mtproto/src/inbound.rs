@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use ours_api::component::{ComponentId, ComponentKind};
@@ -91,10 +91,7 @@ pub fn build(
     services: &ours_api::Services,
 ) -> Result<Arc<dyn Inbound>, String> {
     let listen = &options.listen;
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
+    let address = listen.address()?;
     Ok(Arc::new(MtprotoInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),
@@ -123,19 +120,15 @@ impl Inbound for MtprotoInbound {
         sockets: &Handover,
     ) -> io::Result<()> {
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
-        if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: tcp server started at {}",
-                self.tag,
-                listener.local_addr()?
+        let listener = binding.tcp_server(&format!("inbound/{TYPE}[{}]", self.tag))?;
+        if shard.index == 0
+            && self.fallbacks.is_none()
+            && !self.listen.ip().to_canonical().is_loopback()
+        {
+            warn!(
+                "inbound/{TYPE}[{}]: no `fallbacks`: a probe's TLS handshake is cut off rather than answered by a real site; point `fallbacks` at the site the clients' secrets name",
+                self.tag
             );
-            if self.fallbacks.is_none() && !self.listen.ip().to_canonical().is_loopback() {
-                warn!(
-                    "inbound/{TYPE}[{}]: no `fallbacks`: a probe's TLS handshake is cut off rather than answered by a real site; point `fallbacks` at the site the clients' secrets name",
-                    self.tag
-                );
-            }
         }
         let shared = Shared {
             tag: Arc::clone(&self.tag),
@@ -253,7 +246,7 @@ async fn serve(tcp: TcpStream, source: SocketAddr, shared: &Shared) -> io::Resul
                 source,
                 target.destination.clone(),
             );
-            let stream = Prefixed::new(pending, Box::new(stream));
+            let stream = Prefixed::new(pending, Stream::Boxed(Box::new(stream)));
             shared
                 .dispatcher
                 .route_stream(Stream::Boxed(Box::new(stream)), metadata);

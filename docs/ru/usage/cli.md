@@ -192,6 +192,7 @@ ours format -c config.yaml -w     # записать обратно в файл
 | `generate reality-keypair` | `PrivateKey:` и `PublicKey:` X25519 в base64url без `=` — для `reality.private_key` сервера и `public_key` клиента |
 | `generate mldsa65-keypair` | `Seed:` и `Verify:` ML-DSA-65 в base64url без `=`, как `xray mldsa65` — для `reality.mldsa65_seed` сервера и `mldsa65_verify` клиента |
 | `generate wg-keypair` | `PrivateKey:` и `PublicKey:` WireGuard в base64 |
+| `generate tls-keypair <server_name> [--months N]` | Закрытый ключ PEM, затем самоподписанный сертификат для `<server_name>`, действующий с часа назад `N` месяцев (по умолчанию 1), — для `tls.key` и `tls.certificate` сервера. Ключ — ECDSA P-256, у sing-box — RSA 2048 |
 | `generate password-hash` | Хеш argon2id пароля в формате PHC (`m=19456,t=2,p=1`, по OWASP) — для `password_hash` в [`admin.users`](config/admin.md). С терминала спрашивает пароль дважды без эха; если stdin не терминал — берёт первую строку stdin |
 
 Вывод совпадает с `sing-box generate`; `mldsa65-keypair` — с `xray mldsa65`.
@@ -266,7 +267,9 @@ ours clean -c config.yaml
 Удаляет то, что процесс ставит в ядро и не успел убрать, если был убит (SIGKILL, OOM,
 `panic`): таблицу `inet ours` и правила policy routing `auto_nft` у входа `tproxy`, таблицу
 `inet ours-tun`, правило и локальные маршруты `auto_redirect` и правила `auto_route` входа `tun`
-на его приоритетах. Конфигурация нужна, чтобы узнать таблицу маршрутизации, метку и приоритеты;
+на его приоритетах, файл фаервола OpenWrt от `auto_redirect` и интерфейсы эндпоинта `wireguard`
+в режиме ядра с их таблицами, правилами и маршрутами (интерфейс считается своим, только пока есть
+его таблица `inet ours-wg-<имя>`: созданный `wg-quick` или netifd не трогается). Конфигурация нужна, чтобы узнать таблицу маршрутизации, метку и приоритеты;
 если её прочитать не удалось, берутся значения по умолчанию. При конфигурации без входа `tun` с
 `auto_route` правила на этих приоритетах не трогаются, а без `auto_redirect` правило
 `auto_redirect` удаляется только вместе с таблицей `inet ours-tun`. Пока в том же сетевом пространстве

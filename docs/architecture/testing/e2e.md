@@ -20,7 +20,7 @@ client 10.200.1.10 ──lan── proxy 10.200.1.254 / 10.200.2.254 ──wan�
 - `bin/gateway.sh` in the proxy container writes the nftables tproxy rules for port 7895, policy
   routing, and starts the implementation: `sing-box run -c` with the scenario's `sing-box.json` or
   `ours run -c` with its `ours.yaml`.
-- The images — `tests/e2e/Dockerfile`: Alpine with tools (`curl`, `socat`, `iperf3`, `nft`,
+- The images — `tests/e2e/Dockerfile`: Alpine with tools (`curl`, `socat`, `iperf3`, `nft`, `openssl`,
   `python3`), the `sing-box` target — the binary from the official v1.14.4 image by digest, `xray` —
   a release by sha256, `ours` — the binary is mounted from the host.
 - `PROXY_CPUS`, `PEER_CPUS` — the cpusets of the proxy and the peers.
@@ -96,3 +96,20 @@ leftovers after SIGKILL and their removal by a start and by `ours clean` (ours o
 after SIGKILL).
 `PROXY=sing-box SING_BOX_BIN=<sing-box 1.14>` — the same scenario on the reference; the binary can be taken,
 for example, from the `sbrs-e2e/sing-box` image that `PROXY=sing-box tests/e2e/run.sh` builds (`docker cp`).
+
+## Without Docker: `tests/e2e/netns/leftovers.sh` and `tests/e2e/host.sh`
+
+`leftovers.sh`, without root like the scripts above: a `tproxy` inbound drops a flow to its own
+listener (`ip_nonlocal_bind` and an AnyIP route included) and lets a remote address on its port
+by; `ours clean` leaves the rules of others at the `tun` priorities; what a SIGKILL leaves of
+`auto_nft` (with another mark at the next start) and of a WireGuard interface in kernel mode is
+removed, and a WireGuard interface ours did not make is neither taken over nor removed;
+`dist/install.sh`, against a local release, keeps the old binary when the new one rejects the
+configuration; `dist/openwrt/ours.init`, on a stand-in for procd, gives the service and `ours clean`
+the variables of its env file. Needs the `wireguard` module for its part.
+
+`host.sh` needs the real root of a disposable host (`sudo OURS_BIN=… tests/e2e/host.sh`): the
+dashboard's save keeps the owner and mode of the file; a step of the system clock does not move
+the time of an instance whose `ntp` measured an offset (it steps the host's clock a year ahead and
+back); `dist/systemd/ours.service`, confined, runs `auto_nft` in a network namespace of its own and
+its `ExecStopPost` removes what a SIGKILL left.

@@ -257,7 +257,7 @@ mod tests {
             wire.extend_from_slice(&record_header(chunk.len()));
             wire.extend_from_slice(chunk);
         }
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             for piece in wire.chunks(3001) {
                 client_write.write_all(piece).await.unwrap();
             }
@@ -283,10 +283,10 @@ mod tests {
         let download: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
         let mut sent = download.clone();
         ctr(4).apply_keystream(&mut sent);
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             dc.write_all(&sent).await.unwrap();
         });
-        let reader = tokio::spawn(async move {
+        let reader = ours_api::task::spawn(async move {
             let mut received = Vec::new();
             while received.len() < 300_000 {
                 let mut header = [0u8; HEADER];

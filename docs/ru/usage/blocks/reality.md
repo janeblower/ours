@@ -24,9 +24,10 @@ REALITY — протокол Xray поверх TLS 1.3: сервер не дер
 
 `tls.sni` у сервера — имя, которое принимается от клиента.
 
-Ограничения сервера: в `tls` нельзя задать `certificate*`, `key*`, `curve_preferences`, `ech`;
-у `handshake` нет полей дозвона (`detour`, `interface` и т. п. — `reality.handshake: dialer
-options are not implemented yet`).
+Ограничения сервера: в `tls` нельзя задать `certificate*`, `key*`, `curve_preferences`, `ech`.
+
+Сервер набирает `handshake.server` так же, как выходы: имя — через секцию `dns`, с необязательным
+блоком [`dial`](dial.md) (`interface`, `fwmark`, `detour`…) внутри `handshake`.
 
 ## Outbound
 

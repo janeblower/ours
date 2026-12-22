@@ -17,8 +17,8 @@ use ours_quic::{Connection, Endpoint, SendStream};
 use ours_quinn_ext::{BiStream, Obfs, h3};
 use tracing::debug;
 
+use crate::HANDSHAKE_TIMEOUT;
 use crate::protocol::{self, Codec};
-use crate::{HANDSHAKE_TIMEOUT, MBPS};
 
 /// An authenticated connection.
 struct Session {
@@ -84,7 +84,12 @@ pub fn build(
 ) -> Result<Arc<dyn Outbound>, String> {
     let tls_block = blocks.get::<ours_tls_options::OutboundTLSOptions>("tls");
     let tls_options = tls_block.ok_or("a `tls` block is required")?;
-    if options.realm.is_some() {
+    if options
+        .realm
+        .0
+        .as_ref()
+        .is_some_and(|realm| realm.value != ours_json::Value::Null)
+    {
         return Err("realm: not implemented".to_string());
     }
     let server = &options.server;
@@ -132,7 +137,6 @@ pub fn build(
             (Tls::Chrome { ipv4, ipv6 }, tls.server_name().to_string())
         }
     };
-    let networks = options.network.build();
     let duration = |value: &ours_codec::types::Duration| {
         u64::try_from(value.as_nanos())
             .map(Duration::from_nanos)
@@ -149,10 +153,10 @@ pub fn build(
         hop_interval: duration(&options.hop.interval),
         hop_interval_max: duration(&options.hop.interval_max),
         password: options.password.clone(),
-        send_bps: u64::try_from(options.up_mbps).unwrap_or(0) * MBPS,
-        receive_bps: u64::try_from(options.down_mbps).unwrap_or(0) * MBPS,
-        tcp: networks.contains(&"tcp"),
-        udp: networks.contains(&"udp"),
+        send_bps: crate::bps("up_mbps", options.up_mbps)?,
+        receive_bps: crate::bps("down_mbps", options.down_mbps)?,
+        tcp: options.network.supports("tcp"),
+        udp: options.network.supports("udp"),
         sessions: Pool::per_thread(HANDSHAKE_TIMEOUT),
     }))
 }
@@ -173,7 +177,7 @@ impl Hysteria2Outbound {
             .map_err(io::Error::other)?,
         };
         let (endpoint, config) = match &self.tls {
-            Tls::Rustls(config) => (ours_quic::EndpointConfig::default(), config.clone()),
+            Tls::Rustls(config) => (ours_quic::go::endpoint_config(false), config.clone()),
             Tls::Chrome { ipv4, ipv6 } => {
                 let config = if dialed.remote.ip().to_canonical().is_ipv6() {
                     ipv6
@@ -193,6 +197,9 @@ impl Hysteria2Outbound {
         )
         .await?;
 
+        // Until the server let this client in, any way out closes the connection: `drain_uni`
+        // holds a copy of it that would keep it open on the server's keep-alive.
+        let mut unfinished = Unfinished(Some(connection.clone()));
         let control = h3::open_control(&connection).await?;
         ours_api::task::spawn(h3::drain_uni(connection.clone()));
         let (receive, padding) = (self.receive_bps.to_string(), protocol::auth_padding());
@@ -211,7 +218,6 @@ impl Hysteria2Outbound {
         .await?;
         let status = h3::field(&response, ":status").unwrap_or_default();
         if status != protocol::STATUS_OK {
-            connection.close(0u32.into(), b"");
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!("authentication failed, status code: {status}"),
@@ -231,6 +237,7 @@ impl Hysteria2Outbound {
             Some("1" | "t" | "T" | "true" | "TRUE" | "True")
         );
 
+        unfinished.0 = None;
         let flows = Sessions::new(false);
         if self.udp {
             let (connection, flows) = (connection.clone(), flows.clone());
@@ -250,6 +257,17 @@ impl Hysteria2Outbound {
             next_flow: AtomicU32::new(0),
             load: ours_quic::Load::default(),
         })
+    }
+}
+
+/// A connection whose session setup has not finished; closed if it never does.
+struct Unfinished(Option<Connection>);
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if let Some(connection) = self.0.take() {
+            connection.close(0u32.into(), b"");
+        }
     }
 }
 

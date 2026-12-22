@@ -125,7 +125,7 @@ A port taken by another process (including a second instance of ours) is a start
 
 One thing is left lenient, as in sing-box: a `uuid` that is not a UUID is accepted and turned into
 a version 5 UUID of the text (as sing-box and Xray do). `check` and startup warn about it:
-``uuid `x` is not a UUID; it is taken as the name-based UUID …``.
+``uuid is not a UUID; the name-based UUID made of it is used``.
 
 ## Format version and renames
 
@@ -140,10 +140,14 @@ field, the file is read as version `1`; see
   the text of the warning.
 - A rename within a version works the same way: the old name is read with a warning; the new and
   the old name together are an error.
+- What a release stopped reading is marked **Breaking** in the [CHANGELOG](../../CHANGELOG.md), with
+  what to write instead. The installer checks the file with the new binary before it replaces the
+  old one; by hand: `ours check -c <file>`.
 
 | Was | Now | Status |
 |---|---|---|
 | `experimental.cache_file: {…}` | [`cache: {…}`](config/cache.md) at the top level | still read |
+| `session_per_shard`, `share_session` of the `http` and `grpc` transports | `session_mode: per_shard`, `session_mode: shared` | still read since 0.2.0, but without effect |
 | `experimental.clash_api`, `experimental.v2ray_api` | None; [Admin API and dashboard](dashboard.md) | always an error |
 
 Was:

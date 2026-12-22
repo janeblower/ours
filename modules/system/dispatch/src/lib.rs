@@ -22,7 +22,7 @@ use tracing::{debug, error, info, warn};
 
 use ours_api::adapter::{BoxFuture, Outbound};
 pub use ours_api::dispatch::{
-    Connected, ConnectionImpact, Dispatch, DispatchControl, Policies, Routing,
+    Connected, ConnectionImpact, Dispatch, DispatchControl, Policies, Refused, Routing,
 };
 use ours_api::dns::{Dns, FakeHold, FakeIp, Lookup, Resolver};
 use ours_api::route::{Evaluation, RejectMethod, Rules, Sniff};
@@ -148,7 +148,6 @@ enum Route {
     HijackDns {
         metadata: Arc<Metadata>,
         dns: Arc<dyn Dns>,
-        tracked: Tracked,
     },
 }
 
@@ -332,7 +331,7 @@ impl Dispatcher {
         mut metadata: Metadata,
         mut input: Input<'_>,
         tracked: &Tracked,
-    ) -> Result<Route, RejectMethod> {
+    ) -> Result<Route, Refused> {
         let mut sniffing = Sniffing::default();
         let first = self.routing.load();
         translate_fake_ip(&first.dns, &mut metadata)?;
@@ -383,7 +382,8 @@ impl Dispatcher {
                                     s.reason = error.to_string();
                                 });
                                 debug!("[{}] connection closed: {error}", metadata.id);
-                                return Err(RejectMethod::Default);
+                                metrics::add("inbound_failed", &metadata.inbound, 1);
+                                return Err(Refused::Rejected(RejectMethod::Default));
                             }
                         }
                         Step::Resolve(resolver) => {
@@ -395,8 +395,13 @@ impl Dispatcher {
                                     s.state = "error".into();
                                     s.reason = error.clone();
                                 });
-                                error!("[{}] {error}", metadata.id);
-                                return Err(RejectMethod::Default);
+                                // A name that does not exist is the client's to send, not a fault here.
+                                match error.contains("NXDOMAIN") {
+                                    true => info!("[{}] {error}", metadata.id),
+                                    false => error!("[{}] {error}", metadata.id),
+                                }
+                                metrics::add("inbound_failed", &metadata.inbound, 1);
+                                return Err(Refused::Failed);
                             }
                         }
                     }
@@ -411,11 +416,12 @@ impl Dispatcher {
                     .and_then(|veto| veto.refuse(&metadata))
             {
                 debug!("[{}] connection refused: {reason}", metadata.id);
+                metrics::add("inbound_rejected", &metadata.inbound, 1);
                 tracked.observe(|s| {
                     s.state = "rejected".into();
                     s.reason = reason.clone();
                 });
-                return Err(RejectMethod::Default);
+                return Err(Refused::Rejected(RejectMethod::Default));
             }
             let outbound: Arc<dyn Outbound> = match &decision {
                 Decision::Reject(method) => {
@@ -423,11 +429,12 @@ impl Dispatcher {
                         Some(index) => info!("[{}] rejected by rule[{index}]", metadata.id),
                         None => info!("[{}] rejected by route.final", metadata.id),
                     }
+                    metrics::add("inbound_rejected", &metadata.inbound, 1);
                     tracked.observe(|s| {
                         s.state = "rejected".into();
                         s.reason = method.name().into();
                     });
-                    return Err(*method);
+                    return Err(Refused::Rejected(*method));
                 }
                 Decision::HijackDns => Arc::new(DnsOutbound),
                 _ => match routing.outbound(&decision, &metadata) {
@@ -437,7 +444,12 @@ impl Dispatcher {
                             unreachable!("the default outbound always exists")
                         };
                         error!("[{}] outbound not found: {tag}", metadata.id);
-                        return Err(RejectMethod::Default);
+                        tracked.observe(|s| {
+                            s.state = "error".into();
+                            s.reason = format!("outbound not found: {tag}");
+                        });
+                        metrics::add("inbound_failed", &metadata.inbound, 1);
+                        return Err(Refused::Failed);
                     }
                 },
             };
@@ -466,7 +478,6 @@ impl Dispatcher {
                         Decision::HijackDns => Route::HijackDns {
                             metadata: shared,
                             dns: Arc::clone(&routing.dns),
-                            tracked: tracked.clone(),
                         },
                         _ => Route::Relay(Routed {
                             metadata: shared,
@@ -502,19 +513,19 @@ impl Dispatcher {
                 ..
             } = match routed {
                 Ok(Route::Relay(routed)) => routed,
-                Ok(Route::HijackDns {
-                    metadata,
-                    dns,
-                    tracked,
-                }) => {
+                Ok(Route::HijackDns { metadata, dns }) => {
                     return hijack_stream(stream, &metadata, dns.as_ref(), tracked).await;
                 }
-                Err(method) => return reject_stream(id, stream, method),
+                Err(Refused::Rejected(method)) => return reject_stream(id, stream, method),
+                Err(Refused::Failed) => return reject_stream(id, stream, RejectMethod::Default),
             };
             let remote = match connect(&metadata, outbound.as_ref()).await {
                 Ok(remote) => remote,
-                Err(()) => {
-                    tracked.observe(|s| s.state = "failed".into());
+                Err(error) => {
+                    tracked.observe(|s| {
+                        s.state = "failed".into();
+                        s.reason = error;
+                    });
                     debug!("[{id}] connection closed: the outbound did not open");
                     return close_unanswered(stream);
                 }
@@ -555,10 +566,7 @@ impl Dispatcher {
     /// Routes a connection and connects where it was routed, handing back the stream to its
     /// origin without relaying it: a request that is answered by more than one exchange on it.
     /// The connection is tracked for as long as the stream lives.
-    async fn connect_routed(
-        self: Arc<Self>,
-        metadata: Metadata,
-    ) -> Result<Connected, RejectMethod> {
+    async fn connect_routed(self: Arc<Self>, metadata: Metadata) -> Result<Connected, Refused> {
         log_inbound(&metadata);
         let tracked = self.tracker.register(Arc::new(metadata.clone()), None);
         let mut empty = Stream::Boxed(Box::new(tokio::io::empty()));
@@ -567,18 +575,27 @@ impl Dispatcher {
             metadata, outbound, ..
         } = match routed {
             Route::Relay(routed) => routed,
-            Route::HijackDns { .. } => return Err(RejectMethod::Default),
+            Route::HijackDns { .. } => return Err(Refused::Rejected(RejectMethod::Default)),
         };
-        let remote = connect(&metadata, outbound.as_ref()).await.map_err(|()| {
-            tracked.observe(|s| s.state = "failed".into());
-            RejectMethod::Default
-        })?;
+        let remote = connect(&metadata, outbound.as_ref())
+            .await
+            .map_err(|error| {
+                tracked.observe(|s| {
+                    s.state = "failed".into();
+                    s.reason = error;
+                });
+                match dialing(outbound.as_ref()).kind() {
+                    "block" => Refused::Rejected(RejectMethod::Default),
+                    _ => Refused::Failed,
+                }
+            })?;
         tracked.observe(|s| {
             s.state = "active".into();
             s.reason = "no counters".into();
         });
+        let remote = Closable::new(remote, &tracked);
         Ok(Connected {
-            stream: remote,
+            stream: Stream::Boxed(Box::new(remote)),
             metadata: Arc::unwrap_or_clone(metadata),
             tracked: tracked.into_guard(),
         })
@@ -615,17 +632,11 @@ impl Dispatcher {
                     routed.evaluation,
                     routed.fake_hold,
                 ),
-                Ok(Route::HijackDns {
-                    metadata,
-                    dns,
-                    tracked,
-                }) => {
+                Ok(Route::HijackDns { metadata, dns }) => {
                     return hijack_packet(conn, queued, &metadata, dns, idle, tracked).await;
                 }
-                Err(RejectMethod::Reply) => {
-                    return error!(
-                        "[{id}] reject method `reply` is not supported for UDP connections"
-                    );
+                Err(Refused::Rejected(RejectMethod::Reply)) => {
+                    return unsupported_reply(id, "UDP");
                 }
                 Err(_) => return debug!("[{id}] packet connection closed: rejected"),
             };
@@ -643,11 +654,15 @@ impl Dispatcher {
             };
             let idle = udp_timeout(&evaluation, &metadata).map_or(idle, |routed| routed.min(idle));
             log_outbound(&metadata, outbound.as_ref());
-            let remote = match outbound.connect_packet(&metadata).await {
+            let connected =
+                tokio::time::timeout(CONNECT_TIMEOUT, outbound.connect_packet(&metadata))
+                    .await
+                    .unwrap_or_else(|_| Err(timed_out()));
+            let remote = match connected {
                 Ok(remote) => remote,
                 Err(error) => {
                     tracked.observe(|s| {
-                        s.state = "error".into();
+                        s.state = "failed".into();
                         s.reason = error.to_string();
                     });
                     return log_error(&metadata, outbound.as_ref(), &error);
@@ -733,12 +748,12 @@ impl Dispatch for Dispatcher {
         }
     }
 
-    fn connect(&self, metadata: Metadata) -> BoxFuture<'static, Result<Connected, RejectMethod>> {
+    fn connect(&self, metadata: Metadata) -> BoxFuture<'static, Result<Connected, Refused>> {
         let me = self.me.upgrade();
         Box::pin(async move {
             match me {
                 Some(me) => me.connect_routed(metadata).await,
-                None => Err(RejectMethod::Default),
+                None => Err(Refused::Rejected(RejectMethod::Default)),
             }
         })
     }
@@ -881,7 +896,7 @@ fn is_local_source(host: &dyn ours_api::host::Host, address: std::net::IpAddr) -
 /// Takes a fake destination address for the domain it was given out for (sing-box's
 /// `found fakeip domain`), or, with `reverse_mapping`, learns the domain a real one was last
 /// answered for. A fake address nobody was given closes the connection.
-fn translate_fake_ip(dns: &Arc<dyn Dns>, metadata: &mut Metadata) -> Result<(), RejectMethod> {
+fn translate_fake_ip(dns: &Arc<dyn Dns>, metadata: &mut Metadata) -> Result<(), Refused> {
     let Destination::Socket(addr) = metadata.destination else {
         return Ok(());
     };
@@ -896,10 +911,10 @@ fn translate_fake_ip(dns: &Arc<dyn Dns>, metadata: &mut Metadata) -> Result<(), 
         }
         FakeIp::Missing => {
             error!(
-                "[{}] missing fakeip record, try enable `experimental.cache_file`",
+                "[{}] missing fakeip record, keep fake addresses across restarts with `cache: {{store: [fakeip]}}`",
                 metadata.id
             );
-            return Err(RejectMethod::Default);
+            return Err(Refused::Failed);
         }
         FakeIp::Real if metadata.domain().is_none() => {
             if let Some(domain) = dns.reverse(addr.ip()) {
@@ -938,6 +953,8 @@ async fn resolve(
 
 /// sing-box's `C.DNSTimeout`: how long a hijacked connection may go without a query.
 const DNS_TIMEOUT: Duration = Duration::from_secs(10);
+/// How many queries of one packet flow are answered at a time.
+const MAX_ASKING: usize = 64;
 
 /// Answers the queries of a stream, framed by length, in turn, until it ends or a query
 /// fails.
@@ -952,16 +969,19 @@ async fn hijack_stream(mut stream: Stream, metadata: &Metadata, dns: &dyn Dns, t
                 Ok(Err(_)) | Err(_) => return Ok(()),
             };
             let mut query = vec![0; length];
-            stream
-                .read_exact(&mut query)
+            // A client that announced a length and sent less, or reads no answer, is let go.
+            let timed_out = |_| "dns: client timed out".to_string();
+            tokio::time::timeout(DNS_TIMEOUT, stream.read_exact(&mut query))
                 .await
+                .map_err(timed_out)?
                 .map_err(|error| error.to_string())?;
             let response = dns.exchange(&query, metadata, false).await?;
             let length =
                 u16::try_from(response.len()).map_err(|_| "response too large".to_string())?;
-            stream
-                .write_all(&[&length.to_be_bytes()[..], &response].concat())
+            let answer = [&length.to_be_bytes()[..], &response].concat();
+            tokio::time::timeout(DNS_TIMEOUT, stream.write_all(&answer))
                 .await
+                .map_err(timed_out)?
                 .map_err(|error| error.to_string())?;
         }
     }
@@ -980,6 +1000,79 @@ async fn hijack_stream(mut stream: Stream, metadata: &Metadata, dns: &dyn Dns, t
     }
 }
 
+/// A stream handed to an inbound that relays it itself (`Dispatch::connect`): no task of the
+/// dispatcher runs it, so a reload that closes the connection aborts a stand-in task, and the
+/// stream fails from then on.
+struct Closable {
+    stream: Stream,
+    closed: tokio::sync::oneshot::Receiver<()>,
+    /// Ends the stand-in with the stream.
+    _alive: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Closable {
+    fn new(stream: Stream, tracked: &Tracked) -> Closable {
+        let (closing, closed) = tokio::sync::oneshot::channel();
+        let (alive, gone) = tokio::sync::oneshot::channel::<()>();
+        let stand_in = ours_api::task::spawn(async move {
+            let _closing = closing;
+            let _ = gone.await;
+        });
+        tracked.registration().attach(stand_in.abort_handle());
+        Closable {
+            stream,
+            closed,
+            _alive: alive,
+        }
+    }
+
+    fn check(&mut self, cx: &mut std::task::Context<'_>) -> std::io::Result<()> {
+        match std::pin::Pin::new(&mut self.closed).poll(cx) {
+            std::task::Poll::Ready(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "closed by reload",
+            )),
+            std::task::Poll::Pending => Ok(()),
+        }
+    }
+}
+
+impl tokio::io::AsyncRead for Closable {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.check(cx)?;
+        std::pin::Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for Closable {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.check(cx)?;
+        std::pin::Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
 /// Answers the queries of a packet flow, each as soon as it is in, until the flow goes idle
 /// or a query fails.
 async fn hijack_packet(
@@ -995,6 +1088,7 @@ async fn hijack_packet(
     let (answer, mut answers) =
         tokio::sync::mpsc::unbounded_channel::<Result<(Vec<u8>, Destination), String>>();
     let mut deadline = Instant::now() + idle;
+    let mut asking: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let failure = loop {
         let next = match queued.pop_front() {
             Some(packet) => Some(Ok(packet)),
@@ -1022,15 +1116,23 @@ async fn hijack_packet(
             Err(error) => break Some(error.to_string()),
         };
         deadline = Instant::now() + idle;
+        // A client that asks faster than DNS answers loses the queries past the limit, as on a
+        // full socket buffer, rather than piling up tasks.
+        asking.retain(|task| !task.is_finished());
+        if asking.len() >= MAX_ASKING {
+            debug!("[{id}] dropped a DNS query: {MAX_ASKING} are being answered");
+            continue;
+        }
         let (dns, metadata, answer) = (Arc::clone(&dns), metadata.clone(), answer.clone());
-        ours_api::task::spawn_isolated(async move {
+        asking.push(ours_api::task::spawn_isolated(async move {
             let result = dns
                 .exchange(&packet, &metadata, true)
                 .await
                 .map(|response| (response, destination));
             let _ = answer.send(result);
-        });
+        }));
     };
+    asking.iter().for_each(tokio::task::JoinHandle::abort);
     let _tracked = tracked;
     match failure {
         None => debug!("[{id}] packet connection closed"),
@@ -1191,10 +1293,23 @@ impl PacketConn for Answering {
     }
 }
 
+/// Logs a `reply` the network cannot take: the first at error, as a configuration problem, the
+/// rest at debug, as many as clients open.
+fn unsupported_reply(id: usize, network: &str) {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LOGGED.swap(true, Ordering::Relaxed) {
+        debug!("[{id}] reject method `reply` is not supported for {network} connections");
+    } else {
+        error!(
+            "[{id}] reject method `reply` is not supported for {network} connections (logged once; the rest at debug)"
+        );
+    }
+}
+
 /// Closes a stream the way sing-box closes one it will not relay: with a reset.
 fn reject_stream(id: usize, stream: Stream, method: RejectMethod) {
     if method == RejectMethod::Reply {
-        error!("[{id}] reject method `reply` is not supported for TCP connections");
+        unsupported_reply(id, "TCP");
     } else {
         debug!("[{id}] connection closed: rejected");
     }
@@ -1370,7 +1485,7 @@ async fn sniff_stream(
         match stream {
             Stream::Boxed(boxed) => {
                 let inner = std::mem::replace(boxed, Box::new(tokio::io::empty()));
-                *boxed = Box::new(Prefixed::new(data, inner));
+                *boxed = Box::new(Prefixed::new(data, Stream::Boxed(inner)));
             }
             Stream::Spliced(spliced) => spliced.put_back(data),
             Stream::Tcp(_) => {}
@@ -1492,14 +1607,28 @@ fn connection_kind(metadata: &Metadata) -> &'static str {
     }
 }
 
-/// Connects where `metadata` was routed to, logging it. `Err` when the outbound could not.
-async fn connect(metadata: &Metadata, outbound: &dyn Outbound) -> Result<Stream, ()> {
+/// How long an outbound may take to open a connection, its own handshake with a proxy included:
+/// a proxy that accepts and stays silent must not hold the inbound connection forever.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn timed_out() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "the outbound did not open in time",
+    )
+}
+
+/// Connects where `metadata` was routed to, logging it. `Err` says why the outbound could not.
+async fn connect(metadata: &Metadata, outbound: &dyn Outbound) -> Result<Stream, String> {
     log_outbound(metadata, outbound);
-    match outbound.connect_stream(metadata).await {
+    let connected = tokio::time::timeout(CONNECT_TIMEOUT, outbound.connect_stream(metadata))
+        .await
+        .unwrap_or_else(|_| Err(timed_out()));
+    match connected {
         Ok(remote) => Ok(remote),
         Err(error) => {
             log_error(metadata, outbound, &error);
-            Err(())
+            Err(error.to_string())
         }
     }
 }
@@ -1560,7 +1689,26 @@ fn log_outbound(metadata: &Metadata, outbound: &dyn Outbound) {
 
 fn log_error(metadata: &Metadata, outbound: &dyn Outbound, error: &std::io::Error) {
     metrics::add("outbound_failed", outbound.tag(), 1);
-    error!("{}", open_error(metadata, outbound, error));
+    match destination_failed(outbound, error) {
+        true => info!("{}", open_error(metadata, outbound, error)),
+        false => error!("{}", open_error(metadata, outbound, error)),
+    }
+}
+
+/// Whether a connection failed at the destination the client chose rather than at the outbound:
+/// it went straight there, and the destination refused or could not be reached. That is the
+/// client's business; an outbound that fails to reach its own server is not.
+fn destination_failed(outbound: &dyn Outbound, error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    dialing(outbound).server().is_none()
+        && matches!(
+            error.kind(),
+            ErrorKind::ConnectionRefused
+                | ErrorKind::ConnectionReset
+                | ErrorKind::TimedOut
+                | ErrorKind::HostUnreachable
+                | ErrorKind::NetworkUnreachable
+        )
 }
 
 fn open_error(metadata: &Metadata, outbound: &dyn Outbound, error: &std::io::Error) -> String {
@@ -1962,7 +2110,7 @@ mod tests {
         }
     }
 
-    fn connect(destination: &str) -> (Metadata, Result<(), RejectMethod>) {
+    fn connect(destination: &str) -> (Metadata, Result<(), Refused>) {
         let dns: Arc<dyn Dns> = Arc::new(Pool);
         let mut metadata = Metadata::new(
             "transparent".into(),
@@ -2126,6 +2274,121 @@ mod fake_hold_tests {
         .expect("the hold is released once the relay ends");
     }
 
+    struct Silent;
+    impl Outbound for Silent {
+        fn kind(&self) -> &'static str {
+            "silent"
+        }
+        fn tag(&self) -> &str {
+            "silent"
+        }
+        fn connect_stream<'a>(&'a self, _: &'a Metadata) -> BoxFuture<'a, std::io::Result<Stream>> {
+            Box::pin(std::future::pending())
+        }
+        fn connect_packet<'a>(
+            &'a self,
+            _: &'a Metadata,
+        ) -> BoxFuture<'a, std::io::Result<Box<dyn PacketConn>>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// An inbound flow that never sends, and tells when it is let go.
+    struct Watched(Arc<AtomicUsize>);
+    impl PacketConn for Watched {
+        fn poll_recv(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<(Buf, Destination)>> {
+            std::task::Poll::Pending
+        }
+        fn poll_send_ready(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn send(&mut self, _: Buf, _: &Destination) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Drop for Watched {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_packet_outbound_that_never_opens_is_given_up() {
+        let dispatcher = Dispatcher::new(Routing {
+            rules: Arc::new(NoRules),
+            outbounds: Default::default(),
+            default: Arc::new(Silent),
+            policies: Default::default(),
+            dns: Arc::new(Pool(Arc::new(AtomicUsize::new(0)))),
+            host: None,
+            inbounds: Default::default(),
+            veto: None,
+            half_close_timeout: ours_api::dispatch::HALF_CLOSE_TIMEOUT,
+        });
+        let metadata = Metadata::new(
+            "in".into(),
+            "tproxy",
+            Network::Udp,
+            "192.0.2.1:1000".parse().unwrap(),
+            Destination::Socket("203.0.113.7:443".parse().unwrap()),
+        );
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let idle = Duration::from_secs(24 * 60 * 60);
+        dispatcher.route_packet(Box::new(Watched(Arc::clone(&dropped))), metadata, idle);
+        tokio::time::sleep(CONNECT_TIMEOUT / 2).await;
+        assert_eq!(dropped.load(Ordering::SeqCst), 0, "held while it opens");
+        tokio::time::sleep(CONNECT_TIMEOUT).await;
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the inbound flow is let go once the outbound did not open in time"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_outbound_that_never_opens_is_given_up() {
+        let dispatcher = Dispatcher::new(Routing {
+            rules: Arc::new(NoRules),
+            outbounds: Default::default(),
+            default: Arc::new(Silent),
+            policies: Default::default(),
+            dns: Arc::new(Pool(Arc::new(AtomicUsize::new(0)))),
+            host: None,
+            inbounds: Default::default(),
+            veto: None,
+            half_close_timeout: ours_api::dispatch::HALF_CLOSE_TIMEOUT,
+        });
+        let (mut client, inbound) = tokio::io::duplex(64);
+        let metadata = Metadata::new(
+            "in".into(),
+            "tproxy",
+            Network::Tcp,
+            "192.0.2.1:1000".parse().unwrap(),
+            Destination::Socket("203.0.113.7:443".parse().unwrap()),
+        );
+        let started = Instant::now();
+        dispatcher.route_stream(Stream::Boxed(Box::new(inbound)), metadata);
+        let mut byte = [0u8; 1];
+        let read = tokio::time::timeout(2 * CONNECT_TIMEOUT, client.read(&mut byte))
+            .await
+            .expect("the inbound connection is not left open");
+        assert!(
+            matches!(read, Ok(0) | Err(_)),
+            "the inbound connection is closed, got {read:?}"
+        );
+        assert!(
+            started.elapsed() >= CONNECT_TIMEOUT,
+            "closed after {:?}, before the deadline",
+            started.elapsed()
+        );
+    }
+
     struct Named {
         kind: &'static str,
         tag: &'static str,
@@ -2184,6 +2447,79 @@ mod fake_hold_tests {
         );
         metadata.id = 7;
         metadata
+    }
+
+    struct Refusing;
+    impl Outbound for Refusing {
+        fn kind(&self) -> &'static str {
+            "direct"
+        }
+        fn tag(&self) -> &str {
+            "direct"
+        }
+        fn connect_stream<'a>(&'a self, _: &'a Metadata) -> BoxFuture<'a, std::io::Result<Stream>> {
+            Box::pin(async { Err(std::io::ErrorKind::ConnectionRefused.into()) })
+        }
+        fn connect_packet<'a>(
+            &'a self,
+            _: &'a Metadata,
+        ) -> BoxFuture<'a, std::io::Result<Box<dyn PacketConn>>> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_outbound_that_did_not_open_is_shown_failed_with_why() {
+        let dispatcher = Dispatcher::new(Routing {
+            rules: Arc::new(NoRules),
+            outbounds: Default::default(),
+            default: Arc::new(Refusing),
+            policies: Default::default(),
+            dns: Arc::new(Pool(Arc::new(AtomicUsize::new(0)))),
+            host: None,
+            inbounds: Default::default(),
+            veto: None,
+            half_close_timeout: ours_api::dispatch::HALF_CLOSE_TIMEOUT,
+        });
+        let monitor = dispatcher.tracker().enable_monitor();
+        let (_client, inbound) = tokio::io::duplex(64);
+        let metadata = Metadata::new(
+            "in".into(),
+            "tproxy",
+            Network::Tcp,
+            "192.0.2.1:1000".parse().unwrap(),
+            Destination::Socket("192.0.2.9:443".parse().unwrap()),
+        );
+        dispatcher.route_stream(Stream::Boxed(Box::new(inbound)), metadata);
+        let shown = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(sample) = monitor
+                    .snapshot()
+                    .into_iter()
+                    .find(|s| s.state != "routing" && !s.state.is_empty())
+                {
+                    return (sample.state.clone(), sample.reason);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the connection is recorded");
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused).to_string();
+        assert_eq!(shown, ("failed".to_string(), refused));
+    }
+
+    #[test]
+    fn a_destination_that_refuses_is_not_an_error_of_the_outbound() {
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        let direct = named("direct", "direct", None, None);
+        assert!(destination_failed(direct.as_ref(), &refused));
+        let proxy = named("trojan", "proxy", Some("203.0.113.5:443"), None);
+        assert!(!destination_failed(proxy.as_ref(), &refused));
+        let group = named("selector", "auto", None, Some(proxy));
+        assert!(!destination_failed(group.as_ref(), &refused));
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(!destination_failed(direct.as_ref(), &denied));
     }
 
     #[test]

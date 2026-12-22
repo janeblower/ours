@@ -285,15 +285,12 @@ impl Records {
     }
 
     pub fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.queued < self.queue.len() {
-            let n = ready!(Pin::new(&mut self.inner).poll_write(cx, &self.queue[self.queued..]))?;
-            if n == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.queued += n;
-        }
-        self.queue.clear();
-        self.queued = 0;
+        ready!(ours_api::stream::poll_drain(
+            &mut self.inner,
+            cx,
+            &mut self.queue,
+            &mut self.queued
+        ))?;
         if let Some(buf) = &self.lent {
             while self.lent_sent < buf.len() {
                 let n = ready!(Pin::new(&mut self.inner).poll_write(cx, &buf[self.lent_sent..]))?;

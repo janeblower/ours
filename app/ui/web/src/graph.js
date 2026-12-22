@@ -474,7 +474,7 @@ function simplify(P) {
 }
 export function drawEdges() {
   const world = $('graph-world');
-  if (!world || !$('graph').clientWidth || $('graph').closest('[hidden]') || !graphView.nodes.size) return;
+  if (!world || !$('graph')?.clientWidth || $('graph').closest('[hidden]') || !graphView.nodes.size) return;
   world.querySelector('svg.gedges')?.remove();
   const X = layoutExit(), el = id => graphView.el.get(id), box = id => el(id) && rel(el(id));
   const lines = [], dots = [];
@@ -631,7 +631,7 @@ function popoverAction(e, pop) {
     const anchor = pop.parentElement.querySelector('.open');
     closeGraphPopover();
     if (focused) anchor?.focus();
-  } else if (act === 'edit') { closeGraphPopover(); openConfig(false); if (graphNode(id) || model.v?.graph.some(n => n.id === id)) { selectObject(id); flush(); $('object-editor')?.scrollIntoView({ block: 'nearest' }); } }
+  } else if (act === 'edit') { closeGraphPopover(); openConfig(false); if (graphNode(id) || model.v?.graph.some(n => n.id === id)) { selectObject(id); flush(); $('object-editor')?.scrollIntoView({ block: 'nearest' }); ($('object-source') || $('object-title'))?.focus({ preventScroll: true }); } }
   else if (act === 'source') { closeGraphPopover(); openConfig(true); $('source')?.focus(); }
 }
 function rulePath(n) { return n.kind === 'final' ? `${n.section}.final` : `${n.section}.rules[${n.index}]`; }
@@ -707,7 +707,7 @@ function transformGraph() {
 // (top left) and panned, rather than squeezed whole into the field.
 export const READABLE_SCALE = .6;
 export function fitGraph() {
-  const viewport = $('graph'); if (!viewport.clientWidth || viewport.closest('[hidden]') || !graphView.width) return;
+  const viewport = $('graph'); if (!viewport?.clientWidth || viewport.closest('[hidden]') || !graphView.width) return;
   const fit = Math.min(1, (viewport.clientWidth - 24) / graphView.width, (viewport.clientHeight - 24) / graphView.height);
   graphView.scale = Math.max(READABLE_SCALE, fit);
   graphView.x = Math.max(12, (viewport.clientWidth - graphView.width * graphView.scale) / 2);
@@ -860,6 +860,18 @@ export function selectObject(id) {
 // evaluated, and the chain that carried the connection (or the final action).
 const traceExpanded=new Set();
 export const expandTrace=id=>traceExpanded.add(id);
+// The rules of a trace, with long runs of misses as `{skip: [...]}` unless `expanded`: the trace
+// is about what matched.
+export function foldMisses(trace,expanded){
+ const out=[];
+ for(let i=0;i<trace.length;){
+  let j=i;while(j<trace.length&&!trace[j].matched)j++;
+  if(j-i>=4&&!expanded){out.push({skip:trace.slice(i,j)});i=j;}
+  else for(;i<j;i++)out.push(trace[i]);
+  if(i<trace.length)out.push(trace[i++]);
+ }
+ return out;
+}
 function ipValue(ip){
  ip=ip.replace(/^\[|\]$/g,'');
  if(ip.includes(':')){const [head,tail='']=ip.split('::'),h=head?head.split(':'):[],t=tail?tail.split(':'):[];if(!ip.includes('::')&&h.length!==8)return null;return{v6:true,n:[...h,...Array(Math.max(0,8-h.length-t.length)).fill('0'),...t].reduce((n,p)=>n*65536n+BigInt(parseInt(p||'0',16)||0),0n)};}
@@ -871,7 +883,7 @@ function fakePool(ip){for(const [i,s] of (snap.v.config?.dns?.servers||[]).entri
 // How the destination domain became known before the rules: a FakeIP address taken for its
 // domain, a reverse-mapped real address, or a pool address nobody was given (rejected).
 function traceStep(c){
- const name=c.domain||hostOf(c.destination||''),card=(cls,title,sub,why,cfg)=>`<div class="gcard dnss${cls}" data-step data-cfg="${esc(cfg)}" data-note="${esc(why)}" title="${esc(why)}"><span class="gline"><b>${esc(title)}</b></span><span class="t">${esc(sub)}</span></div>`;
+ const name=c.domain||hostOf(c.destination||''),card=(cls,title,sub,why,cfg)=>`<div class="gcard dnss${cls}" data-step tabindex="0" role="button" data-cfg="${esc(cfg)}" data-note="${esc(why)}" title="${esc(why)}"><span class="gline"><b>${esc(title)}</b></span><span class="t">${esc(sub)}</span></div>`;
  if(c.fake){const ip=hostOf(c.fake),tag=fakePool(ip);return{html:card('','FakeIP · '+(tag||'fakeip'),`${ip} → ${name}`,T('Клиент подключился к адресу из пула FakeIP; домен восстановлен до правил'),`dns-server[${tag}]`)};}
  if(c.reverse)return{html:card('','reverse mapping',`${c.reverse} → ${name}`,T('Домен восстановлен по последнему DNS-ответу для этого адреса (reverse_mapping)'),'dns.reverse_mapping')};
  const host=hostOf(c.original||''),tag=host&&fakePool(host);
@@ -884,19 +896,12 @@ export function traceGraphHtml(c){
  const target=a=>/^route\((.*)\)$/.exec(a)?.[1]??a;
  const row=t=>{const cont=CONTINUING.route.includes(t.action),decision=t===decided;
   const pill=!t.matched?T('<span class="pill cont">не совпало</span>'):cont?`<span class="pill cont">${esc(t.action)} ↓</span>`:t.action==='reject'?'<span class="pill rej">reject</span>':t.action==='hijack-dns'?'<span class="pill dns">hijack-dns</span>':`<span class="pill">${esc(target(t.action))}</span>`;
-  return `<div class="grow ${t.matched?'hit':'miss'}${decision?' decision':' noport'}" data-cfg="route.rules[${t.index}]" data-note="${esc(t.why||(t.matched?T('совпало'):T('не совпало')))}" title="${esc(t.why||t.rule)}"><span class="gi">${t.index}</span><span class="gc">${ruleText(t.rule)}</span>${pill}</div>`;};
- const rows=[];
- for(let i=0;i<trace.length;){
-  let j=i;while(j<trace.length&&!trace[j].matched)j++;
-  // Long runs of misses collapse: the trace is about what matched.
-  if(j-i>=4&&!traceExpanded.has(c.id)){const s=trace.slice(i,j);rows.push(`<button class="grow skip noport" data-expand="${esc(c.id)}"><span class="gi">${s[0].index}–${s.at(-1).index}</span><span class="gc"><span class="k">${counted(s.length,T('правило'),T('правила'),T('правил'))} ${T('не совпало · показать')}</span></span></button>`);i=j;}
-  else for(;i<j;i++)rows.push(row(trace[i]));
-  if(i<trace.length)rows.push(row(trace[i++]));
- }
- if(!decided&&c.chain.length)rows.push(`<div class="grow final hit decision" data-cfg="route.final" data-note="${T('ни одно правило не завершило маршрут')}"><span class="gi">∗</span><span class="gc"><span class="k">${T('final — правила не совпали')}</span></span><span class="pill">${esc(c.chain[0])}</span></div>`);
+  return `<div class="grow ${t.matched?'hit':'miss'}${decision?' decision':' noport'}" tabindex="0" role="button" data-cfg="route.rules[${t.index}]" data-note="${esc(t.why||(t.matched?T('совпало'):T('не совпало')))}" title="${esc(t.why||t.rule)}"><span class="gi">${t.index}</span><span class="gc">${ruleText(t.rule)}</span>${pill}</div>`;};
+ const rows=foldMisses(trace,traceExpanded.has(c.id)).map(t=>t.skip?`<button class="grow skip noport" data-expand="${esc(c.id)}"><span class="gi">${t.skip[0].index}–${t.skip.at(-1).index}</span><span class="gc"><span class="k">${counted(t.skip.length,T('правило'),T('правила'),T('правил'))} ${T('не совпало · показать')}</span></span></button>`:row(t));
+ if(!decided&&c.chain.length)rows.push(`<div class="grow final hit decision" tabindex="0" role="button" data-cfg="route.final" data-note="${T('ни одно правило не завершило маршрут')}"><span class="gi">∗</span><span class="gc"><span class="k">${T('final — правила не совпали')}</span></span><span class="pill">${esc(c.chain[0])}</span></div>`);
  if(!rows.length)rows.push(`<div class="grow noport"><span class="gi">—</span><span class="gc"><span class="k">${c.trace_truncated?T('трассировка сокращена'):T('правила не проверялись')}</span></span></div>`);
  const outs=new Map([...exits(cfg).map((o,i)=>[o.tag||String(i),['outbound',o]])]);
- const card=(cls,title,sub,ref='',note='')=>`<div class="gcard ${cls}" data-chain${ref?` data-cfg="${esc(ref)}" data-note="${esc(note)}"`:''}><span class="gline"><b>${esc(title)}</b></span>${sub?`<span class="t">${esc(sub)}</span>`:''}</div>`;
+ const card=(cls,title,sub,ref='',note='')=>`<div class="gcard ${cls}" data-chain${ref?` tabindex="0" role="button" data-cfg="${esc(ref)}" data-note="${esc(note)}"`:''}><span class="gline"><b>${esc(title)}</b></span>${sub?`<span class="t">${esc(sub)}</span>`:''}</div>`;
  const by=decided?`route.rules[${decided.index}]`:'';
  let chain=c.chain.map((tag,k)=>{const [kind,o]=outs.get(tag)||[];if(!o)return tag==='reject'?card('action reject','reject','',by,T('действие правила')):card('leaf',tag,'',`outbound[${tag}]`);const next=c.chain[k+1];return card(GROUP_TYPES.includes(o.type)?'group':'leaf',tag,(GROUP_TYPES.includes(o.type)?rankName(o):o.type)+(o.server?` · ${o.server}${o.server_port?':'+o.server_port:''}`:''),`${kind}[${tag}]`,next?T('выбран: ')+next:'');});
  if(!chain.length&&decided?.action==='hijack-dns')chain=[card('dnss','DNS','hijack-dns → dns.rules',by,T('действие правила'))];

@@ -77,9 +77,16 @@ fn enter(path: &Path) -> io::Result<File> {
             Errno::PERM | Errno::ACCESS => io::ErrorKind::PermissionDenied,
             _ => io::ErrorKind::Other,
         };
+        let needs = match kind {
+            io::ErrorKind::PermissionDenied => {
+                "; entering a namespace needs CAP_SYS_ADMIN, which the systemd unit of the \
+                 release grants only by a drop-in (docs/usage/install.md)"
+            }
+            _ => "",
+        };
         io::Error::new(
             kind,
-            format!("enter network namespace {}: {error}", path.display()),
+            format!("enter network namespace {}: {error}{needs}", path.display()),
         )
     })?;
     Ok(file)
@@ -161,6 +168,25 @@ fn entered(path: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_namespace_names_the_capability() {
+        // Capabilities are a thread's own, and the probe's thread inherits them from this one.
+        let error = std::thread::spawn(|| {
+            use rustix::thread::{CapabilitySet, capabilities, set_capabilities};
+            let mut sets = capabilities(None).unwrap();
+            sets.effective.remove(CapabilitySet::SYS_ADMIN);
+            set_capabilities(None, sets).unwrap();
+            probe(Path::new("/proc/self/ns/net")).unwrap_err()
+        })
+        .join()
+        .unwrap();
+        assert!(
+            error.kind() == io::ErrorKind::PermissionDenied
+                && error.to_string().contains("CAP_SYS_ADMIN"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn a_name_resolves_under_the_named_directory() {

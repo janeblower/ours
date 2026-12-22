@@ -28,14 +28,14 @@ python3 tests/run.py [--verbose] [--log /path/new.log] -- <команда> [ар
 - В окружение ставит `OURS_TEST_REPORT_ACTIVE=1` (по нему `tests/e2e/run.sh` понимает, что уже
   внутри runner, и не входит в него второй раз) и `CARGO_TERM_COLOR=never` по умолчанию.
 - После каждой команды `cargo` (если не прервана) чистит `<target>/*/build/<pkg>/`, оставляя по 8
-  новейших хеш-каталогов на пакет: пересобранные тестовые бинари получают новый хеш, а старые
+  новейших хеш-каталогов на пакет и все собранные за последние сутки: пересобранные тестовые бинари получают новый хеш, а старые
   копятся в общем `target/`. Профиль с занятым `.cargo-lock` (идёт сборка) пропускается.
   `OURS_SWEEP=0` отключает.
 
 ## Примеры
 
 ```sh
-python3 tests/run.py -- cargo test -p ours-mod-socks --test socks
+python3 tests/run.py -- cargo test -p ours-mod-socks --test integration
 python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
 python3 tests/run.py --verbose -- cargo test -p ours-json
 python3 tests/run.py -- python3 tests/dashboard/test_admin.py

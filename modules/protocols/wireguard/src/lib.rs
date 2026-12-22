@@ -25,7 +25,7 @@ mod resolve;
 mod tun;
 
 use ours_api::lock;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -133,6 +133,13 @@ fn covers(own: (IpAddr, u8), route: (IpAddr, u8)) -> bool {
         && masked(route.0, own.1) == masked(own.0, own.1)
 }
 
+fn port_of(options: &options::WireGuardPeer) -> u16 {
+    match options.port {
+        0 => 51820,
+        port => port,
+    }
+}
+
 /// An interface name from the endpoint's tag when none is given.
 fn interface_name(tag: &str) -> String {
     let cleaned: String = tag
@@ -147,28 +154,22 @@ fn interface_name(tag: &str) -> String {
 fn peer(options: &options::WireGuardPeer) -> Result<PeerConfig, String> {
     let public = ours_wireguard::keys::decode(&options.public_key)
         .map_err(|error| format!("public_key: {error}"))?;
+    // wireguard-go refuses to shake hands with such a key: anyone could answer as the peer.
+    if ours_wireguard::noise::low_order(&public) {
+        return Err("public_key: a key of low order is no peer's".to_string());
+    }
     let psk = if options.pre_shared_key.is_empty() {
         [0; 32]
     } else {
         ours_wireguard::keys::decode(&options.pre_shared_key)
             .map_err(|error| format!("pre_shared_key: {error}"))?
     };
-    let endpoint = if options.address.is_empty() {
-        None
-    } else {
-        let port = if options.port == 0 {
-            51820
-        } else {
-            options.port
-        };
-        Some(
-            (options.address.as_str(), port)
-                .to_socket_addrs()
-                .map_err(|error| format!("address: {error}"))?
-                .next()
-                .ok_or_else(|| format!("address: `{}` has no addresses", options.address))?,
-        )
-    };
+    // A domain is looked up once the endpoint runs, through the `dns` section.
+    let endpoint = options
+        .address
+        .parse::<IpAddr>()
+        .ok()
+        .map(|ip| SocketAddr::new(ip, port_of(options)));
     let persistent_keepalive = awg::range(
         "persistent_keepalive_interval",
         &options.persistent_keepalive_interval,
@@ -329,6 +330,11 @@ fn choose(
     }
 }
 
+/// What a process that died left of the interfaces it ran in kernel mode: see `ours clean`.
+pub fn clean() -> std::io::Result<Vec<String>> {
+    kernel::clean()
+}
+
 pub fn build(
     tag: &str,
     blocks: &ours_api::config::Blocks,
@@ -364,16 +370,20 @@ pub fn build(
         .enumerate()
         .map(|(index, options)| peer(options).map_err(|error| format!("peers[{index}]: {error}")))
         .collect::<Result<Vec<_>, _>>()?;
+    let dial = ours_config::dial::options(blocks);
+    let resolver = dial
+        .dialer
+        .domain_resolver
+        .as_ref()
+        .map(ours_config::options::resolver);
     let mut names: Vec<_> = options
         .peers
         .iter()
-        .zip(&peers)
-        .map(|(options, peer)| {
-            peer.endpoint
-                .and_then(|found| resolve::Name::of(&options.address, found))
+        .map(|options| match options.address.as_str() {
+            "" => None,
+            host => resolve::Name::of(host, port_of(options), cx.dns, resolver.clone()),
         })
         .collect();
-    let dial = ours_config::dial::options(blocks);
     let detour = (!dial.detour.is_empty()).then(|| detour::Detour::new(&dial.detour));
     let table = cx.services.get::<ours_api::DialTable>();
     if let Some(detour) = &detour {
@@ -381,14 +391,13 @@ pub fn build(
             detour.set_table(table);
         }
         for (peer, name) in peers.iter_mut().zip(&mut names) {
-            if let Some(endpoint) = peer.endpoint {
-                // The detour looks the domain up itself, on each connection it opens.
-                let endpoint = match name.take() {
-                    Some(name) => Destination::Domain(name.host.as_str().into(), name.port),
-                    None => Destination::Socket(endpoint),
-                };
-                peer.endpoint = Some(detour.bridge(endpoint)?);
-            }
+            // The detour looks the domain up itself, on each connection it opens.
+            let endpoint = match (name.take(), peer.endpoint) {
+                (Some(name), _) => Destination::Domain(name.host.as_str().into(), name.port),
+                (None, Some(endpoint)) => Destination::Socket(endpoint),
+                (None, None) => continue,
+            };
+            peer.endpoint = Some(detour.bridge(endpoint)?);
         }
     }
     let wire = awg.wire()?;
@@ -1134,6 +1143,19 @@ mod tests {
             peers: vec![options::WireGuardPeer::default()],
             ..WireGuardEndpointOptions::default()
         }
+    }
+
+    #[test]
+    fn a_peer_key_of_low_order_is_refused() {
+        let with = |public_key: &str| {
+            peer(&options::WireGuardPeer {
+                public_key: public_key.to_string(),
+                ..options::WireGuardPeer::default()
+            })
+        };
+        let error = with("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap_err();
+        assert!(error.contains("low order"), "{error}");
+        assert!(with("xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=").is_ok());
     }
 
     #[test]

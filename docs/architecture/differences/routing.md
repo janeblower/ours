@@ -24,6 +24,7 @@ All fields of v1.14.4's `option/rule.go` are decoded; the refusal comes when the
 | `user`, `user_id`, `process_*` | present (Linux, through `inet_diag`/procfs) | `modules/routing/rule-process` | — |
 | `dns_server_address`, `dns_search_domain` (also in `dns.rules`) | **no**: ``unknown field`` | — (not decoded) | missing |
 | `source_mac_address`, `source_hostname` | present (neighbours and DHCP leases) | `router/src/item.rs` | — |
+| `domain`, `domain_suffix`, `domain_keyword` written with capitals | **different**: lowercased when the rule is built, so `Example.com` matches `www.example.com`; in sing-box such an entry never matches (the name is compared in lower case) | `router/src/item.rs` (`domain`, `domain_keyword`) | — (a dead rule is a typo, not a choice) |
 
 ## Actions
 
@@ -43,6 +44,7 @@ All fields of v1.14.4's `option/rule.go` are decoded; the refusal comes when the
 |---|---|---|---|
 | `route.dial.interfaces.strategy` and others without `auto_detect_interface`/`route.dial.interface` | **no**: refused at build time | `crates/kernel/src/instance.rs` (`reject_unimplemented`) | — (as in the reference on platforms without a monitor) |
 | `tcp_half_close_timeout` | **beyond the reference**: a half-closed TCP connection is closed after the remaining direction has been idle (60 s by default); the reference waits for the other side to close forever | `crates/relay/src/lib.rs` (`relay_stream_ended`), `crates/api/src/dispatch.rs` (`HALF_CLOSE_TIMEOUT`) | — |
+| Opening an outbound connection | **beyond the reference**: an outbound gets 60 s to open a TCP connection or a UDP flow, its handshake with a proxy included, then the inbound connection closes; the reference waits for the proxy as long as it holds the connection open | `modules/system/dispatch/src/lib.rs` (`CONNECT_TIMEOUT`) | — (a proxy that accepts and stays silent must not hold the client forever) |
 | `default_domain_resolver`, `rule_set`, `geoip`, `geosite` | **different** (design) | `crates/native-config/src/rules.rs` | — |
 
 ## Rule-sets
@@ -52,7 +54,7 @@ All fields of v1.14.4's `option/rule.go` are decoded; the refusal comes when the
 | Conditions inside a set: `package_name*`, `wifi_*`, `network_is_*`, `network_interface_address`, `default_interface_address` | **no** (inline and binary) | `router/src/rule_set.rs` (`unsupported`, `binary_default`) | see the `route` rule conditions |
 | AdGuard rules in `.srs` | present (`ITEM_ADGUARD_DOMAIN`) | `libs/srs/src/binary.rs`, `router/src/rule_set.rs` | — |
 | `http_client` with dial options other than `detour` | **no** | `router/src/remote.rs` (`download_client`) | missing |
-| `http_client` HTTP/2, HTTP/3 without fallback | **no**: always HTTP/1.1 | the same place | missing |
+| `http_client` HTTP/2, HTTP/3 without fallback | **no**: a load error; with the fallback requests go over HTTP/1.1 | the same place | missing |
 | `http_client.engine: apple` | **no** | the same place (`http_client`) | platform |
 | `download_detour` (the old name) | **different**: in YAML it is `via` | `router/src/syntax.rs` (`remote_rule_set`) | — |
 | The `source` format with rule versions | present | `router/src/options` (`parse_rule_set`) | — |

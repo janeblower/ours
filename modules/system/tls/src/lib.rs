@@ -136,10 +136,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[cfg(feature = "implementation")]
 fn handshake_timeout(option: ours_codec::types::Duration) -> Duration {
-    u64::try_from(option.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0)
-        .map_or(HANDSHAKE_TIMEOUT, Duration::from_nanos)
+    option.positive().unwrap_or(HANDSHAKE_TIMEOUT)
 }
 
 /// The versions between `min_version` and `max_version`; rustls has none older than 1.2.
@@ -304,8 +301,14 @@ fn read(path: &str) -> Result<Vec<u8>, String> {
 /// The certificates in PEM text, skipping blocks of other types as Go does.
 #[cfg(feature = "implementation")]
 fn certificates(pem: &[u8]) -> Vec<CertificateDer<'static>> {
+    // A broken block is skipped, as Go skips it, but not without a word: a file that loads
+    // without one of its roots looks like it loaded whole.
     CertificateDer::pem_slice_iter(pem)
-        .filter_map(Result::ok)
+        .filter_map(|block| {
+            block
+                .inspect_err(|error| tracing::warn!("tls: skipped a broken PEM block: {error}"))
+                .ok()
+        })
         .collect()
 }
 
@@ -397,7 +400,7 @@ mod tests {
             ),
             (
                 "safari",
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.3 Safari/605.1.15",
             ),
             (
                 "ios",

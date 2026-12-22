@@ -66,7 +66,6 @@ pub fn build(
         .with_clock(ours_config::options::clock(cx.services));
     let server = &options.server;
     let destination = server.destination();
-    let networks = options.network.build();
     let dialer = cx.dialer(tag, blocks)?;
     let plugin = match options.plugin.as_str() {
         "" => None,
@@ -82,8 +81,8 @@ pub fn build(
         dialer,
         server: destination,
         method: Arc::new(method),
-        tcp: networks.contains(&"tcp") || multiplex.is_some(),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp") || multiplex.is_some(),
+        udp: options.network.supports("udp"),
         plugin,
         uot,
     });
@@ -91,8 +90,8 @@ pub fn build(
         #[cfg(feature = "mux")]
         Some(client) => client.0.wrap(
             outbound,
-            networks.contains(&"tcp"),
-            networks.contains(&"udp"),
+            options.network.supports("tcp"),
+            options.network.supports("udp"),
         ),
         _ => Ok(outbound),
     }
@@ -149,7 +148,7 @@ impl Outbound for ShadowsocksOutbound {
                         .write_all(&ours_uot::request(&metadata.destination)?)
                         .await?;
                 }
-                return Ok(Box::new(ours_uot::PacketStream::new(stream)) as Box<dyn PacketConn>);
+                return Ok(Box::new(ours_uot::client(stream)) as Box<dyn PacketConn>);
             }
             let to_server = metadata.to_server(metadata.network, &self.server);
             let conn = self.dialer.packet(&to_server).await?;

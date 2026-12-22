@@ -1,14 +1,15 @@
 //! Wire helpers shared by the inbound and outbound, in Go's `net/http` spelling.
 
 /// Writes `text` as a folded-free header value, refusing what would start a line of its own.
-pub fn valid_header(name: &str, value: &str) -> bool {
+pub fn valid_header(name: &str, value: impl AsRef<[u8]>) -> bool {
     let name_ok = !name.is_empty()
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte));
     let value_ok = !value
-        .bytes()
-        .any(|byte| byte == b'\r' || byte == b'\n' || byte == 0);
+        .as_ref()
+        .iter()
+        .any(|byte| matches!(byte, b'\r' | b'\n' | 0));
     name_ok && value_ok
 }
 

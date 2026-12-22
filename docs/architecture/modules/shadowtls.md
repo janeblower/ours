@@ -49,4 +49,5 @@ The inbound's `netns` is rejected.
 
 ## Tests
 
-No integration tests; unit tests in `src/frame.rs` and `src/inbound.rs`; fuzzing in `fuzz/`.
+Unit tests in `src/`; the real binary in `app/ours/tests/handshake.rs`; the `shadowtls` and
+`shadowtls-v2` e2e scenarios; fuzzing in `fuzz/`.

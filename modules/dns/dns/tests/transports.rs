@@ -45,7 +45,7 @@ async fn udp_and_tcp_server(accepted: Arc<AtomicUsize>) -> SocketAddr {
 fn udp_server_on(socket: UdpSocket) -> SocketAddr {
     let socket = Arc::new(socket);
     let address = socket.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut held: Option<(Vec<u8>, SocketAddr)> = None;
         let mut lost = false;
         let mut buffer = vec![0; 65535];
@@ -98,11 +98,11 @@ fn udp_server_on(socket: UdpSocket) -> SocketAddr {
 
 /// Answers over TCP on `listener`, counting the connections it accepts.
 fn tcp_server(listener: TcpListener, accepted: Arc<AtomicUsize>) {
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             accepted.fetch_add(1, Ordering::SeqCst);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 while let Ok(query) = transport::read_message(&mut stream).await {
                     let reply = answer(&query, 99).write();
                     if transport::write_message(&mut stream, &reply).await.is_err() {
@@ -259,6 +259,52 @@ async fn a_lost_query_is_sent_again() {
     );
 }
 
+#[tokio::test]
+async fn a_socket_nothing_answers_on_is_opened_anew() {
+    let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = silent.local_addr().unwrap();
+    let udp = build(
+        &format!(
+            r#"{{"type": "udp", "tag": "u", "server": "{}", "server_port": {}}}"#,
+            server.ip(),
+            server.port()
+        ),
+        &HashMap::new(),
+    )
+    .unwrap();
+    let (a, b, c) = (
+        query("silent.example", TYPE_A, 1),
+        query("silent.example", TYPE_A, 2),
+        query("silent.example", TYPE_A, 3),
+    );
+    let lost = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(udp.exchange(&a), udp.exchange(&b), udp.exchange(&c))
+    })
+    .await
+    .expect("the unanswered queries end with the socket");
+    assert!(
+        lost.0.is_err() && lost.1.is_err() && lost.2.is_err(),
+        "{lost:?}"
+    );
+    let next = query("next.example", TYPE_A, 4);
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(200), udp.exchange(&next)).await;
+    let mut sources = std::collections::HashSet::new();
+    let mut buffer = [0; 512];
+    while let Ok(Ok((_, source))) = tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        silent.recv_from(&mut buffer),
+    )
+    .await
+    {
+        sources.insert(source);
+    }
+    assert_eq!(
+        sources.len(),
+        2,
+        "sockets the queries came from: {sources:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queries_beyond_the_ones_in_flight_are_refused() {
     let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -275,7 +321,9 @@ async fn queries_beyond_the_ones_in_flight_are_refused() {
     let mut waiting = tokio::task::JoinSet::new();
     for id in 0..=u16::MAX {
         let udp = Arc::clone(&udp);
-        waiting.spawn(async move { udp.exchange(&query("silent.example", TYPE_A, id)).await });
+        ours_api::task::spawn_in(&mut waiting, async move {
+            udp.exchange(&query("silent.example", TYPE_A, id)).await
+        });
     }
     let next = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -399,14 +447,14 @@ async fn a_kept_connection_that_went_silent_is_replaced() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (counted, muted) = (Arc::clone(&accepted), Arc::clone(&silent));
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             counted.fetch_add(1, Ordering::SeqCst);
             // Connections open when the path dies stay silent; later ones answer.
             let muted = Arc::clone(&muted);
             let born_silent = muted.load(Ordering::SeqCst);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 while let Ok(query) = transport::read_message(&mut stream).await {
                     if muted.load(Ordering::SeqCst) && !born_silent {
                         continue;
@@ -458,9 +506,7 @@ async fn a_kept_connection_that_went_silent_is_replaced() {
 /// however the two families' queries meet the refusal.
 #[tokio::test]
 async fn a_refused_port_fails_the_queries_with_the_refusal() {
-    let closed = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    let port = ours_testkit::free_port();
     let udp = build(
         &format!(r#"{{"type": "udp", "tag": "u", "server": "127.0.0.1", "server_port": {port}}}"#),
         &HashMap::new(),

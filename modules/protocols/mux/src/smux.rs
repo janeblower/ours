@@ -750,9 +750,9 @@ mod tests {
         let mut tasks = Vec::new();
         for _ in 0..64 {
             let session = Arc::clone(&session);
-            tasks.push(tokio::spawn(
-                async move { session.open().await.unwrap().id() },
-            ));
+            tasks.push(ours_api::task::spawn(async move {
+                session.open().await.unwrap().id()
+            }));
         }
         let mut ids = Vec::new();
         for task in tasks {
@@ -768,9 +768,9 @@ mod tests {
         let (client_conn, server_conn) = tokio::io::duplex(1 << 16);
         let client = Session::client(client_conn, Config::default()).unwrap();
         let server = Session::server(server_conn, Config::default()).unwrap();
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             while let Ok(stream) = server.accept().await {
-                tokio::spawn(async move {
+                ours_api::task::spawn(async move {
                     let (mut reader, mut writer) = tokio::io::split(stream);
                     let _ = tokio::io::copy(&mut reader, &mut writer).await;
                 });
@@ -780,7 +780,7 @@ mod tests {
         let mut flows = Vec::new();
         for _ in 0..8 {
             let mut stream = client.open().await.unwrap();
-            flows.push(tokio::spawn(async move {
+            flows.push(ours_api::task::spawn(async move {
                 let chunk = vec![7u8; 65536];
                 let mut back = vec![0u8; 262144];
                 let (mut sent, mut got) = (0, 0);

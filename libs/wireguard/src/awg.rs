@@ -2,6 +2,9 @@
 //! version) send and receive it: junk and signature datagrams before each initiation, random
 //! prefixes before messages (S1-S4), message types drawn from ranges (H1-H4), header
 //! protection, random trailers and content padding. Older parameter sets are subsets of it.
+//!
+//! A port of amneziawg-go, a fork of wireguard-go: Copyright (C) 2017-2025 WireGuard LLC; MIT, see
+//! `LICENSES/wireguard-go.txt` and `NOTICE`.
 
 use chacha20::ChaCha20;
 use chacha20::cipher::{KeyIvInit, StreamCipher};
@@ -173,6 +176,8 @@ impl Signature {
                         Err("<b>: empty argument".to_string())
                     } else if !hex.len().is_multiple_of(2) {
                         Err("<b>: odd amount of symbols".to_string())
+                    } else if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                        Err(format!("<b>: `{value}` is not hex"))
                     } else {
                         (0..hex.len())
                             .step_by(2)
@@ -617,6 +622,14 @@ impl Wire for Awg {
 mod tests {
     use super::*;
     use crate::device::DEFAULT_WINDOW;
+
+    /// Found by fuzzing: a byte tag with a character of more than one byte panicked.
+    #[test]
+    fn a_byte_tag_that_is_not_hex_is_refused() {
+        for spec in ["<b \u{fffd}0>", "<b 0x\u{fffd}0>", "<b 0x+1>"] {
+            assert!(Signature::parse(spec).is_err(), "{spec}");
+        }
+    }
 
     #[test]
     fn masks_are_chacha20_block_zero() {

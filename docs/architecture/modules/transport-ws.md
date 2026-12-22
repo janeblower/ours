@@ -34,7 +34,7 @@ Syntax: [WebSocket](../../usage/transports/ws.md).
   name, `Upgrade`, `Connection`, `Sec-WebSocket-Version: 13`, a random key, and checks
   `Sec-WebSocket-Accept`.
 - `src/handshake.rs` — the upgrade request, the `101` response and the checks of both sides (like
-  `github.com/sagernet/ws`).
+  `github.com/sagernet/ws`); both heads are read by `ours_proto::http1` (64 KiB at most).
 - `src/frame.rs` — the 2–14-byte header, the mask, the close body; the same rules as `ws/check.go`
   (reserved opcodes, control frames ≤ 125 bytes, RSV = 0, masking only from the client) —
   so that a broken peer fails with one clear error. The error branches are marked

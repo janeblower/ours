@@ -23,8 +23,6 @@ is then handed to tokio.
 - `tproxy` — transparent proxy sockets (`IP_TRANSPARENT`): a TCP listener (the original destination
   address is the local address of the accepted connection), UDP with `IP_ORIGDSTADDR`, `reply_socket`
   — a reply from the original destination's address; the `*_handed`/`inherited_*` variants for reload.
-- `cmsg` — control messages in bytes: reading what `recvmsg` filled (a length past the filled
-  bytes or short of a header ends the walk) and writing one for `sendmsg`.
 - `udp` — UDP batches (`recvmmsg`/`sendmmsg`, GSO/GRO): `MAX_BATCH`, `receive`, `send`,
   `poll_send_with_zerocopy`, `offloads_enabled`; single `sendmsg`/`recvmsg` with GSO/GRO for WireGuard:
   `send_segments`, `receive_segments`, `segments_control`, `enable_gro`.

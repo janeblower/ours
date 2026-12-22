@@ -46,7 +46,7 @@ async fn fake_protocol_over_identity() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
 
-    let server = tokio::spawn(async move {
+    let server = ours_api::task::spawn(async move {
         let (tcp, peer) = listener.accept().await.unwrap();
         let transport = Identity::new();
         let connection = transport.accept(Stream::Tcp(tcp), peer).await.unwrap();
@@ -145,7 +145,7 @@ async fn a_failing_handshake_closes_the_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
 
-    let server = tokio::spawn(async move {
+    let server = ours_api::task::spawn(async move {
         let (tcp, peer) = listener.accept().await.unwrap();
         let Err(error) = Refusing.accept(Stream::Tcp(tcp), peer).await else {
             panic!("the transport refuses")
@@ -339,4 +339,39 @@ async fn a_stream_has_its_own_first_request_deadline() {
         isolated,
         "a stream's task is a connection's: a panic ends only it"
     );
+}
+
+/// The transport learns that a stream's client authenticated only from the inbound that serves
+/// the stream saying so; one that never says leaves the transport's hook uncalled.
+#[tokio::test]
+async fn a_stream_tells_its_transport_once_the_client_authenticated() {
+    for says in [true, false] {
+        let (client, _server) = tokio::io::duplex(64);
+        let mut connection = Connection::new(Stream::Boxed(Box::new(client)));
+        let (tx, called) = tokio::sync::oneshot::channel();
+        connection.authenticated = Some(Box::new(move || {
+            let _ = tx.send(());
+        }));
+        let (done, served) = tokio::sync::oneshot::channel();
+        let done = std::sync::Mutex::new(Some(done));
+        ours_transport_api::Incoming::single(connection)
+            .serve(std::time::Duration::from_secs(5), |_| {
+                let done = done.lock().unwrap().take().unwrap();
+                async move {
+                    if says {
+                        ours_runtime::listen::authenticated();
+                        ours_runtime::listen::authenticated();
+                    }
+                    let _ = done.send(());
+                }
+            })
+            .await
+            .unwrap();
+        served.await.unwrap();
+        assert_eq!(
+            called.await.is_ok(),
+            says,
+            "the hook ran though the inbound did not say, or did not though it did (says {says})"
+        );
+    }
 }

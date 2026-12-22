@@ -144,10 +144,16 @@ pub fn checked(node: &Node, server: bool) -> Result<Node> {
 }
 
 /// The site a REALITY server stands in for: `server: host:port`, as every address of the
-/// configuration is written.
+/// configuration is written, and the shared `dial` block.
 fn handshake(node: &Node) -> Result<Node> {
     let mut members = ours_config::members(node, "handshake")?;
+    let flat = ["bind_interface", "routing_mark", "detour"].map(|name| (name, "dial"));
+    ours_config::refuse(&members, &flat)?;
     ours_config::split_address(&mut members, "server", "server_port", false)?;
+    if let Some(index) = members.iter().position(|member| member.key == "dial") {
+        let dial = members.remove(index);
+        members.extend(ours_config::dial_members(&dial.value)?);
+    }
     if !members.iter().any(|member| member.key == "server_port") {
         return Err(at(
             node.span.start,
@@ -226,6 +232,21 @@ mod tests {
         let tls = decoded.value.downcast_ref::<InboundTLSOptions>().unwrap();
         let server = &tls.reality.as_ref().unwrap().handshake.server;
         Ok((server.server.clone(), server.server_port))
+    }
+
+    #[test]
+    fn the_reality_handshake_dials_by_its_dial_block() {
+        let text = r#"{"sni": "a", "reality": {"private_key": "k", "handshake": {"server": "b:443", "dial": {"detour": "out"}}}}"#;
+        let decoded = decode_inbound(&ours_json::parse(text.as_bytes()).unwrap()).unwrap();
+        let tls = decoded.value.downcast_ref::<InboundTLSOptions>().unwrap();
+        assert_eq!(tls.reality.as_ref().unwrap().handshake.dialer.detour, "out");
+        assert!(
+            handshake(r#"{"server": "b:443", "detour": "out"}"#)
+                .unwrap_err()
+                .message
+                .contains("dial"),
+            "a dial field written outside `dial`"
+        );
     }
 
     /// The site a REALITY server stands in for is `host:port`, as every other address: a port

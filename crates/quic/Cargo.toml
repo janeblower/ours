@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 publish.workspace = true
+# One binary for tests/: each file of its own links the whole graph again.
+autotests = false
 
 [dependencies]
 ours-config.workspace = true
@@ -26,7 +28,7 @@ ours-net-sys.workspace = true
 ours-quinn-ext.workspace = true
 ours-tls13 = { workspace = true, features = ["implementation"] }
 ours-tls-options.workspace = true
-ours-wire = { workspace = true, features = ["frag"] }
+ours-wire = { workspace = true, features = ["frag", "varint"] }
 tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }
 
@@ -35,3 +37,7 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"

@@ -77,7 +77,8 @@ impl Drop for Lease {
 impl HttpClient {
     fn h2_wire(o: &Options, io: Stream) -> io::Result<H2Wire> {
         let activity = ours_proto::h2::keepalive::Activity::default();
-        let (sender, mut conn) = ours_h2::client::handshake(activity.wrap(io), h2_config());
+        let (sender, mut conn) =
+            ours_h2::client::handshake(activity.wrap(io), ours_h2::Config::go_client());
         let (guard, mut stopped) = Driver::channel();
         let ping = sender.clone();
         let period = keep_alive_period(&o.xmux);
@@ -1035,15 +1036,21 @@ impl Client {
             quic,
         })
     }
-    async fn logical(&self, p: &mut Slot, r: Request) -> io::Result<Connection> {
-        let lease = p.lease();
-        let download = match &self.download {
-            Some(leg) => Some(leg.client().await?),
-            None => None,
-        };
-        Ok(Connection::new(
-            Arc::clone(&p.http).open(r, lease, download).await?,
-        ))
+    async fn logical(
+        &self,
+        http: Arc<HttpClient>,
+        lease: Lease,
+        r: Request,
+    ) -> io::Result<Connection> {
+        let download = self.download().await?;
+        Ok(Connection::new(http.open(r, lease, download).await?))
+    }
+
+    async fn download(&self) -> io::Result<Option<(Arc<HttpClient>, Origin, Lease)>> {
+        match &self.download {
+            Some(leg) => Ok(Some(leg.client().await?)),
+            None => Ok(None),
+        }
     }
 }
 impl ClientTransport for Client {
@@ -1072,7 +1079,8 @@ impl ClientTransport for Client {
                     active: Arc::new(AtomicU32::new(0)),
                     uses: 0,
                 };
-                let c = self.logical(&mut p, r).await?;
+                let lease = p.lease();
+                let c = self.logical(Arc::clone(&p.http), lease, r).await?;
                 keep(&mut *self.pool.lock().await, p);
                 Ok(c)
             })
@@ -1095,21 +1103,28 @@ impl ClientTransport for Client {
     }
     fn reuse<'a>(&'a self, r: Request) -> BoxFuture<'a, io::Result<Option<Connection>>> {
         Box::pin(async move {
-            tokio::time::timeout(self.options.setup.handshake_timeout, async {
+            let timeout = self.options.setup.handshake_timeout;
+            let (http, lease) = {
                 let mut pool = self.pool.lock().await;
                 let Some(p) = choose(&mut pool, &self.options.xmux) else {
                     return Ok(None);
                 };
-                match self.logical(p, r).await {
-                    Ok(c) => Ok(Some(c)),
-                    Err(_) => {
-                        p.uses = u32::MAX;
-                        Ok(None)
-                    }
+                (Arc::clone(&p.http), p.lease())
+            };
+            // A download leg that fails is no fault of the upload slot, which stays.
+            let download = tokio::time::timeout(timeout, self.download())
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "XHTTP download leg"))??;
+            let open = Arc::clone(&http).open(r, lease, download);
+            match tokio::time::timeout(timeout, open).await {
+                Ok(Ok(stream)) => Ok(Some(Connection::new(stream))),
+                // The least busy slot is chosen first, so a dead one would take every session.
+                _ => {
+                    let mut pool = self.pool.lock().await;
+                    pool.retain(|p| !Arc::ptr_eq(&p.http, &http));
+                    Ok(None)
                 }
-            })
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "XHTTP session reuse"))?
+            }
         })
     }
     fn connect_dial<'a>(
@@ -1126,7 +1141,8 @@ impl ClientTransport for Client {
                     active: Arc::new(AtomicU32::new(0)),
                     uses: 0,
                 };
-                let c = self.logical(&mut p, r).await?;
+                let lease = p.lease();
+                let c = self.logical(Arc::clone(&p.http), lease, r).await?;
                 keep(&mut *self.pool.lock().await, p);
                 Ok(c)
             })
@@ -1188,6 +1204,22 @@ fn h1_head(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_connection_with_bytes_past_the_answer_is_not_reused() {
+        for (sent, reused) in [("hello", true), ("helloHTTP/1.1 200 OK\r\n", false)] {
+            let (mut server, io) = tokio::io::duplex(1024);
+            server.write_all(sent.as_bytes()).await.unwrap();
+            let framing = http1::Framing::Length(5);
+            let read = http1::read_body(Stream::Boxed(Box::new(io)), framing, 8192).await;
+            let (body, mut io) = read.unwrap();
+            assert_eq!(
+                (&body[..], waits(&mut io)),
+                (&b"hello"[..], reused),
+                "{sent:?}"
+            );
+        }
+    }
 
     #[test]
     fn http2_is_pinged_unless_a_period_is_set() {

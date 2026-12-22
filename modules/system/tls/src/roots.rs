@@ -408,7 +408,7 @@ mod tests {
             let certificates = Certificates::new(Some(&options(store))).unwrap();
             assert!(certificates.verifier().is_some(), "{store}");
         }
-        for (store, count) in [(MOZILLA, 173), (CHROME, 107)] {
+        for (store, count) in [(MOZILLA, 113), (CHROME, 95)] {
             let held = ENTRIES.iter().filter(|entry| entry.2 & store != 0).count();
             assert_eq!(held, count, "store bit {store}");
         }

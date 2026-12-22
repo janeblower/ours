@@ -491,3 +491,172 @@ fn the_list_names_every_client() {
         assert!(listed.contains(expected), "{expected} in {listed}");
     }
 }
+
+#[test]
+fn an_empty_inline_list_of_peers_takes_a_client() {
+    for written in ["      peers: []\n", "      peers: []   # none yet\n"] {
+        let source = yaml("        []").replace("      peers:\n        []\n", written);
+        let reply = add(&config(&source), &source, "wg", "first", &[])
+            .unwrap_or_else(|error| panic!("{written:?}: {error}"));
+        let Some(Change::Source(next)) = reply.change else {
+            panic!("a YAML change")
+        };
+        assert_eq!(
+            endpoint(&config(&next), "wg").unwrap().peers[0].name,
+            "first",
+            "{written:?}"
+        );
+    }
+}
+
+#[test]
+fn a_comment_in_the_peers_keeps_every_peer() {
+    let source = yaml(&format!(
+        "        - name: phone  # the first
+          public_key: {PEER}
+          allowed_ips: [10.8.0.2/32]
+        - name: tablet
+          public_key: {SERVER_KEY}
+          allowed_ips: [10.8.0.3/32]"
+    ));
+    let reply = add(&config(&source), &source, "wg", "laptop", &[]).unwrap();
+    let Some(Change::Source(next)) = reply.change else {
+        panic!("a YAML change")
+    };
+    let peers = endpoint(&config(&next), "wg").unwrap().peers.clone();
+    assert_eq!(
+        peers
+            .iter()
+            .map(|peer| (peer.name.as_str(), peer.public_key.clone()))
+            .collect::<Vec<_>>()[..2],
+        [
+            ("phone", PEER.to_owned()),
+            ("tablet", SERVER_KEY.to_owned())
+        ],
+        "{next}"
+    );
+    assert_eq!(peers.len(), 3, "{next}");
+}
+
+const LAPTOP: &str = "l8YkWkz9U1xGSu3a8nNYzYV9u4iMZcZ0b6ZlmP3n7Ew=";
+
+/// The peers of a source by name, as its endpoint loads.
+fn names(source: &str) -> Vec<String> {
+    endpoint(&config(source), "wg")
+        .unwrap()
+        .peers
+        .iter()
+        .map(|peer| peer.name.clone())
+        .collect()
+}
+
+fn source_of(reply: Result<Reply, String>, case: &str) -> String {
+    match reply
+        .unwrap_or_else(|error| panic!("{case}: {error}"))
+        .change
+    {
+        Some(Change::Source(next)) => next,
+        change => panic!("{case}: {change:?}"),
+    }
+}
+
+#[test]
+fn peers_are_edited_however_their_list_is_written() {
+    let peers = [
+        ("phone", PEER, 2),
+        ("tablet", SERVER_KEY, 3),
+        ("laptop", LAPTOP, 4),
+    ];
+    type Item = fn(&str, &str, u8) -> String;
+    let plain: Item = |name, key, host| {
+        format!("- name: {name}\n  public_key: {key}\n  allowed_ips: [10.8.0.{host}/32]\n")
+    };
+    let commented: Item = |name, key, host| {
+        format!(
+            "# above {name}\n- # in {name}\n  name: {name}\n  # inside {name}\n  public_key: {key}\n  allowed_ips: [\n    10.8.0.{host}/32 # ]\n  ]\n\n"
+        )
+    };
+    let bare: Item = |name, key, host| {
+        format!("-\n  name: {name}\n  public_key: {key}\n  allowed_ips: [10.8.0.{host}/32]\n")
+    };
+    for (style, item) in [("plain", plain), ("commented", commented), ("bare", bare)] {
+        for column in [6, 8] {
+            for count in 1..=peers.len() {
+                for crlf in [false, true] {
+                    let case = format!("{style}, column {column}, {count} peers, crlf {crlf}");
+                    let written: String = peers[..count]
+                        .iter()
+                        .map(|(name, key, host)| item(name, key, *host))
+                        .collect();
+                    let pad = " ".repeat(column);
+                    let written: Vec<String> = written
+                        .trim_end()
+                        .lines()
+                        .map(|line| format!("{pad}{line}").trim_end().to_string())
+                        .collect();
+                    let mut source = yaml(&written.join("\n"));
+                    if crlf {
+                        source = source.replace('\n', "\r\n");
+                    }
+                    let before: Vec<&str> = peers[..count].iter().map(|(name, ..)| *name).collect();
+                    assert_eq!(names(&source), before, "{case}");
+
+                    let next = source_of(add(&config(&source), &source, "wg", "new", &[]), &case);
+                    assert_eq!(
+                        names(&next),
+                        [&before[..], &["new"]].concat(),
+                        "{case}\n{next}"
+                    );
+                    let comments = |text: &str| text.matches('#').count();
+                    assert_eq!(comments(&next), comments(&source), "{case}\n{next}");
+                    let bare_breaks = |text: &str| text.replace("\r\n", "").contains('\n');
+                    assert_eq!(bare_breaks(&next), !crlf, "{case}\n{next:?}");
+
+                    for gone in &before {
+                        let next = source_of(remove(&config(&source), &source, "wg", gone), &case);
+                        let left: Vec<&str> =
+                            before.iter().copied().filter(|name| name != gone).collect();
+                        assert_eq!(names(&next), left, "{case}, without {gone}\n{next}");
+                        for name in &left {
+                            assert_eq!(
+                                next.matches(&format!(" {name}")).count(),
+                                source.matches(&format!(" {name}")).count(),
+                                "{case}, without {gone}: what is written of {name}\n{next}"
+                            );
+                        }
+                        assert_eq!(bare_breaks(&next), !crlf, "{case}, without {gone}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn inline_peers_are_refused_or_emptied() {
+    let peer = |name: &str, key: &str| {
+        format!("{{name: {name}, public_key: {key}, allowed_ips: [10.8.0.2/32]}}")
+    };
+    let one = yaml(&format!("        [{}]", peer("phone", PEER)));
+    let next = source_of(remove(&config(&one), &one, "wg", "phone"), "one");
+    assert!(names(&next).is_empty(), "{next}");
+    let two = yaml(&format!(
+        "        [{}, {}]",
+        peer("phone", PEER),
+        peer("tablet", SERVER_KEY)
+    ));
+    let error = remove(&config(&two), &two, "wg", "phone").unwrap_err();
+    assert!(error.contains("block list"), "{error}");
+}
+
+#[test]
+fn a_config_file_that_does_not_read_is_not_written() {
+    let path = temp("unreadable").join("wg.conf");
+    std::fs::write(&path, "kept").unwrap();
+    let change = Change::File {
+        path: path.clone(),
+        text: "[Interface]\nnonsense\n".into(),
+    };
+    assert!(persist(&change, None).unwrap_err().contains("not saved"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
+}

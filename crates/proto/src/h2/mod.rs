@@ -1,6 +1,7 @@
 //! V2Ray HTTP camouflage, HTTP/1.1 tunnels and multiplexed HTTP/2 bodies.
 pub mod grpc;
 pub mod keepalive;
+pub use keepalive::H2Io;
 pub mod tunnel;
 use crate::http1::{self, Prefixed, bad};
 use getrandom::SysRng;
@@ -72,9 +73,9 @@ pub struct Config {
     /// An extension to the sing-box schema: how the client spreads streams over HTTP/2
     /// sessions; see [`SessionMode`].
     pub session_mode: String,
-    /// Deprecated: `session_mode: per_shard`.
+    /// Deprecated, accepted so older configurations load; it has no effect.
     pub session_per_shard: bool,
-    /// Deprecated: `session_mode: shared`.
+    /// Deprecated, accepted so older configurations load; it has no effect.
     pub share_session: bool,
     pub trusted_proxies: ours_codec::types::Listable<ours_codec::types::Prefixable>,
 }
@@ -97,70 +98,45 @@ pub enum SessionMode {
 }
 
 impl SessionMode {
-    /// The mode `session_mode` names, or the one its deprecated flags stand for.
-    pub fn resolve(
-        mode: &str,
-        session_per_shard: bool,
-        share_session: bool,
-    ) -> Result<Self, String> {
-        let named = match mode {
-            "" => None,
-            "per_shard" => Some(Self::PerShard),
-            "shared" => Some(Self::Shared),
-            "per_stream" => Some(Self::PerStream),
-            other => return Err(format!("unknown session_mode: {other}")),
-        };
-        let legacy = match (session_per_shard, share_session) {
-            (true, true) => {
-                return Err(
-                    "session_per_shard and share_session conflict, use session_mode".into(),
-                );
-            }
-            (true, false) => Some(Self::PerShard),
-            (false, true) => Some(Self::Shared),
-            (false, false) => None,
-        };
-        if let Some(legacy) = legacy {
-            if named.is_some_and(|named| named != legacy) {
-                return Err(
-                    "session_mode conflicts with session_per_shard or share_session".into(),
-                );
-            }
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| {
-                tracing::warn!(
-                    "session_per_shard and share_session are deprecated, use session_mode"
-                )
-            });
+    /// The mode `session_mode` names.
+    pub fn resolve(mode: &str) -> Result<Self, String> {
+        match mode {
+            "" | "per_shard" => Ok(Self::PerShard),
+            "shared" => Ok(Self::Shared),
+            "per_stream" => Ok(Self::PerStream),
+            other => Err(format!("unknown session_mode: {other}")),
         }
-        Ok(named.or(legacy).unwrap_or_default())
     }
 }
 
-/// What gRPC-lite takes from its own block to run over this transport's HTTP/2 layer.
-pub struct Grpc<'a> {
-    pub service_name: &'a str,
+/// The `transport.grpc` block as configured: gRPC-lite over this transport's HTTP/2 layer.
+#[derive(ours_codec::Options, Clone, Debug, Default, PartialEq)]
+pub struct GrpcConfig {
+    pub service_name: String,
     pub idle_timeout: ours_codec::types::Duration,
     pub ping_timeout: ours_codec::types::Duration,
     pub permit_without_stream: bool,
-    pub session_mode: &'a str,
+    /// An extension to the sing-box schema, as for the HTTP transport.
+    pub session_mode: String,
+    /// Deprecated, accepted so older configurations load; it has no effect.
     pub session_per_shard: bool,
+    /// Deprecated, accepted so older configurations load; it has no effect.
     pub share_session: bool,
-    pub trusted_proxies: &'a [ours_codec::types::Prefixable],
+    pub trusted_proxies: ours_codec::types::Listable<ours_codec::types::Prefixable>,
 }
 
 impl Options {
     /// The HTTP/2 request shape of gRPC-lite, sharing the connection and flow-control layer.
-    pub fn grpc(options: &Grpc<'_>) -> Result<Self, String> {
+    pub fn grpc(options: &GrpcConfig) -> Result<Self, String> {
         let mut config = Config {
             path: "/".into(),
             method: "POST".into(),
             idle_timeout: options.idle_timeout,
             ping_timeout: options.ping_timeout,
-            session_mode: options.session_mode.into(),
+            session_mode: options.session_mode.clone(),
             session_per_shard: options.session_per_shard,
             share_session: options.share_session,
-            trusted_proxies: ours_codec::types::Listable(options.trusted_proxies.to_vec()),
+            trusted_proxies: options.trusted_proxies.clone(),
             ..Default::default()
         };
         for (name, value) in [
@@ -191,6 +167,16 @@ impl Options {
     }
 
     pub fn new(options: &Config) -> Result<Self, String> {
+        for (name, set) in [
+            ("session_per_shard", options.session_per_shard),
+            ("share_session", options.share_session),
+        ] {
+            if set {
+                tracing::warn!(
+                    "{name} is deprecated and no longer has any effect, use session_mode"
+                );
+            }
+        }
         let target = http1::target(&options.path)?;
         let path = if options.path.starts_with('/') {
             options.path.clone()
@@ -218,11 +204,7 @@ impl Options {
         Ok(Self {
             grpc: false,
             permit_without_stream: true,
-            session_mode: SessionMode::resolve(
-                &options.session_mode,
-                options.session_per_shard,
-                options.share_session,
-            )?,
+            session_mode: SessionMode::resolve(&options.session_mode)?,
             idle,
             ping,
             hosts: options.host.0.clone(),
@@ -312,7 +294,7 @@ impl Options {
             {
                 headers.insert(
                     http1::canonical(name.as_str()),
-                    value.to_str().unwrap_or("").to_owned(),
+                    http1::text(value).into_owned(),
                 );
             }
         }
@@ -487,72 +469,6 @@ impl Client {
         } else {
             usize::MAX
         };
-        let mut chosen = None;
-        let mut index = 0;
-        while index < pooled.len() {
-            let session = &pooled[index];
-            let usable =
-                std::future::poll_fn(|cx| std::task::Poll::Ready(session.sender.poll_ready(cx)))
-                    .await;
-            match (usable, session.driver.upgrade()) {
-                (std::task::Poll::Ready(Err(_)), _) | (_, None) => {
-                    pooled.swap_remove(index);
-                    continue;
-                }
-                (std::task::Poll::Ready(Ok(())), Some(driver))
-                    if session.streams() < most
-                        && chosen
-                            .as_ref()
-                            .is_none_or(|(_, _, streams)| session.streams() < *streams) =>
-                {
-                    chosen = Some((index, driver, session.streams()));
-                }
-                _ => {}
-            }
-            index += 1;
-        }
-        let (index, driver) = match chosen {
-            Some((index, driver, _)) => (index, driver),
-            None => {
-                let Some(stream) = stream else {
-                    return Ok(None);
-                };
-                let activity = keepalive::Activity::default();
-                let (sender, mut connection) =
-                    ours_h2::client::handshake(activity.wrap(stream), h2_config());
-                let ping = sender.clone();
-                let closer = sender.clone();
-                let (idle, timeout) = (self.options.idle, self.options.ping);
-                let (driver, mut stopped) = Driver::channel();
-                let permit = self.options.permit_without_stream;
-                let probe_activity = activity.clone();
-                ours_runtime::balance::spawn_movable(async move {
-                    tokio::select! {
-                        _=&mut connection=>return,
-                        _=probe_activity.probe(ping,idle,timeout,permit)=>return,
-                        _=&mut stopped=>{},
-                    }
-                    // The pool and every stream let the session go: end it once END_STREAM and
-                    // GOAWAY are flushed.
-                    closer.close();
-                    let _ =
-                        tokio::time::timeout(std::time::Duration::from_secs(5), connection).await;
-                });
-                let resident = pooled
-                    .iter()
-                    .all(|s| s.resident.is_none())
-                    .then(|| Arc::clone(&driver));
-                pooled.push(Session {
-                    sender,
-                    resident,
-                    driver: Arc::downgrade(&driver),
-                    busy: Arc::new(()),
-                    activity,
-                });
-                (pooled.len() - 1, driver)
-            }
-        };
-        let session = &mut pooled[index];
         let fallback = if self.options.grpc {
             if self.setup.server_name.is_empty() {
                 request.server.to_string()
@@ -568,19 +484,118 @@ impl Client {
             "www.example.com".into()
         };
         let host = self.options.host(fallback);
-        let mut head = ours_h2::Fields::new()
-            .with(":method", self.options.method())
-            .with(":scheme", "https")
-            .with(":authority", &host)
-            .with(":path", &self.options.target);
-        for (name, value) in &self.options.headers {
-            if !["host", "connection", "transfer-encoding", "content-length"]
-                .contains(&name.as_str())
-            {
-                head.push(name.as_str().as_bytes(), value.as_bytes());
-            }
+        let scheme = if self.setup.tls { "https" } else { "http" };
+        let (mut head, order): (_, &[&str]) = if self.options.grpc {
+            // grpc-go's order (`createHeaderFields`), as the `user-agent` claims to be it.
+            let head = ours_h2::Fields::new()
+                .with(":method", self.options.method())
+                .with(":scheme", scheme)
+                .with(":path", &self.options.target)
+                .with(":authority", &host);
+            (head, &["content-type", "user-agent", "te"])
+        } else {
+            // Go's `x/net/http2`, which sing-box's HTTP transport sends with.
+            let head = ours_h2::Fields::new()
+                .with(":authority", &host)
+                .with(":method", self.options.method())
+                .with(":path", &self.options.target)
+                .with(":scheme", scheme);
+            (head, &[])
+        };
+        let headers = &self.options.headers;
+        let ordered = order
+            .iter()
+            .flat_map(|name| headers.iter().filter(move |field| field.0 == *name));
+        let rest = headers.iter().filter(|(name, _)| {
+            !order.contains(&name.as_str())
+                && !["host", "connection", "transfer-encoding", "content-length"]
+                    .contains(&name.as_str())
+        });
+        for (name, value) in ordered.chain(rest) {
+            head.push(name.as_str().as_bytes(), value.as_bytes());
         }
-        let (response, send) = session.sender.send_request(&head, false)?;
+        let mut fresh = stream;
+        let (index, driver, (response, send)) = loop {
+            let mut chosen = None;
+            let mut index = 0;
+            while index < pooled.len() {
+                let session = &pooled[index];
+                let usable = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(session.sender.poll_ready(cx))
+                })
+                .await;
+                match (usable, session.driver.upgrade()) {
+                    (std::task::Poll::Ready(Err(_)), _) | (_, None) => {
+                        pooled.swap_remove(index);
+                        continue;
+                    }
+                    (std::task::Poll::Ready(Ok(())), Some(driver))
+                        if fresh.is_none()
+                            && session.streams() < most
+                            && chosen
+                                .as_ref()
+                                .is_none_or(|(_, _, streams)| session.streams() < *streams) =>
+                    {
+                        chosen = Some((index, driver, session.streams()));
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+            let reused = chosen.is_some();
+            let (index, driver) = match chosen {
+                Some((index, driver, _)) => (index, driver),
+                None => {
+                    // A connection dialed for this stream carries it even if a session got room
+                    // meanwhile: dropping it unused would be a TLS connection closed at once.
+                    let Some(stream) = fresh.take() else {
+                        return Ok(None);
+                    };
+                    let activity = keepalive::Activity::default();
+                    let (sender, mut connection) = ours_h2::client::handshake(
+                        activity.wrap(stream),
+                        ours_h2::Config::go_client(),
+                    );
+                    let ping = sender.clone();
+                    let closer = sender.clone();
+                    let (idle, timeout) = (self.options.idle, self.options.ping);
+                    let (driver, mut stopped) = Driver::channel();
+                    let permit = self.options.permit_without_stream;
+                    let probe_activity = activity.clone();
+                    ours_runtime::balance::spawn_movable(async move {
+                        tokio::select! {
+                            _=&mut connection=>return,
+                            _=probe_activity.probe(ping,idle,timeout,permit)=>return,
+                            _=&mut stopped=>{},
+                        }
+                        // The pool and every stream let the session go: end it once END_STREAM and
+                        // GOAWAY are flushed.
+                        closer.close();
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), connection)
+                            .await;
+                    });
+                    let resident = pooled
+                        .iter()
+                        .all(|s| s.resident.is_none())
+                        .then(|| Arc::clone(&driver));
+                    pooled.push(Session {
+                        sender,
+                        resident,
+                        driver: Arc::downgrade(&driver),
+                        busy: Arc::new(()),
+                        activity,
+                    });
+                    (pooled.len() - 1, driver)
+                }
+            };
+            match pooled[index].sender.send_request(&head, false) {
+                Ok(sent) => break (index, driver, sent),
+                // A pooled session that ended since it was checked: try the others, then dial.
+                Err(_) if reused => drop(pooled.swap_remove(index)),
+                Err(error) => return Err(error.into()),
+            }
+        };
+        let session = &mut pooled[index];
         let active = session.activity.open();
         let busy = Arc::clone(&session.busy);
         drop(pooled);
@@ -658,7 +673,7 @@ impl ServerTransport for Server {
                     return Ok(Incoming::single(self.accept_h1(stream, peer).await?));
                 }
                 config.max_concurrent_streams = SERVER_STREAMS;
-                let mut connection = ours_h2::server::handshake(H2Io(stream), config);
+                let mut connection = ours_h2::server::handshake(H2Io::new(stream), config);
                 let (tx, receiver) = tokio::sync::mpsc::channel(32);
                 let (guard, mut stopped) = Driver::channel();
                 let driver = Arc::downgrade(&guard);
@@ -826,93 +841,11 @@ impl Server {
                 head.headers
                     .get_all("x-forwarded-for")
                     .iter()
-                    .filter_map(|v| v.to_str().ok()),
+                    .map(http1::text),
                 peer,
                 &self.options.trusted,
             ),
         ))
-    }
-}
-/// A server's connection as HTTP/2 reads it: through the stream's own ranges read where it
-/// has one.
-pub struct H2Io(pub Stream);
-
-impl tokio::io::AsyncRead for H2Io {
-    fn poll_read(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_read(cx, buf)
-    }
-}
-
-impl tokio::io::AsyncWrite for H2Io {
-    fn poll_write(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        data: &[u8],
-    ) -> std::task::Poll<io::Result<usize>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_write(cx, data)
-    }
-    fn poll_write_vectored(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        bufs: &[io::IoSlice<'_>],
-    ) -> std::task::Poll<io::Result<usize>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_write_vectored(cx, bufs)
-    }
-    fn is_write_vectored(&self) -> bool {
-        self.0.is_write_vectored()
-    }
-    fn poll_flush(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_flush(cx)
-    }
-    fn poll_shutdown(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_shutdown(cx)
-    }
-}
-
-impl ours_h2::Io for H2Io {
-    fn poll_read_ranges(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut [u8],
-        data: &mut Vec<std::ops::Range<usize>>,
-    ) -> Option<std::task::Poll<io::Result<usize>>> {
-        match self.0.read_form().unless_spliced() {
-            ours_api::stream::ReadForm::Ranges(reader) => {
-                Some(reader.poll_read_ranges(cx, buf, data))
-            }
-            _ => None,
-        }
-    }
-
-    fn record_room(&mut self) -> Option<ours_bufpool::RecordRoom> {
-        match self.0.write_form() {
-            ours_api::stream::WriteForm::Records(writer) => Some(writer.record_room()),
-            _ => None,
-        }
-    }
-
-    fn poll_write_records(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut Option<ours_bufpool::Buf>,
-        records: &[std::ops::Range<usize>],
-    ) -> std::task::Poll<io::Result<()>> {
-        match self.0.write_form() {
-            ours_api::stream::WriteForm::Records(writer) => {
-                writer.poll_write_records(cx, buf, records)
-            }
-            _ => std::task::Poll::Ready(Err(io::ErrorKind::Unsupported.into())),
-        }
     }
 }
 /// Configuration factories used by protocols.

@@ -8,6 +8,7 @@
 //! form prefixes a random 24-byte nonce instead.
 
 use ours_api::lock;
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -98,7 +99,7 @@ pub struct ServerSession {
 
 /// The sessions a 2022 server has open, by client session id; they expire like a flow does.
 pub struct Sessions {
-    entries: Mutex<Vec<(u64, ServerSession)>>,
+    entries: Mutex<Table>,
     timeout: Duration,
     /// The identity block, which opens every client's header.
     block: Option<crypto::Block>,
@@ -106,10 +107,20 @@ pub struct Sessions {
     next_id: Mutex<u64>,
 }
 
+#[derive(Default)]
+struct Table {
+    sessions: HashMap<u64, ServerSession>,
+    swept: Option<Instant>,
+}
+
+/// Sessions a table holds at most. Past it those idle longest make room, so a client opening
+/// sessions without end costs others theirs only once this many are live at once.
+const MAX_SESSIONS: usize = 65536;
+
 impl Sessions {
     pub fn new(timeout: Duration, block: Option<Rc<Block>>) -> Sessions {
         Sessions {
-            entries: Mutex::new(Vec::new()),
+            entries: Mutex::default(),
             timeout,
             block: block.map(|block| Block::clone(&block)),
             next_id: Mutex::new(0),
@@ -124,22 +135,39 @@ impl Sessions {
         f: impl FnOnce(&mut ServerSession) -> R,
     ) -> io::Result<R> {
         let now = Instant::now();
-        let mut entries = lock(&self.entries);
-        entries.retain(|(_, session)| now.duration_since(session.seen) < self.timeout);
-        if let Some(index) = entries.iter().position(|(entry, _)| *entry == id) {
-            let session = &mut entries[index].1;
+        let mut table = lock(&self.entries);
+        if let Some(session) = table.sessions.get_mut(&id)
+            && now.duration_since(session.seen) < self.timeout
+        {
             session.seen = now;
             return Ok(f(session));
         }
         let mut session = make()?;
         session.seen = now;
         let result = f(&mut session);
-        if entries.len() >= 1024 {
-            // An old session makes room: the table is bounded, as the flow table above it is.
-            entries.sort_by_key(|(_, session)| session.seen);
-            entries.remove(0);
+        let table = &mut *table;
+        // Expired sessions go at most once a second: a walk per packet would cost every packet.
+        if table
+            .swept
+            .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1))
+        {
+            table
+                .sessions
+                .retain(|_, session| now.duration_since(session.seen) < self.timeout);
+            table.swept = Some(now);
         }
-        entries.push((id, session));
+        // A sixteenth goes at once, so that a walk of the table is paid once per thousands of
+        // new sessions, not by each one.
+        if table.sessions.len() >= MAX_SESSIONS && !table.sessions.contains_key(&id) {
+            let mut seen: Vec<Instant> = table
+                .sessions
+                .values()
+                .map(|session| session.seen)
+                .collect();
+            let (_, &mut cut, _) = seen.select_nth_unstable(MAX_SESSIONS / 16);
+            table.sessions.retain(|_, session| session.seen > cut);
+        }
+        table.sessions.insert(id, session);
         Ok(result)
     }
 
@@ -843,6 +871,67 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// A session keeps its replay window while more than the old 1024 others are live: one
+    /// client opening sessions does not reset everybody else's.
+    #[test]
+    fn many_live_sessions_keep_each_one_s_window() {
+        let method = Method::parse("2022-blake3-aes-128-gcm", &psk_128()).unwrap();
+        let psk = method.client_psk().to_vec();
+        let sessions = sessions(&method);
+        let make = |id| {
+            let (method, psk) = (&method, &psk);
+            move || fresh_session(method, psk, id)
+        };
+        sessions
+            .with(1, make(1), |session| session.window.add(5))
+            .unwrap();
+        for id in 2..=4096 {
+            sessions.with(id, make(id), |_| ()).unwrap();
+        }
+        let repeat = sessions
+            .with(1, make(1), |session| session.window.check(5))
+            .unwrap();
+        assert!(!repeat, "the first session lost its window to 4095 others");
+    }
+
+    /// A full table lets the sessions idle longest go, never the one just used.
+    #[test]
+    fn a_full_table_keeps_the_sessions_in_use() {
+        let method = Method::parse("2022-blake3-aes-128-gcm", &psk_128()).unwrap();
+        let psk = method.client_psk().to_vec();
+        let sessions = sessions(&method);
+        for id in 1..=MAX_SESSIONS as u64 {
+            sessions
+                .with(id, || fresh_session(&method, &psk, id), |_| ())
+                .unwrap();
+        }
+        sessions
+            .with(1, || unreachable!(), |session| session.window.add(5))
+            .unwrap();
+        let next = MAX_SESSIONS as u64 + 1;
+        sessions
+            .with(next, || fresh_session(&method, &psk, next), |_| ())
+            .unwrap();
+        let table = lock(&sessions.entries);
+        assert!(
+            table.sessions.len() <= MAX_SESSIONS,
+            "{}",
+            table.sessions.len()
+        );
+        assert!(
+            table.sessions.contains_key(&next),
+            "the new session is kept"
+        );
+        assert!(
+            !table.sessions[&1].window.check(5),
+            "the session used last lost its window"
+        );
+        assert!(
+            !table.sessions.contains_key(&2),
+            "the session idle longest is let go"
+        );
     }
 
     #[test]

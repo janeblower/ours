@@ -1,8 +1,7 @@
 //! The varint vectors sing-mux and the QUIC helpers pinned before their codecs moved here.
 
 #[allow(dead_code, reason = "only the text vectors are read here")]
-#[path = "vectors/harness.rs"]
-mod harness;
+use crate::harness;
 
 use ours_wire::varint::{leb128, quic};
 

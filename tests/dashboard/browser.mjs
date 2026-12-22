@@ -11,7 +11,16 @@ const pages=await (await fetch(process.env.CDP_URL||'http://127.0.0.1:18773/json
 const ws=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);
 await new Promise(r=>ws.onopen=r);
 let seq=0;const pending=new Map(),errors=[],checks=[];
-ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text);};
+// While set, /api/v1/connections answers carry one more connection, a DNS one: the test
+// process makes none.
+let withDns=false;
+async function addDns(m){
+  const body=await send('Fetch.getResponseBody',{requestId:m.params.requestId});
+  const value=JSON.parse(body.base64Encoded?Buffer.from(body.body,'base64').toString():body.body);
+  if(value.connections?.length)value.connections.push({...value.connections[0],id:'dns-probe',protocol:'dns'});
+  await send('Fetch.fulfillRequest',{requestId:m.params.requestId,responseCode:m.params.responseStatusCode,responseHeaders:m.params.responseHeaders,body:Buffer.from(JSON.stringify(value)).toString('base64')});
+}
+ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text);if(m.method==='Fetch.requestPaused')(withDns&&m.params.request.url.endsWith('/api/v1/connections')?addDns(m):send('Fetch.continueResponse',{requestId:m.params.requestId})).catch(e=>errors.push(String(e)));};
 const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));});
 async function evaluate(expression){const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true,replMode:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;}
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -41,8 +50,14 @@ await evaluate('tab("overview");$("destination").value="www.example.org:443";$("
 await evaluate('tab("connections")');await until('!busy&&!refreshing');
 await evaluate('$("filter").value="no-such-connection";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()');await check('empty filter state','$("connection-rows").textContent.includes("нет")');
 await evaluate('$("filter").value="";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush();document.querySelector("[data-detail]").click()');await check('live connection detail has actual trace','$("connection-detail").querySelectorAll(".trace li").length>0');
-await check('DNS is hidden by default','!!$("filter-chips")&&!$("filter-reset")');
+await send('Fetch.enable',{patterns:[{urlPattern:'*/api/v1/connections',requestStage:'Response'}]});
+withDns=true;await evaluate('await refresh();ours.flush()');
+await check('DNS is hidden by default','!!$("filter-chips")&&!$("filter-reset")&&state.connections.some(c=>c.id==="dns-probe")&&!document.querySelector("#connection-rows [data-detail=dns-probe]")');
 await evaluate('$("connection-filters").click();ours.flush()');await check('the filter menu opens with DNS left out','document.querySelector("#filter-menu [data-group=protocol] [data-value=dns]")?.checked===false');
+await evaluate('document.querySelector("#filter-menu [data-group=protocol] [data-value=dns]").click();ours.flush()');
+await check('taking DNS in shows its row','!!document.querySelector("#connection-rows [data-detail=dns-probe]")');
+await evaluate('document.querySelector("#filter-menu [data-group=protocol] [data-value=dns]").click();ours.flush()');
+withDns=false;await evaluate('await refresh();ours.flush()');await send('Fetch.disable');
 await evaluate('document.querySelector("#filter-menu [data-group=network] [data-value=tcp]").click();ours.flush()');
 await check('a network left out hides its rows','document.querySelectorAll("#connection-rows [data-detail]").length===0&&$("connection-count").textContent.includes("·")');
 await check('the filters are kept','JSON.parse(localStorage.getItem("dashboard-connection-filters")).off.includes("network:tcp")');

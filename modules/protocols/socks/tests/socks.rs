@@ -14,6 +14,7 @@ use std::sync::LazyLock;
 
 use ours_api::{Module, Provide};
 use ours_kernel::{Instance, Modules, Runtime};
+use ours_testkit::transport::{echo, echo_accepted, echo_server, round_trip, udp_echo};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
@@ -105,41 +106,6 @@ static REGISTRY_LIST: &[Module] = &[
     },
 ];
 static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST).unwrap());
-
-/// Echoes every connection.
-async fn echo_server() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
-                let mut buf = vec![0u8; 65536];
-                while let Ok(read) = stream.read(&mut buf).await {
-                    if read == 0 || stream.write_all(&buf[..read]).await.is_err() {
-                        break;
-                    }
-                }
-                let _ = stream.shutdown().await;
-            });
-        }
-    });
-    address
-}
-
-/// Echoes every datagram.
-async fn udp_echo_server() -> SocketAddr {
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = socket.local_addr().unwrap();
-    tokio::spawn(async move {
-        let mut buf = vec![0u8; 65536];
-        loop {
-            let (read, from) = socket.recv_from(&mut buf).await.unwrap();
-            let _ = socket.send_to(&buf[..read], from).await;
-        }
-    });
-    address
-}
 
 /// A server instance listening with `inbound` and relaying through `direct`.
 struct Server {
@@ -245,42 +211,13 @@ async fn connect5<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(head[1])
 }
 
-async fn round_trip<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, size: usize) {
-    let data: Vec<u8> = (0..size as u32).map(|i| (i * 7 + i / 4093) as u8).collect();
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let (_, back) = tokio::join!(
-        async {
-            writer.write_all(&data).await.unwrap();
-            writer.flush().await.unwrap();
-        },
-        async {
-            let mut back = vec![0u8; data.len()];
-            reader.read_exact(&mut back).await.unwrap();
-            back
-        }
-    );
-    assert_eq!(back, data, "echo differs");
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn socks5_connect_reaches_ipv4_ipv6_and_domain_targets() {
     let ipv4 = echo_server().await;
     let ipv6 = {
         let listener = TcpListener::bind("[::1]:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            loop {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                tokio::spawn(async move {
-                    let mut buf = vec![0u8; 65536];
-                    while let Ok(read) = stream.read(&mut buf).await {
-                        if read == 0 || stream.write_all(&buf[..read]).await.is_err() {
-                            break;
-                        }
-                    }
-                });
-            }
-        });
+        ours_api::task::spawn(echo_accepted(listener));
         address
     };
     let server = server("").await;
@@ -335,7 +272,7 @@ async fn socks5_authentication_accepts_the_right_password_only() {
             .unwrap(),
         2
     );
-    let request = tokio::spawn(async move {
+    let request = ours_api::task::spawn(async move {
         let reply = connect5(&mut stream, "192.0.2.2:80").await.unwrap();
         (reply, stream)
     });
@@ -348,7 +285,7 @@ async fn socks5_authentication_accepts_the_right_password_only() {
             Some("alice")
         )
     );
-    tokio::spawn(echo(routed));
+    ours_api::task::spawn(echo(routed));
     let (reply, mut stream) = request.await.unwrap();
     assert_eq!(reply, 0);
     round_trip(&mut stream, 4096).await;
@@ -398,11 +335,6 @@ async fn a_socks4_name_is_a_user_only_when_checked() {
         let (_, metadata) = served.routed_stream().await;
         assert_eq!(metadata.user(), user, "users: {users:?}");
     }
-}
-
-async fn echo(stream: Stream) {
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let _ = tokio::io::copy(&mut reader, &mut writer).await;
 }
 
 /// A `direct` inbound whose `detour` names the SOCKS inbound hands it each connection, which
@@ -526,7 +458,7 @@ async fn socks4_authentication_checks_the_username() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_udp_associate_relays_datagrams_to_the_target() {
-    let target = udp_echo_server().await;
+    let target = udp_echo().await;
     let server = server("").await;
 
     let mut stream = TcpStream::connect(server.address).await.unwrap();
@@ -698,7 +630,7 @@ async fn udp_over_tcp_v1_and_v2_use_socks_connect_and_exchange_packets() {
     for version in [1, 2] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
+        let server = ours_api::task::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut greeting = [0; 3];
             stream.read_exact(&mut greeting).await.unwrap();
@@ -756,7 +688,7 @@ async fn udp_over_tcp_v1_and_v2_use_socks_connect_and_exchange_packets() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_over_tcp_inbound_preserves_packet_boundaries_and_addresses() {
-    let target = udp_echo_server().await;
+    let target = udp_echo().await;
     let server = server("").await;
     for version in [1, 2] {
         for socks_version in ["5", "4a"] {
@@ -796,7 +728,7 @@ async fn udp_over_tcp_inbound_preserves_packet_boundaries_and_addresses() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_over_tcp_v2_inbound_accepts_connected_mode_and_fragmented_header() {
-    let target = udp_echo_server().await;
+    let target = udp_echo().await;
     let server = server("").await;
     let mut conn = TcpStream::connect(server.address).await.unwrap();
     assert_eq!(greet5(&mut conn, None).await.unwrap(), 0);
@@ -833,7 +765,7 @@ async fn udp_over_tcp_v2_inbound_accepts_connected_mode_and_fragmented_header() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_associate_carries_packets_between_our_outbound_and_our_inbound() {
-    let target = udp_echo_server().await;
+    let target = udp_echo().await;
     let server = server("").await;
     let client = client_of(server.address.port(), "");
     let mut conn = client
@@ -904,7 +836,7 @@ impl Mock {
         received.lock().await.extend_from_slice(&data);
         stream.write_all(&reply).await.unwrap();
         // Keep the connection up until the client is done with it.
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let mut sink = [0u8; 1024];
             while let Ok(read) = stream.read(&mut sink).await {
                 if read == 0 {
@@ -1090,7 +1022,7 @@ fn an_inbound_takes_a_detour_and_probes_its_netns() {
 /// the client side, which the inbound ends the session with.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_udp_associate_that_names_no_usable_address_falls_back_to_the_connection() {
-    let target = udp_echo_server().await;
+    let target = udp_echo().await;
     let server = server("").await;
     let client = client_of(server.address.port(), "");
     // The request names no destination at all: the reply's bind is used, which is the server's
@@ -1116,4 +1048,32 @@ fn services_for(certificates: &std::sync::Arc<ours_mod_tls::Certificates>) -> ou
     let mut services = ours_api::Services::of(std::sync::Arc::clone(certificates));
     ours_config::dial::publish(&mut services, std::sync::Arc::new(ours_mod_dial::Factory));
     services
+}
+
+/// Each way of a CONNECT goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on() {
+    let server = server("").await;
+    ours_testkit::transport::half_close("socks5", true, async |target| {
+        let mut stream = TcpStream::connect(server.address).await.unwrap();
+        assert_eq!(greet5(&mut stream, None).await.unwrap(), 0);
+        assert_eq!(connect5(&mut stream, &target.to_string()).await.unwrap(), 0);
+        stream
+    })
+    .await;
+    server.close().await;
+}
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back() {
+    let server = server("").await;
+    ours_testkit::transport::held("socks5", async |target| {
+        let mut stream = TcpStream::connect(server.address).await.unwrap();
+        assert_eq!(greet5(&mut stream, None).await.unwrap(), 0);
+        assert_eq!(connect5(&mut stream, &target.to_string()).await.unwrap(), 0);
+        stream
+    })
+    .await;
+    server.close().await;
 }

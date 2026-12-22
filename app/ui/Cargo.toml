@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 publish.workspace = true
+# One binary for tests/: each file of its own links the whole graph again.
+autotests = false
 
 [lib]
 name = "ui"
@@ -51,7 +53,16 @@ fuzzing = ["dashboard"]
 argon2.workspace = true
 base64.workspace = true
 ours-dns-types.workspace = true
+ours-testkit.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[[test]]
+name = "accept_emfile"
+path = "tests/accept_emfile.rs"

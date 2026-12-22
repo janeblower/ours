@@ -518,6 +518,127 @@ fn descriptions_and_explanations_name_the_rule_set() {
     assert!(rules.uses_rule_set(0, "b") && !rules.uses_rule_set(0, "c"));
 }
 
+/// The conditions no rule-set rule of this build matches on, in the order they are looked for.
+#[test]
+fn conditions_a_rule_set_cannot_have_are_named_in_either_format() {
+    const WIFI: &str = "Wi-Fi state is only supported on Android, Apple platforms and Windows";
+    let conditions = [
+        (
+            r#""package_name": "a""#,
+            "package_name",
+            "only supported on Android",
+        ),
+        (
+            r#""package_name_regex": "a""#,
+            "package_name_regex",
+            "only supported on Android",
+        ),
+        (
+            r#""network_is_expensive": true"#,
+            "network_is_expensive",
+            "the host does not report metered networks",
+        ),
+        (
+            r#""network_is_constrained": true"#,
+            "network_is_constrained",
+            "the host does not report constrained networks",
+        ),
+        (r#""wifi_ssid": "home""#, "wifi_ssid", WIFI),
+        (r#""wifi_bssid": "02:00:00:00:00:01""#, "wifi_bssid", WIFI),
+        (
+            r#""network_interface_address": {"wifi": ["192.0.2.0/24"]}"#,
+            "network_interface_address",
+            "not implemented yet",
+        ),
+        (
+            r#""default_interface_address": "192.0.2.0/24""#,
+            "default_interface_address",
+            "not implemented yet",
+        ),
+    ];
+    let dir = std::env::temp_dir().join(format!("ours-router-lacks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("s.srs");
+    let check = |rule: &str, name: &str, reason: &str| {
+        let want = format!("parse rule_set.rules.[0]: {name}: {reason}");
+        assert_eq!(
+            compile(&format!("[{}]", set("s", &[rule])), "[]")
+                .err()
+                .unwrap(),
+            want,
+            "text: {rule}"
+        );
+        let source = format!(r#"{{"version": 5, "rules": [{rule}]}}"#);
+        std::fs::write(
+            &path,
+            ours_mod_router::files::compile(source.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        let local = format!(
+            r#"[{{"type": "local", "tag": "s", "path": "{}"}}]"#,
+            path.display()
+        );
+        assert_eq!(compile(&local, "[]").err().unwrap(), want, "binary: {rule}");
+    };
+    for (index, (condition, name, reason)) in conditions.iter().enumerate() {
+        check(&format!("{{{condition}}}"), name, reason);
+        let rest: Vec<_> = conditions[index..]
+            .iter()
+            .rev()
+            .map(|(condition, ..)| *condition)
+            .collect();
+        check(&format!("{{{}}}", rest.join(", ")), name, reason);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_name_in_capitals_matches_and_an_empty_one_is_refused() {
+    let sets = [set(
+        "s",
+        &[r#"{"domain": "WWW.Example.com", "domain_suffix": "Example.ORG"}"#],
+    )];
+    for name in ["www.example.com", "a.example.org"] {
+        assert!(
+            matches(&sets, r#""rule_set": "s""#, &connection(name)),
+            "{name}"
+        );
+    }
+    for name in ["domain", "domain_suffix"] {
+        let sets = format!("[{}]", set("s", &[&format!(r#"{{"{name}": ["a", ""]}}"#)]));
+        assert_eq!(
+            compile(&sets, "[]").err(),
+            Some(format!(
+                "parse rule_set.rules.[0]: {name}: empty item is not allowed"
+            ))
+        );
+    }
+}
+
+#[test]
+fn errors_in_logical_rules_name_the_sub_rule() {
+    let error = |rule: &str| {
+        compile(&format!("[{}]", set("s", &[rule])), "[]")
+            .err()
+            .unwrap()
+    };
+    assert_eq!(
+        error(r#"{"type": "logical", "mode": "xor", "rules": [{"port_range": "80"}]}"#),
+        "parse rule_set.rules.[0]: unknown logical mode: xor"
+    );
+    assert_eq!(
+        error(r#"{"type": "logical", "mode": "or", "rules": [{"port": 1}, {"invert": true}]}"#),
+        "parse rule_set.rules.[0]: missing conditions"
+    );
+    assert_eq!(
+        error(
+            r#"{"type": "logical", "mode": "or", "rules": [{"port": 1},
+                {"type": "logical", "mode": "and", "rules": [{"port_range": "80"}]}]}"#
+        ),
+        "parse rule_set.rules.[0]: sub rule[1]: sub rule[0]: port_range: bad port range: 80"
+    );
+}
+
 fn data(name: &str) -> String {
     format!(
         "{}/../../../libs/srs/tests/data/{name}",

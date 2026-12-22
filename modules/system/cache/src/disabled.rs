@@ -18,6 +18,9 @@ impl CacheFile {
     pub fn flush(&self) {
         match *self {}
     }
+    pub fn discard(&self) {
+        match *self {}
+    }
 }
 impl Cache for CacheFile {
     fn store_fakeip(&self) -> bool {

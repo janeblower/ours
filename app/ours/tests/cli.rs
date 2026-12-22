@@ -135,6 +135,16 @@ fn arguments_are_checked_before_the_configuration() {
             &["generate", "rand", "16", "--base64", "--hex"],
             "give `--base64` or `--hex`, not both",
         ),
+        (
+            &["check", "ok.yaml", "--view", "--fetch"],
+            "--view and --fetch",
+        ),
+        (
+            &["check", "ok.yaml", "--view", "--diff", "ok.yaml"],
+            "--view and --diff",
+        ),
+        (&["check", "-", "--diff", "-"], "stdin is read once"),
+        (&["check", "/dev/zero"], "larger than 64 MiB"),
     ] {
         let error = failure(args, &dir);
         assert!(
@@ -157,6 +167,13 @@ fn arguments_are_checked_before_the_configuration() {
         failure(&["check", "-c", "d.yaml"], &dir).contains(
             "d.yaml is a directory: a directory of configuration files is given with `-C`"
         )
+    );
+    ok(&["check", "--", "ok.yaml"], &dir);
+    let output = ours(&["generate", "rand"], &dir, b"");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "generate rand without a length"
     );
     let output = ours(&[], &dir, b"");
     assert_eq!(output.status.code(), Some(2));
@@ -195,6 +212,45 @@ fn generated_values_have_their_forms() {
             .all(|line| line.ends_with('='))
     );
     assert!(failure(&["generate", "uuid", "--hex"], &dir).contains("generate rand"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The pair `generate tls-keypair` prints is one a TLS inbound loads.
+#[test]
+fn a_generated_tls_keypair_serves_an_inbound() {
+    let dir = dir("tls-keypair");
+    let printed = ok(
+        &["generate", "tls-keypair", "example.com", "--months", "2"],
+        &dir,
+    );
+    let (key, certificate) = printed
+        .split_once("-----END PRIVATE KEY-----\n")
+        .unwrap_or_else(|| panic!("no private key first: {printed}"));
+    assert!(
+        key.starts_with("-----BEGIN PRIVATE KEY-----\n")
+            && certificate.starts_with("\n-----BEGIN CERTIFICATE-----\n"),
+        "{printed}"
+    );
+    std::fs::write(
+        dir.join("key.pem"),
+        format!("{key}-----END PRIVATE KEY-----\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("cert.pem"), certificate.trim_start()).unwrap();
+    std::fs::write(
+        dir.join("config.yaml"),
+        "inbounds:\n  t:\n    trojan:\n      listen: 127.0.0.1:21443\n      users:\n        - name: a\n          password: x\n      tls:\n        certificate_path: cert.pem\n        key_path: key.pem\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n",
+    )
+    .unwrap();
+    ok(&["check", "-c", "config.yaml"], &dir);
+    assert!(
+        failure(
+            &["generate", "tls-keypair", "example.com", "--months", "0"],
+            &dir
+        )
+        .contains("expected 1 to 1200")
+    );
+    assert!(failure(&["generate", "uuid", "--months", "2"], &dir).contains("tls-keypair"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -353,6 +409,23 @@ fn format_tidies_whitespace_and_keeps_comments() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A directory of configuration files formats them all but runs only when it holds one.
+#[test]
+fn a_directory_runs_only_with_one_configuration() {
+    let dir = dir("directory");
+    let config = "outbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n";
+    std::fs::create_dir(dir.join("conf")).unwrap();
+    std::fs::write(dir.join("conf/a.yaml"), config).unwrap();
+    ok(&["check", "-C", "conf"], &dir);
+    std::fs::write(dir.join("conf/b.yaml"), config).unwrap();
+    let error = failure(&["check", "-C", "conf"], &dir);
+    assert!(
+        error.contains("holds 2 YAML files; the runtime takes one"),
+        "{error}"
+    );
+    ok(&["format", "-C", "conf"], &dir);
+}
+
 #[test]
 fn tools_reach_servers_through_an_outbound() {
     let dir = dir("tools");
@@ -502,4 +575,43 @@ route:
     );
     let resolved = explain(&["--resolved", "127.0.0.1"]);
     assert!(resolved.ends_with("=> reject (rule[2])\n"), "{resolved}");
+}
+
+#[test]
+fn output_that_cannot_be_written_ends_one_way() {
+    let dir = dir("output");
+    for args in [&["version"][..], &["schema"], &["generate", "uuid"]] {
+        let run = |stdout: Stdio| {
+            Command::new(env!("CARGO_BIN_EXE_ours"))
+                .args(args)
+                .current_dir(&dir)
+                .stdin(Stdio::null())
+                .stdout(stdout)
+                .stderr(Stdio::piped())
+                .output()
+                .unwrap()
+        };
+        let full = run(std::fs::File::create("/dev/full").unwrap().into());
+        let stderr = String::from_utf8_lossy(&full.stderr);
+        assert_eq!(
+            full.status.code(),
+            Some(1),
+            "{args:?} > /dev/full: {stderr}"
+        );
+        assert!(
+            stderr.starts_with("FATAL write output"),
+            "{args:?} > /dev/full: {stderr}"
+        );
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let closed = run(writer.into());
+        assert_eq!(
+            (
+                closed.status.code(),
+                String::from_utf8_lossy(&closed.stderr)
+            ),
+            (Some(0), "".into()),
+            "{args:?} to a pipe nobody reads"
+        );
+    }
 }

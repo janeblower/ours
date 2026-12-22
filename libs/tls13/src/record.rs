@@ -1,9 +1,8 @@
 //! TLS 1.3 records: the 5-byte header, and AEAD protection under a traffic secret with the
 //! sequence number in the nonce.
 
-use std::borrow::Cow;
-
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey};
+use zeroize::Zeroizing;
 
 use super::schedule::Suite;
 
@@ -46,6 +45,13 @@ enum Material {
     Raw(Vec<u8>),
 }
 
+impl Drop for Material {
+    fn drop(&mut self) {
+        let (Material::Secret(bytes) | Material::Raw(bytes)) = self;
+        zeroize::Zeroize::zeroize(bytes);
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum RecordError {
     /// The tag did not match: alert `bad_record_mac`.
@@ -82,16 +88,15 @@ impl Keys {
     }
 
     /// kTLS needs the raw key once per install; software expands it once per epoch.
-    pub fn raw_key(&self) -> Cow<'_, [u8]> {
-        match &self.material {
-            Material::Secret(secret) => Cow::Owned(self.suite.hash.expand_label(
-                secret,
-                "key",
-                &[],
-                self.suite.aead.key_len(),
-            )),
-            Material::Raw(key) => Cow::Borrowed(key),
-        }
+    pub fn raw_key(&self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(match &self.material {
+            Material::Secret(secret) => {
+                self.suite
+                    .hash
+                    .expand_label(secret, "key", &[], self.suite.aead.key_len())
+            }
+            Material::Raw(key) => key.clone(),
+        })
     }
 
     /// The caller has matched this secret against the key and IV received from rustls.
@@ -135,8 +140,10 @@ impl Keys {
     /// Whether `secret` is the traffic secret these keys were made from. Keys taken from rustls
     /// come without it, and only a secret that derives the same key and IV belongs to them.
     pub fn derives(&self, secret: &[u8]) -> bool {
-        let derived = Keys::new(self.suite, secret.to_vec());
-        derived.raw_key() == self.raw_key() && derived.iv == self.iv
+        // The IV first: one expansion for each secret that is not this one.
+        let hash = self.suite.hash;
+        let derive = |label, len| Zeroizing::new(hash.expand_label(secret, label, &[], len));
+        *derive("iv", 12) == self.iv && *derive("key", self.suite.aead.key_len()) == *self.raw_key()
     }
 
     fn nonce(&self) -> Nonce {
@@ -247,7 +254,7 @@ mod tests {
         for suite in SUITES {
             let secret = vec![11; suite.hash.len()];
             let mut original = Keys::new(suite, secret.clone());
-            let raw = original.raw_key().into_owned();
+            let raw = original.raw_key().to_vec();
             let mut taken = Keys::from_key(suite, raw.clone(), original.iv, 0);
             assert!(taken.derives(&secret));
             assert!(taken.next().is_none());
@@ -255,7 +262,7 @@ mod tests {
             taken.cipher();
             taken.set_secret(secret);
             assert!(matches!(taken.material, Material::Secret(_)));
-            assert_eq!(taken.raw_key().as_ref(), raw);
+            assert_eq!(*taken.raw_key(), raw);
             taken.release_cipher();
             for message in [b"first".as_slice(), b"second"] {
                 let mut expected = Vec::new();

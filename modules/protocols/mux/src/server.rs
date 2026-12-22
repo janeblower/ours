@@ -7,17 +7,21 @@
 use std::io;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ours_api::mux::{MuxServer, Route, Sessions};
 use ours_api::stream::Splice;
 use ours_api::{BoxFuture, Destination, Metadata, Network, Stream};
 
 use crate::brutal::Rates;
-use crate::packet::MuxPacketConn;
+use crate::packet::packet_conn;
 use crate::session::{AnySession, ServerStream};
 
 /// The destination a sing-mux client opens its connection to.
 pub const DESTINATION: &str = ours_wire::sing_mux::DESTINATION;
+
+/// How long a stream has to send its request, as a connection has for its first request.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What a route does with a stream once its request is read.
 pub trait StreamHandler: Send + Sync {
@@ -73,9 +77,15 @@ async fn serve_stream(
     brutal: Option<Rates>,
     socket: Option<Arc<OwnedFd>>,
 ) -> io::Result<()> {
-    let (stream, request) = ServerStream::accept(stream).await?;
+    let timed_out = |_| io::Error::new(io::ErrorKind::TimedOut, "multiplex: no request in time");
+    let (stream, request) = tokio::time::timeout(REQUEST_TIMEOUT, ServerStream::accept(stream))
+        .await
+        .map_err(timed_out)??;
     if !request.udp && crate::brutal::is_exchange(&request.destination) {
-        return crate::brutal::server_exchange(stream, brutal, socket.as_deref()).await;
+        let exchange = crate::brutal::server_exchange(stream, brutal, socket.as_deref());
+        return tokio::time::timeout(REQUEST_TIMEOUT, exchange)
+            .await
+            .map_err(timed_out)?;
     }
     let network = if request.udp {
         Network::Udp
@@ -135,7 +145,7 @@ impl StreamHandler for Route {
         let timeout = self.udp_timeout;
         let (kind, tag) = (self.kind, Arc::clone(&self.tag));
         ours_api::task::spawn_isolated(async move {
-            let mut conn = MuxPacketConn::new(stream, addressed, metadata.destination.clone());
+            let mut conn = packet_conn(stream, addressed, metadata.destination.clone());
             if addressed {
                 match tokio::time::timeout(timeout, conn.first_destination()).await {
                     Ok(Ok(destination)) => metadata.destination = destination,

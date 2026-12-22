@@ -23,6 +23,10 @@ struct Running {
 
 impl Running {
     fn start(config: &Path, watch: bool) -> Running {
+        Running::start_with(config, watch, &[])
+    }
+
+    fn start_with(config: &Path, watch: bool, environment: &[(&str, &str)]) -> Running {
         let api: SocketAddr = format!("127.0.0.1:{}", ours_testkit::free_port())
             .parse()
             .unwrap();
@@ -31,6 +35,7 @@ impl Running {
         if watch {
             command.arg("--watch");
         }
+        command.envs(environment.iter().copied());
         let mut child = command
             .args(["--dashboard", &api.to_string()])
             // Under systemd (a CI runner is a service) ours keeps the token out of the journal.
@@ -232,6 +237,59 @@ fn a_save_under_watch_does_not_reload() {
             "an edit of the file was not loaded"
         );
         std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn the_dashboard_applies_through_the_reload_of_a_signal() {
+    let directory = directory("layout");
+    let config = directory.join("config.yaml");
+    std::fs::write(&config, CONFIG).unwrap();
+    let running = Running::start(&config, false);
+    let before = running.revision();
+    let body = format!(
+        "{{\"revision\":{},\"source\":{}}}",
+        quote(&before),
+        quote(&format!("{CHANGED}runtime:\n  cpus: [100000]\n"))
+    );
+    let (status, answer) = running.request("POST", "apply", &body);
+    assert!(
+        status.contains(" 400 ") && answer.contains("runtime.cpus"),
+        "a layout no CPU of the host runs: {status} {answer}"
+    );
+    assert_eq!(running.revision(), before, "applied anyway");
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn the_dashboard_takes_only_the_variables_the_running_configuration_uses() {
+    let directory = directory("environment");
+    let config = directory.join("config.yaml");
+    let source = CONFIG.replace("outbound: direct", "outbound: ${OURS_TEST_FINAL}");
+    std::fs::write(&config, &source).unwrap();
+    let running = Running::start_with(
+        &config,
+        false,
+        &[
+            ("OURS_TEST_FINAL", "direct"),
+            ("OURS_TEST_SECRET", "s3cr3t-of-another"),
+        ],
+    );
+    apply(&running, &source);
+    for route in ["preview", "apply"] {
+        let body = format!(
+            "{{\"revision\":{},\"source\":{}}}",
+            quote(&running.revision()),
+            quote(&source.replace("${OURS_TEST_FINAL}", "${OURS_TEST_SECRET}"))
+        );
+        let (status, answer) = running.request("POST", route, &body);
+        assert!(
+            status.contains(" 400 ")
+                && answer.contains("OURS_TEST_SECRET")
+                && !answer.contains("s3cr3t"),
+            "{route} with a variable the file does not use: {status} {answer}"
+        );
     }
     let _ = std::fs::remove_dir_all(&directory);
 }

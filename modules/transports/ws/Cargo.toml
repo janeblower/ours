@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 publish.workspace = true
+# One binary for tests/: each file of its own links the whole graph again.
+autotests = false
 
 [dependencies]
 ours-codec.workspace = true
@@ -28,3 +30,7 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"

@@ -30,6 +30,7 @@ const MAX_POLL_INTERVAL: Duration = Duration::from_secs(1 << 17);
 const MAX_DISPERSION: Duration = Duration::from_secs(16);
 
 const MODE_CLIENT: u8 = 3;
+const MODE_SERVER: u8 = 4;
 
 /// Seconds between the NTP epoch and the Unix one.
 const NTP_UNIX_SECONDS: u64 = 2_208_988_800;
@@ -154,6 +155,8 @@ pub enum ClockError {
     Short,
     /// The origin timestamp is not this request's: not our answer.
     MismatchedOrigin,
+    /// The response is not in server mode.
+    NotServer,
     /// Stratum 0, which carries a kiss code instead of a time.
     KissOfDeath(String),
     /// A stratum of 16 or more, which means the server is not synchronized.
@@ -175,6 +178,7 @@ impl fmt::Display for ClockError {
             ClockError::MismatchedOrigin => {
                 f.write_str("NTP response does not answer this request")
             }
+            ClockError::NotServer => f.write_str("NTP response: not in server mode"),
             ClockError::KissOfDeath(code) => write!(f, "NTP kiss of death received: {code}"),
             ClockError::InvalidStratum => f.write_str("NTP response: invalid stratum"),
             ClockError::InvalidLeap => f.write_str("NTP response: invalid leap second"),
@@ -257,10 +261,17 @@ fn between(later: SystemTime, earlier: SystemTime) -> i128 {
     }
 }
 
-/// Whether a response answers this request: it echoes the request's transmit time as its origin.
+/// Whether a response answers this request: it echoes the request's transmit time as its origin,
+/// comes from a server and says when it was sent.
 pub fn answers(request: &Message, response: &Message) -> Result<(), ClockError> {
     if response.origin != request.transmit {
         return Err(ClockError::MismatchedOrigin);
+    }
+    if response.li_vn_mode & 7 != MODE_SERVER {
+        return Err(ClockError::NotServer);
+    }
+    if response.transmit == 0 {
+        return Err(ClockError::InvalidTime);
     }
     Ok(())
 }
@@ -472,6 +483,7 @@ mod tests {
             li_vn_mode: 0x24,
             origin: 42,
             stratum: 1,
+            transmit: 43,
             ..Message::default()
         };
         answers(&request, &response).unwrap();
@@ -480,6 +492,12 @@ mod tests {
             answers(&request, &response),
             Err(ClockError::MismatchedOrigin)
         );
+        response.origin = 42;
+        response.li_vn_mode = 0x23;
+        assert_eq!(answers(&request, &response), Err(ClockError::NotServer));
+        response.li_vn_mode = 0x24;
+        response.transmit = 0;
+        assert_eq!(answers(&request, &response), Err(ClockError::InvalidTime));
     }
 
     #[test]

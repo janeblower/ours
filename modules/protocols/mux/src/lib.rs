@@ -12,7 +12,7 @@ pub mod brutal;
 pub mod client;
 mod config;
 #[cfg(feature = "cool")]
-pub mod cool;
+pub use ours_proto::cool;
 #[cfg(feature = "h2mux")]
 mod h2mux;
 pub mod outbound;
@@ -38,6 +38,11 @@ pub use packet::MuxPacketConn;
 pub use session::{AnySession, ClientStream, Options, ServerStream};
 
 use std::io;
+
+/// The streams a yamux or h2mux session keeps open at once; the peer's next one is refused.
+/// Each is a task on the serving side, and windows alone do not bound how many there are.
+#[cfg(any(feature = "yamux", feature = "h2mux"))]
+const MAX_STREAMS: usize = 1024;
 
 /// Spawns a task of a session. A server's reads frames anyone may send: a panic there runs
 /// `close` and ends the session, not the process. A client's session waits in a pool, which
@@ -117,7 +122,7 @@ mod tests {
     #[tokio::test]
     async fn payload_is_read_whole_into_its_own_size() {
         let (mut near, mut far) = tokio::io::duplex(3);
-        let writer = tokio::spawn(async move {
+        let writer = ours_api::task::spawn(async move {
             tokio::io::AsyncWriteExt::write_all(&mut far, b"abcdefgh")
                 .await
                 .unwrap();

@@ -1,7 +1,7 @@
 //! Connections answered by the DNS hijack path are connections: the tracker counts them, a
 //! statistics reader sees them and a reload policy closes them.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::io;
@@ -66,7 +66,7 @@ fn dns(
     Ok(Arc::new(Answers))
 }
 
-/// Never relays: a connection routed to it would stay open forever.
+/// Never relays, but to a loopback address: a connection routed to it would stay open forever.
 struct Unused;
 
 impl Outbound for Unused {
@@ -78,8 +78,17 @@ impl Outbound for Unused {
         "unused"
     }
 
-    fn connect_stream<'a>(&'a self, _metadata: &'a Metadata) -> BoxFuture<'a, io::Result<Stream>> {
-        Box::pin(std::future::pending())
+    fn connect_stream<'a>(&'a self, metadata: &'a Metadata) -> BoxFuture<'a, io::Result<Stream>> {
+        Box::pin(async move {
+            match &metadata.destination {
+                Destination::Socket(address) if address.ip().is_loopback() => {
+                    tokio::net::TcpStream::connect(address)
+                        .await
+                        .map(Stream::Tcp)
+                }
+                _ => std::future::pending().await,
+            }
+        })
     }
 
     fn connect_packet<'a>(
@@ -374,4 +383,78 @@ async fn a_connection_that_is_not_hijacked_is_not_counted_as_dns() {
         "it went to the configured outbound"
     );
     let _ = client.write_all(b"x").await;
+}
+
+#[tokio::test]
+async fn a_query_never_finished_is_let_go() {
+    let test = Test::start(&options(true, "")).await;
+    let (mut client, server) = tokio::io::duplex(256);
+    let metadata = Metadata::new(
+        "in".into(),
+        "test",
+        Network::Tcp,
+        "192.0.2.1:1000".parse().unwrap(),
+        Destination::Socket("192.0.2.53:53".parse().unwrap()),
+    );
+    let id = metadata.id;
+    test.instance
+        .dispatcher()
+        .route_stream(Stream::Boxed(Box::new(server)), metadata);
+    client.write_all(&[0, 100, 1, 2]).await.unwrap();
+    assert!(test.visible(id).await, "the connection is tracked");
+    let started = std::time::Instant::now();
+    while test.trackered(id) && started.elapsed() < Duration::from_secs(15) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        !test.trackered(id),
+        "a query announced and not sent still holds the connection after {:?}",
+        started.elapsed()
+    );
+    drop(client);
+}
+
+#[tokio::test]
+async fn a_reload_policy_closes_a_connection_an_inbound_relays_itself() {
+    let mut test = Test::start(&options(false, "")).await;
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let metadata = Metadata::new(
+        "in".into(),
+        "test",
+        Network::Tcp,
+        "192.0.2.1:1000".parse().unwrap(),
+        Destination::Socket(origin.local_addr().unwrap()),
+    );
+    let mut connected = tokio::time::timeout(
+        Duration::from_secs(5),
+        test.instance.dispatcher().connect(metadata),
+    )
+    .await
+    .expect("connect")
+    .unwrap_or_else(|_| panic!("connect was rejected"));
+    let _accepted = tokio::time::timeout(Duration::from_secs(5), origin.accept())
+        .await
+        .expect("accept")
+        .unwrap();
+    let reloaded = tokio::time::timeout(
+        Duration::from_secs(5),
+        test.instance.reload(
+            &options(false, r#", "reload": {"connections": "close"}"#),
+            &REGISTRY,
+            &test.runtime,
+        ),
+    )
+    .await
+    .expect("reload")
+    .unwrap();
+    assert_eq!((reloaded.closed, reloaded.kept), (1, 0));
+    let read = tokio::time::timeout(
+        Duration::from_millis(500),
+        connected.stream.read(&mut [0; 1]),
+    )
+    .await;
+    assert!(
+        matches!(read, Ok(Err(_))),
+        "the closed connection still reads: {read:?}"
+    );
 }

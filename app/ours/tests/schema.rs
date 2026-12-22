@@ -1,7 +1,7 @@
 //! The JSON Schema of the default build is the configuration format users write: any change to it
 //! is a change to the format, so it is compared with the committed copy.
 //!
-//! After a deliberate change: `OURS_UPDATE_SCHEMA=1 cargo test -p ours --test schema`.
+//! After a deliberate change: `OURS_UPDATE_SCHEMA=1 cargo test -p ours --test integration schema::`.
 
 use std::path::Path;
 use std::process::Command;
@@ -33,7 +33,7 @@ fn the_schema_is_the_committed_one() {
             + 1;
         panic!(
             "the configuration format changed (first difference at line {line} of {}): if that is \
-             meant, run `OURS_UPDATE_SCHEMA=1 cargo test -p ours --test schema` and commit it",
+             meant, run `OURS_UPDATE_SCHEMA=1 cargo test -p ours --test integration schema::` and commit it",
             committed.display()
         );
     }

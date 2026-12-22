@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ours_api::tls::TlsServer;
-use ours_api::{BoxFuture, Dispatch, Inbound, Metadata, Services, Stream};
+use ours_api::{BoxFuture, Dispatch, Inbound, Services, Stream};
 use ours_codec::types::User;
 use ours_proto::http::options::HTTPMixedInboundOptions;
 use ours_proto::socks::Accepted;
@@ -63,7 +63,9 @@ fn tls(
     services: &Services,
 ) -> Result<Option<Arc<dyn TlsServer>>, String> {
     match blocks.get::<ours_tls_options::InboundTLSOptions>("tls") {
-        Some(tls) => Ok(Some(ours_tls_options::Tls::of(services)?.server(tls)?)),
+        Some(tls) => Ok(Some(
+            ours_tls_options::Tls::of(services)?.server(services, tls)?,
+        )),
         None => Ok(None),
     }
 }
@@ -76,7 +78,7 @@ impl ours_proto::http::Socks for Socks {
         &self,
         stream: Stream,
         read: Vec<u8>,
-        metadata: Metadata,
+        source: std::net::SocketAddr,
         dispatcher: Arc<dyn Dispatch>,
         udp_timeout: Duration,
     ) -> BoxFuture<'static, io::Result<()>> {
@@ -89,7 +91,7 @@ impl ours_proto::http::Socks for Socks {
                 ));
             };
             accepted
-                .serve(stream, read, metadata.source, dispatcher, udp_timeout)
+                .serve(stream, read, source, dispatcher, udp_timeout)
                 .await
         })
     }

@@ -1,0 +1,23 @@
+[Interface]
+PrivateKey = YFsKGxxS1VBXFikmJUj5Mfq8BALT2DfVqqvlaB9yp34=
+ListenPort = 51820
+Address = 10.8.0.1/24, fd00::1/64
+MTU = 1420 # comment
+Jc = 4
+Jmin = 40
+Jmax = 70
+
+[Peer]
+# Name = phone
+PublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=
+PresharedKey = YFsKGxxS1VBXFikmJUj5Mfq8BALT2DfVqqvlaB9yp34=
+AllowedIPs = 10.8.0.2/32
+allowedips = fd00::2/128
+Endpoint = [2001:db8::1]:51821
+PersistentKeepalive = 25
+
+# the laptop
+[Peer]
+PublicKey = YFsKGxxS1VBXFikmJUj5Mfq8BALT2DfVqqvlaB9yp34=
+AllowedIPs = 10.8.0.3/32
+Endpoint = vpn.example.com:51820

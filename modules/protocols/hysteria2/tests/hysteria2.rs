@@ -2,7 +2,7 @@
 //! client instance whose outbound reaches it over QUIC, for TCP and UDP, with obfuscation, an
 //! agreed rate and a wrong password refused.
 
-use ours_testkit::transport::{echo_server, round_trip};
+use ours_testkit::transport::{echo_server, round_trip, udp_echo};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -10,81 +10,22 @@ use std::time::Duration;
 
 use std::sync::LazyLock;
 
-use ours_api::{Metadata, Network, Stream, unavailable};
-use ours_api::{Module, Provide};
+use ours_api::Module;
+use ours_api::{Metadata, Network, Stream};
 use ours_kernel::{Instance, Modules, Runtime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream};
 
-fn registry_inbound(
-    tag: &str,
-    blocks: &ours_api::config::Blocks,
-    services: &ours_api::Services,
-) -> Result<Arc<dyn ours_api::Inbound>, String> {
-    match blocks.kind().unwrap_or_default() {
-        "hysteria2" => ours_mod_hysteria2::build_inbound(tag, blocks.protocol()?, blocks, services),
-        other => Err(unavailable("inbound", other, &["hysteria2"])),
-    }
-}
-const REGISTRY_OUTBOUND: ours_api::module::OutboundFactory =
-    |tag, blocks, cx| match blocks.kind().unwrap_or_default() {
-        "direct" => ours_mod_direct::build(
-            tag,
-            blocks.protocol()?,
-            cx.default_mark,
-            cx.dns,
-            &ours_mod_dial::Factory,
-        ),
-        "hysteria2" => ours_mod_hysteria2::build_outbound(tag, blocks.protocol()?, blocks, cx),
-        other => Err(unavailable("outbound", other, &["direct", "hysteria2"])),
-    };
 static REGISTRY_LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
     ours_mod_dial::MODULE,
     ours_mod_tls::MODULE,
     ours_mod_cache::MODULE,
     ours_mod_router::MODULE,
-    Module {
-        name: "test",
-        requires: &[],
-        provides: &[
-            Provide::Inbound {
-                key: "hysteria2",
-                decode: ours_mod_hysteria2::decode_inbound,
-                build: |tag, blocks, cx| registry_inbound(tag, blocks, cx.services),
-            },
-            Provide::Blocks {
-                section: "inbounds",
-                key: "hysteria2",
-                blocks: &["tls"],
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "hysteria2",
-                blocks: &["tls"],
-            },
-            Provide::Outbound {
-                key: "direct",
-                decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Outbound {
-                key: "hysteria2",
-                decode: ours_mod_hysteria2::decode_outbound,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Dns(dns),
-            ours_api::Provide::Section {
-                key: "dns",
-                kind: None,
-                decode: ours_mod_dns::syntax::section,
-            },
-            ours_api::Provide::Source {
-                section: "dns",
-                expand: ours_mod_dns::syntax::listeners,
-            },
-        ],
-    },
+    ours_mod_dns::MODULE,
+    ours_mod_direct::OUTBOUND,
+    ours_mod_hysteria2::INBOUND,
+    ours_mod_hysteria2::OUTBOUND,
 ];
 static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST).unwrap());
 
@@ -92,25 +33,6 @@ static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST
 /// with the decoders of the test's modules.
 fn native(json: &str) -> ours_api::config::Config {
     ours_testkit::config(json, &REGISTRY.decoders())
-}
-
-fn dns(
-    sections: &ours_api::config::Blocks,
-    outbounds: &ours_api::Outbounds<'_>,
-    rule_sets: &std::collections::HashMap<String, Arc<dyn ours_api::RuleSet>>,
-    previous: Option<&Arc<dyn ours_api::Dns>>,
-    plan: &ours_api::Plan,
-    context: &ours_api::DnsContext,
-) -> Result<Arc<dyn ours_api::Dns>, String> {
-    ours_mod_dns::module::build_with_sections(
-        sections,
-        outbounds,
-        rule_sets,
-        previous,
-        plan,
-        ours_mod_router::compile_dns,
-        context,
-    )
 }
 
 fn text(name: &str) -> String {
@@ -299,6 +221,9 @@ fn the_client_takes_disable_chrome_parrot_and_refuses_an_unknown_bbr_profile() {
     client(r#""disable_chrome_parrot": true,"#).unwrap();
     let error = client(r#""bbr_profile": "fast","#).unwrap_err();
     assert!(error.contains("unsupported BBR profile: fast"), "{error}");
+    client(r#""realm": null,"#).unwrap();
+    let error = client(r#""realm": {"server_url": "https://example.com"},"#).unwrap_err();
+    assert!(error.contains("realm: not implemented"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -320,15 +245,7 @@ async fn a_wrong_password_gets_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_gets_through() {
-    let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = target.local_addr().unwrap();
-    tokio::spawn(async move {
-        let mut buf = [0u8; 65536];
-        loop {
-            let (read, from) = target.recv_from(&mut buf).await.unwrap();
-            target.send_to(&buf[..read], from).await.unwrap();
-        }
-    });
+    let address = udp_echo().await;
     let pair = pair("password", "").await;
     let options = native(&format!(
         r#"{{"outbounds": {{"proxy": {{"hysteria2": {{"server": "127.0.0.1:{}", "password": "password", "tls": {{"sni": "example.com", "insecure": true}}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#,
@@ -341,7 +258,10 @@ async fn udp_gets_through() {
         services: &services_for(&certificates),
         host: None,
     };
-    let outbound = REGISTRY_OUTBOUND("proxy", &options.outbounds[0].1, &cx).unwrap();
+    let blocks = &options.outbounds[0].1;
+    let outbound =
+        ours_mod_hysteria2::build_outbound("proxy", blocks.protocol().unwrap(), blocks, &cx)
+            .unwrap();
     let metadata = Metadata::new(
         "test".into(),
         "test",
@@ -580,7 +500,7 @@ async fn a_peer_that_reads_no_answers_holds_few_files() {
         send.write_all(&frame).await.unwrap();
         send.finish().unwrap();
         streams.push(send);
-        heads.spawn(async move {
+        ours_api::task::spawn_in(&mut heads, async move {
             let head = ours_quinn_ext::h3::read_headers(&mut receive, None).await;
             (head.is_ok(), receive)
         });
@@ -614,10 +534,10 @@ async fn a_peer_that_reads_no_answers_holds_few_files() {
 async fn site() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut request = Vec::new();
                 let mut buf = [0u8; 4096];
                 while !request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -889,4 +809,110 @@ async fn a_silent_stream_does_not_hold_the_next_ones() {
     assert!(!header(&head, ":status").is_empty(), "head {head:?}");
     connection.close(0u32.into(), b"");
     instance.close(&runtime).await;
+}
+
+/// A server that completes QUIC but answers the authentication with something that is not
+/// HTTP/3 gets its connection closed, not kept alive by the client's tasks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_authentication_closes_the_connection() {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    #[allow(deprecated, reason = "a test needs no post-quantum group")]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from_pem_slice(text("server.pem").as_bytes()).unwrap()],
+            PrivateKeyDer::from_pem_slice(text("server.key").as_bytes()).unwrap(),
+        )
+        .unwrap();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    let config =
+        ours_quic::server_config(tls, Arc::new(ours_quic::TransportConfig::default())).unwrap();
+    let server = ours_quic::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let closed = ours_api::task::spawn(async move {
+        let connection = server.accept().await.unwrap().await.unwrap();
+        let (mut send, _receive) = connection.accept_bi().await.unwrap();
+        send.write_all(b"\xff\xff\xff\xff not http/3")
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), connection.closed()).await
+    });
+    let client = format!(
+        r#"{{"outbounds": {{"proxy": {{"hysteria2": {{"server": "127.0.0.1:{port}",
+            "password": "password", "up_mbps": 100, "down_mbps": 100,
+            "disable_chrome_parrot": true, "tls": {{"sni": "example.com", "insecure": true}}}}}}}},
+            "route": {{"final": {{"outbound": "proxy"}}}}}}"#
+    );
+    let client = Instance::new(&native(&client), &REGISTRY).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (user, accepted) = tokio::join!(
+        TcpStream::connect(listener.local_addr().unwrap()),
+        listener.accept()
+    );
+    let (accepted, source) = accepted.unwrap();
+    let metadata = Metadata::new(
+        "test".into(),
+        "test",
+        Network::Tcp,
+        source,
+        "127.0.0.1:9".parse::<SocketAddr>().unwrap().into(),
+    );
+    client
+        .dispatcher()
+        .route_stream(Stream::Tcp(accepted), metadata);
+    let _user = user.unwrap();
+    assert!(
+        closed.await.unwrap().is_ok(),
+        "the client kept the connection open after its authentication failed"
+    );
+}
+
+#[test]
+fn options_out_of_range_are_refused() {
+    for (extra, wanted) in [
+        (
+            r#""masquerade": {"type": "string", "status_code": 99999, "content": "hi"},"#,
+            "status_code 99999",
+        ),
+        (r#""up_mbps": 9223372036854775807,"#, "up_mbps"),
+        (r#""down_mbps": -5,"#, "down_mbps"),
+    ] {
+        let server = format!(
+            r#"{{"inbounds": {{"in": {{"hysteria2": {{"listen": "127.0.0.1:1", {extra}
+                "users": [{{"name": "alice", "password": "password"}}],
+                "tls": {{"certificate": {cert:?}, "key": {key:?}}}}}}}}},
+                "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#,
+            cert = text("server.pem"),
+            key = text("server.key"),
+        );
+        let error = Instance::new(&native(&server), &REGISTRY)
+            .err()
+            .unwrap_or_else(|| panic!("{extra} was accepted"));
+        assert!(error.contains(wanted), "{extra}: {error}");
+    }
+}
+
+/// Each way of a stream goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on() {
+    let pair = pair("password", "").await;
+    ours_testkit::transport::half_close("hysteria2", true, async |target| {
+        pair.connect(target).await
+    })
+    .await;
+    pair.server.close(&pair.runtime).await;
+}
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back() {
+    let pair = pair("password", "").await;
+    ours_testkit::transport::held("hysteria2", async |target| pair.connect(target).await).await;
+    pair.server.close(&pair.runtime).await;
 }

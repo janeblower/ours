@@ -14,6 +14,7 @@ The list of sections is `crates/native-config/src/entity.rs` (`TOP_LEVEL`); any 
 | `certificate_providers` (ACME, Tailscale, Cloudflare Origin CA) | **no** | `TOP_LEVEL` | see [tls.md](tls.md) |
 | `experimental.clash_api`, `experimental.v2ray_api` | **no**: ``experimental: `clash_api` is not supported`` | `crates/native-config/src/version.rs` (`experimental`) | `clash_api` — do, if third-party panels (yacd/metacubexd) are needed; `v2ray_api` (statistics over gRPC) — rarely needed. Our own management is the Admin API (`app/ui`) |
 | `log` | **present** | `app/ours/src/log.rs` | — |
+| The level of a failed connection | **different**: a destination of the client that refuses or cannot be reached through `direct`, and a name that does not exist, are `info`; the reference logs every failure as `error`. A failure of an outbound to reach its own server stays `error` | `modules/system/dispatch/src/lib.rs` (`destination_failed`) | — (`error` keeps meaning a fault of the proxy, not of what a client asked for) |
 | `subscriptions`, `groups`, `rule_sets`, `reload` | **beyond the reference** | — | — |
 
 ## NTP and clocks
@@ -52,7 +53,8 @@ Subscription, remote rule-set, and Adblock list downloads, along with `tools fet
 
 | What | Status | Where | Verdict |
 |---|---|---|---|
-| `generate ech-keypair`, `tls-keypair`, `vapid-keypair`; `tools synctime`, `networkquality`, `stun`; `rule-set format`, `rule-set merge`, `rule-set upgrade`; `merge` | **no** | `app/ours/src/cli.rs` | `merge` — contradicts one file; the rest — rarely needed |
+| `generate ech-keypair`, `vapid-keypair`; `tools synctime`, `networkquality`, `stun`; `rule-set format`, `rule-set merge`, `rule-set upgrade`; `merge` | **no** | `app/ours/src/cli.rs` | `merge` — contradicts one file; the rest — rarely needed |
+| `generate tls-keypair` | **different**: the key is ECDSA P-256, where the reference makes RSA 2048; the certificate's validity and name are the reference's | `app/ours/src/generate.rs` | — |
 | `tools fetch` | **different**: HTTP/1.1 only, without `http3://` | `app/ours/src/tools.rs` | — |
 | `rule-set convert` | **beyond the reference**: `-t dat --category` — the categories of `geosite.dat`/`geoip.dat` into `.srs` | `app/ours/src/rule_set.rs` | — |
 | `format` | **different**: only spaces and empty lines of the YAML, see [config-format.md](config-format.md) | `app/ours/src/format.rs` | — |

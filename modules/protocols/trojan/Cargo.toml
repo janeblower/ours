@@ -30,7 +30,7 @@ tracing = { workspace = true, default-features = false, features = ["std"] }
 [dev-dependencies]
 ours-metrics.workspace = true
 ours-mod-transport.workspace = true
-ours-mod-tls.workspace = true
+ours-mod-tls = { workspace = true, features = ["implementation"] }
 ours-mod-dial.workspace = true
 ours-mod-mux = { workspace = true, features = ["default"] }
 ours-testkit.workspace = true
@@ -45,24 +45,14 @@ ours-mod-transport-http.workspace = true
 ours-mod-transport-httpupgrade.workspace = true
 ours-mod-transport-ws.workspace = true
 ours-mod-transport-xhttp.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true
 
 [features]
-default = ["tls", "mux", "mux-smux", "mux-yamux", "mux-h2", "mux-xray", "mux-brutal", "mux-padding"]
+default = ["mux", "mux-smux"]
 mux = ["ours-wire/sing-mux"]
 mux-smux = ["mux"]
-mux-yamux = ["mux"]
-mux-h2 = ["mux"]
-mux-xray = ["mux"]
-mux-brutal = ["mux"]
-mux-padding = ["mux"]
+unstable-ktls = ["ours-mod-tls/unstable-ktls", "ours-tls13/unstable-ktls"]
 
-tls = ["ours-mod-tls/implementation"]
-unstable-ktls = ["tls", "ours-mod-tls/unstable-ktls", "ours-tls13/unstable-ktls"]
-
-[[test]]
-name = "trojan"
-required-features = ["tls"]

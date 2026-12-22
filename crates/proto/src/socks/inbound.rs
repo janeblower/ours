@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker, ready};
@@ -88,13 +88,8 @@ pub fn build(
         return Err("domain_resolver: not implemented yet".to_string());
     }
     // sing-box listens on `::` when no address is given.
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
-    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0);
+    let address = listen.address()?;
+    let udp_timeout = listen.udp_timeout();
     Ok(Arc::new(SocksInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),
@@ -133,13 +128,8 @@ impl Inbound for SocksInbound {
         sockets: &Handover,
     ) -> io::Result<()> {
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
+        let listener = binding.tcp_server(&format!("inbound/{TYPE}[{}]", self.tag))?;
         if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: tcp server started at {}",
-                self.tag,
-                listener.local_addr()?
-            );
             self.warn_if_open(required(&self.users.load()));
         }
         let shared = Arc::new(Shared {
@@ -350,16 +340,7 @@ async fn route_connection(
     shared: &Shared,
 ) -> io::Result<()> {
     listen::handshake_done();
-    let version = match &metadata.destination {
-        ours_api::Destination::Domain(name, _) if name.as_ref() == "sp.udp-over-tcp.arpa" => {
-            Some(1)
-        }
-        ours_api::Destination::Domain(name, _) if name.as_ref() == "sp.v2.udp-over-tcp.arpa" => {
-            Some(2)
-        }
-        _ => None,
-    };
-    let Some(version) = version else {
+    let Some(version) = ours_uot::version_of(&metadata.destination) else {
         shared
             .dispatcher
             .route_stream(Stream::Spliced(Box::new(stream)), metadata);
@@ -367,7 +348,7 @@ async fn route_connection(
     };
     let mut conn = tokio::time::timeout(
         shared.udp_timeout,
-        ours_uot::PacketStream::server(Stream::Spliced(Box::new(stream)), version),
+        ours_uot::server(Stream::Spliced(Box::new(stream)), version),
     )
     .await??;
     metadata.network = Network::Udp;
@@ -403,11 +384,7 @@ async fn serve4(mut reader: Reader, source: SocketAddr, shared: &Shared) -> io::
             request.username
         )));
     }
-    let label = if request.username.is_empty() {
-        String::new()
-    } else {
-        format!("[{}] ", request.username)
-    };
+    let label = label((!request.username.is_empty()).then_some(&request.username));
     info!(
         "inbound/{}[{}]: {label}inbound connection to {}",
         shared.kind, shared.tag, request.destination
@@ -472,11 +449,9 @@ async fn serve5(mut reader: Reader, source: SocketAddr, shared: &Shared) -> io::
         None
     };
     let request = reader.message(socks5::read_request).await?;
+    let label = label(user.as_ref());
     match request.command {
         socks5::COMMAND_CONNECT => {
-            let label = user
-                .as_deref()
-                .map_or(String::new(), |user| format!("[{user}] "));
             info!(
                 "inbound/{}[{}]: {label}inbound connection to {}",
                 shared.kind, shared.tag, request.destination
@@ -495,9 +470,6 @@ async fn serve5(mut reader: Reader, source: SocketAddr, shared: &Shared) -> io::
             route_connection(stream, metadata, shared).await
         }
         socks5::COMMAND_UDP_ASSOCIATE => {
-            let label = user
-                .as_deref()
-                .map_or(String::new(), |user| format!("[{user}] "));
             info!(
                 "inbound/{}[{}]: {label}inbound packet connection",
                 shared.kind, shared.tag
@@ -607,6 +579,8 @@ pub struct SocksStream {
     pending: Vec<u8>,
     pending_at: usize,
     wrote_reply: bool,
+    /// How much of the reply went out, across writes that took only part of it.
+    reply_at: usize,
     /// The local address the reply names: the inbound's, since the outbound's local address is
     /// not visible from here.
     bind: SocketAddr,
@@ -625,6 +599,7 @@ impl SocksStream {
             pending: reader.buffer,
             pending_at: 0,
             wrote_reply: false,
+            reply_at: 0,
             bind,
         }
     }
@@ -643,11 +618,10 @@ impl SocksStream {
             return Poll::Ready(Ok(()));
         }
         let reply = self.reply();
-        let mut at = 0;
-        while at < reply.len() {
-            match Pin::new(&mut self.stream).poll_write(cx, &reply[at..]) {
+        while self.reply_at < reply.len() {
+            match Pin::new(&mut self.stream).poll_write(cx, &reply[self.reply_at..]) {
                 Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
-                Poll::Ready(Ok(written)) => at += written,
+                Poll::Ready(Ok(written)) => self.reply_at += written,
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
                 Poll::Pending => return Poll::Pending,
             }
@@ -761,5 +735,75 @@ impl Splice for SocksStream {
         data.extend_from_slice(&self.pending[self.pending_at..]);
         self.pending = data;
         self.pending_at = 0;
+    }
+}
+
+/// The user as the log lines of an inbound name it, before what they say.
+fn label(user: Option<&String>) -> String {
+    user.map_or(String::new(), |user| format!("[{user}] "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::AsyncWriteExt;
+
+    /// Takes one byte, then makes the next write wait, and so on.
+    struct Halting {
+        written: Arc<Mutex<Vec<u8>>>,
+        wait: bool,
+    }
+
+    impl AsyncRead for Halting {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for Halting {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.wait = !self.wait;
+            if self.wait {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            self.written.lock().unwrap().push(buf[0]);
+            Poll::Ready(Ok(1))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_written_in_parts_goes_out_once() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let stream = Stream::Boxed(Box::new(Halting {
+            written: Arc::clone(&written),
+            wait: false,
+        }));
+        let reader = Reader {
+            stream,
+            buffer: Vec::new(),
+        };
+        let mut socks = SocksStream::server(reader, socks5::VERSION);
+        let reply = socks.reply();
+        socks.write_all(b"x").await.unwrap();
+        let expected = [reply, b"x".to_vec()].concat();
+        assert_eq!(*written.lock().unwrap(), expected);
     }
 }

@@ -25,7 +25,7 @@
 Одно ядро CPU на прокси с каждой стороны, две облачные машины с каналом около 19 Гбит/с, iperf3 в 4
 потока, медиана трёх прогонов. CPU — время прокси на стороне клиента на гигабайт отдачи; память —
 прокси на стороне клиента. Значения с ‡ — предел канала, а не ядра; потолок загрузки через TLS —
-около 9,8: расшифровывает клиент. ours master `f4a8d82f`, sing-box 1.14.7, Xray 26.11.9, декабрь
+около 9,8: расшифровывает клиент. ours master `f4a8d82f` (до v0.1.0), sing-box 1.14.7, Xray 26.11.9, декабрь
 2026.
 
 Методика: [docs/ru/architecture/testing/benchmarks.md](docs/ru/architecture/testing/benchmarks.md).
@@ -92,7 +92,7 @@ curl -x socks5h://127.0.0.1:1080 https://www.example.com/
 
 [Сайт документации](https://janeblower.github.io/ours/) · [Ограничения](docs/ru/usage/limitations.md) · [Переход с sing-box](docs/ru/usage/migration.md) · [Changelog](CHANGELOG.md) · [Участие](CONTRIBUTING.md) · [Безопасность](SECURITY.md)
 
-Версия 0.1.0, только Linux. До 1.0 минорный релиз может изменить формат конфигурации, командную строку или Admin API.
+Только Linux. До 1.0 минорный релиз может изменить формат конфигурации, командную строку или Admin API.
 
 ## Лицензия
 

@@ -72,8 +72,8 @@ pub fn build(
     if server.server.is_empty() {
         return Err("server is required".to_string());
     }
-    let send_bps = crate::rate(options.up.as_ref(), options.up_mbps);
-    let receive_bps = crate::rate(options.down.as_ref(), options.down_mbps);
+    let send_bps = crate::rate(options.up.as_ref(), "up_mbps", options.up_mbps)?;
+    let receive_bps = crate::rate(options.down.as_ref(), "down_mbps", options.down_mbps)?;
     match send_bps {
         0 => return Err("missing upload speed".to_string()),
         bps if bps < protocol::MIN_SPEED => return Err("invalid upload speed".to_string()),
@@ -102,7 +102,6 @@ pub fn build(
         disable_mtu_discovery: options.disable_mtu_discovery,
         ..crate::Legacy::default()
     };
-    let networks = options.network.build();
     Ok(Arc::new(HysteriaOutbound {
         tag: tag.to_string(),
         dialer: cx.dialer(tag, blocks)?,
@@ -126,8 +125,8 @@ pub fn build(
         },
         send_bps,
         receive_bps,
-        tcp: networks.contains(&"tcp"),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp"),
+        udp: options.network.supports("udp"),
         session: Pool::shared(HANDSHAKE_TIMEOUT),
     }))
 }

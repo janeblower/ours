@@ -10,7 +10,7 @@ use std::path::Path;
 use ours_net_info::nft::expr::{eq, ifname, load, ne, octets, ret, th_dport};
 use ours_net_info::nft::{
     self, Base, Batch, Element, Expr, Hook, NFPROTO_INET, NFPROTO_IPV4, NFPROTO_IPV6, REG_1, Set,
-    Verdict, ct, meta,
+    Verdict, ct, intervals, meta,
 };
 use ours_net_info::policy::{self, AF_INET, AF_INET6, FibRule, HostRoute, RuleAction};
 
@@ -172,39 +172,6 @@ fn named(set: &str, invert: bool) -> Expr {
         sreg: REG_1,
         invert,
     }
-}
-
-/// The elements of a plain interval set of addresses or of 4-byte big-endian numbers: each
-/// range's start, and the value after its end flagged as an end unless it runs to the last.
-fn intervals(mut ranges: Vec<(u128, u128)>, width: usize) -> Vec<Element> {
-    ranges.sort();
-    let mut merged: Vec<(u128, u128)> = Vec::new();
-    for (first, last) in ranges {
-        match merged.last_mut() {
-            Some(previous) if previous.1.checked_add(1).is_none_or(|next| next >= first) => {
-                previous.1 = previous.1.max(last)
-            }
-            _ => merged.push((first, last)),
-        }
-    }
-    let max = if width == 16 {
-        u128::MAX
-    } else {
-        (1u128 << (width * 8)) - 1
-    };
-    let bytes = |value: u128| value.to_be_bytes()[16 - width..].to_vec();
-    let mut elements = Vec::new();
-    for (first, last) in merged {
-        elements.push(Element::key(bytes(first)));
-        if last < max {
-            elements.push(Element {
-                key: bytes(last + 1),
-                end: None,
-                interval_end: true,
-            });
-        }
-    }
-    elements
 }
 
 fn address_elements(nets: &[Net], v6: bool) -> Vec<Element> {
@@ -903,6 +870,14 @@ pub fn delete_table() -> io::Result<()> {
 /// routes of a table only [`free_table`] picks. With `left`, only when the table is there: its
 /// rule's table could be sing-tun's otherwise, which picks tables at random too.
 pub fn clean(left: bool) -> io::Result<()> {
+    // The table and rules steer traffic: they go first, whatever fw4 says after.
+    let steering = clean_steering(left);
+    // The file is on flash and outlives a power cut that took the table with it.
+    let file = openwrt("", true);
+    steering.and(file.map(drop))
+}
+
+fn clean_steering(left: bool) -> io::Result<()> {
     if !nft::delete_table_if_present(NFPROTO_INET, TABLE)? && left {
         return Ok(());
     }
@@ -925,7 +900,6 @@ pub fn clean(left: bool) -> io::Result<()> {
             }
         }
     }
-    openwrt("", true)?;
     Ok(())
 }
 
@@ -981,13 +955,18 @@ impl Routes {
             routes: Vec::new(),
             families,
         };
-        applied.reconcile(device, v4, v6)?;
-        for &family in &applied.families {
-            policy::add_fib_rule(&FibRule::new(
-                family,
-                REDIRECT_RULE_PRIORITY,
-                RuleAction::Table(table),
-            ))?;
+        let written = applied.reconcile(device, v4, v6).and_then(|()| {
+            applied.families.iter().try_for_each(|&family| {
+                policy::add_fib_rule(&FibRule::new(
+                    family,
+                    REDIRECT_RULE_PRIORITY,
+                    RuleAction::Table(table),
+                ))
+            })
+        });
+        if let Err(error) = written {
+            applied.remove();
+            return Err(error);
         }
         Ok(applied)
     }
@@ -998,10 +977,14 @@ impl Routes {
         for gone in self.routes.iter().filter(|route| !wanted.contains(route)) {
             let _ = policy::delete_host_route(gone);
         }
-        for route in &wanted {
-            policy::add_host_route(route)?;
+        self.routes.retain(|route| wanted.contains(route));
+        // Each route is kept as soon as it is written, so a failure halfway is undone whole.
+        for route in wanted {
+            policy::add_host_route(&route)?;
+            if !self.routes.contains(&route) {
+                self.routes.push(route);
+            }
         }
-        self.routes = wanted;
         Ok(())
     }
 
@@ -1024,7 +1007,7 @@ impl Routes {
 pub fn free_table(avoid: u32) -> io::Result<u32> {
     let used: Vec<u32> = ours_net_info::netlink::routes()?
         .iter()
-        .map(|route| u32::from(route.table))
+        .map(|route| route.table)
         .collect();
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

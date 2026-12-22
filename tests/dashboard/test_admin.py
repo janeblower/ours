@@ -8,16 +8,21 @@ import re
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ports import free_port  # noqa: E402
+
 TARGET = os.environ.get('CARGO_TARGET_DIR', str(Path(__file__).resolve().parents[2] / 'target'))
 BINARY = os.environ.get('OURS_BINARY', str(Path(TARGET) / 'debug' / 'ours'))
 
-def config(proxy, final='group: choice', groups=''):
-    """The configuration the dashboard starts with; `groups` adds to its groups."""
+def config(proxy, final='group: choice', groups='', rules='', extra=''):
+    """The configuration the dashboard starts with; `groups` adds to its groups, `rules` to its
+    rules and `extra` its own sections."""
     return f"""log:
   level: debug
   timestamp: true
@@ -42,20 +47,21 @@ groups:
 {groups}
 route:
   rules:
-    - match:
+{rules}    - match:
         domain_suffix: example.org
       to:
         outbound: B
   final:
     {final}
-"""
+{extra}"""
 
 def port():
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+    return free_port()
 
 class Dashboard(unittest.TestCase):
+    # What `config` is called with besides the proxy port.
+    config_args = {}
+
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix='ours-dashboard-')
@@ -78,7 +84,7 @@ class Dashboard(unittest.TestCase):
                             except OSError: return
                 threading.Thread(target=exchange, args=(conn,), daemon=True).start()
         threading.Thread(target=serve, daemon=True).start()
-        cls.base = config(cls.proxy)
+        cls.base = config(cls.proxy, **cls.config_args)
         cls.path.write_text('# written by hand\n'+cls.base)
         cls.log = open(Path(cls.temp.name) / 'process.log', 'w+')
         # Under systemd (a CI runner is a service) ours keeps the token out of the journal.
@@ -86,7 +92,9 @@ class Dashboard(unittest.TestCase):
         cls.process = subprocess.Popen([BINARY, 'run', '-c', str(cls.path), '--dashboard', f'127.0.0.1:{cls.admin}'], stdout=cls.log, stderr=cls.log, env=env)
         for _ in range(100):
             cls.log.seek(0)
-            match = re.search(r'#token=([a-f0-9]{64})', cls.log.read())
+            printed = cls.log.read()
+            # With admin.users there is no token: users sign in.
+            match = re.search(r'#token=([a-f0-9]{64})|(sign in as one of admin.users)', printed)
             if match:
                 cls.token = match[1]
                 break
@@ -138,6 +146,10 @@ class Dashboard(unittest.TestCase):
         status, live = self.call('connections'); self.assertEqual(status, 200, live)
         self.assertNotIn('source', live, 'the live resources leave the configuration to /config')
         status, r = self.call('nothing'); self.assertEqual(status, 404, r); self.assertIn('unknown endpoint', r['error'])
+        self.assertEqual(self.call('status?x=1')[0], 200, 'a query string on a built-in endpoint')
+        client = http.client.HTTPConnection('127.0.0.1', self.admin, timeout=12)
+        client.request('GET', '/api/v1/metrics?a=1', headers={'Authorization': 'Bearer '+self.token})
+        self.assertEqual(client.getresponse().status, 200, 'metrics with a query string'); client.close()
         status, r = self.call('state', prefix='/api/'); self.assertEqual(status, 404, r); self.assertIn('/api/v1/', r['error'])
 
     def test_00b_answers_follow_the_published_schema(self):
@@ -161,7 +173,7 @@ class Dashboard(unittest.TestCase):
             if 'enum' in part: self.assertIn(value, part['enum'], where)
         json_answers = lambda ops: 'application/json' in ops['get']['responses']['200'].get('content', {})
         resources = [path[1:] for path, ops in schema['paths'].items() if 'get' in ops and '{' not in path and json_answers(ops)]
-        self.assertEqual(sorted(resources), sorted(['status', 'config', 'connections', 'groups', 'events', 'subscriptions', 'clients']))
+        self.assertEqual(sorted(resources), sorted(['status', 'config', 'connections', 'groups', 'outbounds', 'events', 'subscriptions', 'clients']))
         with self.socks():
             for resource in resources:
                 status, data = self.call(resource); self.assertEqual(status, 200, (resource, data))

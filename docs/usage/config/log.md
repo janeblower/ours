@@ -14,7 +14,7 @@ log:
 | `level` | `trace`, `debug`, `info`, `warn`, `error` | `info` |
 | `output` | `stderr`, `stdout` or a path to a file (appended to) | `stderr` |
 | `format` | `text` or `json` (one object per line) | `text` |
-| `timestamp` | Print the time (UTC) on every line | `true`; on stderr under systemd (`JOURNAL_STREAM`), `false`: the journal adds the time |
+| `timestamp` | Print the time (UTC) on every line | `true`; when stderr is the systemd journal (the stream `JOURNAL_STREAM` names), `false`: the journal adds the time |
 | `disabled` | Turn the log off | `false` |
 
 - `warning` is the same as `warn`; `fatal` and `panic` are the same as `error`.
@@ -22,14 +22,19 @@ log:
 - The section also applies on reload. The level, format and output can be changed without restarting.
 - An unknown level or format is an error of `check`, startup or reload.
 
-With `format: json`, each event has `level`, `fields` and, when enabled, `timestamp`. Connection
-details such as addresses and the connection ID can still be part of `fields.message`:
+With `format: json`, each event has `level`, `fields` and, when enabled, `timestamp`. A line about
+a connection also has its number as `id`, and a line about a component (`inbound/trojan[in]`,
+`outbound/direct[direct]`) has it as `component`, so a collector filters by them without parsing
+`fields.message`, which keeps the whole text:
 
 ```json
-{"level":"INFO","fields":{"message":"[12] rejected by rule[3]"}}
+{"level":"INFO","id":12,"fields":{"message":"[12] rejected by rule[3]"}}
+{"level":"INFO","id":12,"component":"outbound/direct[direct]","fields":{"message":"[12] outbound/direct[direct]: outbound connection to 192.0.2.1:443"}}
 ```
 
-For a service managed by systemd, leave `output` at `stderr` and use journald for retention.
+For a service managed by systemd, leave `output` at `stderr` and use journald for retention. Each
+line then carries its priority (`<3>` error … `<7>` debug), so `journalctl -u ours -p warning` shows
+warnings and errors only.
 For a file, configure external rotation. After renaming it, send `SIGUSR1` to reopen the active
 log path, for example with `systemctl kill --kill-who=main --signal=SIGUSR1 ours` in a
 logrotate `postrotate` script. If reopening fails, ours keeps writing to the previous file.

@@ -134,7 +134,11 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 /// Writes a change that is a file; a `Source` is written to `config`, the YAML file, if given.
 pub fn persist(change: &Change, config: Option<&Path>) -> Result<(), String> {
     match change {
-        Change::File { path, text } => write_atomic(path, text),
+        Change::File { path, text } => {
+            conf::parse(&path.display().to_string(), text)
+                .map_err(|error| format!("the change is not saved: {error}"))?;
+            write_atomic(path, text)
+        }
         Change::Source(text) => match config {
             Some(path) => write_atomic(path, text),
             None => Err("the configuration is not one file: the change cannot be saved".into()),
@@ -191,11 +195,13 @@ fn add_to_source(source: &str, tag: &str, peer: &WireGuardPeer) -> Result<String
     match ours_native_config::fragment(source, &path) {
         Ok(list) => {
             let list = list.trim_end();
-            let text = match list {
+            let bare = list
+                .split_once(" #")
+                .map_or(list, |(list, _)| list)
+                .trim_end();
+            let text = match bare {
                 "" | "[]" => item,
-                list if list.starts_with("- ") || list.starts_with("-\n") => {
-                    format!("{list}\n{item}")
-                }
+                bare if bare.starts_with('-') => format!("{list}\n{item}"),
                 _ => {
                     return Err(format!(
                         "endpoint `{tag}`: its peers are written inline; write them as a block list to add clients"
@@ -230,19 +236,11 @@ fn remove_from_source(
     count: usize,
 ) -> Result<String, String> {
     let path = peers_path(tag);
-    let mut items = Vec::new();
-    for other in (0..count).filter(|other| *other != index) {
-        let mut item = path.clone();
-        item.push(Segment::Index(other));
-        let text = ours_native_config::fragment(source, &item).map_err(edit_error(tag))?;
-        items.push(format!("- {}", text.replace('\n', "\n  ")));
+    let list = ours_native_config::fragment(source, &path).map_err(edit_error(tag))?;
+    if count == 1 && list.starts_with('[') {
+        return ours_native_config::replace(source, &path, "[]").map_err(edit_error(tag));
     }
-    let text = if items.is_empty() {
-        "[]".to_string()
-    } else {
-        items.join("\n")
-    };
-    ours_native_config::replace(source, &path, &text).map_err(edit_error(tag))
+    ours_native_config::remove_item(source, &path, index).map_err(edit_error(tag))
 }
 
 /// Every client: the peers of each wireguard endpoint, the users of each inbound with links.

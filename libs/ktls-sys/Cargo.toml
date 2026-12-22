@@ -1,6 +1,6 @@
 [package]
 name = "ours-ktls-sys"
-description = "Unstable kTLS support of ours: the one system call that needs unsafe code, sending a kTLS record of a given type"
+description = "Unstable kTLS support of ours: attaching kernel TLS to a socket and handing it keys, the two calls that need unsafe code, and sending and receiving records of a given type"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,12 +11,42 @@ publish.workspace = true
 
 [dependencies]
 libc.workspace = true
+ours-sys.workspace = true
 rustix.workspace = true
+socket2.workspace = true
+zeroize = "1"
 
-# The workspace forbids unsafe code; this crate holds the one call that cannot do without it.
+# The workspace forbids unsafe code; this crate holds the two calls that cannot do without it.
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+# The rest as the workspace's, which a crate's own section does not inherit.
+non_ascii_idents = "warn"
+tail_expr_drop_order = "warn"
+unit_bindings = "warn"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "warn"
+clone_on_ref_ptr = "warn"
+dbg_macro = "warn"
+empty_drop = "warn"
+exit = "warn"
+filetype_is_file = "warn"
+fn_to_numeric_cast_any = "warn"
+get_unwrap = "warn"
+implicit_clone = "warn"
+inefficient_to_string = "warn"
+large_types_passed_by_value = "warn"
+manual_string_new = "warn"
+needless_collect = "warn"
+precedence_bits = "warn"
+redundant_clone = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+significant_drop_in_scrutinee = "warn"
+string_lit_as_bytes = "warn"
+todo = "warn"
+trivially_copy_pass_by_ref = "warn"
+try_err = "warn"
+unused_async = "warn"
+unused_result_ok = "warn"

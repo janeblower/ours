@@ -22,7 +22,8 @@ v1.14.4.
 | `utls.fingerprint` `360`, `android` | **no**: TLS 1.2-only fingerprints | `libs/tls13/src/presets.rs` | junk: our uTLS stack is TLS 1.3-only |
 | REALITY client: `X25519MLKEM768` in the ClientHello | **different**: kept (sing-box cuts it out) | `libs/tls13/src/handshake.rs` | — (otherwise the Xray server will not accept it) |
 | `utls.fingerprint: randomized` | **different**: one of the real Chrome versions (133 or 131), chosen once per process; in sing-box — uTLS's generator with a random set of ciphers and extensions, also once per process | `libs/tls13/src/presets.rs` | — (a random set distinguishes the client from any browser) |
-| uTLS after the ClientHello: TLS 1.2, PSK resumption | **no**: a server with TLS 1.2 gets `protocol_version`, tickets are dropped; the limitations are listed in `docs/usage/blocks/tls.md` | `libs/tls13/src/handshake.rs`, `conn.rs` | PSK — do; presets — update to the current uTLS versions |
+| uTLS after the ClientHello: TLS 1.2 | **no**: a server with TLS 1.2 gets `protocol_version`; the limitations are listed in `docs/usage/blocks/tls.md` | `libs/tls13/src/handshake.rs` | — |
+| uTLS: resuming with the server's tickets (PSK with (EC)DHE) | **beyond the reference**: as a browser resumes; sing-box keeps no tickets and makes every connection a full handshake. Not with `firefox` (its uTLS hello offers no PSK modes), REALITY or ShadowTLS v3 | `libs/tls13/src/handshake.rs`, `session.rs`, `conn.rs` | — |
 | `utls.fingerprint: firefox` | **different**: Firefox 148 with `X25519MLKEM768`, as in Xray's uTLS, not metacubex/utls's Firefox 120 | `libs/tls13/src/presets.rs` | — (Xray's REALITY server rejects a ClientHello without the hybrid) |
 | REALITY server: a visitor passed through to `dest` | **different**: up to 256 at once per inbound in tasks of their own, past that — within the handshake, under its deadline and `max_handshakes`; let go after 5 minutes without a byte either way and when the inbound stops or a reload replaces it (Xray has none of these limits) | `libs/tls13/src/server.rs` | — (unbounded tasks a stranger opens) |
 
@@ -35,6 +36,7 @@ Beyond the reference: `verify_names`, `certificate_sha256` on an outbound (from 
 | What | Status | Where | Verdict |
 |---|---|---|---|
 | REALITY, uTLS, `fragment`, kTLS over QUIC | **no** (Hysteria, TUIC, DoQ) | `modules/system/tls/src/client.rs`, `server.rs` | — (the reference has no REALITY or uTLS over QUIC either) |
+| `fragment` with `record_split` off: the pause between the parts | **different**: always `fallback_delay` (500 ms by default); on Linux the reference waits until the part is acknowledged (`TCP_INFO`, `tcpi_unacked`) and sleeps `fallback_delay` only when the acknowledgement came within 20 ms, as under a transparent proxy | `libs/tls13/src/fragment.rs` | rarely needed: costs one pause per handshake |
 | REALITY + `spoof`, `verify_names`, `certificate_sha256`, `disable_sni` | **no** | `modules/system/tls/src/client.rs` | — |
-| REALITY server: `handshake` dial parameters other than the address | **no**: ``reality.handshake: dialer options are not implemented yet`` | `modules/system/tls/src/server.rs` | missing |
+| REALITY server: `handshake` dial parameters other than the address | present, in the `handshake.dial` block; the name is resolved through the `dns` section | `crates/tls-options/src/factory.rs`, `modules/system/tls/src/server.rs` | — |
 | kTLS (`ktls: {tx, rx}`; in sing-box `kernel_tx`, `kernel_rx`) | present under the `unstable-ktls` feature; only suites the kernel supports | `libs/tls13/src/ktls.rs` | — |

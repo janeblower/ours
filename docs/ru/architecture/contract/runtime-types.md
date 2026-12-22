@@ -19,7 +19,9 @@
   TLS использует `Spliced` для kTLS, работы с TLS-записями и возврата байтов от сниффера.
 - `PacketConn` — пакетный поток: `poll_recv` → `(Buf, Destination)`, `poll_send_ready`, `send`,
   `poll_flush`, `enable_batching`. Обёртки: `Prefixed` (данные, прочитанные сниффером, впереди
-  потока), `Queued` (пакеты, взятые сниффером).
+  потока), `Queued` (пакеты, взятые сниффером). `Framed` — пакеты поверх байтового потока в
+  раскладке `PacketCodec` (sing-mux, Trojan, UoT), с одной очередью и её пределами; `poll_drain`
+  — запись того, что накопил писатель.
 - `ours_net_sys::batch` — батчинг UDP-сокетов (`Receiver`, `Sender`), общий для direct, прозрачного
   NAT и кадрированных UDP-транспортов.
 - `Destination` в раскладках адреса `ours-wire`: `read`, `write`, `written_len` (и `*_optional`

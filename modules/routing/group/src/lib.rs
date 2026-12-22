@@ -9,7 +9,7 @@ mod probe;
 #[path = "probe_disabled.rs"]
 mod probe;
 mod spread;
-use interrupt::{Epoch, Signal};
+use interrupt::{Epoch, PinnedEpoch, Signal};
 use options::{Automatic, GroupOptions, Rank};
 use ours_api::{BoxFuture, DialTable, Metadata, Network, Outbound, PacketConn, Stream};
 use ours_api::{lock, read, write};
@@ -407,7 +407,6 @@ impl Inner {
         }
     }
     fn target(&self, metadata: &Metadata) -> io::Result<(Arc<dyn Outbound>, Option<Signal>)> {
-        let network = metadata.network;
         self.touch();
         if !self.active.load(Ordering::Acquire) {
             return Err(io::Error::new(
@@ -415,39 +414,49 @@ impl Inner {
                 "outbound group is closed",
             ));
         }
+        let (outbound, epoch) = self.pick(metadata, |tag| self.member(tag)).ok_or_else(|| {
+            io::Error::new(
+                if self.is_ordered() {
+                    io::ErrorKind::NotConnected
+                } else {
+                    io::ErrorKind::Unsupported
+                },
+                if self.is_ordered() {
+                    "no available outbound in group"
+                } else {
+                    "missing supported outbound in group"
+                },
+            )
+        })?;
+        Ok((outbound, epoch.map(PinnedEpoch::subscribe)))
+    }
+
+    /// The member the selection picks for `metadata`, or when it has none and the group may
+    /// guess, the first that takes its network; `resolve` finds a member by its tag. With it, when
+    /// a change of the selection interrupts, the epoch it was picked in: read under the same lock,
+    /// or a change in between would leave the connection on the previous member.
+    fn pick(
+        &self,
+        metadata: &Metadata,
+        resolve: impl Fn(&str) -> Option<Arc<dyn Outbound>>,
+    ) -> Option<(Arc<dyn Outbound>, Option<PinnedEpoch>)> {
+        let network = metadata.network;
+        let usable = |tag: &str| resolve(tag).filter(|member| member.supports(network));
         let selected = read(&self.selected);
         let chosen = match network {
             Network::Tcp => &selected.tcp,
             Network::Udp => &selected.udp,
         };
-        let outbound = self
+        let member = self
             .spread
             .choose(chosen, Some(metadata))
-            .and_then(|tag| self.member(tag))
-            .filter(|o| o.supports(network))
+            .and_then(|tag| usable(tag))
             .or_else(|| {
-                if !self.guesses() {
-                    return None;
-                }
-                self.tags
-                    .iter()
-                    .find_map(|tag| self.member(tag).filter(|o| o.supports(network)))
-            })
-            .ok_or_else(|| {
-                io::Error::new(
-                    if self.is_ordered() {
-                        io::ErrorKind::NotConnected
-                    } else {
-                        io::ErrorKind::Unsupported
-                    },
-                    if self.is_ordered() {
-                        "no available outbound in group"
-                    } else {
-                        "missing supported outbound in group"
-                    },
-                )
+                self.guesses()
+                    .then(|| self.tags.iter().find_map(|tag| usable(tag)))
+                    .flatten()
             })?;
-        Ok((outbound, self.interrupt.then(|| self.epoch.subscribe())))
+        Some((member, self.interrupt.then(|| self.epoch.pin())))
     }
     fn update(&self, tcp: Vec<String>, udp: Vec<String>) {
         let mut selected = write(&self.selected);
@@ -502,46 +511,26 @@ impl ours_api::adapter::Group for Group {
         table: &std::collections::HashMap<String, Arc<dyn Outbound>>,
         metadata: &Metadata,
     ) -> Arc<dyn Outbound> {
-        let network = metadata.network;
         self.inner.touch();
-        let selected = read(&self.inner.selected);
-        let chosen = match network {
-            Network::Tcp => &selected.tcp,
-            Network::Udp => &selected.udp,
-        };
         let resolve = |tag: &str| {
             let member = table.get(tag)?;
-            let member = member.as_group().map_or_else(
+            Some(member.as_group().map_or_else(
                 || Arc::clone(member),
                 |group| group.resolve_group(table, metadata),
-            );
-            member.supports(network).then_some(member)
+            ))
         };
-        let member = self
-            .inner
-            .spread
-            .choose(chosen, Some(metadata))
-            .and_then(|tag| resolve(tag))
-            .or_else(|| {
-                self.inner
-                    .guesses()
-                    .then(|| self.inner.tags.iter().find_map(|tag| resolve(tag)))
-                    .flatten()
-            })
-            .unwrap_or_else(|| {
-                Arc::new(Unavailable {
-                    tag: self.inner.tag.clone(),
-                    fallback: self.inner.is_ordered(),
-                })
-            });
+        let (member, epoch) = self.inner.pick(metadata, resolve).unwrap_or_else(|| {
+            let unavailable = Unavailable {
+                tag: self.inner.tag.clone(),
+                fallback: self.inner.is_ordered(),
+            };
+            (Arc::new(unavailable), None)
+        });
         Arc::new(Pinned {
             tag: self.inner.tag.clone(),
             kind: self.kind(),
             member,
-            epoch: self
-                .inner
-                .interrupt
-                .then(|| (Arc::clone(&self.inner.epoch), self.inner.epoch.version())),
+            epoch,
         })
     }
     fn selected(&self) -> Option<String> {
@@ -691,7 +680,7 @@ struct Pinned {
     tag: String,
     kind: &'static str,
     member: Arc<dyn Outbound>,
-    epoch: Option<(Arc<Epoch>, u64)>,
+    epoch: Option<PinnedEpoch>,
 }
 struct Unavailable {
     tag: String,
@@ -731,9 +720,7 @@ impl Outbound for Unavailable {
 }
 impl Pinned {
     fn signal(&self) -> Option<Signal> {
-        self.epoch
-            .as_ref()
-            .map(|(epoch, version)| epoch.subscribe_version(*version))
+        self.epoch.clone().map(PinnedEpoch::subscribe)
     }
 }
 impl Outbound for Pinned {
@@ -861,3 +848,72 @@ pub const MODULE: ours_api::Module = ours_api::Module {
         },
     ],
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ours_api::Destination;
+    use ours_api::adapter::Group as _;
+    use std::task::{Context, Waker};
+
+    struct Member(&'static str);
+    impl Outbound for Member {
+        fn tag(&self) -> &str {
+            self.0
+        }
+        fn kind(&self) -> &'static str {
+            "test"
+        }
+        fn supports(&self, _: Network) -> bool {
+            true
+        }
+        fn connect_stream<'a>(&'a self, _: &'a Metadata) -> BoxFuture<'a, io::Result<Stream>> {
+            Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+        }
+        fn connect_packet<'a>(
+            &'a self,
+            _: &'a Metadata,
+        ) -> BoxFuture<'a, io::Result<Box<dyn PacketConn>>> {
+            Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+        }
+    }
+
+    #[test]
+    fn a_choice_made_after_the_pick_interrupts_it() {
+        let options = GroupOptions {
+            outbounds: vec!["a".into(), "b".into()],
+            interrupt_exist_connections: true,
+            ..GroupOptions::default()
+        };
+        let certificates =
+            ours_mod_tls::Certificates::new(Some(&ours_mod_tls::CertificateOptions {
+                store: "none".into(),
+                ..Default::default()
+            }));
+        let group = Group::new("g", &options, &Tls::new(certificates.unwrap())).unwrap();
+        let metadata = Metadata::new(
+            "in".into(),
+            "test",
+            Network::Tcp,
+            "192.0.2.1:1".parse().unwrap(),
+            Destination::Socket("192.0.2.2:443".parse().unwrap()),
+        );
+        let pick = || {
+            let resolve = |tag: &str| -> Option<Arc<dyn Outbound>> {
+                Some(Arc::new(Member(if tag == "a" { "a" } else { "b" })))
+            };
+            group.inner.pick(&metadata, resolve).unwrap()
+        };
+        let interrupted = |epoch: Option<PinnedEpoch>| {
+            let mut cx = Context::from_waker(Waker::noop());
+            epoch.unwrap().subscribe().poll(&mut cx).is_ready()
+        };
+        let (member, epoch) = pick();
+        assert_eq!(member.tag(), "a");
+        group.select("b").unwrap();
+        assert!(interrupted(epoch));
+        let (member, epoch) = pick();
+        assert_eq!(member.tag(), "b");
+        assert!(!interrupted(epoch));
+    }
+}

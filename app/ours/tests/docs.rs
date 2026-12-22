@@ -1,5 +1,6 @@
-//! Every complete configuration in the usage docs and `examples/` passes `check`, and every
-//! one of them and of the fragments made of sections passes the JSON Schema editors take.
+//! Every complete configuration in the usage docs, the READMEs and `examples/` passes `check`,
+//! and every one of them and of the fragments made of sections passes the JSON Schema editors
+//! take.
 //!
 //! A ```` ```yaml ```` block with a top-level `inbounds:` or `outbounds:` is a complete
 //! configuration; one that shows a section on its own is marked ```` ```yaml fragment ```` and
@@ -37,38 +38,42 @@ fn examples(dir: &Path, root: &Path, out: &mut Vec<Example>) {
             examples(&path, root, out);
             continue;
         }
-        if path.extension().is_none_or(|extension| extension != "md") {
-            continue;
+        if path.extension().is_some_and(|extension| extension == "md") {
+            blocks(&path, root, out);
         }
-        let text = std::fs::read_to_string(&path).unwrap();
-        let mut lines = text.lines().enumerate();
-        while let Some((number, line)) = lines.next() {
-            let Some(info) = line.strip_prefix("```") else {
-                continue;
-            };
-            let mut words = info.split_whitespace();
-            let yaml = matches!(words.next(), Some("yaml" | "yml"));
-            let fragment = words.any(|word| word == "fragment");
-            let body: Vec<&str> = lines
-                .by_ref()
-                .map(|(_, line)| line)
-                .take_while(|line| !line.starts_with("```"))
-                .collect();
-            let complete = body
-                .iter()
-                .any(|line| line.starts_with("inbounds:") || line.starts_with("outbounds:"));
-            if yaml && (complete || fragment) {
-                let place = format!(
-                    "{}:{}",
-                    path.strip_prefix(root).unwrap().display(),
-                    number + 1
-                );
-                out.push(Example {
-                    place,
-                    yaml: body.join("\n") + "\n",
-                    fragment,
-                });
-            }
+    }
+}
+
+/// The configurations in the page at `path`.
+fn blocks(path: &Path, root: &Path, out: &mut Vec<Example>) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text.lines().enumerate();
+    while let Some((number, line)) = lines.next() {
+        let Some(info) = line.strip_prefix("```") else {
+            continue;
+        };
+        let mut words = info.split_whitespace();
+        let yaml = matches!(words.next(), Some("yaml" | "yml"));
+        let fragment = words.any(|word| word == "fragment");
+        let body: Vec<&str> = lines
+            .by_ref()
+            .map(|(_, line)| line)
+            .take_while(|line| !line.starts_with("```"))
+            .collect();
+        let complete = body
+            .iter()
+            .any(|line| line.starts_with("inbounds:") || line.starts_with("outbounds:"));
+        if yaml && (complete || fragment) {
+            let place = format!(
+                "{}:{}",
+                path.strip_prefix(root).unwrap().display(),
+                number + 1
+            );
+            out.push(Example {
+                place,
+                yaml: body.join("\n") + "\n",
+                fragment,
+            });
         }
     }
 }
@@ -91,7 +96,16 @@ fn every_complete_example_passes_check() {
         );
     }
 
-    for name in ["client.yaml", "server.yaml", "router.yaml"] {
+    for readme in ["README.md", "README.ru.md"] {
+        let before = found.len();
+        blocks(&root.join(readme), &root, &mut found);
+        assert!(
+            found.len() > before,
+            "no quick start configuration in {readme}"
+        );
+    }
+
+    for name in ["socks-client.yaml", "socks-server.yaml", "web-only.yaml"] {
         let place = format!("examples/{name}");
         let yaml = std::fs::read_to_string(root.join(&place)).unwrap();
         found.push(Example {

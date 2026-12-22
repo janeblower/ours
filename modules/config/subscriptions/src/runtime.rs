@@ -7,13 +7,11 @@
 
 use ours_api::lock;
 use std::collections::HashMap;
-use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use ours_api::dial::Dialer;
-use ours_api::{BoxFuture, DialTable, DnsCell, Metadata, Outbound, Stream};
-use ours_config::dial::{DialOptions, Dialers};
+use ours_api::{DialTable, DnsCell};
+use ours_config::dial::Dialers;
 use ours_config::options::CacheFileOptions;
 use ours_json::{Member, Node, Value};
 use ours_tls_options::{OutboundTLSOptions, Tls};
@@ -68,6 +66,24 @@ fn warnings(store: &Store, subscriptions: &[Subscription]) -> Vec<String> {
     warnings
 }
 
+/// What a subscription may be at most, from a provider or a file.
+const MAX_SUBSCRIPTION_BYTES: u64 = 4 << 20;
+
+/// A subscription file, held to what a provider may send.
+fn read_limited(path: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut content = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_SUBSCRIPTION_BYTES + 1)
+        .read_to_end(&mut content)?;
+    match content.len() as u64 > MAX_SUBSCRIPTION_BYTES {
+        true => Err(std::io::Error::other(format!(
+            "larger than {MAX_SUBSCRIPTION_BYTES} bytes"
+        ))),
+        false => Ok(content),
+    }
+}
+
 /// What a subscription holds before anything is downloaded: its file, or what the cache file
 /// saved of its URL.
 #[expect(
@@ -80,7 +96,7 @@ fn initial(subscription: &Subscription, cache: Option<&CacheFileOptions>) -> Hel
         ..Held::default()
     };
     let content = match &subscription.source {
-        Source::File(path) => match std::fs::read(path) {
+        Source::File(path) => match read_limited(path) {
             Ok(content) => content,
             Err(error) => {
                 held.status.error = Some(format!("read {path}: {error}"));
@@ -469,32 +485,6 @@ pub struct Reach {
     pub clock: ours_clock::Clock,
 }
 
-/// A connection made directly, as a rule-set without `via` makes it.
-struct Direct(Arc<dyn Dialer>);
-
-impl Outbound for Direct {
-    fn kind(&self) -> &'static str {
-        "direct"
-    }
-    fn tag(&self) -> &str {
-        "subscription"
-    }
-    fn connect_stream<'a>(&'a self, metadata: &'a Metadata) -> BoxFuture<'a, io::Result<Stream>> {
-        self.0.stream(metadata)
-    }
-    fn connect_packet<'a>(
-        &'a self,
-        _metadata: &'a Metadata,
-    ) -> BoxFuture<'a, io::Result<Box<dyn ours_api::PacketConn>>> {
-        Box::pin(async {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "a download is TCP",
-            ))
-        })
-    }
-}
-
 /// The subscriptions of one instance: what each holds, the downloads that keep them up to date,
 /// and where a change of their servers is said. The unit publishes it in the services of the
 /// instance; another instance in the process has its own.
@@ -719,18 +709,23 @@ async fn follow(
                         None => wake.notified().await,
                     }
                 }
-                match std::fs::read(path)
-                    .map_err(|error| format!("read {path}: {error}"))
-                    .and_then(|content| {
-                        take_in(
-                            &store,
-                            &subscription,
-                            &content,
-                            reach.clock.now(),
-                            None,
-                            |_| {},
-                        )
-                    }) {
+                match tokio::task::spawn_blocking({
+                    let path = path.clone();
+                    move || read_limited(&path)
+                })
+                .await
+                .unwrap_or_else(|error| Err(std::io::Error::other(error)))
+                .map_err(|error| format!("read {path}: {error}"))
+                .and_then(|content| {
+                    take_in(
+                        &store,
+                        &subscription,
+                        &content,
+                        reach.clock.now(),
+                        None,
+                        |_| {},
+                    )
+                }) {
                     Ok(true) => {
                         info!("subscription `{name}`: servers changed");
                         let _ = changed.try_send(());
@@ -784,17 +779,13 @@ pub async fn get(
     if ours_http::Url::parse(url)?.https {
         reach.tls.require_available()?;
     }
-    let outbound: Arc<dyn Outbound> = match &subscription.via {
-        Some(via) => reach
-            .table
-            .get(via)
-            .ok_or_else(|| format!("via: no outbound `{via}`"))?,
-        None => Arc::new(Direct(reach.dialers.dialer(
-            "subscription",
-            DialOptions::default(),
-            reach.dns.clone(),
-        ))),
-    };
+    let outbound = ours_config::dial::download_through(
+        "subscription",
+        subscription.via.as_deref(),
+        &reach.table,
+        reach.dialers.as_ref(),
+        reach.dns.clone(),
+    )?;
     let tls = reach.tls.http(&OutboundTLSOptions::default())?;
     let client = ours_http::Client::new(tls, Vec::new());
     let mut headers: Vec<(&str, &str)> = subscription
@@ -820,7 +811,6 @@ pub async fn get(
     if !last_modified.is_empty() {
         headers.push(("If-Modified-Since", last_modified));
     }
-    const MAX_SUBSCRIPTION_BYTES: u64 = 4 << 20;
     let response = client
         .get_limited(outbound.as_ref(), url, &headers, MAX_SUBSCRIPTION_BYTES)
         .await?;
@@ -906,6 +896,20 @@ async fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_past_the_limit_is_not_read() {
+        let path = std::env::temp_dir().join(format!("ours-sub-limit-{}", std::process::id()));
+        std::fs::write(&path, vec![b'a'; MAX_SUBSCRIPTION_BYTES as usize + 1]).unwrap();
+        let read = read_limited(path.to_str().unwrap());
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            read.is_err(),
+            "{} bytes were read",
+            read.map_or(0, |read| read.len())
+        );
+        assert_eq!(read_limited("/dev/null").unwrap(), b"");
+    }
 
     #[test]
     fn a_device_is_the_same_to_one_subscription_and_another_to_the_next() {

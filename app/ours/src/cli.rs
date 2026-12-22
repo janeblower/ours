@@ -36,6 +36,7 @@ ours generate rand <length> [--base64 | --hex]
 ours generate reality-keypair
 ours generate mldsa65-keypair
 ours generate wg-keypair
+ours generate tls-keypair <server_name> [--months N]
 ours generate password-hash
 
   password-hash reads the password twice without echo at a terminal, otherwise the first line
@@ -166,6 +167,10 @@ impl Flags {
         };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
+            if arg == "--" {
+                flags.positional.extend(args.cloned());
+                break;
+            }
             if !arg.starts_with('-') || arg == "-" {
                 flags.positional.push(arg.clone());
                 continue;

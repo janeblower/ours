@@ -790,7 +790,7 @@ mod tests {
         let hello = [22u8, 3, 1, 0, 10, 1, 0, 0, 6, 3, 3, 0, 0, 0, 0];
         let mut frame = Vec::new();
         Vision::new(uuid).write(&hello, &mut frame);
-        let serving = tokio::spawn(async move {
+        let serving = ours_api::task::spawn(async move {
             far.write_all(&crate::protocol::RESPONSE).await.unwrap();
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             far.write_all(&frame).await.unwrap();

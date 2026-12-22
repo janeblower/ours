@@ -209,6 +209,23 @@ fn list<T: std::fmt::Display>(name: &str, values: &[T], ellipsis: bool) -> Strin
     }
 }
 
+/// Whether `name` is certainly in lower case; beyond ASCII it is not looked into.
+#[cfg(feature = "rule-domain")]
+fn is_lowercase(name: &str) -> bool {
+    name.bytes()
+        .all(|byte| byte.is_ascii() && !byte.is_ascii_uppercase())
+}
+
+/// The name a connection is matched by is in lower case; `Example.com` would never match.
+#[cfg(feature = "rule-domain")]
+fn lowercased(values: &[String]) -> Cow<'_, [String]> {
+    if values.iter().all(|value| is_lowercase(value)) {
+        Cow::Borrowed(values)
+    } else {
+        Cow::Owned(values.iter().map(|value| value.to_lowercase()).collect())
+    }
+}
+
 // Each entry keeps the checked factory API in every build and compiles its matcher only
 // when selected. Route, DNS and binary rule-set compilers all go through these factories.
 macro_rules! condition {
@@ -294,6 +311,7 @@ impl Item {
             if suffixes.iter().any(String::is_empty) {
                 return Err("domain_suffix: empty item is not allowed".to_string());
             }
+            let (domains, suffixes) = (&lowercased(domains)[..], &lowercased(suffixes)[..]);
             let mut description = Vec::new();
             if !domains.is_empty() {
                 description.push(list("domain", domains, true));
@@ -370,6 +388,7 @@ impl Item {
     condition!(
         "rule-domain",
         fn domain_keyword(keywords: &[String]) -> Result<Item, String> {
+            let keywords = &lowercased(keywords)[..];
             let automaton =
                 AhoCorasick::new(keywords).map_err(|error| format!("domain_keyword: {error}"))?;
             Ok(Item {
@@ -970,10 +989,7 @@ fn domain_host<'a>(subject: &Subject<'a>) -> Option<Cow<'a, str>> {
     if host.is_empty() {
         return None;
     }
-    if host
-        .bytes()
-        .all(|byte| byte.is_ascii() && !byte.is_ascii_uppercase())
-    {
+    if is_lowercase(host) {
         Some(Cow::Borrowed(host))
     } else {
         Some(Cow::Owned(host.to_lowercase()))

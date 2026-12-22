@@ -2,7 +2,7 @@
 //! each routed to the destination it had before (`SO_ORIGINAL_DST`).
 
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use ours_api::component::{ComponentId, ComponentKind};
@@ -18,7 +18,7 @@ use ours_config::options::ListenOptions;
 use ours_net_sys::SocketOptions;
 use ours_runtime::listen::{self, Binding, Tasks};
 use tokio::net::TcpListener;
-use tracing::{error, info};
+use tracing::error;
 
 const TYPE: &str = "redirect";
 
@@ -53,10 +53,7 @@ pub fn build(
     if !listen.listener.netns.is_empty() {
         return Err("netns: listening in a namespace is not implemented yet".to_string());
     }
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
+    let address = listen.address()?;
     Ok(Arc::new(RedirectInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),
@@ -79,14 +76,7 @@ impl Inbound for RedirectInbound {
         sockets: &Handover,
     ) -> io::Result<()> {
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
-        if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: tcp server started at {}",
-                self.tag,
-                listener.local_addr()?
-            );
-        }
+        let listener = binding.tcp_server(&format!("inbound/{TYPE}[{}]", self.tag))?;
         binding.keep();
         self.tasks.spawn(accept(
             listener,

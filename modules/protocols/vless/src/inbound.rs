@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use tracing::info;
 use crate::conn::{Conn, VlessStream};
 use crate::packet::{Encoding, PacketStream};
 use crate::protocol::{
-    COMMAND_MUX, COMMAND_TCP, COMMAND_UDP, FLOW_VISION, Request, parse_uuid, read_request,
+    COMMAND_MUX, COMMAND_TCP, COMMAND_UDP, FLOW_VISION, Request, configured_uuid, read_request,
 };
 use crate::vision::Vision;
 use ours_proto::fallback::Fallbacks;
@@ -57,7 +57,7 @@ pub struct VlessInbound {
 }
 
 /// The users by UUID, as a later user with the same UUID taking it over does in sing-vmess.
-fn users_of(options: &VLESSInboundOptions) -> Table {
+fn users_of(options: &VLESSInboundOptions, what: &str) -> Table {
     options
         .users
         .iter()
@@ -70,7 +70,7 @@ fn users_of(options: &VLESSInboundOptions) -> Table {
                 Arc::from(index.to_string())
             };
             (
-                parse_uuid(&user.uuid),
+                configured_uuid(&user.uuid, &format!("{what}: users[{index}]")),
                 Arc::new(User {
                     label,
                     named,
@@ -87,15 +87,6 @@ pub fn build(
     blocks: &ours_api::config::Blocks,
     services: &ours_api::Services,
 ) -> Result<Arc<dyn Inbound>, String> {
-    if options
-        .transport
-        .as_ref()
-        .is_some_and(|transport| !transport.type_name.is_empty())
-    {
-        return Err(
-            "transport: set it in the native configuration's `transport` block".to_string(),
-        );
-    }
     let listen = &options.listen;
     if options
         .multiplex
@@ -127,11 +118,8 @@ pub fn build(
     };
     let transport = ours_transport_api::server(blocks, &setup, ours_transport_api::Caps::STREAM)?;
 
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
-    let users = users_of(options);
+    let address = listen.address()?;
+    let users = users_of(options, &format!("inbound/vless[{tag}]"));
     if transport.is_some()
         && (options.decryption.is_empty() || options.decryption == "none")
         && options.users.iter().any(|u| !u.flow.is_empty())
@@ -151,12 +139,10 @@ pub fn build(
         tls
     });
     let tls = match &tls_options {
-        Some(tls) => Some(ours_tls_options::Tls::of(services)?.server(tls)?),
+        Some(tls) => Some(ours_tls_options::Tls::of(services)?.server(services, tls)?),
         None => None,
     };
-    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0);
+    let udp_timeout = listen.udp_timeout();
     let listen_at = SocketAddr::new(address, listen.listen_port);
     let exposed = tls_block
         .is_some_and(|tls| ours_proto::decoy::exposed(listen_at, tls, fallbacks.is_some()));
@@ -282,7 +268,10 @@ impl Inbound for VlessInbound {
             tracing::error!("vlessenc reload: {error}");
             return;
         }
-        self.users.replace(users_of(options));
+        self.users.replace(users_of(
+            options,
+            &format!("inbound/vless[{}]", self.front.tag),
+        ));
     }
 
     fn close(&self) -> BoxFuture<'static, ()> {
@@ -370,7 +359,7 @@ async fn serve_protocol(mut conn: Conn, peer: Peer, shared: Arc<Shared>) -> io::
                 .fallback(&*shared.dispatcher, peer, target, first, |prefix| {
                     Stream::Boxed(Box::new(ours_api::stream::Prefixed::new(
                         prefix,
-                        Box::new(conn.into_stream()),
+                        conn.into_stream(),
                     )))
                 });
             return Ok(());
@@ -557,7 +546,9 @@ async fn read_head<'a>(
     let read = listen::handshake(read_request_from(conn, &mut data, &users)).await;
     let (request, read) = read.map_err(|error| (error, data))?;
     listen::handshake_done();
-    authorize(conn, request, read, shared).map_err(|error| (error, Vec::new()))
+    let head = authorize(conn, request, read, shared).map_err(|error| (error, Vec::new()))?;
+    listen::authenticated();
+    Ok(head)
 }
 
 /// The user a request names and whether it goes through Vision.

@@ -9,7 +9,7 @@ What verifies the correctness of ours, where it lives and how to run it. Details
 |---|---|---|
 | Shared runner: log in `/tmp`, short summary | `tests/run.py` | [runner](testing/runner.md) |
 | Rust unit and integration tests | `src/`, `tests/` of every crate | [workspace](testing/workspace.md) |
-| Clippy, layers, feature sets, MIPS build (by hand) | `tests/layers.py`, `tests/features.py` | [workspace](testing/workspace.md) |
+| Clippy, layers, feature sets, MIPS build (MIPS by hand) | `tests/layers.py`, `tests/features.py` | [workspace](testing/workspace.md) |
 | End-to-end scenarios in Docker against the reference | `tests/e2e/` | [e2e](testing/e2e.md) |
 | On-the-wire compatibility with sing-box | `tests/interop/` | [interop](testing/interop.md) |
 | Admin API and dashboard (Python and browser) | `tests/dashboard/` | [dashboard](testing/dashboard.md) |
@@ -20,7 +20,7 @@ What verifies the correctness of ours, where it lives and how to run it. Details
 
 ## Environment
 
-- The toolchain is pinned in `rust-toolchain.toml` (1.100.0, Clippy, rustfmt, the
+- The toolchain is pinned in `rust-toolchain.toml` (1.100.1, Clippy, rustfmt, the
   `x86_64-unknown-linux-musl` target for E2E). The [MIPS check](testing/workspace.md#the-mips-build) is run by hand and requires nightly.
 - `CARGO_TARGET_DIR` is optional: without it the build goes to `target/` in the repository root. If
   several working trees share one build directory, export it before any build: it
@@ -73,18 +73,34 @@ decide whether it is compatible with the GPL and to add it to `allow`; the licen
 
 `.github/workflows/ci.yml` runs on pushes to `master`, on `v*` release tags, on pull requests and manually
 (`workflow_dispatch`). It checks formatting, builds the workspace, runs `cargo test --workspace`, Clippy,
-`tests/layers.py`, `tests/tracked.py`, the Python tests in `tests/` and the dashboard tests, builds a static musl
+`tests/layers.py`, `tests/tracked.py`, the Python tests in `tests/` and the dashboard tests, each feature of
+the crates (`tests/features.py --crates`) and, except on a pull request, the binary's feature sets
+(`tests/features.py`), builds a static musl
 binary, checks the build with the oldest supported Rust version (`rust-version`) and the aarch64 cross build,
 runs the tests on big-endian 32-bit PowerPC under qemu,
-checks dependencies against `deny.toml`, fuzzes and runs E2E on `ours` and `sing-box`.
+checks dependencies against `deny.toml`, fuzzes, runs the netns scenarios (`tests/e2e/netns/*.sh`) and the
+netns tests in a user namespace, the browser tests of the dashboard and E2E on `ours` and `sing-box`. A release
+tag also runs `tests/interop` against sing-box and Xray.
 
 A pull request or a push to `master` does not fuzz: a short run finds next to nothing that a campaign of
 hours did not. It runs each target of the fuzz crates whose code or workspace dependencies the change touches
 (`tests/fuzz_affected.py`) once over its saved inputs, the past failures (`fuzz/regressions/`) and the
 campaigns' minimized corpora (`fuzz/seeds/`), which also keeps the targets building. A change to
-`Cargo.lock`, the root `Cargo.toml`, the toolchain or CI, and a manual run, take every fuzz crate. A release
-tag replays every target and then fuzzes each for 60 seconds, starting from the corpus the previous release
-left (the `fuzz-corpus` artifact of a release tag run, kept 90 days; its regular files only) and leaving
-its own. Finding bugs is the campaigns' job. The
-nightly is pinned in `ci.yml` (`FUZZ_TOOLCHAIN`) so that the cache of sanitized third-party dependencies,
-saved by `master` runs that built every fuzz crate, stays valid.
+`Cargo.lock`, the root `Cargo.toml`, the toolchain, CI or the fuzz scripts, and a manual run, take every
+fuzz crate. Finding bugs is the campaigns' job: `.github/workflows/fuzz.yml` fuzzes every target for ten
+minutes each week, in six shards, starting from the corpus the previous runs left (the `fuzz-corpus-*`
+artifacts, kept 30 days; `tests/fuzz_corpus.sh` takes the newest one of each fuzz crate, regular
+files only). A release tag replays every target and then fuzzes each for 60 seconds from the last campaign's corpus. The nightly is pinned
+(`FUZZ_TOOLCHAIN`) so that the cache of sanitized third-party dependencies, saved once per `Cargo.lock` by a
+`master` run that built every fuzz crate, stays valid.
+
+`binary size` (`tests/size.py`) runs on pull requests and by hand. It builds the full and the router profile
+and fails when one is larger than `tests/size.toml` by more than 3 % (full) or 2 % (router), 16 KiB at least;
+a shrink is only reported. The check is not required and does not block a merge: explain the growth in the
+description of the pull request and update the snapshot with `python3 tests/size.py --update` or from the
+job's summary, which has the table, the new contents of the file and the size by crate.
+
+`dependencies (cargo deny)` checks advisories on pushes, tags and pull requests that change `Cargo.lock`;
+`deny.yml` checks them weekly, along with a build on the newest stable Rust. While `rust-version` is the pinned
+toolchain, the `oldest supported Rust` job builds nothing. The `e2e` label added to a pull request later runs
+`e2e.yml` alone.

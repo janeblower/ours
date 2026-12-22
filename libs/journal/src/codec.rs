@@ -1,5 +1,7 @@
 //! Fields of a record: fixed-width little-endian numbers and length-prefixed bytes.
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 #[derive(Default)]
 pub struct Encoder(Vec<u8>);
 
@@ -36,6 +38,15 @@ impl Encoder {
     pub fn i64(&mut self, value: i64) -> &mut Encoder {
         self.0.extend_from_slice(&value.to_le_bytes());
         self
+    }
+
+    /// Whole seconds since the Unix epoch, none for a time before it.
+    pub fn time(&mut self, value: SystemTime) -> &mut Encoder {
+        self.i64(
+            value
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs() as i64),
+        )
     }
 
     pub fn bytes(&mut self, value: &[u8]) -> &mut Encoder {
@@ -88,6 +99,11 @@ impl<'a> Decoder<'a> {
 
     pub fn i64(&mut self) -> Option<i64> {
         self.take().map(i64::from_le_bytes)
+    }
+
+    pub fn time(&mut self) -> Option<SystemTime> {
+        let seconds = u64::try_from(self.i64()?).ok()?;
+        Some(UNIX_EPOCH + Duration::from_secs(seconds))
     }
 
     pub fn bytes(&mut self) -> Option<&'a [u8]> {

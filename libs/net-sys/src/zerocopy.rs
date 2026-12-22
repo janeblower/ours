@@ -1,11 +1,12 @@
 //! Owned TCP/UDP zerocopy writes. The completion collector, not the sending task, owns buffers
 //! until Linux releases them. Shared UDP sockets share one ID sequence via SO_COOKIE.
-use crate::cmsg;
 use crate::lock;
+use ours_sys::cmsg;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::{self, IoSlice},
     net::SocketAddr,
+    ops::Range,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     sync::{
         Arc, Mutex, OnceLock, Weak,
@@ -34,17 +35,29 @@ pub trait Owned: Send + Sync + 'static {
     /// Fills `out` with the data to send, in order; how many slices it filled.
     fn slices<'a>(&'a self, out: &mut [IoSlice<'a>]) -> usize;
 }
-/// A shared buffer from `offset` on.
-struct Tail<B>(Arc<B>, usize);
-impl<B: AsRef<[u8]> + Send + Sync + 'static> Owned for Tail<B> {
+/// A whole shared buffer.
+impl<B: AsRef<[u8]> + Send + Sync + 'static> Owned for Arc<B> {
     fn slices<'a>(&'a self, out: &mut [IoSlice<'a>]) -> usize {
-        match (out.first_mut(), (*self.0).as_ref().get(self.1..)) {
-            (Some(slot), Some(bytes)) => {
-                *slot = IoSlice::new(bytes);
+        match out.first_mut() {
+            Some(slot) => {
+                *slot = IoSlice::new((**self).as_ref());
                 1
             }
-            _ => 0,
+            None => 0,
         }
+    }
+}
+/// Ranges of a shared buffer, in order.
+pub struct Ranges<B>(pub Arc<B>, pub Vec<Range<usize>>);
+impl<B: AsRef<[u8]> + Send + Sync + 'static> Owned for Ranges<B> {
+    fn slices<'a>(&'a self, out: &mut [IoSlice<'a>]) -> usize {
+        let bytes = (*self.0).as_ref();
+        let mut count = 0;
+        for (slot, range) in out.iter_mut().zip(&self.1) {
+            *slot = IoSlice::new(&bytes[range.clone()]);
+            count += 1;
+        }
+        count
     }
 }
 struct Reservation(usize);
@@ -116,6 +129,9 @@ fn parse_env(value: Option<&std::ffi::OsStr>) -> Env {
     }
 }
 static ENV: OnceLock<Env> = OnceLock::new();
+/// `OURS_UDP_ZEROCOPY=0` keeps UDP sends copying.
+static UDP_OFF: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("OURS_UDP_ZEROCOPY").is_some_and(|v| v == "0"));
 fn env() -> Env {
     *ENV.get_or_init(|| parse_env(std::env::var_os("OURS_ZEROCOPY").as_deref()))
 }
@@ -181,8 +197,8 @@ struct Entry {
 struct State {
     socket: OwnedFd,
     cookie: u64,
-    /// A TCP socket has one writer, which keeps one `Cache` for as long as it writes: no later
-    /// flow takes over its ID sequence, so its identity goes with the state.
+    /// A TCP socket's identity is retired with its state: kept for a later writer of the same
+    /// socket, which goes on from the kernel's count, until new sockets need the room.
     stream: bool,
     pending: BTreeMap<u32, Pending>,
     identity: Arc<Identity>,
@@ -193,12 +209,27 @@ impl Drop for State {
     fn drop(&mut self) {
         if self.stream {
             let mut registry = registry();
-            if registry
-                .get(&self.cookie)
-                .is_some_and(|entry| entry.state.strong_count() == 0)
-            {
-                registry.remove(&self.cookie);
+            let mut retired = lock(retired());
+            retired.push_back(self.cookie);
+            if retired.len() > MAX_IDENTITIES {
+                forget_retired(&mut registry, &mut retired, 1);
             }
+        }
+    }
+}
+/// The cookies of TCP sockets whose state is gone, oldest first.
+fn retired() -> &'static Mutex<VecDeque<u64>> {
+    static RETIRED: OnceLock<Mutex<VecDeque<u64>>> = OnceLock::new();
+    RETIRED.get_or_init(Default::default)
+}
+/// Drops the identities of the `count` oldest retired sockets that no sender took up again.
+fn forget_retired(registry: &mut HashMap<u64, Entry>, retired: &mut VecDeque<u64>, count: usize) {
+    for cookie in retired.drain(..count.min(retired.len())) {
+        if registry
+            .get(&cookie)
+            .is_some_and(|entry| entry.state.strong_count() == 0)
+        {
+            registry.remove(&cookie);
         }
     }
 }
@@ -324,10 +355,22 @@ fn state(socket: &impl AsFd) -> io::Result<Shared> {
     // counter belongs to the socket, which may outlive a flow (e.g. Shadowsocks replies).
     // Never evict an identity and restart its ID sequence on a still-live socket.
     if !registry.contains_key(&cookie) && registry.len() >= MAX_IDENTITIES {
-        forget_closed(&mut registry);
+        let mut retired = lock(retired());
+        while registry.len() >= MAX_IDENTITIES && !retired.is_empty() {
+            forget_retired(&mut registry, &mut retired, 1);
+        }
+        drop(retired);
+        if registry.len() >= MAX_IDENTITIES {
+            forget_closed(&mut registry);
+        }
     }
     let identity = match registry.get(&cookie) {
         Some(entry) => Arc::clone(&entry.identity),
+        // A socket that sent with zerocopy under an identity since forgotten has a count of
+        // sends the kernel goes on from: completions numbered from 0 would never match.
+        None if crate::int(socket, libc::SOL_SOCKET, libc::SO_ZEROCOPY)? != 0 => {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         None if registry.len() < MAX_IDENTITIES => Arc::new(Identity {
             next: AtomicU32::new(0),
             enabled: AtomicBool::new(true),
@@ -413,32 +456,18 @@ pub fn stats(cookie: u64) -> Option<Stats> {
 }
 #[derive(Default)]
 pub struct Cache {
-    attempted: bool,
-    state: Option<Shared>,
+    /// The socket's state once probed: `Some(None)` where zerocopy was refused.
+    state: Option<Option<Shared>>,
 }
 impl Cache {
-    pub fn stats(&self) -> Stats {
-        self.state.as_ref().map_or(Stats::default(), |shared| {
-            let mut state = lock(shared);
-            state.drain();
-            Stats {
-                pending: state.pending.len(),
-                ..state.stats
-            }
-        })
-    }
     /// Probes the socket once. A known copying route stays disabled.
     pub fn prepare(&mut self, socket: &impl AsFd) -> bool {
-        if !enabled() {
-            return false;
-        }
-        if !self.attempted {
-            self.attempted = true;
-            self.state = state(socket).ok();
-        }
-        self.state
-            .as_ref()
-            .is_some_and(|state| lock(state).identity.enabled.load(Ordering::Relaxed))
+        enabled()
+            && self
+                .state
+                .get_or_insert_with(|| state(socket).ok())
+                .as_ref()
+                .is_some_and(|state| lock(state).identity.enabled.load(Ordering::Relaxed))
     }
     /// On success data belongs to completion tracking. On error ownership is restored for
     /// the ordinary copying fallback, with exactly the same datagram bytes and boundaries.
@@ -449,7 +478,7 @@ impl Cache {
         destination: SocketAddr,
         segment_size: u16,
     ) -> io::Result<()> {
-        if std::env::var_os("OURS_UDP_ZEROCOPY").is_some_and(|v| v == "0") {
+        if *UDP_OFF {
             return Err(io::ErrorKind::Unsupported.into());
         }
         let owner = Arc::new(
@@ -458,7 +487,7 @@ impl Cache {
         );
         match self.send_owned(
             socket,
-            Box::new(Tail(Arc::clone(&owner), 0)),
+            Box::new(Arc::clone(&owner)),
             Some(destination),
             Some(segment_size),
         ) {
@@ -469,23 +498,33 @@ impl Cache {
             }
         }
     }
-    /// The immutable owner remains pinned across partial TCP writes and task cancellation.
-    pub fn send_tcp<B: AsRef<[u8]> + Send + Sync + 'static>(
-        &mut self,
-        socket: &TcpStream,
-        owner: Arc<B>,
-        offset: usize,
-    ) -> io::Result<usize> {
-        if offset > (*owner).as_ref().len() {
-            return Err(io::Error::other("zerocopy offset exceeds owner"));
-        }
-        self.send_owned(socket, Box::new(Tail(owner, offset)), None, None)
-    }
-    /// [`Cache::send_tcp`] for data in several slices, sent as one `sendmsg`. Fails with
-    /// `Unsupported`, sending nothing, below [`MIN_WRITE`] bytes or while the socket has as many
-    /// sends in flight as it may: the caller sends the same bytes by copying then.
+    /// Sends what `owner` holds as one `sendmsg`; the owner stays pinned across partial writes
+    /// and task cancellation. Fails with `Unsupported`, sending nothing, below [`MIN_WRITE`]
+    /// bytes or while the socket has as many sends in flight as it may: the caller sends the
+    /// same bytes by copying then.
     pub fn send_tcp_owned(&mut self, socket: &TcpStream, owner: impl Owned) -> io::Result<usize> {
         self.send_owned(socket, Box::new(owner), None, None)
+    }
+    /// Sends `iov` by MSG_ZEROCOPY, leaving the kernel the same bytes in what `owner` makes,
+    /// or by `writev` where zerocopy does not take them.
+    pub fn send_or_writev<O: Owned>(
+        &mut self,
+        socket: &TcpStream,
+        iov: &[IoSlice<'_>],
+        owner: impl FnOnce() -> O,
+    ) -> io::Result<usize> {
+        let held: usize = iov.iter().map(|slice| slice.len()).sum();
+        if held >= MIN_WRITE && self.prepare(socket) {
+            match self.send_tcp_owned(socket, owner()) {
+                Err(error)
+                    if !matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                result => return result,
+            }
+        }
+        writev(socket.as_fd(), iov)
     }
     fn send_owned(
         &mut self,
@@ -502,7 +541,11 @@ impl Cache {
             return Err(io::ErrorKind::Unsupported.into());
         }
         let collector = collector()?;
-        let shared = self.state.as_ref().ok_or(io::ErrorKind::Unsupported)?;
+        let shared = self
+            .state
+            .as_ref()
+            .and_then(Option::as_ref)
+            .ok_or(io::ErrorKind::Unsupported)?;
         let mut state = lock(shared);
         state.drain();
         let limit = if state.stream && all() {
@@ -676,12 +719,18 @@ impl Writable {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Cache, Entry, Env, Extent, Identity, MAX_IDENTITIES, cookie, parse_env, registry};
+    use super::{
+        Cache, Entry, Env, Extent, Identity, MAX_IDENTITIES, cookie, lock, parse_env, registry,
+    };
     use std::ffi::OsStr;
-    use std::sync::{Arc, Weak, atomic::AtomicBool, atomic::AtomicU32};
+    use std::sync::{Arc, Mutex, Weak, atomic::AtomicBool, atomic::AtomicU32, atomic::Ordering};
+
+    /// A full registry gives up the identities other tests rely on.
+    static REGISTRY_USER: Mutex<()> = Mutex::new(());
 
     #[test]
     fn identities_of_closed_sockets_give_way_to_new_ones() {
+        let _alone = lock(&REGISTRY_USER);
         let open = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         if !Cache::default().prepare(&open) {
             eprintln!("MSG_ZEROCOPY unavailable");
@@ -715,6 +764,38 @@ mod tests {
         assert!(
             !registry.contains_key(&u64::MAX),
             "a closed socket kept its identity"
+        );
+    }
+
+    /// A TCP socket's second writer goes on from its first one's send IDs, and one whose
+    /// identity was given up copies rather than start them over.
+    #[test]
+    fn a_stream_keeps_its_send_ids_for_its_next_writer() {
+        let _alone = lock(&REGISTRY_USER);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _peer = listener.accept().unwrap();
+        let mut first = Cache::default();
+        if !first.prepare(&stream) {
+            eprintln!("MSG_ZEROCOPY unavailable");
+            return;
+        }
+        let identity = Arc::clone(&lock(first.state.clone().flatten().as_ref().unwrap()).identity);
+        identity.next.store(7, Ordering::Relaxed);
+        drop(first);
+        let mut second = Cache::default();
+        assert!(second.prepare(&stream), "the next writer was refused");
+        let taken = Arc::clone(&lock(second.state.clone().flatten().as_ref().unwrap()).identity);
+        assert!(
+            Arc::ptr_eq(&identity, &taken),
+            "the next writer started over"
+        );
+        drop(second);
+        let key = cookie(&stream).unwrap();
+        registry().remove(&key);
+        assert!(
+            !Cache::default().prepare(&stream),
+            "a writer started the socket's send IDs over"
         );
     }
 

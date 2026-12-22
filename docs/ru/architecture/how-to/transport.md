@@ -59,7 +59,7 @@
            ours_api::Provide::Block { block: "transport", key: "ws",
                decode: |node| ours_transport_api::variant::decode(node, &KIND) },
            ours_api::Provide::Schema { name: "transport.ws", schema: |_|
-               ours_config::schema::block(ours_config::schema::fields_of::<V2RayWebsocketOptions>(&[])) },
+               ours_config::schema::block(ours_config::schema::fields_of::<options::Config>(&[])) },
        ],
    };
    ```

@@ -68,9 +68,9 @@ impl Fields {
         self.get_str(":status")?.parse().ok()
     }
 
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+    pub(crate) fn encode(&self, encoder: &mut hpack::Encoder, out: &mut Vec<u8>) {
         for (name, value) in self.iter() {
-            hpack::encode(name, value, out);
+            encoder.encode(name, value, out);
         }
     }
 }

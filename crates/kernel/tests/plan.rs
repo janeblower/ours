@@ -1,6 +1,6 @@
 //! Reload plans for typical configuration edits.
 
-mod common;
+use crate::common;
 
 use ours_kernel::PlanBetween;
 use std::collections::BTreeSet;

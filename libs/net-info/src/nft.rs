@@ -331,6 +331,39 @@ impl Element {
     }
 }
 
+/// The elements of a plain interval set of addresses or of 4-byte big-endian numbers: each
+/// range's start, and the value after its end flagged as an end unless it runs to the last.
+pub fn intervals(mut ranges: Vec<(u128, u128)>, width: usize) -> Vec<Element> {
+    ranges.sort();
+    let mut merged: Vec<(u128, u128)> = Vec::new();
+    for (first, last) in ranges {
+        match merged.last_mut() {
+            Some(previous) if previous.1.checked_add(1).is_none_or(|next| next >= first) => {
+                previous.1 = previous.1.max(last)
+            }
+            _ => merged.push((first, last)),
+        }
+    }
+    let max = if width == 16 {
+        u128::MAX
+    } else {
+        (1u128 << (width * 8)) - 1
+    };
+    let bytes = |value: u128| value.to_be_bytes()[16 - width..].to_vec();
+    let mut elements = Vec::new();
+    for (first, last) in merged {
+        elements.push(Element::key(bytes(first)));
+        if last < max {
+            elements.push(Element {
+                key: bytes(last + 1),
+                end: None,
+                interval_end: true,
+            });
+        }
+    }
+    elements
+}
+
 /// Messages to send as one batch.
 #[derive(Clone, Debug, Default)]
 pub struct Batch {

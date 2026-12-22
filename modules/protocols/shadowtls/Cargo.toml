@@ -20,6 +20,7 @@ rand_core.workspace = true
 getrandom.workspace = true
 ours-json.workspace = true
 ours-api.workspace = true
+ours-atomic64.workspace = true
 ours-net-sys.workspace = true
 ours-tls-options.workspace = true
 sha1.workspace = true
@@ -29,7 +30,7 @@ tracing = { workspace = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
 ours-testkit.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true

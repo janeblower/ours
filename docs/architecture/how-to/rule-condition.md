@@ -73,5 +73,5 @@ dependencies (here — `ours-net-info` and `regex`) or has to be turned off sepa
 
 `modules/routing/rule-process/tests/rules.rs`: the conditions are checked through the real router
 without the kernel — `ours_route_api::rules::Detached(&[&MODULE])` gives a scope in which a rule finds the
-module's conditions, the rules are compiled by `ours_mod_router::compile_with` and walked by `ours_route_api::walk::walk`.
+module's conditions, the rules are compiled by `ours_mod_router::compile` and walked by `ours_route_api::walk::walk`.
 `ours-mod-router` with the needed features — in `[dev-dependencies]`.

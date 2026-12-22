@@ -1,13 +1,21 @@
 # Release binaries: static musl for x86_64 and aarch64, each plain and packed with UPX, built
 # from build.toml. A `v*` tag of a master commit makes a draft release to publish by hand, once
 # the tag's CI has passed; a manual run (how a fork builds its own feature set) publishes a
-# prerelease tagged build-<run number>.
+# prerelease tagged build-<run number>; a pull request that changes the build only builds.
 
 name: Release
 
 on:
   push:
     tags: ['v*']
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - dist/build.py
+      - dist/third-party-licenses.py
+      - build.toml
+      - Cargo.lock
+      - tests/release_smoke.sh
   workflow_dispatch:
 
 permissions:
@@ -37,6 +45,10 @@ jobs:
       CFLAGS_aarch64_unknown_linux_musl: -mno-outline-atomics
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The build date of `ours version` is the commit's, so a rebuild of the tag gives the same bytes.
+      - run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - run: sudo apt-get update && sudo apt-get install -y musl-tools upx-ucl
       - run: rustup toolchain install && rustup target add "$TARGET"
       - run: python3 dist/build.py --profile dist --target "$TARGET"
@@ -55,18 +67,22 @@ jobs:
 
   release:
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     # The tag's CI fuzzes every target and takes about two hours.
     timeout-minutes: 300
     permissions:
       contents: write
       actions: read
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       # A draft is one click from being the latest release that dist/install.sh hands out.
       - name: Wait for the CI of the tag
         if: github.ref_type == 'tag'
@@ -93,7 +109,11 @@ jobs:
         with:
           path: out
           merge-multiple: true
-      - run: cp LICENSE build.toml out/ && (cd out && sha256sum ours-* > SHA256SUMS)
+      # The service files go with the binary they were written for: install.sh takes them from here.
+      - run: cp LICENSE build.toml dist/systemd/ours.service dist/openwrt/ours.init out/ && (cd out && sha256sum ours-* ours.service ours.init > SHA256SUMS)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/ours-*
       - if: github.ref_type == 'tag'
         run: gh release create "$TAG" --draft --verify-tag --generate-notes out/*
       - if: github.ref_type != 'tag'

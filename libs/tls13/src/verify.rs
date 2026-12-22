@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use base64::Engine;
 use ring::digest;
 use rustls::DigitallySignedStruct;
 use rustls::DistinguishedName;
@@ -267,7 +268,7 @@ fn check_pins(pins: &[Vec<u8>], end_entity: &CertificateDer<'_>) -> Result<(), r
     }
     Err(rustls::Error::General(format!(
         "unrecognized remote public key: {}",
-        base64(hash.as_ref())
+        base64::engine::general_purpose::STANDARD.encode(hash.as_ref())
     )))
 }
 
@@ -275,41 +276,6 @@ fn check_pins(pins: &[Vec<u8>], end_entity: &CertificateDer<'_>) -> Result<(), r
 pub fn supported_in_tls13(scheme: u16) -> bool {
     let [hash, signature] = scheme.to_be_bytes();
     !matches!(hash, 0..=3) && !matches!(signature, 0..=2)
-}
-
-fn base64(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut text = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let bytes = [
-            chunk[0],
-            chunk.get(1).copied().unwrap_or(0),
-            chunk.get(2).copied().unwrap_or(0),
-        ];
-        let triple = u32::from_be_bytes([0, bytes[0], bytes[1], bytes[2]]);
-        for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            if index <= chunk.len() {
-                text.push(ALPHABET[((triple >> shift) & 63) as usize] as char);
-            } else {
-                text.push('=');
-            }
-        }
-    }
-    text
-}
-
-#[cfg(test)]
-mod tests {
-    use super::base64;
-
-    #[test]
-    fn base64_pads() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foob"), "Zm9vYg==");
-    }
 }
 
 /// What `error` says in words, where rustls prints its enums: the certificate checks and the

@@ -1,7 +1,7 @@
 //! Building and starting an instance: which outbound is the default, and what fails before anything
 //! opens.
 
-mod common;
+use crate::common;
 
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -96,6 +96,7 @@ are equivalent.
 | Duration | A string with a unit: `300ms`, `30s`, `5m`, `1h30m`, `1d`. Units `ns`, `us`, `ms`, `s`, `m`, `h`, `d`. Negative durations are invalid. The unit is required: `timeout: 30` is an error (only `adblock` also takes a number of seconds) |
 | Address | One `host:port` string: `de.example.com:443`, `[2001:db8::1]:443`, `127.0.0.1:1080`. There are no `server` + `server_port` and `listen` + `listen_port` pairs |
 | List | A YAML list. For protocol fields and rule conditions a single value can be written without brackets: `port: 443` instead of `port: [443]`; a group's `members` is a list or a single `match:` element |
+| From the environment | A value that is exactly `${NAME}` is the environment variable `NAME`, so secrets can stay out of the file: `password: ${SS_PASSWORD}`. A variable that is not set is an error. The value is always a string, so a field that takes a number (a port) cannot come from the environment, and a literal `${NAME}` cannot be written. Only the configuration file; servers of subscriptions are taken as written. The dashboard and the Admin API take only the variables the running configuration already takes, so they cannot read the rest of the environment |
 
 ## Entities by name
 
@@ -206,8 +207,10 @@ subscription servers: their membership changes, so there it is a warning.
 ours check -c config.yaml
 ```
 
-Ready-made configurations are in [examples](../../../examples/): `client.yaml`, `server.yaml`,
-`router.yaml`. Check one with `ours check examples/client.yaml`.
+Small configurations to start from are in [examples](../../../examples/): `socks-server.yaml`
+(a SOCKS server on loopback), `socks-client.yaml` (a local proxy through it) and `web-only.yaml`
+(a local proxy that lets only web ports out). Check one with `ours check examples/socks-client.yaml`.
+Complete setups are in [Examples](../examples/README.md): a server, a router, a desktop.
 
 For an editor there is a JSON Schema: `ours schema schema.json` (see
 [Command line](../cli.md#schema)).

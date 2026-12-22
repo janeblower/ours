@@ -63,4 +63,5 @@
 | Разбор `subscription-userinfo` | **есть**: показывается в дашборде | `runtime.rs` (`userinfo`) | — |
 | `profile-update-interval`, `profile-title` и прочие заголовки панелей | **нет** | `runtime.rs` | не доделано: `profile-update-interval` может задавать `update` по умолчанию |
 | Загрузка через `http_clients` | **нет**: свой клиент, только `via` и `headers` | `runtime.rs` (`get`) | редко нужно |
+| `headers` при перенаправлении | **иначе**: перенаправление на другой хост (поддомен — тот же) или с `https` на `http` несёт только `User-Agent`; клиент Go, а с ним sing-box, снимает лишь `Authorization` и cookie, и идентификатор устройства и токен в другом заголовке уходят новому хосту | `crates/http/src/lib.rs` (`moved_away`) | — |
 | `check --fetch` печатает имена до `rename` и фильтров | **иначе** | `app/ours/src/subscriptions.rs` (`check_fetch`) | не доделано: показывать и итоговые имена |

@@ -31,9 +31,13 @@ impl fmt::Display for HeadError {
         match self {
             HeadError::Closed => f.write_str("connection closed before the request head"),
             HeadError::TooLarge => f.write_str("request header too large"),
-            HeadError::BadVersion(version) => write!(f, "unsupported protocol version {version}"),
+            HeadError::BadVersion(version) => {
+                write!(f, "unsupported protocol version {}", version.escape_debug())
+            }
             HeadError::BadRequestLine(line) => write!(f, "malformed HTTP request {line:?}"),
-            HeadError::BadHeader(line) => write!(f, "malformed MIME header line: {line}"),
+            HeadError::BadHeader(line) => {
+                write!(f, "malformed MIME header line: {}", line.escape_debug())
+            }
             HeadError::Invalid(message) => f.write_str(message),
         }
     }
@@ -66,36 +70,38 @@ pub struct Request {
     pub target: String,
     pub major: u8,
     pub minor: u8,
-    /// Header fields in arrival order, names as sent.
-    pub headers: Vec<(String, String)>,
+    /// Header fields in arrival order, names as sent; a value is bytes, in any encoding.
+    pub headers: Vec<(String, Vec<u8>)>,
     /// `Host`, which for `CONNECT` names where the tunnel goes.
     pub host: String,
 }
 
 impl Request {
     /// The first value of a header, named in any case.
-    pub fn header(&self, name: &str) -> Option<&str> {
+    pub fn header(&self, name: &str) -> Option<&[u8]> {
         self.headers
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+            .map(|(_, value)| value.as_slice())
     }
 
     /// Every value of a header, in order.
-    pub fn header_all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    pub fn header_all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a [u8]> + 'a {
         self.headers
             .iter()
             .filter(move |(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+            .map(|(_, value)| value.as_slice())
     }
 
     /// Whether any value of `name` names `token` in its comma-separated list, as
     /// `httpguts.HeaderValuesContainsToken` does.
     pub fn has_token(&self, name: &str, token: &str) -> bool {
         self.header_all(name).any(|value| {
-            value
-                .split(',')
-                .any(|candidate| candidate.trim().eq_ignore_ascii_case(token))
+            value.split(|&byte| byte == b',').any(|candidate| {
+                candidate
+                    .trim_ascii()
+                    .eq_ignore_ascii_case(token.as_bytes())
+            })
         })
     }
 
@@ -104,9 +110,16 @@ impl Request {
         self.has_token("connection", "close") || self.has_token("proxy-connection", "close")
     }
 
-    /// Whether the client asked for the connection to stay open after this request.
+    /// Whether the connection stays open after this request: the client asked for it, and the
+    /// body has no other framing that a front end could have gone by (RFC 9112, section 6.1).
     pub fn keep_alive(&self) -> bool {
-        if self.major == 1 && self.minor == 0 {
+        let http10 = self.major == 1 && self.minor == 0;
+        if self.header("transfer-encoding").is_some()
+            && (http10 || self.header("content-length").is_some())
+        {
+            return false;
+        }
+        if http10 {
             return self.has_token("connection", "keep-alive")
                 || self.has_token("proxy-connection", "keep-alive");
         }
@@ -158,7 +171,7 @@ pub fn parse(buffer: &[u8], from: usize) -> Read<Request> {
         Some(version) => version,
         None => return Read::fail(HeadError::BadVersion(version.to_string())),
     };
-    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut headers: Vec<(String, Vec<u8>)> = Vec::new();
     let mut host = String::new();
     let mut end = next;
     loop {
@@ -190,7 +203,15 @@ pub fn parse(buffer: &[u8], from: usize) -> Read<Request> {
                 String::from_utf8_lossy(line).into_owned(),
             ));
         }
-        let value = trim(line[colon + 1..].trim_ascii_end());
+        let value = trim(&line[colon + 1..]);
+        if value
+            .iter()
+            .any(|&byte| byte.is_ascii_control() && byte != b'\t')
+        {
+            return Read::fail(HeadError::BadHeader(
+                String::from_utf8_lossy(line).into_owned(),
+            ));
+        }
         let name = match std::str::from_utf8(name) {
             Ok(name) => name.to_string(),
             Err(_) => {
@@ -199,17 +220,9 @@ pub fn parse(buffer: &[u8], from: usize) -> Read<Request> {
                 ));
             }
         };
-        let value = match std::str::from_utf8(value) {
-            Ok(value) => value.to_string(),
-            Err(_) => {
-                return Read::fail(HeadError::BadHeader(
-                    String::from_utf8_lossy(line).into_owned(),
-                ));
-            }
-        };
         if name.eq_ignore_ascii_case("host") {
             if host.is_empty() {
-                host = value.clone();
+                host = String::from_utf8_lossy(value).into_owned();
             }
             // A second `Host` is a request smuggling vector; Go's server refuses it, and the
             // inbound does too because routing would otherwise follow whichever came first.
@@ -221,7 +234,7 @@ pub fn parse(buffer: &[u8], from: usize) -> Read<Request> {
                 return Read::fail(HeadError::Invalid("duplicate Host header".to_string()));
             }
         }
-        headers.push((name, value));
+        headers.push((name, value.to_vec()));
     }
     let request = Request {
         method,
@@ -260,19 +273,31 @@ fn line_too_long<T>(buffer: &[u8], from: usize) -> Read<T> {
 }
 
 fn parse_request_line(line: &[u8]) -> Option<(String, String, &str)> {
-    let text = std::str::from_utf8(line).ok()?;
-    let mut parts = text.split(' ');
+    let mut parts = line.split(|&byte| byte == b' ');
     let method = parts.next()?;
     let target = parts.next()?;
-    let version = parts.next()?;
+    let version = std::str::from_utf8(parts.next()?).ok()?;
     if parts.next().is_some() || method.is_empty() || target.is_empty() {
         return None;
     }
-    if !method.bytes().all(is_token_byte) || target.bytes().any(|byte| byte < 0x21 || byte == 0x7f)
+    if !method.iter().all(|&byte| is_token_byte(byte))
+        || target.iter().any(|&byte| byte < 0x21 || byte == 0x7f)
     {
         return None;
     }
-    Some((method.to_string(), target.to_string(), version))
+    let method = String::from_utf8_lossy(method).into_owned();
+    let target = match std::str::from_utf8(target) {
+        Ok(target) => target.to_string(),
+        // Go's `URL.RequestURI` percent-encodes such a path too.
+        Err(_) => target
+            .iter()
+            .map(|&byte| match byte.is_ascii() {
+                true => char::from(byte).to_string(),
+                false => format!("%{byte:02X}"),
+            })
+            .collect(),
+    };
+    Some((method, target, version))
 }
 
 fn parse_version(text: &str) -> Option<(u8, u8)> {
@@ -292,13 +317,12 @@ fn is_token_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
 }
 
-/// Strips the leading spaces and tabs of a header value, and its trailing whitespace.
-fn trim(value: &[u8]) -> &[u8] {
-    let start = value
-        .iter()
-        .position(|&byte| byte != b' ' && byte != b'\t')
-        .unwrap_or(value.len());
-    &value[start..]
+/// Strips the spaces and tabs around a header value.
+fn trim(mut value: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t', rest @ ..] | [rest @ .., b' ' | b'\t'] = value {
+        value = rest;
+    }
+    value
 }
 
 #[cfg(test)]
@@ -320,7 +344,7 @@ mod tests {
         assert_eq!(request.target, "example.com:443");
         assert_eq!((request.major, request.minor), (1, 1));
         assert_eq!(request.host, "example.com:443");
-        assert_eq!(request.header("proxy-connection"), Some("Keep-Alive"));
+        assert_eq!(request.header("proxy-connection"), Some(&b"Keep-Alive"[..]));
         assert_eq!(rest, 0);
     }
 
@@ -396,11 +420,40 @@ mod tests {
             parse(b"GET / HTTP/1.1\r\n: x\r\n\r\n", 0),
             Read::Failed(HeadError::BadHeader(_))
         ));
+        for value in ["\x0bchunked", "chunked\x0c", "a\rb", "a\0"] {
+            let head = format!("GET / HTTP/1.1\r\nTransfer-Encoding: {value}\r\n\r\n");
+            assert!(
+                matches!(
+                    parse(head.as_bytes(), 0),
+                    Read::Failed(HeadError::BadHeader(_))
+                ),
+                "{head:?}"
+            );
+        }
         // A continuation line, which HTTP/1.1 no longer allows and which smuggling relies on.
         assert!(matches!(
             parse(b"GET / HTTP/1.1\r\nA: b\r\n c\r\n\r\n", 0),
             Read::Failed(HeadError::BadHeader(_))
         ));
+    }
+
+    #[test]
+    fn values_and_targets_are_bytes() {
+        let (request, _) =
+            done(b"GET http://a/\xe9?b HTTP/1.1\r\nX: \xe9\xff\r\nY: \xc3\xa9\r\n\r\n");
+        assert_eq!(request.target, "http://a/%E9?b");
+        assert_eq!(request.header("x"), Some(&b"\xe9\xff"[..]));
+        assert_eq!(request.header("y"), Some("é".as_bytes()));
+        for head in [
+            &b"G\xe9T / HTTP/1.1\r\n\r\n"[..],
+            b"GET / HTTP/1.1\r\nX\xe9: a\r\n\r\n",
+        ] {
+            assert!(matches!(parse(head, 0), Read::Failed(_)), "{head:?}");
+        }
+        let Read::Failed(error) = parse(b"GET / HTTP/1.1\r\nX: \x1b[2J\r\n\r\n", 0) else {
+            panic!("a control character passed");
+        };
+        assert!(!error.to_string().contains('\x1b'), "{error}");
     }
 
     #[test]
@@ -424,7 +477,10 @@ mod tests {
     #[test]
     fn header_values_are_trimmed_and_kept_in_order() {
         let (request, _) = done(b"GET / HTTP/1.1\r\nX:  one \t\r\nX: two\r\n\r\n");
-        assert_eq!(request.header_all("x").collect::<Vec<_>>(), ["one", "two"]);
+        assert_eq!(
+            request.header_all("x").collect::<Vec<_>>(),
+            [b"one", b"two"]
+        );
     }
 
     #[test]
@@ -447,6 +503,20 @@ mod tests {
         assert!(!http10.keep_alive());
         let (kept, _) = done(b"GET / HTTP/1.0\r\nProxy-Connection: keep-alive\r\n\r\n");
         assert!(kept.keep_alive());
+        for (head, expected) in [
+            ("1.1\r\nTransfer-Encoding: chunked", true),
+            (
+                "1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5",
+                false,
+            ),
+            (
+                "1.0\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked",
+                false,
+            ),
+        ] {
+            let (request, _) = done(format!("POST / HTTP/{head}\r\n\r\n").as_bytes());
+            assert_eq!(request.keep_alive(), expected, "{head:?}");
+        }
     }
 
     #[test]

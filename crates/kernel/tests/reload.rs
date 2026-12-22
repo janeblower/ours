@@ -1,7 +1,7 @@
 //! Reloading a running instance: what is rebuilt, what keeps running, and which live connections
 //! the reload policies close.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::io;
@@ -523,6 +523,32 @@ async fn an_inbound_that_fails_to_open_brings_back_the_ones_it_replaced() {
     assert!(!client.closed().await, "the routing did not change");
     let client = test.connect("restore-in").await;
     assert_eq!(test.outbound_of(&client).as_deref(), Some("a"));
+}
+
+#[tokio::test]
+async fn a_preview_opens_no_cache_file() {
+    let path = std::env::temp_dir().join(format!("ours-preview-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let test = Test::start(&config("pcache", "a", "", "", "")).await;
+    let cache = format!(r#", "cache": {{"path": "{}"}}"#, path.display());
+    test.instance
+        .preview_reload(&options(&config("pcache", "a", &cache, "", "")), &REGISTRY)
+        .unwrap();
+    assert!(!path.exists(), "the preview created {}", path.display());
+}
+
+#[tokio::test]
+async fn a_failed_reload_leaves_no_cache_directory() {
+    let path = std::env::temp_dir().join(format!("ours-failed-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let mut test = Test::start(&config("fcache", "a", "", "", "")).await;
+    let cache = format!(r#", "cache": {{"path": "{}"}}"#, path.display());
+    let broken = config("fcache", "b", &cache, "", "").replace(
+        r#""type": "direct", "tag": "b""#,
+        r#""type": "socks", "tag": "b", "server": "x""#,
+    );
+    assert!(test.reload(&broken).await.is_err());
+    assert!(!path.exists(), "the failed reload left {}", path.display());
 }
 
 #[tokio::test]

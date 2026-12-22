@@ -19,11 +19,11 @@ fn options(json: &str) -> Vec<ours_mod_router::options::Rule> {
 }
 
 fn rules(json: &str) -> Arc<dyn Rules> {
-    ours_mod_router::compile_with(&options(json), &Default::default(), None).unwrap()
+    ours_mod_router::compile(&options(json), &Default::default()).unwrap()
 }
 
 fn compile_error(json: &str) -> String {
-    ours_mod_router::compile_with(&options(json), &Default::default(), None)
+    ours_mod_router::compile(&options(json), &Default::default())
         .err()
         .unwrap()
 }
@@ -183,7 +183,7 @@ fn an_ipv4_mapped_destination_is_its_ipv4_address() {
 fn suffixes_and_keywords_as_sing_box_reads_them() {
     let rules = rules(
         r#"[{"domain": "exact.example", "domain_suffix": [".sub.example", "Upper.Example"], "outbound": "a"},
-            {"domain_keyword": "tube", "outbound": "b"},
+            {"domain_keyword": "Tube", "outbound": "b"},
             {"domain_regex": "^ads?\\.", "outbound": "c"}]"#,
     );
     assert_eq!(Connection::to("exact.example:80").route(&rules), to("a"));
@@ -195,18 +195,30 @@ fn suffixes_and_keywords_as_sing_box_reads_them() {
     assert_eq!(Connection::to("a.sub.example:80").route(&rules), to("a"));
     assert_eq!(
         Connection::to("upper.example:80").route(&rules),
-        Decision::Default,
-        "entries are not lowercased"
+        to("a"),
+        "entries are lowercased, as the name they are matched against"
     );
+    assert_eq!(Connection::to("www.YouTube.com:443").route(&rules), to("b"));
     assert_eq!(Connection::to("www.youtube.com:443").route(&rules), to("b"));
     assert_eq!(Connection::to("ad.example:443").route(&rules), to("c"));
+}
+
+#[test]
+fn a_capital_beyond_ascii_matches_as_the_name() {
+    let rules = rules(
+        r#"[{"domain_suffix": "ПРИМЕР.рф", "outbound": "a"},
+            {"domain_keyword": "ТРУБА", "outbound": "b"}]"#,
+    );
+    assert_eq!(Connection::to("www.пример.рф:443").route(&rules), to("a"));
+    assert_eq!(Connection::to("www.Пример.рф:443").route(&rules), to("a"));
+    assert_eq!(Connection::to("труба.example:443").route(&rules), to("b"));
 }
 
 #[test]
 fn a_fully_qualified_name_matches_as_the_name() {
     let rules = rules(
         r#"[{"domain": "exact.example", "domain_suffix": "sub.example", "outbound": "a"},
-            {"domain_keyword": "tube", "outbound": "b"},
+            {"domain_keyword": "Tube", "outbound": "b"},
             {"domain_regex": "example$", "outbound": "c"}]"#,
     );
     assert_eq!(Connection::to("exact.example.:80").route(&rules), to("a"));
@@ -276,7 +288,6 @@ fn route_options_change_what_later_rules_see() {
 }
 
 #[test]
-#[cfg(feature = "sniff")]
 fn sniff_bypass_and_reject() {
     let rules = rules(
         r#"[{"action": "sniff"},
@@ -307,7 +318,6 @@ fn sniff_bypass_and_reject() {
 }
 
 #[test]
-#[cfg(feature = "sniff")]
 fn descriptions_follow_sing_box() {
     let rules = rules(
         r#"[{"port": [80, 443], "source_ip_cidr": "10.0.0.0/8", "domain_suffix": ["a", "b", "c", "d"], "inbound": "in", "network": "tcp", "outbound": "x"},
@@ -344,11 +354,20 @@ fn errors_name_the_rule() {
             "parse rule[0]: invalid ip version: 5",
         ),
         (
+            r#"[{"type": "logical", "mode": "xor", "rules": [{"port_range": "80"}], "outbound": "a"}]"#,
+            "parse rule[0]: unknown logical mode: xor",
+        ),
+        (
+            r#"[{"type": "logical", "mode": "or", "rules": [{"port": 1},
+                {"type": "logical", "mode": "and", "rules": [{"port_range": "80"}]}], "outbound": "a"}]"#,
+            "parse rule[0]: sub rule[1]: sub rule[0]: port_range: bad port range: 80",
+        ),
+        (
             r#"[{"action": "sniff", "sniffer": "smtp"}]"#,
             "parse rule[0]: action: unknown sniffer: smtp",
         ),
     ] {
-        let got = ours_mod_router::compile_with(&options(json), &Default::default(), None);
+        let got = ours_mod_router::compile(&options(json), &Default::default());
         assert_eq!(
             got.as_ref().err().map(String::as_str),
             Some(error),
@@ -525,6 +544,10 @@ fn the_conditions_a_host_cannot_back_are_named() {
         (
             r#"[{"network_is_constrained": true, "outbound": "a"}]"#,
             "parse rule[0]: network_is_constrained: the host does not report constrained networks",
+        ),
+        (
+            r#"[{"preferred_by": "wg", "network_interface_address": {"wifi": "192.0.2.0/24"}, "outbound": "a"}]"#,
+            "parse rule[0]: network_interface_address: not implemented yet",
         ),
         (
             r#"[{"interface_address": {"eth0": "192.0.2.0/24"}, "outbound": "a"}]"#,

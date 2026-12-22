@@ -61,6 +61,10 @@ Feature `varint` — `varint::leb128` (`put`, `get`, the byte-at-a-time `Reader`
 is `Overflow`, as in Go's `binary.ReadUvarint`) for sing-mux lengths, and `varint::quic` (`put`,
 `get`, `len` from the first byte; RFC 9000 §16) for HTTP/3 and Hysteria 2.
 
+Feature `field` — `field::push` adds a field line of an HTTP/1 head to a list, as Go's
+`net/textproto` reads it: folded lines, spaces before the colon, control characters. A value is
+bytes: those from 0x80 up are taken in any encoding.
+
 Feature `frag` — UDP packets cut into pieces that fit one QUIC datagram and put back together, as
 sing-quic's `fragUDPMessage` and `udpDefragger`. `frag::pieces(data, header, limit)` cuts a packet
 whose data does not fit beside its header (none when it fits or no data fits; the count is a byte
@@ -82,6 +86,7 @@ modules; here are the bytes, with the protocol's constants:
 | `anytls` | `anytls` | 7 bytes: command, stream id, length, big endian | `decode` takes every header; `put` appends a header and its data |
 | `cool` (with `addr`) | `cool` | metadata length, session, status, option, then network and address (`VMESS`), then the data length | `Frame::parse` — the frame at the start of a slice, `Ok(None)` until it is all there; the address is read at once, what follows it in the metadata (Xray's global ID) is passed over; `put_header` appends the header |
 | `sing-mux` (with `addr`, `varint`) | `sing_mux` | session `Request` (version, protocol, padding); `StreamRequest` (flags, address in `SING_MUX`); response status and LEB128 error length | `Request::decode` refuses a short slice; `StreamRequest::decode`; `ResponseReader` takes the response a byte at a time so nothing past it is read |
+| `chunked` | `chunked` | HTTP/1.1 chunked coding: size lines, the CRLF after data, trailers | `Chunked::next` says what comes (framing, data, the end), `feed` takes framing cut anywhere, `took` counts data its caller read past it; as strict as Go's `net/http/internal/chunked.go` |
 
 A length past 16 bits keeps its low bits in smux and AnyTLS headers, as the Go implementations do; the sessions never
 write one. `ResponseReader` takes any status but error as success, as sing-mux's
@@ -99,12 +104,13 @@ the errors; `addr::Error` converts to `io::Error` (`InvalidInput` for a domain t
 shared crates, with a reasoned list of exceptions (net/url in subscriptions and in the Hysteria 2
 options).
 
-Through it: `ours-proto` (SOCKS and HTTP CONNECT), `ours-uot`, `ours-http` (the host it dials),
+Through it: `ours-proto` (SOCKS and the HTTP proxy, also `chunked`, `field`), `ours-uot`, `ours-http` (the host it dials),
 `ours-mod-socks`, `ours-mod-shadowsocks`, `ours-mod-trojan`, `ours-mod-anytls`, `ours-mod-mux`
 (also `sing-mux`, and `smux`, `yamux`, `cool` under its features of those names),
 `ours-mod-vless` and `ours-mod-tuic` (also `uuid`, `frag`), `ours-mod-hysteria2` (text, `varint`,
 `frag`), `ours-mod-hysteria` (text, `frag`). Directly: `ours-quinn-ext`,
-`ours-mod-transport-xhttp` (`varint`), `ours-http-client` (text: a URL's host and port),
+`ours-mod-transport-xhttp` (`varint`, `chunked`), `ours-http-client` (text: a URL's host and port;
+`chunked`, `field`),
 `ours-mod-clients` (text: the WireGuard client endpoint).
 
 ## Specifics
@@ -119,5 +125,6 @@ inputs, cut at every byte, before they shared this crate. `WIRE_BLESS=1` rewrite
 current answers. Fragment vectors feed fragments at given times and cut packets of given
 sizes. Text vectors (`text-*.txt`) are what each text reader answered for
 the same hosts and `host:port` texts; the modules keep their own test of them too, since their
-errors are worded there. Fuzzing — `fuzz/` (the targets `addr`, `text`, `frag`, `uuid`, `varint`,
+errors are worded there. `tests/chunked.rs` cuts its bodies at every byte too; its fuzz target is
+`chunked_roundtrip` of `ours-http-client`. Fuzzing — `fuzz/` (the targets `addr`, `text`, `frag`, `uuid`, `varint`,
 `smux`, `yamux`, `anytls`, `cool`, `sing_mux`).

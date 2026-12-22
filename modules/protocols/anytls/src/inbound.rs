@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -72,17 +72,14 @@ pub fn build(
 ) -> Result<Arc<dyn Inbound>, String> {
     let listen = &options.listen;
     let tls_block = blocks.get::<ours_tls_options::InboundTLSOptions>("tls");
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
+    let address = listen.address()?;
     let listen_at = SocketAddr::new(address, listen.listen_port);
     let exposed = tls_block.is_some_and(|tls| ours_proto::decoy::exposed(listen_at, tls, false));
     let tls = match tls_block {
         Some(tls) => {
             let mut tls = tls.clone();
             ours_proto::decoy::offer_alpn(&mut tls, false);
-            Some(ours_tls_options::Tls::of(services)?.server(&tls)?)
+            Some(ours_tls_options::Tls::of(services)?.server(services, &tls)?)
         }
         None => None,
     };
@@ -91,12 +88,7 @@ pub fn build(
         false => options.padding_scheme.0.join("\n"),
     };
     let padding = Padding::new(scheme.as_bytes()).ok_or("incorrect padding scheme format")?;
-    let duration = |value: &ours_codec::types::Duration| {
-        u64::try_from(value.as_nanos())
-            .ok()
-            .filter(|&nanos| nanos > 0)
-            .map(Duration::from_nanos)
-    };
+    let duration = |value: &ours_codec::types::Duration| value.positive();
     Ok(Arc::new(AnyTlsInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),
@@ -126,13 +118,8 @@ impl Inbound for AnyTlsInbound {
         sockets: &Handover,
     ) -> io::Result<()> {
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
+        let listener = binding.tcp_server(&format!("inbound/{TYPE}[{}]", self.tag))?;
         if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: tcp server started at {}",
-                self.tag,
-                listener.local_addr()?
-            );
             if self.exposed {
                 ours_proto::decoy::warn_exposed(
                     &format!("inbound/{TYPE}[{}]", self.tag),
@@ -350,11 +337,7 @@ async fn route(
         shared.dispatcher.route_stream(stream, metadata);
         return Ok(());
     };
-    let mut conn = tokio::time::timeout(
-        shared.udp_timeout,
-        uot::PacketStream::server(stream, version),
-    )
-    .await??;
+    let mut conn = tokio::time::timeout(shared.udp_timeout, uot::server(stream, version)).await??;
     metadata.network = Network::Udp;
     metadata.destination =
         tokio::time::timeout(shared.udp_timeout, conn.first_destination()).await??;

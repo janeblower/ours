@@ -27,6 +27,7 @@ fn response(path: &str, port: u16) -> String {
         "/missing" => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string(),
         "/moved" => "HTTP/1.1 302 Found\r\nLocation: dir/next\r\nContent-Length: 0\r\n\r\n".to_string(),
         "/dir/next" => format!("HTTP/1.1 301 Moved Permanently\r\nLocation: http://127.0.0.1:{port}/length\r\n\r\n"),
+        "/elsewhere" => format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{port}/length\r\nContent-Length: 0\r\n\r\n"),
         "/loop" => "HTTP/1.1 307 Temporary Redirect\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n".to_string(),
         "/short" => "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort".to_string(),
         "/huge" => "HTTP/1.1 200 OK\r\nContent-Length: 999999999999\r\n\r\n".to_string(),
@@ -41,12 +42,12 @@ async fn serve(tls: Option<Arc<rustls::ServerConfig>>) -> (SocketAddr, Arc<Mutex
     let address = listener.local_addr().unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&requests);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
             let seen = Arc::clone(&seen);
             let tls = tls.clone();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 match tls {
                     Some(tls) => {
                         if let Ok(stream) =
@@ -218,6 +219,27 @@ async fn redirects_are_followed_but_not_forever() {
         error,
         format!("Get \"http://{address}/…\": stopped after 10 redirects")
     );
+}
+
+/// Another host gets only the `User-Agent` of the caller's headers, not a token or device id.
+#[tokio::test]
+async fn a_redirect_elsewhere_carries_only_the_user_agent() {
+    let (address, requests) = serve(None).await;
+    let headers = [("User-Agent", "test"), ("X-HWID", "device")];
+    let response = trusting_test_ca()
+        .get(
+            direct().as_ref(),
+            &format!("http://{address}/elsewhere"),
+            &headers,
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.body, b"hello");
+    let heads = requests.lock().unwrap().clone();
+    assert_eq!(heads.len(), 2, "{heads:?}");
+    assert!(heads[0].contains("X-HWID: device"), "{}", heads[0]);
+    assert!(heads[1].contains("User-Agent: test"), "{}", heads[1]);
+    assert!(!heads[1].contains("X-HWID"), "{}", heads[1]);
 }
 
 #[tokio::test]

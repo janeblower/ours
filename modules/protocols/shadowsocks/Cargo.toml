@@ -8,9 +8,12 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 publish.workspace = true
+# One binary for tests/: each file of its own links the whole graph again.
+autotests = false
 
 [dependencies]
 ours-wire = { workspace = true, features = ["addr"] }
+ours-proto = { workspace = true, optional = true }
 ours-config.workspace = true
 ours-runtime.workspace = true
 ours-codec.workspace = true
@@ -45,8 +48,10 @@ ours-mod-dispatch.workspace = true
 ours-mod-cache = { workspace = true, features = ["persistence"] }
 ours-kernel.workspace = true
 ours-mod-direct.workspace = true
-ours-mod-router = { workspace = true, features = ["sniff"] }
+ours-mod-router = { workspace = true, features = ["rule-metadata"] }
+ours-sniff = { workspace = true, features = ["all"] }
 ours-mod-tls.workspace = true
+ours-mod-transport.workspace = true
 ours-mod-transport-ws.workspace = true
 ours-tls-options.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
@@ -55,12 +60,10 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 workspace = true
 
 [features]
-default = ["mux", "mux-smux", "mux-yamux", "mux-h2", "mux-xray", "mux-brutal", "mux-padding", "v2ray-plugin"]
+default = ["mux", "v2ray-plugin"]
 mux = ["ours-wire/sing-mux"]
-mux-smux = ["mux"]
-mux-yamux = ["mux"]
-mux-h2 = ["mux"]
-mux-xray = ["mux"]
-mux-brutal = ["mux"]
-mux-padding = ["mux"]
-v2ray-plugin = ["dep:ours-tls-options", "ours-mod-tls/implementation", "dep:ours-transport-api", "ours-wire/cool"]
+v2ray-plugin = ["dep:ours-tls-options", "ours-mod-tls/implementation", "dep:ours-transport-api", "ours-wire/cool", "dep:ours-proto", "ours-proto/cool"]
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"

@@ -12,7 +12,7 @@ publish.workspace = true
 [dependencies]
 ours-clock.workspace = true
 ours-config.workspace = true
-ours-proto = { workspace = true, features = ["carrier", "users"] }
+ours-proto = { workspace = true, features = ["carrier", "cool", "users"] }
 ours-wire = { workspace = true, features = ["addr", "cool", "uuid"] }
 ours-runtime.workspace = true
 ours-codec.workspace = true
@@ -21,7 +21,7 @@ memchr.workspace = true
 ours-vlessenc = { workspace = true, optional = true }
 rand_core.workspace = true
 getrandom.workspace = true
-ring.workspace = true
+sha1.workspace = true
 ours-json.workspace = true
 ours-api.workspace = true
 ours-bufpool.workspace = true
@@ -34,7 +34,7 @@ tracing = { workspace = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
 ours-mod-transport.workspace = true
-ours-mod-tls.workspace = true
+ours-mod-tls = { workspace = true, features = ["implementation"] }
 ours-mod-dial.workspace = true
 ours-mod-direct.workspace = true
 ours-testkit.workspace = true
@@ -54,15 +54,9 @@ x25519-dalek.workspace = true
 workspace = true
 
 [features]
-default = ["mux-cool", "tls", "mux", "mux-smux", "mux-yamux", "mux-h2", "mux-xray", "mux-brutal", "mux-padding", "vlessenc"]
+default = ["mux-cool", "mux", "mux-xray", "vlessenc"]
 mux = []
-mux-smux = ["mux"]
-mux-yamux = ["mux"]
-mux-h2 = ["mux"]
 mux-xray = ["mux"]
-mux-brutal = ["mux"]
-mux-padding = ["mux"]
 vlessenc = ["dep:ours-vlessenc"]
-tls = ["ours-mod-tls/implementation"]
-unstable-ktls = ["tls", "ours-mod-tls/unstable-ktls", "ours-tls13/unstable-ktls"]
+unstable-ktls = ["ours-mod-tls/unstable-ktls", "ours-tls13/unstable-ktls"]
 mux-cool = []

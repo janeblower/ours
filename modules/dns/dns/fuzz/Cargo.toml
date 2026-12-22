@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-ours-mod-dns = { path = ".." }
+ours-mod-dns = { path = "..", features = ["fuzzing"] }
 
 [workspace]
 members = ["."]
@@ -21,7 +21,28 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "resolv_conf"
+path = "fuzz_targets/resolv_conf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hosts"
+path = "fuzz_targets/hosts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mdns"
+path = "fuzz_targets/mdns.rs"
+test = false
+doc = false
+bench = false
+
 [patch.crates-io]
-quinn = { git = "https://github.com/janeblower/quinn", rev = "83291a19edc21c905a1284ee873fead4f12f1a3d" }
-quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "83291a19edc21c905a1284ee873fead4f12f1a3d" }
-quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "83291a19edc21c905a1284ee873fead4f12f1a3d" }
+quinn = { git = "https://github.com/janeblower/quinn", rev = "01185594edbc64634f63352a6d5b267aff4d6644" }
+quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "01185594edbc64634f63352a6d5b267aff4d6644" }
+quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "01185594edbc64634f63352a6d5b267aff4d6644" }

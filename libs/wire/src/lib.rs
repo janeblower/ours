@@ -7,8 +7,14 @@ pub mod addr;
 #[cfg(feature = "anytls")]
 pub mod anytls;
 
+#[cfg(feature = "chunked")]
+pub mod chunked;
+
 #[cfg(feature = "cool")]
 pub mod cool;
+
+#[cfg(feature = "field")]
+pub mod field;
 
 #[cfg(feature = "frag")]
 pub mod frag;

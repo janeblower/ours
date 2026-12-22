@@ -1,6 +1,5 @@
-//! HPACK (RFC 7541). Decoding is complete, as peers may use all of it; encoding uses only the
-//! static table and literals that are never added to the peer's dynamic table, which the RFC
-//! allows, so the encoder keeps no state.
+//! HPACK (RFC 7541). Decoding is complete, as peers may use all of it; a connection encodes as
+//! Go's `hpack.Encoder` does, which the servers and clients ours stands in for use.
 pub mod huffman;
 mod huffman_table;
 
@@ -289,7 +288,117 @@ fn string(block: &mut &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
     }
 }
 
-/// Appends one field to a header block.
+/// The encoder of one connection, as Go's: a field in either table is sent as its index; any
+/// other is a literal added to the dynamic table, under the name's index when a table has the
+/// name (the last such entry of the static table, the newest of the dynamic one), and its
+/// strings are Huffman-coded when that is shorter.
+#[derive(Debug)]
+pub struct Encoder {
+    /// Newest last.
+    entries: VecDeque<(Vec<u8>, Vec<u8>)>,
+    size: usize,
+    max: usize,
+    /// The smallest size set since the last block and the size to announce, once the peer's
+    /// SETTINGS_HEADER_TABLE_SIZE arrived.
+    update: Option<(usize, usize)>,
+}
+
+/// The table size this side allows itself, Go's `initialHeaderTableSize`.
+const TABLE_SIZE: usize = 4096;
+
+impl Default for Encoder {
+    fn default() -> Self {
+        Encoder {
+            entries: VecDeque::new(),
+            size: 0,
+            max: TABLE_SIZE,
+            update: None,
+        }
+    }
+}
+
+impl Encoder {
+    /// The peer's SETTINGS_HEADER_TABLE_SIZE: announced in the next block even if unchanged, as
+    /// Go does.
+    pub fn set_max_table_size(&mut self, size: u32) {
+        let size = (size as usize).min(TABLE_SIZE);
+        let least = self.update.map_or(size, |(least, _)| least.min(size));
+        self.update = Some((least, size));
+        self.max = size;
+        self.evict();
+    }
+
+    pub fn encode(&mut self, name: &[u8], value: &[u8], out: &mut Vec<u8>) {
+        if let Some((least, size)) = self.update.take() {
+            if least < size {
+                put_integer(least, 5, 0x20, out);
+            }
+            put_integer(size, 5, 0x20, out);
+        }
+        let mut name_index = 0;
+        for (at, (static_name, static_value)) in STATIC.iter().enumerate() {
+            if *static_name == name {
+                if *static_value == value {
+                    put_integer(at + 1, 7, 0x80, out);
+                    return;
+                }
+                name_index = at + 1;
+            }
+        }
+        let newest = |value: Option<&[u8]>| {
+            self.entries
+                .iter()
+                .rev()
+                .position(|(n, v)| n == name && value.is_none_or(|value| v == value))
+                .map(|from_newest| STATIC.len() + 1 + from_newest)
+        };
+        if let Some(index) = newest(Some(value)) {
+            put_integer(index, 7, 0x80, out);
+            return;
+        }
+        if name_index == 0 {
+            name_index = newest(None).unwrap_or(0);
+        }
+        let entry = name.len() + value.len() + 32;
+        let indexing = entry <= self.max;
+        match indexing {
+            true => put_integer(name_index, 6, 0x40, out),
+            false => put_integer(name_index, 4, 0x00, out),
+        }
+        if name_index == 0 {
+            put_huffman(name, out);
+        }
+        put_huffman(value, out);
+        if indexing {
+            self.entries.push_back((name.to_vec(), value.to_vec()));
+            self.size += entry;
+            self.evict();
+        }
+    }
+
+    fn evict(&mut self) {
+        while self.size > self.max {
+            let Some((name, value)) = self.entries.pop_front() else {
+                break;
+            };
+            self.size -= name.len() + value.len() + 32;
+        }
+    }
+}
+
+fn put_huffman(data: &[u8], out: &mut Vec<u8>) {
+    let coded = huffman::encoded_len(data);
+    if coded < data.len() {
+        let first = out.len();
+        put_integer(coded, 7, 0x00, out);
+        out[first] |= 0x80;
+        huffman::encode(data, out);
+    } else {
+        put_string(data, out);
+    }
+}
+
+/// Appends one field to a header block, as a literal no table keeps.
 pub fn encode(name: &[u8], value: &[u8], out: &mut Vec<u8>) {
     let mut name_index = 0;
     for (at, (static_name, static_value)) in STATIC.iter().enumerate() {
@@ -334,6 +443,55 @@ fn put_string(data: &[u8], out: &mut Vec<u8>) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// Blocks as Go's `hpack.Encoder` (x/net v0.58) wrote them for the same fields.
+    #[test]
+    fn blocks_are_encoded_as_go_encodes_them() {
+        let grpc = |path: &'static str| {
+            [
+                (":method", "PUT"),
+                (":scheme", "https"),
+                (":authority", "example.com"),
+                (":path", path),
+                ("content-type", "application/grpc"),
+                ("user-agent", "grpc-go/1.48.0"),
+                ("te", "trailers"),
+            ]
+        };
+        let mut encoder = Encoder::default();
+        let block = |fields: &[(&str, &str)], encoder: &mut Encoder| {
+            let mut out = Vec::new();
+            for (name, value) in fields {
+                encoder.encode(name.as_bytes(), value.as_bytes(), &mut out);
+            }
+            out
+        };
+        assert_eq!(
+            hex(&block(&grpc("/path"), &mut encoder)),
+            concat!(
+                "43035055548741882f91d35d055c87a7458462b1a67f5f8b1d75d0620d263d4c",
+                "4d65647a8a9acac8b4c7602bb4f2e040027465864d833505b11f"
+            )
+        );
+        assert_eq!(
+            hex(&block(&grpc("/other"), &mut encoder)),
+            "c387c2458560e99cb67fc1c0bf"
+        );
+        encoder.set_max_table_size(1024);
+        encoder.set_max_table_size(2048);
+        let big = "a".repeat(5000);
+        let third = hex(&block(&[("x-big", &big), ("x-big", "b")], &mut encoder));
+        assert_eq!(third.len(), 2 * 3148);
+        assert!(
+            third.starts_with("3fe1073fe10f0084f2b4669bffb61718c6318c63"),
+            "{third:.60}"
+        );
+        assert!(third.ends_with("8c6318c6318c6318c6318c634084f2b4669b0162"));
+    }
 
     pub(crate) fn hex_bytes(hex: &str) -> Vec<u8> {
         let hex: String = hex.split_whitespace().collect();

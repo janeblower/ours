@@ -166,7 +166,7 @@ async fn h2_server_with(
     let address = listener.local_addr().unwrap();
     let acceptor = tls_acceptor(alpn);
     let seen_server = Arc::clone(&seen);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else {
                 return;
@@ -174,7 +174,7 @@ async fn h2_server_with(
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let acceptor = Arc::clone(&acceptor);
             let seen = Arc::clone(&seen_server);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let Ok(tls) = acceptor.accept(tcp).await else {
                     return;
                 };
@@ -196,7 +196,7 @@ async fn h2_server_with(
                     }
                     seen.lock().unwrap().push(line);
                     let body = request.into_body();
-                    tokio::spawn(answer(send, body, connect));
+                    ours_api::task::spawn(answer(send, body, connect));
                 }
             });
         }
@@ -211,10 +211,10 @@ async fn goaway_http_1_1_required_is_a_version_refusal() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let acceptor = tls_acceptor(&["h2"]);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
             let acceptor = Arc::clone(&acceptor);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let Ok(tls) = acceptor.accept(tcp).await else {
                     return;
                 };
@@ -338,11 +338,11 @@ async fn a_silent_connection_is_replaced() {
     let acceptor = tls_acceptor(&["h2"]);
     let accepted = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&accepted);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
             let first = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
             let acceptor = Arc::clone(&acceptor);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let Ok(tls) = acceptor.accept(tcp).await else {
                     return;
                 };
@@ -351,7 +351,7 @@ async fn a_silent_connection_is_replaced() {
                     return;
                 };
                 if let Some(Ok((request, send))) = connection.accept().await {
-                    tokio::spawn(answer(send, request.into_body(), false));
+                    ours_api::task::spawn(answer(send, request.into_body(), false));
                 }
                 if first {
                     // Long enough to send the answer, then never polled again: no pong.
@@ -363,7 +363,7 @@ async fn a_silent_connection_is_replaced() {
                     std::future::pending::<()>().await;
                 }
                 while let Some(Ok((request, send))) = connection.accept().await {
-                    tokio::spawn(answer(send, request.into_body(), false));
+                    ours_api::task::spawn(answer(send, request.into_body(), false));
                 }
             });
         }
@@ -454,6 +454,35 @@ async fn http2_reuses_its_connection() {
     client.close_idle();
 }
 
+/// `max_concurrent_streams` holds every request on a connection, not only the one that
+/// opened it.
+#[tokio::test]
+async fn max_concurrent_streams_holds_requests_on_an_open_connection() {
+    let address = h2_server(&["h2"]).await;
+    let mut options = Options {
+        version: Version::Http2,
+        tls: OutboundTLSOptions {
+            certificate: Listable(vec![text(CA)]),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    options.http2.max_concurrent_streams = 1;
+    let client = Client::with_dialer(options, &store(), Arc::new(Direct)).unwrap();
+    let request = RequestHead::get(&format!("https://127.0.0.1:{}/a", address.port())).unwrap();
+    let first = client.send(&request).await.unwrap();
+    let second =
+        tokio::time::timeout(std::time::Duration::from_millis(300), client.send(&request)).await;
+    assert!(
+        second.is_err(),
+        "a request went past max_concurrent_streams"
+    );
+    drop(first);
+    let third = client.send(&request).await.unwrap();
+    assert_eq!(third.read_all().await.unwrap().body, b"hello over h2");
+    client.close_idle();
+}
+
 #[tokio::test]
 async fn http2_carries_a_request_and_its_body() {
     let address = h2_server(&["h2"]).await;
@@ -492,13 +521,13 @@ async fn http1_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let acceptor = tls_acceptor(&["http/1.1"]);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else {
                 return;
             };
             let acceptor = Arc::clone(&acceptor);
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let Ok(mut tls) = acceptor.accept(tcp).await else {
                     return;
                 };
@@ -675,12 +704,12 @@ async fn http2_send_refuses_connect() {
 async fn plain_http1_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut head = Vec::new();
                 let mut byte = [0u8; 1];
                 while !head.ends_with(b"\r\n\r\n") {
@@ -758,7 +787,7 @@ async fn concurrent_first_requests_share_one_connection() {
     for _ in 0..8 {
         let client = Arc::clone(&client);
         let url = url.clone();
-        tasks.push(tokio::spawn(async move {
+        tasks.push(ours_api::task::spawn(async move {
             let request = RequestHead::get(&url).unwrap();
             client
                 .send(&request)

@@ -63,4 +63,5 @@ A server that cannot be expressed is skipped with a reason (`Skipped`), the othe
 | Parsing `subscription-userinfo` | **present**: shown in the dashboard | `runtime.rs` (`userinfo`) | — |
 | `profile-update-interval`, `profile-title` and other panel headers | **no** | `runtime.rs` | missing: `profile-update-interval` could set the default `update` |
 | Downloading through `http_clients` | **no**: our own client, only `via` and `headers` | `runtime.rs` (`get`) | rarely needed |
+| `headers` on a redirect | **different**: a redirect to another host (a subdomain stays) or from `https` to `http` carries only `User-Agent`; Go's client, and so sing-box, drops only `Authorization` and cookies, so the device id and a token in another header reach the new host | `crates/http/src/lib.rs` (`moved_away`) | — |
 | `check --fetch` prints the names before `rename` and the filters | **different** | `app/ours/src/subscriptions.rs` (`check_fetch`) | missing: show the final names too |

@@ -168,9 +168,7 @@ impl Conn {
     fn retire(self: &Arc<Self>) {
         {
             let _gate = lock(&self.gate);
-            self.closed.store(true, Ordering::Release);
-            lock(&self.sender).take();
-            self.close_streams();
+            self.stop_taking();
         }
         // Out of the gate: waking a waiter must not run its continuation under the lock.
         self.events.send_modify(|events| *events += 1);
@@ -202,9 +200,7 @@ impl Conn {
         if self.closed.load(Ordering::Acquire) || self.streams.load(Ordering::Acquire) != 0 {
             return false;
         }
-        self.closed.store(true, Ordering::Release);
-        lock(&self.sender).take();
-        self.close_streams();
+        self.stop_taking();
         self.abort_task();
         true
     }
@@ -212,10 +208,15 @@ impl Conn {
     /// Closes the connection, cutting the streams still open.
     fn close(&self) {
         let _gate = lock(&self.gate);
+        self.stop_taking();
+        self.abort_task();
+    }
+
+    /// Takes no new requests; the caller holds the gate.
+    fn stop_taking(&self) {
         self.closed.store(true, Ordering::Release);
         lock(&self.sender).take();
         self.close_streams();
-        self.abort_task();
     }
 
     /// Wakes any request waiting for a `max_concurrent_streams` reservation, so it fails rather
@@ -287,11 +288,11 @@ impl Pool {
 
     /// The connection and a stream slot on it, opening a connection if there is none.
     pub async fn acquire(&self) -> Result<(Arc<Conn>, Slot), Error> {
-        if let Some(pair) = self.take_existing() {
+        if let Some(pair) = self.limited_existing().await {
             return Ok(pair);
         }
         let _dialing = self.dialing.lock().await;
-        if let Some(pair) = self.take_existing() {
+        if let Some(pair) = self.limited_existing().await {
             return Ok(pair);
         }
         let conn = self.connect().await?;
@@ -319,6 +320,14 @@ impl Pool {
         };
         conn.limit(&mut slot).await?;
         Ok((conn, slot))
+    }
+
+    /// A slot on the current connection under its `max_concurrent_streams`; none when there is
+    /// no connection or it closes while the slot waits.
+    async fn limited_existing(&self) -> Option<(Arc<Conn>, Slot)> {
+        let (conn, mut slot) = self.take_existing()?;
+        conn.limit(&mut slot).await.ok()?;
+        Some((conn, slot))
     }
 
     fn take_existing(&self) -> Option<(Arc<Conn>, Slot)> {

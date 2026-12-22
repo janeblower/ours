@@ -2,89 +2,31 @@
 //! client instance whose outbound reaches it over TLS, for TCP and UDP, with session reuse and a
 //! wrong password refused.
 
-use ours_testkit::transport::{echo_server, round_trip};
+use ours_testkit::transport::{echo_server, round_trip, udp_echo};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use std::sync::LazyLock;
 
-use ours_api::{Metadata, Network, Stream, unavailable};
-use ours_api::{Module, Provide};
+use ours_api::Module;
+use ours_api::{Metadata, Network, Stream};
 use ours_kernel::{Instance, Modules, Runtime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream};
 
-fn registry_inbound(
-    tag: &str,
-    blocks: &ours_api::config::Blocks,
-    services: &ours_api::Services,
-) -> Result<Arc<dyn ours_api::Inbound>, String> {
-    match blocks.kind().unwrap_or_default() {
-        "anytls" => ours_mod_anytls::build_inbound(tag, blocks.protocol()?, blocks, services),
-        other => Err(unavailable("inbound", other, &["anytls"])),
-    }
-}
-const REGISTRY_OUTBOUND: ours_api::module::OutboundFactory =
-    |tag, blocks, cx| match blocks.kind().unwrap_or_default() {
-        "direct" => ours_mod_direct::build(
-            tag,
-            blocks.protocol()?,
-            cx.default_mark,
-            cx.dns,
-            &ours_mod_dial::Factory,
-        ),
-        "anytls" => ours_mod_anytls::build_outbound(tag, blocks.protocol()?, blocks, cx),
-        other => Err(unavailable("outbound", other, &["direct", "anytls"])),
-    };
 static REGISTRY_LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
     ours_mod_dial::MODULE,
     ours_mod_tls::MODULE,
     ours_mod_cache::MODULE,
     ours_mod_router::MODULE,
-    Module {
-        name: "test",
-        requires: &[],
-        provides: &[
-            Provide::Inbound {
-                key: "anytls",
-                decode: ours_config::listener::<ours_mod_anytls::options::AnyTLSInboundOptions>,
-                build: |tag, blocks, cx| registry_inbound(tag, blocks, cx.services),
-            },
-            Provide::Blocks {
-                section: "inbounds",
-                key: "anytls",
-                blocks: &["tls"],
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "anytls",
-                blocks: &["tls"],
-            },
-            Provide::Outbound {
-                key: "direct",
-                decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Outbound {
-                key: "anytls",
-                decode: ours_mod_anytls::decode_outbound,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Dns(dns),
-            ours_api::Provide::Section {
-                key: "dns",
-                kind: None,
-                decode: ours_mod_dns::syntax::section,
-            },
-            ours_api::Provide::Source {
-                section: "dns",
-                expand: ours_mod_dns::syntax::listeners,
-            },
-        ],
-    },
+    ours_mod_dns::MODULE,
+    ours_mod_direct::OUTBOUND,
+    ours_mod_anytls::INBOUND,
+    ours_mod_anytls::OUTBOUND,
 ];
 static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST).unwrap());
 
@@ -92,25 +34,6 @@ static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST
 /// with the decoders of the test's modules.
 fn native(json: &str) -> ours_api::config::Config {
     ours_testkit::config(json, &REGISTRY.decoders())
-}
-
-fn dns(
-    sections: &ours_api::config::Blocks,
-    outbounds: &ours_api::Outbounds<'_>,
-    rule_sets: &std::collections::HashMap<String, Arc<dyn ours_api::RuleSet>>,
-    previous: Option<&Arc<dyn ours_api::Dns>>,
-    plan: &ours_api::Plan,
-    context: &ours_api::DnsContext,
-) -> Result<Arc<dyn ours_api::Dns>, String> {
-    ours_mod_dns::module::build_with_sections(
-        sections,
-        outbounds,
-        rule_sets,
-        previous,
-        plan,
-        ours_mod_router::compile_dns,
-        context,
-    )
 }
 
 fn text(name: &str) -> String {
@@ -127,6 +50,26 @@ struct Pair {
     server: Instance,
     client: Instance,
     port: u16,
+    /// Connections the client opened to the server, each one session
+    sessions: Arc<AtomicUsize>,
+}
+
+/// A relay to `port` on loopback that counts the connections it takes.
+async fn counting_relay(port: u16) -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = listener.local_addr().unwrap().port();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counting = Arc::clone(&count);
+    ours_api::task::spawn(async move {
+        while let Ok((mut accepted, _)) = listener.accept().await {
+            counting.fetch_add(1, Ordering::Relaxed);
+            ours_api::task::spawn(async move {
+                let mut server = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut accepted, &mut server).await;
+            });
+        }
+    });
+    (relay, count)
 }
 
 async fn pair(password: &str, scheme: &str) -> Pair {
@@ -139,8 +82,9 @@ async fn pair(password: &str, scheme: &str) -> Pair {
         cert = text("server.pem"),
         key = text("server.key"),
     );
+    let (relay, sessions) = counting_relay(port).await;
     let client = format!(
-        r#"{{"outbounds": {{"proxy": {{"anytls": {{"server": "127.0.0.1:{port}", "password": {password:?}, "tls": {{"sni": "example.com", "insecure": true}}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#
+        r#"{{"outbounds": {{"proxy": {{"anytls": {{"server": "127.0.0.1:{relay}", "password": {password:?}, "tls": {{"sni": "example.com", "insecure": true}}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#
     );
     let server = Instance::new(&native(&server), &REGISTRY).unwrap();
     let runtime = Runtime::new(&[]).unwrap();
@@ -151,6 +95,7 @@ async fn pair(password: &str, scheme: &str) -> Pair {
         server,
         client,
         port,
+        sessions,
     }
 }
 
@@ -186,8 +131,14 @@ async fn tcp_gets_through_and_the_session_is_used_again() {
         let mut stream = pair.connect(target).await;
         round_trip(&mut stream, size).await;
         drop(stream);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // No signal tells the test when the session is back in the pool.
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
+    assert_eq!(
+        pair.sessions.load(Ordering::Relaxed),
+        1,
+        "four connections in turn, one session"
+    );
     let (first, second) = tokio::join!(pair.connect(target), pair.connect(target));
     let (mut first, mut second) = (first, second);
     tokio::join!(
@@ -241,15 +192,7 @@ async fn a_wrong_password_gets_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_gets_through() {
-    let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = target.local_addr().unwrap();
-    tokio::spawn(async move {
-        let mut buf = [0u8; 65536];
-        loop {
-            let (read, from) = target.recv_from(&mut buf).await.unwrap();
-            target.send_to(&buf[..read], from).await.unwrap();
-        }
-    });
+    let address = udp_echo().await;
     let pair = pair("password", "[]").await;
     let options = native(&format!(
         r#"{{"outbounds": {{"proxy": {{"anytls": {{"server": "127.0.0.1:{}", "password": "password", "tls": {{"sni": "example.com", "insecure": true}}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#,
@@ -262,7 +205,9 @@ async fn udp_gets_through() {
         services: &services_for(&certificates),
         host: None,
     };
-    let outbound = REGISTRY_OUTBOUND("proxy", &options.outbounds[0].1, &cx).unwrap();
+    let blocks = &options.outbounds[0].1;
+    let outbound =
+        ours_mod_anytls::build_outbound("proxy", blocks.protocol().unwrap(), blocks, &cx).unwrap();
     let metadata = Metadata::new(
         "test".into(),
         "test",
@@ -304,4 +249,12 @@ fn services_for(certificates: &std::sync::Arc<ours_mod_tls::Certificates>) -> ou
     ours_tls_options::Tls::new(std::sync::Arc::clone(certificates) as _).publish(&mut services);
     ours_config::dial::publish(&mut services, std::sync::Arc::new(ours_mod_dial::Factory));
     services
+}
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back_on_a_reused_session() {
+    let pair = pair("password", "[]").await;
+    ours_testkit::transport::held("anytls", async |target| pair.connect(target).await).await;
+    pair.server.close(&pair.runtime).await;
 }

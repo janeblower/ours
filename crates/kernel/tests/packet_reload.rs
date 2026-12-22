@@ -1,7 +1,7 @@
 //! A packet flow under `reroute_changed`: the reload moves it to the outbound the new routing
 //! picks instead of closing it, so the client's NAT entry and its session go on.
 
-mod common;
+use crate::common;
 
 use std::io;
 use std::net::SocketAddr;

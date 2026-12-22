@@ -7,38 +7,20 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ours_api::{Destination, Metadata, Network, Stream, unavailable};
+use ours_api::{Destination, Metadata, Network, Stream};
 use std::sync::LazyLock;
 
 use ours_api::{Module, Provide};
 use ours_kernel::{Instance, Modules, Runtime};
+use ours_testkit::transport::{echo, echo_accepted, echo_server, round_trip, udp_echo};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream};
 
 const PASSWORD: &str = "password";
 
-fn registry_inbound(
-    tag: &str,
-    blocks: &ours_api::config::Blocks,
-    services: &ours_api::Services,
-) -> Result<Arc<dyn ours_api::Inbound>, String> {
-    match blocks.kind().unwrap_or_default() {
-        "trojan" => ours_mod_trojan::build_inbound(tag, blocks.protocol()?, blocks, services),
-        other => Err(unavailable("inbound", other, &["trojan"])),
-    }
-}
+/// The trojan outbound as the module builds it.
 const REGISTRY_OUTBOUND: ours_api::module::OutboundFactory =
-    |tag, blocks, cx| match blocks.kind().unwrap_or_default() {
-        "direct" => ours_mod_direct::build(
-            tag,
-            blocks.protocol()?,
-            cx.default_mark,
-            cx.dns,
-            &ours_mod_dial::Factory,
-        ),
-        "trojan" => ours_mod_trojan::build_outbound(tag, blocks.protocol()?, blocks, cx),
-        other => Err(unavailable("outbound", other, &["direct", "trojan"])),
-    };
+    |tag, blocks, cx| ours_mod_trojan::build_outbound(tag, blocks.protocol()?, blocks, cx);
 static REGISTRY_LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
     ours_mod_dial::MODULE,
@@ -52,47 +34,10 @@ static REGISTRY_LIST: &[Module] = &[
     ours_mod_transport_ws::MODULE,
     ours_mod_transport_xhttp::MODULE,
     ours_mod_mux::MODULE,
-    Module {
-        name: "test",
-        requires: &[],
-        provides: &[
-            Provide::Inbound {
-                key: "trojan",
-                decode: ours_mod_trojan::decode_inbound,
-                build: |tag, blocks, cx| registry_inbound(tag, blocks, cx.services),
-            },
-            Provide::Blocks {
-                section: "inbounds",
-                key: "trojan",
-                blocks: &["tls", "transport", "mux"],
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "trojan",
-                blocks: &["tls", "transport", "mux"],
-            },
-            Provide::Outbound {
-                key: "direct",
-                decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Outbound {
-                key: "trojan",
-                decode: ours_config::dialer::<ours_mod_trojan::options::TrojanOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Dns(dns),
-            ours_api::Provide::Section {
-                key: "dns",
-                kind: None,
-                decode: ours_mod_dns::syntax::section,
-            },
-            ours_api::Provide::Source {
-                section: "dns",
-                expand: ours_mod_dns::syntax::listeners,
-            },
-        ],
-    },
+    ours_mod_dns::MODULE,
+    ours_mod_direct::OUTBOUND,
+    ours_mod_trojan::INBOUND,
+    ours_mod_trojan::OUTBOUND,
 ];
 static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST).unwrap());
 
@@ -105,6 +50,10 @@ static REGISTRY_ANTI_REPLAY_LIST: &[Module] = &[
     ours_mod_cache::MODULE,
     ours_mod_router::MODULE,
     ours_mod_transport::MODULE,
+    ours_mod_mux::MODULE,
+    ours_mod_dns::MODULE,
+    ours_mod_direct::OUTBOUND,
+    ours_mod_trojan::OUTBOUND,
     Module {
         name: "test",
         requires: &[],
@@ -123,60 +72,16 @@ static REGISTRY_ANTI_REPLAY_LIST: &[Module] = &[
                     .map(|inbound| inbound as Arc<dyn ours_api::Inbound>)
                 },
             },
-            Provide::Outbound {
-                key: "direct",
-                decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Outbound {
-                key: "trojan",
-                decode: ours_config::dialer::<ours_mod_trojan::options::TrojanOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
             Provide::Blocks {
                 section: "inbounds",
                 key: "trojan",
                 blocks: &["tls", "transport"],
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "trojan",
-                blocks: &["tls", "transport"],
-            },
-            Provide::Dns(dns),
-            ours_api::Provide::Section {
-                key: "dns",
-                kind: None,
-                decode: ours_mod_dns::syntax::section,
-            },
-            ours_api::Provide::Source {
-                section: "dns",
-                expand: ours_mod_dns::syntax::listeners,
             },
         ],
     },
 ];
 static REGISTRY_ANTI_REPLAY: LazyLock<Modules> =
     LazyLock::new(|| Modules::new(REGISTRY_ANTI_REPLAY_LIST).unwrap());
-
-fn dns(
-    sections: &ours_api::config::Blocks,
-    outbounds: &ours_api::Outbounds<'_>,
-    rule_sets: &std::collections::HashMap<String, Arc<dyn ours_api::RuleSet>>,
-    previous: Option<&Arc<dyn ours_api::Dns>>,
-    plan: &ours_api::Plan,
-    context: &ours_api::DnsContext,
-) -> Result<Arc<dyn ours_api::Dns>, String> {
-    ours_mod_dns::module::build_with_sections(
-        sections,
-        outbounds,
-        rule_sets,
-        previous,
-        plan,
-        ours_mod_router::compile_dns,
-        context,
-    )
-}
 
 /// A configuration as the runtime takes it: loaded with the decoders of every module.
 fn native(text: &str, _modules: &Modules) -> ours_api::config::Config {
@@ -206,40 +111,6 @@ fn text(name: &str) -> String {
             .join(name),
     )
     .unwrap()
-}
-
-async fn echo(listener: TcpListener) {
-    loop {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        tokio::spawn(async move {
-            let mut buf = vec![0u8; 65536];
-            while let Ok(read) = stream.read(&mut buf).await {
-                if read == 0 || stream.write_all(&buf[..read]).await.is_err() {
-                    break;
-                }
-            }
-        });
-    }
-}
-
-async fn echo_server() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(echo(listener));
-    address
-}
-
-async fn udp_echo_server() -> SocketAddr {
-    let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = target.local_addr().unwrap();
-    tokio::spawn(async move {
-        let mut buf = [0u8; 65536];
-        loop {
-            let (read, from) = target.recv_from(&mut buf).await.unwrap();
-            target.send_to(&buf[..read], from).await.unwrap();
-        }
-    });
-    address
 }
 
 struct Pair {
@@ -343,23 +214,6 @@ impl Pair {
     }
 }
 
-async fn round_trip<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, size: usize) {
-    let data: Vec<u8> = (0..size as u32).map(|i| (i * 7 + i / 4093) as u8).collect();
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let (_, back) = tokio::join!(
-        async {
-            writer.write_all(&data).await.unwrap();
-            writer.flush().await.unwrap();
-        },
-        async {
-            let mut back = vec![0u8; data.len()];
-            reader.read_exact(&mut back).await.unwrap();
-            back
-        }
-    );
-    assert!(back == data, "echo differs");
-}
-
 /// Reads from a connection the server refused: it must end, not deliver anything.
 async fn refused(stream: &mut TcpStream) {
     let mut buf = [0u8; 1];
@@ -386,7 +240,14 @@ async fn tcp_gets_through() {
         ),
         &REGISTRY,
     );
-    let inbound = registry_inbound("in", &options.inbounds[0].1, &inbound_services()).unwrap();
+    let blocks = &options.inbounds[0].1;
+    let inbound = ours_mod_trojan::build_inbound(
+        "in",
+        blocks.protocol().unwrap(),
+        blocks,
+        &inbound_services(),
+    )
+    .unwrap();
     let mut served = ours_testkit::serve(inbound);
     let source: SocketAddr = "192.0.2.1:1234".parse().unwrap();
     let tls = ours_mod_tls::Client::new(
@@ -414,7 +275,7 @@ async fn tcp_gets_through() {
         (metadata.source, &metadata.destination, metadata.user()),
         (source, &destination, Some("alice"))
     );
-    tokio::spawn(echo_stream(stream));
+    ours_api::task::spawn(echo(stream));
     round_trip(&mut client, 5).await;
     round_trip(&mut client, 3_000_000).await;
     client.shutdown().await.unwrap();
@@ -435,17 +296,11 @@ async fn a_half_closed_connection_carries_on() {
     pair.server.close(&pair._runtime).await;
 }
 
-async fn echo_stream(stream: Stream) {
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let _ = tokio::io::copy(&mut reader, &mut writer).await;
-    let _ = writer.shutdown().await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_domain_destination_gets_through() {
     let listener = TcpListener::bind("[::]:0").await.unwrap();
     let target = listener.local_addr().unwrap();
-    tokio::spawn(echo(listener));
+    ours_api::task::spawn(echo_accepted(listener));
     let pair = pair().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (user, accepted) = tokio::join!(
@@ -471,7 +326,7 @@ async fn a_domain_destination_gets_through() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn udp_gets_through() {
-    let target = udp_echo_server().await;
+    let target = udp_echo().await;
     let pair = pair().await;
     let options = native(
         &format!(
@@ -945,10 +800,10 @@ async fn prober_with(
 async fn named_server(name: &'static str) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut buf = [0u8; 1024];
                 if stream.read(&mut buf).await.is_ok_and(|read| read > 0) {
                     let _ = stream.write_all(name.as_bytes()).await;
@@ -1184,7 +1039,7 @@ async fn a_multiplexed_client_gets_through() {
             let target = echo_server().await;
             let mut stream = pair.connect(target).await;
             round_trip(&mut stream, 256 * 1024).await;
-            let target = udp_echo_server().await;
+            let target = udp_echo().await;
             let options = native(&format!(r#"{{"outbounds": {{"proxy": {{"trojan": {{"server": "127.0.0.1:{}", "password": "{PASSWORD}", {client} "tls": {{"sni": "example.com", "insecure": true}}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#, pair.port), &REGISTRY);
             let dns = ours_api::DnsCell::new();
             let certificates = ours_mod_tls::Certificates::new(None).unwrap();
@@ -1262,7 +1117,7 @@ async fn transport_round_trip(kind: &str) {
         let mut stream = pair.connect(target).await;
         round_trip(&mut stream, 256 * 1024).await;
         stream.shutdown().await.unwrap();
-        let target = udp_echo_server().await;
+        let target = udp_echo().await;
         let options = native(&format!(r#"{{"outbounds": {{"proxy": {{"trojan": {{"server": "127.0.0.1:{}", "password": "{PASSWORD}", {transport} "tls": {{"sni": "example.com", "insecure": true}}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#, pair.port), &REGISTRY);
         let dns = ours_api::DnsCell::new();
         let certificates = ours_mod_tls::Certificates::new(None).unwrap();
@@ -1301,7 +1156,7 @@ transport_test!("xhttp", shared_xhttp_transport);
 /// info at most once a minute, not as an error on each stream.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_through_a_transport_is_counted() {
-    ours_metrics::enable();
+    ours_metrics::enable("test", "test");
     let port = ours_testkit::free_port();
     let transport = r#""transport": {"ws": {"path": "/trojan"}},"#;
     let server = format!(
@@ -1339,5 +1194,13 @@ async fn a_refusal_through_a_transport_is_counted() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(metrics.contains(counted), "no `{counted}` in:\n{metrics}");
+    pair.server.close(&pair._runtime).await;
+}
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back() {
+    let pair = pair().await;
+    ours_testkit::transport::held("trojan", async |target| pair.connect(target).await).await;
     pair.server.close(&pair._runtime).await;
 }

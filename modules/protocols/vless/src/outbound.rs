@@ -36,15 +36,6 @@ pub fn build(
     blocks: &ours_api::config::Blocks,
     cx: &Context<'_>,
 ) -> Result<Arc<dyn Outbound>, String> {
-    if options
-        .transport
-        .as_ref()
-        .is_some_and(|transport| !transport.type_name.is_empty())
-    {
-        return Err(
-            "transport: set it in the native configuration's `transport` block".to_string(),
-        );
-    }
     #[cfg(not(feature = "vlessenc"))]
     crate::check_encryption(&options.encryption.key)?;
     if options
@@ -125,7 +116,6 @@ pub fn build(
         }
         None => None,
     };
-    let networks = options.network.build();
     let outbound: Arc<dyn Outbound> = Arc::new(VlessOutbound {
         tag: tag.to_string(),
         dialer,
@@ -143,16 +133,16 @@ pub fn build(
             },
         )?,
         transport,
-        tcp: networks.contains(&"tcp") || multiplex.is_some(),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp") || multiplex.is_some(),
+        udp: options.network.supports("udp"),
         encoding,
     });
     match multiplex {
         #[cfg(feature = "mux")]
         Some(client) => client.0.wrap(
             outbound,
-            networks.contains(&"tcp"),
-            networks.contains(&"udp"),
+            options.network.supports("tcp"),
+            options.network.supports("udp"),
         ),
         _ => Ok(outbound),
     }
@@ -182,6 +172,10 @@ impl VlessOutbound {
         Ok(conn)
     }
 
+    #[cfg_attr(
+        not(feature = "vlessenc"),
+        expect(clippy::unused_async, reason = "it awaits only with VLESS Encryption")
+    )]
     async fn encrypt(&self, conn: Conn) -> io::Result<Conn> {
         #[cfg(feature = "vlessenc")]
         if let Some(e) = &self.encryption {

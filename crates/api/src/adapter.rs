@@ -277,6 +277,25 @@ pub struct Context<'a> {
     pub services: &'a Services,
 }
 
+/// What the instance makes dialers from, for a component built with only the services, such as
+/// a REALITY server reaching its handshake server.
+pub struct Dialing {
+    pub default_mark: u32,
+    pub dns: Arc<DnsCell>,
+    pub host: Arc<dyn crate::host::Host>,
+}
+
+impl Dialing {
+    pub fn context<'a>(&'a self, services: &'a Services) -> Context<'a> {
+        Context {
+            default_mark: self.default_mark,
+            dns: &self.dns,
+            host: Some(&self.host),
+            services,
+        }
+    }
+}
+
 /// The error for a type the binary cannot build: one of `implemented` left out of this build, or
 /// one not written yet.
 pub fn unavailable(kind: &str, type_name: &str, implemented: &[&str]) -> String {

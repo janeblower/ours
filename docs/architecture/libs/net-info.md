@@ -86,4 +86,4 @@ Dependencies — `rustix` only. No `unsafe`: everything goes through `rustix` so
 - `libs/net-info/tests/host.rs` — the real host: the kernel's responses must parse into the same form;
   tests that need a missing table skip themselves.
 - `libs/net-info/tests/bench_cost.rs` — `#[ignore]`, the cost of queries:
-  `cargo test --release -p ours-net-info --test bench_cost -- --ignored --nocapture`.
+  `cargo test --release -p ours-net-info --test integration bench_cost:: -- --ignored --nocapture`.

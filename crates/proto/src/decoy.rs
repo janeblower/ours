@@ -160,11 +160,11 @@ async fn read_head(
             }
             line = true;
         }
-        if line && let Some(at) = data.windows(4).position(|window| window == b"\r\n\r\n") {
-            return Ok(if at + 4 > http1::MAX_HEAD {
+        if line && let Some(end) = http1::head_end(data, 0) {
+            return Ok(if end > http1::MAX_HEAD {
                 Err(TOO_LARGE)
             } else {
-                Ok(at + 4)
+                Ok(end)
             });
         }
         if data.len() >= http1::MAX_HEAD {
@@ -184,7 +184,7 @@ async fn read_head(
 
 fn request_line(line: &[u8]) -> bool {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    std::str::from_utf8(line).is_ok_and(http1::request_line)
+    http1::request_line(&String::from_utf8_lossy(line))
 }
 
 /// Go's HTTP/2 server's settings; the order and `SETTINGS_HEADER_TABLE_SIZE` are ours-h2's.

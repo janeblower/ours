@@ -46,14 +46,6 @@ impl Client {
         ))
     }
 
-    /// The `:authority` a request carries: its own `Host`, else the client's, else the URL's.
-    fn authority_for(&self, head: &RequestHead) -> String {
-        head.host
-            .clone()
-            .or_else(|| self.host.clone())
-            .unwrap_or_else(|| head.url.authority())
-    }
-
     /// The headers a request carries: the client's, then the request's over them, with the
     /// connection-specific ones HTTP/2 refuses left out. A name repeated in the request replaces
     /// the client's values rather than joining them, and its own values all stay.
@@ -63,7 +55,7 @@ impl Client {
         for (name, value) in &head.headers {
             let name = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|error| Error::Failed(format!("header {name}: {error}")))?;
-            let value = HeaderValue::from_str(value)
+            let value = HeaderValue::from_bytes(value.as_bytes())
                 .map_err(|error| Error::Failed(format!("header {name}: {error}")))?;
             if replaced.insert(name.clone()) {
                 map.remove(&name);
@@ -91,7 +83,7 @@ impl Client {
         let scheme = if head.url.https { "https" } else { "http" };
         let uri = parse_uri(&format!(
             "{scheme}://{}{}",
-            self.authority_for(head),
+            self.authority(head),
             head.url.target
         ))?;
         let mut fields = Fields::new();
@@ -134,7 +126,6 @@ pub(crate) fn alpn(options: &Options) -> Vec<Vec<u8>> {
             }
             protocols
         }
-        Version::Http3 => vec![b"h3".to_vec()],
     }
 }
 
@@ -167,8 +158,6 @@ mod tests {
         assert_eq!(alpn(&options), vec![b"h2".to_vec()]);
         options.version = Version::Http1;
         assert_eq!(alpn(&options), vec![b"http/1.1".to_vec()]);
-        options.version = Version::Http3;
-        assert_eq!(alpn(&options), vec![b"h3".to_vec()]);
     }
 
     #[test]

@@ -1,9 +1,8 @@
 //! What several formats share: reading fingerprints, flows, port ranges and bandwidths as the
 //! clients that write them do.
-// Each format uses part of them.
 #![cfg_attr(
     not(all(feature = "links", feature = "xray", feature = "clash")),
-    allow(dead_code)
+    allow(dead_code, reason = "each format uses part of them")
 )]
 
 use ours_json::Value;
@@ -233,6 +232,19 @@ fn packet_size(value: &Value) -> Result<(i64, i64), String> {
         _ => return invalid(),
     };
     Ok((left.min(right), left.max(right)))
+}
+
+/// Hysteria 2's `obfs` block: `None` without a type.
+pub fn hysteria2_obfs(kind: &str, password: &str) -> Result<Option<Object>, String> {
+    match kind {
+        "" => Ok(None),
+        "salamander" | "gecko" => Ok(Some(
+            Object::new()
+                .string("type", kind)
+                .string("password", password),
+        )),
+        _ => Err(format!("unsupported Hysteria 2 obfuscation: {kind}")),
+    }
 }
 
 /// How a group a provider describes probes its members: the address, when it is one of HTTP, and

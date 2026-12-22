@@ -8,6 +8,7 @@
 pub const CONNECTIONS_PER_THREAD: usize = 2;
 
 pub mod chrome;
+pub mod go;
 pub mod pool;
 pub mod server;
 pub mod socket;
@@ -86,5 +87,13 @@ pub async fn accept<S, F>(
                 Err(_) => ours_runtime::listen::refused(&name, source, &"handshake timed out"),
             }
         });
+    }
+}
+
+/// The user as an inbound's log line names it, ahead of what the line says.
+pub fn user_label(user: &str) -> String {
+    match user {
+        "" => String::new(),
+        user => format!("[{user}] "),
     }
 }

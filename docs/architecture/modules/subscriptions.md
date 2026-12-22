@@ -10,7 +10,7 @@ content up to date and reloads the configuration when it changes.
 |---|---|
 | Crate | `ours-mod-subscriptions`, `modules/config/subscriptions` |
 | Binary feature | `subscriptions` (the module in the list, `runtime`); the formats `sub-links`, `sub-xray`, `sub-clash` |
-| Crate features | `links`, `xray`, `clash` (`saphyr-parser`), `runtime` (`ours-tls-options`, `ours-http`, `ours-net-sys`, `tokio`, …), `cache` (`ours-journal`, `crc32fast`: saved subscriptions; the binary's `cache` enables it) |
+| Crate features | `links`, `xray`, `clash` (`saphyr-parser`), `runtime` (`ours-tls-options`, `ours-http`, `ours-net-sys`, `tokio`, …), `cache` (`ours-journal`: saved subscriptions; the binary's `cache` enables it) |
 
 The crate is linked into the binary unconditionally (without default features), but `MODULE` gets into the list
 only with the `subscriptions` feature.

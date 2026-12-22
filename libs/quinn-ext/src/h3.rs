@@ -185,8 +185,9 @@ fn string(block: &[u8], at: &mut usize, bits: u8) -> io::Result<String> {
         != 0;
     let length =
         usize::try_from(integer(block, at, bits)?).map_err(|_| invalid("string too long"))?;
-    let bytes = block
-        .get(*at..*at + length)
+    let bytes = at
+        .checked_add(length)
+        .and_then(|end| block.get(*at..end))
         .ok_or_else(|| invalid("truncated field section"))?;
     *at += length;
     let bytes = match huffman {
@@ -249,13 +250,14 @@ fn put_integer(out: &mut Vec<u8>, first: u8, bits: u8, value: usize) {
 }
 
 /// Encodes `fields` as literals, names in lower case as HTTP/3 requires.
-pub fn encode(fields: &[(&str, &str)]) -> Vec<u8> {
+pub fn encode<V: AsRef<[u8]>>(fields: &[(&str, V)]) -> Vec<u8> {
     let mut block = vec![0, 0];
     for (name, value) in fields {
+        let value = value.as_ref();
         put_integer(&mut block, 0x20, 3, name.len());
         block.extend(name.bytes().map(|byte| byte.to_ascii_lowercase()));
         put_integer(&mut block, 0, 7, value.len());
-        block.extend_from_slice(value.as_bytes());
+        block.extend_from_slice(value);
     }
     block
 }
@@ -358,7 +360,10 @@ pub async fn respond(
 }
 
 /// Sends the head of a response; its body follows as [`send_data`] frames.
-pub async fn respond_head(send: &mut SendStream, fields: &[(&str, &str)]) -> io::Result<()> {
+pub async fn respond_head<V: AsRef<[u8]>>(
+    send: &mut SendStream,
+    fields: &[(&str, V)],
+) -> io::Result<()> {
     send.write_all(&frame(FRAME_HEADERS, &encode(fields)))
         .await
         .map_err(quic)

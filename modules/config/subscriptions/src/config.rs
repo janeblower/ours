@@ -19,7 +19,7 @@ use regex::Regex;
 const PATTERN_CHARS: &[char] = &['*', '?', '[', ']', '{', '}'];
 
 /// Separates a subscription's name from its server's: `work/de-1`.
-const SUBSCRIPTION_SEPARATOR: char = '/';
+pub const SUBSCRIPTION_SEPARATOR: char = '/';
 
 const FIELDS: &[&str] = &[
     "remote",
@@ -38,6 +38,8 @@ const REMOTE_FIELDS: &[&str] = &["update", "via", "headers", "hwid"];
 
 /// How often a remote subscription is downloaded again unless `update` says otherwise.
 pub const UPDATE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// What `update` may ask at most: a provider is not polled in a loop.
+const SHORTEST_UPDATE: Duration = Duration::from_secs(60);
 
 /// Blocks of an outbound other than the protocol's that a patch may set.
 const PATCH_BLOCKS: &[&str] = &["tls", "transport", "dial", "mux"];
@@ -100,6 +102,12 @@ pub trait Servers: Send + Sync {
 
     /// What a load made of the servers of `subscription`.
     fn report(&self, _subscription: &Subscription, _report: Report) {}
+
+    /// Why the server named `name` in full is left out, when an earlier load found that the
+    /// configuration does not build with it.
+    fn refused(&self, _name: &str) -> Option<String> {
+        None
+    }
 }
 
 /// No subscription has been read.
@@ -272,6 +280,8 @@ pub fn expand(
             };
             if let Err(reason) = scope.accepts(&entity) {
                 failed.push((candidate.name.clone(), reason));
+            } else if let Some(reason) = servers.refused(&candidate.name) {
+                failed.push((candidate.name.clone(), reason));
             }
         }
         candidates.retain(|candidate| !failed.iter().any(|(name, _)| *name == candidate.name));
@@ -293,7 +303,12 @@ pub fn expand(
         };
         servers.report(&settings.subscription, report);
         let described = servers.groups(&settings.subscription);
-        let groups = groups(&settings, &candidates, &described, total);
+        let (groups, cut) = groups(&settings, &candidates, &described, total);
+        for (group, member) in cut {
+            scope.warn(format!(
+                "subscription `{name}`: group `{group}` leaves out `{member}`: they contain each other"
+            ));
+        }
         expanded
             .entities
             .extend(candidates.into_iter().map(|candidate| Entity {
@@ -488,9 +503,9 @@ fn remote(member: Member) -> Result<(Source, Remote)> {
             .map_err(|message| error(update.value.span, format!("update: {message}")))?;
         remote.update = u64::try_from(parsed.as_nanos())
             .ok()
-            .filter(|nanos| *nanos > 0)
             .map(Duration::from_nanos)
-            .ok_or_else(|| error(update.value.span, "update: a positive duration"))?;
+            .filter(|update| *update >= SHORTEST_UPDATE)
+            .ok_or_else(|| error(update.value.span, "update: at least 1m"))?;
     }
     remote.via = config::take(&mut fields, "via")
         .map(|via| config::string(&via.value, "via"))
@@ -573,6 +588,12 @@ pub struct Candidate {
     pub outbound: Node,
 }
 
+/// `name` as part of a tag: no pattern characters, and no control characters a provider could
+/// forge log lines or drive a terminal with.
+fn tag_part(name: &str) -> String {
+    name.replace(|c: char| PATTERN_CHARS.contains(&c) || c.is_control(), "_")
+}
+
 /// The servers `imported` turn into under `settings`, and those dropped on the way.
 pub fn candidates(
     settings: &Settings,
@@ -604,7 +625,7 @@ pub fn candidates(
                 .as_ref()
                 .is_none_or(|protocols| protocols.contains(&protocol));
         if wanted {
-            kept.push((index, name.replace(PATTERN_CHARS, "_"), server));
+            kept.push((index, tag_part(&name), server));
         }
     }
     let mut taken = HashSet::new();
@@ -665,8 +686,25 @@ fn groups(
     candidates: &[Candidate],
     described: &[crate::Group],
     total: usize,
-) -> Vec<Entity> {
+) -> (Vec<Entity>, Vec<(String, String)>) {
     use crate::Grouped;
+    // A provider's groups may contain each other: a member is cut when the members kept so far
+    // lead back from it, so a loop loses one member, not each one in it.
+    let mut kept: Vec<Vec<usize>> = vec![Vec::new(); described.len()];
+    let reaches = |kept: &[Vec<usize>], from: usize, to: usize| {
+        let mut seen = vec![false; kept.len()];
+        let mut next = vec![from];
+        while let Some(group) = next.pop() {
+            if group == to {
+                return true;
+            }
+            if !std::mem::replace(&mut seen[group], true) {
+                next.extend(&kept[group]);
+            }
+        }
+        false
+    };
+    let mut cut = Vec::new();
     let subscription = &settings.subscription.name;
     let prefix = format!("{subscription}{SUBSCRIPTION_SEPARATOR}");
     let server = |index: usize| {
@@ -732,11 +770,7 @@ fn groups(
             here.then(|| {
                 let base = format!(
                     "{prefix}{}",
-                    group
-                        .name
-                        .trim()
-                        .replace(PATTERN_CHARS, "_")
-                        .replace(SUBSCRIPTION_SEPARATOR, "_")
+                    tag_part(group.name.trim()).replace(SUBSCRIPTION_SEPARATOR, "_")
                 );
                 let name = std::iter::once(base.clone())
                     .chain((1..).map(|suffix| format!("{base}-{suffix}")))
@@ -749,14 +783,22 @@ fn groups(
         .collect();
     let text = |value: &str| Node::new(Value::String(value.to_string()));
     let mut entities = Vec::new();
-    for (group, name) in described.iter().zip(&names) {
+    for (own, (group, name)) in described.iter().zip(&names).enumerate() {
         let Some(name) = name else { continue };
         let members: Vec<Node> = group
             .members
             .iter()
             .filter_map(|member| match member {
                 Grouped::Server(index) => server(*index),
-                Grouped::Group(other) => names[*other].clone(),
+                Grouped::Group(other) => {
+                    let member = names.get(*other)?.clone()?;
+                    if reaches(&kept, *other, own) {
+                        cut.push((name.clone(), member));
+                        return None;
+                    }
+                    kept[own].push(*other);
+                    Some(member)
+                }
             })
             .map(|member| text(&member))
             .collect();
@@ -789,7 +831,7 @@ fn groups(
             namespace: None,
         });
     }
-    entities
+    (entities, cut)
 }
 
 /// Drops the candidates that dial through one of `gone`, and in turn those that dial through
@@ -1031,6 +1073,11 @@ mod tests {
                 r#"{"shadowsocks":{"server":"a:1","method":"none"},"dial":{"fwmark":1}}"#
             ))
         );
+    }
+
+    #[test]
+    fn a_name_cannot_carry_control_characters_into_a_tag() {
+        assert_eq!(tag_part("evil\nFATAL \u{1b}[31m*"), "evil_FATAL __31m_");
     }
 
     #[test]

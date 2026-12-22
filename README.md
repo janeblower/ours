@@ -25,7 +25,7 @@
 One CPU core per proxy on each side, two cloud machines with a link of about 19 Gbit/s, iperf3 with
 4 streams, median of three runs. CPU is the client-side proxy's time per gigabyte of upload; memory
 is the client-side proxy's. Values marked ‡ are the link's limit, not the core's; the ceiling of
-download over TLS is about 9.8, as the client decrypts. ours master `f4a8d82f`, sing-box 1.14.7,
+download over TLS is about 9.8, as the client decrypts. ours master `f4a8d82f` (before v0.1.0), sing-box 1.14.7,
 Xray 26.11.9, December 2026.
 
 Method: [docs/architecture/testing/benchmarks.md](docs/architecture/testing/benchmarks.md).
@@ -92,7 +92,7 @@ Locally: `python3 dist/build.py --config my.toml`
 
 [Documentation site](https://janeblower.github.io/ours/) · [Limitations](docs/usage/limitations.md) · [Migrating from sing-box](docs/usage/migration.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-Version 0.1.0, Linux only. Until 1.0 a minor release may change the config format, CLI or Admin API.
+Linux only. Until 1.0 a minor release may change the config format, CLI or Admin API.
 
 ## License
 

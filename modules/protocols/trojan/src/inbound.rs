@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,10 +16,11 @@ use ours_api::tls::TlsServer;
 use ours_api::{BoxFuture, Dispatch, Inbound, Network, ShardInfo, SocketIdentity, Stream};
 use ours_proto::carrier::{Front, Peer};
 use ours_runtime::listen;
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tracing::info;
 
-use crate::conn::{Conn, into_stream, read_request_after, read_some};
+use crate::conn::{Conn, into_stream, read_request_after};
 use crate::protocol::{COMMAND_TCP, COMMAND_UDP, KEY_LENGTH, Key, Request};
 use crate::replay::ReplayFilter;
 use crate::udp;
@@ -102,15 +103,6 @@ pub fn build_with(
     services: &ours_api::Services,
     anti_replay: bool,
 ) -> Result<Arc<TrojanInbound>, String> {
-    if options
-        .transport
-        .as_ref()
-        .is_some_and(|transport| !transport.type_name.is_empty())
-    {
-        return Err(
-            "transport: set it in the native configuration's `transport` block".to_string(),
-        );
-    }
     let listen = &options.listen;
     if options
         .multiplex
@@ -153,14 +145,9 @@ pub fn build_with(
     }
     ours_proto::decoy::offer_alpn(&mut tls_options, fallbacks.is_some());
 
-    let tls = ours_tls_options::Tls::of(services)?.server(&tls_options)?;
-    let address = match &listen.listen {
-        Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
-        None => Ipv6Addr::UNSPECIFIED.into(),
-    };
-    let udp_timeout = u64::try_from(listen.listener.udp.timeout.0.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0);
+    let tls = ours_tls_options::Tls::of(services)?.server(services, &tls_options)?;
+    let address = listen.address()?;
+    let udp_timeout = listen.udp_timeout();
     let listen_at = SocketAddr::new(address, listen.listen_port);
     let front = Front {
         exposed: ours_proto::decoy::exposed(listen_at, &tls_options, fallbacks.is_some()),
@@ -398,7 +385,7 @@ async fn read_head<'a>(
     shared: &'a Shared,
 ) -> Result<Head<'a>, (io::Error, Vec<u8>)> {
     let mut first = vec![0u8; 4096];
-    let read = listen::handshake(read_some(conn, &mut first))
+    let read = listen::handshake(conn.read(&mut first))
         .await
         .map_err(|error| (error, Vec::new()))?;
     if read == 0 {
@@ -431,9 +418,14 @@ async fn read_head<'a>(
         .await
         .map_err(|error| (error, Vec::new()))?;
     listen::handshake_done();
+    listen::authenticated();
     Ok(Head::Trojan(request, pending, user))
 }
 
+#[cfg_attr(
+    not(feature = "mux"),
+    expect(clippy::unused_async, reason = "it awaits only a multiplexed session")
+)]
 async fn route(
     conn: Conn,
     request: Request,
@@ -480,7 +472,7 @@ async fn route(
                 "{}: [{label}] inbound packet connection to {destination}",
                 shared.front.name
             );
-            let conn = udp::PacketConn::server(conn, pending, destination.clone());
+            let conn = udp::server(conn, pending);
             let metadata = metadata(shared, user, Network::Udp, source, destination);
             shared
                 .dispatcher

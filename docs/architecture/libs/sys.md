@@ -24,5 +24,7 @@ read by safe code over bytes.
   `pthread_getcpuclockid` builds it (`/proc/<tid>/schedstat` is missing on kernels without
   `CONFIG_SCHED_INFO`, WSL among them).
 
-Control messages themselves are parsed and built in `ours-net-sys` (`cmsg.rs`), in safe code. Sending
-with a control message is `socket2`'s safe `sendmsg`.
+- `cmsg` — control messages in bytes, in safe code: reading what `recvmsg` filled (a length past the
+  filled bytes or short of a header ends the walk) and writing one for `sendmsg`.
+
+Sending with a control message is `socket2`'s safe `sendmsg`.

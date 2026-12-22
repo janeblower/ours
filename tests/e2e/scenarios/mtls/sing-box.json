@@ -1,0 +1,17 @@
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    {
+      "type": "http", "tag": "http-in", "listen": "0.0.0.0", "listen_port": 7895,
+      "tls": {
+        "enabled": true, "server_name": "example.com",
+        "certificate_path": "/run/proxy/server.pem", "key_path": "/run/proxy/server.key",
+        "client_authentication": "require-and-verify",
+        "client_certificate_path": ["/run/proxy/client-cas.pem"]
+      }
+    }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "direct" }
+  ]
+}

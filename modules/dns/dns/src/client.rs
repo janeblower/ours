@@ -118,10 +118,13 @@ struct Cached {
     tag: Arc<str>,
 }
 
-/// A least recently used map.
+/// A least recently used map. A hit only stamps its entry: `order` keeps each key under the
+/// stamp it was queued with, and a key whose stamp moved on is queued again when it comes up
+/// for eviction, so a hit neither clones its key nor reorders the queue.
 struct Lru {
     capacity: usize,
-    entries: HashMap<Key, (Cached, u64)>,
+    /// The entry, when it was last used and the stamp it is queued under in `order`.
+    entries: HashMap<Key, (Cached, u64, u64)>,
     order: BTreeMap<u64, Key>,
     clock: u64,
 }
@@ -138,35 +141,56 @@ impl Lru {
 
     fn get(&mut self, key: &Key) -> Option<&Cached> {
         self.clock += 1;
-        let (_, used) = self.entries.get_mut(key)?;
-        self.order.remove(used);
+        let (cached, used, _) = self.entries.get_mut(key)?;
         *used = self.clock;
-        self.order.insert(self.clock, key.clone());
-        self.entries.get(key).map(|(cached, _)| cached)
+        Some(cached)
     }
 
     fn insert(&mut self, key: Key, cached: Cached) {
         self.clock += 1;
-        if let Some((_, used)) = self.entries.remove(&key) {
-            self.order.remove(&used);
-        } else if self.entries.len() >= self.capacity
-            && let Some((_, oldest)) = self.order.pop_first()
-        {
-            self.entries.remove(&oldest);
+        if let Some((_, _, queued)) = self.entries.remove(&key) {
+            self.order.remove(&queued);
+        } else if self.entries.len() >= self.capacity {
+            self.evict();
         }
         self.order.insert(self.clock, key.clone());
-        self.entries.insert(key, (cached, self.clock));
+        self.entries.insert(key, (cached, self.clock, self.clock));
+    }
+
+    /// Drops the least recently used entry.
+    fn evict(&mut self) {
+        while let Some((_, key)) = self.order.pop_first() {
+            let Some((_, used, queued)) = self.entries.get_mut(&key) else {
+                continue;
+            };
+            if *used == *queued {
+                self.entries.remove(&key);
+                return;
+            }
+            *queued = *used;
+            self.order.insert(*used, key);
+        }
     }
 
     fn remove(&mut self, key: &Key) {
-        if let Some((_, used)) = self.entries.remove(key) {
-            self.order.remove(&used);
+        if let Some((_, _, queued)) = self.entries.remove(key) {
+            self.order.remove(&queued);
         }
     }
 
     fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
+    }
+
+    /// The entries, least recently used first.
+    fn by_use(&self) -> Vec<(&Key, &Cached)> {
+        let mut entries: Vec<_> = self.entries.iter().collect();
+        entries.sort_unstable_by_key(|(_, (_, used, _))| *used);
+        entries
+            .into_iter()
+            .map(|(key, (cached, _, _))| (key, cached))
+            .collect()
     }
 }
 
@@ -389,8 +413,12 @@ impl Client {
                 .or(self.client_subnet)
                 .or_else(|| Subnet::of(message))
         };
+        // One cache entry for every case of a name: resolvers vary it (0x20) on purpose.
         Key {
-            question: question.clone(),
+            question: Question {
+                name: question.name.to_ascii_lowercase(),
+                ..question.clone()
+            },
             server: server.id,
             subnet,
             environment: server.environment(),
@@ -524,6 +552,8 @@ impl Client {
                         None => log_response(id, "optimistic", &response, None),
                     }
                     response.id = message.id;
+                    in_case_of(&mut response, &question);
+                    fit_edns(&mut response, &request);
                     if let Some(cached) = cached {
                         cached.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -613,26 +643,7 @@ impl Client {
             );
         }
         response.id = message_id;
-        if let Some(answered) = response.edns() {
-            let (size, dnssec_ok, version) = (
-                answered.udp_size(),
-                answered.dnssec_ok(),
-                answered.edns_version(),
-            );
-            let asked = request.edns().map(Record::edns_version);
-            if asked.is_none_or(|asked| asked < version) {
-                response
-                    .additionals
-                    .retain(|record| record.rtype != TYPE_OPT);
-                if asked.is_some() {
-                    let mut opt = Record::opt(size);
-                    if dnssec_ok {
-                        opt.ttl |= 0x8000;
-                    }
-                    response.additionals.push(opt);
-                }
-            }
-        }
+        fit_edns(&mut response, request);
         log_response(id, "exchanged", &response, Some(ttl));
         Ok(response)
     }
@@ -802,6 +813,44 @@ impl Client {
     }
 }
 
+/// `response` with no OPT record of a later EDNS version than `request` asked in, and none at
+/// all for a request without one. The cache keeps the upstream's, which another asker may fit.
+fn fit_edns(response: &mut Message, request: &Message) {
+    if let Some(answered) = response.edns() {
+        let (size, dnssec_ok, version) = (
+            answered.udp_size(),
+            answered.dnssec_ok(),
+            answered.edns_version(),
+        );
+        let asked = request.edns().map(Record::edns_version);
+        if asked.is_none_or(|asked| asked < version) {
+            response
+                .additionals
+                .retain(|record| record.rtype != TYPE_OPT);
+            if asked.is_some() {
+                let mut opt = Record::opt(size);
+                if dnssec_ok {
+                    opt.ttl |= 0x8000;
+                }
+                response.additionals.push(opt);
+            }
+        }
+    }
+}
+
+/// `response`, cached for a question in another case, with the name as `question` writes it:
+/// a resolver that varies the case checks it comes back.
+fn in_case_of(response: &mut Message, question: &Question) {
+    let records = (response.answers.iter_mut()).chain(response.authorities.iter_mut());
+    for name in (response.questions.iter_mut().map(|asked| &mut asked.name))
+        .chain(records.map(|record| &mut record.name))
+    {
+        if name.eq_ignore_case(&question.name) {
+            *name = question.name.clone();
+        }
+    }
+}
+
 fn answer_of(key: &Key, tag: &str, response: &Message, expires: Option<Instant>) -> Vec<u8> {
     persist::answer_record(&Answer {
         tag: tag.to_string(),
@@ -823,9 +872,8 @@ impl Snapshot for Client {
         let now = Instant::now();
         let optimistic = self.optimistic.unwrap_or_default();
         cache
-            .order
-            .values()
-            .filter_map(|key| cache.entries.get(key).map(|(cached, _)| (key, cached)))
+            .by_use()
+            .into_iter()
             .filter(|(_, cached)| {
                 cached
                     .expires
@@ -911,17 +959,7 @@ fn strip_padding(response: &mut Message) {
         .iter_mut()
         .filter(|record| record.rtype == TYPE_OPT)
     {
-        let options: Vec<(u16, Vec<u8>)> = record
-            .options()
-            .into_iter()
-            .filter(|(code, _)| *code != OPTION_PADDING)
-            .map(|(code, data)| (code, data.to_vec()))
-            .collect();
-        let borrowed: Vec<(u16, &[u8])> = options
-            .iter()
-            .map(|(code, data)| (*code, &data[..]))
-            .collect();
-        record.set_options(&borrowed);
+        record.retain_options(|code| code != OPTION_PADDING);
     }
 }
 
@@ -965,20 +1003,13 @@ pub fn remove_client_subnet(message: &Message) -> Message {
         .iter_mut()
         .filter(|record| record.rtype == TYPE_OPT)
     {
-        let options: Vec<(u16, Vec<u8>)> = opt
-            .options()
-            .into_iter()
-            .filter(|(code, _)| *code != OPTION_CLIENT_SUBNET)
-            .map(|(code, data)| (code, data.to_vec()))
-            .collect();
-        let borrowed: Vec<(u16, &[u8])> = options
-            .iter()
-            .map(|(code, data)| (*code, &data[..]))
-            .collect();
-        opt.set_options(&borrowed);
+        opt.retain_options(|code| code != OPTION_CLIENT_SUBNET);
     }
     message
 }
+
+/// How long a negative answer is kept at most: the three hours RFC 2308 suggests.
+const MAX_NEGATIVE_TTL: u32 = 3 * 60 * 60;
 
 /// The TTL to keep a response for: of a negative answer its SOA's, else the smallest record's.
 fn time_to_live(response: &Message) -> u32 {
@@ -993,7 +1024,8 @@ fn time_to_live(response: &Message) -> u32 {
                     .try_into()
                     .expect("four bytes"),
             );
-            return soa.ttl.min(minimum);
+            // RFC 2308 §5: a negative answer is not held for days on a server's say.
+            return soa.ttl.min(minimum).min(MAX_NEGATIVE_TTL);
         }
     }
     let mut ttl = 0;
@@ -1119,9 +1151,19 @@ fn prefix(id: usize) -> String {
 }
 
 fn log_records(id: usize, what: &str, response: &Message) {
-    for record in response.records() {
+    for record in &response.answers {
         info!(
             "{}{what} {} {}",
+            prefix(id),
+            type_name(record.rtype),
+            record_text(record)
+        );
+    }
+    // The SOA of a negative answer and the like are not what was asked: at info they read as
+    // answers to a query for them.
+    for record in response.authorities.iter().chain(&response.additionals) {
+        debug!(
+            "{}{what} (authority or additional) {} {}",
             prefix(id),
             type_name(record.rtype),
             record_text(record)
@@ -1152,6 +1194,23 @@ fn log_response(id: usize, what: &str, response: &Message, ttl: Option<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_negative_answer_is_kept_three_hours_at_most() {
+        let mut soa = vec![0; 20];
+        soa[16..].copy_from_slice(&86_400u32.to_be_bytes());
+        let response = Message {
+            authorities: vec![Record {
+                name: crate::message::Name::root(),
+                rtype: crate::message::TYPE_SOA,
+                class: 1,
+                ttl: 86_400,
+                data: soa,
+            }],
+            ..Message::default()
+        };
+        assert_eq!(time_to_live(&response), MAX_NEGATIVE_TTL);
+    }
 
     #[test]
     fn client_subnets_pack_as_miekg_packs_them() {
@@ -1267,5 +1326,10 @@ mod tests {
         lru.insert(key(3), cached());
         assert!(lru.get(&key(2)).is_none(), "the oldest unused went");
         assert!(lru.get(&key(1)).is_some() && lru.get(&key(3)).is_some());
+        // 1 is used after 3 now: 3 goes, though 1 was queued before it.
+        assert!(lru.get(&key(1)).is_some());
+        lru.insert(key(4), cached());
+        assert!(lru.get(&key(3)).is_none(), "the least recently used went");
+        assert!(lru.get(&key(1)).is_some() && lru.get(&key(4)).is_some());
     }
 }

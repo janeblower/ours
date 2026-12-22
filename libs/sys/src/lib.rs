@@ -2,11 +2,16 @@
 //! options by level and name, `recvmsg` and `recvmmsg` with control messages, and the CPU clock of
 //! another thread of this process. Everything that reads what the kernel wrote — addresses,
 //! control messages, option values — is safe code over bytes.
+//!
+//! The socket option and `recvmsg`/`recvmmsg` calls replace what ours took from the nix crate:
+//! Copyright (c) 2015 Carl Lerche + nix-rust Authors; MIT, see `LICENSES/nix.txt` and `NOTICE`.
 
 use std::io::{self, IoSliceMut};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::os::fd::{AsFd, AsRawFd};
 use std::time::Duration;
+
+pub mod cmsg;
 
 /// Messages one [`recvmmsg`] receives at most.
 pub const MAX_BATCH: usize = 64;
@@ -37,31 +42,16 @@ pub struct Message {
     pub flags: i32,
 }
 
-/// `setsockopt` with the option's value in the bytes the kernel takes.
-pub fn setsockopt(fd: impl AsFd, level: i32, name: i32, value: &[u8]) -> io::Result<()> {
-    let len = libc::socklen_t::try_from(value.len())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    // SAFETY: the kernel reads at most `len` bytes from `value`, which outlives the call.
-    let set = unsafe {
-        libc::setsockopt(
-            fd.as_fd().as_raw_fd(),
-            level,
-            name,
-            value.as_ptr().cast(),
-            len,
-        )
-    };
-    if set == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+/// `setsockopt` of an `int` option. Only an `int`: an option whose value is a structure may
+/// hold an address the kernel reads or writes, which four bytes are too few to be.
+pub fn set_int(fd: impl AsFd, level: i32, name: i32, value: i32) -> io::Result<()> {
+    set(fd, level, name, &value.to_ne_bytes())
 }
 
-/// `getsockopt` into `value`; how many bytes the kernel wrote.
-pub fn getsockopt(fd: impl AsFd, level: i32, name: i32, value: &mut [u8]) -> io::Result<usize> {
-    let mut len = libc::socklen_t::try_from(value.len())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+/// `getsockopt` of an `int` option, as [`set_int`].
+pub fn get_int(fd: impl AsFd, level: i32, name: i32) -> io::Result<i32> {
+    let mut value = [0; 4];
+    let mut len = value.len() as libc::socklen_t;
     // SAFETY: the kernel writes at most `len` bytes into `value` and the length it wrote into
     // `len`; both outlive the call.
     let got = unsafe {
@@ -74,7 +64,36 @@ pub fn getsockopt(fd: impl AsFd, level: i32, name: i32, value: &mut [u8]) -> io:
         )
     };
     if got == 0 {
-        Ok((len as usize).min(value.len()))
+        Ok(i32::from_ne_bytes(value))
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// tcp-brutal's `TCP_BRUTAL_PARAMS`: `rate` in bytes per second and the window gain in tenths.
+pub fn set_tcp_brutal_params(fd: impl AsFd, rate: u64, cwnd_gain: u32) -> io::Result<()> {
+    const TCP_BRUTAL_PARAMS: i32 = 23301;
+    // `struct brutal_params`, padding included.
+    let mut value = [0; 16];
+    value[..8].copy_from_slice(&rate.to_ne_bytes());
+    value[8..12].copy_from_slice(&cwnd_gain.to_ne_bytes());
+    set(fd, libc::IPPROTO_TCP, TCP_BRUTAL_PARAMS, &value)
+}
+
+fn set(fd: impl AsFd, level: i32, name: i32, value: &[u8]) -> io::Result<()> {
+    // SAFETY: the kernel reads at most `value.len()` bytes from `value`, which outlives the
+    // call; the callers' options take no addresses.
+    let set = unsafe {
+        libc::setsockopt(
+            fd.as_fd().as_raw_fd(),
+            level,
+            name,
+            value.as_ptr().cast(),
+            value.len() as libc::socklen_t,
+        )
+    };
+    if set == 0 {
+        Ok(())
     } else {
         Err(io::Error::last_os_error())
     }
@@ -192,7 +211,8 @@ pub fn socket_addr(bytes: &[u8]) -> Option<SocketAddr> {
             Some(SocketAddrV4::new(Ipv4Addr::from(ip), port).into())
         }
         libc::AF_INET6 => {
-            let flowinfo = u32::from_be_bytes(field(4..8)?.try_into().ok()?);
+            // As std and socket2 keep it: the field's bytes as they are.
+            let flowinfo = u32::from_ne_bytes(field(4..8)?.try_into().ok()?);
             let ip: [u8; 16] = field(8..24)?.try_into().ok()?;
             let scope = u32::from_ne_bytes(field(24..28)?.try_into().ok()?);
             Some(SocketAddrV6::new(Ipv6Addr::from(ip), port, flowinfo, scope).into())
@@ -231,11 +251,12 @@ mod tests {
         let mut v6 = [0u8; 28];
         v6[..2].copy_from_slice(&(libc::AF_INET6 as u16).to_ne_bytes());
         v6[2..4].copy_from_slice(&443u16.to_be_bytes());
+        v6[4..8].copy_from_slice(&5u32.to_ne_bytes());
         v6[8..24].copy_from_slice(&"2001:db8::1".parse::<Ipv6Addr>().unwrap().octets());
         v6[24..28].copy_from_slice(&3u32.to_ne_bytes());
         assert_eq!(
             socket_addr(&v6),
-            Some(SocketAddrV6::new("2001:db8::1".parse().unwrap(), 443, 0, 3).into())
+            Some(SocketAddrV6::new("2001:db8::1".parse().unwrap(), 443, 5, 3).into())
         );
         assert_eq!(socket_addr(&v6[..20]), None, "a short sockaddr_in6");
         assert_eq!(socket_addr(&[0; 16]), None, "AF_UNSPEC");
@@ -244,17 +265,12 @@ mod tests {
     #[test]
     fn an_option_set_reads_back() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-        setsockopt(
-            &socket,
-            libc::SOL_SOCKET,
-            libc::SO_RCVLOWAT,
-            &7i32.to_ne_bytes(),
-        )
-        .unwrap();
-        let mut value = [0; 4];
-        let len = getsockopt(&socket, libc::SOL_SOCKET, libc::SO_RCVLOWAT, &mut value).unwrap();
-        assert_eq!((len, i32::from_ne_bytes(value)), (4, 7));
-        let error = setsockopt(&socket, libc::SOL_SOCKET, -1, &[0; 4]).unwrap_err();
+        set_int(&socket, libc::SOL_SOCKET, libc::SO_RCVLOWAT, 7).unwrap();
+        assert_eq!(
+            get_int(&socket, libc::SOL_SOCKET, libc::SO_RCVLOWAT).unwrap(),
+            7
+        );
+        let error = set_int(&socket, libc::SOL_SOCKET, -1, 0).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::ENOPROTOOPT));
     }
 

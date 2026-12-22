@@ -112,13 +112,8 @@ impl Front {
         F: Future<Output = io::Result<()>> + Send + 'static,
     {
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
+        let listener = binding.tcp_server(&self.name)?;
         if shard.index == 0 {
-            info!(
-                "{}: tcp server started at {}",
-                self.name,
-                listener.local_addr()?
-            );
             if self.exposed {
                 crate::decoy::warn_exposed(&self.name, self.listen);
             }

@@ -46,7 +46,7 @@ workspace is declared with `default-features = false`: the `wireguard` module en
   vanilla), `accepts_plain` (whether the initiator accepts a vanilla response). `choose` may refuse
   (`Refused`): there is no response. The session key is a `ring::aead::LessSafeKey` of the chosen algorithm
   (AES-GCM-128 takes the first 16 bytes), so the data path does not change: the AEAD is a property of the
-  `Keypair`, `ring`'s choice inside `seal`/`open` is the same as for ChaCha20 (AES-NI/VAES on x86,
+  `Keypair`, `ring`'s choice inside `seal_padded`/`open` is the same as for ChaCha20 (AES-NI/VAES on x86,
   ARMv8 Crypto on aarch64), no per-packet branching is added. Implementations: `Vanilla` and
   `ciphers::Ciphers`.
 

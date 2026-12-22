@@ -36,7 +36,13 @@ async fn ws_pong_does_not_interrupt_data_frame() {
         vec![0x89, 0x80, 0, 0, 0, 0],
         ours_mod_transport_ws::Side::Server,
     );
-    assert!(Pin::new(&mut ws).poll_write(&mut cx, b"abcd").is_pending());
+    assert!(
+        matches!(
+            Pin::new(&mut ws).poll_write(&mut cx, b"abcd"),
+            std::task::Poll::Ready(Ok(4))
+        ),
+        "the frame is the write's once built"
+    );
     let mut first = [0; 3];
     peer.read_exact(&mut first).await.unwrap();
     assert_eq!(first, [0x82, 4, b'a']);
@@ -56,7 +62,6 @@ async fn ws_pong_does_not_interrupt_data_frame() {
     let mut pong = [0; 2];
     peer.read_exact(&mut pong).await.unwrap();
     assert_eq!(pong, [0x8a, 0]);
-    assert_eq!(ws.write(b"abcd").await.unwrap(), 4);
     ws.flush().await.unwrap();
 }
 

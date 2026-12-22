@@ -59,6 +59,24 @@ fn check(args: &[&str], config: &str) -> (bool, String) {
 
 const DIRECT: &str = "outbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n";
 
+/// An outbound bound to an interface the host does not have is a warning, not an error: ours or
+/// the system may bring it up before the first connection.
+#[test]
+fn check_warns_of_an_interface_the_host_lacks() {
+    let (ok, stderr) = check(
+        &["-c", "{}"],
+        "outbounds:\n  o:\n    direct:\n    dial:\n      interface: nosuchif0\ndns:\n  upstreams:\n    u:\n      udp: 192.0.2.1\n      dial:\n        interface: nosuchif1\n  final:\n    upstream: u\nroute:\n  final:\n    outbound: o\n  dial:\n    interface: nosuchif2\n",
+    );
+    assert!(ok, "{stderr}");
+    for expected in [
+        "outbound/direct[o]: dial.interface nosuchif0 is not on this host",
+        "dns upstream `u`: dial.interface nosuchif1 is not on this host",
+        "route: dial.interface nosuchif2 is not on this host",
+    ] {
+        assert!(stderr.contains(expected), "expected {expected:?}: {stderr}");
+    }
+}
+
 /// What `run` would refuse, `check` refuses: the log level, and a second configuration.
 #[test]
 fn check_refuses_what_run_would() {
@@ -206,7 +224,8 @@ fn check_refuses_what_an_entity_cannot_do_without() {
     );
 }
 
-/// A `uuid` that is not one loads, as a name-based UUID, and says so.
+/// A `uuid` that is not one loads, as a name-based UUID, and says so without the secret: the
+/// text and the UUID made of it both sign in.
 #[test]
 fn check_warns_of_a_uuid_that_is_not_one() {
     let (ok, error) = check(
@@ -214,9 +233,43 @@ fn check_warns_of_a_uuid_that_is_not_one() {
         "outbounds:\n  o:\n    vless:\n      server: de.example.com:443\n      uuid: not-a-uuid\nroute:\n  final:\n    outbound: o\n",
     );
     assert!(
-        ok && error.contains("uuid `not-a-uuid` is not a UUID"),
+        ok && error.contains("outbound/vless[o]: uuid is not a UUID")
+            && !error.contains("not-a-uuid"),
         "ok={ok}: {error}"
     );
+    let (ok, error) = check(
+        &["-c", "{}"],
+        "inbounds:\n  i:\n    vless:\n      listen: 127.0.0.1:1\n      users:\n        - uuid: not-a-uuid\nroute:\n  final:\n    outbound: direct\noutbounds:\n  direct:\n    direct:\n",
+    );
+    assert!(
+        ok && error.contains("inbound/vless[i]: users[0]: uuid is not a UUID")
+            && !error.contains("not-a-uuid"),
+        "inbound, ok={ok}: {error}"
+    );
+}
+
+/// The HTTP/2 session flags of older configurations still load, with a warning that they do nothing.
+#[test]
+fn check_warns_of_the_deprecated_session_flags() {
+    for (transport, flag) in [
+        ("http", "session_per_shard"),
+        ("http", "share_session"),
+        ("grpc", "session_per_shard"),
+        ("grpc", "share_session"),
+    ] {
+        let (ok, error) = check(
+            &["-c", "{}"],
+            &format!(
+                "outbounds:\n  o:\n    vless:\n      server: de.example.com:443\n      uuid: {UUID}\n      transport:\n        {transport}:\n          {flag}: true\nroute:\n  final:\n    outbound: o\n"
+            ),
+        );
+        assert!(
+            ok && error.contains(&format!(
+                "{flag} is deprecated and no longer has any effect"
+            )),
+            "{transport}.{flag}: ok={ok}: {error}"
+        );
+    }
 }
 
 /// A configuration with nothing to warn of builds without a warning, a `dns` section among it.
@@ -650,16 +703,48 @@ fn check_warns_of_missing_capabilities() {
     if effective_capabilities() != 0 {
         return;
     }
-    let config = "inbounds:\n  t:\n    tun:\n      interface_name: tun9\n      address: [172.19.0.1/30]\n  p:\n    tproxy:\n      listen: 127.0.0.1:21099\n      auto_nft:\n        interfaces: lo\noutbounds:\n  direct:\n    direct:\n    dial:\n      fwmark: 5\nroute:\n  final:\n    outbound: direct\n";
+    let config = "inbounds:\n  t:\n    tun:\n      interface_name: tun9\n      address: [172.19.0.1/30]\n  p:\n    tproxy:\n      listen: 127.0.0.1:21099\n      auto_nft:\n        interfaces: lo\noutbounds:\n  direct:\n    direct:\n    dial:\n      fwmark: 5\nendpoints:\n  wg:\n    wireguard:\n      address: [10.0.0.2/32]\n      private_key: YNXtAzepDqRv9H52osJVDQnznT5AL11eOtVOgxhOkWQ=\n      peers:\n        - address: 192.0.2.1\n          port: 51820\n          public_key: Z1XXLsKYkYxuiYjJIkRvtIKFepCYHTgON+GwPq7SOV4=\n          allowed_ips: [0.0.0.0/0]\ndns:\n  upstreams:\n    u:\n      udp: 192.0.2.1\n      dial:\n        fwmark: 6\n  final:\n    upstream: u\nroute:\n  final:\n    outbound: direct\n";
     let (ok, error) = check(&["-c", "{}"], config);
     for expected in [
         "inbound/tun[t]: creating the TUN device needs CAP_NET_ADMIN",
         "inbound/tproxy[p]: auto_nft needs CAP_NET_ADMIN",
         "outbound/direct[direct]: dial.fwmark needs CAP_NET_ADMIN or CAP_NET_RAW",
+        "endpoint/wireguard[wg]: creating the interface needs CAP_NET_ADMIN",
+        "dns upstream `u`: dial.fwmark needs CAP_NET_ADMIN or CAP_NET_RAW",
     ] {
         assert!(
             ok && error.contains(expected),
             "expected {expected:?}; ok={ok}: {error}"
         );
     }
+}
+
+/// A subscription server the configuration does not build with is left out with a warning; the
+/// rest of the subscription loads.
+#[cfg(all(
+    feature = "sub-links",
+    feature = "tuic-outbound",
+    feature = "http-outbound"
+))]
+#[test]
+fn a_subscription_server_that_does_not_build_is_left_out() {
+    let dir = std::env::temp_dir().join(format!("ours-check-sub-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let servers = dir.join("servers.txt");
+    std::fs::write(
+        &servers,
+        "http://127.0.0.1:1#good\ntuic://b831a48b30811:p@t.example:443#bad\n",
+    )
+    .unwrap();
+    let config = format!(
+        "subscriptions:\n  work:\n    file: {}\n{DIRECT}",
+        servers.display()
+    );
+    let (ok, stderr) = check(&["-c", "{}"], &config);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains("`work/bad` is left out") && stderr.contains("invalid uuid"),
+        "{stderr}"
+    );
 }

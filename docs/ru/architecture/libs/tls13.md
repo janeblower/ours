@@ -12,11 +12,12 @@
 - `hello`, `presets` — ClientHello пресета так, как его строит uTLS (metacubex/utls v1.8.7,
   как в sing-box 1.14.4): GREASE BoringSSL, перемешивание расширений Chrome, padding, GREASE
   ECH; после HelloRetryRequest — тот же hello с одним key share и cookie. Пресеты: Chrome 133,
-  Firefox 148 (как в uTLS Xray: ключ X25519 — половина гибридного), Edge 85, Safari 16.0, iOS 14,
+  Firefox 148 (как в uTLS Xray: ключ X25519 — половина гибридного), Edge 85, Safari 26.3 (как в uTLS Xray), iOS 14,
   QQ 11.1; `randomized` — Chrome 133 или 131 раз на процесс (`preset`/`by_name`).
   360 7.5 и Android 11 OkHttp — только TLS 1.2, которого этот клиент не говорит.
-- `handshake` — клиентская сторона полного рукопожатия TLS 1.3 (RFC 8446) с HRR; без PSK и
-  early data; сервер с более старой версией — ошибка. `connect`,
+- `handshake` — клиентская сторона рукопожатия TLS 1.3 (RFC 8446) с HRR, с возобновлением по
+  тикету из `session` (PSK с (EC)DHE), когда он есть; без early data; сервер с более старой
+  версией — ошибка. `connect`,
   `Config`, `RealityClient`.
 - `reality`, `server` — REALITY Xray, как в sing-box 1.14.4: клиент прячет версию, время и
   short ID в session ID (AES-256-GCM под ключом X25519, весь ClientHello — AAD); сервер

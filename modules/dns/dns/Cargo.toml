@@ -8,10 +8,12 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 publish.workspace = true
+# One binary for tests/: each file of its own links the whole graph again.
+autotests = false
 
 [dependencies]
 ours-config.workspace = true
-ring = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 ours-http = { workspace = true, optional = true }
 ours-tls-options.workspace = true
 http = { workspace = true, optional = true }
@@ -38,6 +40,7 @@ ours-mod-cache = { workspace = true, features = ["persistence"] }
 ours-mod-dial.workspace = true
 ours-mod-direct.workspace = true
 ours-mod-tls.workspace = true
+ours-testkit.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
@@ -47,7 +50,7 @@ workspace = true
 [features]
 default = ["udp", "tcp", "tls", "https", "quic", "h3", "local", "mdns", "hosts", "fakeip"]
 udp = ["tcp"]
-tcp = ["dep:ring"]
+tcp = ["dep:getrandom"]
 tls = ["ours-mod-tls/implementation", "tcp"]
 https = ["ours-mod-tls/implementation", "dep:ours-http", "dep:http", "dep:base64"]
 quic = ["ours-mod-tls/implementation", "ours-mod-tls/quic", "dep:ours-quic"]
@@ -56,6 +59,8 @@ local = ["udp", "tcp", "hosts", "mdns"]
 mdns = ["dep:ours-net-info"]
 hosts = []
 fakeip = []
+# The parsers of local files and LAN answers, for the fuzz targets.
+fuzzing = ["local"]
 
 unstable-ktls = ["ours-mod-tls/unstable-ktls"]
 
@@ -63,18 +68,10 @@ unstable-ktls = ["ours-mod-tls/unstable-ktls"]
 name = "quic_endpoint"
 required-features = ["quic", "h3"]
 
-[[test]]
-name = "quic"
-required-features = ["quic", "h3", "hosts", "udp"]
-
-[[test]]
-name = "encrypted"
-required-features = ["tls", "https", "udp", "hosts"]
-
 [[example]]
 name = "encrypted_endpoint"
 required-features = ["tls", "https"]
 
 [[test]]
-name = "transports"
-required-features = ["udp", "tcp"]
+name = "integration"
+path = "tests/main.rs"

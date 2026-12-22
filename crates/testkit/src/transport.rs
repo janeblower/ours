@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
 /// Two ends of one loopback TCP connection.
 pub async fn pair() -> (Stream, Stream) {
@@ -43,21 +43,44 @@ pub async fn exchange(mut stream: Stream, early: &[u8]) {
     assert_eq!(got, expected);
 }
 
-/// Echoes, and counts the connections it accepted.
+/// Carries `stream` to `target` and back as a server's relay does, each way ending on its own.
+pub async fn relay(mut stream: Stream, target: SocketAddr) {
+    let mut target = TcpStream::connect(target).await.unwrap();
+    let _ = tokio::io::copy_bidirectional(&mut stream, &mut target).await;
+}
+
+/// Echoes every connection.
 pub async fn echo_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
-                let mut buf = vec![0u8; 65536];
-                while let Ok(read) = stream.read(&mut buf).await {
-                    if read == 0 || stream.write_all(&buf[..read]).await.is_err() {
-                        break;
-                    }
+    ours_api::task::spawn(echo_accepted(listener));
+    address
+}
+
+/// Echoes every connection `listener` accepts.
+pub async fn echo_accepted(listener: TcpListener) {
+    loop {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        ours_api::task::spawn(async move {
+            let mut buf = vec![0u8; 65536];
+            while let Ok(read) = stream.read(&mut buf).await {
+                if read == 0 || stream.write_all(&buf[..read]).await.is_err() {
+                    break;
                 }
-            });
+            }
+        });
+    }
+}
+
+/// Echoes every datagram.
+pub async fn udp_echo() -> SocketAddr {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    ours_api::task::spawn(async move {
+        let mut buf = vec![0u8; 65536];
+        loop {
+            let (read, from) = socket.recv_from(&mut buf).await.unwrap();
+            let _ = socket.send_to(&buf[..read], from).await;
         }
     });
     address
@@ -164,10 +187,10 @@ async fn read_up_to<S: AsyncRead + Unpin>(
 async fn answering(to_end: bool) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut request = Vec::new();
                 let read = if to_end {
                     stream.read_to_end(&mut request).await.map(drop)
@@ -193,11 +216,11 @@ async fn greeter(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (sent, received) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             let sent = sent.clone();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let _ = stream.write_all(greeting).await;
                 let _ = stream.shutdown().await;
                 let mut upload = Vec::new();
@@ -207,4 +230,129 @@ async fn greeter(
         }
     });
     (address, received)
+}
+
+/// More than the socket buffers of two loopback hops hold, and far less than an unbounded queue
+/// takes in the time a stalled way is waited for.
+const HELD: u64 = 64 << 20;
+/// Where a firehose stops, so that a way with no bound ends the check in about a second.
+const FIREHOSE: u64 = 4 * HELD;
+/// How long a way that moves nothing counts as stalled.
+const STALL: Duration = Duration::from_millis(700);
+
+/// Checks that a connection `connect` opens to a target holds back whoever outpaces the other
+/// end: a target writing to a client that never reads gets no further than [`HELD`] bytes, and so
+/// does a client writing to a target that never reads. A relay or a protocol that queues what
+/// its peer does not take fails it.
+pub async fn held<S>(case: &str, mut connect: impl AsyncFnMut(SocketAddr) -> S)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use ours_atomic64::AtomicU64;
+
+    let written = Arc::new(AtomicU64::new(0));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = listener.local_addr().unwrap();
+    let firehose = ours_api::task::spawn({
+        let written = Arc::clone(&written);
+        async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let chunk = vec![0x5a; 64 << 10];
+            while written.load(Ordering::Relaxed) < FIREHOSE {
+                if stream.write_all(&chunk).await.is_err() {
+                    break;
+                }
+                written.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            }
+            stream
+        }
+    });
+    let mut stream = connect(target).await;
+    // The request goes out with the first write.
+    stream.write_all(b"go").await.unwrap();
+    stream.flush().await.unwrap();
+    let mut last = u64::MAX;
+    loop {
+        tokio::time::sleep(STALL).await;
+        let now = written.load(Ordering::Relaxed);
+        if now == last || now >= FIREHOSE {
+            break;
+        }
+        last = now;
+    }
+    let down = written.load(Ordering::Relaxed);
+    assert!(
+        down <= HELD,
+        "{case}: the target wrote {down} bytes to a client that reads nothing, more than {HELD}"
+    );
+    drop(stream);
+    firehose.abort();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = listener.local_addr().unwrap();
+    let sink = ours_api::task::spawn(async move { listener.accept().await.unwrap().0 });
+    let mut stream = connect(target).await;
+    let chunk = vec![0xa5; 64 << 10];
+    let mut up = 0u64;
+    while up < FIREHOSE {
+        match tokio::time::timeout(STALL, stream.write_all(&chunk)).await {
+            Ok(Ok(())) => up += chunk.len() as u64,
+            Ok(Err(error)) => panic!("{case}: the upload failed after {up} bytes: {error}"),
+            Err(_) => break,
+        }
+    }
+    assert!(
+        up <= HELD,
+        "{case}: the client wrote {up} bytes towards a target that reads nothing, more than {HELD}"
+    );
+    drop(stream);
+    sink.abort();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plain TCP to the target, the kernel's buffers and nothing else, is held.
+    #[tokio::test]
+    async fn a_direct_connection_is_held() {
+        held("direct", async |target| {
+            TcpStream::connect(target).await.unwrap()
+        })
+        .await;
+    }
+
+    /// A relay that queues without a bound is caught.
+    #[tokio::test]
+    #[should_panic(expected = "reads nothing")]
+    async fn an_unbounded_queue_is_caught() {
+        held("unbounded", async |target| {
+            let (near, far) = tokio::io::duplex(64 << 10);
+            ours_api::task::spawn(async move {
+                let target = TcpStream::connect(target).await.unwrap();
+                let (mut from_target, mut to_target) = target.into_split();
+                let (mut from_near, mut to_near) = tokio::io::split(far);
+                let (queue, mut queued) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+                ours_api::task::spawn(async move {
+                    let mut buf = vec![0; 64 << 10];
+                    while let Ok(n @ 1..) = from_target.read(&mut buf).await {
+                        let _ = queue.send(buf[..n].to_vec());
+                    }
+                });
+                ours_api::task::spawn(async move {
+                    while let Some(data) = queued.recv().await {
+                        if to_near.write_all(&data).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let _ = tokio::io::copy(&mut from_near, &mut to_target).await;
+            });
+            near
+        })
+        .await;
+    }
 }

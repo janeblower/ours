@@ -10,9 +10,7 @@ use crate::request::{EEXIST, ENOENT, ESRCH};
 use std::io;
 use std::net::IpAddr;
 
-use crate::request::{
-    Attributes, Message, NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, NLM_F_REPLACE, Socket,
-};
+use crate::request::{Attributes, Message, NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, NLM_F_REPLACE};
 
 const RTM_DELLINK: u16 = 17;
 const RTM_DELADDR: u16 = 21;
@@ -27,7 +25,13 @@ const ENODEV: i32 = 19;
 const EADDRNOTAVAIL: i32 = 99;
 
 fn transact(message: Message) -> io::Result<()> {
-    Socket::open(crate::request::ROUTE)?.transact(&[message])
+    crate::request::transact(message).map_err(|error| match error.kind() {
+        io::ErrorKind::PermissionDenied => io::Error::new(
+            error.kind(),
+            format!("{error}; changing interfaces requires CAP_NET_ADMIN"),
+        ),
+        _ => error,
+    })
 }
 
 fn exists(error: &io::Error) -> bool {
@@ -251,6 +255,25 @@ pub fn delete_route(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_change_names_the_capability() {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let caps = status
+            .lines()
+            .find_map(|line| line.strip_prefix("CapEff:"))
+            .unwrap();
+        if u64::from_str_radix(caps.trim(), 16).unwrap() != 0 {
+            return;
+        }
+        let error = set_up(index("lo").unwrap(), None).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .ends_with("; changing interfaces requires CAP_NET_ADMIN"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn messages_are_written_as_ip_writes_them() {

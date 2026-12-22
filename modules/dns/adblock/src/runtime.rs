@@ -6,16 +6,14 @@
 use ours_api::lock;
 use ours_atomic64::AtomicU64;
 use std::collections::HashMap;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwapOption;
-use ours_api::dial::Dialer;
-use ours_api::{BoxFuture, DialTable, DnsCell, Metadata, Outbound, Stream};
-use ours_config::dial::{DialOptions, Dialers};
+use ours_api::{DialTable, DnsCell, Metadata};
+use ours_config::dial::Dialers;
 use ours_dns_types::filter::{Answered, Asked, Checked, Filter};
 use ours_dns_types::message::Message;
 use ours_tls_options::{OutboundTLSOptions, Tls};
@@ -53,31 +51,6 @@ pub struct Reach {
     pub dialers: Arc<dyn Dialers>,
     pub dns: Option<Arc<DnsCell>>,
     pub tls: Tls,
-}
-
-struct Direct(Arc<dyn Dialer>);
-
-impl Outbound for Direct {
-    fn kind(&self) -> &'static str {
-        "direct"
-    }
-    fn tag(&self) -> &str {
-        "adblock"
-    }
-    fn connect_stream<'a>(&'a self, metadata: &'a Metadata) -> BoxFuture<'a, io::Result<Stream>> {
-        self.0.stream(metadata)
-    }
-    fn connect_packet<'a>(
-        &'a self,
-        _metadata: &'a Metadata,
-    ) -> BoxFuture<'a, io::Result<Box<dyn ours_api::PacketConn>>> {
-        Box::pin(async {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "a download is TCP",
-            ))
-        })
-    }
 }
 
 /// One source of rules, compiled once whichever lists name it.
@@ -443,17 +416,13 @@ async fn fetch(source: &Source, reach: Option<&Reach>) -> Result<Vec<u8>, String
             if ours_http::Url::parse(url)?.https {
                 reach.tls.require_available()?;
             }
-            let outbound: Arc<dyn Outbound> = match via {
-                Some(via) => reach
-                    .table
-                    .get(via)
-                    .ok_or_else(|| format!("via: no outbound `{via}`"))?,
-                None => Arc::new(Direct(reach.dialers.dialer(
-                    "adblock",
-                    DialOptions::default(),
-                    reach.dns.clone(),
-                ))),
-            };
+            let outbound = ours_config::dial::download_through(
+                "adblock",
+                via.as_deref(),
+                &reach.table,
+                reach.dialers.as_ref(),
+                reach.dns.clone(),
+            )?;
             let tls = reach.tls.http(&OutboundTLSOptions {
                 ..Default::default()
             })?;

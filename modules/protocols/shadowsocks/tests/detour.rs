@@ -115,7 +115,7 @@ async fn echo(mut conn: Box<dyn PacketConn>, meta: &Metadata) {
 async fn udp_round_trip_uses_the_detour() {
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let port = socket.local_addr().unwrap().port();
-    let server = tokio::spawn(async move {
+    let server = ours_api::task::spawn(async move {
         let method = ours_mod_shadowsocks::Method::parse("aes-128-gcm", "test").unwrap();
         let sessions = ours_mod_shadowsocks::Sessions::new(Duration::from_secs(60), None);
         let mut data = [0; 2048];

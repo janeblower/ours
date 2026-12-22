@@ -11,6 +11,7 @@ use rustls::crypto::ring::kx_group;
 use rustls::crypto::{ActiveKeyExchange, CompletedKeyExchange, SharedSecret, SupportedKxGroup};
 use rustls::{NamedGroup, ProtocolVersion};
 use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::{Zeroize, Zeroizing};
 
 pub const SECP256R1: u16 = 0x0017;
 pub const SECP384R1: u16 = 0x0018;
@@ -99,7 +100,7 @@ impl KeyShare {
     }
 
     /// The shared secret with the server's share; none if that share is malformed.
-    pub fn agree(self, peer: &[u8]) -> Option<Vec<u8>> {
+    pub fn agree(self, peer: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         match self.private {
             Private::X25519(secret) => x25519(&secret, peer),
             Private::Ecdh(private) => {
@@ -107,7 +108,7 @@ impl KeyShare {
                 agreement::agree_ephemeral(
                     private,
                     &agreement::UnparsedPublicKey::new(algorithm, peer),
-                    |secret| secret.to_vec(),
+                    |secret| Zeroizing::new(secret.to_vec()),
                 )
                 .ok()
             }
@@ -121,9 +122,8 @@ impl KeyShare {
                 }
                 let (ciphertext, classic) = peer.split_at(MLKEM768_CIPHERTEXT);
                 let ciphertext = ml_kem::Ciphertext::<MlKem768>::try_from(ciphertext).ok()?;
-                let mut shared = mlkem.decapsulate(&ciphertext).to_vec();
-                shared.extend(x25519(&secret, classic)?);
-                Some(shared)
+                let classic = x25519(&secret, classic)?;
+                Some(hybrid_secret(mlkem.decapsulate(&ciphertext), &classic))
             }
         }
     }
@@ -175,12 +175,11 @@ impl SupportedKxGroup for RustlsHybrid {
         let (ciphertext, mlkem) = encapsulation.encapsulate_with_rng(&mut UnwrapErr(SysRng));
         let mut pub_key = ciphertext.to_vec();
         pub_key.extend_from_slice(&classical.pub_key);
-        let mut secret = mlkem.to_vec();
-        secret.extend_from_slice(classical.secret.secret_bytes());
+        let mut secret = hybrid_secret(mlkem, classical.secret.secret_bytes());
         Ok(CompletedKeyExchange {
             group: NamedGroup::X25519MLKEM768,
             pub_key,
-            secret: SharedSecret::from(secret),
+            secret: SharedSecret::from(std::mem::take(&mut *secret)),
         })
     }
 
@@ -207,9 +206,9 @@ impl ActiveKeyExchange for RustlsActiveHybrid {
         let (ciphertext, classic) = peer.split_at(MLKEM768_CIPHERTEXT);
         let ciphertext =
             ml_kem::Ciphertext::<MlKem768>::try_from(ciphertext).map_err(|_| invalid_share())?;
-        let mut secret = self.mlkem.decapsulate(&ciphertext).to_vec();
-        secret.extend_from_slice(self.classical.complete(classic)?.secret_bytes());
-        Ok(SharedSecret::from(secret))
+        let classic = self.classical.complete(classic)?;
+        let mut secret = hybrid_secret(self.mlkem.decapsulate(&ciphertext), classic.secret_bytes());
+        Ok(SharedSecret::from(std::mem::take(&mut *secret)))
     }
 
     fn hybrid_component(&self) -> Option<(NamedGroup, &[u8])> {
@@ -232,13 +231,20 @@ impl ActiveKeyExchange for RustlsActiveHybrid {
     }
 }
 
+/// The shared secret of the hybrid: ML-KEM's, then X25519's.
+pub fn hybrid_secret(mut mlkem: ml_kem::SharedKey, x25519: &[u8]) -> Zeroizing<Vec<u8>> {
+    let secret = Zeroizing::new([&mlkem[..], x25519].concat());
+    mlkem.as_mut_slice().zeroize();
+    secret
+}
+
 /// X25519, refusing the all-zero result of a low-order point as Go does.
-pub fn x25519(secret: &StaticSecret, peer: &[u8]) -> Option<Vec<u8>> {
+pub fn x25519(secret: &StaticSecret, peer: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let peer: [u8; 32] = peer.try_into().ok()?;
     let shared = secret.diffie_hellman(&PublicKey::from(peer));
     shared
         .was_contributory()
-        .then(|| shared.as_bytes().to_vec())
+        .then(|| Zeroizing::new(shared.as_bytes().to_vec()))
 }
 
 #[cfg(test)]
@@ -285,9 +291,9 @@ mod tests {
         let (ciphertext, mlkem_shared) = encapsulation.encapsulate_with_rng(&mut UnwrapErr(SysRng));
         let server = StaticSecret::random_from_rng(&mut UnwrapErr(SysRng));
         let mut expected = mlkem_shared.to_vec();
-        expected.extend(x25519(&server, classic).unwrap());
+        expected.extend_from_slice(&x25519(&server, classic).unwrap());
         let mut reply = ciphertext.to_vec();
         reply.extend_from_slice(PublicKey::from(&server).as_bytes());
-        assert_eq!(client.agree(&reply).unwrap(), expected);
+        assert_eq!(*client.agree(&reply).unwrap(), expected);
     }
 }

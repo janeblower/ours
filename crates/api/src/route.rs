@@ -299,6 +299,17 @@ pub struct Needs {
     pub network_type: bool,
 }
 
+impl Needs {
+    /// What either needs.
+    pub fn or(self, other: Needs) -> Needs {
+        Needs {
+            process: self.process | other.process,
+            neighbour: self.neighbour | other.neighbour,
+            network_type: self.network_type | other.network_type,
+        }
+    }
+}
+
 /// One rule as an explanation saw it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Traced {

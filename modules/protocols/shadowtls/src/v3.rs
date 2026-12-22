@@ -19,26 +19,6 @@ const SIGNED_HEADER: usize = HEADER + HMAC;
 /// The most payload one record carries.
 const RECORD: usize = 16384;
 
-/// Fills `frames` from `io` until it holds a record, which is returned.
-fn poll_frame<S: AsyncRead + Unpin>(
-    io: &mut S,
-    frames: &mut Frames,
-    cx: &mut Context<'_>,
-) -> Poll<io::Result<Option<Vec<u8>>>> {
-    loop {
-        if let Some(frame) = frames.take() {
-            return Poll::Ready(Ok(Some(frame)));
-        }
-        let mut chunk = [0u8; 16 * 1024];
-        let mut read = ReadBuf::new(&mut chunk);
-        ready!(Pin::new(&mut *io).poll_read(cx, &mut read))?;
-        if read.filled().is_empty() {
-            return Poll::Ready(Ok(None));
-        }
-        frames.extend(read.filled());
-    }
-}
-
 /// What a client's TLS handshake runs over: the server's records with their signatures
 /// checked and taken off, so the TLS above sees what the real server sent.
 pub(crate) struct HandshakeStream<S> {
@@ -142,7 +122,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for HandshakeStream<S> {
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
         if this.at == this.current.len() {
-            let Some(frame) = ready!(poll_frame(&mut this.io, &mut this.frames, cx))? else {
+            let Some(frame) = ready!(this.frames.poll_next(&mut this.io, cx))? else {
                 return Poll::Ready(Ok(()));
             };
             this.current = this.inspect(frame)?;
@@ -290,15 +270,12 @@ fn sign(data: &[u8], hmac: &mut HmacSha1) -> [u8; SIGNED_HEADER] {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> VerifiedStream<S> {
     fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.out_at < self.out.len() {
-            let written = ready!(Pin::new(&mut self.io).poll_write(cx, &self.out[self.out_at..]))?;
-            if written == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.out_at += written;
-        }
-        self.out.clear();
-        self.out_at = 0;
+        ready!(ours_api::stream::poll_drain(
+            &mut self.io,
+            cx,
+            &mut self.out,
+            &mut self.out_at
+        ))?;
         Poll::Ready(Ok(()))
     }
 

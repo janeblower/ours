@@ -12,6 +12,7 @@ publish.workspace = true
 [dependencies]
 bytes.workspace = true
 ours-api.workspace = true
+ours-atomic64.workspace = true
 ours-bufpool.workspace = true
 ours-native-config.workspace = true
 tokio.workspace = true

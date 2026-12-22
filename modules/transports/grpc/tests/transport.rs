@@ -29,7 +29,7 @@ async fn cleartext_and_tls_shape_with_early_bulk_and_reuse() {
             let client = options::client(&config, &setup).unwrap();
             let server = options::server(&config, &setup).unwrap();
             let (c, s) = pair().await;
-            let task = tokio::spawn(async move {
+            let task = ours_api::task::spawn(async move {
                 let mut incoming = server
                     .accept_session(s, "127.0.0.1:80".parse().unwrap())
                     .await
@@ -37,7 +37,7 @@ async fn cleartext_and_tls_shape_with_early_bulk_and_reuse() {
                 let mut tasks = Vec::new();
                 for _ in 0..2 {
                     let conn = incoming.receiver.recv().await.unwrap().unwrap();
-                    tasks.push(tokio::spawn(echo(conn.stream)));
+                    tasks.push(ours_api::task::spawn(echo(conn.stream)));
                 }
                 let _ = incoming.receiver.recv().await;
                 for t in tasks {
@@ -76,7 +76,7 @@ async fn relays_hand_buffers_to_and_from_the_stream_both_ways() {
         let server = options::server(&config, &setup).unwrap();
         let (c, s) = pair().await;
         let (target, target_proxy) = pair().await;
-        let server_task = tokio::spawn(async move {
+        let server_task = ours_api::task::spawn(async move {
             let mut incoming = server
                 .accept_session(s, "127.0.0.1:80".parse().unwrap())
                 .await
@@ -86,10 +86,10 @@ async fn relays_hand_buffers_to_and_from_the_stream_both_ways() {
                 .await
                 .unwrap()
         });
-        let echo_task = tokio::spawn(echo(target));
+        let echo_task = ours_api::task::spawn(echo(target));
         let tunnel = client.connect(c, request()).await.unwrap();
         let (mut app, app_proxy) = pair().await;
-        let client_task = tokio::spawn(ours_relay::relay_stream(app_proxy, tunnel.stream));
+        let client_task = ours_api::task::spawn(ours_relay::relay_stream(app_proxy, tunnel.stream));
         // Not a multiple of any buffer size, so the last write and read are partial.
         let data: Vec<u8> = (0..4 * 1024 * 1024 + 4321)
             .map(|n| (n % 251) as u8)
@@ -173,7 +173,7 @@ async fn relays_over_own_tls_send_frames_sealed_in_place_both_ways() {
         let server = options::server(&config, &setup).unwrap();
         let (c, s) = own_tls_pair().await;
         let (target, target_proxy) = pair().await;
-        let server_task = tokio::spawn(async move {
+        let server_task = ours_api::task::spawn(async move {
             let mut incoming = server
                 .accept_session(s, "127.0.0.1:80".parse().unwrap())
                 .await
@@ -183,10 +183,10 @@ async fn relays_over_own_tls_send_frames_sealed_in_place_both_ways() {
                 .await
                 .unwrap()
         });
-        let echo_task = tokio::spawn(echo(target));
+        let echo_task = ours_api::task::spawn(echo(target));
         let tunnel = client.connect(c, request()).await.unwrap();
         let (mut app, app_proxy) = pair().await;
-        let client_task = tokio::spawn(ours_relay::relay_stream(app_proxy, tunnel.stream));
+        let client_task = ours_api::task::spawn(ours_relay::relay_stream(app_proxy, tunnel.stream));
         let data: Vec<u8> = (0..8 * 1024 * 1024 + 4321)
             .map(|n| (n % 251) as u8)
             .collect();
@@ -286,17 +286,17 @@ async fn the_server_answers_as_grpc_go_does() {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
         let (c, s) = (c.unwrap(), Stream::Tcp(s.unwrap().0));
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let mut incoming = server
                 .accept_session(s, "127.0.0.1:80".parse().unwrap())
                 .await
                 .unwrap();
             while let Some(Ok(conn)) = incoming.receiver.recv().await {
-                tokio::spawn(echo(conn.stream));
+                ours_api::task::spawn(echo(conn.stream));
             }
         });
         let (sender, driver) = ours_h2::client::handshake(c, ours_h2::Config::default());
-        tokio::spawn(driver);
+        ours_api::task::spawn(driver);
         for (path, message) in [
             ("/other/Tun", "unknown service other"),
             ("/svc/Nope", "unknown method Nope for service svc"),
@@ -352,7 +352,7 @@ async fn the_server_greets_and_closes_on_http1_as_grpc_go_does() {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
         let (mut c, s) = (c.unwrap(), Stream::Tcp(s.unwrap().0));
-        let accepted = tokio::spawn(async move {
+        let accepted = ours_api::task::spawn(async move {
             server
                 .accept_session(s, "127.0.0.1:80".parse().unwrap())
                 .await
@@ -382,7 +382,7 @@ async fn the_server_starts_with_the_bytes_grpc_go_sends() {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
         let (mut c, s) = (c.unwrap(), Stream::Tcp(s.unwrap().0));
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let _incoming = server
                 .accept_session(s, "127.0.0.1:80".parse().unwrap())
                 .await;
@@ -425,17 +425,17 @@ async fn the_server_refuses_streams_past_250_unannounced() {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
         let (c, s) = (c.unwrap(), Stream::Tcp(s.unwrap().0));
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let mut incoming = server
                 .accept_session(s, "127.0.0.1:80".parse().unwrap())
                 .await
                 .unwrap();
             while let Some(Ok(conn)) = incoming.receiver.recv().await {
-                tokio::spawn(echo(conn.stream));
+                ours_api::task::spawn(echo(conn.stream));
             }
         });
         let (sender, driver) = ours_h2::client::handshake(c, ours_h2::Config::default());
-        tokio::spawn(driver);
+        ours_api::task::spawn(driver);
         let mut open = Vec::new();
         for _ in 0..250 {
             open.push(sender.send_request(&call("/svc/Tun"), false).unwrap());
@@ -474,10 +474,10 @@ async fn a_failed_status_fails_the_client() {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
         let (c, s) = (Stream::Tcp(c.unwrap()), s.unwrap().0);
-        tokio::spawn(async move {
+        ours_api::task::spawn(async move {
             let mut connection = ours_h2::server::handshake(s, ours_h2::Config::default());
             let (_, mut stream) = connection.accept().await.unwrap().unwrap();
-            tokio::spawn(async move { while connection.accept().await.is_some() {} });
+            ours_api::task::spawn(async move { while connection.accept().await.is_some() {} });
             stream
                 .send_response(
                     &ours_h2::Fields::new()
@@ -503,4 +503,102 @@ async fn a_failed_status_fails_the_client() {
     })
     .await
     .unwrap();
+}
+
+/// The client's fields go in grpc-go's order, its `:scheme` telling TLS from cleartext.
+#[tokio::test]
+async fn the_client_sends_its_fields_in_grpc_go_s_order() {
+    for (tls, scheme) in [(false, "http"), (true, "https")] {
+        let client = options::client(
+            &Config {
+                service_name: "svc".into(),
+                ..Default::default()
+            },
+            &Setup {
+                tls,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (c, s) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
+        let (c, s) = (Stream::Tcp(c.unwrap()), s.unwrap().0);
+        let names = ours_api::task::spawn(async move {
+            let mut connection = ours_h2::server::handshake(s, ours_h2::Config::default());
+            let (request, _stream) = connection.accept().await.unwrap().unwrap();
+            request
+                .iter()
+                .map(|(name, value)| match name {
+                    b":scheme" => String::from_utf8_lossy(value).into_owned(),
+                    _ => String::from_utf8_lossy(name).into_owned(),
+                })
+                .collect::<Vec<_>>()
+        });
+        let _stream = client.connect(c, request()).await;
+        assert_eq!(
+            names.await.unwrap(),
+            [
+                ":method",
+                scheme,
+                ":path",
+                ":authority",
+                "content-type",
+                "user-agent",
+                "te"
+            ],
+            "tls {tls}"
+        );
+    }
+}
+
+/// Each way of a stream goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_stream_carries_on() {
+    let config = Config {
+        service_name: "test".into(),
+        ..Default::default()
+    };
+    let server = std::sync::Arc::new(options::server(&config, &Setup::default()).unwrap());
+    ours_testkit::transport::half_close("grpc", true, async |target| {
+        let (c, s) = pair().await;
+        let server = std::sync::Arc::clone(&server);
+        ours_api::task::spawn(async move {
+            let mut incoming = server
+                .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                .await
+                .unwrap();
+            let connection = incoming.receiver.recv().await.unwrap().unwrap();
+            ours_testkit::transport::relay(connection.stream, target).await;
+        });
+        // A client each: one would carry the next stream in the session of the last.
+        let client = options::client(&config, &Setup::default()).unwrap();
+        client.connect(c, request()).await.unwrap().stream
+    })
+    .await;
+}
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back_by_the_stream() {
+    let config = Config {
+        service_name: "test".into(),
+        ..Default::default()
+    };
+    let server = std::sync::Arc::new(options::server(&config, &Setup::default()).unwrap());
+    ours_testkit::transport::held("grpc", async |target| {
+        let (c, s) = pair().await;
+        let server = std::sync::Arc::clone(&server);
+        ours_api::task::spawn(async move {
+            let mut incoming = server
+                .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                .await
+                .unwrap();
+            let connection = incoming.receiver.recv().await.unwrap().unwrap();
+            ours_testkit::transport::relay(connection.stream, target).await;
+        });
+        // A client each: one would carry the next stream in the session of the last.
+        let client = options::client(&config, &Setup::default()).unwrap();
+        client.connect(c, request()).await.unwrap().stream
+    })
+    .await;
 }

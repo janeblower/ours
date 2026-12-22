@@ -27,6 +27,15 @@ pub struct Generated {
 }
 
 pub fn generate(server_name: &str, now: SystemTime) -> Result<Generated, String> {
+    generate_until(server_name, now, now + HOUR)
+}
+
+/// A self-signed certificate for `server_name`, valid from an hour before `now` until `expires`.
+pub fn generate_until(
+    server_name: &str,
+    now: SystemTime,
+    expires: SystemTime,
+) -> Result<Generated, String> {
     let random = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &random)
         .map_err(|_| "generate key")?;
@@ -35,7 +44,6 @@ pub fn generate(server_name: &str, now: SystemTime) -> Result<Generated, String>
     let mut serial = [0u8; 16];
     random.fill(&mut serial).map_err(|_| "random serial")?;
     serial[0] &= 0x7f;
-    let expires = now + HOUR;
     let tbs = tbs(
         &serial,
         server_name,

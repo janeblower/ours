@@ -86,4 +86,4 @@
 - `libs/net-info/tests/host.rs` — реальный хост: ответы ядра должны разбираться в ту же форму;
   тесты, которым нужна отсутствующая таблица, пропускают себя.
 - `libs/net-info/tests/bench_cost.rs` — `#[ignore]`, цена запросов:
-  `cargo test --release -p ours-net-info --test bench_cost -- --ignored --nocapture`.
+  `cargo test --release -p ours-net-info --test integration bench_cost:: -- --ignored --nocapture`.

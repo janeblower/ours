@@ -10,12 +10,10 @@ use std::io;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use ours_proto::http1::Head;
 use sha1::{Digest, Sha1};
 
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-
-/// `http.DefaultMaxHeaderBytes`, which sing-box's ws server sets.
-pub const MAX_HEADERS: usize = 1 << 20;
 
 /// The `Sec-WebSocket-Accept` value for a client's `Sec-WebSocket-Key`.
 pub fn accept_key(key: &str) -> String {
@@ -32,155 +30,8 @@ pub fn generate_key() -> String {
     STANDARD.encode(nonce)
 }
 
-/// One parsed header line, its name kept as sent.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeaderLine {
-    pub name: String,
-    pub value: String,
-}
-
-impl HeaderLine {
-    fn is(&self, name: &str) -> bool {
-        self.name.eq_ignore_ascii_case(name)
-    }
-}
-
-/// A parsed request or response head.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Head {
-    pub method: String,
-    pub target: String,
-    pub status: u16,
-    pub headers: Vec<HeaderLine>,
-}
-
-impl Head {
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|line| line.is(name))
-            .map(|line| line.value.as_str())
-    }
-}
-
-impl From<&ours_proto::http1::Head> for Head {
-    fn from(request: &ours_proto::http1::Head) -> Head {
-        let mut first = request.first.split(' ');
-        Head {
-            method: first.next().unwrap_or("").to_owned(),
-            target: first.next().unwrap_or("").to_owned(),
-            status: 0,
-            headers: request
-                .headers
-                .iter()
-                .map(|(name, value)| HeaderLine {
-                    name: name.as_str().to_owned(),
-                    value: value.to_str().unwrap_or("").to_owned(),
-                })
-                .collect(),
-        }
-    }
-}
-
 fn bad(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
-}
-
-/// Splits a head into its first line and headers, the head ending at a blank line.
-fn parse_head(bytes: &[u8]) -> io::Result<Head> {
-    let text = std::str::from_utf8(bytes).map_err(|_| bad("handshake head is not utf-8"))?;
-    let mut lines = text.split("\r\n");
-    let first = lines.next().ok_or_else(|| bad("empty handshake head"))?;
-    let mut head = Head::default();
-    let version = if first.starts_with("HTTP/") {
-        let mut parts = first.split(' ');
-        parts.next();
-        head.status = parts
-            .next()
-            .and_then(|code| code.parse().ok())
-            .ok_or_else(|| bad("bad status line"))?;
-        first
-    } else {
-        let mut parts = first.split(' ');
-        head.method = parts
-            .next()
-            .ok_or_else(|| bad("bad request line"))?
-            .to_string();
-        head.target = parts
-            .next()
-            .ok_or_else(|| bad("bad request line"))?
-            .to_string();
-        parts.next().ok_or_else(|| bad("bad request line"))?
-    };
-    // RFC 6455 section 4.1: at least HTTP/1.1, so 1.0 is refused and a later major version is
-    // not.
-    if version == "HTTP/1.0" || !version.starts_with("HTTP/1.") {
-        return Err(bad("websocket requires HTTP/1.1"));
-    }
-    for line in lines {
-        if line.is_empty() {
-            continue;
-        }
-        let (name, value) = line
-            .split_once(':')
-            .ok_or_else(|| bad("header line without a colon"))?;
-        if name.is_empty() || name.bytes().any(|byte| byte <= b' ' || byte == b':') {
-            return Err(bad("bad header name"));
-        }
-        head.headers.push(HeaderLine {
-            name: name.to_string(),
-            value: value.trim().to_string(),
-        });
-    }
-    Ok(head)
-}
-
-/// A head as read from a stream: the parsed fields and the bytes that followed it, which belong
-/// to the frames.
-pub struct ReadHead {
-    pub head: Head,
-    pub leftover: Vec<u8>,
-}
-
-/// Reads a handshake head from `read`, which yields whatever the stream has.
-///
-/// `read` is called until the blank line, so a peer cannot make this allocate past [`MAX_HEADERS`].
-pub async fn read_head<R>(read: &mut R) -> io::Result<ReadHead>
-where
-    R: tokio::io::AsyncRead + Unpin,
-{
-    use tokio::io::AsyncReadExt;
-
-    let mut bytes = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 2048];
-    loop {
-        if let Some(end) = find_head_end(&bytes) {
-            let head = parse_head(&bytes[..end])?;
-            return Ok(ReadHead {
-                head,
-                leftover: bytes[end..].to_vec(),
-            });
-        }
-        if bytes.len() > MAX_HEADERS {
-            return Err(bad("handshake head over 1 MiB"));
-        }
-        let read = read.read(&mut chunk).await?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "connection closed in the handshake",
-            ));
-        }
-        bytes.extend_from_slice(&chunk[..read]);
-    }
-}
-
-/// Index just past the blank line that ends a head.
-fn find_head_end(bytes: &[u8]) -> Option<usize> {
-    bytes
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .map(|index| index + 4)
 }
 
 /// The request a client sends for `path`, with `headers` after the required ones.
@@ -236,38 +87,29 @@ pub fn server_response(key: &str) -> Vec<u8> {
 
 /// Checks the server's answer to our request: status, upgrade headers and the accept key.
 pub fn check_response(head: &Head, key: &str, protocols: &[String]) -> io::Result<()> {
-    if head.status != 101 {
+    if head.status() != Some(101) {
         return Err(bad(format!(
-            "websocket upgrade refused with status {}",
-            head.status
+            "websocket upgrade refused with status line {:?}",
+            head.first
         )));
     }
-    if !head
-        .header("Upgrade")
-        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
-    {
+    if !head.get("Upgrade").eq_ignore_ascii_case("websocket") {
         return Err(bad("the server did not answer Upgrade: websocket"));
     }
-    if !head
-        .header("Connection")
-        .is_some_and(|value| value.eq_ignore_ascii_case("upgrade"))
-    {
+    if !head.get("Connection").eq_ignore_ascii_case("upgrade") {
         return Err(bad("the server did not answer Connection: Upgrade"));
     }
-    match head.header("Sec-WebSocket-Accept") {
-        Some(accept) if accept == accept_key(key) => {}
-        _ => {
-            return Err(bad(
-                "the server's Sec-WebSocket-Accept does not match the key",
-            ));
-        }
+    if head.get("Sec-WebSocket-Accept") != accept_key(key) {
+        return Err(bad(
+            "the server's Sec-WebSocket-Accept does not match the key",
+        ));
     }
-    if head.header("Sec-WebSocket-Extensions").is_some() {
+    if head.headers.contains_key("Sec-WebSocket-Extensions") {
         return Err(bad(
             "the server negotiated an extension that was not offered",
         ));
     }
-    if let Some(protocol) = head.header("Sec-WebSocket-Protocol")
+    if let Some(protocol) = head.headers.get("Sec-WebSocket-Protocol")
         && !protocols.iter().any(|offered| offered == protocol)
     {
         return Err(bad(
@@ -282,37 +124,31 @@ pub fn check_response(head: &Head, key: &str, protocols: &[String]) -> io::Resul
 /// are its own, in its order: the method, the version, the host, the upgrade headers, the key's
 /// length and the version header.
 pub fn refusal(head: &Head, http10: bool) -> Option<(Vec<u8>, String)> {
-    let (status, what, extra) = if head.method != "GET" {
+    let (status, what, extra) = if !head.first.starts_with("GET ") {
         (405, "bad HTTP request method", "")
     } else if http10 {
         (505, "bad HTTP protocol version", "")
-    } else if head.header("Host").is_none_or(str::is_empty) {
+    } else if head.get("Host").is_empty() {
         (400, r#"bad "Host" header"#, "")
-    } else if !head
-        .header("Upgrade")
-        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
-    {
+    } else if !head.get("Upgrade").eq_ignore_ascii_case("websocket") {
         (400, r#"bad "Upgrade" header"#, "")
-    } else if !head.header("Connection").is_some_and(|value| {
-        value
-            .split(',')
-            .any(|item| item.trim().eq_ignore_ascii_case("upgrade"))
-    }) {
-        (400, r#"bad "Connection" header"#, "")
-    } else if head
-        .header("Sec-WebSocket-Key")
-        .is_none_or(|key| key.len() != 24)
+    } else if !head
+        .get("Connection")
+        .split(',')
+        .any(|item| item.trim().eq_ignore_ascii_case("upgrade"))
     {
+        (400, r#"bad "Connection" header"#, "")
+    } else if head.get("Sec-WebSocket-Key").len() != 24 {
         (400, r#"bad "Sec-WebSocket-Key" header"#, "")
     } else {
-        match head.header("Sec-WebSocket-Version") {
-            Some("13") => return None,
-            Some(version) if !version.is_empty() => (
+        match head.get("Sec-WebSocket-Version") {
+            "13" => return None,
+            "" => (400, r#"bad "Sec-WebSocket-Version" header"#, ""),
+            _ => (
                 426,
                 r#"bad "Sec-WebSocket-Version" header"#,
                 "Sec-WebSocket-Version: 13\r\n",
             ),
-            _ => (400, r#"bad "Sec-WebSocket-Version" header"#, ""),
         }
     };
     let body = format!("handshake error: {what}");
@@ -327,6 +163,7 @@ pub fn refusal(head: &Head, http10: bool) -> Option<(Vec<u8>, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ours_proto::http1::parse_head;
 
     fn generic_decode(text: &str) -> Option<Vec<u8>> {
         STANDARD.decode(text).ok()
@@ -396,9 +233,8 @@ mod tests {
     fn response_check_accepts_a_correct_101() {
         let key = "dGhlIHNhbXBsZSBub25jZQ==";
         let answer = server_response(key);
-        let head_end = find_head_end(&answer).unwrap();
-        let head = parse_head(&answer[..head_end]).unwrap();
-        assert_eq!(head.status, 101);
+        let head = parse_head(&answer).unwrap();
+        assert_eq!(head.status(), Some(101));
         check_response(&head, key, &[]).unwrap();
 
         let wrong = String::from_utf8(answer).unwrap().replace(
@@ -514,16 +350,5 @@ mod tests {
                 "case {n}"
             );
         }
-    }
-
-    #[test]
-    fn heads_split_at_the_blank_line_and_keep_what_follows() {
-        let bytes = b"HTTP/1.1 101 OK\r\nA: b\r\n\r\nframe bytes";
-        let end = find_head_end(bytes).unwrap();
-        let head = parse_head(&bytes[..end]).unwrap();
-        assert_eq!(head.status, 101);
-        assert_eq!(head.header("a"), Some("b"));
-        assert_eq!(&bytes[end..], b"frame bytes");
-        assert!(find_head_end(b"HTTP/1.1 101 OK\r\nA: b\r\n").is_none());
     }
 }

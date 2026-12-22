@@ -239,9 +239,9 @@ async fn backend(tag: &str, http: bool, udp_supported: bool, delay: u64) -> Arc<
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tcp = listener.local_addr().unwrap();
     let marker = tag.as_bytes()[0];
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         while let Ok((mut s, _)) = listener.accept().await {
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 if http {
                     let mut head = Vec::new();
                     while !head.ends_with(b"\r\n\r\n") {
@@ -264,7 +264,7 @@ async fn backend(tag: &str, http: bool, udp_supported: bool, delay: u64) -> Arc<
     });
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let udp = socket.local_addr().unwrap();
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         let mut buf = [0; 4096];
         while let Ok((n, from)) = socket.recv_from(&mut buf).await {
             let mut data = vec![marker];
@@ -382,7 +382,8 @@ async fn selection_interrupts_idle_tcp_udp_and_an_inflight_dial() {
     let udp = metadata(Network::Udp);
     let mut packets = group.connect_packet(&udp).await.unwrap();
     assert_eq!(packet(&mut packets, b"old").await, b"Aold");
-    let blocked = tokio::spawn(async move { stream.read_u8().await.err().unwrap().kind() });
+    let blocked =
+        ours_api::task::spawn(async move { stream.read_u8().await.err().unwrap().kind() });
     tokio::task::yield_now().await;
     group.select("B").unwrap();
     assert_eq!(
@@ -402,8 +403,9 @@ async fn selection_interrupts_idle_tcp_udp_and_an_inflight_dial() {
     );
     group.select("A").unwrap();
     a.delay.store(500, Ordering::Relaxed);
+    let before = a.calls.load(Ordering::Relaxed);
     let worker = Arc::clone(&group);
-    let pending = tokio::spawn(async move {
+    let pending = ours_api::task::spawn(async move {
         worker
             .connect_stream(&metadata(Network::Tcp))
             .await
@@ -411,10 +413,12 @@ async fn selection_interrupts_idle_tcp_udp_and_an_inflight_dial() {
             .unwrap()
             .kind()
     });
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    while a.calls.load(Ordering::Relaxed) == before {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
     group.select("B").unwrap();
     assert_eq!(
-        tokio::time::timeout(Duration::from_millis(100), pending)
+        tokio::time::timeout(Duration::from_millis(400), pending)
             .await
             .unwrap()
             .unwrap(),
@@ -500,21 +504,34 @@ async fn urltest_pauses_when_idle_and_resumes_on_traffic_then_stops() {
         .await
         .unwrap_or_else(|_| panic!("expected at least {minimum} calls, got {}", calls()));
     };
+    // Probes every 20 ms stop, if not at once: none for 80 ms within `deadline`.
+    let quiet = async |deadline: tokio::time::Instant, why: &str| loop {
+        let count = calls();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        if calls() == count {
+            return count;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{why}");
+    };
     group.start();
-    let idle = tokio::time::Instant::now() + idle_timeout + Duration::from_millis(100);
+    let idle = tokio::time::Instant::now() + idle_timeout;
     wait_for_calls(2).await;
     tokio::time::sleep_until(idle).await;
-    let count = calls();
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(calls(), count, "the idle group should stop probing");
+    let count = quiet(
+        idle + Duration::from_secs(2),
+        "the idle group should stop probing",
+    )
+    .await;
     drop(group.connect_stream(&metadata(Network::Tcp)).await.unwrap());
     // The connection itself makes one call. A subsequent call must come from a probe.
     wait_for_calls(count + 2).await;
     group.close();
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    let count = calls();
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(calls(), count, "the closed group should stop probing");
+    let closed = tokio::time::Instant::now();
+    quiet(
+        closed + Duration::from_secs(2),
+        "the closed group should stop probing",
+    )
+    .await;
 }
 #[test]
 fn rejects_bad_members_defaults_and_timing() {

@@ -46,28 +46,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::options::{
-    RawDefaultRule, RawLogicalRule, RawRouteOptionsActionOptions, Rule, RuleAction, RuleHost,
-};
+use crate::options::{RawDefaultRule, RawRouteOptionsActionOptions, Rule, RuleAction, RuleHost};
 use ours_api::Metadata;
-use ours_api::route::{Action, Override, Reject, RejectMethod, RouteOptions, Rules, Sniff};
+use ours_api::route::{Action, Needs, Override, Reject, RejectMethod, RouteOptions, Rules, Sniff};
 
 pub use dns::compile_dns;
 use item::{Item, Scope, Subject};
 use rule_set::RuleSetItem;
 pub use rule_set::{RuleSet, build_from_options, build_rule_set};
 
-/// Compiles `route.rules`; an error names the rule it is in, as sing-box does.
-pub fn compile(
-    rules: &[Rule],
-    rule_sets: &HashMap<String, Arc<dyn ours_api::RuleSet>>,
-) -> Result<Arc<dyn Rules>, String> {
-    compile_with(rules, rule_sets, None)
-}
-
-/// Compiles `route.rules` against the host, which the conditions that read its interface table
-/// need. Without one, a configuration whose rules name such a condition is refused: the rule
-/// could never match, which is worse than not starting.
 /// Compiles the rules this module decoded as the section `route.rules`.
 pub fn compile_section(
     sections: &ours_api::config::Blocks,
@@ -82,13 +69,13 @@ pub fn compile_section(
     for rule in &mut rules {
         rule.attach_host(network_type);
     }
-    compile_with(&rules, rule_sets, host)
+    compile(&rules, rule_sets)
 }
 
-pub fn compile_with(
+/// Compiles `route.rules`; an error names the rule it is in, as sing-box does.
+pub fn compile(
     rules: &[Rule],
     rule_sets: &HashMap<String, Arc<dyn ours_api::RuleSet>>,
-    host: Option<&Arc<dyn ours_api::host::Host>>,
 ) -> Result<Arc<dyn Rules>, String> {
     let rule_sets: HashMap<&str, Arc<RuleSet>> = rule_sets
         .iter()
@@ -98,11 +85,10 @@ pub fn compile_with(
         .iter()
         .enumerate()
         .map(|(index, rule)| {
-            compile_rule(rule, &rule_sets, host)
-                .map_err(|error| format!("parse rule[{index}]: {error}"))
+            compile_rule(rule, &rule_sets).map_err(|error| format!("parse rule[{index}]: {error}"))
         })
         .collect::<Result<_, _>>()?;
-    let mut needs = RuleNeeds::default();
+    let mut needs = Needs::default();
     let mut sets = Vec::new();
     for rule in &rules {
         needs = needs.or(rule.condition.needs());
@@ -117,12 +103,12 @@ type RuleSets<'a> = HashMap<&'a str, Arc<RuleSet>>;
 pub(crate) struct Router {
     rules: Vec<Compiled>,
     /// What the rules' own conditions need; their rule-sets' may change with an update.
-    needs: RuleNeeds,
+    needs: Needs,
     sets: Vec<Arc<RuleSet>>,
 }
 
 impl Router {
-    fn rule_needs(&self) -> RuleNeeds {
+    fn rule_needs(&self) -> Needs {
         self.sets
             .iter()
             .fold(self.needs, |needs, set| needs.or(set.content.load().needs))
@@ -162,11 +148,11 @@ impl Rules for Router {
         self.rules[index].condition.uses(tag)
     }
 
-    fn needs(&self, metadata: &ours_api::Metadata) -> ours_api::route::Needs {
+    fn needs(&self, metadata: &ours_api::Metadata) -> Needs {
         // The route options a connection's routing set are the dialer's business, which knows
         // them before the rules do; what the rules add is the process, the neighbour and the
         // default interface's type.
-        let mut needs: ours_api::route::Needs = self.rule_needs().into();
+        let mut needs = self.rule_needs();
         // A connection with a process, neighbour or interface type already known needs no lookup.
         let learned = metadata.learned();
         needs.process &= learned.process.is_none();
@@ -175,8 +161,8 @@ impl Rules for Router {
         needs
     }
 
-    fn dependencies(&self) -> ours_api::route::Needs {
-        self.rule_needs().into()
+    fn dependencies(&self) -> Needs {
+        self.rule_needs()
     }
 }
 
@@ -372,8 +358,8 @@ impl Groups {
     }
 
     /// What its conditions need, its rule-sets' left out.
-    fn needs(&self) -> RuleNeeds {
-        let mut needs = RuleNeeds::default();
+    fn needs(&self) -> Needs {
+        let mut needs = Needs::default();
         for (_, item) in &self.items {
             let item = item.needs();
             needs.process |= item.process;
@@ -496,11 +482,11 @@ impl Condition {
 
     /// What its conditions need looked up before the walk, its rule-sets' left out: an update
     /// may change those.
-    pub(crate) fn needs(&self) -> RuleNeeds {
+    pub(crate) fn needs(&self) -> Needs {
         match self {
             Condition::Default(groups) => groups.needs(),
             Condition::Logical { rules, .. } => {
-                let mut needs = RuleNeeds::default();
+                let mut needs = Needs::default();
                 for rule in rules {
                     let rule = rule.needs();
                     needs.process |= rule.process;
@@ -536,51 +522,14 @@ fn valid(rule: &Rule, nested: bool) -> bool {
     }
 }
 
-/// What the rules of a configuration need looked up before they are walked.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct RuleNeeds {
-    process: bool,
-    neighbour: bool,
-    network_type: bool,
-}
-
-impl From<RuleNeeds> for ours_api::route::Needs {
-    fn from(needs: RuleNeeds) -> Self {
-        ours_api::route::Needs {
-            process: needs.process,
-            neighbour: needs.neighbour,
-            network_type: needs.network_type,
-        }
-    }
-}
-
-impl RuleNeeds {
-    pub(crate) fn or(self, other: RuleNeeds) -> RuleNeeds {
-        RuleNeeds {
-            process: self.process | other.process,
-            neighbour: self.neighbour | other.neighbour,
-            network_type: self.network_type | other.network_type,
-        }
-    }
-}
-
-fn compile_rule(
-    rule: &Rule,
-    rule_sets: &RuleSets,
-    host: Option<&Arc<dyn ours_api::host::Host>>,
-) -> Result<Compiled, String> {
+fn compile_rule(rule: &Rule, rule_sets: &RuleSets) -> Result<Compiled, String> {
     if !valid(rule, false) {
         return Err("missing conditions".to_string());
     }
-    let (condition, action) = match rule.type_name.as_str() {
-        "logical" => (
-            logical(&rule.logical_options.raw, rule_sets, host)?,
-            &rule.logical_options.rule_action,
-        ),
-        _ => (
-            default(&rule.default_options.raw, rule_sets, host)?,
-            &rule.default_options.rule_action,
-        ),
+    let condition = condition(rule, rule_sets)?;
+    let action = match rule.type_name.as_str() {
+        "logical" => &rule.logical_options.rule_action,
+        _ => &rule.default_options.rule_action,
     };
     let action = compile_action(action, &rule.host).map_err(|error| format!("action: {error}"))?;
     Ok(Compiled {
@@ -590,109 +539,85 @@ fn compile_rule(
     })
 }
 
-fn logical(
-    raw: &RawLogicalRule,
-    rule_sets: &RuleSets,
-    host: Option<&Arc<dyn ours_api::host::Host>>,
+/// Whether a logical rule of this mode needs all its rules, not any.
+pub(crate) fn is_and(mode: &str) -> Result<bool, String> {
+    match mode {
+        "and" => Ok(true),
+        "or" => Ok(false),
+        mode => Err(format!("unknown logical mode: {mode}")),
+    }
+}
+
+/// A logical rule of what `compile` makes of each of `rules`.
+pub(crate) fn logical<R>(
+    and: bool,
+    invert: bool,
+    rules: impl IntoIterator<Item = R>,
+    mut compile: impl FnMut(R) -> Result<Condition, String>,
 ) -> Result<Condition, String> {
-    let and = match raw.mode.as_str() {
-        "and" => true,
-        "or" => false,
-        mode => return Err(format!("unknown logical mode: {mode}")),
-    };
-    let rules = raw
-        .rules
-        .iter()
+    let rules = rules
+        .into_iter()
         .enumerate()
-        .map(|(index, rule)| {
-            let condition = match rule.type_name.as_str() {
-                "logical" => logical(&rule.logical_options.raw, rule_sets, host),
-                _ => default(&rule.default_options.raw, rule_sets, host),
-            };
-            condition.map_err(|error| format!("sub rule[{index}]: {error}"))
-        })
+        .map(|(index, rule)| compile(rule).map_err(|error| format!("sub rule[{index}]: {error}")))
         .collect::<Result<_, _>>()?;
-    Ok(Condition::Logical {
-        and,
-        rules,
-        invert: raw.invert,
+    Ok(Condition::Logical { and, rules, invert })
+}
+
+/// The conditions of a rule, whatever it is inside of.
+fn condition(rule: &Rule, rule_sets: &RuleSets) -> Result<Condition, String> {
+    if rule.type_name != "logical" {
+        return default(&rule.default_options.raw, rule_sets);
+    }
+    let raw = &rule.logical_options.raw;
+    logical(is_and(&raw.mode)?, raw.invert, raw.rules.iter(), |rule| {
+        condition(rule, rule_sets)
     })
 }
 
-/// The conditions this build cannot match on, with the reason: a mechanism the platform does not
-/// offer, or a component a later phase brings.
-fn unsupported(raw: &RawDefaultRule) -> Option<String> {
-    let set = [
-        (
-            !raw.clash_mode.is_empty(),
-            "clash_mode",
-            "clash mode is not available until the clash API lands",
-        ),
-        (
-            raw.network_is_expensive,
-            "network_is_expensive",
-            "the host does not report metered networks",
-        ),
-        (
-            raw.network_is_constrained,
-            "network_is_constrained",
-            "the host does not report constrained networks",
-        ),
-        (
-            !raw.wifi_ssid.is_empty(),
-            "wifi_ssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            !raw.wifi_bssid.is_empty(),
-            "wifi_bssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            raw.interface_address.is_some(),
-            "interface_address",
-            "not implemented yet",
-        ),
-        (
-            raw.network_interface_address.is_some(),
-            "network_interface_address",
-            "not implemented yet",
-        ),
-        (
-            !raw.default_interface_address.is_empty(),
-            "default_interface_address",
-            "not implemented yet",
-        ),
-        (
-            !raw.preferred_by.is_empty(),
-            "preferred_by",
-            "not implemented yet",
-        ),
-    ];
-    set.into_iter()
-        .find(|(present, _, _)| *present)
-        .map(|(_, name, reason)| format!("{name}: {reason}"))
+/// Refuses a rule with a condition this build cannot match on, the first of those `present`, with
+/// the reason: a mechanism the platform does not offer, or a component a later phase brings.
+pub(crate) fn supported(present: &[(&str, bool)]) -> Result<(), String> {
+    let Some((name, _)) = present.iter().find(|(_, present)| *present) else {
+        return Ok(());
+    };
+    let reason = match *name {
+        "match_response" => "DNS rules do not match an evaluated answer",
+        "clash_mode" => "clash mode is not available until the clash API lands",
+        "package_name" | "package_name_regex" => "only supported on Android",
+        "network_is_expensive" => "the host does not report metered networks",
+        "network_is_constrained" => "the host does not report constrained networks",
+        "wifi_ssid" | "wifi_bssid" => {
+            "Wi-Fi state is only supported on Android, Apple platforms and Windows"
+        }
+        _ => "not implemented yet",
+    };
+    Err(format!("{name}: {reason}"))
 }
 
-fn default(
-    raw: &RawDefaultRule,
-    rule_sets: &RuleSets,
-    host: Option<&Arc<dyn ours_api::host::Host>>,
-) -> Result<Condition, String> {
-    // The conditions ask the host at match time, through what `Dispatcher::enrich` learned; a
-    // rule built without one matches nothing, and the instance refuses such a configuration.
-    let _ = host;
+fn default(raw: &RawDefaultRule, rule_sets: &RuleSets) -> Result<Condition, String> {
     if !raw.geosite.is_empty() {
         return Err("geosite database is no longer supported, use rule sets instead".to_string());
     }
     if !raw.source_geoip.is_empty() || !raw.geoip.is_empty() {
         return Err("geoip database is no longer supported, use rule sets instead".to_string());
     }
-    let unsupported = unsupported(raw);
-
-    if let Some(reason) = unsupported {
-        return Err(reason);
-    }
+    crate::supported(&[
+        ("clash_mode", !raw.clash_mode.is_empty()),
+        ("network_is_expensive", raw.network_is_expensive),
+        ("network_is_constrained", raw.network_is_constrained),
+        ("wifi_ssid", !raw.wifi_ssid.is_empty()),
+        ("wifi_bssid", !raw.wifi_bssid.is_empty()),
+        ("interface_address", raw.interface_address.is_some()),
+        (
+            "network_interface_address",
+            raw.network_interface_address.is_some(),
+        ),
+        (
+            "default_interface_address",
+            !raw.default_interface_address.is_empty(),
+        ),
+        ("preferred_by", !raw.preferred_by.is_empty()),
+    ])?;
     let mut groups = Groups::new(raw.invert);
     // The order of sing-box's `NewDefaultRule`, which its descriptions follow.
     if !raw.inbound.is_empty() {
@@ -713,25 +638,13 @@ fn default(
     if !raw.client.is_empty() {
         groups.push(Group::Each, Item::client(&raw.client)?);
     }
-    if !raw.domain.is_empty() || !raw.domain_suffix.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain(&raw.domain, &raw.domain_suffix)?,
-        );
-    }
-    if !raw.domain_keyword.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain_keyword(&raw.domain_keyword)?,
-        );
-    }
-    if !raw.domain_regex.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain_regex(&raw.domain_regex)
-                .map_err(|error| format!("domain_regex: {error}"))?,
-        );
-    }
+    crate::domains(
+        &mut groups,
+        &raw.domain,
+        &raw.domain_suffix,
+        &raw.domain_keyword,
+        &raw.domain_regex,
+    )?;
     if !raw.source_ip_cidr.is_empty() {
         let item = Item::cidr(true, &raw.source_ip_cidr)
             .map_err(|error| format!("source_ip_cidr: {error}"))?;
@@ -749,22 +662,13 @@ fn default(
     if raw.ip_is_private {
         groups.push(Group::DestinationIp, Item::is_private(false)?);
     }
-    if !raw.source_port.is_empty() {
-        groups.push(Group::SourcePort, Item::ports(true, &raw.source_port)?);
-    }
-    if !raw.source_port_range.is_empty() {
-        let item = Item::port_ranges(true, &raw.source_port_range)
-            .map_err(|error| format!("source_port_range: {error}"))?;
-        groups.push(Group::SourcePort, item);
-    }
-    if !raw.port.is_empty() {
-        groups.push(Group::DestinationPort, Item::ports(false, &raw.port)?);
-    }
-    if !raw.port_range.is_empty() {
-        let item = Item::port_ranges(false, &raw.port_range)
-            .map_err(|error| format!("port_range: {error}"))?;
-        groups.push(Group::DestinationPort, item);
-    }
+    crate::ports(
+        &mut groups,
+        &raw.source_port,
+        &raw.source_port_range,
+        &raw.port,
+        &raw.port_range,
+    )?;
     if !raw.network_type.is_empty() {
         groups.push(Group::Each, Item::network_type(&raw.network_type)?);
     }
@@ -793,11 +697,53 @@ fn default(
     Ok(Condition::Default(groups))
 }
 
-pub(crate) fn duration(value: ours_codec::types::Duration) -> Option<Duration> {
-    u64::try_from(value.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0)
-        .map(Duration::from_nanos)
+/// The domain conditions of a rule, in the order every kind of rule has them.
+pub(crate) fn domains(
+    groups: &mut Groups,
+    domain: &[String],
+    suffix: &[String],
+    keyword: &[String],
+    regex: &[String],
+) -> Result<(), String> {
+    if !domain.is_empty() || !suffix.is_empty() {
+        groups.push(Group::DestinationAddress, Item::domain(domain, suffix)?);
+    }
+    if !keyword.is_empty() {
+        groups.push(Group::DestinationAddress, Item::domain_keyword(keyword)?);
+    }
+    if !regex.is_empty() {
+        let item = Item::domain_regex(regex).map_err(|error| format!("domain_regex: {error}"))?;
+        groups.push(Group::DestinationAddress, item);
+    }
+    Ok(())
+}
+
+/// The port conditions of a rule, in the order every kind of rule has them.
+pub(crate) fn ports(
+    groups: &mut Groups,
+    source: &[u16],
+    source_ranges: &[String],
+    port: &[u16],
+    ranges: &[String],
+) -> Result<(), String> {
+    if !source.is_empty() {
+        groups.push(Group::SourcePort, Item::ports(true, source)?);
+    }
+    if !source_ranges.is_empty() {
+        let item = Item::port_ranges(true, source_ranges)
+            .map_err(|error| format!("source_port_range: {error}"))?;
+        groups.push(Group::SourcePort, item);
+    }
+    if !port.is_empty() {
+        groups.push(Group::DestinationPort, Item::ports(false, port)?);
+    }
+    if !ranges.is_empty() {
+        groups.push(
+            Group::DestinationPort,
+            Item::port_ranges(false, ranges).map_err(|error| format!("port_range: {error}"))?,
+        );
+    }
+    Ok(())
 }
 
 fn route_options(
@@ -807,7 +753,6 @@ fn route_options(
     // The lists a dialer takes are the rule's own; `RuleHost` carries them because the action
     // options do not hold them in the decoded form. A rule compiled without `attach_host` has
     // none, and its strategy then picks by the default interface alone.
-    let _ = host;
     let unsupported = [
         (raw.tls.fragment != Default::default(), "tls.fragment"),
         (raw.tls.spoof != Default::default(), "tls.spoof"),
@@ -831,7 +776,7 @@ fn route_options(
     Ok(RouteOptions {
         override_address,
         override_port: Some(raw.override_port).filter(|&port| port != 0),
-        udp_timeout: duration(raw.udp.timeout),
+        udp_timeout: raw.udp.timeout.positive(),
         udp_connect: raw.udp.connect,
         udp_disable_domain_unmapping: raw.udp.disable_domain_unmapping,
         reload: raw.reload,
@@ -873,7 +818,7 @@ fn compile_action(action: &RuleAction, host: &RuleHost) -> Result<Action, String
             Action::Sniff(Sniff {
                 names,
                 selected: std::sync::Arc::new(ours_sniff::Selected { stream, packet }),
-                timeout: duration(action.sniff_options.timeout),
+                timeout: action.sniff_options.timeout.positive(),
             })
         }
         "hijack-dns" => Action::HijackDns,
@@ -885,7 +830,7 @@ fn compile_action(action: &RuleAction, host: &RuleHost) -> Result<Action, String
                 disable_cache: resolve.disable_cache,
                 disable_optimistic_cache: resolve.disable_optimistic_cache,
                 rewrite_ttl: resolve.rewrite_ttl,
-                timeout: duration(resolve.timeout),
+                timeout: resolve.timeout.positive(),
                 client_subnet: resolve
                     .client_subnet
                     .as_ref()

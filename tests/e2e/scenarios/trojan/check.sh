@@ -19,9 +19,15 @@ expect_log "udp went through the trojan outbound" proxy "outbound/trojan[proxy]:
 # The TLS in front of the inbound is a real one: plain bytes sent to the port end the
 # connection at the handshake rather than being answered, which is what distinguishes trojan
 # from a plain proxy.
-# socat reports the peer's reset on stderr, so the check is: no plain-text answer came back.
-expect "a non-TLS client is refused" refused client sh -c \
-	'printf "not a TLS record" | timeout 5 socat -T3 - TCP4:10.200.1.254:8443 2>/dev/null | grep -q "HTTP/1.1 200" && echo answered || echo refused'
+# The bytes are "not a TLS record". ours ends the connection; sing-box in front of a transport
+# (ws, grpc, http, httpupgrade) leaves it open: neither answers.
+if [ "$PROXY" = ours ]; then
+	expect "a non-TLS client is refused" refused client python3 /e2e/bin/probe.py refused 10.200.1.254 8443 \
+		6e6f74206120544c53207265636f7264
+else
+	expect "a non-TLS client is not answered" yes client sh -c \
+		'case $(python3 /e2e/bin/probe.py refused 10.200.1.254 8443 6e6f74206120544c53207265636f7264) in refused | open) echo yes ;; *) echo no ;; esac'
+fi
 
 # What is no client of the inbound gets what Caddy answers on a host it serves no site for, and
 # the connection ends with close_notify and FIN, over TLS 1.3 and 1.2. sing-box answers nothing
@@ -68,7 +74,6 @@ if [ "$PROXY" = ours ] && [ "$SCENARIO" = trojan ]; then
 		curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://203.0.113.10:8090/
 	on client curl -sS --max-time 5 http://203.0.113.10:8091/ >/dev/null 2>&1 || true
 	on client sh -c 'printf ping | socat -T2 - UDP4:203.0.113.10:8090' >/dev/null 2>&1 || true
-	sleep 0.5
 	expect_log "the refusing server is named" proxy \
 		"outbound/trojan[refused]: open connection to 203.0.113.10:8091 via server 127.0.0.1:8444: "
 	expect_log "a wrong password is told for tcp" proxy \
@@ -87,7 +92,6 @@ if [ "$PROXY" = ours ] && [ "$SCENARIO" = trojan ]; then
 fi
 if [ "$PROXY" = ours ] && [ "$SCENARIO" = trojan-grpc ]; then
 	on client curl -sS --max-time 5 http://203.0.113.10:8092/ >/dev/null 2>&1 || true
-	sleep 0.5
 	expect_log "a gRPC status of the server is an error" proxy \
 		"outbound/trojan[wrong-service]: connection to 203.0.113.10:8092 via server 127.0.0.1:8443 failed: gRPC status 12: "
 fi

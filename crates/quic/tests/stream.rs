@@ -53,7 +53,7 @@ async fn served(
     client.set_default_client_config(ours_quic::client_config(client_tls, transport).unwrap());
 
     let address = server.local_addr().unwrap();
-    let writer = tokio::spawn(async move {
+    let writer = ours_api::task::spawn(async move {
         let connection = client
             .connect(address, "example.com")
             .unwrap()

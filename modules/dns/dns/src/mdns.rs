@@ -143,9 +143,9 @@ impl Mdns {
         for target in targets {
             let request = Arc::clone(&request);
             let question = question.clone();
-            tasks.spawn(ours_api::task::boxed(async move {
+            ours_api::task::spawn_in(&mut tasks, async move {
                 exchange(&target, &request, &question).await
-            }));
+            });
         }
         let mut response = answer(query.id, question);
         let mut last = None;
@@ -387,6 +387,27 @@ fn record_matches(record: &Record, question: &Question) -> bool {
         && (question.qtype == TYPE_ANY
             || record.rtype == question.qtype
             || record.rtype == TYPE_CNAME)
+}
+
+/// Reads `data` as a LAN answer to each question it carries: the check holds, and the answer as
+/// handed on has no record with the cache-flush bit.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz(data: &[u8]) {
+    let Ok(response) = Message::parse(data) else {
+        return;
+    };
+    for question in &response.questions {
+        valid_response(&response, &stripped(question));
+    }
+    let handed = normalized(response);
+    assert!(
+        handed
+            .answers
+            .iter()
+            .chain(&handed.authorities)
+            .chain(&handed.additionals)
+            .all(|record| record.class & CLASS_TOP_BIT == 0)
+    );
 }
 
 fn normalized(mut response: Message) -> Message {

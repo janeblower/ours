@@ -24,7 +24,7 @@ async fn tunnel_early_bulk_and_half_close() {
         let client = Client::new(o.clone(), Setup::default());
         let server = Server::new(o, Setup::default());
         let (c, s) = pair().await;
-        let task = tokio::spawn(async move {
+        let task = ours_api::task::spawn(async move {
             echo(
                 server
                     .accept(s, "127.0.0.1:80".parse().unwrap())
@@ -95,7 +95,7 @@ async fn refusals_answer_as_go_does() {
     for (request, want) in cases {
         let (mut client, stream) = pair().await;
         let server = Arc::clone(&server);
-        let task = tokio::spawn(async move {
+        let task = ours_api::task::spawn(async move {
             server
                 .accept(stream, "127.0.0.1:80".parse().unwrap())
                 .await
@@ -123,7 +123,7 @@ async fn a_kept_connection_upgrades_later() {
     .unwrap();
     let server = Server::new(options, Setup::default());
     let (mut client, stream) = pair().await;
-    let task = tokio::spawn(async move {
+    let task = ours_api::task::spawn(async move {
         server
             .accept(stream, "127.0.0.1:80".parse().unwrap())
             .await
@@ -152,7 +152,7 @@ async fn xray_websocket_key_receives_accept_header() {
     .unwrap();
     let server = Server::new(options, Setup::default());
     let (mut client, stream) = pair().await;
-    let task = tokio::spawn(async move {
+    let task = ours_api::task::spawn(async move {
         server
             .accept(stream, "127.0.0.1:80".parse().unwrap())
             .await
@@ -189,7 +189,7 @@ async fn timeout_and_coalesced_response() {
         io::ErrorKind::TimedOut
     );
     let (c, mut s) = pair().await;
-    let task = tokio::spawn(async move {
+    let task = ours_api::task::spawn(async move {
         let (_, stream) = ours_proto::http1::read_head(s).await.unwrap();
         s = stream;
         s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\ncoalesced").await.unwrap();
@@ -218,7 +218,7 @@ async fn escaped_path_and_forwarded_source() {
     let server = Server::new(o.clone(), Setup::default());
     let client = Client::new(o, Setup::default());
     let (c, s) = pair().await;
-    let task = tokio::spawn(async move {
+    let task = ours_api::task::spawn(async move {
         let conn = server
             .accept(s, "127.0.0.1:80".parse().unwrap())
             .await
@@ -267,7 +267,7 @@ fn malformed_options_fail_at_construction() {
 
 async fn request_head(client: Client) -> String {
     let (c, mut s) = pair().await;
-    let peer = tokio::spawn(async move {
+    let peer = ours_api::task::spawn(async move {
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
         while !head.ends_with(b"\r\n\r\n") {
@@ -344,11 +344,57 @@ async fn forwarded_source_only_from_trusted_proxies() {
     ] {
         let (c, s) = pair().await;
         let server = Arc::clone(&server);
-        let task = tokio::spawn(async move {
+        let task = ours_api::task::spawn(async move {
             let conn = server.accept(s, peer.parse().unwrap()).await.unwrap();
             assert_eq!(conn.remote.unwrap(), source.parse().unwrap(), "peer {peer}");
         });
         client.connect(c, request()).await.unwrap();
         task.await.unwrap();
     }
+}
+
+/// Each way of a tunnel goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_tunnel_carries_on() {
+    let options = Options::new(&Config {
+        path: "/test".into(),
+        host: "cdn.test".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let client = Client::new(options.clone(), Setup::default());
+    let server = Arc::new(Server::new(options, Setup::default()));
+    ours_testkit::transport::half_close("httpupgrade", true, async |target| {
+        let (c, s) = pair().await;
+        let server = Arc::clone(&server);
+        ours_api::task::spawn(async move {
+            let connection = server.accept(s, "127.0.0.1:80".parse().unwrap()).await;
+            ours_testkit::transport::relay(connection.unwrap().stream, target).await;
+        });
+        client.connect(c, request()).await.unwrap().stream
+    })
+    .await;
+}
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back_by_the_tunnel() {
+    let options = Options::new(&Config {
+        path: "/test".into(),
+        host: "cdn.test".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let client = Client::new(options.clone(), Setup::default());
+    let server = Arc::new(Server::new(options, Setup::default()));
+    ours_testkit::transport::held("httpupgrade", async |target| {
+        let (c, s) = pair().await;
+        let server = Arc::clone(&server);
+        ours_api::task::spawn(async move {
+            let connection = server.accept(s, "127.0.0.1:80".parse().unwrap()).await;
+            ours_testkit::transport::relay(connection.unwrap().stream, target).await;
+        });
+        client.connect(c, request()).await.unwrap().stream
+    })
+    .await;
 }

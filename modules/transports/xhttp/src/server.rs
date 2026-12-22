@@ -30,6 +30,9 @@ const BUDGET: usize = 64 * 1024 * 1024;
 /// of the packets the budget holds: neither is counted per connection, as a client that knows
 /// the path opens as many connections as it likes.
 const SHARES: usize = 8;
+/// Clients nobody knows take at most this part of the packets the budget holds, whatever
+/// addresses they come from: the rest is left to the clients the inbound authenticated.
+const UNKNOWN: usize = 2;
 /// What one peer address holds of an inbound's waiting sessions and packets.
 struct Share {
     /// Its sessions that wait for their download.
@@ -37,6 +40,8 @@ struct Share {
     /// Places of its packets that are read, or wait for a packet before them, or for a
     /// download: the reader takes them only once those come.
     packets: Arc<tokio::sync::Semaphore>,
+    /// The places all clients nobody knows share, of which each of its packets takes one too.
+    unknown: Arc<tokio::sync::Semaphore>,
     key: IpAddr,
     shares: Weak<std::sync::Mutex<HashMap<IpAddr, Weak<Share>>>>,
 }
@@ -51,8 +56,13 @@ impl Drop for Share {
     }
 }
 type Shares = Arc<std::sync::Mutex<HashMap<IpAddr, Weak<Share>>>>;
-/// The share of `peer`'s address, with `packets` places.
-fn share(shares: &Shares, peer: SocketAddr, packets: usize) -> Arc<Share> {
+/// The share of `peer`'s address, with `packets` places, in `unknown`.
+fn share(
+    shares: &Shares,
+    peer: SocketAddr,
+    packets: usize,
+    unknown: &Arc<tokio::sync::Semaphore>,
+) -> Arc<Share> {
     let key = match peer.ip().to_canonical() {
         IpAddr::V6(ip) => IpAddr::V6((u128::from(ip) & (u128::MAX << 64)).into()),
         ip => ip,
@@ -64,6 +74,7 @@ fn share(shares: &Shares, peer: SocketAddr, packets: usize) -> Arc<Share> {
     let share = Arc::new(Share {
         waiting: AtomicUsize::new(0),
         packets: Arc::new(tokio::sync::Semaphore::new(packets)),
+        unknown: Arc::clone(unknown),
         key,
         shares: Arc::downgrade(shares),
     });
@@ -83,7 +94,7 @@ struct Packet {
     chunks: VecDeque<Bytes>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     /// The share is kept with the place: were it dropped, its address would get a new one.
-    slot: Option<(Arc<Share>, tokio::sync::OwnedSemaphorePermit)>,
+    slot: Option<(Arc<Share>, [tokio::sync::OwnedSemaphorePermit; 2])>,
 }
 struct Upload {
     next: u64,
@@ -98,6 +109,8 @@ struct Upload {
     bytes: usize,
     /// Until the download comes.
     waiting: Option<Waiting>,
+    /// The inbound knows the client: its packets take no places in its address's share.
+    authenticated: bool,
 }
 impl Upload {
     /// Lets the places of the packets the reader takes next go: what holds them now is
@@ -133,6 +146,7 @@ impl Session {
                 ended: false,
                 bytes: 0,
                 waiting,
+                authenticated: false,
             }),
             room: tokio::sync::Notify::new(),
         }
@@ -145,6 +159,17 @@ impl Session {
         state.bytes = 0;
         state.stream = None;
         state.waiting = None;
+        drop(state);
+        self.room.notify_waiters();
+    }
+    /// Lets the packets go of their places: the client authenticated, and a share is for
+    /// clients nobody knows, so that many clients behind one address are not held to it.
+    fn authenticate(&self) {
+        let mut state = lock(&self.state);
+        state.authenticated = true;
+        for packet in state.packets.values_mut() {
+            packet.slot = None;
+        }
         drop(state);
         self.room.notify_waiters();
     }
@@ -196,30 +221,39 @@ impl Session {
     /// Gives packet `seq` its place among `share`'s packets. The packet the reader waits
     /// for goes without one when later packets of the session hold some: they wait for it.
     async fn slot(&self, seq: u64, share: &Arc<Share>) {
+        let both = async {
+            let own = Arc::clone(&share.packets).acquire_owned().await;
+            let all = Arc::clone(&share.unknown).acquire_owned().await;
+            [own, all].map(|slot| slot.expect("a share is never closed"))
+        };
+        tokio::pin!(both);
         let slot = loop {
             let room = self.room.notified();
             tokio::pin!(room);
             room.as_mut().enable();
-            if let Ok(slot) = Arc::clone(&share.packets).try_acquire_owned() {
-                break slot;
+            if let Ok(own) = Arc::clone(&share.packets).try_acquire_owned()
+                && let Ok(all) = Arc::clone(&share.unknown).try_acquire_owned()
+            {
+                break [own, all];
             }
             {
                 let state = lock(&self.state);
                 if state.ended
+                    || state.authenticated
                     || state.next == seq && state.packets.values().any(|p| p.slot.is_some())
                 {
                     return;
                 }
             }
             tokio::select! {
-                slot = Arc::clone(&share.packets).acquire_owned() => {
-                    break slot.expect("a share is never closed");
-                }
+                slot = &mut both => break slot,
                 _ = room => {}
             }
         };
         let mut state = lock(&self.state);
-        if let Some(packet) = state.packets.get_mut(&seq) {
+        if !state.authenticated
+            && let Some(packet) = state.packets.get_mut(&seq)
+        {
             packet.slot = Some((Arc::clone(share), slot));
             drop(state);
             self.room.notify_waiters();
@@ -323,14 +357,18 @@ pub struct Server {
     sessions: Sessions,
     budget: Arc<tokio::sync::Semaphore>,
     shares: Shares,
+    unknown: Arc<tokio::sync::Semaphore>,
 }
 impl Server {
     pub fn new(o: &crate::Config, s: &Setup) -> Result<Self, String> {
+        let options = Options::new(o, s)?;
+        let unknown = (BUDGET / options.post / UNKNOWN).max(1);
         Ok(Self {
-            options: Options::new(o, s)?,
+            options,
             sessions: Sessions::default(),
             budget: Arc::new(tokio::sync::Semaphore::new(BUDGET)),
             shares: Shares::default(),
+            unknown: Arc::new(tokio::sync::Semaphore::new(unknown)),
         })
     }
     fn places(&self) -> usize {
@@ -522,6 +560,7 @@ struct Handler {
     share: Arc<Share>,
     shares: Shares,
     places: usize,
+    unknown: Arc<tokio::sync::Semaphore>,
 }
 impl Handler {
     /// The share of `remote`, the client a request comes from: behind a trusted proxy that is
@@ -530,7 +569,7 @@ impl Handler {
         if remote == self.peer {
             return Arc::clone(&self.share);
         }
-        share(&self.shares, remote, self.places)
+        share(&self.shares, remote, self.places, &self.unknown)
     }
     /// The client a request comes from.
     fn remote(&self, view: &meta::View<'_>) -> SocketAddr {
@@ -663,6 +702,7 @@ impl Handler {
                 state.waiting = None;
                 state.settle();
             }
+            let promoted = Arc::downgrade(&session);
             // The download defines the session's lifetime, including packet mode, where
             // Xray has no wire signal for an upload half-close.
             let reader = Reader {
@@ -675,11 +715,15 @@ impl Handler {
                     id: id.into(),
                 },
             };
+            let mut connection =
+                Connection::with_remote(Split::stream(Download { reader, wire }, ()), remote);
+            connection.authenticated = Some(Box::new(move || {
+                if let Some(session) = promoted.upgrade() {
+                    session.authenticate();
+                }
+            }));
             self.tx
-                .send(Ok(Connection::with_remote(
-                    Split::stream(Download { reader, wire }, ()),
-                    remote,
-                )))
+                .send(Ok(connection))
                 .await
                 .map_err(|_| bad("closed inbound"))?;
         } else {
@@ -884,9 +928,10 @@ impl ServerTransport for Server {
                 tx,
                 peer,
                 budget: Arc::clone(&self.budget),
-                share: share(&self.shares, peer, self.places()),
+                share: share(&self.shares, peer, self.places(), &self.unknown),
                 shares: Arc::clone(&self.shares),
                 places: self.places(),
+                unknown: Arc::clone(&self.unknown),
             });
             let (guard, mut stop) = Driver::channel();
             let timeout = self.options.setup.handshake_timeout;
@@ -966,9 +1011,10 @@ impl ServerTransport for Server {
                 tx,
                 peer,
                 budget: Arc::clone(&self.budget),
-                share: share(&self.shares, peer, self.places()),
+                share: share(&self.shares, peer, self.places(), &self.unknown),
                 shares: Arc::clone(&self.shares),
                 places: self.places(),
+                unknown: Arc::clone(&self.unknown),
             });
             let (guard, mut stop) = Driver::channel();
             let keep = Arc::downgrade(&guard);
@@ -999,7 +1045,7 @@ impl ServerTransport for Server {
                     }
                     if h2 {
                         let mut conn = ours_h2::server::handshake(
-                            ours_proto::h2::H2Io(io),
+                            ours_proto::h2::H2Io::new(io),
                             handler.options.h2_server(),
                         );
                         while let Some(result) = conn.accept().await {
@@ -1007,18 +1053,22 @@ impl ServerTransport for Server {
                             let handler = Arc::clone(&handler);
                             let Some(keep) = keep.upgrade() else { break };
                             ours_api::task::spawn_isolated(async move {
+                                let fields: Vec<_> = request
+                                    .iter()
+                                    .filter(|(name, _)| !name.starts_with(b":"))
+                                    .map(|(name, value)| {
+                                        (
+                                            String::from_utf8_lossy(name),
+                                            String::from_utf8_lossy(value),
+                                        )
+                                    })
+                                    .collect();
                                 let view = meta::View {
                                     method: request.get_str(":method").unwrap_or(""),
                                     target: request.get_str(":path").unwrap_or("/"),
-                                    headers: request
+                                    headers: fields
                                         .iter()
-                                        .filter(|(name, _)| !name.starts_with(b":"))
-                                        .filter_map(|(name, value)| {
-                                            Some((
-                                                std::str::from_utf8(name).ok()?,
-                                                std::str::from_utf8(value).ok()?,
-                                            ))
-                                        })
+                                        .map(|(name, value)| (&**name, &**value))
                                         .collect(),
                                 };
                                 let host = request.get_str(":authority").unwrap_or("");
@@ -1046,6 +1096,19 @@ impl ServerTransport for Server {
         })
     }
 }
+/// [`go::refuse`], whose answer and skipped body the peer has `timeout` for.
+async fn refuse(
+    io: Stream,
+    head: &go::Head,
+    code: u16,
+    extra: &[(String, String)],
+    clock: &ours_clock::Clock,
+    timeout: Duration,
+) -> io::Result<Option<Stream>> {
+    tokio::time::timeout(timeout, go::refuse(io, head, code, extra, clock))
+        .await
+        .map_err(|_| bad("XHTTP refused request timeout"))?
+}
 async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io::Result<()> {
     let mut kept = false;
     let clock = handler.options.setup.clock();
@@ -1064,38 +1127,52 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
             .map_err(|_| bad("XHTTP request timeout"))??;
         io = stream;
         let (method, target) = head.request()?;
+        let fields: Vec<_> = head
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), go::text(value)))
+            .collect();
         let view = meta::View {
             method,
             target,
-            headers: head
-                .headers
+            headers: fields
                 .iter()
-                .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
+                .map(|(name, value)| (*name, &**value))
                 .collect(),
         };
         let remote = handler.remote(&view);
         let extra = handler.options.shape.response(&view);
         let (call, id) = match handler.options.classify(&view, head.get("host")) {
             Ok((Call::Preflight, _)) => {
-                io.write_all(go::head(200, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
-                    .await?;
+                match refuse(io, &head, 200, &extra, &clock, timeout).await? {
+                    Some(kept) => io = kept,
+                    None => return Ok(()),
+                }
                 continue;
             }
             Ok(found) => found,
             Err(code) => {
                 // Xray checks the host and the path before it writes any header of its own.
                 let extra = if code == 404 { Vec::new() } else { extra };
-                match go::refuse(io, &head, code, &extra, &clock).await? {
+                match refuse(io, &head, code, &extra, &clock, timeout).await? {
                     Some(kept) => io = kept,
                     None => return Err(bad("invalid XHTTP request")),
                 }
                 continue;
             }
         };
+        // A front end that goes by the length would have us read another client's request as the
+        // rest of this body: RFC 9112, section 6.1.
+        if head.headers.contains_key("transfer-encoding")
+            && head.headers.contains_key("content-length")
+        {
+            refuse(io, &head, 400, &extra, &clock, timeout).await?;
+            return Err(bad("ambiguous HTTP framing"));
+        }
         let framing = http1::framing(&head, false)?;
         if let Call::Packet(seq) = call {
             let Some(placed) = handler.options.shape.packet_data(&view) else {
-                match go::refuse(io, &head, 400, &extra, &clock).await? {
+                match refuse(io, &head, 400, &extra, &clock, timeout).await? {
                     Some(kept) => io = kept,
                     None => return Err(bad("invalid XHTTP packet")),
                 }
@@ -1108,7 +1185,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 .admit(seq, handler.options.buffered, handler.held())
                 .await
             {
-                go::refuse(io, &head, 409, &extra, &clock).await?;
+                refuse(io, &head, 409, &extra, &clock, timeout).await?;
                 return Err(error);
             }
             let mut reservation = handler.reservation();
@@ -1158,11 +1235,17 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
                 if !body {
                     extra.push(("cache-control".into(), "no-store".into()));
                 }
-                io.write_all(go::head(200, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
+                let close = head.first.ends_with(" HTTP/1.0")
+                    || go::has_token(&head, "connection", "close");
+                io.write_all(go::answer(&head, 200, &extra, close, &clock).as_bytes())
                     .await?;
                 io.flush().await?;
+                if close {
+                    let _ = io.shutdown().await;
+                    return Ok(());
+                }
             } else {
-                io.write_all(go::head(409, &extra, "Content-Length: 0\r\n", &clock).as_bytes())
+                io.write_all(go::answer(&head, 409, &extra, true, &clock).as_bytes())
                     .await?;
                 return result;
             }
@@ -1170,7 +1253,7 @@ async fn h1_loop(mut io: Stream, handler: Arc<Handler>, timeout: Duration) -> io
             let session = match handler.open(call, &id, remote) {
                 Ok(session) => session,
                 Err(error) => {
-                    go::refuse(io, &head, 409, &extra, &clock).await?;
+                    refuse(io, &head, 409, &extra, &clock, timeout).await?;
                     return Err(error);
                 }
             };
@@ -1225,9 +1308,15 @@ mod tests {
             tx,
             peer: "127.0.0.1:1".parse().unwrap(),
             budget: Arc::new(tokio::sync::Semaphore::new(16)),
-            share: share(&Shares::default(), "127.0.0.1:1".parse().unwrap(), 4),
+            share: share(
+                &Shares::default(),
+                "127.0.0.1:1".parse().unwrap(),
+                4,
+                &unlimited(),
+            ),
             shares: Shares::default(),
             places: 4,
+            unknown: unlimited(),
         };
         let session = handler.session("id", Some(&handler.share)).unwrap();
         let post = |seq: u64, data: &'static [u8]| -> io::Result<bool> {
@@ -1383,6 +1472,96 @@ mod tests {
         assert_eq!(free(), 2, "packets the reader takes next held their places");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn only_clients_nobody_knows_are_held_to_their_share() {
+        let handler = budgeted(64 * POST);
+        let budget = || handler.budget.available_permits();
+        let free = || handler.share.packets.available_permits();
+        let session = |id: &str| {
+            let session = handler.session(id, Some(&handler.share)).unwrap();
+            session.claimed.store(true, Ordering::Release);
+            lock(&session.state).waiting = None;
+            session
+        };
+        let first = session("first");
+        let _first = post(&handler, "first", POST, &[1; 100]).await;
+        let _second = post(&handler, "second", POST, &[2; 100]).await;
+        assert_eq!(free(), 0);
+        session("third");
+        let _third = post(&handler, "third", POST, &[3; 100]).await;
+        assert_eq!(
+            budget(),
+            64 * POST - 200,
+            "a packet of a client nobody knows was read past its address's share"
+        );
+        first.authenticate();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            budget(),
+            64 * POST - 300,
+            "an authenticated client kept its place in its address's share"
+        );
+        assert_eq!(free(), 0);
+        let mut known = Vec::new();
+        for i in 0..4 {
+            let id = format!("known{i}");
+            session(&id).authenticate();
+            known.push(post(&handler, &id, POST, &[4; 100]).await);
+        }
+        assert_eq!(
+            budget(),
+            64 * POST - 700,
+            "authenticated clients were held to their address's share"
+        );
+    }
+
+    /// Clients nobody knows, from however many addresses, leave places to those it knows.
+    #[tokio::test(start_paused = true)]
+    async fn clients_nobody_knows_leave_places_to_known_ones() {
+        let mut handler = Arc::into_inner(budgeted(64 * POST)).unwrap();
+        handler.unknown = Arc::new(tokio::sync::Semaphore::new(3));
+        let handler = Arc::new(handler);
+        let budget = || handler.budget.available_permits();
+        let shares = Shares::default();
+        let (a, b) = (
+            at(&handler, &shares, "10.0.0.1:1"),
+            at(&handler, &shares, "10.0.0.2:1"),
+        );
+        let session = |from: &Arc<Handler>, id: &str| {
+            let session = from.session(id, Some(&from.share)).unwrap();
+            session.claimed.store(true, Ordering::Release);
+            lock(&session.state).waiting = None;
+            session
+        };
+        let mut held = Vec::new();
+        let first = session(&a, "a1");
+        for (from, id) in [(&a, "a1"), (&a, "a2"), (&b, "b1"), (&b, "b2")] {
+            if id != "a1" {
+                session(from, id);
+            }
+            held.push(post(from, id, POST, &[1; 100]).await);
+        }
+        assert_eq!(
+            budget(),
+            64 * POST - 300,
+            "clients nobody knows were read past the places they all share"
+        );
+        first.authenticate();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            budget(),
+            64 * POST - 400,
+            "an authenticated client kept its place"
+        );
+        session(&b, "known").authenticate();
+        held.push(post(&b, "known", POST, &[2; 100]).await);
+        assert_eq!(
+            budget(),
+            64 * POST - 500,
+            "a known client waited for the places of those nobody knows"
+        );
+    }
+
     const POST: usize = 1000;
 
     fn budgeted(budget: usize) -> Arc<Handler> {
@@ -1406,9 +1585,15 @@ mod tests {
             tx,
             peer: "127.0.0.1:1".parse().unwrap(),
             budget: Arc::new(tokio::sync::Semaphore::new(budget)),
-            share: share(&Shares::default(), "127.0.0.1:1".parse().unwrap(), 2),
+            share: share(
+                &Shares::default(),
+                "127.0.0.1:1".parse().unwrap(),
+                2,
+                &unlimited(),
+            ),
             shares: Shares::default(),
             places: 2,
+            unknown: unlimited(),
         })
     }
 
@@ -1421,10 +1606,15 @@ mod tests {
             tx: handler.tx.clone(),
             peer,
             budget: Arc::clone(&handler.budget),
-            share: share(shares, peer, 2),
+            share: share(shares, peer, 2, &handler.unknown),
             shares: Arc::clone(shares),
             places: 2,
+            unknown: Arc::clone(&handler.unknown),
         })
+    }
+
+    fn unlimited() -> Arc<tokio::sync::Semaphore> {
+        Arc::new(tokio::sync::Semaphore::new(1 << 20))
     }
 
     /// A connection that announced packet 0 of session `id`, `length` bytes long, and sent
@@ -1484,9 +1674,15 @@ mod tests {
             tx,
             peer: "173.245.49.1:443".parse().unwrap(),
             budget: Arc::new(tokio::sync::Semaphore::new(64 * POST)),
-            share: share(&shares, "173.245.49.1:443".parse().unwrap(), 2),
+            share: share(
+                &shares,
+                "173.245.49.1:443".parse().unwrap(),
+                2,
+                &unlimited(),
+            ),
             shares: Arc::clone(&shares),
             places: 2,
+            unknown: unlimited(),
         });
         let from = |client: &str| format!("X-Forwarded-For: 6.6.6.6, {client}\r\n");
         let accepted = |handler: &Handler, id: &str| lock(&handler.sessions).map.contains_key(id);
@@ -1508,6 +1704,13 @@ mod tests {
         assert!(
             accepted(&handler, "other"),
             "clients behind one trusted proxy shared one share"
+        );
+        // Whatever encoding it is in, the last field is the last hop.
+        let unreadable = from("203.0.113.9") + "X-Forwarded-For: é\r\n";
+        let _odd = post_with(&handler, "odd", 1, b"x", &unreadable).await;
+        assert!(
+            accepted(&handler, "odd"),
+            "an address before an unreadable hop was taken for the client's"
         );
 
         let untrusted = at(&handler, &shares, "198.51.100.1:443");
@@ -1556,5 +1759,149 @@ mod tests {
         let state = second.state.lock().unwrap();
         let held: usize = state.packets[&0].chunks.iter().map(Bytes::len).sum();
         assert_eq!(held, POST, "the held back packet once the budget was free");
+    }
+
+    /// What `h1_loop` answers `request` with once it closes the connection.
+    async fn answered(handler: &Arc<Handler>, request: &str) -> String {
+        let (mut client, server) = tokio::io::duplex(1024 * 1024);
+        ours_api::task::spawn(h1_loop(
+            Stream::Boxed(Box::new(server)),
+            Arc::clone(handler),
+            Duration::from_secs(60),
+        ));
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        let read = client.read_to_end(&mut answer);
+        let closed = tokio::time::timeout(Duration::from_secs(5), read).await;
+        let answer = String::from_utf8(answer).unwrap();
+        assert!(closed.is_ok(), "the connection was kept: {answer:?}");
+        answer
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_packet_may_be_the_last_on_its_connection() {
+        for (version, headers, len) in [
+            ("1.0", "Transfer-Encoding: chunked\r\n", 0),
+            (
+                "1.1",
+                "Transfer-Encoding: chunked\r\nConnection: close\r\n",
+                5,
+            ),
+        ] {
+            let handler = budgeted(POST);
+            let session = handler.session("s", None).unwrap();
+            let taken = async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let packet: usize = {
+                    let state = session.state.lock().unwrap();
+                    state.packets[&0].chunks.iter().map(Bytes::len).sum()
+                };
+                session.end();
+                packet
+            };
+            let request = format!(
+                "POST /x/s/0?x_padding=XXXXXXXXXXXXXXXX HTTP/{version}\r\nHost: a\r\n{headers}\r\n5\r\nhello\r\n0\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n"
+            );
+            let (answer, packet) = tokio::join!(answered(&handler, &request), taken);
+            assert_eq!(packet, len, "bytes of the packet's body, HTTP/{version}");
+            let status = format!("HTTP/{version} 200 OK\r\n");
+            assert!(answer.starts_with(&status), "{answer:?}");
+            assert_eq!(
+                answer.contains("\r\nConnection: close\r\n"),
+                version == "1.1",
+                "{answer:?}"
+            );
+            assert_eq!(answer.matches("HTTP/1.").count(), 1, "{answer:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_framed_two_ways_is_refused() {
+        for (method, path, version) in [
+            ("POST", "s/0", "1.1"),
+            ("POST", "s/0", "1.0"),
+            ("POST", "s", "1.1"),
+            ("POST", "", "1.1"),
+            ("GET", "s", "1.1"),
+        ] {
+            let handler = budgeted(POST);
+            let request = format!(
+                "{method} /x/{path}?x_padding=XXXXXXXXXXXXXXXX HTTP/{version}\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 15\r\n\r\n5\r\nhello\r\n0\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n"
+            );
+            let answer = answered(&handler, &request).await;
+            let status = format!("HTTP/{version} 400 Bad Request\r\n");
+            assert!(answer.starts_with(&status), "{request:?}: {answer:?}");
+            assert_eq!(answer.matches("HTTP/1.").count(), 1, "{answer:?}");
+            let sessions = handler.sessions.lock().unwrap().map.len();
+            assert_eq!(sessions, 0, "{request:?}: sessions opened");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_body_is_not_waited_for_forever() {
+        let handler = budgeted(POST);
+        let (mut client, server) = tokio::io::duplex(1024);
+        let server = Stream::Boxed(Box::new(server));
+        let serving = h1_loop(server, handler, Duration::from_secs(1));
+        client
+            .write_all(b"POST /other HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhel")
+            .await
+            .unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(5), serving).await;
+        assert!(ended.is_ok(), "the connection waits for the rest");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_left_unread_is_not_the_next_request() {
+        let handler = budgeted(POST);
+        let hidden = "GET /hidden HTTP/1.1\r\nHost: a\r\n\r\n";
+        let last = "GET /last HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+        let preflight = "Access-Control-Request-Method: POST\r\n";
+        let length = hidden.len();
+        for (request, headers, answers) in [
+            (
+                "OPTIONS /x/ HTTP/1.1",
+                format!("{preflight}Content-Length: {length}\r\n"),
+                2,
+            ),
+            (
+                "OPTIONS /x/ HTTP/1.1",
+                format!("{preflight}Content-Length: 300000\r\n"),
+                1,
+            ),
+            (
+                "OPTIONS /x/ HTTP/1.1",
+                format!("{preflight}Transfer-Encoding: chunked\r\n"),
+                1,
+            ),
+            (
+                "POST /x/ HTTP/1.1",
+                format!("Content-Length: {length}\r\n"),
+                2,
+            ),
+            (
+                "POST /other HTTP/1.1",
+                format!("Content-Length: {length}\r\n"),
+                2,
+            ),
+            (
+                "POST /other HTTP/1.1",
+                format!("Content-Length: {length}\r\nTransfer-Encoding: chunked\r\n"),
+                1,
+            ),
+            (
+                "POST /other HTTP/1.0",
+                "Connection: keep-alive\r\nTransfer-Encoding: chunked\r\n".into(),
+                1,
+            ),
+        ] {
+            let request = format!("{request}\r\nHost: a\r\n{headers}\r\n{hidden}{last}");
+            let answer = answered(&handler, &request).await;
+            assert_eq!(
+                answer.matches("HTTP/1.").count(),
+                answers,
+                "{request:?}: {answer:?}"
+            );
+        }
     }
 }

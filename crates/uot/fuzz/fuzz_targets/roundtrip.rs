@@ -11,7 +11,6 @@ use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use ours_api::Destination;
 use ours_api::stream::{PacketConn, Stream};
-use ours_uot::PacketStream;
 use ours_wire::addr::Variant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -75,11 +74,11 @@ fuzz_target!(|input: Input| {
             let mut request = ours_uot::request(&fixed).unwrap();
             request[0] = 1;
             far.write_all(&request).await.unwrap();
-            PacketStream::server(Stream::Boxed(Box::new(near)), 2)
+            ours_uot::server(Stream::Boxed(Box::new(near)), 2)
                 .await
                 .unwrap()
         } else {
-            PacketStream::new(Stream::Boxed(Box::new(near)))
+            ours_uot::client(Stream::Boxed(Box::new(near)))
         };
         let mut backlog = 0;
         let mut sent = Vec::new();
@@ -141,7 +140,7 @@ fuzz_target!(|input: Input| {
         let (near, mut far) = tokio::io::duplex(1 << 22);
         far.write_all(&written).await.unwrap();
         far.shutdown().await.unwrap();
-        let mut again = PacketStream::server(Stream::Boxed(Box::new(near)), 1)
+        let mut again = ours_uot::server(Stream::Boxed(Box::new(near)), 1)
             .await
             .unwrap();
         let mut read = Vec::new();

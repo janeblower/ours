@@ -82,6 +82,7 @@ pub fn transport(config: &mut TransportConfig, remote: SocketAddr) {
     config.coalesce_packets(false);
     config.handshake_acks_alone(true);
     config.packet_number_window(Some(WINDOW_PACKETS * u64::from(size)));
+    config.quic_go(false);
 }
 
 /// A client's configuration with Chrome's TLS, sending `sni` in its hello if any.
@@ -90,7 +91,11 @@ pub fn client_config(
     sni: bool,
     transport: Arc<TransportConfig>,
 ) -> quinn::ClientConfig {
-    let mut config = quinn::ClientConfig::new(Arc::new(ChromeTls { tls, sni }));
+    let mut config = quinn::ClientConfig::new(Arc::new(OwnTls {
+        tls,
+        sni,
+        parameters: chrome_parameters,
+    }));
     config.transport_config(transport);
     config.initial_dst_cid_provider(Arc::new(|| {
         let mut id = [0; INITIAL_DST_CID_LEN];
@@ -100,12 +105,15 @@ pub fn client_config(
     config
 }
 
-struct ChromeTls {
-    tls: Arc<ours_tls13::Config>,
-    sni: bool,
+/// A client whose hello is `ours-tls13`'s, carrying quinn's transport parameters as
+/// `parameters` encodes them.
+pub(crate) struct OwnTls {
+    pub(crate) tls: Arc<ours_tls13::Config>,
+    pub(crate) sni: bool,
+    pub(crate) parameters: fn(&[u8]) -> Vec<u8>,
 }
 
-impl crypto::ClientConfig for ChromeTls {
+impl crypto::ClientConfig for OwnTls {
     fn start_session(
         self: Arc<Self>,
         version: u32,
@@ -124,7 +132,7 @@ impl crypto::ClientConfig for ChromeTls {
             Arc::clone(&self.tls),
             sni,
             name,
-            chrome_parameters(&encoded),
+            (self.parameters)(&encoded),
         );
         Ok(Box::new(Session { client, next: None }))
     }
@@ -304,25 +312,15 @@ fn parameter(id: u64, value: &[u8]) -> Vec<u8> {
 }
 
 fn varint(reader: &mut &[u8]) -> Option<u64> {
-    let first = *reader.first()?;
-    let length = 1 << (first >> 6);
-    let bytes = reader.get(..length)?;
-    let value = bytes[1..]
-        .iter()
-        .fold(u64::from(first & 0x3f), |value, &byte| {
-            (value << 8) | u64::from(byte)
-        });
-    *reader = &reader[length..];
+    let (value, used) = ours_wire::varint::quic::get(reader)?;
+    *reader = &reader[used..];
     Some(value)
 }
 
 fn encode_varint(value: u64) -> Vec<u8> {
-    match value {
-        0..0x40 => vec![value as u8],
-        0x40..0x4000 => (value as u16 | 0x4000).to_be_bytes().to_vec(),
-        0x4000..0x4000_0000 => (value as u32 | 0x8000_0000).to_be_bytes().to_vec(),
-        _ => (value | 0xc000_0000_0000_0000).to_be_bytes().to_vec(),
-    }
+    let mut out = Vec::new();
+    ours_wire::varint::quic::put(&mut out, value);
+    out
 }
 
 fn keys(secrets: &Secrets, side: Side) -> Keys {

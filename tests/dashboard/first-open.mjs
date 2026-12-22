@@ -39,7 +39,8 @@ await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceSca
 
 await send('Page.navigate',{url:bare});await delay(300);await until('typeof refreshing!=="undefined"&&!refreshing&&!!$("auth")');
 await check('without a token only the sign-in form is shown',signin);
-await check('the form says where the token is printed','(t=>/journalctl/.test(t)&&/токен/i.test(t)||t)($("auth").innerText)');
+await check('the form says where the token is printed, and what to do under systemd','(t=>/Dashboard:/.test(t)&&/admin\\.users/.test(t)&&/токен/i.test(t)||t)($("auth").innerText)');
+await check('the token field has the focus','document.activeElement===$("token")||document.activeElement?.outerHTML.slice(0,80)');
 await capture('first-open');
 await evaluate('$("token").value="0".repeat(64);$("login").click()');await delay(300);await until('!refreshing');
 await check('a wrong token is said to be wrong','(t=>/не подош/i.test(t)||t)(document.body.innerText)');

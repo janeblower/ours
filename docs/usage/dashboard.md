@@ -27,10 +27,12 @@ Dashboard: http://127.0.0.1:9090/#token=4f2c…
 ```
 
 Open it in a browser. The token is random and valid until the process restarts; the page removes
-it from the address bar and remembers it until the tab is closed. Without the token the page
-shows only a login form, where you can paste the token. If systemd sends stderr to its journal,
-ours prints the address without the token. Configure `admin.users` to sign in with a name and
-password. See [Login](#login).
+it from the address bar and remembers it until the tab is closed or **Sign out** in the side
+panel forgets it. Without the token the page shows only a login form, where you can paste the
+token. If systemd sends stderr to its journal,
+ours prints the address without the token. Anywhere else the line is part of stderr, and a log
+collected from it (a file, `docker logs`) holds the token of the run: where logs are shared,
+configure `admin.users` to sign in with a name and password instead. See [Login](#login).
 
 - The address is loopback only (`127.0.0.1`, `[::1]`): an external address is a startup error.
   The Admin API has no TLS, and both the token and the password travel in clear text. To reach it
@@ -55,7 +57,10 @@ Two modes, chosen by `admin.users`:
 With users, both `/` and `/api/*` without credentials answer `401` with
 `WWW-Authenticate: Basic realm="ours", charset="UTF-8"`: the browser shows its own login window
 and from then on attaches the name and password to all of the page's requests by itself. The
-token field is not shown in this mode, and stderr prints the address without `#token=`.
+token field is not shown in this mode, and stderr prints the address without `#token=`. The
+browser keeps the name and password until all of its windows are closed: a page cannot make it
+forget them, so there is no **Sign out** in this mode. A browser that is refused the page (no
+credentials, or a user of role `metrics`) is shown a page saying so rather than JSON.
 
 ```yaml
 admin:
@@ -286,7 +291,10 @@ Requests of the `adblock` module (without `revision`):
   403 is `Host`, `Origin`, or the `metrics` role outside metrics; 413 a body larger than 2 MiB;
   503 the queue or the number of connections is exhausted.
 - Limits: headers up to 16 KiB, a body up to 2 MiB, up to 32 simultaneous connections (beyond that
-  the answer is `503`), a queue of 16 requests, 15 seconds per request. Requests are executed one
+  the answer is `503`), a queue of 16 requests, 5 seconds to send a request (the check of a name
+  and password not counted, `408` after them) and 15 to take the answer. A client that shuts down
+  its sending side before the answer (`nc -N`) is taken to have gone, as Go's `net/http` takes it:
+  a request still in the queue is not run, and no answer is sent. Requests are executed one
   at a time, in the same loop as `SIGHUP` and `--watch`: applying from the API and reloading from
   disk never interleave. A group probe waits for the network outside this loop.
 
@@ -312,6 +320,11 @@ kept and cost nothing.
 | `ours_user_connections_total` | `user` | Connections of an authenticated user |
 | `ours_inbound_bytes_total`, `ours_outbound_bytes_total`, `ours_user_bytes_total` | `inbound`/`outbound`/`user`, `direction` (`up`, `down`) | Bytes of connections |
 | `ours_panics_total` | — | Panics; each one is a bug in ours |
+| `ours_inbound_rejected_total` | `inbound` | Connections the inbound passed to routing that a rule, the route's final or a veto refused |
+| `ours_inbound_errors_total` | `inbound` | Connections the inbound passed to routing that failed before an outbound: a name that did not resolve, a failed sniff, an outbound that is gone |
+| `ours_log_lost_total` | — | Log lines that never reached the log: its output refused them or did not keep up |
+| `ours_build_info` | `version`, `commit` | Always 1: the build that runs |
+| `ours_start_time_seconds` | — | When the process started, Unix seconds: counters begin again after it changes |
 
 - Bytes are added when a connection closes: a long download shows in the counter after it ends,
   and live connections are in `/api/v1/connections`.

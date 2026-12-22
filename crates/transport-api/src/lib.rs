@@ -113,7 +113,7 @@
 //! [`Setup`] for one outbound or inbound, and stores neither the server address (it comes with
 //! each [`Request`]) nor TLS (the caller has it).
 //!
-//! ## `ws` — `V2RayWebsocketOptions`
+//! ## `ws` — `ours_mod_transport_ws::options::Config`
 //!
 //! WebSocket over HTTP/1.1 (`transport/v2raywebsocket`), implemented by `ours-mod-transport-ws`.
 //!
@@ -140,7 +140,7 @@
 //! options read above, and the early-data rule. `max_early_data` is the client's limit; the
 //! server decodes whatever the request carries.
 //!
-//! ## `httpupgrade` — `V2RayHTTPUpgradeOptions`
+//! ## `httpupgrade` — `ours_mod_transport_httpupgrade::Config`
 //!
 //! An upgrade request whose only job is to be an upgrade request (`transport/v2rayhttpupgrade`),
 //! implemented by `ours-mod-transport-httpupgrade`.
@@ -161,7 +161,7 @@
 //! may be a [`Stream::Spliced`] whose sides splice once the handshake is done, as sing-box's
 //! `ReaderReplaceable`/`WriterReplaceable` allow.
 //!
-//! ## `http` (obfs) — `V2RayHTTPOptions`
+//! ## `http` (obfs) — `ours_proto::h2::Config`
 //!
 //! HTTP/1.1 or HTTP/2 camouflage (`transport/v2rayhttp`), implemented by `ours-mod-transport-http`.
 //!
@@ -186,7 +186,7 @@
 //! `Stream` a transport returns owns the session or driver it depends on, so a stream that
 //! outlives `connect` keeps the h2 connection alive (see [`Connection`]).
 //!
-//! ## `grpc` — `V2RayGRPCOptions`
+//! ## `grpc` — `ours_mod_transport_grpc::Config`
 //!
 //! gRPC's framing without gRPC's services (`transport/v2raygrpclite`), implemented by
 //! `ours-mod-transport-grpc`.
@@ -464,6 +464,9 @@ pub struct Connection {
     /// The shard the connection was made on: for a stream of a session, where the session's
     /// driver ran then, and where the stream is best served, next to it.
     pub shard: Option<usize>,
+    /// Called once the inbound authenticated the client, through
+    /// [`ours_runtime::listen::authenticated`] while [`Incoming::serve`] runs the stream.
+    pub authenticated: Option<ours_runtime::listen::Authenticated>,
 }
 
 impl Connection {
@@ -472,6 +475,7 @@ impl Connection {
             stream,
             remote: None,
             shard: ours_runtime::balance::here(),
+            authenticated: None,
         }
     }
 
@@ -480,6 +484,7 @@ impl Connection {
             stream,
             remote: Some(remote),
             shard: ours_runtime::balance::here(),
+            authenticated: None,
         }
     }
 }
@@ -684,8 +689,8 @@ pub trait ServerTransport: Send + Sync {
 /// The unmapping applies to `peer` as well, with or without a forwarded address: sing-box's
 /// `SourceAddress` unwraps `request.RemoteAddr` before it ever reaches `ForwardedSource`, and
 /// relaying the peer mapped would make IPv4 `source_ip_cidr` rules miss on every direct client.
-pub fn forwarded_source<'a>(
-    forwarded: impl IntoIterator<Item = &'a str>,
+pub fn forwarded_source<T: AsRef<str>>(
+    forwarded: impl IntoIterator<Item = T>,
     peer: SocketAddr,
     trusted: &[Prefixable],
 ) -> SocketAddr {
@@ -697,9 +702,10 @@ pub fn forwarded_source<'a>(
     if !trusts(peer.ip()) {
         return peer;
     }
+    let forwarded: Vec<T> = forwarded.into_iter().collect();
     let hops: Vec<&str> = forwarded
-        .into_iter()
-        .flat_map(|value| value.split(','))
+        .iter()
+        .flat_map(|value| value.as_ref().split(','))
         .collect();
     let mut source = peer;
     for hop in hops
@@ -749,7 +755,6 @@ fn unwrap_brackets(address: &str) -> &str {
 }
 
 pub mod mock;
-pub mod options;
 pub mod variant;
 
 pub use mock::Identity;
@@ -772,10 +777,14 @@ impl Incoming {
         F: std::future::Future<Output = ()> + Send + 'static,
     {
         while let Some(connection) = self.receiver.recv().await {
-            let connection = connection?;
+            let mut connection = connection?;
+            let authenticated = connection.authenticated.take();
             ours_runtime::balance::spawn_at(
                 connection.shard,
-                ours_runtime::listen::timed(timeout, serve(connection)),
+                ours_runtime::listen::timed(
+                    timeout,
+                    ours_runtime::listen::authenticating(authenticated, serve(connection)),
+                ),
             );
         }
         Ok(())
@@ -823,7 +832,7 @@ mod tests {
     fn forwarded_source_takes_the_client_past_trusted_hops() {
         let peer = at("127.0.0.1:1234");
 
-        assert_eq!(forwarded_source([], peer, &[]), peer);
+        assert_eq!(forwarded_source([""; 0], peer, &[]), peer);
         assert_eq!(
             forwarded_source(["203.0.113.9"], peer, &[]),
             at("203.0.113.9:1234")
@@ -956,7 +965,7 @@ mod tests {
         // before the forwarded lookup, so the reported source is IPv4, not IPv6-mapped.
         let peer = at("[::ffff:127.0.0.1]:1234");
 
-        assert_eq!(forwarded_source([], peer, &[]), at("127.0.0.1:1234"));
+        assert_eq!(forwarded_source([""; 0], peer, &[]), at("127.0.0.1:1234"));
         assert_eq!(
             forwarded_source(["nonsense"], peer, &[]),
             at("127.0.0.1:1234")

@@ -8,9 +8,10 @@
 
 pub mod table;
 
+use std::net::IpAddr;
 use std::sync::Mutex;
 
-use ours_net_info::policy::{self, AF_INET, AF_INET6, LocalRoute, Rule};
+use ours_net_info::policy::{self, AF_INET, AF_INET6, FibRule, LocalRoute};
 use ours_net_info::{conntrack, nft};
 
 pub use table::{Element, Plan, TABLE};
@@ -36,6 +37,8 @@ pub struct Change {
     pub updated: bool,
     /// Conntrack entries deleted.
     pub forgotten: usize,
+    /// Why entries could not be forgotten: the capture is written all the same.
+    pub not_forgotten: Option<String>,
 }
 
 /// The table and routing of a running instance.
@@ -44,26 +47,24 @@ pub struct AutoNft {
     applied: Mutex<Option<Applied>>,
 }
 
-fn rules(plan: &Plan, family: u8) -> [Rule; 2] {
+fn rules(plan: &Plan, family: u8) -> [FibRule; 2] {
     [
         // With src_valid_mark the kernel checks a forwarded packet's source by a lookup from lo
         // with its mark, which the capture rule would answer with a local route.
-        Rule {
+        FibRule::marked(
             family,
-            priority: SOURCE_CHECK_PRIORITY,
-            mark: plan.mark,
-            mask: plan.router_mark(),
-            table: RT_TABLE_MAIN,
-            iif: Some("lo".into()),
-        },
-        Rule {
+            SOURCE_CHECK_PRIORITY,
+            (plan.mark, plan.router_mark()),
+            RT_TABLE_MAIN,
+            Some("lo".into()),
+        ),
+        FibRule::marked(
             family,
-            priority: CAPTURE_PRIORITY,
-            mark: plan.mark,
-            mask: plan.mark,
-            table: plan.route_table,
-            iif: None,
-        },
+            CAPTURE_PRIORITY,
+            (plan.mark, plan.mark),
+            plan.route_table,
+            None,
+        ),
     ]
 }
 
@@ -110,7 +111,7 @@ fn remove_routing(plan: &Plan) -> Result<(), String> {
     let device = loopback_index()?;
     for family in [AF_INET, AF_INET6] {
         for rule in rules(plan, family) {
-            policy::delete_rule(&rule)
+            policy::delete_fib_rule(&rule)
                 .map_err(|error| format!("delete ip rule {rule:?}: {error}"))?;
         }
         if let Err(error) = policy::delete_local_route(&route(plan, family, device))
@@ -133,7 +134,8 @@ fn install_routing(plan: &Plan) -> Result<(), String> {
         policy::add_local_route(&route(plan, family, device))
             .map_err(|error| format!("add the route of table {}: {error}", plan.route_table))?;
         for rule in rules(plan, family) {
-            policy::add_rule(&rule).map_err(|error| format!("add ip rule {rule:?}: {error}"))?;
+            policy::add_fib_rule(&rule)
+                .map_err(|error| format!("add ip rule {rule:?}: {error}"))?;
         }
     }
     Ok(())
@@ -146,14 +148,38 @@ fn send(batch: &nft::Batch) -> Result<(), String> {
     })
 }
 
-/// Deletes the entries of flows outside the process that `elements` captures and `previous`
-/// did not, so their next packet is classified again.
-fn forget(plan: &Plan, previous: &[Element], elements: &[Element]) -> Result<usize, String> {
-    let captured = |elements: &[Element], flow: &conntrack::Flow| {
-        elements.iter().any(|element| {
-            element.contains(flow.source, flow.destination, flow.protocol, flow.port)
-        })
+/// Whether a flow outside the process that `elements` captures and `previous` did not is
+/// forgotten, so that its next packet is classified again: never one the table lets by, to the
+/// host itself (`local`; an admin's SSH session, say), from an excluded source or, without
+/// `router`, from the host.
+fn forgettable(
+    plan: &Plan,
+    local: &[IpAddr],
+    previous: &[Element],
+    elements: &[Element],
+    flow: (IpAddr, IpAddr, u8, u16, u32),
+) -> bool {
+    let (source, destination, protocol, port, mark) = flow;
+    let captured = |elements: &[Element]| {
+        elements
+            .iter()
+            .any(|element| element.contains(source, destination, protocol, port))
     };
+    mark & plan.mark == 0
+        && !plan
+            .exclude
+            .iter()
+            .any(|(first, last)| (*first..=*last).contains(&source))
+        && !local.contains(&destination)
+        && !(!plan.router && local.contains(&source))
+        && captured(elements)
+        && !captured(previous)
+}
+
+/// Deletes the entries of the flows [`forgettable`] picks.
+fn forget(plan: &Plan, previous: &[Element], elements: &[Element]) -> Result<usize, String> {
+    let local = ours_net_info::netlink::all_addresses()
+        .map_err(|error| format!("read the local addresses: {error}"))?;
     let flows = conntrack::flows().map_err(|error| match error.raw_os_error() {
         // nfnetlink answers EINVAL for a subsystem nobody registered.
         Some(22) => format!(
@@ -164,7 +190,19 @@ fn forget(plan: &Plan, previous: &[Element], elements: &[Element]) -> Result<usi
     let stale: Vec<conntrack::Flow> = flows
         .into_iter()
         .filter(|flow| {
-            flow.mark & plan.mark == 0 && captured(elements, flow) && !captured(previous, flow)
+            forgettable(
+                plan,
+                &local,
+                previous,
+                elements,
+                (
+                    flow.source,
+                    flow.destination,
+                    flow.protocol,
+                    flow.port,
+                    flow.mark,
+                ),
+            )
         })
         .collect();
     conntrack::delete(&stale).map_err(|error| format!("delete conntrack entries: {error}"))
@@ -177,7 +215,9 @@ impl AutoNft {
 
     /// Captures what `elements` hold as `plan` says. A first call, or one with another plan,
     /// replaces the table whole and writes the routing; otherwise only the capture sets change.
-    /// With `forget`, flows that went past the process and are now captured are forgotten.
+    /// With `forget`, flows that went past the process and are now captured are forgotten, the
+    /// first call's too: flows opened before the table would otherwise pass it while they live.
+    /// That is done as far as it can be; what failed of it is in the change, not an error.
     pub fn apply(
         &self,
         plan: &Plan,
@@ -197,7 +237,11 @@ impl AutoNft {
                 if let Some(previous) = previous {
                     remove_routing(&previous.plan)?;
                 }
-                send(&table::create(plan, &elements))?;
+                if let Err(error) = send(&table::create(plan, &elements)) {
+                    // The routing of what was applied is gone: the next call writes it all.
+                    *applied = None;
+                    return Err(error);
+                }
                 if let Err(error) = install_routing(plan) {
                     let mut batch = nft::Batch::new();
                     table::delete(&mut batch);
@@ -209,13 +253,20 @@ impl AutoNft {
                 change.rebuilt = true;
             }
         }
-        if forget_flows && let Some(previous) = applied.as_ref() {
-            change.forgotten = forget(plan, &previous.elements, &elements)?;
+        let previous = applied
+            .replace(Applied {
+                plan: plan.clone(),
+                elements,
+            })
+            .map(|previous| previous.elements)
+            .unwrap_or_default();
+        if forget_flows {
+            let elements = &applied.as_ref().expect("just applied").elements;
+            match forget(plan, &previous, elements) {
+                Ok(forgotten) => change.forgotten = forgotten,
+                Err(error) => change.not_forgotten = Some(error),
+            }
         }
-        *applied = Some(Applied {
-            plan: plan.clone(),
-            elements,
-        });
         Ok(change)
     }
 
@@ -250,8 +301,50 @@ pub fn clean_left(plan: &Plan) -> Result<bool, String> {
         .map_err(|error| format!("delete the nftables table: {error}"))?;
     if present {
         remove_routing(plan)?;
+        remove_left_routing()?;
     }
     Ok(present)
+}
+
+/// The routing a process that died wrote by a plan the configuration may no longer have (another
+/// `mark` or `route_table`): the rules at the capture priority whose table holds a default route
+/// through lo, with that route, and the source check rules at theirs.
+fn remove_left_routing() -> Result<(), String> {
+    use ours_net_info::policy::{FibRule, RuleAction};
+    let lo = loopback_index()?;
+    let routes =
+        ours_net_info::netlink::routes().map_err(|error| format!("read the routes: {error}"))?;
+    let through_lo: Vec<u32> = routes
+        .iter()
+        .filter(|route| route.destination_length == 0 && route.interface_index == Some(lo))
+        .map(|route| route.table)
+        .collect();
+    for family in [AF_INET, AF_INET6] {
+        // A kernel without IPv6 has no rules of it to list.
+        let Ok(rules) = policy::rule_tables(family) else {
+            continue;
+        };
+        for (priority, table) in rules {
+            let ours = match priority {
+                CAPTURE_PRIORITY => through_lo.contains(&table),
+                SOURCE_CHECK_PRIORITY => table == RT_TABLE_MAIN,
+                _ => false,
+            };
+            if !ours {
+                continue;
+            }
+            policy::delete_fib_rule(&FibRule::new(family, priority, RuleAction::Table(table)))
+                .map_err(|error| format!("delete the ip rule at {priority}: {error}"))?;
+            if priority == CAPTURE_PRIORITY {
+                let _ = policy::delete_local_route(&LocalRoute {
+                    family,
+                    table,
+                    device: lo,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Locks `mutex`, taking the data of a holder that panicked: nothing here leaves it torn.
@@ -259,4 +352,80 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(router: bool) -> Plan {
+        Plan {
+            interfaces: vec!["br-lan".into()],
+            port: 7895,
+            router,
+            dns_port: None,
+            router_dns_port: None,
+            exclude: vec![(
+                "192.168.1.50".parse().unwrap(),
+                "192.168.1.59".parse().unwrap(),
+            )],
+            mark: 1,
+            mask: 3,
+            route_table: 100,
+        }
+    }
+
+    #[test]
+    fn only_flows_the_table_would_capture_are_forgotten() {
+        let all: IpAddr = "0.0.0.0".parse().unwrap();
+        let elements = [Element {
+            source: (all, "255.255.255.255".parse().unwrap()),
+            destination: (all, "255.255.255.255".parse().unwrap()),
+            protocol: 6,
+            ports: (0, 65535),
+        }];
+        let flow = |source: &str, mark| {
+            (
+                source.parse().unwrap(),
+                "203.0.113.1".parse().unwrap(),
+                6,
+                443,
+                mark,
+            )
+        };
+        let local: [IpAddr; 1] = ["192.168.1.1".parse().unwrap()];
+        let lan = plan(false);
+        assert!(forgettable(
+            &lan,
+            &local,
+            &[],
+            &elements,
+            flow("192.168.1.20", 0)
+        ));
+        assert!(
+            !forgettable(&lan, &local, &[], &elements, flow("192.168.1.20", 1)),
+            "already captured"
+        );
+        assert!(
+            !forgettable(&lan, &local, &[], &elements, flow("192.168.1.55", 0)),
+            "excluded"
+        );
+        assert!(
+            !forgettable(&lan, &local, &[], &elements, flow("192.168.1.1", 0)),
+            "the host's own"
+        );
+        assert!(
+            forgettable(&plan(true), &local, &[], &elements, flow("192.168.1.1", 0)),
+            "router"
+        );
+        assert!(
+            !forgettable(&lan, &local, &elements, &elements, flow("192.168.1.20", 0)),
+            "captured before"
+        );
+        let to_host = ("192.168.1.20".parse().unwrap(), local[0], 6, 22, 0);
+        assert!(
+            !forgettable(&plan(true), &local, &[], &elements, to_host),
+            "to the host"
+        );
+    }
 }

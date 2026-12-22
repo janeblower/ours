@@ -6,7 +6,7 @@ Places where the design diverges from what [Layers](layers.md) and
 [Contract](contract/README.md) describe, and which are deliberately left as they are. For each: what the
 divergence is, why it is acceptable now, how to close it and what will signal that it is time.
 
-Common to all four: there are no external modules or embedding applications yet, all implementations live in
+Common to all of them: there are no external modules or embedding applications yet, all implementations live in
 this tree, so a rework is mechanics inside one workspace, with no compatibility concerns. The cost grows
 with the first external consumer of the contract, not with time.
 
@@ -15,13 +15,16 @@ affect behaviour, only CPU.
 
 ## XHTTP over HTTP/3 in Trojan
 
-`ours-transport-api` opens client streams through `connect_client`, `ours-mod-transport` accepts QUIC through
-the `QuicListener` of its variant `quic`, and hands logical streams to the protocol through `Incoming`. The calling
-module supplies its protocol framing, dialer, and TLS settings.
+**Divergence.** A Trojan inbound refuses a transport over QUIC (XHTTP with `http_version: h3`):
+`check` fails with `transport: over QUIC only with vless`. VLESS takes the QUIC listener of
+`ours-mod-transport` through the same `Incoming` API.
 
-VLESS uses the QUIC listener. Trojan would need a separate policy for `anti_replay`, which
-checks the TLS ClientHello on TCP. `transport-xhttp` enables QUIC in the transport module.
-Protocols use the same listener API in builds with and without QUIC.
+**Why.** Trojan's `anti_replay` checks the TLS ClientHello of a TCP connection; over QUIC it needs a
+policy of its own, and nobody has asked for Trojan over HTTP/3.
+
+**Plan.** Decide what `anti_replay` means for a QUIC connection, then take the listener as VLESS does.
+
+**When.** A request for Trojan over XHTTP/HTTP3.
 
 ## `ours-api` component types and compatibility
 
@@ -52,6 +55,68 @@ not needed.
 
 **When.** The first request to embed the kernel in another application (a GUI client, like sing-box's
 libbox, or a library for a mobile wrapper).
+
+## Section order in the loader
+
+**Divergence.** The sections register in their modules, but their order (`TOP_LEVEL`, the two passes
+in `crates/native-config/src/entity.rs`) is the loader's. It sets the order of the schema and of the
+error for an unknown key.
+
+**Why.** The order cannot be derived from the registration without changing both.
+
+**When.** A section of an out-of-tree module.
+
+## Layers tested through a full instance
+
+**Divergence.** Many module tests build an `Instance` and take another module's implementation as a
+dev dependency (over a hundred module → module dev edges); `ours_testkit::serve` covers a few inbounds.
+The dev edges widen what a change rebuilds for tests.
+
+**Why.** The tests check behaviour end to end and are cheap to write so.
+
+**Plan.** Move inbound tests to `ours_testkit::serve` and fakes when a test is touched anyway.
+
+**When.** Test rebuild time becomes the bottleneck.
+
+## Shared crates on the runtime
+
+**Divergence.** The order under `crates/` has no rule: the transport contract `ours-transport-api`
+depends on the implementations `ours-runtime` and (under a feature) `ours-quic`, `ours-proto` on
+`ours-relay` and `ours-runtime`. Thirteen modules call `ours-runtime` directly (`listen::accept`,
+`balance::spawn*` with per-thread state) rather than the `Host` of their context, so an inbound
+cannot be built in a test without the real runtime.
+
+**Why.** One implementation of the runtime; a rule now would only freeze today's edges.
+
+**Plan.** Reach accept and placement through the context, then let `layers.py` keep contracts off
+implementations.
+
+**When.** A module or a test that needs an inbound without the runtime.
+
+## `CONFIG_READERS`
+
+**Divergence.** Seven shared crates read `ours-config` (`tests/layers.py`, P-6). The list only shrinks.
+
+**When.** A crate in it is reworked for another reason.
+
+## Connection context in task-locals
+
+**Divergence.** The handshake's deadline and permit (`listen::HANDSHAKE`), the hook a transport gives
+its protocol (`listen::authenticated`) and the socket under a dial (`stream::capture_socket`) travel in
+task-locals, not in signatures. Tasks are spawned only through `ours_api::task` (clippy refuses
+`tokio::spawn`), and a stream of a transport runs under `listen::timed`/`authenticating`.
+
+**Why.** The deadline is read by every read step of every protocol; the socket only by TCP Brutal.
+Passing them as values changes the signature of every protocol's serve and of `Outbound::connect_*`.
+
+**When.** A context of the same kind is lost by a task again.
+
+## More state per process
+
+Beside what the supervisor section lists: the yamux window pool (`PROCESS_POOL`, 256 MiB), the
+handshake limits and refusal counters of `listen` by inbound name, the metrics tables, the panic stop
+(`ours_api::panic`), `ours_api::memory::set_purge` and the binary's `HELD`, log level and output.
+Two instances in one process share them; they move with the supervisor loop.
 
 ## Shadowsocks UDP: copies of the body and a walk over all sessions per packet
 

@@ -85,7 +85,7 @@ async fn gro_gso_and_original_destination_control_messages_preserve_boundaries()
         } else {
             (libc::IPPROTO_IPV6, libc::IPV6_RECVORIGDSTADDR)
         };
-        ours_sys::setsockopt(&receiver, level, name, &1i32.to_ne_bytes()).unwrap();
+        ours_sys::set_int(&receiver, level, name, 1).unwrap();
         let data: Vec<Vec<u8>> = (0..16).map(|i| vec![i; 1200]).collect();
         let packets: Vec<_> = data.iter().map(|p| (p.as_slice(), destination)).collect();
         sender.writable().await.unwrap();

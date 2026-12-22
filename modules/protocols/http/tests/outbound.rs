@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use ours_api::{Metadata, Network, Outbound, unavailable};
 use ours_codec::types::Listable;
+use ours_testkit::transport::echo_server;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -60,7 +61,7 @@ async fn test_proxy_with(
         ..Seen::default()
     });
     let recorded = Arc::clone(&seen);
-    tokio::spawn(async move {
+    ours_api::task::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else {
                 return;
@@ -68,7 +69,7 @@ async fn test_proxy_with(
             let seen = Arc::clone(&recorded);
             let expected_auth = expected_auth.clone();
             let tls = tls.clone();
-            tokio::spawn(async move {
+            ours_api::task::spawn(async move {
                 let mut stream: Box<dyn Streamish> = match tls {
                     Some(tls) => match tls.accept(tcp).await {
                         Ok(stream) => Box::new(stream),
@@ -170,28 +171,6 @@ fn reject(status: u16, challenge: bool) -> Vec<u8> {
 trait Streamish: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> Streamish for T {}
 
-/// Echoes every connection.
-async fn echo_server() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                return;
-            };
-            tokio::spawn(async move {
-                let mut buffer = vec![0u8; 65536];
-                while let Ok(read) = stream.read(&mut buffer).await {
-                    if read == 0 || stream.write_all(&buffer[..read]).await.is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-    });
-    address
-}
-
 /// A configuration as the runtime takes it: loaded with the TLS block's decoder.
 fn native(text: &str) -> ours_api::config::Config {
     static LIST: &[ours_api::Module] = &[
@@ -232,15 +211,12 @@ fn outbound_with(proxy: SocketAddr, members: &str, blocks: &str) -> Arc<dyn Outb
         proxy.port()
     );
     let options = native(&config);
-    #[cfg(feature = "tls")]
     let certificates = ours_mod_tls::Certificates::new(Some(&ours_mod_tls::CertificateOptions {
         store: "none".to_string(),
         certificate: Listable(vec![text("ca.pem")]),
         ..Default::default()
     }))
     .unwrap();
-    #[cfg(not(feature = "tls"))]
-    let certificates = ours_mod_tls::Certificates::new(None).unwrap();
     let dns = Arc::new(ours_api::DnsCell::new());
     let cx = ours_api::Context {
         default_mark: 0,
@@ -338,7 +314,6 @@ async fn path_and_headers_reach_the_proxy() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[cfg(feature = "tls")]
 async fn tls_between_the_outbound_and_the_proxy() {
     let target = echo_server().await;
     let server = ours_mod_tls::Server::new(&ours_tls_options::InboundTLSOptions {
@@ -421,7 +396,7 @@ fn a_drained_tunnel_keeps_the_forms_under_it() {
     use ours_testkit::forms::{Reads, Writes, stream};
 
     let (inner, _peer, _calls) = stream(Reads::Ranges, Writes::Records { fill: true }, 1024);
-    let mut tunnel = Stream::Spliced(Box::new(ours_proto::http::Buffered::new(
+    let mut tunnel = Stream::Spliced(Box::new(ours_api::stream::Prefixed::new(
         b"x".to_vec(),
         inner,
     )));

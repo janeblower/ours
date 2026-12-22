@@ -328,7 +328,10 @@ impl<'a> Reader<'a> {
                             .first_at(first.key_span));
                     }
                     let (event, value_span) = self.next()?;
-                    let value = self.node(event, value_span)?;
+                    let mut value = self.node(event, value_span)?;
+                    if let Value::Array(_) = value.value {
+                        value.span.start = self.list_start(key_span, value.span.start);
+                    }
                     members.push(Member {
                         key,
                         key_span,
@@ -337,6 +340,21 @@ impl<'a> Reader<'a> {
                 }
             }
             _ => Err(self.error(span, "unexpected YAML event")),
+        }
+    }
+
+    /// Where the list of a key starts. The parser reports one whose `-` stand in the key's
+    /// column from past the first of them.
+    fn list_start(&self, key: Span, start: usize) -> usize {
+        // Not past the key: a document may be one long line.
+        let Some(newline) = self.source[key.end..start].rfind('\n') else {
+            return start;
+        };
+        let text = self.source[key.end + newline + 1..].trim_start_matches(' ');
+        if text.starts_with('-') {
+            self.source.len() - text.len()
+        } else {
+            start
         }
     }
 
@@ -473,6 +491,48 @@ mod tests {
         assert_eq!(
             rendered("{\"a\": 1,, \"b\": 2}"),
             "1:9: expected a value: an empty item, or a doubled `,`?\n  |\n1 | {\"a\": 1,, \"b\": 2}\n  |         ^"
+        );
+    }
+
+    #[test]
+    fn a_list_in_the_column_of_its_key_starts_at_its_first_dash() {
+        for (list, source) in [
+            ("- a: 1\n- a: 2", "p:\n- a: 1\n- a: 2\nq: 1\n"),
+            ("- # x\n  a: 1", "p: # c\n# d\n- # x\n  a: 1\nq: 1\n"),
+            ("-\r\n  a: 1", "p:\r\n-\r\n  a: 1\r\nq: 1\r\n"),
+            ("- - 1", "p:\n- - 1\nq: 1\n"),
+            ("- [1]", "p:\n- [1]\nq: 1\n"),
+            ("- 1", "p:\n  - 1\nq: 1\n"),
+            ("[1]", "- p: [1]\n"),
+            ("[1]", "- p:\n    [1]\n"),
+        ] {
+            let value = match value(source) {
+                Value::Array(mut items) => items.remove(0).value,
+                value => value,
+            };
+            let Value::Object(members) = value else {
+                panic!("not a mapping: {source:?}")
+            };
+            let start = members[0].value.span.start;
+            assert!(
+                source[start..].starts_with(list),
+                "{source:?}: from {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn lists_on_one_line_parse_in_linear_time() {
+        let elapsed = |separator: &str| {
+            let text = format!("[{}]", vec!["{k: [1]}"; 100_000].join(separator));
+            let start = std::time::Instant::now();
+            assert!(parse(&text).is_ok());
+            start.elapsed()
+        };
+        let (lines, one_line) = (elapsed(",\n"), elapsed(", "));
+        assert!(
+            one_line < lines * 3,
+            "one line: {one_line:?}, a line each: {lines:?}"
         );
     }
 

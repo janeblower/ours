@@ -1,8 +1,8 @@
 //! `generate` (`cmd/sing-box/cmd_generate*.go` in sing-box 1.14.4): UUIDs, random bytes, and the
 //! X25519 key pairs of REALITY and WireGuard; the ML-DSA-65 key of REALITY as `xray mldsa65` makes it;
-//! the argon2id hash of a password of `admin.users`.
+//! the argon2id hash of a password of `admin.users`; a self-signed TLS certificate.
 
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{BufRead, IsTerminal, Read};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -11,14 +11,21 @@ use rand_core::Rng;
 use crate::cli::Flags;
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    let flags = Flags::parse(args, &[], &[("", "--base64"), ("", "--hex")])?;
-    let (what, rest) = flags.positional.split_first().ok_or_else(|| "generate: say what\nusage: ours generate uuid|rand|reality-keypair|mldsa65-keypair|wg-keypair|password-hash".to_string())?;
+    let flags = Flags::parse(
+        args,
+        &[("-m", "--months")],
+        &[("", "--base64"), ("", "--hex")],
+    )?;
+    let (what, rest) = flags.positional.split_first().ok_or_else(|| "generate: say what\nusage: ours generate uuid|rand|reality-keypair|mldsa65-keypair|wg-keypair|tls-keypair|password-hash".to_string())?;
     let switches = flags.has("--base64") || flags.has("--hex");
     if flags.has("--base64") && flags.has("--hex") {
         return Err("give `--base64` or `--hex`, not both".to_string());
     }
     if what != "rand" && switches {
         return Err("--base64 and --hex are for `generate rand`".to_string());
+    }
+    if what != "tls-keypair" && flags.has("--months") {
+        return Err("--months is for `generate tls-keypair`".to_string());
     }
     let none = |name: &str| {
         if rest.is_empty() {
@@ -35,7 +42,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         "rand" => {
             let [length] = rest else {
-                return Err("usage: ours generate rand <length> [--base64 | --hex]".to_string());
+                return Err(
+                    "generate rand takes a length: ours generate rand <length> [--base64 | --hex]"
+                        .to_string(),
+                );
             };
             let length: usize = length
                 .parse()
@@ -53,9 +63,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         .collect::<String>()
                 );
             } else {
-                std::io::stdout()
-                    .write_all(&bytes)
-                    .map_err(|error| error.to_string())?;
+                crate::log::out(&bytes)?;
             }
             Ok(())
         }
@@ -83,6 +91,33 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         #[cfg(not(feature = "tls"))]
         "mldsa65-keypair" => Err("mldsa65-keypair is not built in (feature `tls`)".to_string()),
+        #[cfg(feature = "tls")]
+        "tls-keypair" => {
+            let [name] = rest else {
+                return Err(
+                    "usage: ours generate tls-keypair <server_name> [--months N]".to_string(),
+                );
+            };
+            let months = match flags.value("--months") {
+                None => 1,
+                Some(text) => text
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|months| (1..=1200).contains(months))
+                    .ok_or_else(|| format!("--months: `{text}`, expected 1 to 1200"))?,
+            };
+            let now = ours_clock::Clock::default().now();
+            let generated =
+                ours_tls13::keypair::generate_until(name, now, months_after(now, months))?;
+            print!(
+                "{}\n{}\n",
+                pem("PRIVATE KEY", generated.key.secret_der()),
+                pem("CERTIFICATE", &generated.certificate)
+            );
+            Ok(())
+        }
+        #[cfg(not(feature = "tls"))]
+        "tls-keypair" => Err("tls-keypair is not built in (feature `tls`)".to_string()),
         "wg-keypair" => {
             none("wg-keypair")?;
             let (private, public) = keypair();
@@ -99,7 +134,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         other => Err(format!(
-            "generate: unknown kind: {other}; available: uuid, rand, reality-keypair, mldsa65-keypair, wg-keypair, password-hash"
+            "generate: unknown kind: {other}; available: uuid, rand, reality-keypair, mldsa65-keypair, wg-keypair, tls-keypair, password-hash"
         )),
     }
 }
@@ -189,9 +224,54 @@ fn keypair() -> ([u8; 32], [u8; 32]) {
     (private, public.to_bytes())
 }
 
+/// `months` calendar months after `at`, a day past the month's end running into the next, as
+/// Go's `AddDate` (and sing-box's `--months`) count.
+#[cfg(feature = "tls")]
+fn months_after(at: std::time::SystemTime, months: u32) -> std::time::SystemTime {
+    let seconds = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let (year, month, day) = ours_clock::civil_from_days((seconds / 86400) as i64);
+    let month = i64::from(month) - 1 + i64::from(months);
+    let days = ours_clock::days_from_civil(
+        year + month.div_euclid(12),
+        (month.rem_euclid(12) + 1) as u32,
+        day,
+    );
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(days as u64 * 86400 + seconds % 86400)
+}
+
+#[cfg(feature = "tls")]
+fn pem(label: &str, der: &[u8]) -> String {
+    let base64 = STANDARD.encode(der);
+    let lines: Vec<&str> = base64
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).expect("base64 is ASCII"))
+        .collect();
+    format!(
+        "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+        lines.join("\n")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "tls")]
+    #[test]
+    fn months_run_past_the_end_of_a_short_one_as_go_counts() {
+        let day = |year, month, day| {
+            std::time::UNIX_EPOCH
+                + std::time::Duration::from_secs(
+                    ours_clock::days_from_civil(year, month, day) as u64 * 86400 + 3600,
+                )
+        };
+        assert_eq!(months_after(day(2026, 1, 31), 1), day(2026, 3, 3));
+        assert_eq!(months_after(day(2026, 12, 15), 1), day(2027, 1, 15));
+        assert_eq!(months_after(day(2026, 5, 1), 24), day(2028, 5, 1));
+    }
 
     #[test]
     fn uuids_carry_version_and_variant() {

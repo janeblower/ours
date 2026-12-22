@@ -109,6 +109,20 @@ fn matching_rules_are_named_by_index() {
         ),
         [0, 1]
     );
+    let described = |file: &str, format: &str| {
+        files::matching(&data(file), format, &[], "a.root.example", extensions()).unwrap()[0]
+            .1
+            .clone()
+    };
+    assert_eq!(
+        described("source.json", "source"),
+        "domain=[exact.example mixed.example root.example] domain_suffix=[root.example .dotted.example co] \
+         domain_keyword=kw domain_regex=^re\\d+\\.example$"
+    );
+    assert_eq!(
+        described("source.srs", "binary"),
+        "domain/domain_suffix=<binary> domain_keyword=kw domain_regex=^re\\d+\\.example$"
+    );
     let error = files::matching(&source, "binary", &[], "a.example", None).unwrap_err();
     assert!(error.contains("process_name"), "{error}");
     assert!(files::matching(&source, "yaml", &[], "a.example", None).is_err());

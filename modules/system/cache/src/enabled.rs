@@ -16,17 +16,19 @@
 #[path = "preferences.rs"]
 mod preferences;
 
-use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, UNIX_EPOCH};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use ours_api::cache::{Cache, Journal, SavedRuleSet, Snapshot, Store};
 use ours_config::options::CacheFileOptions;
-use ours_journal::{Decoder, Encoder, journal};
+use ours_journal::saved::{self, file_name};
+use ours_journal::{Encoder, journal};
 use tracing::warn;
 
 /// What a journal holds, so one is never read as another.
@@ -38,56 +40,28 @@ enum Kind {
     Preferences = 4,
 }
 
-const DEFAULT_PATH: &str = "cache.db";
 /// sing-box's default `rdrc_timeout`.
 const RDRC_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const FLUSH_INTERVAL: Duration =
     Duration::from_secs(ours_config::defaults::FAKEIP_FLUSH_INTERVAL_SECS);
 const STORE_RDRC: &str = "`store_rdrc` cache file option is deprecated";
 
-const RULE_SET_MAGIC: &[u8; 4] = b"SBCR";
-const RULE_SET_VERSION: u8 = 1;
+const RULE_SET_MAGIC: [u8; 4] = *b"SBCR";
 
-/// A saved rule-set as its file holds it.
-fn encode_rule_set(saved: &SavedRuleSet) -> Vec<u8> {
-    let updated = saved
-        .updated
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64);
-    let mut bytes = RULE_SET_MAGIC.to_vec();
-    bytes.push(RULE_SET_VERSION);
-    bytes.extend(
-        Encoder::new()
-            .i64(updated)
-            .str(&saved.etag)
-            .str(&saved.url)
-            .bytes(&saved.content)
-            .finish(),
-    );
-    bytes.extend_from_slice(&crc32fast::hash(&bytes).to_le_bytes());
-    bytes
-}
-
-fn decode_rule_set(bytes: &[u8]) -> Option<SavedRuleSet> {
-    let (body, crc) = bytes.split_last_chunk::<4>()?;
-    if crc32fast::hash(body) != u32::from_le_bytes(*crc) {
-        return None;
+impl Drop for CacheFile {
+    fn drop(&mut self) {
+        if !(self.created && *self.discarded.get_mut()) {
+            return;
+        }
+        // The writer renames journals into the directory: it stops before the directory goes.
+        self.flusher = mpsc::channel().0;
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+        if let Err(error) = fs::remove_dir_all(&self.root) {
+            warn!("remove cache directory {}: {error}", self.root.display());
+        }
     }
-    let rest = body
-        .strip_prefix(RULE_SET_MAGIC)?
-        .strip_prefix(&[RULE_SET_VERSION])?;
-    let mut decoder = Decoder::new(rest);
-    let updated = decoder.i64()?;
-    let etag = decoder.str()?.to_string();
-    let url = decoder.str()?.to_string();
-    let content = decoder.bytes()?.to_vec();
-    let updated = UNIX_EPOCH + Duration::from_secs(u64::try_from(updated).ok()?);
-    decoder.is_empty().then_some(SavedRuleSet {
-        content,
-        updated,
-        etag,
-        url,
-    })
 }
 
 /// The directory's lock: one process at a time writes there.
@@ -106,32 +80,17 @@ pub struct CacheFile {
     journals: Arc<Mutex<Vec<Weak<Written>>>>,
     preferences: Arc<preferences::Preferences>,
     /// Dropping it stops the thread that writes the journals out.
-    _flusher: mpsc::Sender<()>,
+    flusher: mpsc::Sender<()>,
+    writer: Option<JoinHandle<()>>,
+    /// The directory did not exist before this cache file: a configuration that never ran
+    /// takes it away again.
+    created: bool,
+    discarded: AtomicBool,
 }
 
-/// `name` as one file name: letters, digits, `-`, `_` and `.` (but not first) stay, the rest
-/// become `%XX`.
-fn file_name(name: &str) -> String {
-    let mut escaped = String::with_capacity(name.len());
-    for (index, byte) in name.bytes().enumerate() {
-        if byte.is_ascii_alphanumeric()
-            || byte == b'-'
-            || byte == b'_'
-            || (byte == b'.' && index > 0)
-        {
-            escaped.push(char::from(byte));
-        } else {
-            let _ = write!(escaped, "%{byte:02X}");
-        }
-    }
-    if escaped.is_empty() {
-        "%".to_string()
-    } else {
-        escaped
-    }
-}
-
-fn lock(root: &Path) -> Result<Lock, String> {
+/// Locks `root`, and says whether it had to be created.
+fn lock(root: &Path) -> Result<(Lock, bool), String> {
+    let mut created = false;
     match fs::metadata(root) {
         Ok(metadata) if !metadata.is_dir() => {
             return Err(format!(
@@ -140,17 +99,23 @@ fn lock(root: &Path) -> Result<Lock, String> {
             ));
         }
         Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir_all(root)
-            .map_err(|error| format!("create cache directory {}: {error}", root.display()))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(root)
+                .map_err(|error| format!("create cache directory {}: {error}", root.display()))?;
+            created = true;
+        }
         Err(error) => return Err(format!("cache file {}: {error}", root.display())),
     }
     let path = root.join("lock");
     let file = File::create(&path).map_err(|error| format!("open {}: {error}", path.display()))?;
     match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(Lock {
-            root: root.to_path_buf(),
-            _file: file,
-        }),
+        Ok(()) => Ok((
+            Lock {
+                root: root.to_path_buf(),
+                _file: file,
+            },
+            created,
+        )),
         Err(rustix::io::Errno::WOULDBLOCK) => Err(format!(
             "cache file {}: used by another process",
             root.display()
@@ -166,30 +131,22 @@ impl CacheFile {
         options: &CacheFileOptions,
         previous: Option<&CacheFile>,
     ) -> Result<Arc<CacheFile>, String> {
-        let path = if options.path.is_empty() {
-            DEFAULT_PATH
-        } else {
-            options.path.as_str()
+        let (root, scope) = saved::directory(&options.path, &options.cache_id)?;
+        let (lock, created) = match previous.filter(|previous| previous.lock.root == root) {
+            Some(previous) => (Arc::clone(&previous.lock), false),
+            None => {
+                let (lock, created) = lock(&root)?;
+                (Arc::new(lock), created)
+            }
         };
-        let root =
-            std::path::absolute(path).map_err(|error| format!("cache file {path}: {error}"))?;
-        let lock = match previous.filter(|previous| previous.lock.root == root) {
-            Some(previous) => Arc::clone(&previous.lock),
-            None => Arc::new(lock(&root)?),
-        };
-        let scope = root.join(if options.cache_id.is_empty() {
-            "default".to_string()
-        } else {
-            format!("id-{}", file_name(&options.cache_id))
-        });
         if options.store_rdrc {
             warn!("{STORE_RDRC}");
         }
         let rdrc_timeout = options
             .store_rdrc
-            .then(|| duration(options.rdrc_timeout).unwrap_or(RDRC_TIMEOUT));
+            .then(|| options.rdrc_timeout.positive().unwrap_or(RDRC_TIMEOUT));
         let interval = match &options.fakeip_flush_interval {
-            Some(interval) => duration(*interval).unwrap_or(Duration::ZERO),
+            Some(interval) => interval.positive().unwrap_or(Duration::ZERO),
             None => FLUSH_INTERVAL,
         };
         let preferences = previous
@@ -210,7 +167,7 @@ impl CacheFile {
         } else {
             interval
         };
-        std::thread::Builder::new()
+        let writer = std::thread::Builder::new()
             .name("cache-file".to_string())
             .spawn(move || {
                 loop {
@@ -234,7 +191,10 @@ impl CacheFile {
             immediate: interval.is_zero(),
             journals,
             preferences,
-            _flusher: flusher,
+            flusher,
+            writer: Some(writer),
+            created,
+            discarded: AtomicBool::new(false),
         });
         if let Some(journal) = built.preferences.journal.get() {
             ours_api::lock(&built.journals).push(Arc::downgrade(journal));
@@ -250,6 +210,11 @@ impl CacheFile {
             }
         }
         Ok(built)
+    }
+
+    /// The configuration that opened it will not run: what it created goes once it is dropped.
+    pub fn discard(&self) {
+        self.discarded.store(true, Ordering::Relaxed);
     }
 
     pub fn options(&self) -> &CacheFileOptions {
@@ -344,28 +309,24 @@ impl Cache for CacheFile {
     }
 
     fn load_rule_set(&self, tag: &str) -> Option<SavedRuleSet> {
-        let path = self.rule_set_path(tag);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-            Err(error) => {
-                warn!("read {}: {error}", path.display());
-                return None;
-            }
-        };
-        let saved = decode_rule_set(&bytes);
-        if saved.is_none() {
-            warn!("{}: damaged, ignored", path.display());
-        }
-        saved
+        saved::load(&self.rule_set_path(tag), RULE_SET_MAGIC, |fields| {
+            Some(SavedRuleSet {
+                updated: fields.time()?,
+                etag: fields.str()?.to_string(),
+                url: fields.str()?.to_string(),
+                content: fields.bytes()?.to_vec(),
+            })
+        })
     }
 
     fn save_rule_set(&self, tag: &str, saved: &SavedRuleSet) -> Result<(), String> {
-        let path = self.rule_set_path(tag);
-        path.parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| journal::replace(&path, &encode_rule_set(saved)).map(drop))
-            .map_err(|error| format!("write {}: {error}", path.display()))
+        let fields = Encoder::new()
+            .time(saved.updated)
+            .str(&saved.etag)
+            .str(&saved.url)
+            .bytes(&saved.content)
+            .finish();
+        saved::save(&self.rule_set_path(tag), RULE_SET_MAGIC, &fields)
     }
 
     fn load_selected(&self, group: &str) -> Option<String> {
@@ -384,15 +345,10 @@ fn live(journals: &Mutex<Vec<Weak<Written>>>) -> Vec<Arc<Written>> {
         .collect()
 }
 
-fn duration(value: ours_codec::types::Duration) -> Option<Duration> {
-    u64::try_from(value.as_nanos())
-        .ok()
-        .filter(|&nanos| nanos > 0)
-        .map(Duration::from_nanos)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::time::UNIX_EPOCH;
+
     use super::*;
 
     /// An empty directory of its own for a test.
@@ -409,13 +365,6 @@ pub(crate) mod tests {
             path: path.display().to_string(),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn names_stay_one_file_name() {
-        assert_eq!(file_name("geosite-cn.v2"), "geosite-cn.v2");
-        assert_eq!(file_name("../a b/ü"), "%2E.%2Fa%20b%2F%C3%BC");
-        assert_eq!(file_name(""), "%");
     }
 
     #[test]
@@ -498,7 +447,9 @@ pub(crate) mod tests {
             url: "https://example.com/a.srs".to_string(),
         };
         assert_eq!(cache.load_rule_set("geosite/cn"), Some(saved.clone()));
-        assert_eq!(encode_rule_set(&saved), OLD_RULE_SET);
+        // An older version reads what this one writes.
+        cache.save_rule_set("new", &saved).unwrap();
+        assert_eq!(fs::read(cache.rule_set_path("new")).unwrap(), OLD_RULE_SET);
         assert_eq!(cache.load_selected("proxy").as_deref(), Some("b"));
     }
 

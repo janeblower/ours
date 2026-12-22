@@ -204,63 +204,10 @@ pub fn decoders_of(process: bool) -> ours_native_config::Decoders {
             entries.push(entry);
         }
     }
-    let extensions = modules
-        .iter()
-        .flat_map(|module| module.provides)
-        .filter_map(ours_api::Provide::extension)
-        .collect();
-    let sections = modules
-        .iter()
-        .flat_map(|module| module.provides)
-        .filter_map(|provide| match provide {
-            ours_api::Provide::Section { key, kind, decode } => Some((*key, *kind, *decode)),
-            _ => None,
-        })
-        .collect();
-    let rule_sets = modules
-        .iter()
-        .flat_map(|module| module.provides)
-        .filter_map(|provide| match provide {
-            ours_api::Provide::RuleSet { key, decode } => Some((*key, *decode)),
-            _ => None,
-        })
-        .collect();
-    ours_kernel::modules::own(ours_native_config::Decoders::new(entries, known))
-        .with_extensions(extensions)
-        .with_sections(sections)
-        .with_rule_sets(rule_sets)
-        .with_checks(
-            modules
-                .iter()
-                .flat_map(|module| module.provides)
-                .filter_map(|provide| {
-                    if let ours_api::Provide::Check(check) = provide {
-                        Some(*check)
-                    } else {
-                        None
-                    }
-                })
-                .collect(),
-        )
-        .with_sources(
-            modules
-                .iter()
-                .flat_map(|module| module.provides)
-                .filter_map(|provide| match provide {
-                    ours_api::Provide::Source { section, expand } => Some((*section, *expand)),
-                    _ => None,
-                })
-                .collect(),
-        )
-        .with_schemas(
-            modules
-                .iter()
-                .chain(&PROTOCOLS)
-                .flat_map(|module| module.provides)
-                .filter_map(|provide| match provide {
-                    ours_api::Provide::Schema { name, schema } => Some((*name, *schema)),
-                    _ => None,
-                })
-                .collect(),
-        )
+    ours_kernel::modules::own(ours_native_config::Decoders::new(entries, known)).with_provides(
+        modules
+            .iter()
+            .chain(&PROTOCOLS)
+            .flat_map(|module| module.provides),
+    )
 }

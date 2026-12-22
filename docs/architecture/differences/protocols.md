@@ -36,6 +36,13 @@ module is the error ``unknown inbound type `x` ``.
 | `detour` of a UDP flow | **different**: the reference has no `UDPInjectableInbound` and drops the flow (``inbound detour is not UDP injectable``); ours hands it to `shadowsocks` and `direct`, the others say ``this inbound cannot be a UDP detour`` | `Inbound::inject_packet`; `tests/e2e/scenarios/detour` (ours only) | — |
 | `netns` on `tproxy` | **different**: every UDP reply socket (one per flow destination address) is created by a separate thread that entered the namespace; `auto_nft` with `netns` is an error: the rules are installed in the process's own namespace | `libs/net-sys/src/tproxy.rs`, `crates/relay/src/tproxy.rs` | — |
 | Packets that reach a new UDP flow before its outbound session opens | **different**: they wait in the flow's queue (up to 256 packets and 256 KiB) and leave once it opens; the reference (`udpnat2` in sing) may drop them | `crates/relay/src/udpnat.rs`; `expect_udp_start` in `tests/e2e/run.sh` (ours only) | — |
+| `shadowtls` v3: a ClientHello with no server name | **different**: it goes to the default handshake server, as any connection that is not a client's; the reference closes it, which no TLS server does | `modules/protocols/shadowtls/src/inbound.rs`; `app/ours/tests/handshake.rs` | — |
+| `shadowtls`: a stranger carried to the handshake server | **different**: let go after 5 minutes without a byte either way and when the inbound closes, as a REALITY visitor; it stays outside routing, since its connection to the server is already open mid-handshake (the reference has neither limit) | `modules/protocols/shadowtls/src/inbound.rs` | — |
+| `shadowtls` v2: the handshake server closes before the client has proven itself | **different**: the client gets its FIN, as with any server; the reference keeps the client open until it sends something | `modules/protocols/shadowtls/src/inbound.rs`; `app/ours/tests/handshake.rs` | — |
+| `shadowtls` v2 outbound: records the handshake server sends after the handshake (session tickets, HTTP/2 settings), relayed before the client's first data | **different**: told by the TLS keys and passed over; the reference takes them for data and breaks the connection | `modules/protocols/shadowtls/src/v2.rs` (`Leftover`); `app/ours/tests/handshake.rs` | — |
+| `shadowtls` v2 outbound: session resumption | **different**: the handshake server's tickets are used, so a repeated connection to a site resumes, as a browser's does; the reference has no session cache and shakes hands in full each time | `modules/protocols/shadowtls/src/v2.rs`; `app/ours/tests/handshake.rs` | — |
+| `shadowtls` v2 outbound: the network cut a record the handshake ended in | **different**: the client reads on to the end of a record, with whatever came along, and proves itself with the sum there; the reference takes the sum where it stopped, then reads the rest of the record for a header and breaks the connection. A reference server knows only the sums at the ends of its writes: if one carries the end of that record and more, and reaches the client in parts, it may still take the client for a stranger | `modules/protocols/shadowtls/src/v2.rs` (`connect`) | — |
+| `shadowtls` v2 inbound: records the handshake server sent before the client's first data | **different**: the client is known by the sum at the end of any of the last 16 records, and gets the rest of a record it has the start of; the reference knows only the sums before and after its last write. What is on the wire is the same | `modules/protocols/shadowtls/src/v2.rs` (`Relayed`); `app/ours/tests/handshake.rs` | — |
 
 ## Answering a foreign client on inbounds with TLS
 
@@ -50,8 +57,8 @@ proxy by it. An intentional difference: the code is `crates/proto/src/decoy.rs`,
 | What | Status | Where | Verdict |
 |---|---|---|---|
 | ALPN | **present**: without `alpn` and a transport the inbound offers `h2, http/1.1`, as Caddy; a client offering only other protocols fails the handshake, as with Go | `decoy.rs` (`offer_alpn`) | — |
-| The TLS handshake | **different**: the stack is rustls, not Go's `crypto/tls`: the server's flight from EncryptedExtensions to Finished goes in one record (Go writes one per message); the cipher suite follows the client's order (Go, for a client with AES, takes its own, `TLS_AES_128_GCM_SHA256` first); the session tickets are rustls' and were not compared with Go's. Seen passively in every connection, `fallbacks` or not | `modules/system/tls/src/server.rs` | — |
-| An HTTP/1 request | **present**: an empty `200`, `Server: Caddy`, `Date`, `Content-Length: 0`, keep-alive; checked against Caddy 2.11.9 | `decoy.rs` (`http`) | — |
+| The TLS handshake | **present**: the server's flight is Go 1.26 `crypto/tls`'s, byte for byte but for what is random (checked against a capture, TLS 1.3 and 1.2): extensions in Go's order, a record per handshake message, the cipher suite chosen as Go chooses, one session ticket of Go's length and lifetime, sent in the first flight as Go does (after the client's certificate if one is asked for), no TLS 1.2 session IDs — through our rustls fork ([build](../build.md#the-rustls-fork)). **Different**: the ticket's contents and a resumed handshake are rustls' (only the number of records in each flight is compared); with client certificates the lengths of CertificateRequest and of the ticket are not Go's, and the ticket waits for the client's Finished, not only for its CertificateVerify; QUIC keeps rustls' stored sessions (its early data needs them) | `modules/system/tls/src/server.rs` (`tests`) | — |
+| An HTTP/1 request | **present**: an empty `200`, `Server: Caddy`, `Date`, `Content-Length: 0`, keep-alive; to `CONNECT` no length and a close; checked against Caddy 2.11.9 | `decoy.rs` (`http`) | — |
 | Not HTTP | **present**: Go `net/http`'s `400 Bad Request`: at the end of the first line, at the end of the connection or when the time for a request runs out; then `close_notify` and FIN, on TLS 1.3 and 1.2 | `decoy.rs` (`read_head`) | — |
 | `Alt-Svc: h3=":443"` | **no**: Caddy sends it by default, but there is no HTTP/3 on this port; this is how Caddy with `protocols h1 h2` answers | `decoy.rs` | — |
 | Waiting for the next request | **different**: no longer than `listener.first_request` (60 s) from accepting the connection; Caddy keeps an idle connection for 5 min | `decoy.rs` (`within`) | rarely needed |
@@ -60,6 +67,7 @@ proxy by it. An intentional difference: the code is `crates/proto/src/decoy.rs`,
 | The decision threshold | **present**: Trojan and AnyTLS — the first read (as in sing-box), VLESS — the first byte of the version or a UUID no user has; the data read before the decision goes to the answer | `modules/protocols/{trojan,vless,anytls}/src/inbound.rs` | — |
 | A wrong password from our own client | **different**: a Trojan client with someone else's password gets `400` as the destination's data, as behind `fallbacks` to a web server; the hint "closed before any reply" remains only for UDP | `modules/system/dispatch/src/lib.rs` (`server_hint`) | — |
 | A transport stream in which the protocol refused | **present**: closed the regular way for the transport: WebSocket close, END_STREAM | `Conn::refuse` | — |
+| Bytes that are not TLS, sent to a TLS inbound | **different**: the connection is closed at the handshake, behind a transport (`ws`, `grpc`, `http`, `httpupgrade`) too; sing-box with a transport keeps it open without answering. Neither answers | `modules/system/tls/src/server.rs`; `tests/e2e/scenarios/trojan/check.sh` (ours only) | — |
 | Without TLS (`vless`, `anytls` over bare TCP) | **different**: the same HTTP answer and FIN; sing-box sends RST | `decoy.rs` | — |
 
 ## A Shadowsocks request that does not open
@@ -80,6 +88,10 @@ holds for the legacy AEAD methods. The code is `modules/protocols/shadowsocks/sr
 |---|---|---|---|---|
 | `http` inbound | `set_system_proxy` | **no** | `crates/proto/src/http/inbound.rs` | platform: not needed on a router |
 | `http`, `mixed` inbound | `domain_resolver` | **no** | the same place | missing |
+| `http`, `mixed` inbound | a forwarded request with `Transfer-Encoding` beside `Content-Length`, or over HTTP/1.0 | **different**: it is forwarded as the reference does (`chunked` alone, the length dropped; HTTP/1.0 has no codings), but the client's connection is closed after the answer, as RFC 9112 (section 6.1) requires; the reference keeps it | `crates/proto/src/http/head.rs` (`keep_alive`) | — |
+| `http`, `mixed` inbound | a forwarded request a rule blocks | **different**: the connection is closed without an answer, as for any blocked connection; the reference answers `502`, whatever the reject method. A destination that cannot be reached is `502` in both | `crates/proto/src/http/server.rs` (`forward`) | — |
+| `http`, `mixed` inbound | a `101` response nobody asked for | **different**: `502`; the reference closes the connection | the same place | — |
+| `http`, `mixed` inbound | a refused request (`400`, `407`) with a body | **different**: answered at once, then up to 256 KiB of the body are skipped, waiting at most 5 s for the next part and 60 s in all; a `chunked` body and one behind `Expect: 100-continue` close the connection; the reference reads the body first, `chunked` too | the same place (`refuse`) | — |
 | `mixed` inbound | SOCKS over TLS | **no**: ``SOCKS over TLS on a mixed inbound is not supported`` (works in the reference) | `modules/protocols/mixed/src/lib.rs` | missing: the SOCKS side serves only bare TCP |
 | `socks` inbound | `domain_resolver` | **no** | `crates/proto/src/socks/inbound.rs` | missing: together with `http` |
 | `socks`, `mixed` inbound | the SOCKS4 user name without `users` | **different**: the reference takes it as the user for `auth_user`; ours ignores a name nobody checked, so a client cannot pick its own routing or metrics label | `crates/proto/src/socks/inbound.rs` | — |
@@ -93,11 +105,12 @@ holds for the legacy AEAD methods. The code is `modules/protocols/shadowsocks/sr
 | `vless` | `packetaddr` with a domain destination | **no** (as in the reference) | `modules/protocols/vless/src/packet.rs`, `outbound.rs` | — |
 | `vless` outbound | `encryption.cipher` other than `aes-256-gcm`/`chacha20-poly1305` | **no** | `modules/protocols/vless/src/outbound.rs` | — |
 | `anytls` outbound | `dial.tcp.fast_open` | **no** (as in the reference) | `modules/protocols/anytls/src/outbound.rs` | — |
+| `mux` (sing-mux) and `anytls` inbound | streams open at once on one session | **different**: at most 1024; past them a yamux stream is reset, h2mux says the limit in its SETTINGS (`MAX_CONCURRENT_STREAMS`), an anytls stream is closed with FIN; the reference has no limit, so a client with `max_connections: 1` that keeps more than 1024 streams open gets the next ones refused | `modules/protocols/mux/src/lib.rs` (`MAX_STREAMS`), `modules/protocols/anytls/src/session.rs` (`MAX_STREAMS`) | — (one client must not make the server hold streams without bound) |
 | `hysteria2` inbound and outbound | `realm` (and the realm service) | **no** | `modules/protocols/hysteria2/src/inbound.rs`, `outbound.rs` | rarely needed |
 | `hysteria2` outbound | a Chrome-like handshake (`ChromeParrot`): datagrams after the handshake | **different**: our first 1-RTT packet is quinn's PMTUD probe (~1350 bytes), the reference's is a short ACK; Initial and Handshake match | `crates/quic/src/chrome.rs`, the quinn fork | rarely needed |
 | `hysteria2` inbound and outbound | `bbr_profile`: accounting for losses during ramp-up, ACK aggregation, protection against overestimation | **no**: quinn's BBR has none of these knobs; the gains and the ramp-up length are as in the reference | `libs/quinn-ext/src/congestion.rs` | — |
 | `hysteria2` inbound | `masquerade: {type: file}`: several `Range` ranges, `If-None-Match`/`If-Match`/`If-Range`, types from `/etc/mime.types` | **no**: several ranges — the whole file, the type — Go's built-in table and signatures | `modules/protocols/hysteria2/src/masquerade.rs` | — |
-| `hysteria2` inbound | the server's HTTP/3: SETTINGS, `date` and `content-length` in masquerade answers — as in quic-go | **different**: the QUIC transport parameters and the QPACK encoding are quinn's and our own, not quic-go's: a probe reading them will tell the server apart | `libs/quinn-ext/src/h3.rs`, `modules/protocols/hysteria2/src/masquerade.rs` | — |
+| `hysteria2` inbound | the server's HTTP/3: SETTINGS, `date` and `content-length` in masquerade answers — as in quic-go | **different**: the QPACK encoding is our own, not quic-go's: a probe reading it will tell the server apart. The transport parameters are quic-go's, see [QUIC](#quic) | `libs/quinn-ext/src/h3.rs`, `modules/protocols/hysteria2/src/masquerade.rs` | — |
 | `hysteria2` inbound | `masquerade: {type: proxy}` over HTTP/2 to an `https` site | **no**: always HTTP/1.1 | `modules/protocols/hysteria2/src/masquerade.rs` | — |
 | `shadowtls` inbound | v1/v2 with TLS 1.3 on the handshake server | **no** (as in the reference) | `modules/protocols/shadowtls/src/inbound.rs` | — |
 | `direct` outbound | `override_address`, `override_port` | **no** (removed in the reference too) | `crates/config/src/options/direct.rs` | junk: there is `do: options` |
@@ -124,9 +137,34 @@ holds for the legacy AEAD methods. The code is `modules/protocols/shadowsocks/sr
 
 ## QUIC
 
-Hysteria, TUIC, and Hysteria2 run on quinn in ours and on quic-go in sing-box. Standard
-quinn connections use rustls. ChromeParrot is available for the Hysteria2 client and
-can be disabled with `disable_chrome_parrot`.
+Hysteria, TUIC, Hysteria2, DNS over QUIC and HTTP/3 and XHTTP over HTTP/3 run on quinn in
+ours and on quic-go in sing-box and Xray. On the wire they look like quic-go v0.61 of
+sing-box 1.14.4 (`crates/quic/src/go.rs`, the quinn fork's `TransportConfig::quic_go`):
+
+- a client's hello is Go 1.26's `crypto/tls` hello over QUIC, byte for byte past its random
+  parts (`ours_tls13::quic::GO`); the Hysteria2 client's ChromeParrot keeps Chrome's
+  (`disable_chrome_parrot` switches to Go's);
+- the transport parameters go in quic-go's order with its reserved parameter first, its
+  `max_ack_delay`, `max_udp_payload_size`, `active_connection_id_limit` and datagram size, and
+  the windows quic-go starts with: 2 and 3 MiB (TUIC, DNS, XHTTP), the whole 8 and 20 MiB of
+  Hysteria and Hysteria2, a window of the `quic` options from the start;
+- a client's connection IDs are empty and its first destination ID 8–20 random bytes, a
+  server's are 4 bytes;
+- the handshake datagrams are 1280 bytes, the padding after the ACK in the Initial packet,
+  the ClientHello's server name cut in half and its second half sent last, packet numbers of
+  two bytes from 0, ACKs of Initial and Handshake packets without a delay; a server sends its
+  first connection IDs with its Handshake packets, and both sides acknowledge the first 1-RTT
+  packet at once.
+
+`crates/quic/tests/quic_go.rs` checks the first flights of both sides against those of
+sing-box's tuic outbound and inbound taken off the loopback.
+
+| What | Ours | Verdict |
+|---|---|---|
+| The server's ServerHello | **different**: rustls puts `key_share` ahead of `supported_versions`, Go after it | — (rustls has no knob for the order; the same in every TLS inbound) |
+| Stream limits in the transport parameters | **different**: the reference allows 2^60 streams to the server (TUIC: both kinds, Hysteria and Hysteria2: bidirectional) and unidirectional ones to the TUIC client; we allow 1024 | — quinn keeps state for every stream a peer may open |
+| TUIC with `zero_rtt_handshake`; `tls.cipher_suites` or `tls.curve_preferences` set | **different**: rustls' hello, which can carry early data and shows those options | — |
+| A server asking by HelloRetryRequest for SecP256r1MLKEM768, SecP384r1MLKEM1024 or P-521, which Go's hello offers without a key share | **no**: the handshake fails | rarely needed: servers take one of the shares |
 
 ## Protocol blocks
 

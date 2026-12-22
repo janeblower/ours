@@ -42,11 +42,23 @@ impl StaticKeys {
         }
     }
 
-    pub fn dh(&self, public: &[u8; 32]) -> [u8; 32] {
-        self.secret
-            .diffie_hellman(&PublicKey::from(*public))
-            .to_bytes()
+    /// The X25519 result with `public`; none for a low-order key, as wireguard-go refuses.
+    pub fn dh(&self, public: &[u8; 32]) -> Option<[u8; 32]> {
+        shared(&self.secret, public)
     }
+}
+
+/// Whether `public` is of low order: X25519 with it gives the same zero whatever the secret, so a
+/// handshake with it proves nothing of the peer.
+pub fn low_order(public: &[u8; 32]) -> bool {
+    shared(&StaticSecret::from([1; 32]), public).is_none()
+}
+
+/// The X25519 result of `secret` and `public`; none for a low-order `public`, whose result is
+/// the same whatever the secret.
+fn shared(secret: &StaticSecret, public: &[u8; 32]) -> Option<[u8; 32]> {
+    let shared = secret.diffie_hellman(&PublicKey::from(*public));
+    shared.was_contributory().then(|| shared.to_bytes())
 }
 
 /// What a handshake with one peer needs of it.
@@ -67,7 +79,8 @@ impl PeerKeys {
         PeerKeys {
             public,
             psk,
-            static_static: local.dh(&public),
+            // A low-order peer key leaves a handshake that no peer completes.
+            static_static: local.dh(&public).unwrap_or_default(),
             mac1_key: hash(&[LABEL_MAC1, &public]),
             cookie_key: hash(&[LABEL_COOKIE, &public]),
             initiator_hash: hash(&[&initial_hash(), &public]),
@@ -207,7 +220,7 @@ pub fn receive_initiation(local: &StaticKeys, message: &[u8; INITIATION_LEN]) ->
     let mut h = hash(&[&initial_hash(), &local.public]);
     h = hash(&[&h, &remote_ephemeral]);
 
-    let shared = local.dh(&remote_ephemeral);
+    let shared = local.dh(&remote_ephemeral)?;
     let (c, key) = kdf2(&chaining, &shared);
     chaining = c;
     let mut field = [0u8; 48];
@@ -218,7 +231,7 @@ pub fn receive_initiation(local: &StaticKeys, message: &[u8; INITIATION_LEN]) ->
     let remote_static: [u8; 32] = field[..32].try_into().ok()?;
     h = hash(&[&h, &message[40..88]]);
 
-    let (c, key) = kdf2(&chaining, &local.dh(&remote_static));
+    let (c, key) = kdf2(&chaining, &local.dh(&remote_static)?);
     chaining = c;
     let mut field = [0u8; 28];
     field.copy_from_slice(&message[88..116]);
@@ -270,12 +283,7 @@ pub(crate) fn respond_from(
     let ephemeral_public = PublicKey::from(&ephemeral).to_bytes();
     let mut chaining = kdf1(&received.chaining, &ephemeral_public);
     let mut h = hash(&[&received.hash, &ephemeral_public]);
-    chaining = kdf1(
-        &chaining,
-        &ephemeral
-            .diffie_hellman(&PublicKey::from(received.remote_ephemeral))
-            .to_bytes(),
-    );
+    chaining = kdf1(&chaining, &shared(&ephemeral, &received.remote_ephemeral)?);
     chaining = kdf1(
         &chaining,
         &ephemeral
@@ -327,14 +335,8 @@ pub fn receive_response(
     let remote_ephemeral: [u8; 32] = message[12..44].try_into().ok()?;
     let mut chaining = kdf1(&initiated.chaining, &remote_ephemeral);
     let mut h = hash(&[&initiated.hash, &remote_ephemeral]);
-    chaining = kdf1(
-        &chaining,
-        &initiated
-            .ephemeral
-            .diffie_hellman(&PublicKey::from(remote_ephemeral))
-            .to_bytes(),
-    );
-    chaining = kdf1(&chaining, &local.dh(&remote_ephemeral));
+    chaining = kdf1(&chaining, &shared(&initiated.ephemeral, &remote_ephemeral)?);
+    chaining = kdf1(&chaining, &local.dh(&remote_ephemeral)?);
     let (c, tau, key) = kdf3(&chaining, &peer.psk);
     chaining = c;
     h = hash(&[&h, &tau]);
@@ -408,5 +410,16 @@ mod tests {
         let mut wrong = PeerKeys::new(&initiator, responder.public, random());
         wrong.public = responder.public;
         assert!(receive_response(&initiated, &initiator, &wrong, &Vanilla, &response).is_none());
+    }
+
+    /// A low-order key, which gives every secret the same result, is refused before any work.
+    #[test]
+    fn a_low_order_key_has_no_shared_secret() {
+        let local = StaticKeys::new(random());
+        assert_eq!(local.dh(&[0; 32]), None);
+        let mut one = [0; 32];
+        one[0] = 1;
+        assert_eq!(local.dh(&one), None);
+        assert!(local.dh(&StaticKeys::new(random()).public).is_some());
     }
 }

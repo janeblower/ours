@@ -1,7 +1,7 @@
 //! Subscriptions in the loader: names, filters, patches, groups that select their servers, and
 //! references that only a group may make.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 
@@ -418,6 +418,10 @@ fn settings_are_checked() {
     assert!(bad("    remote: ftp://a/\n").contains("http:// or https://"));
     assert!(bad("    remote:\n      update: 1h\n").contains("remote: expected `url`"));
     assert!(
+        bad("    remote:\n      url: https://a/\n      update: 1ns\n")
+            .contains("update: at least 1m")
+    );
+    assert!(
         bad("    remote: https://a/\n    via: direct\n")
             .contains("`via` belongs inside the `remote` block")
     );
@@ -658,5 +662,38 @@ fn the_groups_a_subscription_describes_are_taken_with_the_members_that_are_here(
             .contains("is an outbound")
             || error(&rule.replace("group: work/Old", "group: work/a"), &servers)
                 .contains("server of a subscription")
+    );
+}
+
+#[test]
+fn groups_a_subscription_describes_in_a_loop_lose_one_member() {
+    let servers = held(vec![(
+        "work",
+        vec![vless("a", "a.example"), vless("b", "b.example")],
+    )]);
+    servers.groups.lock().unwrap().insert(
+        "work".to_string(),
+        vec![
+            described("One", &[0], &[1], "null"),
+            described("Two", &[1], &[0], "null"),
+        ],
+    );
+    let source = format!(
+        "{ALONE}subscriptions:\n  work:\n    file: servers.txt\n    group: false\n    import_groups: all\n"
+    )
+    .replace("group: work\n", "group: work/One\n");
+    let loaded = load(&source, &servers);
+    let names: Vec<String> = groups(&loaded)
+        .into_iter()
+        .map(|(name, members, _)| format!("{name}={}", members.join(",")))
+        .collect();
+    assert_eq!(names, ["work/One=work/a,work/Two", "work/Two=work/b"]);
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("they contain each other")),
+        "{:?}",
+        loaded.warnings
     );
 }

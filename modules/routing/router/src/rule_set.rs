@@ -57,6 +57,13 @@ use ours_net_sys::watch::Watcher;
 #[cfg(any(feature = "rule-set-local", feature = "rule-set-remote"))]
 pub(crate) const TAG_PLACEHOLDER: &str = "{tag}";
 
+#[cfg(any(
+    feature = "rule-set-inline",
+    feature = "rule-set-local",
+    feature = "rule-set-remote"
+))]
+mod compile;
+
 pub struct RuleSet {
     pub(crate) tag: String,
     pub(crate) content: ArcSwap<Content>,
@@ -169,7 +176,7 @@ pub(crate) struct Content {
     pub(crate) rules: Vec<Condition>,
     pub metadata: Metadata,
     /// What its conditions have looked up before the walk.
-    pub(crate) needs: crate::RuleNeeds,
+    pub(crate) needs: ours_api::route::Needs,
 }
 
 /// What kinds of conditions a rule-set's rules have (`RuleSetMetadata`): the DNS rules decide
@@ -279,9 +286,12 @@ async fn start_remote(rule_set: Arc<RuleSet>, updated: Updated) -> Result<(), St
         unreachable!("started as remote")
     };
     let client = Arc::clone(&remote.client);
-    let (first, failures) = match remote.initial(&rule_set.tag, &client).await {
-        Ok((content, downloaded)) => {
-            rule_set.replace(content)?;
+    let initial = remote
+        .initial(&rule_set.tag, &client)
+        .await
+        .and_then(|(content, downloaded)| rule_set.replace(content).map(|()| downloaded));
+    let (first, failures) = match initial {
+        Ok(downloaded) => {
             // As sing-box: rules from `initial_path` are downloaded again right away.
             let first = downloaded.map_or(Duration::ZERO, |downloaded| {
                 ours_clock::until_next(downloaded, remote.interval, remote.clock.now())
@@ -521,44 +531,15 @@ fn load_file(path: &Path, format: &Format, foreign: &Foreign) -> Result<Content,
 /// The FNV-1a hash of a file, read a piece at a time.
 #[cfg(feature = "rule-set-local")]
 fn file_hash(path: &Path) -> Result<u64, String> {
-    let mut hash = Fnv::default();
+    let mut hash = ours_api::fnv::Fnv::default();
     std::fs::File::open(path)
         .and_then(|mut file| std::io::copy(&mut file, &mut hash))
         .map_err(|error| format!("open {}: {error}", path.display()))?;
     Ok(hash.0)
 }
 
-/// FNV-1a: tells whether rules read or downloaded again are the ones already loaded.
-#[cfg(any(feature = "rule-set-local", feature = "rule-set-remote"))]
-struct Fnv(u64);
-
-#[cfg(any(feature = "rule-set-local", feature = "rule-set-remote"))]
-impl Default for Fnv {
-    fn default() -> Fnv {
-        Fnv(0xcbf2_9ce4_8422_2325)
-    }
-}
-
-#[cfg(any(feature = "rule-set-local", feature = "rule-set-remote"))]
-impl std::io::Write for Fnv {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = bytes.iter().fold(self.0, |hash, byte| {
-            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[cfg(feature = "rule-set-remote")]
-pub(crate) fn hash(content: &[u8]) -> u64 {
-    let mut hash = Fnv::default();
-    std::io::Write::write_all(&mut hash, content).expect("a hash takes any bytes");
-    hash.0
-}
+pub(crate) use ours_api::fnv::hash;
 
 impl Content {
     /// A rule-set file's rules, in the format it is in.
@@ -620,7 +601,7 @@ impl Content {
             .iter()
             .enumerate()
             .map(|(index, rule)| {
-                headless(rule, foreign)
+                compile::headless(rule, foreign)
                     .map_err(|error| format!("parse rule_set.rules.[{index}]: {error}"))
             })
             .collect::<Result<_, _>>()?;
@@ -635,7 +616,7 @@ impl Content {
     fn new(rules: Vec<Condition>) -> Content {
         let needs = rules
             .iter()
-            .fold(crate::RuleNeeds::default(), |needs, rule| {
+            .fold(ours_api::route::Needs::default(), |needs, rule| {
                 needs.or(rule.needs())
             });
         Content {
@@ -658,7 +639,7 @@ impl Content {
             .into_iter()
             .enumerate()
             .map(|(index, rule)| {
-                binary(rule, foreign)
+                compile::binary(rule, foreign)
                     .map_err(|error| format!("parse rule_set.rules.[{index}]: {error}"))
             })
             .collect::<Result<_, _>>()?;
@@ -802,361 +783,6 @@ fn match_any(
     found
 }
 
-/// The conditions headless rules may have that this build cannot match on yet.
-#[cfg(any(
-    feature = "rule-set-inline",
-    feature = "rule-set-local",
-    feature = "rule-set-remote"
-))]
-fn unsupported(rule: &DefaultHeadlessRule) -> Option<String> {
-    let set = [
-        (
-            !rule.package_name.is_empty(),
-            "package_name",
-            "only supported on Android",
-        ),
-        (
-            !rule.package_name_regex.is_empty(),
-            "package_name_regex",
-            "only supported on Android",
-        ),
-        (
-            rule.network_is_expensive,
-            "network_is_expensive",
-            "the host does not report metered networks",
-        ),
-        (
-            rule.network_is_constrained,
-            "network_is_constrained",
-            "the host does not report constrained networks",
-        ),
-        (
-            !rule.wifi_ssid.is_empty(),
-            "wifi_ssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            !rule.wifi_bssid.is_empty(),
-            "wifi_bssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            rule.network_interface_address.is_some(),
-            "network_interface_address",
-            "not implemented yet",
-        ),
-        (
-            !rule.default_interface_address.is_empty(),
-            "default_interface_address",
-            "not implemented yet",
-        ),
-    ];
-    set.into_iter()
-        .find(|(present, _, _)| *present)
-        .map(|(_, name, reason)| format!("{name}: {reason}"))
-}
-
-#[cfg(any(
-    feature = "rule-set-inline",
-    feature = "rule-set-local",
-    feature = "rule-set-remote"
-))]
-fn valid_headless(rule: &HeadlessRule) -> bool {
-    match rule.type_name.as_str() {
-        "logical" => valid_logical(&rule.logical_options),
-        _ => {
-            DefaultHeadlessRule {
-                invert: false,
-                ..rule.default_options.clone()
-            } != DefaultHeadlessRule::default()
-        }
-    }
-}
-
-#[cfg(any(
-    feature = "rule-set-inline",
-    feature = "rule-set-local",
-    feature = "rule-set-remote"
-))]
-fn valid_logical(rule: &LogicalHeadlessRule) -> bool {
-    !rule.rules.is_empty() && rule.rules.iter().all(valid_headless)
-}
-
-/// `NewHeadlessRule`.
-#[cfg(any(
-    feature = "rule-set-inline",
-    feature = "rule-set-local",
-    feature = "rule-set-remote"
-))]
-fn headless(rule: &HeadlessRule, foreign: &Foreign) -> Result<Condition, String> {
-    if !valid_headless(rule) {
-        return Err("missing conditions".to_string());
-    }
-    match rule.type_name.as_str() {
-        "logical" => {
-            let raw = &rule.logical_options;
-            let and = match raw.mode.as_str() {
-                "and" => true,
-                "or" => false,
-                mode => return Err(format!("unknown logical mode: {mode}")),
-            };
-            let rules = raw
-                .rules
-                .iter()
-                .enumerate()
-                .map(|(index, rule)| {
-                    headless(rule, foreign).map_err(|error| format!("sub rule[{index}]: {error}"))
-                })
-                .collect::<Result<_, _>>()?;
-            Ok(Condition::Logical {
-                and,
-                rules,
-                invert: raw.invert,
-            })
-        }
-        _ => headless_default(&rule.default_options, foreign),
-    }
-}
-
-/// `NewDefaultHeadlessRule`, in its order.
-#[cfg(any(
-    feature = "rule-set-inline",
-    feature = "rule-set-local",
-    feature = "rule-set-remote"
-))]
-fn headless_default(raw: &DefaultHeadlessRule, foreign: &Foreign) -> Result<Condition, String> {
-    if let Some(reason) = unsupported(raw) {
-        return Err(reason);
-    }
-    let mut groups = Groups::new(raw.invert);
-    if !raw.query_type.is_empty() {
-        groups.push(Group::Each, Item::query_type(&raw.query_type)?);
-    }
-    if !raw.network.is_empty() {
-        groups.push(Group::Each, Item::network(&raw.network)?);
-    }
-    if !raw.domain.is_empty() || !raw.domain_suffix.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain(&raw.domain, &raw.domain_suffix)?,
-        );
-    }
-    if !raw.domain_keyword.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain_keyword(&raw.domain_keyword)?,
-        );
-    }
-    if !raw.domain_regex.is_empty() {
-        let item = Item::domain_regex(&raw.domain_regex)
-            .map_err(|error| format!("domain_regex: {error}"))?;
-        groups.push(Group::DestinationAddress, item);
-    }
-    if !raw.source_ip_cidr.is_empty() {
-        let item = Item::cidr(true, &raw.source_ip_cidr)
-            .map_err(|error| format!("source_ip_cidr: {error}"))?;
-        groups.push(Group::SourceAddress, item);
-    }
-    if !raw.ip_cidr.is_empty() {
-        groups.push(
-            Group::DestinationIp,
-            Item::cidr(false, &raw.ip_cidr).map_err(|error| format!("ip_cidr: {error}"))?,
-        );
-    }
-    ports(
-        &mut groups,
-        &raw.source_port,
-        &raw.source_port_range,
-        &raw.port,
-        &raw.port_range,
-    )?;
-    foreign.push(&mut groups, "process_name", &raw.process_name)?;
-    foreign.push(&mut groups, "process_path", &raw.process_path)?;
-    foreign.push(&mut groups, "process_path_regex", &raw.process_path_regex)?;
-    if !raw.network_type.is_empty() {
-        groups.push(Group::Each, Item::network_type(&raw.network_type)?);
-    }
-    Ok(Condition::Default(groups))
-}
-
-#[cfg(any(
-    feature = "rule-set-inline",
-    feature = "rule-set-local",
-    feature = "rule-set-remote"
-))]
-fn ports(
-    groups: &mut Groups,
-    source: &[u16],
-    source_ranges: &[String],
-    port: &[u16],
-    ranges: &[String],
-) -> Result<(), String> {
-    if !source.is_empty() {
-        groups.push(Group::SourcePort, Item::ports(true, source)?);
-    }
-    if !source_ranges.is_empty() {
-        let item = Item::port_ranges(true, source_ranges)
-            .map_err(|error| format!("source_port_range: {error}"))?;
-        groups.push(Group::SourcePort, item);
-    }
-    if !port.is_empty() {
-        groups.push(Group::DestinationPort, Item::ports(false, port)?);
-    }
-    if !ranges.is_empty() {
-        groups.push(
-            Group::DestinationPort,
-            Item::port_ranges(false, ranges).map_err(|error| format!("port_range: {error}"))?,
-        );
-    }
-    Ok(())
-}
-
-/// A rule read from a binary rule-set, compiled as `NewHeadlessRule` compiles it.
-#[cfg(all(
-    feature = "rule-set-binary",
-    any(feature = "rule-set-local", feature = "rule-set-remote")
-))]
-fn binary(rule: ours_srs::Rule, foreign: &Foreign) -> Result<Condition, String> {
-    match rule {
-        ours_srs::Rule::Logical(logical) => {
-            if logical.rules.is_empty() {
-                return Err("missing conditions".to_string());
-            }
-            let rules = logical
-                .rules
-                .into_iter()
-                .enumerate()
-                .map(|(index, rule)| {
-                    binary(rule, foreign).map_err(|error| format!("sub rule[{index}]: {error}"))
-                })
-                .collect::<Result<_, _>>()?;
-            Ok(Condition::Logical {
-                and: logical.and,
-                rules,
-                invert: logical.invert,
-            })
-        }
-        ours_srs::Rule::Default(raw) => binary_default(*raw, foreign),
-    }
-}
-
-#[cfg(all(
-    feature = "rule-set-binary",
-    any(feature = "rule-set-local", feature = "rule-set-remote")
-))]
-fn binary_default(raw: ours_srs::DefaultRule, foreign: &Foreign) -> Result<Condition, String> {
-    let unsupported = [
-        (
-            !raw.package_name.is_empty(),
-            "package_name",
-            "only supported on Android",
-        ),
-        (
-            !raw.package_name_regex.is_empty(),
-            "package_name_regex",
-            "only supported on Android",
-        ),
-        (
-            raw.network_is_expensive,
-            "network_is_expensive",
-            "the host does not report metered networks",
-        ),
-        (
-            raw.network_is_constrained,
-            "network_is_constrained",
-            "the host does not report constrained networks",
-        ),
-        (
-            !raw.wifi_ssid.is_empty(),
-            "wifi_ssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            !raw.wifi_bssid.is_empty(),
-            "wifi_bssid",
-            "Wi-Fi state is only supported on Android, Apple platforms and Windows",
-        ),
-        (
-            !raw.network_interface_address.is_empty(),
-            "network_interface_address",
-            "not implemented yet",
-        ),
-        (
-            !raw.default_interface_address.is_empty(),
-            "default_interface_address",
-            "not implemented yet",
-        ),
-    ];
-    if let Some((_, name, reason)) = unsupported.iter().find(|(present, _, _)| *present) {
-        return Err(format!("{name}: {reason}"));
-    }
-    let mut groups = Groups::new(raw.invert);
-    if !raw.query_type.is_empty() {
-        let types: Vec<_> = raw
-            .query_type
-            .iter()
-            .map(|&value| ours_api::options::DNSQueryType(value))
-            .collect();
-        groups.push(Group::Each, Item::query_type(&types)?);
-    }
-    if !raw.network.is_empty() {
-        groups.push(Group::Each, Item::network(&raw.network)?);
-    }
-    if let Some(matcher) = raw.domain {
-        groups.push(Group::DestinationAddress, Item::domain_matcher(matcher)?);
-    }
-    if !raw.domain_keyword.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain_keyword(&raw.domain_keyword)?,
-        );
-    }
-    if !raw.domain_regex.is_empty() {
-        let item = Item::domain_regex(&raw.domain_regex)
-            .map_err(|error| format!("domain_regex: {error}"))?;
-        groups.push(Group::DestinationAddress, item);
-    }
-    if let Some(set) = raw.source_ip_cidr {
-        groups.push(Group::SourceAddress, Item::cidr_set(true, set)?);
-    }
-    if let Some(set) = raw.ip_cidr {
-        groups.push(Group::DestinationIp, Item::cidr_set(false, set)?);
-    }
-    ports(
-        &mut groups,
-        &raw.source_port,
-        &raw.source_port_range,
-        &raw.port,
-        &raw.port_range,
-    )?;
-    foreign.push(&mut groups, "process_name", &raw.process_name)?;
-    foreign.push(&mut groups, "process_path", &raw.process_path)?;
-    foreign.push(&mut groups, "process_path_regex", &raw.process_path_regex)?;
-    if !raw.network_type.is_empty() {
-        // The binary format writes interface types as bytes, in the order `InterfaceType` names
-        // them.
-        let kinds: Vec<ours_api::options::InterfaceType> = raw
-            .network_type
-            .iter()
-            .filter_map(|&byte| match byte {
-                0 => Some(ours_api::options::InterfaceType::WIFI),
-                1 => Some(ours_api::options::InterfaceType::Cellular),
-                2 => Some(ours_api::options::InterfaceType::Ethernet),
-                3 => Some(ours_api::options::InterfaceType::Other),
-                _ => None,
-            })
-            .collect();
-        groups.push(Group::Each, Item::network_type(&kinds)?);
-    }
-    if let Some(matcher) = raw.adguard_domain {
-        groups.push(Group::DestinationAddress, Item::adguard(matcher)?);
-    }
-    if groups.items.is_empty() {
-        return Err("missing conditions".to_string());
-    }
-    Ok(Condition::Default(groups))
-}
-
 /// Rule-set sources compiled into the router.
 pub const AVAILABLE: &[&str] = &[
     #[cfg(feature = "rule-set-inline")]
@@ -1173,6 +799,20 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    #[cfg(feature = "rule-set-binary")]
+    fn an_unknown_interface_type_is_an_error() {
+        let raw = ours_srs::DefaultRule {
+            network_type: vec![0, 9],
+            ..Default::default()
+        };
+        let error = compile::binary_default(raw, &Foreign::default()).err();
+        assert!(
+            error.as_deref().is_some_and(|error| error.contains("9")),
+            "{error:?}"
+        );
+    }
 
     #[tokio::test]
     async fn the_same_bytes_written_again_are_not_an_update() {
