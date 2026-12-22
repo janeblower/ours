@@ -60,7 +60,8 @@ class Browser(unittest.TestCase):
             stdout=log, stderr=log,
         )
         self.addCleanup(self.stop, chrome)
-        for _ in range(200):
+        # The first start on a CI runner reads Chromium from a cold disk.
+        for _ in range(1200):
             if chrome.poll() is not None:
                 break
             try:
