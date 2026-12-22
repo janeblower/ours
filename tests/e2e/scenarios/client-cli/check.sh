@@ -24,8 +24,8 @@ expect "only the removed peer's lines are gone" "$(sed -n '/# lost in a taxi/,/1
 on proxy sh -c "mkdir -p /dev/net && mknod /dev/net/tun c 10 200 && ours run -c $edited >/run/proxy/edited.log 2>&1 &"
 expect "ours starts with the edited file" started proxy sh -c \
 	'for _ in $(seq 50); do grep -q "ours started" /run/proxy/edited.log && echo started && break; sleep 0.1; done'
-on proxy python3 /scenario/peers.py
-through="curl -fsS --max-time 5 --retry 5 --retry-connrefused --retry-delay 1 http://203.0.113.10:8080/"
+expect "the clients listen" "" proxy python3 /scenario/peers.py
+through="curl -fsS --max-time 5 http://203.0.113.10:8080/"
 expect "the added client gets through" ok proxy $through -x socks5://127.0.0.1:1081
 expect "a kept client gets through" ok proxy $through -x socks5://127.0.0.1:1082
 expect "the removed client does not" failed proxy sh -c \

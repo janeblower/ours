@@ -451,9 +451,14 @@ pub fn empty_answer(
     let unasked = !old && (length > 0 || chunked) && continues;
     // Go's server answers any other expectation itself, before the handler.
     let expects = !continues && !expect.is_empty();
+    // What follows a CONNECT may not be HTTP: Go closes since 1.26.10, even when it refuses one,
+    // and after a 2xx says neither a length nor that it closes.
+    let connect = request.first.starts_with("CONNECT ");
+    let tunnel = connect && !expects && (200..300).contains(&code);
     let close = too_big
         || unasked
         || expects
+        || connect
         || h2_upgrade(request)
         || if old {
             !has_token(request, "connection", "keep-alive")
@@ -471,13 +476,15 @@ pub fn empty_answer(
     } else if options_star(request) {
         global = [("Content-Length".to_string(), "0".to_string())];
         (200, &global[..], "")
+    } else if tunnel {
+        (code, headers, "")
     } else if request.first.starts_with("HEAD ") {
         // Go sets no length for a body a HEAD answer never has.
         (code, headers, "")
     } else {
         (code, headers, "Content-Length: 0\r\n")
     };
-    let connection = if expects {
+    let connection = if expects || tunnel {
         ""
     } else {
         connection(request, close)
@@ -836,8 +843,8 @@ mod tests {
     }
 
     /// Answers Go's server gives a handler that only answers 404, as sing-box 1.13.13 (Go
-    /// 1.25.10) answered them on its ws inbound (`REVIEW.d/scratch-21/sb-ws.txt`); whether the
-    /// connection stays is told by a second request.
+    /// 1.25.10) answered them on its ws inbound, `CONNECT` as Go 1.26.10; whether the connection
+    /// stays is told by a second request.
     #[tokio::test]
     async fn requests_are_answered_as_go_answers_them() {
         const NOT_FOUND: &str =
@@ -848,11 +855,13 @@ mod tests {
         const BAD_TE: &str = "HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding";
         const BAD_HOST: &str = "HTTP/1.1 400 Bad Request: malformed Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: malformed Host header";
         const EXPECT_FAILED: &str = "HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n";
-        let cases: [(&str, &[u8], &str, bool); 43] = [
+        let cases: [(&str, &[u8], &str, bool); 45] = [
             ("head", b"HEAD / HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\n\r\n", true),
             ("options-star", b"OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nDate: <date>\r\n\r\n", true),
             ("absolute", b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
-            ("connect", b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n", NOT_FOUND, true),
+            ("connect", b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", false),
+            ("connect-10", b"CONNECT a:443 HTTP/1.0\r\nConnection: keep-alive\r\n\r\n", "HTTP/1.0 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n", false),
+            ("connect-expect", b"CONNECT a:443 HTTP/1.1\r\nHost: a:443\r\nExpect: x\r\n\r\n", EXPECT_FAILED, false),
             ("http12", b"GET / HTTP/1.2\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
             ("latin1", b"GET /\xe9%FF HTTP/1.1\r\nHost: example.com\r\nCookie: a=\xff\r\n\r\n", NOT_FOUND, true),
             ("latin1-method", b"G\xe9T / HTTP/1.1\r\nHost: example.com\r\n\r\n", BAD_REQUEST, false),

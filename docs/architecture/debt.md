@@ -76,7 +76,7 @@ The dev edges widen what a change rebuilds for tests.
 
 **Plan.** Move inbound tests to `ours_testkit::serve` and fakes when a test is touched anyway.
 
-**When.** Test rebuild time becomes the bottleneck (see the build measurements of round 2).
+**When.** Test rebuild time becomes the bottleneck.
 
 ## Shared crates on the runtime
 
