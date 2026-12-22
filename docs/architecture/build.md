@@ -266,9 +266,9 @@ own API (`WindowBudget`, the Chrome mimicry) is called by `ours-quic` alone.
 ## The rustls fork
 
 Every rustls connection — TLS over TCP, QUIC, inbounds and outbounds without `utls` — goes through
-`rustls` 0.23.48 from the fork `github.com/janeblower/rustls`: `[patch.crates-io]` in the root
-`Cargo.toml`, branch `ours/0.23.48`, the commit pinned with `rev`. The base is the release tag
-`v/0.23.48`; on top, five small commits make a rustls server's handshake look like one of Go's
+`rustls` 0.23.49 from the fork `github.com/janeblower/rustls`: `[patch.crates-io]` in the root
+`Cargo.toml`, branch `ours/0.23.49`, the commit pinned with `rev`. The base is the release tag
+`v/0.23.49`; on top, six small commits make a rustls server's handshake look like one of Go's
 `crypto/tls` (1.26), which sing-box and Caddy servers are built on:
 
 - ServerHello, HelloRetryRequest and EncryptedExtensions list their extensions in Go's order
@@ -280,6 +280,8 @@ Every rustls connection — TLS over TCP, QUIC, inbounds and outbounds without `
 - a TLS 1.2 server answers the client's `ec_point_formats`, as Go does;
 - with `ignore_client_order = false` the server chooses the cipher suite as Go does: its own
   order, ChaCha20 first unless the CPU has AES-GCM and the client's first known suite is AES-GCM;
+  and the TLS 1.3 key exchange group: post-quantum first, then one the client sent a share for
+  (rustls 0.23.49 would rather send a HelloRetryRequest for P-384), then its own order;
 - the first TLS 1.3 session ticket has an empty nonce and a TLS 1.2 ticket no lifetime hint.
 
 The rest is set in `modules/system/tls/src/server.rs` without the fork: Go's suite order, one
@@ -293,10 +295,10 @@ vendored copy would carry the whole crate in the repository for a diff of about 
 fork keeps the package version and the `LICENSE-APACHE`, `LICENSE-ISC`, `LICENSE-MIT` files; the API
 is upstream's, so the project builds with crates.io rustls too, only with rustls' own handshake.
 
-Rebasing on a rustls release: `git rebase --onto v/<new> v/0.23.48 ours/0.23.48` into a branch
+Rebasing on a rustls release: `git rebase --onto v/<new> v/0.23.49 ours/0.23.49` into a branch
 `ours/<new>`; the commits touch `msgs/handshake.rs`, `common_state.rs` (`HandshakeFlight::finish`),
-`server/hs.rs`, the tickets in `server/tls12.rs` and `server/tls13.rs` and the record counts in
-`tests/api.rs` and `tests/unbuffered.rs`. Then `cargo test -p rustls --no-default-features
+`server/hs.rs`, the tickets in `server/tls12.rs` and `server/tls13.rs`, the record counts in
+`tests/api.rs` and `tests/unbuffered.rs` and the group choices in `tests/api.rs`. Then `cargo test -p rustls --no-default-features
 --features ring,std,tls12,logging` in the fork, `cargo test -p ours-mod-tls --lib server::tests`
 here, and a new `rev` in `Cargo.toml`. `tests/git_advisories.py` checks the fork's version against
 RustSec, which `cargo deny` cannot do for a git source; security releases of rustls are carried over

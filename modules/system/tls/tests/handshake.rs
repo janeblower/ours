@@ -771,10 +771,13 @@ async fn utls_firefox_inflates_a_zstd_certificate() {
     static ZSTD: Zstd = Zstd(std::sync::atomic::AtomicUsize::new(0));
     let chain = vec![CertificateDer::from_pem_slice(text("server.pem").as_bytes()).unwrap()];
     let key = PrivateKeyDer::from_pem_slice(text("server.key").as_bytes()).unwrap();
-    let mut config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .unwrap();
+    let mut config =
+        rustls::ServerConfig::builder_with_provider(Arc::new(ours_tls13::ring_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .unwrap();
     config.cert_compressors = vec![&ZSTD];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let client = Client::new(&utls_options("firefox", "example.com"), "", &store(None)).unwrap();

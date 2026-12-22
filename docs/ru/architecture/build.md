@@ -267,8 +267,8 @@ QUIC (Hysteria, Hysteria 2, TUIC, VLESS и XHTTP поверх QUIC, DNS over QUI
 ## Форк rustls
 
 Все соединения rustls — TLS поверх TCP, QUIC, входы и выходы без `utls` — идут через `rustls`
-0.23.48 из форка `github.com/janeblower/rustls`: `[patch.crates-io]` в корневом `Cargo.toml`, ветка
-`ours/0.23.48`, коммит закреплён `rev`. Основа — релизный тег `v/0.23.48`; поверх — пять небольших
+0.23.49 из форка `github.com/janeblower/rustls`: `[patch.crates-io]` в корневом `Cargo.toml`, ветка
+`ours/0.23.49`, коммит закреплён `rev`. Основа — релизный тег `v/0.23.49`; поверх — шесть небольших
 коммитов, с которыми рукопожатие сервера rustls выглядит как у Go `crypto/tls` (1.26), на котором
 построены серверы sing-box и Caddy:
 
@@ -280,7 +280,9 @@ QUIC (Hysteria, Hysteria 2, TUIC, VLESS и XHTTP поверх QUIC, DNS over QUI
   пассивно, по числу и длинам записей;
 - сервер TLS 1.2 отвечает на `ec_point_formats` клиента, как Go;
 - при `ignore_client_order = false` сервер выбирает шифр как Go: по своему порядку, ChaCha20
-  первым, если у процессора нет AES-GCM или первый известный шифр клиента — не AES-GCM;
+  первым, если у процессора нет AES-GCM или первый известный шифр клиента — не AES-GCM; и группу
+  обмена ключами TLS 1.3: постквантовую первой, затем ту, на которую клиент прислал долю ключа
+  (rustls 0.23.49 предпочёл бы HelloRetryRequest ради P-384), затем по своему порядку;
 - первый тикет TLS 1.3 — с пустым nonce, у тикета TLS 1.2 нет подсказки срока жизни.
 
 Остальное задаётся в `modules/system/tls/src/server.rs` без форка: порядок шифров Go, один тикет
@@ -293,10 +295,10 @@ QUIC оставляет хранимые сессии rustls — они нужн
 пакета и файлы `LICENSE-APACHE`, `LICENSE-ISC`, `LICENSE-MIT`; API — апстрима, поэтому проект
 собирается и с rustls из crates.io, только с рукопожатием самого rustls.
 
-Ребейз на релиз rustls: `git rebase --onto v/<новый> v/0.23.48 ours/0.23.48` в ветку `ours/<новый>`;
+Ребейз на релиз rustls: `git rebase --onto v/<новый> v/0.23.49 ours/0.23.49` в ветку `ours/<новый>`;
 коммиты затрагивают `msgs/handshake.rs`, `common_state.rs` (`HandshakeFlight::finish`),
-`server/hs.rs`, тикеты в `server/tls12.rs` и `server/tls13.rs` и число записей в `tests/api.rs` и
-`tests/unbuffered.rs`. Затем `cargo test -p rustls --no-default-features --features
+`server/hs.rs`, тикеты в `server/tls12.rs` и `server/tls13.rs`, число записей в `tests/api.rs` и
+`tests/unbuffered.rs` и выбор групп в `tests/api.rs`. Затем `cargo test -p rustls --no-default-features --features
 ring,std,tls12,logging` в форке, `cargo test -p ours-mod-tls --lib server::tests` здесь и новый
 `rev` в `Cargo.toml`. `tests/git_advisories.py` сверяет версию форка с RustSec, чего `cargo deny`
 для git-источника не делает; выпуски rustls с исправлениями безопасности переносятся тем же
