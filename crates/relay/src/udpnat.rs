@@ -81,7 +81,6 @@ pub trait ReplySender: Send {
 
 pub struct UdpNat {
     config: UdpNatConfig,
-    max_flows: usize,
     flows: Mutex<Flows>,
     next_id: AtomicUsize,
     bytes: Arc<Semaphore>,
@@ -125,14 +124,12 @@ struct Flow {
 const _: () = assert!(size_of::<Flow>() == 80);
 
 impl UdpNat {
-    pub fn new(config: UdpNatConfig) -> Arc<Self> {
-        let max_flows = match config.max_flows {
-            0 => DEFAULT_UDP_NAT_MAX,
-            max => max,
-        };
+    pub fn new(mut config: UdpNatConfig) -> Arc<Self> {
+        if config.max_flows == 0 {
+            config.max_flows = DEFAULT_UDP_NAT_MAX;
+        }
         Arc::new(Self {
             config,
-            max_flows,
             flows: Mutex::new(Flows::default()),
             next_id: AtomicUsize::new(0),
             bytes: Arc::new(Semaphore::new(TOTAL_BYTES)),
@@ -196,7 +193,7 @@ impl UdpNat {
             }
         }
         // A closed flow below is replaced in place, so only a genuinely new key grows the table.
-        if flows.entries.len() >= self.max_flows && !flows.entries.contains_key(&key) {
+        if flows.entries.len() >= self.config.max_flows && !flows.entries.contains_key(&key) {
             flows.evict_oldest();
             self.evicted.fetch_add(1, Ordering::Relaxed);
         }
