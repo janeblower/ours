@@ -7,8 +7,9 @@
 #   - what a killed process left (auto_nft's table and rules of another mark, a WireGuard
 #     interface in kernel mode) is removed by `ours clean` or the next start, and a WireGuard
 #     interface ours did not make is neither taken over nor removed;
-#   - dist/install.sh checks a new binary against the existing configuration before it replaces
-#     anything, and writes a new configuration readable by its owner only.
+#   - dist/install.sh checks a new binary against the existing configuration, with the
+#     environment of the running service, before it replaces anything, and writes a new
+#     configuration readable by its owner only.
 # Needs nft, ip, socat, python3 and curl, the nft_tproxy, nf_tproxy_ipv4, nf_tproxy_ipv6,
 # nft_fib_inet modules and, for the WireGuard part, the wireguard module loaded.
 #
@@ -258,5 +259,16 @@ run_installer && status=0 || status=$?
 check "a binary that rejects the configuration is not installed" "1 old" "$status $("$work/bin/ours")"
 run_installer --force || cat "$work/install.log"
 check "unless forced" 0 "$("$work/bin/ours" version >/dev/null 2>&1; echo $?)"
+# The running service is found by its name; its environment holds the values of ${NAME}.
+mkdir -p "$work/service"
+cp "$(command -v sleep)" "$work/service/ours"
+# shellcheck disable=SC2016 # ${NAME} is for ours to read
+printf 'outbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: ${OURS_E2E_FINAL}\n' >"$work/etc/config.yaml"
+OURS_E2E_FINAL=direct "$work/service/ours" 60 &
+service=$!
+pids="$pids $service"
+run_installer && status=0 || status=$?
+check "the check takes the environment of the running service" 0 "$status"
+kill "$service"
 
 if [ $failed = 0 ]; then echo PASS; else echo FAIL; exit 1; fi

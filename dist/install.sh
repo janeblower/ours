@@ -198,7 +198,7 @@ have=$(sha256sum "$tmp/$ASSET" | awk '{print $1}')
 chmod 755 "$tmp/$ASSET"
 # An update is checked before it replaces anything: a binary that refuses the configuration
 # would only restart and fail, with the old one gone.
-if [ -e "$CONF" ] && ! "$tmp/$ASSET" check -c "$CONF"; then
+if [ -e "$CONF" ] && ! as_service "$tmp/$ASSET" check -c "$CONF"; then
 	[ "$FORCE" = 1 ] || die "the new binary rejects $CONF; nothing was changed (--force installs it anyway)"
 	echo "warning: installing a binary that rejects $CONF (--force)" >&2
 fi
@@ -258,6 +258,32 @@ fi
 
 echo "Done. Installed $("$BIN" version 2>/dev/null | head -n 1)"
 echo "License: GPL-3.0-or-later, $URL/LICENSE; the third-party code in it: $URL/THIRD-PARTY-LICENSES-$ARCH.txt"
+}
+
+# as_service COMMAND...: runs COMMAND with the environment of the running service added, so that
+# the ${NAME} values the service is given count, not this shell's.
+as_service() {
+	pid=0
+	if command -v systemctl >/dev/null 2>&1; then
+		pid=$(systemctl show -p MainPID --value ours 2>/dev/null) || pid=0
+	fi
+	if [ "${pid:-0}" = 0 ]; then
+		for dir in /proc/[0-9]*; do
+			read -r comm 2>/dev/null <"$dir/comm" || continue
+			if [ "$comm" = "${BIN##*/}" ]; then pid=${dir#/proc/}; break; fi
+		done
+	fi
+	(
+		if [ "${pid:-0}" != 0 ] && tr '\0' '\n' <"/proc/$pid/environ" >"$tmp/environ" 2>/dev/null; then
+			while IFS= read -r var; do
+				# export of a bad name ends the shell.
+				case ${var%%=*} in '' | [0-9]* | *[!A-Za-z0-9_]*) continue ;; esac
+				# shellcheck disable=SC2163 # NAME=value, exported as given
+				export "$var"
+			done <"$tmp/environ"
+		fi
+		exec "$@"
+	)
 }
 
 # service_file NAME DIR: the service file of the release, checked against its SHA256SUMS; from the
