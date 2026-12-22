@@ -82,9 +82,7 @@ pub fn decode(input: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
     Ok(())
 }
 
-#[cfg(test)]
-pub(super) fn encode(input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
+pub(super) fn encode(input: &[u8], out: &mut Vec<u8>) {
     let (mut acc, mut bits) = (0u64, 0u32);
     for &byte in input {
         let (code, len) = CODES[usize::from(byte)];
@@ -98,7 +96,6 @@ pub(super) fn encode(input: &[u8]) -> Vec<u8> {
     if bits > 0 {
         out.push(((acc << (8 - bits)) | ((1 << (8 - bits)) - 1)) as u8);
     }
-    out
 }
 
 #[cfg(test)]
@@ -127,7 +124,9 @@ mod tests {
     fn every_byte_round_trips() {
         let all: Vec<u8> = (0..=255).collect();
         let mut out = Vec::new();
-        decode(&encode(&all), &mut out).unwrap();
+        let mut coded = Vec::new();
+        encode(&all, &mut coded);
+        decode(&coded, &mut out).unwrap();
         assert_eq!(out, all);
     }
 

@@ -1256,3 +1256,24 @@ async fn a_window_estimate_grows_the_windows_as_grpc_go_does() {
     .await
     .unwrap();
 }
+
+/// The bytes Go's `x/net/http2` v0.58 client opens with, captured from its socket.
+#[tokio::test]
+async fn the_go_profile_opens_as_go_s_client_does() {
+    const GO: &str = concat!(
+        "505249202a20485454502f322e300d0a0d0a534d0d0a0d0a",
+        "000018040000000000000200000000000400400000000500004000000600a00000",
+        "00000408000000000040000000"
+    );
+    let (ours, mut peer) = tokio::io::duplex(1 << 16);
+    let (_sender, connection) = client::handshake(ours, Config::go_client());
+    let driver = tokio::spawn(connection);
+    let mut got = vec![0; GO.len() / 2];
+    tokio::time::timeout(Duration::from_secs(5), peer.read_exact(&mut got))
+        .await
+        .unwrap()
+        .unwrap();
+    let hex: String = got.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(hex, GO);
+    driver.abort();
+}

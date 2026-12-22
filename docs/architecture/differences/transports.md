@@ -31,7 +31,8 @@ The fields of `ws`, `grpc`, `http`, `httpupgrade` match the reference's `option/
 | The same: a version other than `HTTP/1.0` and `HTTP/1.1` | **different**: `400` and the connection closed; Go answers `HTTP/1.x` with `404`, `HTTP/2.0` (`PRI *`) with `404` and `Connection: close`, a higher one with `505` | the same place | missing |
 | The same: `Expect: 100-continue` without a body | **different**: no `Connection: close`; Go adds it | the same place | missing |
 | The same: a `Transfer-Encoding` other than `chunked` | **different**: `404` and `Connection: close`; Go answers `501 Not Implemented` | the same place | missing |
-| The same in HTTP/2 | **different**: the fields are as in Go (`content-length`, `date`); the HPACK encoding (indexing, Huffman) is our own | `modules/transports/http`, `xhttp` | rarely needed |
+| The same in HTTP/2 | present: the fields are as in Go (`content-length`, `date`), HPACK-encoded as Go encodes them (indexing, Huffman) | `modules/transports/http`, `xhttp`, `libs/h2/src/hpack` | — |
+| HTTP/2 client (`http`, `grpc`, `xhttp`): the start of a connection | present: as Go's `x/net/http2` client, as sing-box and Xray have it — SETTINGS `{ENABLE_PUSH 0, INITIAL_WINDOW_SIZE 4 MiB, MAX_FRAME_SIZE 16384, MAX_HEADER_LIST_SIZE 10 MiB}` and a connection `WINDOW_UPDATE` of 1 GiB, byte for byte | `libs/h2/src/conn.rs` (`Config::go_client`) | — |
 
 ## Xray transports
 
