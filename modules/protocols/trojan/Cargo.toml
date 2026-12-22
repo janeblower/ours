@@ -45,7 +45,7 @@ ours-mod-transport-http.workspace = true
 ours-mod-transport-httpupgrade.workspace = true
 ours-mod-transport-ws.workspace = true
 ours-mod-transport-xhttp.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true
