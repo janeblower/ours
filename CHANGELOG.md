@@ -192,6 +192,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ### Fixed
 
+- WireGuard with an `mtu` that is not a multiple of 16 is no longer ten times slower: in 0.1.2 and
+  0.1.3 all but the last packet of each batch it sent was cut wrong and dropped by the peer. It
+  concerns an `mtu` set explicitly, such as 1420 or 1412; the default, 1408, was not affected.
 - `ours` ends quietly instead of panicking when the reader of its output leaves early
   (`ours version | head -1`).
 - An HTTP inbound refusing with `407` keeps the connection it announces as kept, and a request

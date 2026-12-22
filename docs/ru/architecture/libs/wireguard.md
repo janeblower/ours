@@ -46,7 +46,7 @@ workspace объявлена с `default-features = false`: включает и�
   ванильно), `accepts_plain` (берёт ли инициатор ванильный ответ). `choose` может отказать
   (`Refused`): ответа нет. Ключ сессии — `ring::aead::LessSafeKey` выбранного алгоритма
   (AES-GCM-128 берёт первые 16 байт), так что путь данных не меняется: AEAD — свойство
-  `Keypair`, выбор `ring` внутри `seal`/`open` тот же, что для ChaCha20 (AES-NI/VAES на x86,
+  `Keypair`, выбор `ring` внутри `seal_padded`/`open` тот же, что для ChaCha20 (AES-NI/VAES на x86,
   ARMv8 Crypto на aarch64), ветвления на пакет не добавлено. Реализации: `Vanilla` и
   `ciphers::Ciphers`.
 
