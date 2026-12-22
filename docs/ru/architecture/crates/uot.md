@@ -12,8 +12,9 @@
   поток к этому адресу.
 - `request(destination)` — запрос v2, который клиент пишет после соединения с магическим
   адресом: пакеты несут свои адреса, `destination` — первый из них.
-- `PacketStream::new(stream)` — клиентская сторона; `PacketStream::server(stream, version)` —
-  серверная; `first_destination` — адрес первого пакета.
+- `client(stream)` — клиентская сторона; `server(stream, version)` — серверная. Обе дают
+  `PacketStream`, `ours_api::stream::Framed` своего `Codec`; `first_destination` — адрес первого
+  пакета.
 
 ## Кто использует
 

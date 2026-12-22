@@ -7,13 +7,11 @@
 
 use ours_api::lock;
 use std::collections::HashMap;
-use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use ours_api::dial::Dialer;
-use ours_api::{BoxFuture, DialTable, DnsCell, Metadata, Outbound, Stream};
-use ours_config::dial::{DialOptions, Dialers};
+use ours_api::{DialTable, DnsCell};
+use ours_config::dial::Dialers;
 use ours_config::options::CacheFileOptions;
 use ours_json::{Member, Node, Value};
 use ours_tls_options::{OutboundTLSOptions, Tls};
@@ -487,32 +485,6 @@ pub struct Reach {
     pub clock: ours_clock::Clock,
 }
 
-/// A connection made directly, as a rule-set without `via` makes it.
-struct Direct(Arc<dyn Dialer>);
-
-impl Outbound for Direct {
-    fn kind(&self) -> &'static str {
-        "direct"
-    }
-    fn tag(&self) -> &str {
-        "subscription"
-    }
-    fn connect_stream<'a>(&'a self, metadata: &'a Metadata) -> BoxFuture<'a, io::Result<Stream>> {
-        self.0.stream(metadata)
-    }
-    fn connect_packet<'a>(
-        &'a self,
-        _metadata: &'a Metadata,
-    ) -> BoxFuture<'a, io::Result<Box<dyn ours_api::PacketConn>>> {
-        Box::pin(async {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "a download is TCP",
-            ))
-        })
-    }
-}
-
 /// The subscriptions of one instance: what each holds, the downloads that keep them up to date,
 /// and where a change of their servers is said. The unit publishes it in the services of the
 /// instance; another instance in the process has its own.
@@ -807,17 +779,13 @@ pub async fn get(
     if ours_http::Url::parse(url)?.https {
         reach.tls.require_available()?;
     }
-    let outbound: Arc<dyn Outbound> = match &subscription.via {
-        Some(via) => reach
-            .table
-            .get(via)
-            .ok_or_else(|| format!("via: no outbound `{via}`"))?,
-        None => Arc::new(Direct(reach.dialers.dialer(
-            "subscription",
-            DialOptions::default(),
-            reach.dns.clone(),
-        ))),
-    };
+    let outbound = ours_config::dial::download_through(
+        "subscription",
+        subscription.via.as_deref(),
+        &reach.table,
+        reach.dialers.as_ref(),
+        reach.dns.clone(),
+    )?;
     let tls = reach.tls.http(&OutboundTLSOptions::default())?;
     let client = ours_http::Client::new(tls, Vec::new());
     let mut headers: Vec<(&str, &str)> = subscription

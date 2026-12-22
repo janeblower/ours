@@ -1,100 +1,40 @@
 //! UDP over a sing-mux stream (`client_conn.go`, `server_conn.go`): each packet after its length,
 //! to the stream's one destination, or, with `packet_addr`, after its SOCKS address too.
-//!
-//! Packets taken while the stream cannot write are queued and go out together.
 
 use std::io;
-use std::pin::Pin;
-use std::task::{Context, Poll, ready};
+use std::ops::Range;
 
-use ours_api::{Destination, PacketConn};
-use ours_bufpool::{Buf, packet_buf};
+use ours_api::Destination;
+use ours_api::stream::{Framed, PacketCodec};
 use ours_wire::addr::Variant;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-/// Queued up to this, packets wait for a flush to go out together.
-const BATCH: usize = 64 * 1024;
-/// Queued beyond this, sending waits; a packet that does not fit even so is dropped.
-const QUEUE_SOFT: usize = 256 * 1024;
-const QUEUE_HARD: usize = 1024 * 1024;
-const READ_CHUNK: usize = 64 * 1024;
+/// Packets over a sing-mux stream.
+pub type MuxPacketConn<S> = Framed<S, Codec>;
 
-pub struct MuxPacketConn<S> {
-    stream: S,
+/// A packet flow over `stream`, whose packets carry their address if `addressed`, or go to and
+/// come from `destination`.
+pub fn packet_conn<S>(stream: S, addressed: bool, destination: Destination) -> MuxPacketConn<S>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    Framed::new(
+        stream,
+        Codec {
+            addressed,
+            destination,
+        },
+        Vec::new(),
+    )
+}
+
+pub struct Codec {
     /// Every packet carries its address.
     addressed: bool,
     destination: Destination,
-    out: Vec<u8>,
-    out_at: usize,
-    input: Vec<u8>,
-    input_at: usize,
-    closed: bool,
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> MuxPacketConn<S> {
-    pub fn new(stream: S, addressed: bool, destination: Destination) -> MuxPacketConn<S> {
-        MuxPacketConn {
-            stream,
-            addressed,
-            destination,
-            out: Vec::new(),
-            out_at: 0,
-            input: Vec::new(),
-            input_at: 0,
-            closed: false,
-        }
-    }
-
-    /// The destination of the first packet, which stays queued: what an addressed stream is
-    /// routed by.
-    pub async fn first_destination(&mut self) -> io::Result<Destination> {
-        std::future::poll_fn(|cx| {
-            loop {
-                if let Some((_, destination, _)) = self.parse()? {
-                    return Poll::Ready(Ok(destination));
-                }
-                ready!(self.poll_fill(cx))?;
-            }
-        })
-        .await
-    }
-
-    fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.out_at < self.out.len() {
-            let written =
-                ready!(Pin::new(&mut self.stream).poll_write(cx, &self.out[self.out_at..]))?;
-            if written == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.out_at += written;
-        }
-        self.out.clear();
-        self.out_at = 0;
-        Pin::new(&mut self.stream).poll_flush(cx)
-    }
-
-    fn poll_fill(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.input_at > 0 {
-            self.input.drain(..self.input_at);
-            self.input_at = 0;
-        }
-        let have = self.input.len();
-        self.input.resize(have + READ_CHUNK, 0);
-        let mut read = ReadBuf::new(&mut self.input[have..]);
-        let polled = Pin::new(&mut self.stream).poll_read(cx, &mut read);
-        let n = read.filled().len();
-        self.input.truncate(have + n);
-        ready!(polled)?;
-        if n == 0 {
-            self.closed = true;
-            return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
-        }
-        Poll::Ready(Ok(()))
-    }
-
-    /// The next whole packet in the input: its payload's range, its address and its length.
-    fn parse(&self) -> io::Result<Option<(std::ops::Range<usize>, Destination, usize)>> {
-        let data = &self.input[self.input_at..];
+impl PacketCodec for Codec {
+    fn parse(&self, data: &[u8]) -> io::Result<Option<(Range<usize>, Destination, usize)>> {
         let (destination, header) = if self.addressed {
             match Destination::read(Variant::SING, data).map_err(|error| {
                 io::Error::new(
@@ -115,68 +55,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> MuxPacketConn<S> {
         if data.len() < header + 2 + length {
             return Ok(None);
         }
-        let start = self.input_at + header + 2;
-        Ok(Some((
-            start..start + length,
-            destination,
-            header + 2 + length,
-        )))
-    }
-}
-
-impl<S: AsyncRead + AsyncWrite + Unpin + Send> PacketConn for MuxPacketConn<S> {
-    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<(Buf, Destination)>> {
-        // The relay polls receiving whenever it wakes: queued packets go out from here too.
-        if let Poll::Ready(Err(error)) = self.poll_send(cx) {
-            return Poll::Ready(Err(error));
-        }
-        loop {
-            if let Some((payload, destination, used)) = self.parse()? {
-                let mut packet = packet_buf(payload.len());
-                packet
-                    .extend_from_slice(&self.input[payload])
-                    .expect("a packet buffer holds its size class");
-                self.input_at += used;
-                return Poll::Ready(Ok((packet, destination)));
-            }
-            if self.closed {
-                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
-            }
-            ready!(self.poll_fill(cx))?;
-        }
+        let start = header + 2;
+        Ok(Some((start..start + length, destination, start + length)))
     }
 
-    fn poll_send_ready(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.out.len() - self.out_at >= BATCH
-            && let Poll::Ready(Err(error)) = self.poll_send(cx)
-        {
-            return Poll::Ready(Err(error));
-        }
-        if self.out.len() - self.out_at < QUEUE_SOFT {
-            Poll::Ready(Ok(()))
-        } else {
-            Poll::Pending
-        }
-    }
-
-    fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.poll_send(cx)
-    }
-
-    fn send(&mut self, packet: Buf, destination: &Destination) -> io::Result<()> {
-        if packet.len() > usize::from(u16::MAX)
-            || self.out.len() - self.out_at + packet.len() > QUEUE_HARD
-        {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
+    fn encode(&mut self, packet: &[u8], to: &Destination, out: &mut Vec<u8>) -> io::Result<()> {
+        let length = u16::try_from(packet.len()).map_err(|_| io::ErrorKind::WouldBlock)?;
         if self.addressed {
-            let mut address = Vec::with_capacity(32);
-            destination.write(Variant::SING, &mut address)?;
-            self.out.extend_from_slice(&address);
+            let at = out.len();
+            to.write(Variant::SING, out)
+                .inspect_err(|_| out.truncate(at))?;
         }
-        self.out
-            .extend_from_slice(&(packet.len() as u16).to_be_bytes());
-        self.out.extend_from_slice(&packet);
+        out.extend_from_slice(&length.to_be_bytes());
+        out.extend_from_slice(packet);
         Ok(())
     }
 }
@@ -184,13 +75,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> PacketConn for MuxPacketConn<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ours_api::PacketConn;
+    use ours_bufpool::{Buf, packet_buf};
 
     fn socket(address: &str) -> Destination {
         Destination::Socket(address.parse().unwrap())
     }
 
-    fn conn(addressed: bool) -> MuxPacketConn<tokio::io::Empty> {
-        MuxPacketConn::new(tokio::io::empty(), addressed, socket("0.0.0.0:0"))
+    fn codec(addressed: bool) -> Codec {
+        Codec {
+            addressed,
+            destination: socket("0.0.0.0:0"),
+        }
     }
 
     #[test]
@@ -203,37 +99,32 @@ mod tests {
             let mut frame = Vec::new();
             destination.write(Variant::SING, &mut frame).unwrap();
             frame.extend_from_slice(&[0, 3, 1, 2, 3]);
+            let codec = codec(true);
             for split in 0..frame.len() {
-                let mut conn = conn(true);
-                conn.input.extend_from_slice(&frame[..split]);
                 assert!(
-                    conn.parse().unwrap().is_none(),
+                    codec.parse(&frame[..split]).unwrap().is_none(),
                     "split={split} destination={destination}"
                 );
-                conn.input.extend_from_slice(&frame[split..]);
-                let (payload, address, used) = conn.parse().unwrap().unwrap();
-                assert_eq!(
-                    (&conn.input[payload], address, used),
-                    (&[1, 2, 3][..], destination.clone(), frame.len())
-                );
             }
+            let (payload, address, used) = codec.parse(&frame).unwrap().unwrap();
+            assert_eq!(
+                (&frame[payload], address, used),
+                (&[1, 2, 3][..], destination.clone(), frame.len())
+            );
         }
-        let mut conn = conn(true);
-        conn.input.push(0xfe);
-        assert!(conn.parse().is_err());
+        assert!(codec(true).parse(&[0xfe]).is_err());
     }
 
     #[test]
     fn plain_packets_go_after_their_length() {
-        let mut conn = conn(false);
-        conn.send(packet(b"abc"), &socket("1.1.1.1:53")).unwrap();
-        assert_eq!(conn.out, [0, 3, b'a', b'b', b'c']);
-        conn.input = std::mem::take(&mut conn.out);
-        let (payload, address, _) = conn.parse().unwrap().unwrap();
-        assert_eq!(
-            (&conn.input[payload], address),
-            (&b"abc"[..], socket("0.0.0.0:0"))
-        );
+        let mut codec = codec(false);
+        let mut out = Vec::new();
+        codec
+            .encode(b"abc", &socket("1.1.1.1:53"), &mut out)
+            .unwrap();
+        assert_eq!(out, [0, 3, b'a', b'b', b'c']);
+        let (payload, address, _) = codec.parse(&out).unwrap().unwrap();
+        assert_eq!((&out[payload], address), (&b"abc"[..], socket("0.0.0.0:0")));
     }
 
     fn packet(data: &[u8]) -> Buf {
@@ -250,7 +141,7 @@ mod tests {
         let peer = ours_api::task::spawn(async move {
             let (server, request) = crate::ServerStream::accept(server).await.unwrap();
             assert!(request.udp && request.packet_addr);
-            let mut server = MuxPacketConn::new(server, true, request.destination);
+            let mut server = packet_conn(server, true, request.destination);
             let (data, address) = std::future::poll_fn(|cx| server.poll_recv(cx))
                 .await
                 .unwrap();
@@ -260,7 +151,7 @@ mod tests {
                 .unwrap();
         });
         let client = crate::ClientStream::packet(client, destination.clone());
-        let mut client = MuxPacketConn::new(client, true, destination.clone());
+        let mut client = packet_conn(client, true, destination.clone());
         client.send(packet(&expected), &destination).unwrap();
         let (received, from) = tokio::time::timeout(
             std::time::Duration::from_secs(30),

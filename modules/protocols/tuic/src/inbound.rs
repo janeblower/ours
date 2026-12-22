@@ -252,10 +252,10 @@ impl Session {
         .await
         .map_err(|_| io::Error::other("read request: timed out"))??;
         let tag = &self.settings.tag;
-        match user.is_empty() {
-            true => info!("inbound/{TYPE}[{tag}]: inbound connection to {destination}"),
-            false => info!("inbound/{TYPE}[{tag}]: [{user}] inbound connection to {destination}"),
-        }
+        info!(
+            "inbound/{TYPE}[{tag}]: {}inbound connection to {destination}",
+            ours_quic::user_label(&user)
+        );
         let mut metadata = self.metadata(&user, Network::Tcp, destination);
         let stream = ours_quic::stream(BiStream::new(send, receive, Vec::new()));
         let Some(version) = uot::version_of(&metadata.destination) else {
@@ -263,8 +263,7 @@ impl Session {
             return Ok(());
         };
         let udp_timeout = self.settings.udp_timeout;
-        let mut conn =
-            tokio::time::timeout(udp_timeout, uot::PacketStream::server(stream, version)).await??;
+        let mut conn = tokio::time::timeout(udp_timeout, uot::server(stream, version)).await??;
         metadata.network = Network::Udp;
         metadata.destination =
             tokio::time::timeout(udp_timeout, conn.first_destination()).await??;
@@ -373,12 +372,10 @@ impl Session {
         );
         let _ = self.flows.deliver(message);
         let tag = &self.settings.tag;
-        match user.is_empty() {
-            true => info!("inbound/{TYPE}[{tag}]: inbound packet connection to {destination}"),
-            false => {
-                info!("inbound/{TYPE}[{tag}]: [{user}] inbound packet connection to {destination}")
-            }
-        }
+        info!(
+            "inbound/{TYPE}[{tag}]: {}inbound packet connection to {destination}",
+            ours_quic::user_label(user)
+        );
         self.dispatcher.route_packet(
             Box::new(flow),
             self.metadata(user, Network::Udp, destination),

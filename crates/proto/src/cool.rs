@@ -33,7 +33,8 @@ pub fn frame_header(
     .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "mux: domain too long"))
 }
 
-/// A frame as read: where its parts lie in the buffer it was parsed from.
+/// A frame as read: where its parts lie in the buffer it was parsed from. It owns its address,
+/// so the buffer can change while it is handled.
 #[derive(Debug)]
 pub struct Frame {
     pub session: u16,
@@ -67,6 +68,16 @@ impl Frame {
             data: frame.data,
             len: frame.len,
         }))
+    }
+
+    pub fn destination(&self) -> Option<Destination> {
+        self.open
+            .as_ref()
+            .map(|(_, destination)| destination.clone())
+    }
+
+    pub fn payload<'a>(&self, data: &'a [u8]) -> Option<&'a [u8]> {
+        self.data.clone().map(|range| &data[range])
     }
 }
 

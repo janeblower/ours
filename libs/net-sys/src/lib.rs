@@ -10,7 +10,6 @@ compile_error!(
 );
 
 pub mod batch;
-mod cmsg;
 pub mod netns;
 pub mod retry;
 pub mod splice;

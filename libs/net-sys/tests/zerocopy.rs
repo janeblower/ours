@@ -1,5 +1,5 @@
 //! Owned MSG_ZEROCOPY + UDP_SEGMENT and automatic copying-route fallback.
-use ours_net_sys::{udp, zerocopy::Cache};
+use ours_net_sys::{udp, zerocopy, zerocopy::Cache};
 use std::{io, time::Duration};
 use tokio::net::UdpSocket;
 #[tokio::test]
@@ -25,6 +25,7 @@ async fn owned_zerocopy_buffers_complete_and_copying_routes_disable_it() {
         }
         Err(e) => panic!("unexpected zerocopy error: {e}"),
     }
+    let cookie = zerocopy::cookie(&source).unwrap();
     let mut bytes = [0; 1200];
     for chunk in expected.chunks(1200) {
         let len = tokio::time::timeout(Duration::from_secs(2), destination.recv(&mut bytes))
@@ -34,13 +35,13 @@ async fn owned_zerocopy_buffers_complete_and_copying_routes_disable_it() {
         assert_eq!(&bytes[..len], chunk);
     }
     tokio::time::timeout(Duration::from_secs(2), async {
-        while cache.stats().pending != 0 {
+        while zerocopy::stats(cookie).unwrap().pending != 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .unwrap();
-    let stats = cache.stats();
+    let stats = zerocopy::stats(cookie).unwrap();
     assert_eq!(stats.sent, 1);
     assert_eq!(stats.completed, 1);
     eprintln!("zerocopy completion: {stats:?}");
@@ -96,7 +97,7 @@ async fn partial_tcp_write_keeps_immutable_owner_across_sender_cancellation() {
     let mut cache = Cache::default();
     source.writable().await.unwrap();
     let written = match source.try_io(tokio::io::Interest::WRITABLE, || {
-        cache.send_tcp(&source, Arc::clone(&owner), 0)
+        cache.send_tcp_owned(&source, Arc::clone(&owner))
     }) {
         Ok(written) => written,
         Err(e)
@@ -143,7 +144,7 @@ async fn a_full_socket_waits_after_a_completion_notice() {
     let owner = Arc::new(vec![1u8; 64 * 1024]);
     socket
         .try_io(tokio::io::Interest::WRITABLE, || {
-            cache.send_tcp(&socket, Arc::clone(&owner), 0)
+            cache.send_tcp_owned(&socket, Arc::clone(&owner))
         })
         .unwrap();
     // Lets the runtime poll the notice's EPOLLERR, as it does between a relay's writes.

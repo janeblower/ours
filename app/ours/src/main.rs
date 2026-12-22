@@ -248,14 +248,6 @@ impl Loaded {
     }
 }
 
-/// A build error placed in the one file of the configuration.
-fn placed(loaded: &[Loaded], error: String) -> String {
-    match loaded {
-        [one] => one.placed(error),
-        _ => error,
-    }
-}
-
 fn read_config_at(path: String) -> Result<Loaded, String> {
     if std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
         return Err(format!(
@@ -299,7 +291,7 @@ fn read_config_at(path: String) -> Result<Loaded, String> {
 }
 
 /// The `-c` files, then the YAML files of each `-C` directory, sorted by path.
-fn read_config(args: &Args) -> Result<Vec<Loaded>, String> {
+fn read_configs(args: &Args) -> Result<Vec<Loaded>, String> {
     let mut loaded = Vec::new();
     for path in &args.configs {
         loaded.push(read_config_at(path.clone())?);
@@ -333,12 +325,12 @@ fn read_config(args: &Args) -> Result<Vec<Loaded>, String> {
 }
 
 /// The configuration the runtime takes: one YAML file.
-fn native_options(loaded: &[Loaded]) -> Result<Config, String> {
-    match loaded {
-        [Loaded { config, .. }] => Ok(config.clone()),
-        _ => Err(format!(
-            "the configuration directory holds {} YAML files; the runtime takes one",
-            loaded.len()
+fn read_config(args: &Args) -> Result<Loaded, String> {
+    let mut loaded = read_configs(args)?;
+    match loaded.len() {
+        1 => Ok(loaded.remove(0)),
+        n => Err(format!(
+            "the configuration directory holds {n} YAML files; the runtime takes one"
         )),
     }
 }
@@ -377,9 +369,7 @@ fn run() -> Result<(), String> {
             ));
         }
         // Without a readable configuration the defaults name what to remove.
-        let options = read_config(&args)
-            .ok()
-            .and_then(|loaded| native_options(&loaded).ok());
+        let options = read_config(&args).ok().map(|loaded| loaded.config);
         return leftovers::command(options.as_ref());
     }
     if args.command == "client"
@@ -394,12 +384,14 @@ fn run() -> Result<(), String> {
     if args.command == "tools" {
         return tools(&args);
     }
+    if args.command == "format" {
+        return format::run(&read_configs(&args)?, args.write);
+    }
     let loaded = read_config(&args)?;
     match args.command.as_str() {
-        "format" => format::run(&loaded, args.write),
         "client" => {
-            let config = native_options(&loaded)?;
-            let source = String::from_utf8_lossy(&loaded[0].source).into_owned();
+            let config = loaded.config.clone();
+            let source = String::from_utf8_lossy(&loaded.source).into_owned();
             // A change to the YAML goes back to the one file it was read from.
             let path = saved_file(&args);
             clients::run(
@@ -411,20 +403,20 @@ fn run() -> Result<(), String> {
                 path.as_deref(),
             )
         }
-        "run" => run_instance(&args, &native_options(&loaded)?, &loaded),
+        "run" => run_instance(&args, &loaded.config, &loaded),
         "check" => match &args.diff {
             // `-c` names the configuration that runs, `--diff` the one to compare it with.
             Some(other) => {
-                let next = vec![read_config_at(other.clone())?];
-                let (running, next) = (native_options(&loaded)?, native_options(&next)?);
+                let next = read_config_at(other.clone())?.config;
+                let running = loaded.config;
                 // The configurations differ, which is not an error: the plan is the answer.
                 diff::print(&running, &next);
                 Ok(())
             }
             None if args.view => {
                 // The runtime's options as the dashboard draws them, and where each is written.
-                let options = native_options(&loaded)?;
-                let source = String::from_utf8_lossy(&loaded[0].source);
+                let options = loaded.config.clone();
+                let source = String::from_utf8_lossy(&loaded.source);
                 let mut objects = ours_native_config::objects(&source, &modules::get().decoders())
                     .map_err(|error| error.located(source.as_bytes()))?;
                 let mut config = ours_native_config::runtime(&options);
@@ -440,19 +432,19 @@ fn run() -> Result<(), String> {
                 log::out(ours_json::to_string_pretty(&view).as_bytes())
             }
             None if args.fetch => {
-                let options = native_options(&loaded)?;
-                subscriptions::check_fetch(&loaded[0].subscriptions, &options)
+                let options = loaded.config.clone();
+                subscriptions::check_fetch(&loaded.subscriptions, &options)
             }
             None => {
-                let options = native_options(&loaded)?;
-                for warning in &loaded[0].warnings {
+                let options = loaded.config.clone();
+                for warning in &loaded.warnings {
                     eprintln!("WARN {warning}");
                 }
                 auto_nft::check(&options)?;
                 let log = options.sections.get("log").cloned().unwrap_or_default();
                 log::level(&log)
                     .and_then(|_| log::check_output(&log))
-                    .map_err(|error| placed(&loaded, error))?;
+                    .map_err(|error| loaded.placed(error))?;
                 let layout = layout(&args, &options)?;
                 for warning in layout.warnings() {
                     eprintln!("WARN {warning}");
@@ -469,13 +461,12 @@ fn run() -> Result<(), String> {
                     }
                 }
                 log::init_check();
-                Instance::check(&options, modules::get())
-                    .map_err(|error| placed(&loaded, error))?;
+                Instance::check(&options, modules::get()).map_err(|error| loaded.placed(error))?;
                 permissions::warn(&options);
                 Ok(())
             }
         },
-        "explain" => explain::run(&native_options(&loaded)?, &args.connection),
+        "explain" => explain::run(&loaded.config, &args.connection),
         other => Err(format!("unknown command: {other}\n{}", cli::usage())),
     }
 }
@@ -490,7 +481,7 @@ fn tools(args: &Args) -> Result<(), String> {
     let config = if implied {
         tools::direct()?
     } else {
-        native_options(&read_config(args)?)?
+        read_config(args)?.config
     };
     tools::run(&config, &args.positional, &args.connection)
 }
@@ -511,15 +502,14 @@ fn tun_own_mark(options: &ours_api::config::Config) -> u32 {
     }
 }
 
-fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), String> {
+fn run_instance(args: &Args, options: &Config, loaded: &Loaded) -> Result<(), String> {
     let mut listening = admin_listen(args, options);
     if listening.is_some() {
         log::enable_events();
         ours_metrics::enable(env!("CARGO_PKG_VERSION"), env!("OURS_COMMIT"));
     }
-    let logger = log::init(
-        log::prepare(options.sections.get("log")).map_err(|error| placed(loaded, error))?,
-    );
+    let logger =
+        log::init(log::prepare(options.sections.get("log")).map_err(|error| loaded.placed(error))?);
     info!("{} starting", cli::build());
     let started = Instant::now();
     let layout = layout(args, options)?;
@@ -534,7 +524,7 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
     let runtime = Runtime::start(&layout).map_err(|error| format!("start runtime: {error}"))?;
     let _presence = leftovers::at_start(options);
     let mut instance =
-        Instance::new(options, modules::get()).map_err(|error| placed(loaded, error))?;
+        Instance::new(options, modules::get()).map_err(|error| loaded.placed(error))?;
     auto_nft::prepare(options, &instance)?;
     subscriptions::attach(&instance);
     let capture = auto_nft::AutoNft::new();
@@ -566,10 +556,10 @@ fn run_instance(args: &Args, options: &Config, loaded: &[Loaded]) -> Result<(), 
                 if std::env::var("OURS_TEST_PANIC").is_ok_and(|place| place == "core") {
                     ours_api::task::spawn(async { panic!("OURS_TEST_PANIC") });
                 }
-                for warning in loaded[0].warnings.iter().cloned().chain(layout.warnings()) {
+                for warning in loaded.warnings.iter().cloned().chain(layout.warnings()) {
                     tracing::warn!("{warning}");
                 }
-                let mut running = ui::Running { options: options.clone(), source: String::from_utf8_lossy(&loaded[0].source).into_owned() };
+                let mut running = ui::Running { options: options.clone(), source: String::from_utf8_lossy(&loaded.source).into_owned() };
                 // The subscriptions' module follows them with each configuration; what it says here is
                 // that their servers changed.
                 let mut subscription_changes = subscriptions::changes(&instance);
@@ -775,23 +765,17 @@ fn changes(args: &Args) -> Result<Option<tokio::sync::mpsc::Receiver<()>>, Strin
     let directories = directories.collect::<Result<Vec<_>, _>>()?;
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     // One task per path, each reporting only that something changed: the reload reads them all.
-    for path in files {
-        let mut watcher = ours_net_sys::watch::Watcher::new(&path)
-            .map_err(|error| format!("watch {}: {error}", path.display()))?;
-        let sender = sender.clone();
-        ours_api::task::spawn(async move {
-            while watcher.changed().await.is_ok() {
-                if sender.send(()).await.is_err() {
-                    return;
-                }
-            }
-        });
-    }
-    for path in directories {
-        let mut watcher = ours_net_sys::watch::Watcher::directory_matching(&path, |name| {
+    let files = files
+        .into_iter()
+        .map(|path| (ours_net_sys::watch::Watcher::new(&path), path));
+    let directories = directories.into_iter().map(|path| {
+        let watcher = ours_net_sys::watch::Watcher::directory_matching(&path, |name| {
             ours_native_config::is_native_path(Path::new(name))
-        })
-        .map_err(|error| format!("watch {}: {error}", path.display()))?;
+        });
+        (watcher, path)
+    });
+    for (watcher, path) in files.chain(directories) {
+        let mut watcher = watcher.map_err(|error| format!("watch {}: {error}", path.display()))?;
         let sender = sender.clone();
         ours_api::task::spawn(async move {
             while watcher.changed().await.is_ok() {
@@ -841,9 +825,9 @@ async fn reload(
     let started = Instant::now();
     let result = async {
         let loaded = read_config(args)?;
-        let options = native_options(&loaded)?;
+        let options = loaded.config.clone();
         let reloaded = apply(args, instance, runtime, logger, capture, &options).await?;
-        let source = String::from_utf8_lossy(&loaded[0].source).into_owned();
+        let source = String::from_utf8_lossy(&loaded.source).into_owned();
         Ok::<_, String>((reloaded, ui::Running { options, source }))
     }
     .await;

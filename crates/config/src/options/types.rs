@@ -8,12 +8,9 @@ use ours_codec::{Cx, Decode, Encode, Result};
 pub struct NetworkList(pub String);
 
 impl NetworkList {
-    pub fn build(&self) -> Vec<&str> {
-        if self.0.is_empty() {
-            vec!["tcp", "udp"]
-        } else {
-            self.0.split('\n').collect()
-        }
+    /// Whether `network` is in the list; an empty list has both.
+    pub fn supports(&self, network: &str) -> bool {
+        self.0.is_empty() || self.0.split('\n').any(|named| named == network)
     }
 }
 

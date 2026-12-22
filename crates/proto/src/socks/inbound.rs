@@ -128,13 +128,8 @@ impl Inbound for SocksInbound {
         sockets: &Handover,
     ) -> io::Result<()> {
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
+        let listener = binding.tcp_server(&format!("inbound/{TYPE}[{}]", self.tag))?;
         if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: tcp server started at {}",
-                self.tag,
-                listener.local_addr()?
-            );
             self.warn_if_open(required(&self.users.load()));
         }
         let shared = Arc::new(Shared {
@@ -353,7 +348,7 @@ async fn route_connection(
     };
     let mut conn = tokio::time::timeout(
         shared.udp_timeout,
-        ours_uot::PacketStream::server(Stream::Spliced(Box::new(stream)), version),
+        ours_uot::server(Stream::Spliced(Box::new(stream)), version),
     )
     .await??;
     metadata.network = Network::Udp;
@@ -389,11 +384,7 @@ async fn serve4(mut reader: Reader, source: SocketAddr, shared: &Shared) -> io::
             request.username
         )));
     }
-    let label = if request.username.is_empty() {
-        String::new()
-    } else {
-        format!("[{}] ", request.username)
-    };
+    let label = label((!request.username.is_empty()).then_some(&request.username));
     info!(
         "inbound/{}[{}]: {label}inbound connection to {}",
         shared.kind, shared.tag, request.destination
@@ -458,11 +449,9 @@ async fn serve5(mut reader: Reader, source: SocketAddr, shared: &Shared) -> io::
         None
     };
     let request = reader.message(socks5::read_request).await?;
+    let label = label(user.as_ref());
     match request.command {
         socks5::COMMAND_CONNECT => {
-            let label = user
-                .as_deref()
-                .map_or(String::new(), |user| format!("[{user}] "));
             info!(
                 "inbound/{}[{}]: {label}inbound connection to {}",
                 shared.kind, shared.tag, request.destination
@@ -481,9 +470,6 @@ async fn serve5(mut reader: Reader, source: SocketAddr, shared: &Shared) -> io::
             route_connection(stream, metadata, shared).await
         }
         socks5::COMMAND_UDP_ASSOCIATE => {
-            let label = user
-                .as_deref()
-                .map_or(String::new(), |user| format!("[{user}] "));
             info!(
                 "inbound/{}[{}]: {label}inbound packet connection",
                 shared.kind, shared.tag
@@ -750,6 +736,11 @@ impl Splice for SocksStream {
         self.pending = data;
         self.pending_at = 0;
     }
+}
+
+/// The user as the log lines of an inbound name it, before what they say.
+fn label(user: Option<&String>) -> String {
+    user.map_or(String::new(), |user| format!("[{user}] "))
 }
 
 #[cfg(test)]

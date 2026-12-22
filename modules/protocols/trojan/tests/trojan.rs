@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ours_api::{Destination, Metadata, Network, Stream, unavailable};
+use ours_api::{Destination, Metadata, Network, Stream};
 use std::sync::LazyLock;
 
 use ours_api::{Module, Provide};
@@ -17,28 +17,9 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
 const PASSWORD: &str = "password";
 
-fn registry_inbound(
-    tag: &str,
-    blocks: &ours_api::config::Blocks,
-    services: &ours_api::Services,
-) -> Result<Arc<dyn ours_api::Inbound>, String> {
-    match blocks.kind().unwrap_or_default() {
-        "trojan" => ours_mod_trojan::build_inbound(tag, blocks.protocol()?, blocks, services),
-        other => Err(unavailable("inbound", other, &["trojan"])),
-    }
-}
+/// The trojan outbound as the module builds it.
 const REGISTRY_OUTBOUND: ours_api::module::OutboundFactory =
-    |tag, blocks, cx| match blocks.kind().unwrap_or_default() {
-        "direct" => ours_mod_direct::build(
-            tag,
-            blocks.protocol()?,
-            cx.default_mark,
-            cx.dns,
-            &ours_mod_dial::Factory,
-        ),
-        "trojan" => ours_mod_trojan::build_outbound(tag, blocks.protocol()?, blocks, cx),
-        other => Err(unavailable("outbound", other, &["direct", "trojan"])),
-    };
+    |tag, blocks, cx| ours_mod_trojan::build_outbound(tag, blocks.protocol()?, blocks, cx);
 static REGISTRY_LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
     ours_mod_dial::MODULE,
@@ -52,47 +33,10 @@ static REGISTRY_LIST: &[Module] = &[
     ours_mod_transport_ws::MODULE,
     ours_mod_transport_xhttp::MODULE,
     ours_mod_mux::MODULE,
-    Module {
-        name: "test",
-        requires: &[],
-        provides: &[
-            Provide::Inbound {
-                key: "trojan",
-                decode: ours_mod_trojan::decode_inbound,
-                build: |tag, blocks, cx| registry_inbound(tag, blocks, cx.services),
-            },
-            Provide::Blocks {
-                section: "inbounds",
-                key: "trojan",
-                blocks: &["tls", "transport", "mux"],
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "trojan",
-                blocks: &["tls", "transport", "mux"],
-            },
-            Provide::Outbound {
-                key: "direct",
-                decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Outbound {
-                key: "trojan",
-                decode: ours_config::dialer::<ours_mod_trojan::options::TrojanOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Dns(dns),
-            ours_api::Provide::Section {
-                key: "dns",
-                kind: None,
-                decode: ours_mod_dns::syntax::section,
-            },
-            ours_api::Provide::Source {
-                section: "dns",
-                expand: ours_mod_dns::syntax::listeners,
-            },
-        ],
-    },
+    ours_mod_dns::MODULE,
+    ours_mod_direct::OUTBOUND,
+    ours_mod_trojan::INBOUND,
+    ours_mod_trojan::OUTBOUND,
 ];
 static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST).unwrap());
 
@@ -105,6 +49,10 @@ static REGISTRY_ANTI_REPLAY_LIST: &[Module] = &[
     ours_mod_cache::MODULE,
     ours_mod_router::MODULE,
     ours_mod_transport::MODULE,
+    ours_mod_mux::MODULE,
+    ours_mod_dns::MODULE,
+    ours_mod_direct::OUTBOUND,
+    ours_mod_trojan::OUTBOUND,
     Module {
         name: "test",
         requires: &[],
@@ -123,60 +71,16 @@ static REGISTRY_ANTI_REPLAY_LIST: &[Module] = &[
                     .map(|inbound| inbound as Arc<dyn ours_api::Inbound>)
                 },
             },
-            Provide::Outbound {
-                key: "direct",
-                decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Outbound {
-                key: "trojan",
-                decode: ours_config::dialer::<ours_mod_trojan::options::TrojanOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
             Provide::Blocks {
                 section: "inbounds",
                 key: "trojan",
                 blocks: &["tls", "transport"],
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "trojan",
-                blocks: &["tls", "transport"],
-            },
-            Provide::Dns(dns),
-            ours_api::Provide::Section {
-                key: "dns",
-                kind: None,
-                decode: ours_mod_dns::syntax::section,
-            },
-            ours_api::Provide::Source {
-                section: "dns",
-                expand: ours_mod_dns::syntax::listeners,
             },
         ],
     },
 ];
 static REGISTRY_ANTI_REPLAY: LazyLock<Modules> =
     LazyLock::new(|| Modules::new(REGISTRY_ANTI_REPLAY_LIST).unwrap());
-
-fn dns(
-    sections: &ours_api::config::Blocks,
-    outbounds: &ours_api::Outbounds<'_>,
-    rule_sets: &std::collections::HashMap<String, Arc<dyn ours_api::RuleSet>>,
-    previous: Option<&Arc<dyn ours_api::Dns>>,
-    plan: &ours_api::Plan,
-    context: &ours_api::DnsContext,
-) -> Result<Arc<dyn ours_api::Dns>, String> {
-    ours_mod_dns::module::build_with_sections(
-        sections,
-        outbounds,
-        rule_sets,
-        previous,
-        plan,
-        ours_mod_router::compile_dns,
-        context,
-    )
-}
 
 /// A configuration as the runtime takes it: loaded with the decoders of every module.
 fn native(text: &str, _modules: &Modules) -> ours_api::config::Config {
@@ -386,7 +290,14 @@ async fn tcp_gets_through() {
         ),
         &REGISTRY,
     );
-    let inbound = registry_inbound("in", &options.inbounds[0].1, &inbound_services()).unwrap();
+    let blocks = &options.inbounds[0].1;
+    let inbound = ours_mod_trojan::build_inbound(
+        "in",
+        blocks.protocol().unwrap(),
+        blocks,
+        &inbound_services(),
+    )
+    .unwrap();
     let mut served = ours_testkit::serve(inbound);
     let source: SocketAddr = "192.0.2.1:1234".parse().unwrap();
     let tls = ours_mod_tls::Client::new(

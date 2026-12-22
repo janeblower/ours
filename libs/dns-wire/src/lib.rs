@@ -320,6 +320,19 @@ impl Record {
         options
     }
 
+    /// Keeps the options whose code `keep` takes, in their order.
+    pub fn retain_options(&mut self, keep: impl Fn(u16) -> bool) {
+        let mut data = Vec::with_capacity(self.data.len());
+        for (code, value) in self.options() {
+            if keep(code) {
+                data.extend_from_slice(&code.to_be_bytes());
+                data.extend_from_slice(&(value.len() as u16).to_be_bytes());
+                data.extend_from_slice(value);
+            }
+        }
+        self.data = data;
+    }
+
     pub fn set_options(&mut self, options: &[(u16, &[u8])]) {
         let mut data = Vec::new();
         for (code, value) in options {
@@ -1181,6 +1194,14 @@ mod tests {
             message.write().len() > 60000,
             "record {kept} would still fit"
         );
+    }
+
+    #[test]
+    fn options_are_dropped_and_the_rest_keep_their_order() {
+        let mut opt = Record::opt(1232);
+        opt.set_options(&[(8, &[1, 2]), (12, &[0; 3]), (10, &[9])]);
+        opt.retain_options(|code| code != 12);
+        assert_eq!(opt.options(), [(8, &[1, 2][..]), (10, &[9][..])]);
     }
 
     #[test]

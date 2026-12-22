@@ -396,45 +396,18 @@ async fn a_dialed_connection_carries_its_stream_though_a_session_has_room() {
 }
 
 #[test]
-fn session_mode_and_its_deprecated_flags() {
+fn session_modes() {
     use SessionMode::*;
-    for (mode, per_shard, share, expected) in [
-        ("", false, false, Ok(SessionMode::default())),
-        ("per_shard", false, false, Ok(PerShard)),
-        ("shared", false, false, Ok(Shared)),
-        ("per_stream", false, false, Ok(PerStream)),
-        ("", true, false, Ok(PerShard)),
-        ("", false, true, Ok(Shared)),
-        ("per_shard", true, false, Ok(PerShard)),
-        ("shared", false, true, Ok(Shared)),
-        ("", true, true, Err(())),
-        ("shared", true, false, Err(())),
-        ("per_stream", false, true, Err(())),
-        ("per_shard", true, true, Err(())),
-        ("pooled", false, false, Err(())),
+    for (mode, expected) in [
+        ("", Ok(SessionMode::default())),
+        ("per_shard", Ok(PerShard)),
+        ("shared", Ok(Shared)),
+        ("per_stream", Ok(PerStream)),
+        ("pooled", Err(())),
     ] {
-        let got = SessionMode::resolve(mode, per_shard, share).map_err(|_| ());
-        assert_eq!(
-            got, expected,
-            "session_mode = {mode:?}, session_per_shard = {per_shard}, share_session = {share}"
-        );
+        let got = SessionMode::resolve(mode).map_err(|_| ());
+        assert_eq!(got, expected, "session_mode = {mode:?}");
     }
-}
-
-#[test]
-fn deprecated_flags_reach_the_options() {
-    let config = Config {
-        session_per_shard: true,
-        share_session: true,
-        ..Default::default()
-    };
-    assert!(Options::new(&config).is_err());
-    let config = Config {
-        session_mode: "shared".into(),
-        session_per_shard: true,
-        ..Default::default()
-    };
-    assert!(Options::new(&config).is_err());
 }
 
 /// What came back until the peer stopped for a moment, with the `Date` value as `<date>`.

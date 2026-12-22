@@ -238,6 +238,19 @@ fn packet_size(value: &Value) -> Result<(i64, i64), String> {
 /// How a group a provider describes probes its members: the address, when it is one of HTTP, and
 /// the interval. A group stops probing when idle for less than its interval otherwise, so a
 /// long interval takes the idle time with it.
+/// Hysteria 2's `obfs` block: `None` without a type.
+pub fn hysteria2_obfs(kind: &str, password: &str) -> Result<Option<Object>, String> {
+    match kind {
+        "" => Ok(None),
+        "salamander" | "gecko" => Ok(Some(
+            Object::new()
+                .string("type", kind)
+                .string("password", password),
+        )),
+        _ => Err(format!("unsupported Hysteria 2 obfuscation: {kind}")),
+    }
+}
+
 pub fn probe(url: &str, interval: &str, tolerance: i64) -> Option<Object> {
     let url = if url.starts_with("http://") || url.starts_with("https://") {
         url

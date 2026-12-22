@@ -658,25 +658,13 @@ fn default(raw: &RawDefaultRule, rule_sets: &RuleSets) -> Result<Condition, Stri
     if !raw.client.is_empty() {
         groups.push(Group::Each, Item::client(&raw.client)?);
     }
-    if !raw.domain.is_empty() || !raw.domain_suffix.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain(&raw.domain, &raw.domain_suffix)?,
-        );
-    }
-    if !raw.domain_keyword.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain_keyword(&raw.domain_keyword)?,
-        );
-    }
-    if !raw.domain_regex.is_empty() {
-        groups.push(
-            Group::DestinationAddress,
-            Item::domain_regex(&raw.domain_regex)
-                .map_err(|error| format!("domain_regex: {error}"))?,
-        );
-    }
+    crate::domains(
+        &mut groups,
+        &raw.domain,
+        &raw.domain_suffix,
+        &raw.domain_keyword,
+        &raw.domain_regex,
+    )?;
     if !raw.source_ip_cidr.is_empty() {
         let item = Item::cidr(true, &raw.source_ip_cidr)
             .map_err(|error| format!("source_ip_cidr: {error}"))?;
@@ -694,22 +682,13 @@ fn default(raw: &RawDefaultRule, rule_sets: &RuleSets) -> Result<Condition, Stri
     if raw.ip_is_private {
         groups.push(Group::DestinationIp, Item::is_private(false)?);
     }
-    if !raw.source_port.is_empty() {
-        groups.push(Group::SourcePort, Item::ports(true, &raw.source_port)?);
-    }
-    if !raw.source_port_range.is_empty() {
-        let item = Item::port_ranges(true, &raw.source_port_range)
-            .map_err(|error| format!("source_port_range: {error}"))?;
-        groups.push(Group::SourcePort, item);
-    }
-    if !raw.port.is_empty() {
-        groups.push(Group::DestinationPort, Item::ports(false, &raw.port)?);
-    }
-    if !raw.port_range.is_empty() {
-        let item = Item::port_ranges(false, &raw.port_range)
-            .map_err(|error| format!("port_range: {error}"))?;
-        groups.push(Group::DestinationPort, item);
-    }
+    crate::ports(
+        &mut groups,
+        &raw.source_port,
+        &raw.source_port_range,
+        &raw.port,
+        &raw.port_range,
+    )?;
     if !raw.network_type.is_empty() {
         groups.push(Group::Each, Item::network_type(&raw.network_type)?);
     }
@@ -736,6 +715,55 @@ fn default(raw: &RawDefaultRule, rule_sets: &RuleSets) -> Result<Condition, Stri
         )?);
     }
     Ok(Condition::Default(groups))
+}
+
+/// The domain conditions of a rule, in the order every kind of rule has them.
+pub(crate) fn domains(
+    groups: &mut Groups,
+    domain: &[String],
+    suffix: &[String],
+    keyword: &[String],
+    regex: &[String],
+) -> Result<(), String> {
+    if !domain.is_empty() || !suffix.is_empty() {
+        groups.push(Group::DestinationAddress, Item::domain(domain, suffix)?);
+    }
+    if !keyword.is_empty() {
+        groups.push(Group::DestinationAddress, Item::domain_keyword(keyword)?);
+    }
+    if !regex.is_empty() {
+        let item = Item::domain_regex(regex).map_err(|error| format!("domain_regex: {error}"))?;
+        groups.push(Group::DestinationAddress, item);
+    }
+    Ok(())
+}
+
+/// The port conditions of a rule, in the order every kind of rule has them.
+pub(crate) fn ports(
+    groups: &mut Groups,
+    source: &[u16],
+    source_ranges: &[String],
+    port: &[u16],
+    ranges: &[String],
+) -> Result<(), String> {
+    if !source.is_empty() {
+        groups.push(Group::SourcePort, Item::ports(true, source)?);
+    }
+    if !source_ranges.is_empty() {
+        let item = Item::port_ranges(true, source_ranges)
+            .map_err(|error| format!("source_port_range: {error}"))?;
+        groups.push(Group::SourcePort, item);
+    }
+    if !port.is_empty() {
+        groups.push(Group::DestinationPort, Item::ports(false, port)?);
+    }
+    if !ranges.is_empty() {
+        groups.push(
+            Group::DestinationPort,
+            Item::port_ranges(false, ranges).map_err(|error| format!("port_range: {error}"))?,
+        );
+    }
+    Ok(())
 }
 
 fn route_options(

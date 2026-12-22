@@ -270,15 +270,12 @@ fn sign(data: &[u8], hmac: &mut HmacSha1) -> [u8; SIGNED_HEADER] {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> VerifiedStream<S> {
     fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.out_at < self.out.len() {
-            let written = ready!(Pin::new(&mut self.io).poll_write(cx, &self.out[self.out_at..]))?;
-            if written == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.out_at += written;
-        }
-        self.out.clear();
-        self.out_at = 0;
+        ready!(ours_api::stream::poll_drain(
+            &mut self.io,
+            cx,
+            &mut self.out,
+            &mut self.out_at
+        ))?;
         Poll::Ready(Ok(()))
     }
 

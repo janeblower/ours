@@ -40,6 +40,8 @@ exception: it needs no contract, only the binary uses it.
 - `h2` — the HTTP/2 tunnel of the HTTP-based transports: `transport-http`, `transport-grpc`,
   `transport-xhttp`;
 - `decoy` — the answer to a foreign connection: `trojan`, `vless`, `anytls`, `mtproto`;
+- `cool` — mux.cool frames with a `Destination`: `mux` (the Xray client), `vless` (XUDP),
+  `shadowsocks` (`v2ray-plugin`);
 - `users` — the user lists of inbounds with users.
 
 Plus `app/ui` — the Admin API and the dashboard: [ui](ui.md). It is not in `crates/` but in `app/`, because

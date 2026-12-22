@@ -13,6 +13,7 @@ autotests = false
 
 [dependencies]
 ours-wire = { workspace = true, features = ["addr"] }
+ours-proto = { workspace = true, optional = true }
 ours-config.workspace = true
 ours-runtime.workspace = true
 ours-codec.workspace = true
@@ -50,6 +51,7 @@ ours-mod-direct.workspace = true
 ours-mod-router = { workspace = true, features = ["rule-metadata"] }
 ours-sniff = { workspace = true, features = ["all"] }
 ours-mod-tls.workspace = true
+ours-mod-transport.workspace = true
 ours-mod-transport-ws.workspace = true
 ours-tls-options.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
@@ -60,7 +62,7 @@ workspace = true
 [features]
 default = ["mux", "v2ray-plugin"]
 mux = ["ours-wire/sing-mux"]
-v2ray-plugin = ["dep:ours-tls-options", "ours-mod-tls/implementation", "dep:ours-transport-api", "ours-wire/cool"]
+v2ray-plugin = ["dep:ours-tls-options", "ours-mod-tls/implementation", "dep:ours-transport-api", "ours-wire/cool", "dep:ours-proto", "ours-proto/cool"]
 
 [[test]]
 name = "integration"

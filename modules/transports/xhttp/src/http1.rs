@@ -392,15 +392,12 @@ impl Body {
             }
             self.owned = None;
         }
-        while self.out_at < self.out.len() {
-            let n = ready!(Pin::new(&mut self.io).poll_write(cx, &self.out[self.out_at..]))?;
-            if n == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.out_at += n;
-        }
-        self.out.clear();
-        self.out_at = 0;
+        ready!(ours_api::stream::poll_drain(
+            &mut self.io,
+            cx,
+            &mut self.out,
+            &mut self.out_at
+        ))?;
         Poll::Ready(Ok(()))
     }
 }

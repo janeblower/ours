@@ -19,7 +19,9 @@ The shared contract types through which components work with connections and wit
   TLS uses `Spliced` to offer kTLS splice sides, TLS record I/O and a way to put back sniffed bytes.
 - `PacketConn` — a packet stream: `poll_recv` → `(Buf, Destination)`, `poll_send_ready`, `send`,
   `poll_flush`, `enable_batching`. Wrappers: `Prefixed` (data read by the sniffer, in front of the
-  stream), `Queued` (packets taken by the sniffer).
+  stream), `Queued` (packets taken by the sniffer). `Framed` — packets over a byte stream in the
+  layout of a `PacketCodec` (sing-mux, Trojan, UoT), with one queue and its limits; `poll_drain`
+  — what a writer queued, written out.
 - `ours_net_sys::batch` — UDP socket batching (`Receiver`, `Sender`), shared by direct, transparent
   NAT and framed UDP transports.
 - `Destination` in the address layouts of `ours-wire`: `read`, `write`, `written_len` (and

@@ -2,6 +2,8 @@
 
 #[cfg(feature = "carrier")]
 pub mod carrier;
+#[cfg(feature = "cool")]
+pub mod cool;
 #[cfg(feature = "decoy")]
 pub mod decoy;
 #[cfg(feature = "fallback")]

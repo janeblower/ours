@@ -170,6 +170,12 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   being installed, and writes a new configuration readable by root only.
 - The files of `examples/` are named for what they hold.
 
+### Removed
+
+- The deprecated `session_per_shard` and `share_session` of the `http` and `grpc` transports:
+  a configuration with them no longer loads; `session_mode: per_shard` and
+  `session_mode: shared` say the same.
+
 ### Fixed
 
 - `ours` ends quietly instead of panicking when the reader of its output leaves early

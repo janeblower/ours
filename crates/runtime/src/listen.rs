@@ -94,6 +94,15 @@ impl Binding {
         )
     }
 
+    /// [`Binding::tcp`] of the inbound `name`, which the first shard logs as started.
+    pub fn tcp_server(&mut self, name: &str) -> io::Result<TcpListener> {
+        let listener = self.tcp()?;
+        if self.first {
+            tracing::info!("{name}: tcp server started at {}", listener.local_addr()?);
+        }
+        Ok(listener)
+    }
+
     pub fn udp(&mut self) -> io::Result<UdpSocket> {
         self.socket(
             false,

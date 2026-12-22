@@ -959,17 +959,7 @@ fn strip_padding(response: &mut Message) {
         .iter_mut()
         .filter(|record| record.rtype == TYPE_OPT)
     {
-        let options: Vec<(u16, Vec<u8>)> = record
-            .options()
-            .into_iter()
-            .filter(|(code, _)| *code != OPTION_PADDING)
-            .map(|(code, data)| (code, data.to_vec()))
-            .collect();
-        let borrowed: Vec<(u16, &[u8])> = options
-            .iter()
-            .map(|(code, data)| (*code, &data[..]))
-            .collect();
-        record.set_options(&borrowed);
+        record.retain_options(|code| code != OPTION_PADDING);
     }
 }
 
@@ -1013,17 +1003,7 @@ pub fn remove_client_subnet(message: &Message) -> Message {
         .iter_mut()
         .filter(|record| record.rtype == TYPE_OPT)
     {
-        let options: Vec<(u16, Vec<u8>)> = opt
-            .options()
-            .into_iter()
-            .filter(|(code, _)| *code != OPTION_CLIENT_SUBNET)
-            .map(|(code, data)| (code, data.to_vec()))
-            .collect();
-        let borrowed: Vec<(u16, &[u8])> = options
-            .iter()
-            .map(|(code, data)| (*code, &data[..]))
-            .collect();
-        opt.set_options(&borrowed);
+        opt.retain_options(|code| code != OPTION_CLIENT_SUBNET);
     }
     message
 }

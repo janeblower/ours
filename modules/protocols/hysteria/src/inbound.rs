@@ -295,12 +295,10 @@ impl Session {
             // The reference answers once the outbound connected, with its error if it did not.
             // Routing owns the stream by then, so the answer is given now; a failure ends it.
             send.write_all(&protocol::response(true, 0, "")).await?;
-            match user.is_empty() {
-                true => info!("inbound/{TYPE}[{tag}]: inbound connection to {destination}"),
-                false => {
-                    info!("inbound/{TYPE}[{tag}]: [{user}] inbound connection to {destination}")
-                }
-            }
+            info!(
+                "inbound/{TYPE}[{tag}]: {}inbound connection to {destination}",
+                ours_quic::user_label(user)
+            );
             self.dispatcher.route_stream(
                 ours_quic::stream(BiStream::new(send, receive, Vec::new())),
                 self.metadata(user, Network::Tcp, destination),
@@ -319,12 +317,10 @@ impl Session {
             send,
             receive,
         );
-        match user.is_empty() {
-            true => info!("inbound/{TYPE}[{tag}]: inbound packet connection to {destination}"),
-            false => {
-                info!("inbound/{TYPE}[{tag}]: [{user}] inbound packet connection to {destination}")
-            }
-        }
+        info!(
+            "inbound/{TYPE}[{tag}]: {}inbound packet connection to {destination}",
+            ours_quic::user_label(user)
+        );
         self.dispatcher.route_packet(
             Box::new(flow),
             self.metadata(user, Network::Udp, destination),

@@ -1,11 +1,12 @@
 //! Owned TCP/UDP zerocopy writes. The completion collector, not the sending task, owns buffers
 //! until Linux releases them. Shared UDP sockets share one ID sequence via SO_COOKIE.
-use crate::cmsg;
 use crate::lock;
+use ours_sys::cmsg;
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::{self, IoSlice},
     net::SocketAddr,
+    ops::Range,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     sync::{
         Arc, Mutex, OnceLock, Weak,
@@ -34,17 +35,29 @@ pub trait Owned: Send + Sync + 'static {
     /// Fills `out` with the data to send, in order; how many slices it filled.
     fn slices<'a>(&'a self, out: &mut [IoSlice<'a>]) -> usize;
 }
-/// A shared buffer from `offset` on.
-struct Tail<B>(Arc<B>, usize);
-impl<B: AsRef<[u8]> + Send + Sync + 'static> Owned for Tail<B> {
+/// A whole shared buffer.
+impl<B: AsRef<[u8]> + Send + Sync + 'static> Owned for Arc<B> {
     fn slices<'a>(&'a self, out: &mut [IoSlice<'a>]) -> usize {
-        match (out.first_mut(), (*self.0).as_ref().get(self.1..)) {
-            (Some(slot), Some(bytes)) => {
-                *slot = IoSlice::new(bytes);
+        match out.first_mut() {
+            Some(slot) => {
+                *slot = IoSlice::new((**self).as_ref());
                 1
             }
-            _ => 0,
+            None => 0,
         }
+    }
+}
+/// Ranges of a shared buffer, in order.
+pub struct Ranges<B>(pub Arc<B>, pub Vec<Range<usize>>);
+impl<B: AsRef<[u8]> + Send + Sync + 'static> Owned for Ranges<B> {
+    fn slices<'a>(&'a self, out: &mut [IoSlice<'a>]) -> usize {
+        let bytes = (*self.0).as_ref();
+        let mut count = 0;
+        for (slot, range) in out.iter_mut().zip(&self.1) {
+            *slot = IoSlice::new(&bytes[range.clone()]);
+            count += 1;
+        }
+        count
     }
 }
 struct Reservation(usize);
@@ -443,32 +456,18 @@ pub fn stats(cookie: u64) -> Option<Stats> {
 }
 #[derive(Default)]
 pub struct Cache {
-    attempted: bool,
-    state: Option<Shared>,
+    /// The socket's state once probed: `Some(None)` where zerocopy was refused.
+    state: Option<Option<Shared>>,
 }
 impl Cache {
-    pub fn stats(&self) -> Stats {
-        self.state.as_ref().map_or(Stats::default(), |shared| {
-            let mut state = lock(shared);
-            state.drain();
-            Stats {
-                pending: state.pending.len(),
-                ..state.stats
-            }
-        })
-    }
     /// Probes the socket once. A known copying route stays disabled.
     pub fn prepare(&mut self, socket: &impl AsFd) -> bool {
-        if !enabled() {
-            return false;
-        }
-        if !self.attempted {
-            self.attempted = true;
-            self.state = state(socket).ok();
-        }
-        self.state
-            .as_ref()
-            .is_some_and(|state| lock(state).identity.enabled.load(Ordering::Relaxed))
+        enabled()
+            && self
+                .state
+                .get_or_insert_with(|| state(socket).ok())
+                .as_ref()
+                .is_some_and(|state| lock(state).identity.enabled.load(Ordering::Relaxed))
     }
     /// On success data belongs to completion tracking. On error ownership is restored for
     /// the ordinary copying fallback, with exactly the same datagram bytes and boundaries.
@@ -488,7 +487,7 @@ impl Cache {
         );
         match self.send_owned(
             socket,
-            Box::new(Tail(Arc::clone(&owner), 0)),
+            Box::new(Arc::clone(&owner)),
             Some(destination),
             Some(segment_size),
         ) {
@@ -499,23 +498,33 @@ impl Cache {
             }
         }
     }
-    /// The immutable owner remains pinned across partial TCP writes and task cancellation.
-    pub fn send_tcp<B: AsRef<[u8]> + Send + Sync + 'static>(
-        &mut self,
-        socket: &TcpStream,
-        owner: Arc<B>,
-        offset: usize,
-    ) -> io::Result<usize> {
-        if offset > (*owner).as_ref().len() {
-            return Err(io::Error::other("zerocopy offset exceeds owner"));
-        }
-        self.send_owned(socket, Box::new(Tail(owner, offset)), None, None)
-    }
-    /// [`Cache::send_tcp`] for data in several slices, sent as one `sendmsg`. Fails with
-    /// `Unsupported`, sending nothing, below [`MIN_WRITE`] bytes or while the socket has as many
-    /// sends in flight as it may: the caller sends the same bytes by copying then.
+    /// Sends what `owner` holds as one `sendmsg`; the owner stays pinned across partial writes
+    /// and task cancellation. Fails with `Unsupported`, sending nothing, below [`MIN_WRITE`]
+    /// bytes or while the socket has as many sends in flight as it may: the caller sends the
+    /// same bytes by copying then.
     pub fn send_tcp_owned(&mut self, socket: &TcpStream, owner: impl Owned) -> io::Result<usize> {
         self.send_owned(socket, Box::new(owner), None, None)
+    }
+    /// Sends `iov` by MSG_ZEROCOPY, leaving the kernel the same bytes in what `owner` makes,
+    /// or by `writev` where zerocopy does not take them.
+    pub fn send_or_writev<O: Owned>(
+        &mut self,
+        socket: &TcpStream,
+        iov: &[IoSlice<'_>],
+        owner: impl FnOnce() -> O,
+    ) -> io::Result<usize> {
+        let held: usize = iov.iter().map(|slice| slice.len()).sum();
+        if held >= MIN_WRITE && self.prepare(socket) {
+            match self.send_tcp_owned(socket, owner()) {
+                Err(error)
+                    if !matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                result => return result,
+            }
+        }
+        writev(socket.as_fd(), iov)
     }
     fn send_owned(
         &mut self,
@@ -532,7 +541,11 @@ impl Cache {
             return Err(io::ErrorKind::Unsupported.into());
         }
         let collector = collector()?;
-        let shared = self.state.as_ref().ok_or(io::ErrorKind::Unsupported)?;
+        let shared = self
+            .state
+            .as_ref()
+            .and_then(Option::as_ref)
+            .ok_or(io::ErrorKind::Unsupported)?;
         let mut state = lock(shared);
         state.drain();
         let limit = if state.stream && all() {
@@ -762,12 +775,12 @@ mod tests {
             eprintln!("MSG_ZEROCOPY unavailable");
             return;
         }
-        let identity = Arc::clone(&lock(first.state.as_ref().unwrap()).identity);
+        let identity = Arc::clone(&lock(first.state.clone().flatten().as_ref().unwrap()).identity);
         identity.next.store(7, Ordering::Relaxed);
         drop(first);
         let mut second = Cache::default();
         assert!(second.prepare(&stream), "the next writer was refused");
-        let taken = Arc::clone(&lock(second.state.as_ref().unwrap()).identity);
+        let taken = Arc::clone(&lock(second.state.clone().flatten().as_ref().unwrap()).identity);
         assert!(
             Arc::ptr_eq(&identity, &taken),
             "the next writer started over"

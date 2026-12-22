@@ -193,20 +193,6 @@ impl Batch {
     }
 }
 
-/// Records sealed in a buffer left with the kernel by zerocopy.
-struct Sealed(Arc<Buf>, Vec<Range<usize>>);
-
-impl zerocopy::Owned for Sealed {
-    fn slices<'a>(&'a self, out: &mut [io::IoSlice<'a>]) -> usize {
-        let mut count = 0;
-        for (slot, record) in out.iter_mut().zip(&self.1) {
-            *slot = io::IoSlice::new(&self.0[record.clone()]);
-            count += 1;
-        }
-        count
-    }
-}
-
 /// Writes of a stream right on a plain TCP socket, `tcp` of what it runs over: batches of
 /// [`zerocopy::MIN_WRITE`] bytes and more go by MSG_ZEROCOPY. Every write of the socket goes
 /// through `writable` then, since a notice spoils the socket's own write readiness.
@@ -231,25 +217,18 @@ impl<S> Zerocopy<S> {
         let (cache, batch) = (&mut self.cache, &*batch);
         self.writable.poll_tcp(cx, tcp, |fd| {
             let records = batch.unsent();
-            if let Some(owner) = &batch.shared
-                && held >= zerocopy::MIN_WRITE
-                && cache.prepare(tcp)
-            {
-                match cache.send_tcp_owned(tcp, Sealed(Arc::clone(owner), records.to_vec())) {
-                    Err(error)
-                        if !matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
-                    result => return result,
-                }
-            }
             let bytes = batch.bytes();
             let mut iov = [io::IoSlice::new(&[]); RECORDS_PER_WRITE];
             for (slice, record) in iov.iter_mut().zip(records) {
                 *slice = io::IoSlice::new(&bytes[record.clone()]);
             }
-            zerocopy::writev(fd, &iov[..records.len()])
+            let iov = &iov[..records.len()];
+            match &batch.shared {
+                Some(owner) => cache.send_or_writev(tcp, iov, || {
+                    zerocopy::Ranges(Arc::clone(owner), records.to_vec())
+                }),
+                None => zerocopy::writev(fd, iov),
+            }
         })
     }
 
@@ -280,23 +259,39 @@ impl Drop for Incoming {
     }
 }
 
+/// The header and payload length of the record at the front of `buf`, if all of it is there.
+fn whole_record(buf: &[u8]) -> io::Result<Option<([u8; HEADER], usize)>> {
+    let Some(&header) = buf.first_chunk::<HEADER>() else {
+        return Ok(None);
+    };
+    let length = usize::from(u16::from_be_bytes([header[3], header[4]]));
+    if length > MAX_CIPHERTEXT {
+        return Err(protocol("oversized record"));
+    }
+    Ok((buf.len() >= HEADER + length).then_some((header, length)))
+}
+
+/// Opens in place a record that came after the handshake: its type and plaintext length.
+fn open_after_handshake(
+    read: &mut Keys,
+    header: [u8; HEADER],
+    payload: &mut [u8],
+) -> io::Result<(u8, usize)> {
+    if header[0] != APPLICATION_DATA {
+        return Err(protocol("unexpected record after the handshake"));
+    }
+    read.open(&header, payload)
+        .map_err(|_| protocol("bad record MAC"))
+}
+
 impl Incoming {
     /// The next whole record: its header and where its payload lies in the buffer. An error for
     /// a record longer than any TLS 1.3 peer may send.
     pub fn take_record(&mut self) -> Result<Option<Record>, ()> {
-        if self.end - self.start < HEADER {
+        let Some((header, length)) = whole_record(&self.buf[self.start..self.end]).map_err(drop)?
+        else {
             return Ok(None);
-        }
-        let header: [u8; HEADER] = self.buf[self.start..self.start + HEADER]
-            .try_into()
-            .expect("header");
-        let length = usize::from(u16::from_be_bytes([header[3], header[4]]));
-        if length > MAX_CIPHERTEXT {
-            return Err(());
-        }
-        if self.end - self.start < HEADER + length {
-            return Ok(None);
-        }
+        };
         let payload = self.start + HEADER..self.start + HEADER + length;
         self.start = payload.end;
         Ok(Some((header, payload)))
@@ -751,14 +746,9 @@ impl<S> TlsStream<S> {
         else {
             return Ok(false);
         };
-        if header[0] != APPLICATION_DATA {
-            return Err(protocol("unexpected record after the handshake"));
-        }
         let start = range.start;
-        let (kind, length) = self
-            .read
-            .open(&header, self.incoming.payload(range))
-            .map_err(|_| protocol("bad record MAC"))?;
+        let (kind, length) =
+            open_after_handshake(&mut self.read, header, self.incoming.payload(range))?;
         if kind == APPLICATION_DATA {
             self.data_allowed()?;
             self.plain = start..start + length;
@@ -1051,7 +1041,12 @@ impl<S: AsyncWrite + Unpin> TlsStream<S> {
             let len = (amount - index * max).min(max);
             let (at, address) = pieces.longest(len);
             let start = self.batch.place(index, max, at, address);
-            pieces.copy(&mut self.batch.slots()[start + HEADER..start + HEADER + len]);
+            let slot = &mut self.batch.slots()[start + HEADER..start + HEADER + len];
+            let mut at = 0;
+            pieces.take(len, |piece| {
+                slot[at..at + piece.len()].copy_from_slice(piece);
+                at += piece.len();
+            });
             let length =
                 self.write
                     .seal_in_place(APPLICATION_DATA, &mut self.batch.slots()[start..], len);
@@ -1074,7 +1069,7 @@ impl<S: AsyncWrite + Unpin> TlsStream<S> {
             let len = (amount - taken).min(self.max_plaintext);
             self.write
                 .seal_with(APPLICATION_DATA, len, 0, &mut self.outgoing, |out| {
-                    pieces.extend(out, len)
+                    pieces.take(len, |piece| out.extend_from_slice(piece))
                 });
             taken += len;
         }
@@ -1113,30 +1108,16 @@ impl<'a> Pieces<'a> {
         (best.1, best.2)
     }
 
-    /// Appends the next `len` bytes to `out`.
-    fn extend(&mut self, out: &mut Vec<u8>, mut len: usize) {
+    /// Hands the next `len` bytes to `sink`, a piece at a time.
+    fn take(&mut self, mut len: usize, mut sink: impl FnMut(&[u8])) {
         while len > 0 {
             while self.current.is_empty() {
                 self.current = self.slices.next().expect("slices hold the amount");
             }
             let n = len.min(self.current.len());
-            out.extend_from_slice(&self.current[..n]);
+            sink(&self.current[..n]);
             self.current = &self.current[n..];
             len -= n;
-        }
-    }
-
-    /// Fills `out` with the next bytes.
-    fn copy(&mut self, out: &mut [u8]) {
-        let mut at = 0;
-        while at < out.len() {
-            while self.current.is_empty() {
-                self.current = self.slices.next().expect("slices hold the amount");
-            }
-            let n = (out.len() - at).min(self.current.len());
-            out[at..at + n].copy_from_slice(&self.current[..n]);
-            self.current = &self.current[n..];
-            at += n;
         }
     }
 }
@@ -1341,23 +1322,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
         let mut eof = false;
         let mut pending = false;
         loop {
-            while filled - at >= HEADER && !self.read_closed {
-                let header: [u8; HEADER] = buf[at..at + HEADER].try_into().expect("header");
-                let length = usize::from(u16::from_be_bytes([header[3], header[4]]));
-                if length > MAX_CIPHERTEXT {
-                    return Poll::Ready(Err(protocol("oversized record")));
-                }
-                if filled - at < HEADER + length {
-                    break;
-                }
-                if header[0] != APPLICATION_DATA {
-                    return Poll::Ready(Err(protocol("unexpected record after the handshake")));
-                }
+            while !self.read_closed
+                && let Some((header, length)) = whole_record(&buf[at..filled])?
+            {
                 let payload = at + HEADER..at + HEADER + length;
-                let (kind, plain) = self
-                    .read
-                    .open(&header, &mut buf[payload.clone()])
-                    .map_err(|_| protocol("bad record MAC"))?;
+                let (kind, plain) =
+                    open_after_handshake(&mut self.read, header, &mut buf[payload.clone()])?;
                 if kind == APPLICATION_DATA {
                     self.data_allowed()?;
                     if plain > 0 {
@@ -1712,6 +1682,50 @@ mod tests {
         assert_eq!(got.len(), expected.len());
         assert!(got == expected, "plaintext differs");
         drop(writer.await.unwrap());
+    }
+
+    /// Both read paths refuse the same records with the same words.
+    #[tokio::test]
+    async fn malformed_records_are_refused_alike_by_both_reads() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let suite = SUITES[0];
+        let mut keys = Keys::new(suite, vec![1; suite.hash.len()]);
+        let mut tampered = Vec::new();
+        keys.seal(APPLICATION_DATA, b"data", &mut tampered);
+        *tampered.last_mut().unwrap() ^= 1;
+        let mut oversized = vec![APPLICATION_DATA, 3, 3];
+        oversized.extend_from_slice(&(MAX_CIPHERTEXT as u16 + 1).to_be_bytes());
+        let cases = [
+            ("oversized record", oversized),
+            (
+                "unexpected record after the handshake",
+                vec![HANDSHAKE, 3, 3, 0, 1, 0],
+            ),
+            ("bad record MAC", tampered),
+        ];
+        for (want, wire) in cases {
+            for ranges in [false, true] {
+                let (io, mut peer) = tokio::io::duplex(1 << 20);
+                peer.write_all(&wire).await.unwrap();
+                let mut stream =
+                    TlsStream::new(io, Incoming::default(), done(false, MAX_PLAINTEXT));
+                let mut buf = vec![0u8; 2 * (HEADER + MAX_CIPHERTEXT)];
+                let error = if ranges {
+                    std::future::poll_fn(|cx| {
+                        stream.poll_read_ranges(cx, &mut buf, &mut Vec::new())
+                    })
+                    .await
+                    .unwrap_err()
+                } else {
+                    stream.read(&mut buf).await.unwrap_err()
+                };
+                assert_eq!(
+                    error.to_string(),
+                    format!("tls: {want}"),
+                    "ranges: {ranges}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

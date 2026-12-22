@@ -463,27 +463,21 @@ pub fn response_head(
     plan: &ResponsePlan,
     keep_alive: bool,
 ) -> Vec<u8> {
-    let mut text = format!(
-        "HTTP/{}.{} {:03} {}\r\n",
-        request.major,
-        request.minor,
-        head.status,
-        status_text(head.status, &head.reason)
-    );
+    let mut framing = String::new();
     if plan.close {
-        text.push_str("Connection: close\r\n");
+        framing.push_str("Connection: close\r\n");
     }
     if let Some(length) = plan.content_length {
         if length > 0
             || !matches!(request.method.as_str(), "GET" | "HEAD")
             || body_allowed(head.status)
         {
-            text.push_str("Content-Length: ");
-            text.push_str(length.format_into(&mut std::fmt::NumBuffer::new()));
-            text.push_str("\r\n");
+            framing.push_str("Content-Length: ");
+            framing.push_str(length.format_into(&mut std::fmt::NumBuffer::new()));
+            framing.push_str("\r\n");
         }
     } else if plan.chunked {
-        text.push_str("Transfer-Encoding: chunked\r\n");
+        framing.push_str("Transfer-Encoding: chunked\r\n");
     }
     let mut headers = head.headers.clone();
     remove_hop_by_hop(&mut headers);
@@ -491,39 +485,31 @@ pub fn response_head(
         headers.push(("Connection".to_string(), "keep-alive".to_string()));
         headers.push(("Proxy-Connection".to_string(), "keep-alive".to_string()));
     }
-    write_headers(
-        &mut text,
-        &headers,
-        &["Content-Length", "Transfer-Encoding", "Trailer"],
-    );
-    text.push_str("\r\n");
-    text.into_bytes()
+    status_head(request, head, &framing, &headers)
 }
 
 /// An interim (1xx) response, as `writeInterimResponse` writes it.
 pub fn interim_head(request: &Request, head: &ResponseHead) -> Vec<u8> {
-    let mut text = format!(
-        "HTTP/{}.{} {:03} {}\r\n",
-        request.major,
-        request.minor,
-        head.status,
-        status_text(head.status, &head.reason)
-    );
     let mut headers = head.headers.clone();
     remove_hop_by_hop(&mut headers);
-    write_headers(
-        &mut text,
-        &headers,
-        &["Content-Length", "Transfer-Encoding", "Trailer"],
-    );
-    text.push_str("\r\n");
-    text.into_bytes()
+    status_head(request, head, "", &headers)
 }
 
 /// The final head of a switching-protocols response, kept as the upstream sent it.
 pub fn upgrade_head(request: &Request, head: &ResponseHead) -> Vec<u8> {
+    status_head(request, head, "", &head.headers)
+}
+
+/// The status line of `head` in the client's version, `framing` and `headers` but those that
+/// frame the body.
+fn status_head(
+    request: &Request,
+    head: &ResponseHead,
+    framing: &str,
+    headers: &[(String, String)],
+) -> Vec<u8> {
     let mut text = format!(
-        "HTTP/{}.{} {:03} {}\r\n",
+        "HTTP/{}.{} {:03} {}\r\n{framing}",
         request.major,
         request.minor,
         head.status,
@@ -531,7 +517,7 @@ pub fn upgrade_head(request: &Request, head: &ResponseHead) -> Vec<u8> {
     );
     write_headers(
         &mut text,
-        &head.headers,
+        headers,
         &["Content-Length", "Transfer-Encoding", "Trailer"],
     );
     text.push_str("\r\n");

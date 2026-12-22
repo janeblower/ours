@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
 use ours_api::Destination;
+use ours_proto::cool::frame_header;
 use ours_wire::cool::{
     self, NETWORK_TCP, OPTION_DATA, OPTION_ERROR, STATUS_END, STATUS_KEEP, STATUS_KEEP_ALIVE,
     STATUS_NEW,
@@ -17,26 +18,6 @@ pub(super) const DESTINATION: &str = cool::DESTINATION;
 
 /// Data a frame carries at most; Xray writes buffers of 8 KiB, any length up to 64 KiB reads.
 const MAX_DATA: usize = 16 * 1024;
-
-/// A frame's header, as its sender writes it: `open` names the network and address of a new
-/// session.
-fn frame_header(
-    out: &mut Vec<u8>,
-    session: u16,
-    status: u8,
-    option: u8,
-    open: Option<(u8, &Destination)>,
-) -> io::Result<()> {
-    let open = open.map(|(network, destination)| (network, destination.address()));
-    cool::put_header(
-        out,
-        session,
-        status,
-        option,
-        open.as_ref().map(|(network, address)| (*network, address)),
-    )
-    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "mux: domain too long"))
-}
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
@@ -187,16 +168,12 @@ impl<S: AsyncRead + Unpin> AsyncRead for Single<S> {
 
 impl<S: AsyncWrite + Unpin> Single<S> {
     fn poll_out(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.out_at < self.out.len() {
-            let written =
-                ready!(Pin::new(&mut self.inner).poll_write(cx, &self.out[self.out_at..]))?;
-            if written == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.out_at += written;
-        }
-        self.out.clear();
-        self.out_at = 0;
+        ready!(ours_api::stream::poll_drain(
+            &mut self.inner,
+            cx,
+            &mut self.out,
+            &mut self.out_at
+        ))?;
         Poll::Ready(Ok(()))
     }
 }

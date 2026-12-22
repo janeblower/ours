@@ -15,6 +15,17 @@ pub struct ServerOptions {
 }
 
 impl ServerOptions {
+    /// [`ServerOptions::destination`] of a block that names both the server and its port.
+    pub fn required(&self) -> Result<Destination, String> {
+        if self.server.is_empty() {
+            return Err("server is required".to_string());
+        }
+        if self.server_port == 0 {
+            return Err("server_port is required".to_string());
+        }
+        Ok(self.destination())
+    }
+
     /// Where the server is: an address spelled in `server` is that address, anything else a
     /// domain.
     pub fn destination(&self) -> Destination {

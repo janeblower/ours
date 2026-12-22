@@ -73,10 +73,6 @@ pub struct Config {
     /// An extension to the sing-box schema: how the client spreads streams over HTTP/2
     /// sessions; see [`SessionMode`].
     pub session_mode: String,
-    /// Deprecated: `session_mode: per_shard`.
-    pub session_per_shard: bool,
-    /// Deprecated: `session_mode: shared`.
-    pub share_session: bool,
     pub trusted_proxies: ours_codec::types::Listable<ours_codec::types::Prefixable>,
 }
 
@@ -98,43 +94,14 @@ pub enum SessionMode {
 }
 
 impl SessionMode {
-    /// The mode `session_mode` names, or the one its deprecated flags stand for.
-    pub fn resolve(
-        mode: &str,
-        session_per_shard: bool,
-        share_session: bool,
-    ) -> Result<Self, String> {
-        let named = match mode {
-            "" => None,
-            "per_shard" => Some(Self::PerShard),
-            "shared" => Some(Self::Shared),
-            "per_stream" => Some(Self::PerStream),
-            other => return Err(format!("unknown session_mode: {other}")),
-        };
-        let legacy = match (session_per_shard, share_session) {
-            (true, true) => {
-                return Err(
-                    "session_per_shard and share_session conflict, use session_mode".into(),
-                );
-            }
-            (true, false) => Some(Self::PerShard),
-            (false, true) => Some(Self::Shared),
-            (false, false) => None,
-        };
-        if let Some(legacy) = legacy {
-            if named.is_some_and(|named| named != legacy) {
-                return Err(
-                    "session_mode conflicts with session_per_shard or share_session".into(),
-                );
-            }
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| {
-                tracing::warn!(
-                    "session_per_shard and share_session are deprecated, use session_mode"
-                )
-            });
+    /// The mode `session_mode` names.
+    pub fn resolve(mode: &str) -> Result<Self, String> {
+        match mode {
+            "" | "per_shard" => Ok(Self::PerShard),
+            "shared" => Ok(Self::Shared),
+            "per_stream" => Ok(Self::PerStream),
+            other => Err(format!("unknown session_mode: {other}")),
         }
-        Ok(named.or(legacy).unwrap_or_default())
     }
 }
 
@@ -147,10 +114,6 @@ pub struct GrpcConfig {
     pub permit_without_stream: bool,
     /// An extension to the sing-box schema, as for the HTTP transport.
     pub session_mode: String,
-    /// Deprecated: `session_mode: per_shard`.
-    pub session_per_shard: bool,
-    /// Deprecated: `session_mode: shared`.
-    pub share_session: bool,
     pub trusted_proxies: ours_codec::types::Listable<ours_codec::types::Prefixable>,
 }
 
@@ -163,8 +126,6 @@ impl Options {
             idle_timeout: options.idle_timeout,
             ping_timeout: options.ping_timeout,
             session_mode: options.session_mode.clone(),
-            session_per_shard: options.session_per_shard,
-            share_session: options.share_session,
             trusted_proxies: options.trusted_proxies.clone(),
             ..Default::default()
         };
@@ -223,11 +184,7 @@ impl Options {
         Ok(Self {
             grpc: false,
             permit_without_stream: true,
-            session_mode: SessionMode::resolve(
-                &options.session_mode,
-                options.session_per_shard,
-                options.share_session,
-            )?,
+            session_mode: SessionMode::resolve(&options.session_mode)?,
             idle,
             ping,
             hosts: options.host.0.clone(),

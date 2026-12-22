@@ -81,12 +81,7 @@ pub fn build(
     let tls_block = blocks.get::<ours_tls_options::OutboundTLSOptions>("tls");
     let tls_options = tls_block.ok_or("a `tls` block is required")?;
     let server = &options.server;
-    if server.server.is_empty() {
-        return Err("server is required".to_string());
-    }
-    if server.server_port == 0 {
-        return Err("server_port is required".to_string());
-    }
+    let destination = server.required()?;
     let uuid = protocol::parse_uuid(&options.uuid)?;
     if options.udp_over_stream && !options.udp_relay_mode.is_empty() {
         return Err("udp_over_stream is conflict with udp_relay_mode".to_string());
@@ -97,14 +92,12 @@ pub fn build(
         (false, "quic") => Relay::Quic,
         (false, other) => return Err(format!("unknown udp relay mode: {other}")),
     };
-    let destination = server.destination();
     let quic = ours_quic::tls::Factory::of(cx.services)?;
     // Go's hello sends no early data; rustls' can.
     let tls = match options.zero_rtt_handshake {
         true => quic.client_early(tls_options, &server.server, &[])?,
         false => quic.client(tls_options, &server.server, &[])?,
     };
-    let networks = options.network.build();
     Ok(Arc::new(TUICOutbound {
         tag: tag.to_string(),
         dialer: cx.dialer(tag, blocks)?,
@@ -121,8 +114,8 @@ pub fn build(
         relay,
         zero_rtt: options.zero_rtt_handshake,
         heartbeat: options.heartbeat.positive().unwrap_or(HEARTBEAT),
-        tcp: networks.contains(&"tcp"),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp"),
+        udp: options.network.supports("udp"),
         sessions: Pool::per_thread(HANDSHAKE_TIMEOUT),
     }))
 }
@@ -295,7 +288,7 @@ impl Outbound for TUICOutbound {
                     &uot::request(&metadata.destination)?,
                 )
                 .await?;
-                return Ok(Box::new(uot::PacketStream::new(stream)) as Box<dyn PacketConn>);
+                return Ok(Box::new(uot::client(stream)) as Box<dyn PacketConn>);
             }
             let (session, _) = self.sessions.get(self.connect(metadata)).await?;
             let flow = session.next_flow.fetch_add(1, Ordering::Relaxed);

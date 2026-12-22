@@ -84,7 +84,12 @@ pub fn build(
 ) -> Result<Arc<dyn Outbound>, String> {
     let tls_block = blocks.get::<ours_tls_options::OutboundTLSOptions>("tls");
     let tls_options = tls_block.ok_or("a `tls` block is required")?;
-    if options.realm.is_some() {
+    if options
+        .realm
+        .0
+        .as_ref()
+        .is_some_and(|realm| realm.value != ours_json::Value::Null)
+    {
         return Err("realm: not implemented".to_string());
     }
     let server = &options.server;
@@ -132,7 +137,6 @@ pub fn build(
             (Tls::Chrome { ipv4, ipv6 }, tls.server_name().to_string())
         }
     };
-    let networks = options.network.build();
     let duration = |value: &ours_codec::types::Duration| {
         u64::try_from(value.as_nanos())
             .map(Duration::from_nanos)
@@ -151,8 +155,8 @@ pub fn build(
         password: options.password.clone(),
         send_bps: crate::bps("up_mbps", options.up_mbps)?,
         receive_bps: crate::bps("down_mbps", options.down_mbps)?,
-        tcp: networks.contains(&"tcp"),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp"),
+        udp: options.network.supports("udp"),
         sessions: Pool::per_thread(HANDSHAKE_TIMEOUT),
     }))
 }

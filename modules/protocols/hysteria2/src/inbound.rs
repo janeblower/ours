@@ -62,7 +62,12 @@ pub fn build(
     services: &ours_api::Services,
 ) -> Result<Arc<dyn Inbound>, String> {
     let listen = Listen::new(&options.listen, services)?;
-    if options.realm.is_some() {
+    if options
+        .realm
+        .0
+        .as_ref()
+        .is_some_and(|realm| realm.value != ours_json::Value::Null)
+    {
         return Err("realm: not implemented".to_string());
     }
     let tls_block = blocks.get::<ours_tls_options::InboundTLSOptions>("tls");
@@ -351,16 +356,11 @@ async fn stream(
     // The reference answers once the outbound connected, with its error if it did not.
     // Routing owns the stream by then, so the answer is given now; a failure ends the stream.
     send.write_all(&protocol::tcp_response(true, "")).await?;
-    match user.is_empty() {
-        true => info!(
-            "inbound/{TYPE}[{}]: inbound connection to {destination}",
-            settings.tag
-        ),
-        false => info!(
-            "inbound/{TYPE}[{}]: [{user}] inbound connection to {destination}",
-            settings.tag
-        ),
-    }
+    info!(
+        "inbound/{TYPE}[{}]: {}inbound connection to {destination}",
+        settings.tag,
+        ours_quic::user_label(&user)
+    );
     dispatcher.route_stream(
         ours_quic::stream(BiStream::new(send, receive, Vec::new())),
         metadata(settings, &user, Network::Tcp, source, destination),
@@ -406,16 +406,11 @@ async fn datagrams(
         };
         let flow = Flow::<Codec>::new(connection.clone(), flows.clone(), message.session, false);
         let _ = flows.deliver(message);
-        match user.is_empty() {
-            true => info!(
-                "inbound/{TYPE}[{}]: inbound packet connection to {destination}",
-                settings.tag
-            ),
-            false => info!(
-                "inbound/{TYPE}[{}]: [{user}] inbound packet connection to {destination}",
-                settings.tag
-            ),
-        }
+        info!(
+            "inbound/{TYPE}[{}]: {}inbound packet connection to {destination}",
+            settings.tag,
+            ours_quic::user_label(&user)
+        );
         dispatcher.route_packet(
             Box::new(flow),
             metadata(&settings, &user, Network::Udp, source, destination),

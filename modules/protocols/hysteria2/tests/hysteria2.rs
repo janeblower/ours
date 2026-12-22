@@ -10,81 +10,22 @@ use std::time::Duration;
 
 use std::sync::LazyLock;
 
-use ours_api::{Metadata, Network, Stream, unavailable};
-use ours_api::{Module, Provide};
+use ours_api::Module;
+use ours_api::{Metadata, Network, Stream};
 use ours_kernel::{Instance, Modules, Runtime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-fn registry_inbound(
-    tag: &str,
-    blocks: &ours_api::config::Blocks,
-    services: &ours_api::Services,
-) -> Result<Arc<dyn ours_api::Inbound>, String> {
-    match blocks.kind().unwrap_or_default() {
-        "hysteria2" => ours_mod_hysteria2::build_inbound(tag, blocks.protocol()?, blocks, services),
-        other => Err(unavailable("inbound", other, &["hysteria2"])),
-    }
-}
-const REGISTRY_OUTBOUND: ours_api::module::OutboundFactory =
-    |tag, blocks, cx| match blocks.kind().unwrap_or_default() {
-        "direct" => ours_mod_direct::build(
-            tag,
-            blocks.protocol()?,
-            cx.default_mark,
-            cx.dns,
-            &ours_mod_dial::Factory,
-        ),
-        "hysteria2" => ours_mod_hysteria2::build_outbound(tag, blocks.protocol()?, blocks, cx),
-        other => Err(unavailable("outbound", other, &["direct", "hysteria2"])),
-    };
 static REGISTRY_LIST: &[Module] = &[
     ours_mod_dispatch::MODULE,
     ours_mod_dial::MODULE,
     ours_mod_tls::MODULE,
     ours_mod_cache::MODULE,
     ours_mod_router::MODULE,
-    Module {
-        name: "test",
-        requires: &[],
-        provides: &[
-            Provide::Inbound {
-                key: "hysteria2",
-                decode: ours_mod_hysteria2::decode_inbound,
-                build: |tag, blocks, cx| registry_inbound(tag, blocks, cx.services),
-            },
-            Provide::Blocks {
-                section: "inbounds",
-                key: "hysteria2",
-                blocks: &["tls"],
-            },
-            Provide::Blocks {
-                section: "outbounds",
-                key: "hysteria2",
-                blocks: &["tls"],
-            },
-            Provide::Outbound {
-                key: "direct",
-                decode: ours_config::dialer::<ours_config::options::DirectOutboundOptions>,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Outbound {
-                key: "hysteria2",
-                decode: ours_mod_hysteria2::decode_outbound,
-                build: REGISTRY_OUTBOUND,
-            },
-            Provide::Dns(dns),
-            ours_api::Provide::Section {
-                key: "dns",
-                kind: None,
-                decode: ours_mod_dns::syntax::section,
-            },
-            ours_api::Provide::Source {
-                section: "dns",
-                expand: ours_mod_dns::syntax::listeners,
-            },
-        ],
-    },
+    ours_mod_dns::MODULE,
+    ours_mod_direct::OUTBOUND,
+    ours_mod_hysteria2::INBOUND,
+    ours_mod_hysteria2::OUTBOUND,
 ];
 static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST).unwrap());
 
@@ -92,25 +33,6 @@ static REGISTRY: LazyLock<Modules> = LazyLock::new(|| Modules::new(REGISTRY_LIST
 /// with the decoders of the test's modules.
 fn native(json: &str) -> ours_api::config::Config {
     ours_testkit::config(json, &REGISTRY.decoders())
-}
-
-fn dns(
-    sections: &ours_api::config::Blocks,
-    outbounds: &ours_api::Outbounds<'_>,
-    rule_sets: &std::collections::HashMap<String, Arc<dyn ours_api::RuleSet>>,
-    previous: Option<&Arc<dyn ours_api::Dns>>,
-    plan: &ours_api::Plan,
-    context: &ours_api::DnsContext,
-) -> Result<Arc<dyn ours_api::Dns>, String> {
-    ours_mod_dns::module::build_with_sections(
-        sections,
-        outbounds,
-        rule_sets,
-        previous,
-        plan,
-        ours_mod_router::compile_dns,
-        context,
-    )
 }
 
 fn text(name: &str) -> String {
@@ -299,6 +221,9 @@ fn the_client_takes_disable_chrome_parrot_and_refuses_an_unknown_bbr_profile() {
     client(r#""disable_chrome_parrot": true,"#).unwrap();
     let error = client(r#""bbr_profile": "fast","#).unwrap_err();
     assert!(error.contains("unsupported BBR profile: fast"), "{error}");
+    client(r#""realm": null,"#).unwrap();
+    let error = client(r#""realm": {"server_url": "https://example.com"},"#).unwrap_err();
+    assert!(error.contains("realm: not implemented"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -341,7 +266,10 @@ async fn udp_gets_through() {
         services: &services_for(&certificates),
         host: None,
     };
-    let outbound = REGISTRY_OUTBOUND("proxy", &options.outbounds[0].1, &cx).unwrap();
+    let blocks = &options.outbounds[0].1;
+    let outbound =
+        ours_mod_hysteria2::build_outbound("proxy", blocks.protocol().unwrap(), blocks, &cx)
+            .unwrap();
     let metadata = Metadata::new(
         "test".into(),
         "test",

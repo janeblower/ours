@@ -12,8 +12,9 @@ addresses.
   stream to this address asks for.
 - `request(destination)` — the v2 request the client writes after connecting to the magic
   address: packets carry their own addresses, `destination` is the first of them.
-- `PacketStream::new(stream)` — the client side; `PacketStream::server(stream, version)` —
-  the server side; `first_destination` — the address of the first packet.
+- `client(stream)` — the client side; `server(stream, version)` — the server side. Both give a
+  `PacketStream`, the `ours_api::stream::Framed` of its `Codec`; `first_destination` — the address
+  of the first packet.
 
 ## Who uses it
 

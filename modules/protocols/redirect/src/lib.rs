@@ -18,7 +18,7 @@ use ours_config::options::ListenOptions;
 use ours_net_sys::SocketOptions;
 use ours_runtime::listen::{self, Binding, Tasks};
 use tokio::net::TcpListener;
-use tracing::{error, info};
+use tracing::error;
 
 const TYPE: &str = "redirect";
 
@@ -76,14 +76,7 @@ impl Inbound for RedirectInbound {
         sockets: &Handover,
     ) -> io::Result<()> {
         let mut binding = Binding::new(&self.id, self.listen, &self.socket, shard, sockets);
-        let listener = binding.tcp()?;
-        if shard.index == 0 {
-            info!(
-                "inbound/{TYPE}[{}]: tcp server started at {}",
-                self.tag,
-                listener.local_addr()?
-            );
-        }
+        let listener = binding.tcp_server(&format!("inbound/{TYPE}[{}]", self.tag))?;
         binding.keep();
         self.tasks.spawn(accept(
             listener,

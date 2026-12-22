@@ -102,7 +102,6 @@ pub fn build(
         disable_mtu_discovery: options.disable_mtu_discovery,
         ..crate::Legacy::default()
     };
-    let networks = options.network.build();
     Ok(Arc::new(HysteriaOutbound {
         tag: tag.to_string(),
         dialer: cx.dialer(tag, blocks)?,
@@ -126,8 +125,8 @@ pub fn build(
         },
         send_bps,
         receive_bps,
-        tcp: networks.contains(&"tcp"),
-        udp: networks.contains(&"udp"),
+        tcp: options.network.supports("tcp"),
+        udp: options.network.supports("udp"),
         session: Pool::shared(HANDSHAKE_TIMEOUT),
     }))
 }

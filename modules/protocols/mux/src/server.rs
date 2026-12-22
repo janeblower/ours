@@ -14,7 +14,7 @@ use ours_api::stream::Splice;
 use ours_api::{BoxFuture, Destination, Metadata, Network, Stream};
 
 use crate::brutal::Rates;
-use crate::packet::MuxPacketConn;
+use crate::packet::packet_conn;
 use crate::session::{AnySession, ServerStream};
 
 /// The destination a sing-mux client opens its connection to.
@@ -145,7 +145,7 @@ impl StreamHandler for Route {
         let timeout = self.udp_timeout;
         let (kind, tag) = (self.kind, Arc::clone(&self.tag));
         ours_api::task::spawn_isolated(async move {
-            let mut conn = MuxPacketConn::new(stream, addressed, metadata.destination.clone());
+            let mut conn = packet_conn(stream, addressed, metadata.destination.clone());
             if addressed {
                 match tokio::time::timeout(timeout, conn.first_destination()).await {
                     Ok(Ok(destination)) => metadata.destination = destination,

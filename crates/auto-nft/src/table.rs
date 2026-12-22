@@ -123,41 +123,14 @@ fn interval_elements(ranges: &[(IpAddr, IpAddr)], v4: bool) -> Vec<nft::Element>
         IpAddr::V4(v4) => u128::from(u32::from(v4)),
         IpAddr::V6(v6) => u128::from(v6),
     };
-    let mut ranges: Vec<(u128, u128)> = ranges
-        .iter()
-        .filter(|(first, _)| first.is_ipv4() == v4)
-        .map(|&(first, last)| (value(first), value(last)))
-        .collect();
-    ranges.sort();
-    let mut merged: Vec<(u128, u128)> = Vec::new();
-    for (first, last) in ranges {
-        match merged.last_mut() {
-            Some(previous) if previous.1.checked_add(1).is_none_or(|next| next >= first) => {
-                previous.1 = previous.1.max(last)
-            }
-            _ => merged.push((first, last)),
-        }
-    }
-    let max = if v4 { u128::from(u32::MAX) } else { u128::MAX };
-    let bytes = |value: u128| {
-        if v4 {
-            (value as u32).to_be_bytes().to_vec()
-        } else {
-            value.to_be_bytes().to_vec()
-        }
-    };
-    let mut elements = Vec::new();
-    for (first, last) in merged {
-        elements.push(nft::Element::key(bytes(first)));
-        if last < max {
-            elements.push(nft::Element {
-                key: bytes(last + 1),
-                end: None,
-                interval_end: true,
-            });
-        }
-    }
-    elements
+    nft::intervals(
+        ranges
+            .iter()
+            .filter(|(first, _)| first.is_ipv4() == v4)
+            .map(|&(first, last)| (value(first), value(last)))
+            .collect(),
+        if v4 { 4 } else { 16 },
+    )
 }
 
 fn and(mask: u32, xor: u32) -> Expr {

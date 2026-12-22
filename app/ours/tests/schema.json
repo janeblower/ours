@@ -1142,8 +1142,6 @@
         "idle_timeout": {},
         "ping_timeout": {},
         "session_mode": {},
-        "session_per_shard": {},
-        "share_session": {},
         "trusted_proxies": {}
       },
       "additionalProperties": false
@@ -1159,8 +1157,6 @@
         "ping_timeout": {},
         "permit_without_stream": {},
         "session_mode": {},
-        "session_per_shard": {},
-        "share_session": {},
         "trusted_proxies": {}
       },
       "additionalProperties": false

@@ -11,6 +11,8 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::os::fd::{AsFd, AsRawFd};
 use std::time::Duration;
 
+pub mod cmsg;
+
 /// Messages one [`recvmmsg`] receives at most.
 pub const MAX_BATCH: usize = 64;
 

@@ -19,14 +19,11 @@ use tokio::task::JoinSet;
 use crate::conn::VlessStream;
 use crate::protocol::address_error;
 
-const NEW: u8 = 1;
-const KEEP: u8 = 2;
-const END: u8 = 3;
-const KEEP_ALIVE: u8 = 4;
-const DATA: u8 = 1;
-const ERROR: u8 = 2;
-const TCP: u8 = 1;
-const UDP: u8 = 2;
+use ours_wire::cool::{
+    NETWORK_TCP as TCP, NETWORK_UDP as UDP, OPTION_DATA as DATA, OPTION_ERROR as ERROR,
+    STATUS_END as END, STATUS_KEEP as KEEP, STATUS_KEEP_ALIVE as KEEP_ALIVE, STATUS_NEW as NEW,
+};
+
 const QUEUE: usize = 64;
 const MAX_SESSIONS: usize = 1024;
 const UDP_FLOW_BYTES: usize = 256 * 1024;

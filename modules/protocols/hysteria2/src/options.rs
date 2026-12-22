@@ -1,11 +1,8 @@
 use ours_json::{Member, Node, Value};
 
-use ours_codec::types::{Duration, HttpHeader, IpAddr, Listable};
+use ours_codec::types::{Duration, HttpHeader, IpAddr, Listable, RawJson};
 use ours_codec::{Cx, Decode, Encode, Options, Result, decode_struct, encode_struct, goany, typed};
-use ours_config::options::{
-    DialerOptions, DomainResolveOptions, ListenOptions, NetworkList, QUICOptions, ServerOptions,
-};
-use ours_http_config::HTTPClientOptions;
+use ours_config::options::{DialerOptions, ListenOptions, NetworkList, QUICOptions, ServerOptions};
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct Hysteria2InboundOptions {
@@ -20,35 +17,8 @@ pub struct Hysteria2InboundOptions {
     pub masquerade: Option<Hysteria2Masquerade>,
     pub bbr_profile: String,
     pub brutal_debug: bool,
-    pub realm: Option<Hysteria2InboundRealm>,
-}
-
-#[derive(Options, Clone, Debug, Default, PartialEq)]
-pub struct Hysteria2Realm {
-    #[config(always)]
-    pub server_url: String,
-    pub token: String,
-    #[config(always)]
-    pub realm_id: String,
-    #[config(always)]
-    pub stun_servers: Listable<String>,
-    pub ip_version: i64,
-    pub port_mapping: Option<Hysteria2RealmPortMapping>,
-    pub http_client: Option<HTTPClientOptions>,
-}
-
-#[derive(Options, Clone, Debug, Default, PartialEq)]
-pub struct Hysteria2RealmPortMapping {
-    pub enabled: bool,
-    pub timeout: Duration,
-    pub lifetime: Duration,
-}
-
-#[derive(Options, Clone, Debug, Default, PartialEq)]
-pub struct Hysteria2InboundRealm {
-    #[config(flatten)]
-    pub realm: Hysteria2Realm,
-    pub stun_domain_resolver: Option<DomainResolveOptions>,
+    /// Not implemented: refused whatever it holds.
+    pub realm: RawJson,
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
@@ -247,7 +217,8 @@ pub struct Hysteria2OutboundOptions {
     pub bbr_profile: String,
     pub brutal_debug: bool,
     pub disable_chrome_parrot: bool,
-    pub realm: Option<Hysteria2Realm>,
+    /// Not implemented: refused whatever it holds.
+    pub realm: RawJson,
 }
 
 /// The scheme and unescaped path Go's `url.Parse` finds in `raw`, or its error.

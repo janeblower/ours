@@ -25,8 +25,6 @@ announce the limit: a stream past it is refused.
 | `ping_timeout` | duration | `15s` | How long to wait for the ping answer before closing the session |
 | `permit_without_stream` | bool | `false` | Send pings even when there are no streams |
 | `session_mode` | string | `per_shard` | How the client lays out streams across HTTP/2 sessions (an ours extension, see below) |
-| `session_per_shard` | bool | `false` | Deprecated: the same as `session_mode: per_shard` |
-| `share_session` | bool | `false` | Deprecated: the same as `session_mode: shared` |
 | `trusted_proxies` | list of addresses and prefixes | loopback | Server: the peers whose `X-Forwarded-For` names the client, see [the source address](README.md#client-address-behind-a-proxy) |
 
 The values of `session_mode`:
@@ -43,9 +41,6 @@ The values of `session_mode`:
 
 Each session uses one core; see
 [`runtime.stream_placement`](../config/runtime.md#http2-session-streams).
-
-The deprecated flags are accepted with a warning in the log; `session_per_shard` together with
-`share_session`, or a flag that contradicts `session_mode`, is a configuration error.
 
 ## Example
 

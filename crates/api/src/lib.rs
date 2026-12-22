@@ -13,6 +13,7 @@ pub mod dial;
 pub mod dial_table;
 pub mod dispatch;
 pub mod dns;
+pub mod fnv;
 pub mod host;
 pub mod memory;
 pub mod module;

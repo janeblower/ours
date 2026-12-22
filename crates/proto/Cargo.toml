@@ -15,6 +15,7 @@ carrier = [
     "decoy", "fallback", "dep:ours-clock", "dep:ours-net-sys", "dep:ours-runtime",
     "dep:ours-tls13", "dep:ours-transport-api", "dep:tokio", "dep:tracing",
 ]
+cool = ["dep:ours-api", "dep:ours-wire", "ours-wire/addr", "ours-wire/cool"]
 decoy = [
     "http1", "dep:ours-api", "dep:ours-h2", "dep:ours-runtime", "dep:ours-tls-options", "dep:tokio",
     "dep:tracing",
