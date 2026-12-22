@@ -172,7 +172,6 @@ pub fn options(blocks: &Blocks) -> DialerOptions {
     options
 }
 
-/// Builds dialers; the `dial` module publishes one with every configuration.
 /// The outbound a download of `tag` goes through: the one `via` names in `table`, or a direct
 /// connection when it names none.
 pub fn download_through(
@@ -222,6 +221,7 @@ impl Outbound for Direct {
     }
 }
 
+/// Builds dialers; the `dial` module publishes one with every configuration.
 pub trait Dialers: Send + Sync {
     /// A dialer that resolves its detour against the table it is given, if any: what an outbound
     /// built by the instance gets.
