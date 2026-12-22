@@ -551,6 +551,18 @@ async fn v2(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
                         if frame[0] == APPLICATION_DATA {
                             let data = &frame[HEADER..];
                             if data.len() >= 8 && relayed.matches(&data[..8]) {
+                                loop {
+                                    let owed = relayed.owed(&data[..8]).min(chunk.len());
+                                    if owed == 0 {
+                                        break;
+                                    }
+                                    let read = server_read.read(&mut chunk[..owed]).await?;
+                                    if read == 0 {
+                                        return Err(io::ErrorKind::UnexpectedEof.into());
+                                    }
+                                    relayed.write(&chunk[..read]);
+                                    client_write.write_all(&chunk[..read]).await?;
+                                }
                                 return Ok(Some(Some(data[8..].to_vec())));
                             }
                             unproven += 1;

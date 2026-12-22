@@ -1,6 +1,7 @@
 //! Version 2 (`v2_hash.go`, `v2_conn.go`, `v2_client.go`): the client proves itself with a hash
 //! of what the server sent during the handshake, and data travels as application data records.
 
+use std::collections::VecDeque;
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -12,11 +13,13 @@ use ours_api::Stream;
 use ours_api::shard::lock;
 use ours_api::stream::AsyncStream;
 use ours_api::tls::TlsClient;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 
 use crate::frame::{APPLICATION_DATA, HEADER, HmacSha1, hmac, invalid, sum};
 
 const RECORD: usize = 16384;
+/// Ends of the handshake server's last records a client may have hashed up to.
+const SUMS: usize = 16;
 
 /// What a client's TLS handshake runs over: everything read goes into the HMAC.
 pub struct HashRead<S> {
@@ -179,8 +182,6 @@ struct Leftover<S> {
     tls: Stream,
     lent: Arc<Mutex<Lent<S>>>,
     read: Position,
-    /// TLS has the start of the record being read.
-    cut: bool,
     record: Vec<u8>,
 }
 
@@ -215,20 +216,31 @@ pub(crate) async fn connect<S: AsyncStream + 'static>(
     }));
     let handshake = Handshake(Arc::clone(&lent));
     let tls = client.connect(Stream::Boxed(Box::new(handshake))).await?;
-    let (io, read) = {
+    let (mut io, mut read) = {
         let mut lent = lock(&lent);
         (lent.io.take().expect("taken back once"), lent.read)
     };
+    // The server knows the sum at the end of a record, wherever the network cut it.
+    let mut record = Vec::new();
+    while !read.between_records() {
+        let at = record.len();
+        record.resize(at + read.wanted(), 0);
+        io.read_exact(&mut record[at..]).await?;
+        read.advance(&record[at..]);
+    }
     let (io, sum) = io.finish();
-    let mut stream = ShadowStream::new(io, Vec::new(), Vec::new());
-    stream.prefix = Some(sum);
-    stream.leftover = Some(Leftover {
+    let mut leftover = Leftover {
         tls,
         lent,
         read,
-        cut: !read.between_records(),
-        record: Vec::new(),
-    });
+        record,
+    };
+    if !leftover.record.is_empty() && !leftover.opens() {
+        return Err(invalid("a broken TLS record"));
+    }
+    let mut stream = ShadowStream::new(io, Vec::new(), Vec::new());
+    stream.prefix = Some(sum);
+    stream.leftover = Some(leftover);
     Ok(stream)
 }
 
@@ -313,9 +325,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> ShadowStream<S> {
             if leftover.read.between_records() {
                 let record = leftover.record.clone();
                 if !leftover.opens() {
-                    if leftover.cut {
-                        return Poll::Ready(Err(invalid("a broken TLS record")));
-                    }
                     if record[0] != APPLICATION_DATA {
                         return Poll::Ready(Err(invalid(format!(
                             "unexpected TLS record type: {}",
@@ -326,7 +335,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> ShadowStream<S> {
                     self.first_at = HEADER;
                     return Poll::Ready(Ok(()));
                 }
-                leftover.cut = false;
             }
             self.leftover = Some(leftover);
         }
@@ -436,11 +444,13 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ShadowStream<S> {
     }
 }
 
-/// A server's hash of what it relayed to the client: the sum now and the one before the last
-/// write, either of which a client may have reached when it sent its first data.
+/// A server's hash of what it relayed to the client: the sum now and those at the ends of the
+/// last records. A client has the sum of where its handshake ended, and the handshake server may
+/// have sent more before the client's first data.
 pub struct Relayed {
     hmac: HmacSha1,
-    last: Option<[u8; 8]>,
+    read: Position,
+    records: VecDeque<[u8; 8]>,
     any: bool,
 }
 
@@ -448,23 +458,102 @@ impl Relayed {
     pub fn new(password: &str) -> Self {
         Relayed {
             hmac: hmac(password),
-            last: None,
+            read: Position::default(),
+            records: VecDeque::with_capacity(SUMS),
             any: false,
         }
     }
 
-    pub fn write(&mut self, data: &[u8]) {
-        if self.any {
-            self.last = Some(sum::<8>(&self.hmac));
+    pub fn write(&mut self, mut data: &[u8]) {
+        self.any |= !data.is_empty();
+        while !data.is_empty() {
+            let (piece, rest) = data.split_at(self.read.wanted().min(data.len()));
+            data = rest;
+            self.hmac.update(piece);
+            self.read.advance(piece);
+            if self.read.between_records() {
+                if self.records.len() == SUMS {
+                    self.records.pop_front();
+                }
+                self.records.push_back(sum::<8>(&self.hmac));
+            }
         }
-        self.hmac.update(data);
-        self.any = true;
     }
 
     pub fn matches(&self, prefix: &[u8]) -> bool {
-        let now = sum::<8>(&self.hmac);
-        let last = self.last.unwrap_or(now);
-        // Both are compared whatever the first gives, so the time says nothing of either.
-        self.any && bool::from(prefix.ct_eq(&now) | prefix.ct_eq(&last))
+        // All are compared whatever the first gives, so the time says nothing of any.
+        let known = self
+            .records
+            .iter()
+            .fold(prefix.ct_eq(&sum::<8>(&self.hmac)), |known, sum| {
+                known | prefix.ct_eq(sum)
+            });
+        self.any && bool::from(known)
+    }
+
+    /// How much of the record being relayed the client whose `prefix` matched has yet to get. One
+    /// that hashed all there is has taken the record's start for the handshake's, and reads on
+    /// from there.
+    pub(crate) fn owed(&self, prefix: &[u8]) -> usize {
+        if self.read.between_records() || bool::from(prefix.ct_eq(&sum::<8>(&self.hmac))) {
+            0
+        } else {
+            self.read.wanted()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(length: usize) -> Vec<u8> {
+        let mut record = vec![APPLICATION_DATA, 3, 3];
+        record.extend_from_slice(&(length as u16).to_be_bytes());
+        record.resize(HEADER + length, 7);
+        record
+    }
+
+    /// The sum of a client that read `data` in its handshake.
+    fn proof(data: &[u8]) -> [u8; 8] {
+        let mut hmac = hmac("secret");
+        hmac.update(data);
+        sum::<8>(&hmac)
+    }
+
+    #[test]
+    fn a_client_is_known_by_the_end_of_any_late_record() {
+        let records: Vec<Vec<u8>> = (0..SUMS + 1).map(|index| record(index * 3)).collect();
+        let sent = records.concat();
+        for chunk in [1, 7, sent.len()] {
+            let mut relayed = Relayed::new("secret");
+            assert!(!relayed.matches(&proof(&[])), "nothing was relayed");
+            sent.chunks(chunk).for_each(|chunk| relayed.write(chunk));
+            let mut end = 0;
+            for (index, record) in records.iter().enumerate() {
+                end += record.len();
+                assert_eq!(
+                    relayed.matches(&proof(&sent[..end])),
+                    index > 0,
+                    "chunks of {chunk}, record {index}"
+                );
+            }
+            assert!(!relayed.matches(&proof(&sent[..end - 1])));
+            assert!(!relayed.matches(&[0; 8]));
+        }
+    }
+
+    #[test]
+    fn a_client_is_owed_the_rest_of_a_record_it_has_not_read() {
+        let (first, second) = (record(3), record(100));
+        let mut relayed = Relayed::new("secret");
+        relayed.write(&first);
+        relayed.write(&second[..40]);
+        assert_eq!(relayed.owed(&proof(&first)), second.len() - 40);
+        let all = [&first[..], &second[..40]].concat();
+        assert!(relayed.matches(&proof(&all)));
+        assert_eq!(relayed.owed(&proof(&all)), 0);
+        relayed.write(&second[40..]);
+        assert_eq!(relayed.owed(&proof(&first)), 0);
     }
 }

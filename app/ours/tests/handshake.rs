@@ -361,3 +361,86 @@ fn shadowtls_v2_takes_no_ticket_for_data() {
         );
     }
 }
+
+/// A ShadowTLS v2 client is known by what it had read when its handshake ended, though the
+/// handshake server sent more by the time of its first data, or the network cut that short.
+#[test]
+fn shadowtls_v2_knows_a_client_by_where_its_handshake_ended() {
+    let (target, port) = listener();
+    std::thread::spawn(move || {
+        let answer = |stream: std::io::Result<TcpStream>| {
+            let mut stream = stream.unwrap();
+            stream.write_all(b"banner").unwrap();
+            stream
+        };
+        target.incoming().map(answer).collect::<Vec<_>>()
+    });
+    // A VLESS client's: version, UUID, no addons, TCP, the target.
+    let request = [
+        &[0][..],
+        &[1; 16],
+        &[0, 1],
+        &port.to_be_bytes(),
+        &[1, 127, 0, 0, 1],
+    ]
+    .concat();
+    for engine in ENGINES {
+        for late in [true, false] {
+            let [entry, site, server] = std::array::from_fn(|_| ours_testkit::free_port());
+            let ((outbound, front), (inbound, back)) = (listener(), listener());
+            let more = format!(
+                "  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{server}\n      version: 2\n      password: secret\n      handshake:\n        server: 127.0.0.1:{back}\n      detour: tunnel\n"
+            );
+            let config = shadowtls_v2(entry, front, site, late, engine, &more);
+            let running = run("shadowtls-v2-ended", &config, 4);
+            let mut stream = local(entry);
+            let (mut client, mut server) = (outbound.accept().unwrap().0, local(server));
+            server.write_all(&turn(&mut client)).unwrap();
+            let (mut relay, mut site) = (inbound.accept().unwrap().0, local(site));
+            site.write_all(&turn(&mut relay)).unwrap();
+            relay.write_all(&turn(&mut site)).unwrap();
+            let flight = turn(&mut server);
+            if late {
+                // The ticket reaches the inbound in three pieces, the last after the client's
+                // data, and the client after that.
+                client.write_all(&flight).unwrap();
+                server.write_all(&turn(&mut client)).unwrap();
+                site.write_all(&turn(&mut relay)).unwrap();
+                let ticket = turn(&mut site);
+                let (sent, last) = ticket.split_at(ticket.len() - 10);
+                let mut held = Vec::new();
+                for piece in sent.chunks(sent.len().div_ceil(2)) {
+                    relay.write_all(piece).unwrap();
+                    held.extend(turn(&mut server));
+                }
+                stream.write_all(&request).unwrap();
+                server.write_all(&turn(&mut client)).unwrap();
+                let _ = relay.write_all(last);
+                client.write_all(&held).unwrap();
+            } else {
+                // The client's handshake ends with a part of the ticket read.
+                let (sent, last) = flight.split_at(flight.len() - 100);
+                client.write_all(sent).unwrap();
+                stream.write_all(&request).unwrap();
+                server.write_all(&turn(&mut client)).unwrap();
+                client.write_all(last).unwrap();
+            }
+            for (from, to) in [(&client, &server), (&server, &client)] {
+                from.set_read_timeout(None).unwrap();
+                let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+                std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+            }
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut got = [0u8; 8];
+            let read = stream.read_exact(&mut got);
+            assert!(
+                read.is_ok() && &got == b"\0\0banner",
+                "engine {engine:?}, late {late}: {read:?}, {:?}\n{}",
+                String::from_utf8_lossy(&got),
+                running.log.lock().unwrap().join("\n")
+            );
+        }
+    }
+}
