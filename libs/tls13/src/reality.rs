@@ -340,8 +340,16 @@ pub async fn browse<S: AsyncRead + AsyncWrite + Unpin>(
             let (kind, flags) = (header[3], header[4]);
             let stream_id =
                 u32::from_be_bytes([header[5], header[6], header[7], header[8]]) & 0x7fff_ffff;
-            let mut payload = vec![0u8; length];
-            stream.read_exact(&mut payload).await?;
+            // Only the frame's kind matters: its payload, up to 16 MiB a site claims, is
+            // skipped without being held.
+            let skipped = tokio::io::copy(
+                &mut (&mut stream).take(length as u64),
+                &mut tokio::io::sink(),
+            )
+            .await?;
+            if skipped < length as u64 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
             read += length;
             match kind {
                 4 if flags & 1 == 0 => {
