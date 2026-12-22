@@ -13,6 +13,7 @@ use std::time::Duration;
 use ours_api::dispatch::Refused;
 use ours_api::session::unmap;
 use ours_api::{Dispatch, Metadata, Network, Stream};
+use ours_runtime::listen::HANDSHAKE_TIMEOUT;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::Instant;
 
@@ -681,35 +682,39 @@ async fn refuse(
         &answer(request.major, request.minor, body.is_some()),
     )
     .await?;
-    let Some(length) = body else {
-        linger(stream).await;
-        return Ok(false);
+    let kept = match body {
+        // Once authenticated, a connection has no other deadline.
+        Some(length) => tokio::time::timeout(HANDSHAKE_TIMEOUT, skip_body(stream, length, buffer))
+            .await
+            .unwrap_or(false),
+        None => false,
     };
-    tokio::time::timeout(FINISH_BODY_TIMEOUT, skip_body(stream, length, buffer))
-        .await
-        .unwrap_or(Ok(false))
+    if !kept {
+        linger(stream).await;
+    }
+    Ok(kept)
 }
 
 /// Skips the `length` bytes of body of a refused request so the connection can carry the next
-/// one. `false` when the connection ends first.
-async fn skip_body(stream: &mut Stream, length: u64, buffer: &mut Vec<u8>) -> Result<bool, String> {
+/// one. `false` when the connection ends or the client stops sending first.
+async fn skip_body(stream: &mut Stream, length: u64, buffer: &mut Vec<u8>) -> bool {
     let buffered = std::mem::take(buffer);
     let take = (buffered.len() as u64).min(length);
     let mut remaining = length - take;
     if remaining == 0 {
         *buffer = buffered[take as usize..].to_vec();
-        return Ok(true);
+        return true;
     }
     let mut chunk = [0u8; 8192];
     while remaining > 0 {
         let want = (chunk.len() as u64).min(remaining) as usize;
-        match ours_runtime::listen::handshake(stream.read(&mut chunk[..want])).await {
-            Ok(0) => return Ok(false),
-            Ok(read) => remaining -= read as u64,
-            Err(_) => return Ok(false),
+        let read = ours_runtime::listen::handshake(stream.read(&mut chunk[..want]));
+        match tokio::time::timeout(FINISH_BODY_TIMEOUT, read).await {
+            Ok(Ok(read)) if read > 0 => remaining -= read as u64,
+            _ => return false,
         }
     }
-    Ok(true)
+    true
 }
 
 #[cfg(test)]
@@ -798,6 +803,43 @@ mod tests {
             Arc::new(Stuck),
         );
         (client, ours_api::task::spawn(serving))
+    }
+
+    async fn answer(client: &mut DuplexStream) -> String {
+        let mut answer = Vec::new();
+        while !answer.ends_with(b"\r\n\r\n") {
+            assert_ne!(client.read_buf(&mut answer).await.unwrap(), 0);
+        }
+        String::from_utf8(answer).unwrap()
+    }
+
+    const KEPT: &str = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+    const CLOSED: &str =
+        "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+
+    /// The body of a refused request is waited for while it comes, though not for ever.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_body_may_come_slowly() {
+        for (length, pause, kept) in [(10, 4, true), (10, 6, false), (100, 4, false)] {
+            let (mut client, serving) = serve();
+            let head = format!("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {length}\r\n\r\n");
+            client.write_all(head.as_bytes()).await.unwrap();
+            assert_eq!(answer(&mut client).await, KEPT);
+            let mut sent = 0;
+            while sent < length && client.write_all(b"b").await.is_ok() {
+                sent += 1;
+                tokio::time::sleep(Duration::from_secs(pause)).await;
+            }
+            let name = format!("{length} bytes, one in {pause} s, {sent} sent");
+            assert_eq!(sent == length, kept, "{name}");
+            if kept {
+                let next = b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+                client.write_all(next).await.unwrap();
+                assert_eq!(answer(&mut client).await, CLOSED, "{name}");
+            }
+            drop(client);
+            serving.await.unwrap();
+        }
     }
 
     /// A client gone in the middle of its body ends the exchange, whatever the origin does.
