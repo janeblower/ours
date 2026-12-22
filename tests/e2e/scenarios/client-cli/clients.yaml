@@ -1,0 +1,39 @@
+# The file `ours client` edits: the list's `-` stand in the column of `peers`.
+log:
+  level: info
+
+endpoints:
+  wg:
+    wireguard:
+      address: 10.8.0.1/24
+      private_key: 6LisJyV6gOS68Heyu4XgK987bygKmg1nDlRd8u2MmFg=
+      listen_port: 51820
+      listen: all
+      public_endpoint: 127.0.0.1
+      peers:
+      # carried around
+      - # the old one
+        name: laptop
+        public_key: Fky1Ke5n97rykdXpjVtJ8eSB9EVD3ViLGvBZAjiW6XI=
+        allowed_ips: [10.8.0.2/32] # laptop's
+
+      # lost in a taxi
+      - name: tablet # to be removed
+        public_key: +OFnCYH3OomM9ddI9y92OZAg65q4OgPDol4XUHJZMyQ=
+        allowed_ips: [10.8.0.3/32]
+
+      # stays at home
+      - name: phone
+        public_key: Cqrhx6wAXJ0Z4YB83dGkkv2P0bcZDmPpDPZ8pU7MSGM=
+        allowed_ips:
+        - 10.8.0.4/32
+      # after the peers
+
+outbounds:
+  direct:
+    direct:
+
+# where it all goes
+route:
+  final:
+    outbound: direct
