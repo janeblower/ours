@@ -10,6 +10,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 /// Limits handshake headers independently of any peer-declared body length.
 pub const MAX_HEAD: usize = 64 * 1024;
+/// What Go trims off a field value.
+const BLANK: [char; 2] = [' ', '\t'];
 /// A request or response head, preserving repeated headers.
 pub struct Head {
     pub first: String,
@@ -111,7 +113,7 @@ pub fn parse_head(data: &[u8]) -> io::Result<Head> {
             .ok_or_else(|| bad("invalid HTTP header"))?;
         let name = http::HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| bad("invalid HTTP header name"))?;
-        let value = http::HeaderValue::from_str(value.trim())
+        let value = http::HeaderValue::from_str(value.trim_matches(BLANK))
             .map_err(|_| bad("invalid HTTP header value"))?;
         headers.append(name, value);
     }
@@ -258,7 +260,7 @@ pub fn screen(head: &Head) -> Result<(), &'static [u8]> {
 /// A `Content-Length` from its field values as Go reads it: differing duplicates, a sign or a
 /// value past `i64::MAX` are errors.
 pub fn content_length<'a>(values: impl Iterator<Item = &'a str>) -> Result<Option<u64>, String> {
-    let values: Vec<&str> = values.map(str::trim).collect();
+    let values: Vec<&str> = values.map(|value| value.trim_matches(BLANK)).collect();
     let Some(first) = values.first() else {
         return Ok(None);
     };
@@ -741,7 +743,7 @@ mod tests {
             "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n";
         const BAD_REQUEST: &str = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request";
         const BAD_TE: &str = "HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding";
-        let cases: [(&str, &[u8], &str, bool); 15] = [
+        let cases: [(&str, &[u8], &str, bool); 16] = [
             ("head", b"HEAD / HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\n\r\n", true),
             ("options-star", b"OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nDate: <date>\r\n\r\n", true),
             ("absolute", b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
@@ -756,6 +758,7 @@ mod tests {
             ("http30-bad-te", b"GET / HTTP/3.0\r\nHost: example.com\r\nTransfer-Encoding: gzip\r\n\r\n", BAD_TE, false),
             ("two-host-bad-te", b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\nTransfer-Encoding: gzip\r\n\r\n", BAD_REQUEST, false),
             ("signed-length", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: +0\r\n\r\n", BAD_REQUEST, false),
+            ("control-in-te", b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: \x0bchunked\r\n\r\n", BAD_REQUEST, false),
             ("length-past-i64", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 9223372036854775808\r\n\r\n", BAD_REQUEST, false),
         ];
         let mask = |text: String| match text.find("Date: ") {

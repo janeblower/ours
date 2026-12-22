@@ -165,7 +165,7 @@ pub fn request_framing(request: &Request) -> Result<Framing, String> {
         [] => false,
         // Go ignores `Transfer-Encoding` on HTTP/1.0 requests.
         _ if (request.major, request.minor) < (1, 1) => false,
-        [value] if value.trim().eq_ignore_ascii_case("chunked") => true,
+        [value] if value.eq_ignore_ascii_case("chunked") => true,
         _ => return Err("unsupported transfer encoding".to_string()),
     };
     let length = content_length(request.header_all("content-length"))?;
@@ -336,16 +336,13 @@ pub async fn read_head<R: AsyncBufRead + Unpin>(
         if total > crate::http::head::MAX_HEADER_BYTES {
             return Err(invalid("response header too large"));
         }
-        let trimmed = line.trim_ascii_end();
-        if trimmed.is_empty() {
+        let text = std::str::from_utf8(&line).map_err(|_| invalid("malformed MIME header"))?;
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        if text.is_empty() {
             break;
         }
-        let text =
-            String::from_utf8(trimmed.to_vec()).map_err(|_| invalid("malformed MIME header"))?;
-        let (name, value) = text
-            .split_once(':')
-            .ok_or_else(|| invalid(format!("malformed MIME header line: {text}")))?;
-        headers.push((name.trim().to_string(), value.trim().to_string()));
+        ours_wire::field::push(&mut headers, text).map_err(invalid)?;
     }
     Ok(Some(ResponseHead {
         major,
@@ -373,7 +370,7 @@ pub fn plan_response(
     let chunked = match te.as_slice() {
         [] => false,
         _ if (head.major, head.minor) < (1, 1) => false,
-        [value] if value.trim().eq_ignore_ascii_case("chunked") => true,
+        [value] if value.eq_ignore_ascii_case("chunked") => true,
         _ => return Err("unsupported transfer encoding".to_string()),
     };
     let length = content_length(

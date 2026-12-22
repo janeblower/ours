@@ -61,6 +61,9 @@ Feature `varint` — `varint::leb128` (`put`, `get`, the byte-at-a-time `Reader`
 is `Overflow`, as in Go's `binary.ReadUvarint`) for sing-mux lengths, and `varint::quic` (`put`,
 `get`, `len` from the first byte; RFC 9000 §16) for HTTP/3 and Hysteria 2.
 
+Feature `field` — `field::push` adds a field line of an HTTP/1 response head to a list, as Go's
+`net/textproto` reads it: folded lines, spaces before the colon, control characters.
+
 Feature `frag` — UDP packets cut into pieces that fit one QUIC datagram and put back together, as
 sing-quic's `fragUDPMessage` and `udpDefragger`. `frag::pieces(data, header, limit)` cuts a packet
 whose data does not fit beside its header (none when it fits or no data fits; the count is a byte
@@ -100,13 +103,13 @@ the errors; `addr::Error` converts to `io::Error` (`InvalidInput` for a domain t
 shared crates, with a reasoned list of exceptions (net/url in subscriptions and in the Hysteria 2
 options).
 
-Through it: `ours-proto` (SOCKS and the HTTP proxy, also `chunked`), `ours-uot`, `ours-http` (the host it dials),
+Through it: `ours-proto` (SOCKS and the HTTP proxy, also `chunked`, `field`), `ours-uot`, `ours-http` (the host it dials),
 `ours-mod-socks`, `ours-mod-shadowsocks`, `ours-mod-trojan`, `ours-mod-anytls`, `ours-mod-mux`
 (also `sing-mux`, and `smux`, `yamux`, `cool` under its features of those names),
 `ours-mod-vless` and `ours-mod-tuic` (also `uuid`, `frag`), `ours-mod-hysteria2` (text, `varint`,
 `frag`), `ours-mod-hysteria` (text, `frag`). Directly: `ours-quinn-ext`,
 `ours-mod-transport-xhttp` (`varint`, `chunked`), `ours-http-client` (text: a URL's host and port;
-`chunked`),
+`chunked`, `field`),
 `ours-mod-clients` (text: the WireGuard client endpoint).
 
 ## Specifics

@@ -211,6 +211,10 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   XHTTP no longer drops a request with a length repeated alike or sent beside `chunked`, which
   overrides it, but closes the connection after answering the latter, and after a packet sent over
   HTTP/1.0.
+- Header fields of HTTP/1 are trimmed of spaces and tabs only and refused with other control
+  characters, as Go does. In responses the HTTP client and the HTTP proxy read, a space before the
+  colon no longer makes `Transfer-Encoding` or `Content-Length` count, and a folded line continues
+  the field before it.
 - The body of a CORS preflight to an XHTTP server over HTTP/1.1 was read as the next request, which
   behind a proxy sharing connections between clients allowed request smuggling. It is skipped up to
   256 KiB; a longer or a chunked one closes the connection. The connection is also closed after a

@@ -104,7 +104,8 @@ impl Request {
         self.has_token("connection", "close") || self.has_token("proxy-connection", "close")
     }
 
-    /// Whether the client asked for the connection to stay open after this request.
+    /// Whether the connection stays open after this request: the client asked for it, and the
+    /// body has no other framing that a front end could have gone by (RFC 9112, section 6.1).
     pub fn keep_alive(&self) -> bool {
         if self.major == 1 && self.minor == 0 {
             return self.has_token("connection", "keep-alive")
@@ -190,7 +191,15 @@ pub fn parse(buffer: &[u8], from: usize) -> Read<Request> {
                 String::from_utf8_lossy(line).into_owned(),
             ));
         }
-        let value = trim(line[colon + 1..].trim_ascii_end());
+        let value = trim(&line[colon + 1..]);
+        if value
+            .iter()
+            .any(|&byte| byte.is_ascii_control() && byte != b'\t')
+        {
+            return Read::fail(HeadError::BadHeader(
+                String::from_utf8_lossy(line).into_owned(),
+            ));
+        }
         let name = match std::str::from_utf8(name) {
             Ok(name) => name.to_string(),
             Err(_) => {
@@ -292,13 +301,12 @@ fn is_token_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
 }
 
-/// Strips the leading spaces and tabs of a header value, and its trailing whitespace.
-fn trim(value: &[u8]) -> &[u8] {
-    let start = value
-        .iter()
-        .position(|&byte| byte != b' ' && byte != b'\t')
-        .unwrap_or(value.len());
-    &value[start..]
+/// Strips the spaces and tabs around a header value.
+fn trim(mut value: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t', rest @ ..] | [rest @ .., b' ' | b'\t'] = value {
+        value = rest;
+    }
+    value
 }
 
 #[cfg(test)]
@@ -396,6 +404,16 @@ mod tests {
             parse(b"GET / HTTP/1.1\r\n: x\r\n\r\n", 0),
             Read::Failed(HeadError::BadHeader(_))
         ));
+        for value in ["\x0bchunked", "chunked\x0c", "a\rb", "a\0"] {
+            let head = format!("GET / HTTP/1.1\r\nTransfer-Encoding: {value}\r\n\r\n");
+            assert!(
+                matches!(
+                    parse(head.as_bytes(), 0),
+                    Read::Failed(HeadError::BadHeader(_))
+                ),
+                "{head:?}"
+            );
+        }
         // A continuation line, which HTTP/1.1 no longer allows and which smuggling relies on.
         assert!(matches!(
             parse(b"GET / HTTP/1.1\r\nA: b\r\n c\r\n\r\n", 0),

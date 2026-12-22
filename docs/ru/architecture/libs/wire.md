@@ -60,6 +60,9 @@ CONNECT, URL HTTP-клиента, SOCKS4a, точка подключения к�
 как `binary.ReadUvarint` в Go) для длин sing-mux и `varint::quic` (`put`, `get`, `len` по первому
 байту; RFC 9000 §16) для HTTP/3 и Hysteria 2.
 
+Фича `field` — `field::push` добавляет к списку строку поля из головы ответа HTTP/1, как её читает
+`net/textproto` в Go: свёрнутые строки, пробелы перед двоеточием, управляющие символы.
+
 Фича `frag` — UDP-пакеты, разрезанные на части по одной QUIC-датаграмме, и их сборка, как
 `fragUDPMessage` и `udpDefragger` в sing-quic. `frag::pieces(data, header, limit)` режет пакет,
 данные которого не помещаются рядом с заголовком (ничего, если помещаются или данным не остаётся
@@ -99,13 +102,13 @@ write, write_optional, written_len, written_len_optional}` в заданном `
 адреса (`read_address`, `write_destination`, `host_port`, `parse_address`, ...) в `modules/` и
 общие крейты; исключения — списком с причиной (net/url в подписках и в опциях Hysteria 2).
 
-Через него: `ours-proto` (SOCKS и HTTP-прокси, ещё `chunked`), `ours-uot`, `ours-http` (хост, к которому он
+Через него: `ours-proto` (SOCKS и HTTP-прокси, ещё `chunked`, `field`), `ours-uot`, `ours-http` (хост, к которому он
 подключается), `ours-mod-socks`, `ours-mod-shadowsocks`, `ours-mod-trojan`, `ours-mod-anytls`,
 `ours-mod-mux` (ещё `sing-mux`, а `smux`, `yamux`, `cool` — под своими одноимёнными фичами),
 `ours-mod-vless` и `ours-mod-tuic` (ещё `uuid`, `frag`), `ours-mod-hysteria2` (текст, `varint`,
 `frag`), `ours-mod-hysteria` (текст, `frag`). Напрямую: `ours-quinn-ext`,
 `ours-mod-transport-xhttp` (`varint`, `chunked`), `ours-http-client` (текст: хост и порт URL;
-`chunked`),
+`chunked`, `field`),
 `ours-mod-clients` (текст: точка подключения клиента WireGuard).
 
 ## Особенности

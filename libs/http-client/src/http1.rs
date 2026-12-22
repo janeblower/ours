@@ -63,14 +63,11 @@ pub async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Head,
         if line.is_empty() {
             break;
         }
-        let (name, value) = line
-            .split_once(':')
-            .ok_or_else(|| Error::Failed(format!("malformed MIME header line: {line}")))?;
-        let name = name.trim();
+        ours_wire::field::push(&mut headers, &line).map_err(Error::Failed)?;
+    }
+    if !codings {
         // As Go: HTTP/1.0 has no transfer codings, whatever its head says.
-        if codings || !name.eq_ignore_ascii_case("Transfer-Encoding") {
-            headers.push((name.to_string(), value.trim().to_string()));
-        }
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("Transfer-Encoding"));
     }
     Ok(Head {
         status,
@@ -403,12 +400,36 @@ mod tests {
             let got = response(&format!("HTTP/1.1 200 OK\r\n{rest}")).await;
             assert_eq!(got.unwrap_err().message(), error, "{rest:?}");
         }
+        let no_body = "HTTP/1.1 204 No Content\r\nContent-Length: +5\r\n\r\n";
+        assert_eq!(
+            response(no_body).await.unwrap_err().message(),
+            "bad Content-Length \"+5\""
+        );
         let (_, body) = response(
             "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
         )
         .await
         .unwrap();
         assert_eq!(body, b"hello");
+    }
+
+    /// As Go's `ReadResponse` reads them, a field with a space before its colon frames nothing.
+    #[tokio::test]
+    async fn field_lines_are_read_as_go_reads_them() {
+        for (field, expected) in [
+            ("Transfer-Encoding : chunked", Some("5\r\nhello")),
+            ("Content-Length : 3", Some("5\r\nhello")),
+            ("X: a\r\n Content-Length: 3", Some("5\r\nhello")),
+            ("Content-Length:\r\n 3", Some("5\r\n")),
+            ("Transfer-Encoding: \x0bchunked", None),
+            ("Content-Length: 3\x0c", None),
+            (" Content-Length: 3", None),
+            ("Content-Length\t: 3", None),
+        ] {
+            let got = response(&format!("HTTP/1.1 200 OK\r\n{field}\r\n\r\n5\r\nhello")).await;
+            let body = got.ok().map(|(_, body)| String::from_utf8(body).unwrap());
+            assert_eq!(body.as_deref(), expected, "{field:?}");
+        }
     }
 
     /// Every read of the connection cut to `step` bytes gives the same body.
