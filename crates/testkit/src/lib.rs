@@ -214,12 +214,15 @@ pub fn try_config(text: impl AsRef<[u8]>, decoders: &Decoders) -> Result<Config,
 /// port `bind(0)` hands out is one `connect` may give an outgoing socket of another test before
 /// the server under test binds it. A probe reserves nothing, so a port is also claimed with an
 /// exclusive lock on a file in the temp directory, held until the process exits: no thread or
-/// process of a concurrent test run is handed the same port twice.
+/// process of a concurrent test run is handed the same port twice. Only 127.0.0.1 is probed: a
+/// test that listens on `::1` or `[::]` gets no such promise. `tests/ports.py` takes the same locks.
 pub fn free_port() -> u16 {
     use std::hash::{BuildHasher, Hasher};
     static HELD: std::sync::Mutex<Vec<std::fs::File>> = std::sync::Mutex::new(Vec::new());
     const PORTS: u64 = 12000;
-    let dir = std::env::temp_dir().join("ours-test-ports");
+    // Per user: another user's directory would not let us create lock files in it.
+    let user = std::env::var("USER").unwrap_or_default();
+    let dir = std::env::temp_dir().join(format!("ours-test-ports-{user}"));
     std::fs::create_dir_all(&dir).expect("create the port lock directory");
     let start = std::collections::hash_map::RandomState::new()
         .build_hasher()
@@ -247,7 +250,8 @@ pub fn free_port() -> u16 {
 /// Feeds `parse` every prefix of a valid `frame`, the frame with each byte set to 0, 0xff and
 /// its high bit flipped, and the frame with junk after it; a panic names the case. A parser of
 /// what a peer sends must answer each with an error or a value: the release build aborts on a
-/// panic, which takes down every connection of the process.
+/// panic, which takes down every connection of the process. Only panics are caught: a hang or
+/// unbounded growth on such input is for a fuzz target to find.
 pub fn hostile_inputs(frame: &[u8], mut parse: impl FnMut(&[u8])) {
     let mut cases: Vec<(String, Vec<u8>)> = (0..frame.len())
         .map(|length| {
@@ -289,6 +293,18 @@ pub fn skip_unless(capability: &str, available: bool) -> bool {
         "`{capability}` is unavailable, but OURS_EXPECT lists it"
     );
     eprintln!("skipping: `{capability}` is unavailable");
+    // libtest counts the test as passed; tests/run.py reads this to report it as skipped.
+    if let Some(path) = std::env::var_os("OURS_SKIP_LOG") {
+        use std::io::Write;
+        let test = std::thread::current().name().unwrap_or("?").to_owned();
+        if let Ok(mut log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(log, "{test} {capability}");
+        }
+    }
     false
 }
 

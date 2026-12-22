@@ -316,7 +316,7 @@ async fn udp_gets_through_for_every_method() {
 }
 
 /// A multi-user server: the client sends `server:user`, the identity header names the user, and
-/// the server seals the session with that user's PSK.
+/// the server seals the session with that user's PSK. Only a route for `alice` gets through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_multi_user_server_names_its_user() {
     let target = tcp_echo().await;
@@ -324,7 +324,7 @@ async fn a_multi_user_server_names_its_user() {
     let user_psk = base64(&[9u8; 16]);
     let port = ours_testkit::free_port();
     let server_config = format!(
-        r#"{{"inbounds": {{"in": {{"shadowsocks": {{"listen": "127.0.0.1:{port}", "method": "2022-blake3-aes-128-gcm", "password": "{server_psk}", "users": [{{"name": "alice", "password": "{user_psk}"}}]}}}}}}, "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#
+        r#"{{"inbounds": {{"in": {{"shadowsocks": {{"listen": "127.0.0.1:{port}", "method": "2022-blake3-aes-128-gcm", "password": "{server_psk}", "users": [{{"name": "alice", "password": "{user_psk}"}}]}}}}}}, "outbounds": {{"direct": {{"direct": null}}, "nowhere": {{"shadowsocks": {{"server": "127.0.0.1:1", "method": "aes-128-gcm", "password": "x"}}}}}}, "route": {{"rules": [{{"match": {{"auth_user": ["alice"]}}, "to": {{"outbound": "direct"}}}}], "final": {{"outbound": "nowhere"}}}}}}"#
     );
     let client_config = format!(
         r#"{{"outbounds": {{"proxy": {{"shadowsocks": {{"server": "127.0.0.1:{port}", "method": "2022-blake3-aes-128-gcm", "password": "{server_psk}:{user_psk}"}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#

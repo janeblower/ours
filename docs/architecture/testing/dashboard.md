@@ -86,6 +86,7 @@ as above. One scenario can also be run by hand:
 | `graph-groups.mjs` | a live `run … --dashboard` (applies groups of eight members: `manual`, `delay` with `pick: 3` and `pick: 7`, probes — to the scenario's local HTTP server) | collapsed and expanded groups, the saved zoom and position |
 | `config-errors.mjs` | a live `run … --dashboard` | an error with a position leads to its line in the editor |
 | `keyboard.mjs` | a live `run … --dashboard` with a connection open | Esc on the connection panel and the legend, the state of the link on a phone, signing out, `window.ours` only for the checks |
+| `tabs.mjs` | a live `run … --dashboard`, `FREE_PORT` for a vless inbound | the Clients tab with a vless inbound's links, the Adblock tab a rule list brings, rollback |
 
 - The dashboard asks for confirmation when leaving a page with a changed draft. A scenario
   that leaves the draft changed after keyboard or mouse input through CDP will delay the

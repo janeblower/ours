@@ -20,8 +20,10 @@ async fn tcp_pair() -> (TcpStream, TcpStream) {
 
 #[tokio::test]
 async fn a_route_that_copies_falls_back_to_writes() {
-    if std::env::var_os("OURS_ZEROCOPY").is_some() {
-        eprintln!("skipped: OURS_ZEROCOPY is set");
+    if !ours_testkit::skip_unless(
+        "unset OURS_ZEROCOPY",
+        std::env::var_os("OURS_ZEROCOPY").is_none(),
+    ) {
         return;
     }
     let (near, mut far) = tcp_pair().await;

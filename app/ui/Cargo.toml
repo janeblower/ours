@@ -51,6 +51,7 @@ fuzzing = ["dashboard"]
 argon2.workspace = true
 base64.workspace = true
 ours-dns-types.workspace = true
+ours-testkit.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [lints]

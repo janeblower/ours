@@ -142,6 +142,10 @@ def main(argv=None):
     env = os.environ.copy()
     env["OURS_TEST_REPORT_ACTIVE"] = "1"
     env.setdefault("CARGO_TERM_COLOR", "never")
+    # `ours_testkit::skip_unless` notes there each test that returned early, which libtest
+    # would count as passed.
+    skips = path.with_name(path.name + ".skips")
+    env["OURS_SKIP_LOG"] = str(skips)
     proc = None
     interrupted = None
 
@@ -182,6 +186,12 @@ def main(argv=None):
             signal.signal(sig, handler)
 
     counts, diagnostic, failed = summarize(path)
+    if skips.exists():
+        skipped = skips.read_text(errors="replace").splitlines()
+        skips.unlink()
+        with path.open("ab") as log:
+            log.writelines(f"skipped: {line}\n".encode() for line in skipped)
+        counts.append(f"{len(skipped)} skipped for a missing capability (listed in the log)")
     status = "FAIL" if code or failed else "PASS"
     print(f"{status} exit={code} elapsed={time.monotonic() - started:.2f}s")
     print("; ".join(counts) if counts else "No recognized test summary.")

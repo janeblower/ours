@@ -312,7 +312,12 @@ async fn stale_answers_are_served_while_asked_again() {
         (first(&stale), stale.answers[0].ttl),
         (IpAddr::from([192, 0, 2, 1]), 1)
     );
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    for _ in 0..200 {
+        if transport.asked() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert_eq!(transport.asked(), 2, "refreshed in the background");
     let refreshed = client
         .exchange(

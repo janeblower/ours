@@ -57,9 +57,7 @@ fn get_as(address: &str, path: &str, credentials: Option<&str>, headers: &str) -
 
 #[test]
 fn users_sign_in_with_basic_authentication() {
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = free.local_addr().unwrap().to_string();
-    drop(free);
+    let address = format!("127.0.0.1:{}", ours_testkit::free_port());
     let (started, listening) = std::sync::mpsc::channel();
     let server = address.clone();
     std::thread::spawn(move || {

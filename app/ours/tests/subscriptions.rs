@@ -301,11 +301,19 @@ cache:
     assert_eq!(first.accepted.load(Ordering::Relaxed), 1);
 
     // Unchanged content is not taken in again.
+    let fetched = &panel.as_ref().unwrap().accepted;
+    let before = fetched.load(Ordering::Relaxed);
     running.request(
         "POST",
         "/api/v1/subscriptions/update",
         r#"{"name":"panel"}"#,
     );
+    let deadline = Instant::now() + TIMEOUT;
+    while fetched.load(Ordering::Relaxed) == before {
+        assert!(Instant::now() < deadline, "the update did not download");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Long enough for a reload that should not come to close the connection.
     std::thread::sleep(Duration::from_millis(200));
     assert_alive(&mut kept);
     drop(kept);

@@ -185,13 +185,13 @@ class Browser(unittest.TestCase):
             check=True, timeout=120,
         )
 
-    def scenario(self, name, make=test_admin.config, connection=False, pid=False):
+    def scenario(self, name, make=test_admin.config, connection=False, pid=False, env=()):
         url, process, proxy = self.live(make)
         if connection:
             self.assertIsNotNone(self.connect(proxy, self.echo()))
         if make is blocking:
             self.assertIsNone(self.connect(proxy, 443, host='blocked.test'))
-        self.run_scenario(name, url, {'OURS_PID': str(process.pid)} if pid else ())
+        self.run_scenario(name, url, {**dict(env), **({'OURS_PID': str(process.pid)} if pid else {})})
 
     def test_dashboard(self):
         self.scenario('browser.mjs', connection=True)
@@ -219,6 +219,9 @@ class Browser(unittest.TestCase):
 
     def test_phone(self):
         self.scenario('phone.mjs')
+
+    def test_clients_and_adblock(self):
+        self.scenario('tabs.mjs', env={'FREE_PORT': str(test_admin.port())})
 
     def test_keyboard(self):
         self.scenario('keyboard.mjs', connection=True)
