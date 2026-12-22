@@ -347,6 +347,54 @@ async fn busy_sessions_are_not_shared_and_extra_ones_close_with_their_stream() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn a_dialed_connection_carries_its_stream_though_a_session_has_room() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let setup = Setup {
+            tls: true,
+            ..Default::default()
+        };
+        let o = Options::new(&Config {
+            session_mode: "shared".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let client = Client::new(o.clone(), setup.clone());
+        let server = std::sync::Arc::new(Server::new(o, setup));
+        let serve = |s: Stream| {
+            let server = std::sync::Arc::clone(&server);
+            tokio::spawn(async move {
+                let mut incoming = server
+                    .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                    .await
+                    .unwrap();
+                let conn = incoming.receiver.recv().await.unwrap().unwrap();
+                echo(conn.stream).await;
+            })
+        };
+        let (c1, s1) = pair().await;
+        let first_session = serve(s1);
+        let first = client
+            .connect(c1, request().with_early(b"one".to_vec()))
+            .await
+            .unwrap();
+        let (c2, s2) = pair().await;
+        let second_session = serve(s2);
+        let second = client
+            .connect(c2, request().with_early(b"two".to_vec()))
+            .await
+            .unwrap();
+        tokio::join!(
+            exchange(first.stream, b"one"),
+            exchange(second.stream, b"two")
+        );
+        first_session.await.unwrap();
+        second_session.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
 #[test]
 fn session_mode_and_its_deprecated_flags() {
     use SessionMode::*;

@@ -487,72 +487,6 @@ impl Client {
         } else {
             usize::MAX
         };
-        let mut chosen = None;
-        let mut index = 0;
-        while index < pooled.len() {
-            let session = &pooled[index];
-            let usable =
-                std::future::poll_fn(|cx| std::task::Poll::Ready(session.sender.poll_ready(cx)))
-                    .await;
-            match (usable, session.driver.upgrade()) {
-                (std::task::Poll::Ready(Err(_)), _) | (_, None) => {
-                    pooled.swap_remove(index);
-                    continue;
-                }
-                (std::task::Poll::Ready(Ok(())), Some(driver))
-                    if session.streams() < most
-                        && chosen
-                            .as_ref()
-                            .is_none_or(|(_, _, streams)| session.streams() < *streams) =>
-                {
-                    chosen = Some((index, driver, session.streams()));
-                }
-                _ => {}
-            }
-            index += 1;
-        }
-        let (index, driver) = match chosen {
-            Some((index, driver, _)) => (index, driver),
-            None => {
-                let Some(stream) = stream else {
-                    return Ok(None);
-                };
-                let activity = keepalive::Activity::default();
-                let (sender, mut connection) =
-                    ours_h2::client::handshake(activity.wrap(stream), h2_config());
-                let ping = sender.clone();
-                let closer = sender.clone();
-                let (idle, timeout) = (self.options.idle, self.options.ping);
-                let (driver, mut stopped) = Driver::channel();
-                let permit = self.options.permit_without_stream;
-                let probe_activity = activity.clone();
-                ours_runtime::balance::spawn_movable(async move {
-                    tokio::select! {
-                        _=&mut connection=>return,
-                        _=probe_activity.probe(ping,idle,timeout,permit)=>return,
-                        _=&mut stopped=>{},
-                    }
-                    // The pool and every stream let the session go: end it once END_STREAM and
-                    // GOAWAY are flushed.
-                    closer.close();
-                    let _ =
-                        tokio::time::timeout(std::time::Duration::from_secs(5), connection).await;
-                });
-                let resident = pooled
-                    .iter()
-                    .all(|s| s.resident.is_none())
-                    .then(|| Arc::clone(&driver));
-                pooled.push(Session {
-                    sender,
-                    resident,
-                    driver: Arc::downgrade(&driver),
-                    busy: Arc::new(()),
-                    activity,
-                });
-                (pooled.len() - 1, driver)
-            }
-        };
-        let session = &mut pooled[index];
         let fallback = if self.options.grpc {
             if self.setup.server_name.is_empty() {
                 request.server.to_string()
@@ -604,7 +538,86 @@ impl Client {
         for (name, value) in headers {
             head.push(name.as_str().as_bytes(), value.as_bytes());
         }
-        let (response, send) = session.sender.send_request(&head, false)?;
+        let mut fresh = stream;
+        let (index, driver, (response, send)) = loop {
+            let mut chosen = None;
+            let mut index = 0;
+            while index < pooled.len() {
+                let session = &pooled[index];
+                let usable = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(session.sender.poll_ready(cx))
+                })
+                .await;
+                match (usable, session.driver.upgrade()) {
+                    (std::task::Poll::Ready(Err(_)), _) | (_, None) => {
+                        pooled.swap_remove(index);
+                        continue;
+                    }
+                    (std::task::Poll::Ready(Ok(())), Some(driver))
+                        if fresh.is_none()
+                            && session.streams() < most
+                            && chosen
+                                .as_ref()
+                                .is_none_or(|(_, _, streams)| session.streams() < *streams) =>
+                    {
+                        chosen = Some((index, driver, session.streams()));
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+            let reused = chosen.is_some();
+            let (index, driver) = match chosen {
+                Some((index, driver, _)) => (index, driver),
+                None => {
+                    // A connection dialed for this stream carries it even if a session got room
+                    // meanwhile: dropping it unused would be a TLS connection closed at once.
+                    let Some(stream) = fresh.take() else {
+                        return Ok(None);
+                    };
+                    let activity = keepalive::Activity::default();
+                    let (sender, mut connection) =
+                        ours_h2::client::handshake(activity.wrap(stream), h2_config());
+                    let ping = sender.clone();
+                    let closer = sender.clone();
+                    let (idle, timeout) = (self.options.idle, self.options.ping);
+                    let (driver, mut stopped) = Driver::channel();
+                    let permit = self.options.permit_without_stream;
+                    let probe_activity = activity.clone();
+                    ours_runtime::balance::spawn_movable(async move {
+                        tokio::select! {
+                            _=&mut connection=>return,
+                            _=probe_activity.probe(ping,idle,timeout,permit)=>return,
+                            _=&mut stopped=>{},
+                        }
+                        // The pool and every stream let the session go: end it once END_STREAM and
+                        // GOAWAY are flushed.
+                        closer.close();
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), connection)
+                            .await;
+                    });
+                    let resident = pooled
+                        .iter()
+                        .all(|s| s.resident.is_none())
+                        .then(|| Arc::clone(&driver));
+                    pooled.push(Session {
+                        sender,
+                        resident,
+                        driver: Arc::downgrade(&driver),
+                        busy: Arc::new(()),
+                        activity,
+                    });
+                    (pooled.len() - 1, driver)
+                }
+            };
+            match pooled[index].sender.send_request(&head, false) {
+                Ok(sent) => break (index, driver, sent),
+                // A pooled session that ended since it was checked: try the others, then dial.
+                Err(_) if reused => drop(pooled.swap_remove(index)),
+                Err(error) => return Err(error.into()),
+            }
+        };
+        let session = &mut pooled[index];
         let active = session.activity.open();
         let busy = Arc::clone(&session.busy);
         drop(pooled);
