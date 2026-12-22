@@ -585,8 +585,7 @@ async fn a_half_closed_stream_carries_on() {
             tls,
             ..Default::default()
         };
-        let client = Client::new(options.clone(), setup.clone());
-        let server = std::sync::Arc::new(Server::new(options, setup));
+        let server = std::sync::Arc::new(Server::new(options.clone(), setup.clone()));
         let case = if tls { "h2" } else { "h1" };
         ours_testkit::transport::half_close(case, true, async |target| {
             let (c, s) = pair().await;
@@ -599,6 +598,42 @@ async fn a_half_closed_stream_carries_on() {
                 let connection = incoming.receiver.recv().await.unwrap().unwrap();
                 ours_testkit::transport::relay(connection.stream, target).await;
             });
+            // A client each: one would carry the next stream in the session of the last.
+            let client = Client::new(options.clone(), setup.clone());
+            client.connect(c, request()).await.unwrap().stream
+        })
+        .await;
+    }
+}
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back_by_the_stream() {
+    for tls in [false, true] {
+        let options = Options::new(&Config {
+            path: "/test".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let setup = Setup {
+            tls,
+            ..Default::default()
+        };
+        let server = std::sync::Arc::new(Server::new(options.clone(), setup.clone()));
+        let case = if tls { "h2" } else { "h1" };
+        ours_testkit::transport::held(case, async |target| {
+            let (c, s) = pair().await;
+            let server = std::sync::Arc::clone(&server);
+            tokio::spawn(async move {
+                let mut incoming = server
+                    .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                    .await
+                    .unwrap();
+                let connection = incoming.receiver.recv().await.unwrap().unwrap();
+                ours_testkit::transport::relay(connection.stream, target).await;
+            });
+            // A client each: one would carry the next stream in the session of the last.
+            let client = Client::new(options.clone(), setup.clone());
             client.connect(c, request()).await.unwrap().stream
         })
         .await;

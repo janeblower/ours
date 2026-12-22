@@ -999,3 +999,22 @@ async fn a_half_closed_tunnel_carries_on() {
         pair.instance.close(&pair._runtime).await;
     }
 }
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back_by_the_tunnel() {
+    for kind in ["http", "mixed"] {
+        let pair = pair(kind, "", false).await;
+        ours_testkit::transport::held(kind, async |target| {
+            let mut stream = TcpStream::connect(("127.0.0.1", pair.port)).await.unwrap();
+            let head = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n");
+            stream.write_all(head.as_bytes()).await.unwrap();
+            let mut response = vec![0u8; 39];
+            stream.read_exact(&mut response).await.unwrap();
+            assert_eq!(&response, b"HTTP/1.1 200 Connection established\r\n\r\n");
+            stream
+        })
+        .await;
+        pair.instance.close(&pair._runtime).await;
+    }
+}

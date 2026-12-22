@@ -533,3 +533,21 @@ async fn a_half_closed_connection_carries_on() {
     })
     .await;
 }
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back() {
+    let client = Client::new(options("/ws", 0, ""), Setup::default());
+    let server = Arc::new(Server::new(options("/ws", 0, ""), Setup::default()));
+    ours_testkit::transport::held("ws", async |target| {
+        let (c, s) = ours_testkit::transport::pair().await;
+        let server = Arc::clone(&server);
+        tokio::spawn(async move {
+            let connection = server.accept(s, "127.0.0.1:80".parse().unwrap()).await;
+            ours_testkit::transport::relay(connection.unwrap().stream, target).await;
+        });
+        let request = Request::new(destination(target));
+        client.connect(c, request).await.unwrap().stream
+    })
+    .await;
+}

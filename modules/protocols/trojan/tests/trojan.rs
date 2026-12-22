@@ -1341,3 +1341,11 @@ async fn a_refusal_through_a_transport_is_counted() {
     assert!(metrics.contains(counted), "no `{counted}` in:\n{metrics}");
     pair.server.close(&pair._runtime).await;
 }
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back() {
+    let pair = pair().await;
+    ours_testkit::transport::held("trojan", async |target| pair.connect(target).await).await;
+    pair.server.close(&pair._runtime).await;
+}

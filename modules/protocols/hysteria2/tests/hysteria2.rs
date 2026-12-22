@@ -989,3 +989,11 @@ async fn a_half_closed_connection_carries_on() {
     .await;
     pair.server.close(&pair.runtime).await;
 }
+
+/// Neither way queues more than a bound when its reader stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_peer_is_held_back() {
+    let pair = pair("password", "").await;
+    ours_testkit::transport::held("hysteria2", async |target| pair.connect(target).await).await;
+    pair.server.close(&pair.runtime).await;
+}
