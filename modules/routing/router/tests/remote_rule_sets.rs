@@ -176,6 +176,18 @@ async fn eventually(instance: &Instance, host: &str, want: bool) {
     );
 }
 
+/// Waits for the server to have been asked `count` times, a few update intervals at most.
+async fn asked(server: &Server, count: usize) -> Vec<String> {
+    for _ in 0..500 {
+        let requests = server.requests();
+        if requests.len() >= count {
+            return requests;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("expected {count} requests, got {:?}", server.requests());
+}
+
 #[tokio::test]
 async fn downloaded_at_start_and_again_on_the_interval() {
     let server = Server::start(source("a.example", "\"1\"")).await;
@@ -194,8 +206,11 @@ async fn downloaded_at_start_and_again_on_the_interval() {
     assert_eq!(server.requests(), [""]);
     assert_eq!(server.user_agents(), [ours_http::USER_AGENT]);
 
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    assert_eq!(server.requests(), ["", "\"1\""], "asks whether it changed");
+    assert_eq!(
+        asked(&server, 2).await[..2],
+        ["", "\"1\""],
+        "asks whether it changed"
+    );
     assert!(matches(&instance, "www.a.example"), "not modified");
 
     server.serve(source("b.example", "\"2\""));
@@ -207,7 +222,9 @@ async fn downloaded_at_start_and_again_on_the_interval() {
         etag: "",
         body: Vec::new(),
     });
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    // The request after the failed one shows that one was handled.
+    let failed = server.requests().len() + 1;
+    asked(&server, failed + 1).await;
     assert!(
         matches(&instance, "www.b.example"),
         "a failed update keeps the rules"
@@ -492,9 +509,8 @@ async fn the_cache_file_saves_a_download_for_the_next_start() {
 
     let instance = run(remote("/s.json?moved", "1s")).await;
     assert_eq!(server.requests().len(), 2);
-    tokio::time::sleep(Duration::from_millis(1300)).await;
     assert_eq!(
-        server.requests().last().unwrap(),
+        asked(&server, 3).await[2],
         "\"2\"",
         "asks by the saved ETag once the interval is up"
     );

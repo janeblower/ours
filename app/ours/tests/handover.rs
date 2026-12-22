@@ -125,7 +125,14 @@ fn inbounds_keep_their_sockets_across_two_reloads() {
     std::fs::write(&path, config(&ports, "30s")).unwrap();
     let running = Running::start(&path);
     running.wait("tcp server started", 1);
-    std::thread::sleep(Duration::from_millis(300));
+    let deadline = Instant::now() + TIMEOUT;
+    while Instant::now() < deadline
+        && !ports
+            .iter()
+            .all(|port| TcpStream::connect(("127.0.0.1", *port)).is_ok())
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     served(&ports, &running);
 
     for (round, keep_alive) in ["45s", "60s"].into_iter().enumerate() {
