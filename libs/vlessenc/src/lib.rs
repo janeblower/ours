@@ -236,6 +236,10 @@ impl Client {
         Ok(Encrypted::new(io, united, tx, Some(rx), tc, rc, None))
     }
 }
+/// Resumptions one ticket takes, each remembered against replay until the ticket expires.
+const MAX_SEEN: usize = 1 << 16;
+/// Resumptions all tickets remember: without it, 4096 tickets could hold 8 GiB of history.
+const MAX_SEEN_ALL: usize = 1 << 20;
 struct Session {
     expires: Instant,
     pfs: Vec<u8>,
@@ -326,10 +330,14 @@ impl ServerState {
             let mut united = {
                 let mut sessions = lock(&self.sessions);
                 sessions.retain(|_, s| s.expires > Instant::now());
+                let all: usize = sessions.values().map(|s| s.seen.len()).sum();
                 let s = sessions
                     .get_mut(&ticket)
                     .ok_or_else(|| bad("expired ticket"))?;
-                if s.seen.len() >= 65536 || !s.seen.insert(nfs.as_slice().try_into().unwrap()) {
+                if all >= MAX_SEEN_ALL
+                    || s.seen.len() >= MAX_SEEN
+                    || !s.seen.insert(nfs.as_slice().try_into().unwrap())
+                {
                     return Err(bad("0-RTT replay/limit"));
                 }
                 s.pfs.clone()
@@ -731,6 +739,58 @@ mod tests {
             .get_mut(&ticket)
             .unwrap()
             .expires = Instant::now() - Duration::from_secs(1);
+        let (mut writer, reader) = tokio::io::duplex(4096);
+        writer.write_all(&hello).await.unwrap();
+        assert!(server.accept(reader).await.is_err());
+    }
+    /// Once all tickets together remember as many resumptions as they may, a fresh ticket is
+    /// not resumed either.
+    #[tokio::test]
+    async fn resumptions_remembered_are_bounded_across_tickets() {
+        let secret = random::<32>();
+        let ticket = random::<16>();
+        let server = Server::new(&format!(
+            "mlkem768x25519plus.native.60s.{}",
+            B64.encode(secret)
+        ))
+        .unwrap()
+        .unwrap();
+        {
+            let state = server.state.load();
+            let mut sessions = lock(&state.sessions);
+            let expires = Instant::now() + Duration::from_secs(60);
+            for index in 0..MAX_SEEN_ALL / MAX_SEEN {
+                let mut seen = HashSet::with_capacity(MAX_SEEN);
+                for n in 0..MAX_SEEN {
+                    let mut entry = [0; 32];
+                    entry[..8].copy_from_slice(&(n as u64).to_be_bytes());
+                    seen.insert(entry);
+                }
+                sessions.insert(
+                    (index as u128 + 1).to_be_bytes(),
+                    Session {
+                        expires,
+                        pfs: vec![42; 64],
+                        seen,
+                    },
+                );
+            }
+            sessions.insert(
+                ticket,
+                Session {
+                    expires,
+                    pfs: vec![42; 64],
+                    seen: HashSet::new(),
+                },
+            );
+        }
+        let iv = random::<16>();
+        let (nfs, relay) = encapsulate(&config::public(&secret)).unwrap();
+        let mut a = Aead::new(&iv, &nfs, true);
+        let mut hello = iv.to_vec();
+        hello.extend(relay);
+        hello.extend(seal(&mut a, &32u16.to_be_bytes()).unwrap());
+        hello.extend(seal(&mut a, &ticket).unwrap());
         let (mut writer, reader) = tokio::io::duplex(4096);
         writer.write_all(&hello).await.unwrap();
         assert!(server.accept(reader).await.is_err());

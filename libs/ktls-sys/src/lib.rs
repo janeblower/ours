@@ -5,6 +5,7 @@
 
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
+use zeroize::Zeroize;
 
 use libc::c_void;
 
@@ -154,18 +155,51 @@ pub fn set_keys(
     iv: &[u8; 12],
     sequence: u64,
 ) -> io::Result<()> {
-    let (info, length) = crypto_info(cipher, key, iv, sequence)?;
     let option = if tx { libc::TLS_TX } else { libc::TLS_RX };
-    // SAFETY: `info` outlives the call and the kernel is told the structure's length; it reads
-    // no more than that.
-    let set = unsafe {
-        libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_TLS,
-            option,
-            info.as_ptr().cast(),
-            length as libc::socklen_t,
-        )
+    let rec_seq = sequence.to_be_bytes();
+    let wrong = || io::Error::new(io::ErrorKind::InvalidInput, "key of the wrong length");
+    let header = |cipher_type: u16| libc::tls_crypto_info {
+        version: libc::TLS_1_3_VERSION,
+        cipher_type,
+    };
+    // The key is wiped from each structure once the kernel has its own copy.
+    let set = match cipher {
+        Cipher::Aes128Gcm => {
+            let mut info = libc::tls12_crypto_info_aes_gcm_128 {
+                info: header(libc::TLS_CIPHER_AES_GCM_128),
+                iv: iv[4..].try_into().expect("8 bytes"),
+                key: key.try_into().map_err(|_| wrong())?,
+                salt: iv[..4].try_into().expect("4 bytes"),
+                rec_seq,
+            };
+            let set = set_option(fd, option, &info);
+            info.key.zeroize();
+            set
+        }
+        Cipher::Aes256Gcm => {
+            let mut info = libc::tls12_crypto_info_aes_gcm_256 {
+                info: header(libc::TLS_CIPHER_AES_GCM_256),
+                iv: iv[4..].try_into().expect("8 bytes"),
+                key: key.try_into().map_err(|_| wrong())?,
+                salt: iv[..4].try_into().expect("4 bytes"),
+                rec_seq,
+            };
+            let set = set_option(fd, option, &info);
+            info.key.zeroize();
+            set
+        }
+        Cipher::Chacha20Poly1305 => {
+            let mut info = libc::tls12_crypto_info_chacha20_poly1305 {
+                info: header(libc::TLS_CIPHER_CHACHA20_POLY1305),
+                iv: *iv,
+                key: key.try_into().map_err(|_| wrong())?,
+                salt: [],
+                rec_seq,
+            };
+            let set = set_option(fd, option, &info);
+            info.key.zeroize();
+            set
+        }
     };
     if set == 0 {
         return Ok(());
@@ -181,64 +215,18 @@ pub fn set_keys(
     })
 }
 
-/// The kernel's key structure for `cipher`, in the bytes `setsockopt` takes, with its length.
-fn crypto_info(
-    cipher: Cipher,
-    key: &[u8],
-    iv: &[u8; 12],
-    sequence: u64,
-) -> io::Result<(Vec<u8>, usize)> {
-    let rec_seq = sequence.to_be_bytes();
-    let wrong = || io::Error::new(io::ErrorKind::InvalidInput, "key of the wrong length");
-    let header = |cipher_type: u16| libc::tls_crypto_info {
-        version: libc::TLS_1_3_VERSION,
-        cipher_type,
-    };
-    Ok(match cipher {
-        Cipher::Aes128Gcm => {
-            let key: [u8; 16] = key.try_into().map_err(|_| wrong())?;
-            let info = libc::tls12_crypto_info_aes_gcm_128 {
-                info: header(libc::TLS_CIPHER_AES_GCM_128),
-                iv: iv[4..].try_into().expect("8 bytes"),
-                key,
-                salt: iv[..4].try_into().expect("4 bytes"),
-                rec_seq,
-            };
-            (bytes(&info), std::mem::size_of_val(&info))
-        }
-        Cipher::Aes256Gcm => {
-            let key: [u8; 32] = key.try_into().map_err(|_| wrong())?;
-            let info = libc::tls12_crypto_info_aes_gcm_256 {
-                info: header(libc::TLS_CIPHER_AES_GCM_256),
-                iv: iv[4..].try_into().expect("8 bytes"),
-                key,
-                salt: iv[..4].try_into().expect("4 bytes"),
-                rec_seq,
-            };
-            (bytes(&info), std::mem::size_of_val(&info))
-        }
-        Cipher::Chacha20Poly1305 => {
-            let key: [u8; 32] = key.try_into().map_err(|_| wrong())?;
-            let info = libc::tls12_crypto_info_chacha20_poly1305 {
-                info: header(libc::TLS_CIPHER_CHACHA20_POLY1305),
-                iv: *iv,
-                key,
-                salt: [],
-                rec_seq,
-            };
-            (bytes(&info), std::mem::size_of_val(&info))
-        }
-    })
-}
-
-/// The bytes of one of the kernel's key structures, which are plain integers and arrays of them.
-fn bytes<T: Copy>(value: &T) -> Vec<u8> {
-    // SAFETY: `T` is a plain structure of integers and arrays of them, so every byte of its
-    // representation may be read, and the slice lives no longer than `value`.
+/// Hands the kernel's key structure `info` to the `SOL_TLS` option `option`.
+fn set_option<T>(fd: BorrowedFd<'_>, option: libc::c_int, info: &T) -> libc::c_int {
+    // SAFETY: `info` outlives the call and the kernel is told its size; it reads no more.
     unsafe {
-        std::slice::from_raw_parts((value as *const T).cast::<u8>(), std::mem::size_of::<T>())
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_TLS,
+            option,
+            (info as *const T).cast(),
+            std::mem::size_of::<T>() as libc::socklen_t,
+        )
     }
-    .to_vec()
 }
 
 #[cfg(test)]

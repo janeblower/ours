@@ -46,6 +46,13 @@ enum Material {
     Raw(Vec<u8>),
 }
 
+impl Drop for Material {
+    fn drop(&mut self) {
+        let (Material::Secret(bytes) | Material::Raw(bytes)) = self;
+        zeroize::Zeroize::zeroize(bytes);
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum RecordError {
     /// The tag did not match: alert `bad_record_mac`.

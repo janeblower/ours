@@ -236,7 +236,7 @@ pub struct Client {
     expect: Expect,
     suite: Option<Suite>,
     retried: bool,
-    handshake: Option<(Vec<u8>, Vec<u8>, Vec<u8>)>,
+    handshake: Option<super::Stage>,
     requested: Option<CertificateRequest>,
     chain: Vec<CertificateDer<'static>>,
     output: VecDeque<Output>,

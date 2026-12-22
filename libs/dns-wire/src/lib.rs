@@ -711,6 +711,10 @@ impl Reader<'_> {
             Some(parts) => expand_data(self.message, start, end, parts)?,
             None => self.message[start..end].to_vec(),
         };
+        // Names expanded can take data past what a length in a message says.
+        if data.len() > usize::from(u16::MAX) {
+            return error("rdata too long once its names are expanded");
+        }
         self.at = end;
         Ok(Record {
             name,
@@ -935,6 +939,24 @@ mod tests {
         assert!(Name::parse("a..b").is_err());
         assert!(Name::parse(&"a".repeat(64)).is_err());
         assert!(Name::parse(&["a"; 128].join(".")).is_err());
+    }
+
+    /// Rdata whose names expand past 65535 bytes would be written with a cut length.
+    #[test]
+    fn rdata_too_long_once_expanded_is_refused() {
+        let long: Vec<u8> = (0..4)
+            .flat_map(|_| [62].into_iter().chain([b'a'; 62]))
+            .chain([0])
+            .collect();
+        let rest = 65_535 - 2 * long.len() + 1;
+        let mut wire = vec![0, 1, 0x81, 0x80, 0, 0, 0, 1, 0, 0, 0, 0];
+        wire.extend_from_slice(&long);
+        wire.extend_from_slice(&[0, 6, 0, 1, 0, 0, 0, 60]);
+        wire.extend_from_slice(&u16::try_from(4 + rest).unwrap().to_be_bytes());
+        wire.extend_from_slice(&[0xc0, 12, 0xc0, 12]);
+        wire.resize(wire.len() + rest, 0);
+        assert!(wire.len() <= 65_535, "{} bytes", wire.len());
+        assert!(Message::parse(&wire).is_err());
     }
 
     #[test]

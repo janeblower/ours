@@ -35,8 +35,16 @@ pub(crate) const ITEM_DEFAULT_INTERFACE_ADDRESS: u8 = 22;
 pub(crate) const ITEM_PACKAGE_NAME_REGEX: u8 = 23;
 pub(crate) const ITEM_FINAL: u8 = 0xff;
 
+/// How many bytes a rule-set may unpack to: a file within the download limit could otherwise
+/// unpack to gigabytes, an empty string of a few bits growing to 24 bytes in memory.
+const MAX_UNPACKED: u64 = 64 << 20;
+
 /// Reads a binary rule-set.
 pub fn read(reader: impl Read) -> Result<RuleSet, String> {
+    read_within(reader, MAX_UNPACKED)
+}
+
+fn read_within(reader: impl Read, limit: u64) -> Result<RuleSet, String> {
     let mut reader = BufReader::new(reader);
     let mut magic = [0; 3];
     reader
@@ -52,15 +60,24 @@ pub fn read(reader: impl Read) -> Result<RuleSet, String> {
     if version > VERSION_CURRENT {
         return Err(format!("unsupported version: {version}"));
     }
-    let mut reader = BufReader::new(ZlibDecoder::new(reader));
-    let count = varbin::uvarint(&mut reader)?;
+    let mut reader = BufReader::new(ZlibDecoder::new(reader).take(limit));
+    let rules = read_rules(&mut reader);
+    if rules.is_err() && reader.get_ref().limit() == 0 {
+        return Err(format!("rule-set unpacks past {limit} bytes"));
+    }
+    Ok(RuleSet {
+        version,
+        rules: rules?,
+    })
+}
+
+fn read_rules(reader: &mut impl BufRead) -> Result<Vec<Rule>, String> {
+    let count = varbin::uvarint(reader)?;
     let mut rules = Vec::new();
     for index in 0..count {
-        rules.push(
-            read_rule(&mut reader, 0).map_err(|error| format!("read rule[{index}]: {error}"))?,
-        );
+        rules.push(read_rule(reader, 0).map_err(|error| format!("read rule[{index}]: {error}"))?);
     }
-    Ok(RuleSet { version, rules })
+    Ok(rules)
 }
 
 fn read_rule(reader: &mut impl BufRead, depth: usize) -> Result<Rule, String> {
@@ -191,4 +208,29 @@ fn read_ip_set(reader: &mut impl BufRead) -> Result<IpSet, String> {
         ranges.push((read_address(reader)?, read_address(reader)?));
     }
     IpSet::from_ranges(ranges)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    /// A file that unpacks past the limit is refused once it has, not read to its end.
+    #[test]
+    fn a_rule_set_that_unpacks_too_far_is_refused() {
+        let mut file = b"SRS\x01".to_vec();
+        let mut encoder = flate2::write::ZlibEncoder::new(&mut file, flate2::Compression::fast());
+        // One rule whose items never end: item 0 with no values, again and again.
+        encoder.write_all(&[1]).unwrap();
+        encoder.write_all(&[0; 64 * 1024]).unwrap();
+        encoder.finish().unwrap();
+        let error = read_within(&file[..], 1024).err();
+        assert!(
+            error
+                .as_ref()
+                .is_some_and(|error| error.contains("unpacks past")),
+            "{error:?}"
+        );
+    }
 }

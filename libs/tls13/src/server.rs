@@ -311,8 +311,9 @@ async fn mirror_hello<S: AsyncRead + Unpin>(
     seen: &mut Vec<u8>,
 ) -> io::Result<Option<(Vec<u8>, ClientHello)>> {
     let mut buf = [0u8; 4096];
+    let mut records = HelloRecords::default();
     loop {
-        match hello_from_records(seen) {
+        match records.feed(seen) {
             Ok(Some(message)) => {
                 return Ok(parse_client_hello(&message)
                     .ok()
@@ -331,40 +332,64 @@ async fn mirror_hello<S: AsyncRead + Unpin>(
 }
 
 /// The ClientHello message in the handshake records read so far, once whole.
+#[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn hello_from_records(seen: &[u8]) -> Result<Option<Vec<u8>>, ()> {
-    let mut messages = Vec::new();
-    let mut rest = seen;
-    while rest.len() >= HEADER {
-        if rest[0] != HANDSHAKE {
+    HelloRecords::default().feed(seen)
+}
+
+/// The handshake records of a ClientHello taken so far: each read adds only what came after
+/// the last whole record, so a client sending in small pieces costs no more than in one.
+#[derive(Default)]
+struct HelloRecords {
+    /// Where in what was read the next record starts.
+    at: usize,
+    messages: Vec<u8>,
+}
+
+impl HelloRecords {
+    /// The ClientHello message in `seen`, everything read so far, once whole.
+    fn feed(&mut self, seen: &[u8]) -> Result<Option<Vec<u8>>, ()> {
+        let mut rest = &seen[self.at..];
+        while rest.len() >= HEADER {
+            if rest[0] != HANDSHAKE {
+                return Err(());
+            }
+            let length = usize::from(u16::from_be_bytes([rest[3], rest[4]]));
+            // RFC 8446, section 5.1: handshake records are never empty.
+            if length == 0 {
+                return Err(());
+            }
+            if length > MAX_PLAINTEXT || rest.len() < HEADER + length {
+                break;
+            }
+            self.messages
+                .extend_from_slice(&rest[HEADER..HEADER + length]);
+            rest = &rest[HEADER + length..];
+            self.at += HEADER + length;
+            let messages = &mut self.messages;
+            if messages.len() >= 4 {
+                if messages[0] != super::hello::CLIENT_HELLO {
+                    return Err(());
+                }
+                let total = 4
+                    + ((usize::from(messages[1]) << 16)
+                        | (usize::from(messages[2]) << 8)
+                        | usize::from(messages[3]));
+                if total > 1 << 16 {
+                    return Err(());
+                }
+                if messages.len() >= total {
+                    let mut message = std::mem::take(messages);
+                    message.truncate(total);
+                    return Ok(Some(message));
+                }
+            }
+        }
+        if seen.len() > 1 << 17 {
             return Err(());
         }
-        let length = usize::from(u16::from_be_bytes([rest[3], rest[4]]));
-        if length > MAX_PLAINTEXT || rest.len() < HEADER + length {
-            break;
-        }
-        messages.extend_from_slice(&rest[HEADER..HEADER + length]);
-        rest = &rest[HEADER + length..];
-        if messages.len() >= 4 {
-            if messages[0] != super::hello::CLIENT_HELLO {
-                return Err(());
-            }
-            let total = 4
-                + ((usize::from(messages[1]) << 16)
-                    | (usize::from(messages[2]) << 8)
-                    | usize::from(messages[3]));
-            if total > 1 << 16 {
-                return Err(());
-            }
-            if messages.len() >= total {
-                messages.truncate(total);
-                return Ok(Some(messages));
-            }
-        }
+        Ok(None)
     }
-    if seen.len() > 1 << 17 {
-        return Err(());
-    }
-    Ok(None)
 }
 
 /// The ClientHello a client's first records carry, as `mirror_hello` reads it.
@@ -782,6 +807,31 @@ mod tests {
         crate::hostile::hostile_inputs(&records, |records| {
             parse_records(records);
         });
+    }
+
+    /// A ClientHello read a byte at a time is taken as read whole; an empty handshake record,
+    /// which no client sends, ends it.
+    #[test]
+    fn a_client_hello_is_taken_piece_by_piece() {
+        let hello = crate::hello::Hello::new(&crate::presets::CHROME, Some("www.example.com"), &[])
+            .encode();
+        let records: Vec<u8> = hello
+            .chunks(64)
+            .flat_map(|piece| record::plain(HANDSHAKE, 0x0301, piece))
+            .collect();
+        let mut taken = HelloRecords::default();
+        let mut message = None;
+        for end in 1..=records.len() {
+            message = taken.feed(&records[..end]).unwrap();
+            assert_eq!(message.is_some(), end == records.len(), "at {end}");
+        }
+        assert_eq!(message.as_deref(), Some(&hello[..]));
+        let empty = [
+            record::plain(HANDSHAKE, 0x0301, &[]),
+            record::plain(HANDSHAKE, 0x0301, &hello),
+        ]
+        .concat();
+        assert_eq!(hello_from_records(&empty), Err(()));
     }
 
     fn passing(dial: Dial) -> RealityServer {
