@@ -87,27 +87,33 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   empty host or port 0, a peer's byte tag that is not hex, `http_client.version: 3` (it failed each
   request), an `.srs` rule-set of an unknown `network_type`. Write a value in range, or remove the
   key.
-- **Breaking:** `ours check --view` with `--diff` or `--fetch` is an error; a configuration file over
-  64 MiB is refused; `ours generate rand` without a length exits with 1.
-- `domain`, `domain_suffix` and `domain_keyword` values of rules are taken in lower case (in sing-box
-  one with capitals never matches); the DNS cache and fake-ip take names in any case as one, and an
-  answer from the cache comes in the case it was asked in.
+- **Breaking:** `ours check --view` with `--diff` or `--fetch` is an error; a configuration file
+  over 64 MiB is refused; `ours generate rand` without a length exits with 1.
+- `domain`, `domain_suffix` and `domain_keyword` values of rules are taken in lower case, beyond
+  ASCII too (in sing-box one with capitals never matches); the DNS cache, fake-ip and the cache of
+  rejected answers (`rdrc`) take names in any case as one, and an answer from the cache comes in the
+  case it was asked in. Rejections cached before the upgrade under a name with capitals are not
+  found and expire.
 - A server of a subscription that the configuration does not build with is left out with a warning
-  (`dropped`) instead of failing the load.
-- New bounds: an outbound has 60 s to open a connection, its handshake included; a mux client 15 s
-  to open a session, a mux or Trojan mux stream 60 s to name its target, a yamux or h2mux session
-  up to 1024 streams; an AnyTLS session up to 1024 streams and 1 MiB of unsent answers; a
-  rule-set download 300 s, an `.srs` unpacking to at most 64 MiB; a negative DNS answer is cached at
-  most 3 h; a tproxy UDP flow keeps up to 64 reply sockets; the defragmenter of a QUIC proxy holds
-  up to 1024 packets and 4 MiB per connection; a WireGuard source takes at most a quarter of the
-  NAT ports; unauthenticated XHTTP clients share half the places for packets; VLESS Encryption
-  remembers 2^20 resumptions across tickets; a TLS client refuses a compressed certificate over
-  256 KiB. Shadowsocks 2022 UDP keeps up to 65536 sessions per socket (was 1024).
+  (`dropped`) instead of failing the load. Of groups that describe each other in a loop, one member
+  is left out, not both.
+- New bounds: an outbound has 60 s to open a connection or a UDP flow, its handshake included; a mux
+  client 15 s to open a session, a mux or Trojan mux stream 60 s to name its target, a yamux or
+  h2mux session up to 1024 streams; an AnyTLS session up to 1024 streams and 1 MiB of unsent
+  answers; a rule-set download 300 s, an `.srs` unpacking to at most 64 MiB; a negative DNS answer
+  is cached at most 3 h; a tproxy UDP flow keeps up to 64 reply sockets; the defragmenter of a QUIC
+  proxy holds up to 1024 packets and 4 MiB per connection; a WireGuard source takes at most a
+  quarter of the NAT ports; unauthenticated XHTTP clients share half the places for packets; VLESS
+  Encryption remembers 2^20 resumptions across tickets; a TLS client refuses a compressed
+  certificate over 256 KiB. Shadowsocks 2022 UDP keeps up to 65536 sessions per socket (was 1024).
 - TLS inbounds (TCP and QUIC) answer with Go's server flight: Go's order of extensions, a record per
   handshake message, the cipher suite and the key exchange group chosen as Go chooses (a
   post-quantum one first, then one the client sent a share for), one session ticket instead of two.
-  TCP inbounds resume by tickets only, without TLS 1.2 session IDs, and ticket keys last at most
-  two days. Clients without `utls` also send a record per handshake message.
+  TCP inbounds resume by tickets only, without TLS 1.2 session IDs; as in Go, a new ticket key comes
+  every day and a ticket resumes for 7 days, across a certificate reload too. A client whose first
+  suite Go knows is CBC, RC4, 3DES or RSA key exchange GCM gets ChaCha20 first, as from Go. Tickets
+  issued before the upgrade are not accepted: each client makes one full handshake. Clients without
+  `utls` also send a record per handshake message.
 - QUIC connections look like quic-go's: Go's hello (except hysteria2 with the Chrome parrot and
   TUIC with `zero_rtt_handshake`), 1280-byte Initial datagrams and `min_mtu` 1280, so a path with
   an MTU below about 1310 no longer works; server connection IDs of 4 bytes, none from clients;
@@ -127,11 +133,14 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   with an empty handshake record goes to the site.
 - WireGuard peers' names are resolved through the `dns` section; a name that does not resolve is
   no longer a load error, the peer waits for it.
-- ShadowTLS: a stranger passed to the site is let go after 5 min idle and when the inbound
-  closes; the handshake deadline holds until the client is known; v3 without SNI goes to the site.
+- ShadowTLS: a stranger passed to the site is let go after 5 min idle and when the inbound closes
+  (with v2, once the site has answered it, no longer 60 s after accept); the handshake deadline
+  holds until the client is known; v3 without SNI goes to the site.
 - HTTP/1 of the `ws`, `httpupgrade` and `xhttp` transports and of the decoy answers as Go's server:
   `HEAD` without a length, `OPTIONS *`, absolute and authority targets, `505` for HTTP/2 and later,
-  and `CONNECT` closes the connection.
+  `CONNECT` closes the connection, a request with several faults gets the answer Go gives first, and
+  `Content-Length: +N` or one of 2^63 and more is `400`. The `ws` client reads a response head of up
+  to 64 KiB (was 1 MiB) whose status line is exactly `HTTP/1.1`.
 - `ws` answers the peer's close frame when its own side shuts down, so data still flows the other
   way; with sing-box and Xray it closes as before.
 - Subscriptions and rule-set downloads: a redirect to another host or from https to http carries
@@ -169,6 +178,12 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   service, and replaces nothing if it is refused; it installs the service files of the release
   being installed, and writes a new configuration readable by root only.
 - The files of `examples/` are named for what they hold.
+- **Breaking:** a WireGuard peer `public_key` of low order (such as `AAAA…=`, all zeros) is a load
+  error: such a key is no peer's. Write the peer's real public key.
+- A QUIC inbound checks `listener.tcp.congestion` as TCP inbounds do (it was not checked).
+- Trojan UDP queues up to 1 MiB of packets per connection and stops reading at 256 KiB (was a soft
+  1 MiB, with no hard bound); UDP over TCP queues and batches as sing-mux does and reads 64 KiB at a
+  time.
 - The deprecated `session_per_shard` and `share_session` of the `http` and `grpc` transports no
   longer have any effect: a configuration with them still loads, with a warning; write
   `session_mode: per_shard` or `session_mode: shared` instead.
@@ -186,6 +201,12 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   reply a write took only part of is resumed; a hysteria2 connection whose login failed is closed;
   a VLESS mux END is sent when the queue is full; AnyTLS ends both ways with a peer that keeps no
   half-open connection.
+- TLS session tickets of a server have the same length whatever the client's server name and ALPN
+  protocol, as Go's; they grew with them.
+- An XHTTP client reusing a connection reports a failed download leg as an error instead of dialing
+  a new connection unnoticed.
+- AnyTLS: with a v1 server, which sends no settings, a stream closed for writing ends after 3 s
+  instead of the 60 s relay timeout.
 - DNS: the legacy mode blocks before asking the upstream; a UDP socket no answer comes on (a NAT
   or proxy session expired without an ICMP error) is reopened.
 - WireGuard drops data of a session older than 180 s (`REJECT_AFTER_TIME`) and no longer
