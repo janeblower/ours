@@ -138,30 +138,34 @@ impl SessionMode {
     }
 }
 
-/// What gRPC-lite takes from its own block to run over this transport's HTTP/2 layer.
-pub struct Grpc<'a> {
-    pub service_name: &'a str,
+/// The `transport.grpc` block as configured: gRPC-lite over this transport's HTTP/2 layer.
+#[derive(ours_codec::Options, Clone, Debug, Default, PartialEq)]
+pub struct GrpcConfig {
+    pub service_name: String,
     pub idle_timeout: ours_codec::types::Duration,
     pub ping_timeout: ours_codec::types::Duration,
     pub permit_without_stream: bool,
-    pub session_mode: &'a str,
+    /// An extension to the sing-box schema, as for the HTTP transport.
+    pub session_mode: String,
+    /// Deprecated: `session_mode: per_shard`.
     pub session_per_shard: bool,
+    /// Deprecated: `session_mode: shared`.
     pub share_session: bool,
-    pub trusted_proxies: &'a [ours_codec::types::Prefixable],
+    pub trusted_proxies: ours_codec::types::Listable<ours_codec::types::Prefixable>,
 }
 
 impl Options {
     /// The HTTP/2 request shape of gRPC-lite, sharing the connection and flow-control layer.
-    pub fn grpc(options: &Grpc<'_>) -> Result<Self, String> {
+    pub fn grpc(options: &GrpcConfig) -> Result<Self, String> {
         let mut config = Config {
             path: "/".into(),
             method: "POST".into(),
             idle_timeout: options.idle_timeout,
             ping_timeout: options.ping_timeout,
-            session_mode: options.session_mode.into(),
+            session_mode: options.session_mode.clone(),
             session_per_shard: options.session_per_shard,
             share_session: options.share_session,
-            trusted_proxies: ours_codec::types::Listable(options.trusted_proxies.to_vec()),
+            trusted_proxies: options.trusted_proxies.clone(),
             ..Default::default()
         };
         for (name, value) in [

@@ -1,39 +1,10 @@
 //! gRPC-lite: HTTP/2 streams carrying protobuf byte messages, without service machinery.
 #![forbid(unsafe_code)]
 use ours_api::{BoxFuture, Stream};
+pub use ours_proto::h2::GrpcConfig as Config;
 use ours_transport_api::{ClientTransport, Connection, Incoming, Request, ServerTransport, Setup};
 use std::{io, net::SocketAddr};
 use tokio::io::AsyncWriteExt;
-/// The `transport.grpc` block as configured.
-#[derive(ours_codec::Options, Clone, Debug, Default, PartialEq)]
-pub struct Config {
-    pub service_name: String,
-    pub idle_timeout: ours_codec::types::Duration,
-    pub ping_timeout: ours_codec::types::Duration,
-    pub permit_without_stream: bool,
-    /// An extension to the sing-box schema, as for the HTTP transport.
-    pub session_mode: String,
-    /// Deprecated: `session_mode: per_shard`.
-    pub session_per_shard: bool,
-    /// Deprecated: `session_mode: shared`.
-    pub share_session: bool,
-    pub trusted_proxies: ours_codec::types::Listable<ours_codec::types::Prefixable>,
-}
-
-impl Config {
-    fn shape(&self) -> ours_proto::h2::Grpc<'_> {
-        ours_proto::h2::Grpc {
-            service_name: &self.service_name,
-            idle_timeout: self.idle_timeout,
-            ping_timeout: self.ping_timeout,
-            permit_without_stream: self.permit_without_stream,
-            session_mode: &self.session_mode,
-            session_per_shard: self.session_per_shard,
-            share_session: self.share_session,
-            trusted_proxies: &self.trusted_proxies,
-        }
-    }
-}
 
 /// The pooled HTTP/2 client in its gRPC request shape.
 pub struct Client(ours_proto::h2::Client, std::time::Duration);
@@ -109,16 +80,13 @@ pub mod options {
     use super::*;
     pub fn client(options: &Config, setup: &Setup) -> Result<Client, String> {
         Ok(Client(
-            ours_proto::h2::Client::new(
-                ours_proto::h2::Options::grpc(&options.shape())?,
-                setup.clone(),
-            ),
+            ours_proto::h2::Client::new(ours_proto::h2::Options::grpc(options)?, setup.clone()),
             setup.handshake_timeout,
         ))
     }
     pub fn server(options: &Config, setup: &Setup) -> Result<Server, String> {
         Ok(Server(ours_proto::h2::Server::new(
-            ours_proto::h2::Options::grpc(&options.shape())?,
+            ours_proto::h2::Options::grpc(options)?,
             setup.clone(),
         )))
     }
