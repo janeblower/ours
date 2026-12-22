@@ -7,10 +7,52 @@ STOP=10
 
 PROG=/usr/bin/ours
 CONF=/etc/ours/config.yaml
+# The variables for the ${NAME} values of the configuration, a NAME=value a line. Optional; an
+# update leaves it alone, and writes this script anew.
+ENV_FILE=${CONF%/*}/env
+
+# with_env COMMAND...: runs COMMAND with the lines of $ENV_FILE added to its arguments, each as it
+# is written. The file is read, not sourced: a value is any text, a password too.
+with_env() {
+	# shellcheck disable=SC2012  # OpenWrt has no stat
+	if [ ! -e "$ENV_FILE" ]; then
+		:
+	elif ! ls -lnd "$ENV_FILE" "${ENV_FILE%/*}/." |
+		awk '$3 != 0 || $1 ~ /^(l|.....w|........w)/ {bad = 1} END {exit bad}'; then
+		logger -s -t ours "$ENV_FILE: not read: the file, not a link, and its directory must be root's and writable by no one else"
+	else
+		case $(ls -ld "$ENV_FILE") in
+		????------*) ;;
+		*) logger -s -t ours "$ENV_FILE: not only its owner may read it; chmod 600 it" ;;
+		esac
+		number=0 cr=$(printf '\r')
+		while IFS= read -r line || [ -n "$line" ]; do
+			number=$((number + 1))
+			line=${line%"$cr"}
+			case $line in '' | '#'*) continue ;; esac
+			case ${line%%=*} in
+			"$line" | '' | [0-9]* | *[!A-Za-z0-9_]*)
+				# Not the line itself: it may hold a secret.
+				logger -s -t ours "$ENV_FILE: line $number is not NAME=value, left out"
+				;;
+			*) set -- "$@" "$line" ;;
+			esac
+		done <"$ENV_FILE"
+	fi
+	"$@"
+}
+
+# env_run COMMAND...: runs COMMAND with the variables of $ENV_FILE. Not through env, whose arguments
+# any user can see. PATH is there for export, which without a name lists them all.
+env_run() (
+	with_env export PATH
+	exec "$@"
+)
 
 start_service() {
 	procd_open_instance
 	procd_set_param command "$PROG" run -c "$CONF"
+	with_env procd_set_param env
 	procd_set_param respawn 0 2 0
 	# ours takes up to 10 s to close; procd's default 5 s would SIGKILL it halfway.
 	procd_set_param term_timeout 15
@@ -30,7 +72,7 @@ service_stopped() {
 		sleep 1
 		tries=$((tries - 1))
 	done
-	"$PROG" clean -c "$CONF"
+	env_run "$PROG" clean -c "$CONF"
 }
 
 reload_service() {

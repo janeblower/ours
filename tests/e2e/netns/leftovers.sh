@@ -10,7 +10,12 @@
 #     interface ours did not make is neither taken over nor removed;
 #   - dist/install.sh checks a new binary against the existing configuration, with the
 #     environment of the service its manager names and of no other process, before it replaces
-#     anything, and writes a new configuration readable by its owner only.
+#     anything, and writes a new configuration readable by its owner only;
+#   - dist/openwrt/ours.init gives the service and `ours clean` the variables of the env file as
+#     they are written, from a file only root can change; an update checks with them, neither
+#     drops variables set in the init script nor loses the script, changes nothing when it is
+#     refused, interrupted or out of space, and tells a service that fails from one that failed
+#     once.
 # Needs nft, ip, socat, python3 and curl, the nft_tproxy, nf_tproxy_ipv4, nf_tproxy_ipv6,
 # nft_fib_inet modules and, for the WireGuard part, the wireguard module loaded.
 #
@@ -395,5 +400,227 @@ for shell in bash dash busybox; do
 	kill "$stand_in"
 	for tool in $tools; do rm "$work/path/$tool"; done
 done
+
+echo "OpenWrt: the variables of the service"
+# procd as far as the script and the installer ask it, over /etc of this mount namespace only.
+cp -dR /etc/alternatives "$work/alternatives" 2>/dev/null || mkdir "$work/alternatives"
+mount -t tmpfs tmpfs /etc
+cp -dR "$work/alternatives" /etc/
+mkdir /etc/init.d
+: >/etc/openwrt_release
+cat >/etc/rc.common <<EOF
+procd_open_instance() { :; }
+procd_close_instance() { :; }
+procd_set_param() {
+	[ "\$1" = env ] || return 0
+	shift
+	printf '%s\n' "\$@" >"$work/given"
+}
+running() { return 1; }
+logger() { echo "\$*" >>"$work/logged"; }
+enable() { :; }
+start() { start_service; }
+restart() { service_stopped; start_service; cp "$work/next" "$work/mainpid"; }
+. "\$1"
+"\$2"
+EOF
+# A PID that is new each time is a service that fails and is started again; one that fell once has
+# another only at first.
+cat >"$work/path/jsonfilter" <<EOF
+#!/bin/sh
+cat >/dev/null
+pid=\$(cat "$work/mainpid")
+case \$pid in
+failing) date +%N ;;
+fallen)
+	echo 1
+	echo 2 >"$work/mainpid"
+	;;
+*) echo "\$pid" ;;
+esac
+EOF
+printf '#!/bin/sh\n' >"$work/path/ubus"
+chmod 755 "$work/path/jsonfilter" "$work/path/ubus"
+mkdir "$work/release/download/v2"
+cat >"$work/release/download/v2/ours-x86_64-linux" <<EOF
+#!/bin/sh
+case \$1 in
+clean) env >"$work/cleaned" ;;
+check)
+	[ ! -s "$work/installer" ] || { kill -HUP "\$(cat "$work/installer")" && sleep 1; }
+	[ "\${OURS_E2E_FINAL:-}" = direct ]
+	;;
+version) echo new ;;
+esac
+EOF
+cp "$root/dist/openwrt/ours.init" "$work/release/download/v2/"
+(cd "$work/release/download/v2" && sha256sum ours-x86_64-linux ours.init >SHA256SUMS)
+rm -f "$work/bin/ours"
+cp "$work/release/download/v2/ours-x86_64-linux" "$work/bin/ours"
+chmod 755 "$work/bin/ours"
+sed -e "s|^PROG=.*|PROG=$work/bin/ours|" -e "s|^CONF=.*|CONF=$work/etc/config.yaml|" \
+	"$root/dist/openwrt/ours.init" >/etc/init.d/ours
+# shellcheck disable=SC2016 # the text of the values
+printf '%s\n' '# a comment' '' 'OURS_E2E_FINAL=direct' "OURS_E2E_TEXT= a  \"b\" 'c' \\d \$HOME \$(touch $work/evil-ran) # e=f " \
+	'OURS_E2E_EMPTY=' 'no value' '1BAD=x' 'BAD-NAME=x' ' SPACE=x' >"$work/etc/env"
+printf 'OURS_E2E_CRLF=a password\r\n\r\nOURS_E2E_LAST=no newline' >>"$work/etc/env"
+chmod 600 "$work/etc/env"
+grep '^OURS' "$work/etc/env" | tr -d '\r' | sort >"$work/wanted"
+# env that notes being given anything: any user can see its arguments.
+cat >"$work/path/env" <<EOF
+#!/bin/sh
+[ \$# = 0 ] || : >"$work/shown"
+exec $(command -v env) "\$@"
+EOF
+chmod 755 "$work/path/env"
+rc() { PATH=$work/path:$PATH sh /etc/rc.common /etc/init.d/ours "$1" 2>/dev/null; }
+got() { grep '^OURS_E2E' "$1" | sort | diff "$work/wanted" - && echo same; }
+for shell in bash dash busybox; do
+	command -v "$shell" >/dev/null 2>&1 || continue
+	ln -sf "$(command -v "$shell")" "$work/path/sh"
+	rm -f "$work/given" "$work/cleaned" "$work/logged"
+	rc start
+	check "$shell: the service is given the env file's lines as written" same "$(got "$work/given")"
+	check "$shell: the lines that are none are named, not shown" "4 0" \
+		"$(grep -c 'is not NAME=value' "$work/logged" || true) $(grep -c '=x' "$work/logged" || true)"
+	rc service_stopped
+	check "$shell: and so is clean" same "$(got "$work/cleaned")"
+	check "$shell: not through the arguments of env" hidden "$([ -e "$work/shown" ] && echo shown || echo hidden)"
+	check "$shell: nothing in it runs" clean "$([ -e "$work/evil-ran" ] && echo ran || echo clean)"
+	# unread: how many variables of the env file the service has, and whether that is said.
+	unread() {
+		rm -f "$work/logged"
+		rc start
+		echo "$(grep -c '^OURS_E2E' "$work/given") $(grep -c 'not read' "$work/logged" 2>/dev/null)"
+	}
+	chmod 620 "$work/etc/env"
+	check "$shell: an env file others may write is not read" "0 1" "$(unread)"
+	chmod 600 "$work/etc/env"
+	chmod 777 "$work/etc"
+	check "$shell: nor one in a directory they may write" "0 1" "$(unread)"
+	chmod 755 "$work/etc"
+	# Root's outside this user namespace, so no one's here.
+	mount --bind /proc/version "$work/etc/env"
+	check "$shell: nor one that is not root's" "0 1" "$(unread)"
+	umount "$work/etc/env"
+	mv "$work/etc/env" "$work/linked"
+	ln -s "$work/linked" "$work/etc/env"
+	check "$shell: nor a link" "0 1" "$(unread)"
+	mv "$work/linked" "$work/etc/env"
+	rm "$work/path/sh"
+done
+rm "$work/path/env"
+wrt_installer() {
+	PATH=$work/path:$PATH OURS_BASE_URL=http://127.0.0.1:18741 sh "$root/dist/install.sh" --yes --version v2 \
+		--arch x86_64 --plain --bin "$work/bin/ours" --conf-dir "$work/etc" "$@" >"$work/install.log" 2>&1
+}
+done_said() { grep -c '^Done' "$work/install.log" || true; }
+cp "$work/etc/env" "$work/env"
+echo 1 >"$work/mainpid"
+echo 1 >"$work/next"
+printf '#!/bin/sh\necho old\n' >"$work/bin/ours"
+mv "$work/etc/env" "$work/moved"
+# old_script LINE: an init script of the user's own with LINE, of a service that runs or does not.
+old_script() { printf 'start_service() {\n\t%s\n}\n' "$1" >/etc/init.d/ours; }
+stand_in "$work/bin/service" OURS_E2E_FINAL=direct
+# shellcheck disable=SC2016 # the text of the script
+for line in 'procd_set_param env OURS_E2E_FINAL=direct' '[ -n "$x" ] && procd_append_param "env" OURS_E2E_FINAL=direct' \
+	'procd_set_param command /usr/bin/env OURS_E2E_FINAL=direct /usr/bin/ours'; do
+	old_script "$line"
+	for state in running stopped; do
+		[ "$state" = stopped ] && echo >"$work/mainpid" || echo "$stand_in" >"$work/mainpid"
+		wrt_installer && status=0 || status=$?
+		check "$state: an update does not drop '$line'" "1 old 1 1" \
+			"$status $("$work/bin/ours") $(grep -c "move them to $work/etc/env" "$work/install.log") $(grep -c OURS_E2E_FINAL /etc/init.d/ours)"
+	done
+done
+kill "$stand_in"
+cp /etc/init.d/ours "$work/script"
+wrt_installer --force && status=0 || status=$?
+old=$(find "$work/etc" -name 'ours.old.*')
+check "unless forced, and then keeps the script" "0 new 1 600 same 1" \
+	"$status $("$work/bin/ours" version) $(done_said) $(stat -c %a "$old") $(cmp -s "$old" "$work/script" && echo same) $(grep -cF "$old" "$work/install.log")"
+printf '#!/bin/sh\necho old\n' >"$work/bin/ours"
+echo >"$work/mainpid"
+wrt_installer && status=0 || status=$?
+check "a stopped service without the env file is refused" "1 old 1" \
+	"$status $("$work/bin/ours") $(grep -c 'were not seen' "$work/install.log")"
+mv "$work/moved" "$work/etc/env"
+chmod 666 "$work/etc/env"
+wrt_installer && status=0 || status=$?
+check "and with one others may write" "1 old" "$status $("$work/bin/ours")"
+chmod 600 "$work/etc/env"
+printf '# procd_set_param env A=b\nx() {\n\tprocd_set_param file "%s" "/etc/ours/env" # env\n}\n' "$work/etc/config.yaml" \
+	>>/etc/init.d/ours
+wrt_installer && status=0 || status=$?
+check "with a good one it is updated, the file kept and a script without variables not" "0 1 same 1" \
+	"$status $(done_said) $(cmp -s "$work/env" "$work/etc/env" && echo same) $(find "$work/etc" -name 'ours.old.*' | wc -l)"
+
+rm "$work"/etc/ours.old.*
+# A release whose init script does not read the env file.
+cp -r "$work/release/download/v2" "$work/release/download/v3"
+grep -v env "$root/dist/openwrt/ours.init" >"$work/release/download/v3/ours.init"
+(cd "$work/release/download/v3" && sha256sum ours-x86_64-linux ours.init >SHA256SUMS)
+# unchanged: what an installer that failed left: its status, the binary, whether the script is
+# $work/script, and the files it did not remove.
+unchanged() {
+	echo "$status $("$work/bin/ours") $(cmp -s /etc/init.d/ours "$work/script" && echo same)" \
+		"$(find "$work/etc" "$work/bin" "$work/tmp" /etc/init.d -name '*.new' -o -name '*.old.*' -o -name environ | wc -l)"
+}
+mkdir "$work/tmp"
+printf '#!/bin/sh\necho old\n' >"$work/bin/ours"
+cp /etc/init.d/ours "$work/script"
+wrt_installer --version v3 && status=0 || status=$?
+check "a release that does not read the env file is refused" "1 old same 0 1" \
+	"$(unchanged) $(grep -c "v3 does not read $work/etc/env" "$work/install.log" || true)"
+rm "$work/release/download/v3/ours.init"
+wrt_installer --version v3 --no-service && status=0 || status=$?
+check "without the service its script is not needed" "0 new same" \
+	"$status $("$work/bin/ours" version) $(cmp -s /etc/init.d/ours "$work/script" && echo same)"
+printf '#!/bin/sh\necho old\n' >"$work/bin/ours"
+grep -v env "$root/dist/openwrt/ours.init" >/etc/init.d/ours
+cp /etc/init.d/ours "$work/script"
+wrt_installer --no-service && status=0 || status=$?
+check "and the check is with what the installed one reads" "1 old same 0" "$(unchanged)"
+
+stand_in "$work/bin/service" OURS_E2E_FINAL=direct
+echo "$stand_in" >"$work/mainpid"
+# service_environ wants the service to run $BIN.
+mv "$work/bin/ours" "$work/old"
+ln -s service "$work/bin/ours"
+TMPDIR=$work/tmp PATH=$work/path:$PATH OURS_BASE_URL=http://127.0.0.1:18741 \
+	sh -c 'echo $$ >"$0"; exec sh "$@"' "$work/installer" "$root/dist/install.sh" --yes --version v2 \
+	--arch x86_64 --plain --bin "$work/bin/ours" --conf-dir "$work/etc" >"$work/install.log" 2>&1 && status=0 || status=$?
+rm "$work/installer" "$work/bin/ours"
+mv "$work/old" "$work/bin/ours"
+check "a hangup changes nothing and leaves no environment" "1 old same 0 0" "$(unchanged) $(find "$work/tmp" -mindepth 1 | wc -l)"
+kill "$stand_in"
+echo >"$work/mainpid"
+
+old_script 'procd_set_param env OURS_E2E_FINAL=direct'
+cp /etc/init.d/ours "$work/script"
+for full in "$work/etc" /etc/init.d; do
+	cp -r "$full" "$work/full"
+	mount -t tmpfs -o size=64k tmpfs "$full"
+	cp -r "$work/full/." "$full/"
+	cat /dev/zero >"$full/filler" 2>/dev/null || true
+	wrt_installer --force && status=0 || status=1
+	check "no space in ${full##*/}: nothing is changed" "1 old same 0 1" \
+		"$(unchanged) $(grep -c 'nothing was installed' "$work/install.log" || true)"
+	umount "$full"
+	rm -r "$work/full"
+done
+wrt_installer --force || cat "$work/install.log"
+echo 1 >"$work/mainpid"
+echo fallen >"$work/next"
+wrt_installer && status=0 || status=$?
+check "a service that fell once after the update is no error" "0 1" "$status $(done_said)"
+for next in '' failing; do
+	echo "$next" >"$work/next"
+	wrt_installer && status=0 || status=$?
+	check "a service ${next:-gone} after the update is an error" "1 0 1" \
+		"$status $(done_said) $(grep -c 'does not keep running' "$work/install.log" || true)"
+done
+umount /etc
 
 if [ $failed = 0 ]; then echo PASS; else echo FAIL; exit 1; fi
