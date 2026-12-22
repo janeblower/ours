@@ -37,7 +37,6 @@ WebSocket, HTTP Upgrade, HTTP, gRPC, XHTTP): транспорт превраща
   исходящего), `listen(listen, transport, services, tls)` — `QuicListener` (`start` с `QuicServe` на
   соединение, `close`). `L` — опции прослушивания входа (`ours_config::options::ListenOptions`):
   контракт их не называет, называют модуль и протокол.
-- `options.rs` — `V2Ray*Options` формы sing-box поля `transport`.
 - `mock.rs` — `Identity`: транспорт, который ничего не меняет (для тестов протоколов и
   самого интерфейса).
 

@@ -5,7 +5,6 @@ use ours_config::options::{
     DialerOptions, InboundMultiplexOptions, ListenOptions, NetworkList, OutboundMultiplexOptions,
     ServerOptions,
 };
-use ours_transport_api::options::V2RayTransportOptions;
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
 pub struct TrojanInboundOptions {
@@ -18,7 +17,6 @@ pub struct TrojanInboundOptions {
     /// `fallback_for_alpn` are rules of this list too.
     pub fallbacks: Vec<ours_proto::fallback::FallbackOptions>,
     pub multiplex: Option<InboundMultiplexOptions>,
-    pub transport: Option<V2RayTransportOptions>,
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
@@ -38,5 +36,4 @@ pub struct TrojanOutboundOptions {
     pub password: String,
     pub network: NetworkList,
     pub multiplex: Option<OutboundMultiplexOptions>,
-    pub transport: Option<V2RayTransportOptions>,
 }
