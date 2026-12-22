@@ -35,7 +35,10 @@ of a UDP flow without packets.
 The process itself writes the `inet ours` table (over netlink, without the `nft`/`ip` binaries)
 and a policy routing rule that delivers marked packets to the local socket. It needs
 `CAP_NET_ADMIN` and the `nft_tproxy`, `nf_tproxy_ipv4/6` modules, and `nf_conntrack_netlink` to
-forget the flows a reload newly captures. On stop the table and the route
+forget the flows the table newly captures, at start as on a reload: a connection that went past the
+proxy before goes to it from its next packet, and breaks. Not forgotten are flows to the host
+itself, from an excluded source and, without `router`, from the host, nor any with
+`reload: {connections: keep}`. On stop the table and the route
 are removed. After a crash (SIGKILL, OOM) they stay and steer the LAN's traffic and its DNS into a
 closed port; the next `ours run` or [`ours clean`](../cli.md#clean) removes them, see
 [running as a service](../install.md#running-as-a-service).
