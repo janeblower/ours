@@ -493,19 +493,22 @@ jobs:
             target/fuzz
           key: fuzz-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: fuzz-${{ env.FUZZ_TOOLCHAIN }}-
-      # Only from a scheduled or manual run of fuzz.yml, which a pull request cannot start.
+      # Only from a scheduled or manual run of fuzz.yml on master, which a pull request cannot
+      # start: the last one that left a corpus.
       - name: Take the campaign's corpus
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          run=$(gh run list --workflow fuzz.yml --branch master --status completed --limit 1 \
-            --json databaseId --jq '.[0].databaseId // empty')
-          if [ -z "$run" ] || ! gh run download "$run" -p 'fuzz-corpus-*' -D "$RUNNER_TEMP/download"; then
-            echo "no campaign corpus: starting from the seeds"
-            exit 0
-          fi
-          tests/fuzz_corpus.sh "$RUNNER_TEMP/fuzz-crates" "$RUNNER_TEMP/download"
+          for run in $(gh run list --workflow fuzz.yml --branch master --status completed --limit 20 \
+            --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$run" -p 'fuzz-corpus-*' -D "$RUNNER_TEMP/download"; then
+              tests/fuzz_corpus.sh "$RUNNER_TEMP/fuzz-crates" "$RUNNER_TEMP/download"
+              exit 0
+            fi
+            rm -rf "$RUNNER_TEMP/download"
+          done
+          echo "no campaign corpus: starting from the seeds"
       - name: Fuzz every target
         run: tests/fuzz_run.sh "$RUNNER_TEMP/fuzz-crates" "$GITHUB_WORKSPACE/target/fuzz" "$FUZZ_SECONDS"
       - name: Keep the crashes
