@@ -119,47 +119,75 @@ fn locate<'a>(document: &'a Node, path: &[Segment]) -> Result<Located<'a>> {
     Ok(located)
 }
 
-/// Where an inline node's text ends: a flow collection with its closing bracket.
-fn inline_end(source: &str, node: &Node) -> usize {
-    // An empty `[]` or `{}` already ends at its bracket: past it is the next one's.
-    let flow = match &node.value {
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(members) => !members.is_empty(),
-        _ => false,
-    } && source[node.span.start..].starts_with(['[', '{']);
-    let end = content_end(node);
-    if flow {
-        source[end..]
-            .find([']', '}'])
-            .map_or(node.span.end.max(end), |close| end + close + 1)
-    } else {
-        end
+/// Where the node's own text ends: its last key, scalar or bracket, not the dedent that closes it.
+fn content_end(source: &str, node: &Node) -> usize {
+    let last = match &node.value {
+        Value::Object(members) => members
+            .iter()
+            .map(|member| member.key_span.end.max(content_end(source, &member.value)))
+            .max(),
+        Value::Array(items) => items.iter().map(|item| content_end(source, item)).max(),
+        _ => None,
+    };
+    match last {
+        Some(last) if source[node.span.start..].starts_with(['[', '{']) => flow_end(source, last),
+        Some(last) => last,
+        // A block scalar's span takes the line breaks after it.
+        None => node.span.start + source[node.span.start..node.span.end].trim_end().len(),
     }
 }
 
-/// Where the node's own text ends: its last key or scalar, not the dedent that closes it.
-fn content_end(node: &Node) -> usize {
-    match &node.value {
-        Value::Object(members) if !members.is_empty() => members
-            .iter()
-            .map(|member| member.key_span.end.max(content_end(&member.value)))
-            .max()
-            .unwrap_or(node.span.end),
-        Value::Array(items) if !items.is_empty() => {
-            items.iter().map(content_end).max().unwrap_or(node.span.end)
-        }
-        _ => node.span.end,
-    }
+/// Past the bracket that closes the flow collection whose last member ends at `from`.
+fn flow_end(source: &str, from: usize) -> usize {
+    let mut comment = false;
+    source[from..]
+        .find(|c| {
+            comment = c == '#' || comment && c != '\n';
+            !comment && matches!(c, ']' | '}')
+        })
+        .map_or(from, |close| from + close + 1)
 }
 
 fn line_start(source: &str, at: usize) -> usize {
     source[..at].rfind('\n').map_or(0, |index| index + 1)
 }
 
+/// The end of the line's text, before its line break.
 fn line_end(source: &str, at: usize) -> usize {
+    let line = source[at..].split('\n').next().unwrap_or_default();
+    at + line.trim_end_matches('\r').len()
+}
+
+fn next_line(source: &str, at: usize) -> usize {
     source[at..]
         .find('\n')
-        .map_or(source.len(), |index| at + index)
+        .map_or(source.len(), |index| at + index + 1)
+}
+
+/// `text` with the line breaks of `source`.
+fn line_breaks(source: &str, text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    if source.contains("\r\n") {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    }
+}
+
+/// Where the `-` of each item of a block list is: a comment may stand between it and the item.
+fn dashes(source: &str, list: &Node, items: &[Node]) -> Vec<usize> {
+    let mut at = list.span.start;
+    items
+        .iter()
+        .map(|item| {
+            while !source[at..].trim_start_matches(' ').starts_with('-') && at < item.span.start {
+                at = next_line(source, at);
+            }
+            let dash = source.len() - source[at..].trim_start_matches(' ').len();
+            at = next_line(source, content_end(source, item));
+            dash
+        })
+        .collect()
 }
 
 /// Written on its key's line: a scalar, a flow collection, or nothing.
@@ -178,11 +206,15 @@ pub fn fragment(source: &str, path: &[Segment]) -> Result<String> {
     if matches!(node.value, Value::Null) {
         return Ok(String::new());
     }
-    let (start, end) = (node.span.start, content_end(node));
+    let (start, end) = (node.span.start, content_end(source, node));
     if inline(source, &located) {
-        let end = inline_end(source, node);
         return Ok(source[start..end].to_string());
     }
+    Ok(unindented(source, start, end))
+}
+
+/// The lines from `start` to that of `end`, less the column of `start`.
+fn unindented(source: &str, start: usize, end: usize) -> String {
     let column = start - line_start(source, start);
     let text = &source[start..line_end(source, end)];
     let mut lines = text.split('\n');
@@ -192,7 +224,7 @@ pub fn fragment(source: &str, path: &[Segment]) -> Result<String> {
         let indent = line.len() - line.trim_start_matches(' ').len();
         out.push_str(&line[indent.min(column)..]);
     }
-    Ok(out)
+    out
 }
 
 fn indented(text: &str, column: usize) -> String {
@@ -222,7 +254,7 @@ pub fn replace(source: &str, path: &[Segment], text: &str) -> Result<String> {
     let document = yaml::parse(source)?;
     let located = locate(&document, path)?;
     let node = located.node;
-    let text = text.trim_end_matches(['\n', ' ']);
+    let text = text.trim_end();
     if inline(source, &located) {
         let Some(key) = located.key else {
             return Err(Error::new("an item written inline is edited in the source"));
@@ -235,7 +267,7 @@ pub fn replace(source: &str, path: &[Segment], text: &str) -> Result<String> {
         let end = if matches!(node.value, Value::Null) {
             line_end(source, colon)
         } else {
-            inline_end(source, node)
+            content_end(source, node)
         };
         let column = key.start - line_start(source, key.start);
         let value = if text.is_empty() {
@@ -245,10 +277,15 @@ pub fn replace(source: &str, path: &[Segment], text: &str) -> Result<String> {
         } else {
             format!(" {text}")
         };
-        return Ok(format!("{}:{value}{}", &source[..colon], &source[end..]));
+        return Ok(format!(
+            "{}:{}{}",
+            &source[..colon],
+            line_breaks(source, &value),
+            &source[end..]
+        ));
     }
     let start = node.span.start;
-    let end = line_end(source, content_end(node));
+    let end = line_end(source, content_end(source, node));
     let column = start - line_start(source, start);
     let mut lines = text.split('\n');
     let mut replacement = lines.next().unwrap_or_default().to_string();
@@ -260,22 +297,60 @@ pub fn replace(source: &str, path: &[Segment], text: &str) -> Result<String> {
         }
     }
     Ok(format!(
-        "{}{replacement}{}",
+        "{}{}{}",
         &source[..start],
+        line_breaks(source, &replacement),
         &source[end..]
     ))
 }
 
+/// The items of a list written as a block, and the `-` of each.
+fn block_items<'a>(source: &str, located: &Located<'a>) -> Result<(&'a [Node], Vec<usize>)> {
+    let Value::Array(items) = &located.node.value else {
+        return Err(Error::new("not a list"));
+    };
+    if inline(source, located) || source[located.node.span.start..].starts_with('[') {
+        return Err(Error::new("a list written inline is edited in the source"));
+    }
+    Ok((items, dashes(source, located.node, items)))
+}
+
 /// `count` items of the block list at `path` from `from` on, as a list.
 pub fn items_fragment(source: &str, path: &[Segment], from: usize, count: usize) -> Result<String> {
-    let mut out = Vec::new();
-    for index in from..from + count {
-        let mut item_path = path.to_vec();
-        item_path.push(Segment::Index(index));
-        let text = fragment(source, &item_path)?;
-        out.push(format!("- {}", text.replace('\n', "\n  ")));
+    let document = yaml::parse(source)?;
+    let (items, dashes) = block_items(source, &locate(&document, path)?)?;
+    if count == 0 || from + count > items.len() {
+        return Err(Error::new("no such items in the list"));
     }
-    Ok(out.join("\n"))
+    let end = content_end(source, &items[from + count - 1]);
+    Ok(unindented(source, dashes[from], end))
+}
+
+/// The document without item `index` of the block list at `path` and the comments right above it.
+pub fn remove_item(source: &str, path: &[Segment], index: usize) -> Result<String> {
+    let document = yaml::parse(source)?;
+    let located = locate(&document, path)?;
+    let (items, dashes) = block_items(source, &located)?;
+    let item = items
+        .get(index)
+        .ok_or_else(|| Error::new(format!("no item {index} in the list")))?;
+    let start = with_comments_above(source, line_start(source, dashes[index]));
+    let rest = &source[next_line(source, content_end(source, item))..];
+    match located.key {
+        // Without items the list is written on its key's line, or it would read back as null.
+        Some(key) if items.len() == 1 => {
+            let colon = source[key.end..]
+                .find(':')
+                .map(|colon| key.end + colon + 1)
+                .ok_or_else(|| Error::new("no `:` after the key"))?;
+            Ok(format!(
+                "{} []{}{rest}",
+                &source[..colon],
+                &source[colon..start]
+            ))
+        }
+        _ => Ok(format!("{}{rest}", &source[..start])),
+    }
 }
 
 /// The document with `count` items of the block list at `path` from `from` on replaced by the
@@ -289,17 +364,15 @@ pub fn replace_items(
 ) -> Result<String> {
     let document = yaml::parse(source)?;
     let located = locate(&document, path)?;
-    let Value::Array(items) = &located.node.value else {
-        return Err(Error::new("not a list"));
-    };
-    if count == 0 || from + count > items.len() || inline(source, &located) {
+    let (items, dashes) = block_items(source, &located)?;
+    if count == 0 || from + count > items.len() {
         return Err(Error::new("these items are edited in the source"));
     }
-    let start = line_start(source, items[from].span.start);
-    let end = line_end(source, content_end(&items[from + count - 1]));
-    let dash = source[start..].find('-').unwrap_or(0);
-    let text = text.trim_end_matches(['\n', ' ']);
-    if !text.starts_with("- ") && text != "-" {
+    let start = line_start(source, dashes[from]);
+    let end = line_end(source, content_end(source, &items[from + count - 1]));
+    let text = text.trim_end();
+    let first = text.lines().next().unwrap_or_default();
+    if !first.starts_with("- ") && first != "-" {
         return Err(Error::new(
             "expected a list of rules, each starting with `- `",
         ));
@@ -307,16 +380,19 @@ pub fn replace_items(
     Ok(format!(
         "{}{}{}",
         &source[..start],
-        indented(text, dash),
+        line_breaks(source, &indented(text, dashes[from] - start)),
         &source[end..]
     ))
 }
 
-/// The start of the comment lines directly above the line at `start`.
+/// The start of the comment lines directly above the line at `start`; one indented deeper is of
+/// what is above it.
 fn with_comments_above(source: &str, mut start: usize) -> usize {
+    let indent = |at: usize| source[at..].len() - source[at..].trim_start_matches(' ').len();
+    let column = indent(start);
     while start > 0 {
         let above = line_start(source, start - 1);
-        if !source[above..start].trim_start().starts_with('#') {
+        if !source[above..start].trim_start().starts_with('#') || indent(above) > column {
             break;
         }
         start = above;
@@ -346,17 +422,13 @@ pub fn move_items(
     {
         return Ok(source.to_string());
     }
-    if inline(source, &located) {
-        return Err(Error::new(
-            "a list written inline is reordered in the source",
-        ));
-    }
+    let (items, dashes) = block_items(source, &located)?;
     // An item runs from the comments right above its `-` to the line before the next item.
-    let starts: Vec<usize> = items
-        .iter()
-        .map(|item| with_comments_above(source, line_start(source, item.span.start)))
+    let starts: Vec<usize> = dashes
+        .into_iter()
+        .map(|dash| with_comments_above(source, line_start(source, dash)))
         .collect();
-    let end_of_list = (line_end(source, content_end(located.node)) + 1).min(source.len());
+    let end_of_list = next_line(source, content_end(source, located.node));
     let bound = |index: usize| {
         if index < items.len() {
             starts[index]
@@ -643,5 +715,104 @@ route:
             crate::load(text, &decoders())
                 .unwrap_or_else(|error| panic!("{}\n{text}", error.located(text.as_bytes())));
         }
+    }
+
+    /// Items whose content starts below their `-`, with comments of every kind between them.
+    const COMMENTED: &str = "\
+route:
+  rules: # the rules
+  # first
+  - # about first
+    to: a
+    # of first
+
+  # second
+  -
+    to: [b,
+      c] # of second
+  # third
+  - to: d
+  # last
+  final: x
+";
+
+    #[test]
+    fn a_list_in_the_column_of_its_key_is_taken_whole() {
+        let rules = path(&["route", "rules"]);
+        let list = fragment(COMMENTED, &rules).unwrap();
+        assert!(
+            list.starts_with("- # about first\n  to: a\n") && list.ends_with("\n- to: d"),
+            "{list}"
+        );
+        assert_eq!(replace(COMMENTED, &rules, &list).unwrap(), COMMENTED);
+        let two = items_fragment(COMMENTED, &rules, 1, 2).unwrap();
+        assert_eq!(two, "-\n  to: [b,\n    c] # of second\n# third\n- to: d");
+        assert_eq!(
+            replace_items(COMMENTED, &rules, 1, 2, &two).unwrap(),
+            COMMENTED
+        );
+        let replaced = replace_items(COMMENTED, &rules, 0, 1, "- to: e").unwrap();
+        assert!(
+            replaced.contains("  # first\n  - to: e\n    # of first\n\n  # second\n  -\n"),
+            "{replaced}"
+        );
+        let moved = move_items(COMMENTED, &rules, 1, 1, Some(0)).unwrap();
+        assert!(
+            moved.contains(
+                "# the rules\n  # second\n  -\n    to: [b,\n      c] # of second\n  # first\n  - # about"
+            ),
+            "{moved}"
+        );
+    }
+
+    #[test]
+    fn an_item_is_removed_with_the_comments_right_above_it() {
+        let rules = path(&["route", "rules"]);
+        let first = "  # first\n  - # about first\n    to: a\n";
+        let second = "  # second\n  -\n    to: [b,\n      c] # of second\n";
+        let third = "  # third\n  - to: d\n";
+        for (index, item) in [first, second, third].into_iter().enumerate() {
+            for source in [COMMENTED.to_string(), COMMENTED.replace('\n', "\r\n")] {
+                let left = remove_item(&source, &rules, index).unwrap();
+                assert_eq!(left.replace("\r\n", "\n"), COMMENTED.replace(item, ""));
+                assert_eq!(left.contains('\r'), source.contains('\r'));
+            }
+        }
+        let mut left = COMMENTED.to_string();
+        for _ in 0..3 {
+            left = remove_item(&left, &rules, 0).unwrap();
+        }
+        assert_eq!(
+            left,
+            "route:\n  rules: [] # the rules\n    # of first\n\n  # last\n  final: x\n"
+        );
+        assert!(remove_item(&left, &rules, 0).is_err());
+        assert!(remove_item("a: [1, 2]\n", &path(&["a"]), 0).is_err());
+        assert!(remove_item("a:\n  [1, 2]\n", &path(&["a"]), 0).is_err());
+    }
+
+    #[test]
+    fn a_flow_collection_ends_at_its_own_bracket() {
+        let source = "a: {b: [[x], [y # ]\n  ]], c: {d: e}, }\nf: 1\n";
+        assert_eq!(replace(source, &path(&["a"]), "z").unwrap(), "a: z\nf: 1\n");
+        assert_eq!(fragment(source, &path(&["a", "c"])).unwrap(), "{d: e}");
+    }
+
+    #[test]
+    fn an_edit_keeps_crlf() {
+        let edited = replace(
+            "a:\r\n- b\r\n- c: |\r\n    d\r\ne:\r\nf: 1\r\n",
+            &path(&["e"]),
+            "g: 1\nh: 2",
+        )
+        .unwrap();
+        assert_eq!(
+            edited,
+            "a:\r\n- b\r\n- c: |\r\n    d\r\ne:\r\n  g: 1\r\n  h: 2\r\nf: 1\r\n"
+        );
+        assert_eq!(
+            replace(&edited, &path(&["a"]), "- i\n- j").unwrap(),
+            "a:\r\n- i\r\n- j\r\ne:\r\n  g: 1\r\n  h: 2\r\nf: 1\r\n"
+        );
     }
 }

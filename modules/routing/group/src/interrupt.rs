@@ -28,17 +28,25 @@ impl Epoch {
         let next = self.version.fetch_add(1, Ordering::AcqRel) + 1;
         self.changed.send_replace(next);
     }
-    pub fn subscribe(self: &Arc<Self>) -> Signal {
-        self.subscribe_version(self.version())
-    }
-    pub fn version(&self) -> u64 {
-        self.version.load(Ordering::Acquire)
-    }
-    pub fn subscribe_version(self: &Arc<Self>, version: u64) -> Signal {
-        let mut receiver = self.changed.subscribe();
-        Signal {
+    pub fn pin(self: &Arc<Self>) -> PinnedEpoch {
+        PinnedEpoch {
             epoch: Arc::clone(self),
-            version,
+            version: self.version.load(Ordering::Acquire),
+        }
+    }
+}
+/// The epoch a member was picked in.
+#[derive(Clone)]
+pub(crate) struct PinnedEpoch {
+    epoch: Arc<Epoch>,
+    version: u64,
+}
+impl PinnedEpoch {
+    pub fn subscribe(self) -> Signal {
+        let mut receiver = self.epoch.changed.subscribe();
+        Signal {
+            epoch: self.epoch,
+            version: self.version,
             changed: Box::pin(async move {
                 let _ = receiver.changed().await;
             }),

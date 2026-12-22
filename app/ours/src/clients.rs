@@ -147,9 +147,7 @@ pub fn run(
                 .change
                 .as_ref()
                 .expect("an added client changes the peers");
-            // The key is shown before the peer is saved: a peer whose key nobody got is useless.
-            print_output(&output)?;
-            ours_mod_clients::persist(change, path)?;
+            save(change, path, || print_output(&output))?;
             eprintln!(
                 "{}; the private key is shown only now. Reload the running ours (SIGHUP) to apply.",
                 saved(change)
@@ -162,7 +160,7 @@ pub fn run(
                 .change
                 .as_ref()
                 .expect("a removed client changes the peers");
-            ours_mod_clients::persist(change, path)?;
+            save(change, path, || Ok(()))?;
             eprintln!(
                 "{}. Reload the running ours (SIGHUP) to apply.",
                 saved(change)
@@ -198,6 +196,24 @@ pub fn run(
         _ => return Err(format!("usage:\n{USAGE}")),
     };
     print_output(&output)
+}
+
+/// Writes a change that loads, after `show`: a peer whose key nobody got is useless.
+fn save(
+    change: &Change,
+    path: Option<&Path>,
+    show: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if let Change::Source(text) = change {
+        crate::subscriptions::load(text).map_err(|error| {
+            format!(
+                "the change is not saved, the configuration would not load with it: {}; edit the peers in the file",
+                error.located(text.as_bytes())
+            )
+        })?;
+    }
+    show()?;
+    ours_mod_clients::persist(change, path)
 }
 
 fn print_output(output: &str) -> Result<(), String> {
@@ -269,4 +285,31 @@ pub fn api(
         }
     }
     Ok(clients)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_that_does_not_load_leaves_the_file() {
+        let path =
+            std::env::temp_dir().join(format!("ours-client-save-{}.yaml", std::process::id()));
+        std::fs::write(&path, "log: {}\n").unwrap();
+        let change = Change::Source("log: {}\nendpoints: - - x\n".into());
+        let mut shown = false;
+        let error = save(&change, Some(&path), || {
+            shown = true;
+            Ok(())
+        })
+        .unwrap_err();
+        let kept = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            error.contains("not saved") && error.contains("2:"),
+            "{error}"
+        );
+        assert_eq!(kept, "log: {}\n");
+        assert!(!shown, "the key of a peer that is not saved is not shown");
+    }
 }
