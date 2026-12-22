@@ -467,7 +467,7 @@ fn request_fields(headers: &[(String, String)]) -> Result<Vec<(String, String)>,
         .chain(fixed);
     for (name, value) in all {
         http::HeaderName::try_from(name).map_err(|error| error.to_string())?;
-        http::HeaderValue::try_from(value).map_err(|error| error.to_string())?;
+        http::HeaderValue::from_bytes(value.as_bytes()).map_err(|error| error.to_string())?;
         let name = name.to_ascii_lowercase();
         match grouped.iter_mut().find(|(known, _)| *known == name) {
             Some((_, values)) => values.push(value.to_string()),
@@ -665,5 +665,18 @@ impl AsyncUdpSocket for Tunnel {
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
         Ok(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+    }
+}
+
+#[cfg(all(test, feature = "h3"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_configured_header_value_may_hold_non_ascii_text() {
+        let field = |value: &str| request_fields(&[("X-Name".to_string(), value.to_string())]);
+        let fields = field("дом").unwrap();
+        assert_eq!(fields[0], ("x-name".to_string(), "дом".to_string()));
+        assert!(field("a\nb").is_err());
     }
 }
