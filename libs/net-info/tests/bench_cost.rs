@@ -1,6 +1,6 @@
 //! The cost of the host lookups, ignored unless asked for:
 //!
-//!     cargo test --release -p ours-net-info --test bench_cost -- --ignored --nocapture
+//!     cargo test --release -p ours-net-info --test integration bench_cost:: -- --ignored --nocapture
 
 use std::time::Instant;
 

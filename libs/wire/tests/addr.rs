@@ -1,8 +1,7 @@
 //! The address vectors each implementation pinned before it moved here, read back by the
 //! variant that keeps its behaviour.
 
-#[path = "vectors/harness.rs"]
-mod harness;
+use crate::harness;
 
 use harness::{Decoded, Host, Target};
 use ours_wire::addr::{self, Address, Error, Variant};

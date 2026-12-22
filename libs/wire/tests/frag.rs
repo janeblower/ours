@@ -1,8 +1,7 @@
 //! The fragment vectors Hysteria, Hysteria 2 and TUIC pinned before their reassembly moved here.
 
 #[allow(dead_code, reason = "only the text vectors are read here")]
-#[path = "vectors/harness.rs"]
-mod harness;
+use crate::harness;
 
 use std::time::Instant;
 
