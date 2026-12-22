@@ -25,7 +25,7 @@ use ours_wire::cool::{
 
 /// Queued up to this, packets wait for a flush to go out together.
 const BATCH: usize = 64 * 1024;
-/// Queued beyond this, sending waits; a packet that does not fit even so is dropped.
+/// Held beyond this, sending waits; a packet that does not fit even so is dropped.
 const QUEUE_SOFT: usize = 256 * 1024;
 const QUEUE_HARD: usize = 1024 * 1024;
 const READ_CHUNK: usize = 64 * 1024;
@@ -98,7 +98,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> PacketStream<S> {
     }
 
     fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        ready!(ours_api::stream::poll_drain(
+        ready!(ours_api::stream::poll_drain_queue(
             &mut self.stream,
             cx,
             &mut self.out,
@@ -380,7 +380,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> PacketConn for PacketStream<S> {
         {
             return Poll::Ready(Err(error));
         }
-        if self.out.len() - self.out_at < QUEUE_SOFT {
+        if self.out.len() < QUEUE_SOFT {
             Poll::Ready(Ok(()))
         } else {
             Poll::Pending
@@ -405,9 +405,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> PacketConn for PacketStream<S> {
                 return Err(invalid("packetaddr: packet too large"));
             }
         }
-        if packet.len() > usize::from(u16::MAX)
-            || self.out.len() - self.out_at + packet.len() > QUEUE_HARD
-        {
+        if packet.len() > usize::from(u16::MAX) || self.out.len() + packet.len() > QUEUE_HARD {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         self.encode(&packet, destination)
@@ -478,6 +476,27 @@ mod tests {
 
     fn socket(addr: &str) -> Destination {
         Destination::Socket(addr.parse().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_saturated_stream_lets_go_of_what_it_sent() {
+        let (near, mut far) = tokio::io::duplex(8 * 1024);
+        let to = socket("1.1.1.1:53");
+        let mut conn = PacketStream::new(near, Encoding::Plain, to.clone());
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut wire = [0; 8 * 1024];
+        for round in 0..512 {
+            while conn.poll_send_ready(&mut cx).is_ready() {
+                conn.send(to_buf(&[7; 1024]), &to).unwrap();
+            }
+            let held = conn.out.capacity();
+            assert!(held <= QUEUE_HARD, "{held} bytes held in round {round}");
+            tokio::io::AsyncReadExt::read_exact(&mut far, &mut wire)
+                .await
+                .unwrap();
+            // Each round has the task's whole budget, or the pipe stops taking the packets.
+            tokio::task::yield_now().await;
+        }
     }
 
     #[test]
