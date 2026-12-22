@@ -213,7 +213,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - WireGuard drops data of a session older than 180 s (`REJECT_AFTER_TIME`) and no longer
   starts handshakes towards a silent peer with nothing to send.
 - UDP over VLESS, Trojan, sing-mux and UDP over TCP lets go of what it sent while more is queued: on
-  a saturated stream the send buffer grew with all the traffic past the queue's limit.
+  a saturated stream the send buffer grew with all the traffic past the queue's limit. An idle flow
+  gives back the memory a burst took instead of keeping it until it closes.
 - A group's prober is tried again after a failed start; a sticky group forgets only its oldest
   choice when full.
 

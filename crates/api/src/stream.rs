@@ -47,8 +47,13 @@ pub fn poll_drain<W: AsyncWrite + Unpin + ?Sized>(
     Poll::Ready(Ok(()))
 }
 
+/// Kept by an empty queue: a batch of 64 KiB and the packet that ends it, so that a steady flow
+/// does not allocate for each.
+const QUEUE_KEPT: usize = 128 * 1024;
+
 /// [`poll_drain`] for a queue that is added to while it drains: what was sent is let go of once
 /// it is half of `buf`, so the queue stays bounded and the moves cost less than the sends did.
+/// An empty queue gives back the memory a burst took.
 pub fn poll_drain_queue<W: AsyncWrite + Unpin + ?Sized>(
     io: &mut W,
     cx: &mut Context<'_>,
@@ -59,6 +64,9 @@ pub fn poll_drain_queue<W: AsyncWrite + Unpin + ?Sized>(
     if *at >= buf.len() - *at {
         buf.drain(..*at);
         *at = 0;
+    }
+    if buf.is_empty() {
+        buf.shrink_to(QUEUE_KEPT);
     }
     drained
 }
@@ -609,6 +617,26 @@ mod tests {
             out.extend_from_slice(data);
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn a_packet_flow_gives_back_what_a_burst_took() {
+        let (near, mut far) = tokio::io::duplex(1024 * 1024);
+        let mut flow = Framed::new(near, Lengths, Vec::new());
+        let to = Destination::Domain("example.com".into(), 53);
+        for _ in 0..1000 {
+            let mut packet = packet_buf(1024);
+            packet.extend_from_slice(&[7; 1024]).unwrap();
+            flow.send(packet, &to).unwrap();
+        }
+        std::future::poll_fn(|cx| flow.poll_flush(cx))
+            .await
+            .unwrap();
+        let held = flow.out.capacity();
+        assert!(held <= QUEUE_KEPT, "{held} bytes held by an idle flow");
+        let mut wire = vec![0; 1000 * 1024];
+        far.read_exact(&mut wire).await.unwrap();
+        assert!(wire.iter().all(|byte| *byte == 7));
     }
 
     #[tokio::test]
