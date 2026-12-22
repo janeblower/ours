@@ -172,6 +172,7 @@ cargo build -p ours --release --no-default-features --features direct-outbound,s
   - jemalloc returns dirty pages after `dirty_decay_ms` (10 s), so memory stays higher for a while
     after load.
 - `quinn`, `quinn-proto` and `quinn-udp` come from a fork — see [The quinn fork](#the-quinn-fork).
+- `rustls` comes from a fork — see [The rustls fork](#the-rustls-fork).
 - 32-bit MIPS (MT7621) has no 64-bit atomics: counters go through `ours-atomic64`
   (a standard atomic or a lock); `ours-mod-ntp` takes the 32-bit `tv_nsec` into account. There is no MIPS target in
   `rust-toolchain.toml`, and cross-building is not automated in the repository.
@@ -193,7 +194,7 @@ crate: the license expression, the source and the `LICENSE*`/`COPYING*`/`NOTICE*
 nested ones the script's `NESTED` lists (jemalloc's own license, the parts of ring).
 A crate with no license at all is an error (exit code 1). The `musl` CI job builds the file and puts it in the
 artifact next to the binary. GPL-3.0 §6 additionally requires providing the source: the release tag, and for the quinn
-fork — its pinned commit (or `cargo vendor` in the source archive).
+and rustls forks — their pinned commits (or `cargo vendor` in the source archive).
 
 ## Vendored source archives
 
@@ -260,3 +261,43 @@ Consequences:
 
 Only `ours-quic` and `ours-quinn-ext` depend on `quinn` (`tests/layers.py`, no exceptions): the modules name its types through `ours-quic`, and the fork's
 own API (`WindowBudget`, the Chrome mimicry) is called by `ours-quic` alone.
+
+
+## The rustls fork
+
+Every rustls connection — TLS over TCP, QUIC, inbounds and outbounds without `utls` — goes through
+`rustls` 0.23.48 from the fork `github.com/janeblower/rustls`: `[patch.crates-io]` in the root
+`Cargo.toml`, branch `ours/0.23.48`, the commit pinned with `rev`. The base is the release tag
+`v/0.23.48`; on top, five small commits make a rustls server's handshake look like one of Go's
+`crypto/tls` (1.26), which sing-box and Caddy servers are built on:
+
+- ServerHello, HelloRetryRequest and EncryptedExtensions list their extensions in Go's order
+  (`supported_versions` before `key_share`; ALPN before `server_name`; in TLS 1.2
+  `session_ticket`, `renegotiation_info`, `extended_master_secret`, ALPN, `ec_point_formats`,
+  `server_name`) — only the order of fields in two structures changes;
+- every handshake message goes in a record of its own (rustls put a flight in one record): seen
+  passively, as the number and lengths of the records;
+- a TLS 1.2 server answers the client's `ec_point_formats`, as Go does;
+- with `ignore_client_order = false` the server chooses the cipher suite as Go does: its own
+  order, ChaCha20 first unless the CPU has AES-GCM and the client's first known suite is AES-GCM;
+- the first TLS 1.3 session ticket has an empty nonce and a TLS 1.2 ticket no lifetime hint.
+
+The rest is set in `modules/system/tls/src/server.rs` without the fork: Go's suite order, one
+session ticket per connection, carrying the session in Go's length with Go's lifetime (no TLS 1.2
+session IDs); QUIC keeps rustls' stored sessions, which its early data needs. `server::tests` of
+`ours-mod-tls` compares our flight message by message with a Go 1.26 capture
+(`tests/data/go/capture.go`).
+
+Why a fork: rustls has no settings for these, and the order of extensions is fixed by its code; a
+vendored copy would carry the whole crate in the repository for a diff of about a hundred lines. The
+fork keeps the package version and the `LICENSE-APACHE`, `LICENSE-ISC`, `LICENSE-MIT` files; the API
+is upstream's, so the project builds with crates.io rustls too, only with rustls' own handshake.
+
+Rebasing on a rustls release: `git rebase --onto v/<new> v/0.23.48 ours/0.23.48` into a branch
+`ours/<new>`; the commits touch `msgs/handshake.rs`, `common_state.rs` (`HandshakeFlight::finish`),
+`server/hs.rs`, the tickets in `server/tls12.rs` and `server/tls13.rs` and the record counts in
+`tests/api.rs` and `tests/unbuffered.rs`. Then `cargo test -p rustls --no-default-features
+--features ring,std,tls12,logging` in the fork, `cargo test -p ours-mod-tls --lib server::tests`
+here, and a new `rev` in `Cargo.toml`. `tests/git_advisories.py` checks the fork's version against
+RustSec, which `cargo deny` cannot do for a git source; security releases of rustls are carried over
+by that rebase.

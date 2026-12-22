@@ -173,6 +173,7 @@ cargo build -p ours --release --no-default-features --features direct-outbound,s
   - jemalloc отдаёт грязные страницы за `dirty_decay_ms` (10 с), поэтому после нагрузки память
     какое-то время остаётся выше.
 - `quinn`, `quinn-proto` и `quinn-udp` берутся из форка — см. [Форк quinn](#форк-quinn).
+- `rustls` берётся из форка — см. [Форк rustls](#форк-rustls).
 - 32-битный MIPS (MT7621) без 64-битных атомиков: счётчики идут через `ours-atomic64`
   (стандартный атомик или лок); в `ours-mod-ntp` учтён 32-битный `tv_nsec`. Цели MIPS в
   `rust-toolchain.toml` нет, кросс-сборка в репозитории не автоматизирована.
@@ -193,8 +194,8 @@ python3 dist/third-party-licenses.py --target x86_64-unknown-linux-musl -o THIRD
 крейт: выражение лицензии, источник и файлы `LICENSE*`/`COPYING*`/`NOTICE*` из его пакета, а также
 вложенные из списка `NESTED` скрипта (лицензия самого jemalloc, части ring).
 Крейт вовсе без лицензии — ошибка (код 1). Задание `musl` в CI собирает файл и кладёт его в
-артефакт рядом с бинарём. GPL-3.0 §6 вдобавок требует дать исходники: тег релиза, а для форка
-quinn — его закреплённый коммит (или `cargo vendor` в архиве исходников).
+артефакт рядом с бинарём. GPL-3.0 §6 вдобавок требует дать исходники: тег релиза, а для форков
+quinn и rustls — их закреплённые коммиты (или `cargo vendor` в архиве исходников).
 
 ## Архив исходников с зависимостями
 
@@ -261,3 +262,42 @@ QUIC (Hysteria, Hysteria 2, TUIC, VLESS и XHTTP поверх QUIC, DNS over QUI
 
 От `quinn` зависят только `ours-quic` и `ours-quinn-ext` (`tests/layers.py`, без исключений): модули называют его типы через `ours-quic`, а
 собственный API форка (`WindowBudget`, маскировку под Chrome) вызывает только `ours-quic`.
+
+
+## Форк rustls
+
+Все соединения rustls — TLS поверх TCP, QUIC, входы и выходы без `utls` — идут через `rustls`
+0.23.48 из форка `github.com/janeblower/rustls`: `[patch.crates-io]` в корневом `Cargo.toml`, ветка
+`ours/0.23.48`, коммит закреплён `rev`. Основа — релизный тег `v/0.23.48`; поверх — пять небольших
+коммитов, с которыми рукопожатие сервера rustls выглядит как у Go `crypto/tls` (1.26), на котором
+построены серверы sing-box и Caddy:
+
+- ServerHello, HelloRetryRequest и EncryptedExtensions перечисляют расширения в порядке Go
+  (`supported_versions` перед `key_share`; ALPN перед `server_name`; в TLS 1.2 —
+  `session_ticket`, `renegotiation_info`, `extended_master_secret`, ALPN, `ec_point_formats`,
+  `server_name`) — меняется только порядок полей двух структур;
+- каждое сообщение рукопожатия идёт своей записью (rustls клал полёт в одну запись): это видно
+  пассивно, по числу и длинам записей;
+- сервер TLS 1.2 отвечает на `ec_point_formats` клиента, как Go;
+- при `ignore_client_order = false` сервер выбирает шифр как Go: по своему порядку, ChaCha20
+  первым, если у процессора нет AES-GCM или первый известный шифр клиента — не AES-GCM;
+- первый тикет TLS 1.3 — с пустым nonce, у тикета TLS 1.2 нет подсказки срока жизни.
+
+Остальное задаётся в `modules/system/tls/src/server.rs` без форка: порядок шифров Go, один тикет
+сессии на соединение, несущий сессию в себе, длины и срока Go (без идентификаторов сессий TLS 1.2);
+QUIC оставляет хранимые сессии rustls — они нужны его ранним данным. `server::tests` в
+`ours-mod-tls` сверяет наш полёт по сообщениям со снятым с Go 1.26 (`tests/data/go/capture.go`).
+
+Почему форк: в rustls нет настроек для этого, порядок расширений задан его кодом; вендоренная копия
+тащила бы в репозиторий весь крейт ради правки примерно в сотню строк. В форке сохранены версия
+пакета и файлы `LICENSE-APACHE`, `LICENSE-ISC`, `LICENSE-MIT`; API — апстрима, поэтому проект
+собирается и с rustls из crates.io, только с рукопожатием самого rustls.
+
+Ребейз на релиз rustls: `git rebase --onto v/<новый> v/0.23.48 ours/0.23.48` в ветку `ours/<новый>`;
+коммиты затрагивают `msgs/handshake.rs`, `common_state.rs` (`HandshakeFlight::finish`),
+`server/hs.rs`, тикеты в `server/tls12.rs` и `server/tls13.rs` и число записей в `tests/api.rs` и
+`tests/unbuffered.rs`. Затем `cargo test -p rustls --no-default-features --features
+ring,std,tls12,logging` в форке, `cargo test -p ours-mod-tls --lib server::tests` здесь и новый
+`rev` в `Cargo.toml`. `tests/git_advisories.py` сверяет версию форка с RustSec, чего `cargo deny`
+для git-источника не делает; выпуски rustls с исправлениями безопасности переносятся тем же
+ребейзом.
