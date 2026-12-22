@@ -2274,13 +2274,13 @@ mod tests {
             keys.next().is_some(),
             "keys from this crate keep the secret"
         );
-        let taken = Keys::from_key(suite, keys.raw_key().into_owned(), keys.iv, 0);
+        let taken = Keys::from_key(suite, keys.raw_key().to_vec(), keys.iv, 0);
         assert!(
             taken.next().is_none(),
             "keys taken from rustls need the secret found"
         );
         assert!(!taken.derives(&[7; 32]));
-        assert!(Keys::from_key(suite, keys.raw_key().into_owned(), keys.iv, 0).derives(&[9; 32]));
+        assert!(Keys::from_key(suite, keys.raw_key().to_vec(), keys.iv, 0).derives(&[9; 32]));
         // The secret has to be the one these keys were made from.
         let mut secret = vec![9; suite.hash.len()];
         secret[0] ^= 1;

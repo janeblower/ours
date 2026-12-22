@@ -26,7 +26,7 @@ pub const VERSION: [u8; 3] = [1, 8, 1];
 /// The key that seals the session ID and signs the certificate.
 pub fn auth_key(shared: &[u8], random: &[u8; 32]) -> [u8; 32] {
     let hash = Hash::Sha256;
-    let prk = hash.extract(&random[..20], shared);
+    let prk = zeroize::Zeroizing::new(hash.extract(&random[..20], shared));
     hash.expand(&prk, b"REALITY", 32)
         .try_into()
         .expect("32 bytes")
