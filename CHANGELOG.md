@@ -138,8 +138,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   holds until the client is known; v3 without SNI goes to the site.
 - HTTP/1 of the `ws`, `httpupgrade` and `xhttp` transports and of the decoy answers as Go's server:
   `HEAD` without a length, `OPTIONS *`, absolute and authority targets, `505` for HTTP/2 and later,
-  `CONNECT` closes the connection, a request with several faults gets the answer Go gives first, and
-  `Content-Length: +N` or one of 2^63 and more is `400`. The `ws` client reads a response head of up
+  a request with several faults gets the answer Go gives first, `Content-Length: +N` or one of 2^63
+  and more is `400`, a folded field is read, a space in a field's name has its own `400`, `Expect`
+  other than `100-continue` is `417`, a kept HTTP/1.0 connection is announced. The `ws` client reads a response head of up
   to 64 KiB (was 1 MiB) whose status line is exactly `HTTP/1.1`.
 - `ws` answers the peer's close frame when its own side shuts down, so data still flows the other
   way; with sing-box and Xray it closes as before.
@@ -216,6 +217,18 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   `Content-Length` or over HTTP/1.0, and after a refused one whose lengths differ or are malformed:
   it took the first and read on. A response without a length reaches an HTTP/1.1 client, in chunks;
   it was cut off as malformed. A response that cannot be read or framed is answered with `502`.
+- The HTTP proxy passes on what an origin answered before it closed with the request's body unread
+  (`413` and the like); the answer was usually lost. A destination that cannot be reached is
+  answered with `502`, where the connection was closed without an answer; one a rule blocks still
+  is. `400` and `407` no longer wait for the request's body, nor are they lost when much of it is
+  on its way, and a body that does not come is waited for 5 s. `1xx` responses do not go to
+  HTTP/1.0 clients; a `101` nobody asked for is a `502`; the answer to a `HEAD` gets no
+  `Content-Length: 0` of our own; `POST`, `PUT` and `PATCH` without a body go with one.
+- Values of HTTP/1 header fields are bytes, as in Go: those outside UTF-8 (`filename="\xe9"`,
+  `Cookie`) pass the HTTP proxy unchanged, and neither the transports' servers nor the HTTP client
+  and outbound refuse them. A path outside UTF-8 is `404`, not `400`. An unreadable
+  `X-Forwarded-For` field no longer lets the one before it name the client. Configured header
+  values outside ASCII are sent; they went out empty.
 - Header fields of HTTP/1 are trimmed of spaces and tabs only and refused with other control
   characters, as Go does. In responses the HTTP client and the HTTP proxy read, a space before the
   colon no longer makes `Transfer-Encoding` or `Content-Length` count, and a folded line continues

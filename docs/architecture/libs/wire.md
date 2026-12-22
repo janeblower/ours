@@ -61,8 +61,9 @@ Feature `varint` — `varint::leb128` (`put`, `get`, the byte-at-a-time `Reader`
 is `Overflow`, as in Go's `binary.ReadUvarint`) for sing-mux lengths, and `varint::quic` (`put`,
 `get`, `len` from the first byte; RFC 9000 §16) for HTTP/3 and Hysteria 2.
 
-Feature `field` — `field::push` adds a field line of an HTTP/1 response head to a list, as Go's
-`net/textproto` reads it: folded lines, spaces before the colon, control characters.
+Feature `field` — `field::push` adds a field line of an HTTP/1 head to a list, as Go's
+`net/textproto` reads it: folded lines, spaces before the colon, control characters. A value is
+bytes: those from 0x80 up are taken in any encoding.
 
 Feature `frag` — UDP packets cut into pieces that fit one QUIC datagram and put back together, as
 sing-quic's `fragUDPMessage` and `udpDefragger`. `frag::pieces(data, header, limit)` cuts a packet
