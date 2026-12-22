@@ -407,7 +407,6 @@ impl Inner {
         }
     }
     fn target(&self, metadata: &Metadata) -> io::Result<(Arc<dyn Outbound>, Option<Signal>)> {
-        let network = metadata.network;
         self.touch();
         if !self.active.load(Ordering::Acquire) {
             return Err(io::Error::new(
@@ -415,39 +414,45 @@ impl Inner {
                 "outbound group is closed",
             ));
         }
+        let outbound = self.pick(metadata, |tag| self.member(tag)).ok_or_else(|| {
+            io::Error::new(
+                if self.is_ordered() {
+                    io::ErrorKind::NotConnected
+                } else {
+                    io::ErrorKind::Unsupported
+                },
+                if self.is_ordered() {
+                    "no available outbound in group"
+                } else {
+                    "missing supported outbound in group"
+                },
+            )
+        })?;
+        Ok((outbound, self.interrupt.then(|| self.epoch.subscribe())))
+    }
+
+    /// The member the selection picks for `metadata`, or when it has none and the group may
+    /// guess, the first that takes its network; `resolve` finds a member by its tag.
+    fn pick(
+        &self,
+        metadata: &Metadata,
+        resolve: impl Fn(&str) -> Option<Arc<dyn Outbound>>,
+    ) -> Option<Arc<dyn Outbound>> {
+        let network = metadata.network;
+        let usable = |tag: &str| resolve(tag).filter(|member| member.supports(network));
         let selected = read(&self.selected);
         let chosen = match network {
             Network::Tcp => &selected.tcp,
             Network::Udp => &selected.udp,
         };
-        let outbound = self
-            .spread
+        self.spread
             .choose(chosen, Some(metadata))
-            .and_then(|tag| self.member(tag))
-            .filter(|o| o.supports(network))
+            .and_then(|tag| usable(tag))
             .or_else(|| {
-                if !self.guesses() {
-                    return None;
-                }
-                self.tags
-                    .iter()
-                    .find_map(|tag| self.member(tag).filter(|o| o.supports(network)))
+                self.guesses()
+                    .then(|| self.tags.iter().find_map(|tag| usable(tag)))
+                    .flatten()
             })
-            .ok_or_else(|| {
-                io::Error::new(
-                    if self.is_ordered() {
-                        io::ErrorKind::NotConnected
-                    } else {
-                        io::ErrorKind::Unsupported
-                    },
-                    if self.is_ordered() {
-                        "no available outbound in group"
-                    } else {
-                        "missing supported outbound in group"
-                    },
-                )
-            })?;
-        Ok((outbound, self.interrupt.then(|| self.epoch.subscribe())))
     }
     fn update(&self, tcp: Vec<String>, udp: Vec<String>) {
         let mut selected = write(&self.selected);
@@ -502,38 +507,20 @@ impl ours_api::adapter::Group for Group {
         table: &std::collections::HashMap<String, Arc<dyn Outbound>>,
         metadata: &Metadata,
     ) -> Arc<dyn Outbound> {
-        let network = metadata.network;
         self.inner.touch();
-        let selected = read(&self.inner.selected);
-        let chosen = match network {
-            Network::Tcp => &selected.tcp,
-            Network::Udp => &selected.udp,
-        };
         let resolve = |tag: &str| {
             let member = table.get(tag)?;
-            let member = member.as_group().map_or_else(
+            Some(member.as_group().map_or_else(
                 || Arc::clone(member),
                 |group| group.resolve_group(table, metadata),
-            );
-            member.supports(network).then_some(member)
+            ))
         };
-        let member = self
-            .inner
-            .spread
-            .choose(chosen, Some(metadata))
-            .and_then(|tag| resolve(tag))
-            .or_else(|| {
-                self.inner
-                    .guesses()
-                    .then(|| self.inner.tags.iter().find_map(|tag| resolve(tag)))
-                    .flatten()
+        let member = self.inner.pick(metadata, resolve).unwrap_or_else(|| {
+            Arc::new(Unavailable {
+                tag: self.inner.tag.clone(),
+                fallback: self.inner.is_ordered(),
             })
-            .unwrap_or_else(|| {
-                Arc::new(Unavailable {
-                    tag: self.inner.tag.clone(),
-                    fallback: self.inner.is_ordered(),
-                })
-            });
+        });
         Arc::new(Pinned {
             tag: self.inner.tag.clone(),
             kind: self.kind(),
