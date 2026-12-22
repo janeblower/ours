@@ -145,6 +145,17 @@ impl Replay {
         self.write_half()?.flush().await
     }
 
+    pub async fn shutdown(&mut self) -> io::Result<()> {
+        self.write_half()?.shutdown().await
+    }
+
+    /// Ends the connection, reading on for a while what the client is still sending.
+    pub async fn linger(&mut self) {
+        if let Some((_, mut stream)) = self.take_stream() {
+            crate::http::server::linger(&mut stream).await;
+        }
+    }
+
     /// Where a response body is copied.
     pub fn writer(&mut self) -> io::Result<&mut WriteHalf<ours_api::Stream>> {
         self.write_half()
@@ -243,6 +254,10 @@ pub fn request_head(request: &Request, framing: Framing, upgrade: Option<&[u8]>)
             let length = length.to_string();
             write_field(&mut text, "Content-Length", length.as_bytes());
         }
+        // As Go: servers may refuse such a request without a length (411).
+        Framing::None if matches!(request.method.as_str(), "POST" | "PUT" | "PATCH") => {
+            write_field(&mut text, "Content-Length", b"0");
+        }
         _ => {}
     }
     if !trailer.is_empty() {
@@ -293,6 +308,23 @@ pub struct ResponseHead {
     /// The reason as sent, in any encoding; empty when the response had none.
     pub reason: Vec<u8>,
     pub headers: Vec<(String, Vec<u8>)>,
+}
+
+impl ResponseHead {
+    /// Whether the origin closes the connection after this response.
+    pub fn closes(&self) -> bool {
+        let has = |token: &[u8]| {
+            self.headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("connection"))
+                .flat_map(|(_, value)| value.split(|&byte| byte == b','))
+                .any(|value| value.trim_ascii().eq_ignore_ascii_case(token))
+        };
+        match (self.major, self.minor) {
+            (1, 0) => !has(b"keep-alive"),
+            _ => has(b"close"),
+        }
+    }
 }
 
 /// Reads a response head. `None` before the first byte when the upstream closed cleanly.
@@ -394,7 +426,7 @@ pub fn plan_response(
         // `ReadResponse` reports 0 for a body it will not read; only a HEAD response keeps the
         // declared length of the body it describes.
         let content_length = match (request.method.eq_ignore_ascii_case("HEAD"), chunked) {
-            (true, false) if status_allows_body => Some(length.unwrap_or(0)),
+            (true, false) if status_allows_body => length,
             (true, false) => None,
             _ => None,
         };
@@ -829,6 +861,21 @@ mod tests {
     }
 
     #[test]
+    fn a_method_that_has_a_body_is_sent_with_a_length() {
+        let mut request = request("http://example.com/", &[]);
+        for (method, sent) in [
+            ("POST", true),
+            ("PUT", true),
+            ("PATCH", true),
+            ("DELETE", false),
+        ] {
+            request.method = method.into();
+            let head = String::from_utf8(request_head(&request, Framing::None, None)).unwrap();
+            assert_eq!(head.contains("Content-Length: 0\r\n"), sent, "{head}");
+        }
+    }
+
+    #[test]
     fn request_framing_follows_go() {
         let mut request = self::request("http://example.com/", &[("Content-Length", "5")]);
         assert_eq!(request_framing(&request).unwrap(), Framing::Length(5));
@@ -994,6 +1041,10 @@ mod tests {
         head.method = "HEAD".into();
         let plan = plan_response(&head, &response(200, &[("Content-Length", "7")]), true).unwrap();
         assert_eq!((plan.body, plan.content_length), (Framing::None, Some(7)));
+        let plain = response(200, &[]);
+        let plan = plan_response(&head, &plain, true).unwrap();
+        let text = String::from_utf8(response_head(&head, &plain, &plan, true)).unwrap();
+        assert_eq!(text, "HTTP/1.1 200 OK\r\n\r\n");
     }
 
     #[test]

@@ -10,9 +10,11 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ours_api::dispatch::Refused;
 use ours_api::session::unmap;
 use ours_api::{Dispatch, Metadata, Network, Stream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::time::Instant;
 
 use crate::http::auth::Authenticator;
 use crate::http::head::{self, HeadError, Read, Request};
@@ -180,7 +182,6 @@ impl Server {
             let Some(request) = read_head(stream, &mut buffer).await? else {
                 return Ok(());
             };
-            let keep_alive = request.keep_alive();
             if let Some(user) = self.authenticate(&request) {
                 // A client refused with 407 stays within the handshake's time and count.
                 ours_runtime::listen::handshake_done();
@@ -202,15 +203,8 @@ impl Server {
                     None => return Ok(()),
                 }
             }
-            let body = discardable(&request).filter(|_| keep_alive);
-            write(
-                stream,
-                &response::proxy_auth_required(request.major, request.minor, body.is_some()),
-            )
-            .await?;
-            match body {
-                Some(length) if skip_body(stream, length, &mut buffer).await? => {}
-                _ => return Ok(()),
+            if !refuse(stream, &request, response::proxy_auth_required, &mut buffer).await? {
+                return Ok(());
             }
         }
     }
@@ -227,21 +221,12 @@ impl Server {
         source: SocketAddr,
         dispatcher: &Arc<dyn Dispatch>,
     ) -> Result<Option<Vec<u8>>, String> {
-        let keep_alive = request.keep_alive();
         let destination = match crate::http::destination::forward_destination(request) {
             Ok(destination) => destination,
             Err(error) => {
                 let mut buffer = rest;
-                let keep = match discardable(request).filter(|_| keep_alive) {
-                    Some(length) => skip_body(stream, length, &mut buffer).await?,
-                    None => false,
-                };
-                write(
-                    stream,
-                    &response::head(request.major, request.minor, 400, &[], keep),
-                )
-                .await?;
-                if !keep {
+                let answer = |major, minor, keep| response::head(major, minor, 400, &[], keep);
+                if !refuse(stream, request, answer, &mut buffer).await? {
                     return Err(error);
                 }
                 return Ok(Some(buffer));
@@ -255,6 +240,7 @@ impl Server {
                     &response::head(request.major, request.minor, 400, &[], false),
                 )
                 .await?;
+                linger(stream).await;
                 return Err(error);
             }
         };
@@ -285,14 +271,7 @@ impl Server {
             std::mem::replace(stream, Stream::Boxed(Box::new(tokio::io::empty()))),
         );
         let outcome = self
-            .forward(
-                dispatcher,
-                &metadata,
-                request,
-                framing,
-                keep_alive,
-                &mut client,
-            )
+            .forward(dispatcher, &metadata, request, framing, &mut client)
             .await;
         match outcome {
             Ok(Outcome::Continue) => {
@@ -322,90 +301,101 @@ impl Server {
         metadata: &Metadata,
         request: &Request,
         framing: crate::http::forward::Framing,
-        keep_alive: bool,
         client: &mut crate::http::forward::Replay,
     ) -> Result<Outcome, io::Error> {
-        let connected = dispatcher
-            .connect(metadata.clone())
-            .await
-            .map_err(|_| io::Error::other("forward: the connection was rejected"))?;
-        let (upstream_read, mut upstream_write) = tokio::io::split(connected.stream);
+        let keep_alive = request.keep_alive();
+        let bad_gateway = |keep| response::head(request.major, request.minor, 502, &[], keep);
+        let connected = match dispatcher.connect(metadata.clone()).await {
+            Ok(connected) => connected,
+            Err(Refused::Rejected(_)) => {
+                return Err(io::Error::other("forward: the connection was rejected"));
+            }
+            Err(Refused::Failed) => {
+                let keep = keep_alive && framing == crate::http::forward::Framing::None;
+                client.write(&bad_gateway(keep)).await?;
+                client.write_flush().await?;
+                if keep {
+                    return Ok(Outcome::Continue);
+                }
+                client.linger().await;
+                return Ok(Outcome::Closed);
+            }
+        };
+        let (upstream_read, upstream_write) = tokio::io::split(connected.stream);
         let mut reader = BufReader::with_capacity(16 << 10, upstream_read);
         let upgrade = request
             .is_upgrade()
             .then(|| request.header("upgrade").unwrap_or_default().to_vec());
         let head = crate::http::forward::request_head(request, framing, upgrade.as_deref());
-        upstream_write.write_all(&head).await?;
-        // The request body moves in its own task, so the response is read while it is written,
+        // The request moves in its own task, so the response is read while it is written,
         // as the reference's goroutine does.
-        let source = client.take_source();
-        let framing_copy = framing;
-        let mut body = source.map(|mut source| {
-            BodyTask(ours_api::task::spawn(async move {
-                let mut write = upstream_write;
-                let result =
-                    crate::http::forward::copy_body(&mut source, &mut write, framing_copy).await;
-                let _ = write.flush().await;
-                (source, write, result)
-            }))
-        });
-        let mut body_result: Option<BodyDone> = None;
-        // The task exists whenever the client may still send, even if it has nothing to send.
-        let mut body_pending = body.is_some();
+        let mut source = client
+            .take_source()
+            .ok_or_else(|| io::Error::other("forward: the connection was lost"))?;
+        let mut body = Body::Writing(BodyTask(ours_api::task::spawn(async move {
+            let mut write = upstream_write;
+            let result = match write.write_all(&head).await {
+                Ok(()) => crate::http::forward::copy_body(&mut source, &mut write, framing).await,
+                failed => failed,
+            };
+            if result.is_err() {
+                // An origin waiting for the rest of the body learns that there is none.
+                let _ = write.shutdown().await;
+            }
+            (source, write, result)
+        })));
+        // An origin may answer and close before it has read the whole body, which fails the
+        // writing: what it answered is still there to read.
+        let mut deadline = None;
         loop {
             let response = {
                 let head = crate::http::forward::read_head(&mut reader);
                 tokio::pin!(head);
                 loop {
+                    let expired = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now));
                     tokio::select! {
-                        response = &mut head => break response.unwrap_or(None),
-                        result = body_finished(&mut body, &mut body_result), if body_pending => {
+                        biased;
+                        result = body.finish(), if body.writing() => {
                             result?;
-                            body_pending = false;
+                            if body.failed() {
+                                deadline = Some(Instant::now() + FINISH_BODY_TIMEOUT);
+                            }
                         }
+                        response = &mut head => break response.unwrap_or(None),
+                        () = expired, if deadline.is_some() => break None,
                     }
                 }
             };
-            let response = response.filter(|response| {
-                response.status < 200
-                    || crate::http::forward::plan_response(request, response, keep_alive).is_ok()
+            // The origin may close with the body unread, and the connection must not then be
+            // announced as kept: how much of the body the client still sends is not known.
+            let keep_alive = keep_alive
+                && !body.failed()
+                && !(body.writing() && response.as_ref().is_none_or(|head| head.closes()));
+            let response = response.filter(|response| match response.status {
+                101 => upgrade.is_some(),
+                100..200 => true,
+                _ => crate::http::forward::plan_response(request, response, keep_alive).is_ok(),
             });
             let Some(response) = response else {
                 // The upstream closed without an answer, or its answer cannot be read or framed:
                 // answer 502, as the reference does.
-                let keep = keep_alive && !body_pending;
-                client
-                    .write(&response::head(
-                        request.major,
-                        request.minor,
-                        502,
-                        &[],
-                        keep,
-                    ))
-                    .await?;
-                client.write_flush().await?;
-                if let Some((source, _, _)) = body_result.take() {
-                    client.put_source(source);
+                let keep = keep_alive && !body.writing();
+                client.write(&bad_gateway(keep)).await?;
+                if !keep {
+                    // The client need not send the rest of its body to see the end.
+                    client.write_flush().await?;
+                    client.shutdown().await?;
                 }
-                return Ok(if keep {
-                    Outcome::Continue
-                } else {
-                    Outcome::Closed
-                });
+                return settle(client, body, keep).await;
             };
             if response.status == 101 {
-                if upgrade.is_none() {
-                    return Err(io::Error::other("unexpected 101 response"));
-                }
                 client
                     .write(&crate::http::forward::upgrade_head(request, &response))
                     .await?;
                 client.write_flush().await?;
-                if body_pending {
-                    body_finished(&mut body, &mut body_result).await?;
-                }
-                let Some((mut source, upstream_write, _)) = body_result.take() else {
-                    return Err(io::Error::other("forward: the request body is missing"));
+                body.finish().await?;
+                let Body::Done((mut source, upstream_write, Ok(()))) = body else {
+                    return Err(io::Error::other("forward: the request body was cut short"));
                 };
                 let prefix = source.take_rest();
                 client.put_source(source);
@@ -420,9 +410,12 @@ impl Server {
                 return Ok(Outcome::Tunnel(prefix, upstream));
             }
             if response.status < 200 {
-                let interim = crate::http::forward::interim_head(request, &response);
-                client.write(&interim).await?;
-                client.write_flush().await?;
+                // HTTP/1.0 has no interim responses (RFC 9110, section 15.2).
+                if (request.major, request.minor) != (1, 0) {
+                    let interim = crate::http::forward::interim_head(request, &response);
+                    client.write(&interim).await?;
+                    client.write_flush().await?;
+                }
                 continue;
             }
             let plan = crate::http::forward::plan_response(request, &response, keep_alive)
@@ -442,34 +435,11 @@ impl Server {
                             result?;
                             break;
                         }
-                        result = body_finished(&mut body, &mut body_result), if body_pending => {
-                            result?;
-                            body_pending = false;
-                        }
+                        result = body.finish(), if body.writing() => result?,
                     }
                 }
             }
-            // The origin has answered; a body still being written must end before the next
-            // request can use the connection, as the reference's `finishRequestWrite` waits.
-            if body_pending {
-                match tokio::time::timeout(
-                    FINISH_BODY_TIMEOUT,
-                    body_finished(&mut body, &mut body_result),
-                )
-                .await
-                {
-                    Ok(result) => result?,
-                    Err(_) => return Ok(Outcome::Closed),
-                }
-            }
-            if let Some((source, _, _)) = body_result.take() {
-                client.put_source(source);
-            }
-            client.write_flush().await?;
-            if plan.close {
-                return Ok(Outcome::Closed);
-            }
-            return Ok(Outcome::Continue);
+            return settle(client, body, !plan.close).await;
         }
     }
 
@@ -546,8 +516,13 @@ enum Outcome {
     Closed,
 }
 
-/// The request body being written to the origin, in its own task. The task holds a half of the
-/// client's connection, which would stay open as long as the task runs.
+/// The request, written to the origin in a task of its own.
+enum Body {
+    Writing(BodyTask),
+    Done(BodyDone),
+}
+
+/// The task holds a half of the client's connection, which would stay open as long as it runs.
 struct BodyTask(tokio::task::JoinHandle<BodyDone>);
 
 impl Drop for BodyTask {
@@ -564,28 +539,61 @@ type BodyDone = (
     io::Result<()>,
 );
 
-/// Waits for the request body to finish being written and keeps what it gives back.
-///
-/// The task handle stays in `body` until the join is done: `select!` drops this future whenever
-/// the response side is ready first, and taking the handle out up front would detach the task,
-/// losing the client half it holds.
-async fn body_finished(
-    body: &mut Option<BodyTask>,
-    result: &mut Option<BodyDone>,
-) -> io::Result<()> {
-    let Some(task) = body.as_mut() else {
-        return Ok(());
+impl Body {
+    fn writing(&self) -> bool {
+        matches!(self, Body::Writing(_))
+    }
+
+    fn failed(&self) -> bool {
+        matches!(self, Body::Done((_, _, Err(_))))
+    }
+
+    /// Waits for the writing to end, well or not; an error is the task's own. May be dropped
+    /// halfway, as `select!` does whenever the response is ready first.
+    async fn finish(&mut self) -> io::Result<()> {
+        if let Body::Writing(task) = self {
+            let done = (&mut task.0).await.map_err(|error| {
+                io::Error::other(format!("forward: request body task: {error}"))
+            })?;
+            *self = Body::Done(done);
+        }
+        Ok(())
+    }
+}
+
+/// Ends an exchange the client has the whole answer to. A body still being written must end
+/// before the next request can use the connection, as the reference's `finishRequestWrite` waits.
+async fn settle(
+    client: &mut crate::http::forward::Replay,
+    mut body: Body,
+    keep: bool,
+) -> io::Result<Outcome> {
+    client.write_flush().await?;
+    if let Ok(result) = tokio::time::timeout(FINISH_BODY_TIMEOUT, body.finish()).await {
+        result?;
+    }
+    let Body::Done((source, _, written)) = body else {
+        return Ok(Outcome::Closed);
     };
-    let joined = (&mut task.0)
-        .await
-        .map_err(|error| io::Error::other(format!("forward: request body task: {error}")))?;
-    body.take();
-    let written = match &joined.2 {
-        Ok(()) => Ok(()),
-        Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
-    };
-    *result = Some(joined);
-    written
+    client.put_source(source);
+    if written.is_err() {
+        client.linger().await;
+        return Ok(Outcome::Closed);
+    }
+    Ok(match keep {
+        true => Outcome::Continue,
+        false => Outcome::Closed,
+    })
+}
+
+/// Ends a connection whose client may still be sending: closing a socket with input unread
+/// resets it, and the reset can destroy the answer before the client reads it.
+pub(crate) async fn linger(stream: &mut Stream) {
+    let _ = tokio::time::timeout(FINISH_BODY_TIMEOUT, async {
+        let _ = stream.shutdown().await;
+        tokio::io::copy(stream, &mut tokio::io::sink()).await
+    })
+    .await;
 }
 
 /// Relays a switched-protocol connection both ways, as `relayUpgrade` does.
@@ -656,6 +664,30 @@ fn discardable(request: &Request) -> Option<u64> {
     }
     let length = content_length(request.header_all("content-length")).ok()?;
     Some(length.unwrap_or(0)).filter(|&length| length <= MAX_DISCARD_BODY)
+}
+
+/// Turns `request` down with `answer`, told whether the connection is kept, and reads past its
+/// body. `false` when the connection is done.
+async fn refuse(
+    stream: &mut Stream,
+    request: &Request,
+    answer: impl Fn(u8, u8, bool) -> Vec<u8>,
+    buffer: &mut Vec<u8>,
+) -> Result<bool, String> {
+    let body = discardable(request).filter(|_| request.keep_alive());
+    // Answered first: the client may be waiting for `100 Continue` before it sends the body.
+    write(
+        stream,
+        &answer(request.major, request.minor, body.is_some()),
+    )
+    .await?;
+    let Some(length) = body else {
+        linger(stream).await;
+        return Ok(false);
+    };
+    tokio::time::timeout(FINISH_BODY_TIMEOUT, skip_body(stream, length, buffer))
+        .await
+        .unwrap_or(Ok(false))
 }
 
 /// Skips the `length` bytes of body of a refused request so the connection can carry the next
