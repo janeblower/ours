@@ -42,6 +42,16 @@ print('stderr detail', file=sys.stderr)
         self.assertIn(b"test success ... ok", log)
         self.assertIn(b"stderr detail", log)
 
+    def test_capability_skips_are_counted_and_listed(self):
+        source = """import os
+with open(os.environ['OURS_SKIP_LOG'], 'a') as skips:
+    skips.write('forms::spliced zerocopy\\n')
+print('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s')
+"""
+        output, log = self.run_check(source)
+        self.assertIn("1 skipped for a missing capability", output)
+        self.assertIn(b"skipped: forms::spliced zerocopy", log)
+
     def test_failure_keeps_exit_code_and_bounds_large_diagnostics(self):
         source = """import sys
 print('test broken ... FAILED')

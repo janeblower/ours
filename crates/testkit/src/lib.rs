@@ -289,6 +289,18 @@ pub fn skip_unless(capability: &str, available: bool) -> bool {
         "`{capability}` is unavailable, but OURS_EXPECT lists it"
     );
     eprintln!("skipping: `{capability}` is unavailable");
+    // libtest counts the test as passed; tests/run.py reads this to report it as skipped.
+    if let Some(path) = std::env::var_os("OURS_SKIP_LOG") {
+        use std::io::Write;
+        let test = std::thread::current().name().unwrap_or("?").to_owned();
+        if let Ok(mut log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(log, "{test} {capability}");
+        }
+    }
     false
 }
 
