@@ -48,6 +48,12 @@ impl StaticKeys {
     }
 }
 
+/// Whether `public` is of low order: X25519 with it gives the same zero whatever the secret, so a
+/// handshake with it proves nothing of the peer.
+pub fn low_order(public: &[u8; 32]) -> bool {
+    shared(&StaticSecret::from([1; 32]), public).is_none()
+}
+
 /// The X25519 result of `secret` and `public`; none for a low-order `public`, whose result is
 /// the same whatever the secret.
 fn shared(secret: &StaticSecret, public: &[u8; 32]) -> Option<[u8; 32]> {

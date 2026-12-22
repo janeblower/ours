@@ -132,8 +132,6 @@ struct Current {
 struct WriteFrame {
     /// The frame as it goes on the wire: header, mask and masked payload.
     bytes: Frame,
-    /// How many payload bytes the caller's buffer held, once the frame is out.
-    payload_len: usize,
     sent: usize,
 }
 
@@ -575,52 +573,41 @@ impl AsyncWrite for Conn {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        std::task::ready!(this.poll_owned(cx))?;
-        if this.write_frame.is_none() && !this.outbox.is_empty() {
-            match this.poll_outbox(cx) {
-                Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Pending => return Poll::Pending,
-            }
+        // The read side may finish the previous frame while answering a ping.
+        this.write_waiter = Some(cx.waker().clone());
+        std::task::ready!(this.poll_written(cx))?;
+        if !this.outbox.is_empty() {
+            std::task::ready!(this.poll_outbox(cx))?;
         }
         // One binary frame per write, never fragmented, as `Writer.WriteBuffer` writes them. The
-        // whole frame is built first so a partial socket write resumes at the right byte.
-        if this.write_frame.is_none() {
-            let key = this.side.masks_outgoing().then(random_mask);
-            let mut bytes = std::mem::take(&mut this.spare);
-            if bytes.capacity() == 0 {
-                bytes = ours_bufpool::take_vec(14 + buf.len());
-            }
-            bytes.clear();
-            bytes.reserve(14 + buf.len());
-            encode_header(true, OP_BINARY, key, buf.len() as u64, &mut bytes);
-            let header_len = bytes.len();
-            bytes.extend_from_slice(buf);
-            if let Some(key) = key {
-                apply_mask(&mut bytes[header_len..], key, 0);
-            }
-            this.write_frame = Some(WriteFrame {
-                payload_len: buf.len(),
-                bytes: Frame::Copied(bytes),
-                sent: 0,
-            });
+        // whole frame is built first so a partial socket write resumes at the right byte; it is
+        // the write's once built, so a write given up on after that cannot leave it to another.
+        let key = this.side.masks_outgoing().then(random_mask);
+        let mut bytes = std::mem::take(&mut this.spare);
+        if bytes.capacity() == 0 {
+            bytes = ours_bufpool::take_vec(14 + buf.len());
         }
-        this.write_waiter = Some(cx.waker().clone());
-        std::task::ready!(this.poll_frame(cx))?;
-        let Some(frame) = this.write_frame.take() else {
-            return Poll::Ready(Ok(0));
-        };
-        if let Frame::Copied(bytes) = frame.bytes {
-            this.spare = bytes;
+        bytes.clear();
+        bytes.reserve(14 + buf.len());
+        encode_header(true, OP_BINARY, key, buf.len() as u64, &mut bytes);
+        let header_len = bytes.len();
+        bytes.extend_from_slice(buf);
+        if let Some(key) = key {
+            apply_mask(&mut bytes[header_len..], key, 0);
         }
-        // A frame built for a write that was given up on is still sent whole; the write that
-        // finishes it is told no more than its own length, as `AsyncWrite` promises.
-        Poll::Ready(Ok(frame.payload_len.min(buf.len())))
+        this.write_frame = Some(WriteFrame {
+            bytes: Frame::Copied(bytes),
+            sent: 0,
+        });
+        if let Poll::Ready(Err(error)) = this.poll_written(cx) {
+            return Poll::Ready(Err(error));
+        }
+        Poll::Ready(Ok(buf.len()))
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        std::task::ready!(this.poll_owned(cx))?;
+        std::task::ready!(this.poll_written(cx))?;
         std::task::ready!(this.poll_outbox(cx))?;
         // A flush is where a relay goes idle, so the frame buffer is not kept across waits.
         let _ = ours_bufpool::recycle_vec(std::mem::take(&mut this.spare));
@@ -648,15 +635,17 @@ impl AsyncWrite for Conn {
 }
 
 impl Conn {
-    /// Finishes sending a frame `poll_write_owned` took, and lets its buffer go.
-    fn poll_owned(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if let Some(WriteFrame {
-            bytes: Frame::Owned(_),
-            ..
-        }) = self.write_frame
-        {
+    /// Finishes sending the frame a write took, and lets its buffer go.
+    fn poll_written(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.write_frame.is_some() {
             std::task::ready!(self.poll_frame(cx))?;
-            self.write_frame = None;
+            if let Some(WriteFrame {
+                bytes: Frame::Copied(bytes),
+                ..
+            }) = self.write_frame.take()
+            {
+                self.spare = bytes;
+            }
         }
         Poll::Ready(Ok(()))
     }
@@ -862,7 +851,7 @@ impl WriteOwned for Conn {
         cx: &mut Context<'_>,
         buf: &mut Option<Buf>,
     ) -> Poll<io::Result<()>> {
-        std::task::ready!(self.poll_owned(cx))?;
+        std::task::ready!(self.poll_written(cx))?;
         if !self.outbox.is_empty() {
             std::task::ready!(self.poll_outbox(cx))?;
         }
@@ -875,13 +864,11 @@ impl WriteOwned for Conn {
         if data.prepend(&header[..len]).is_err() {
             return Poll::Ready(Err(io::Error::other("no room for a websocket header")));
         }
-        let payload_len = data.len() - len;
         self.write_frame = Some(WriteFrame {
             bytes: Frame::Owned(data),
-            payload_len,
             sent: 0,
         });
-        if let Poll::Ready(Err(error)) = self.poll_owned(cx) {
+        if let Poll::Ready(Err(error)) = self.poll_written(cx) {
             return Poll::Ready(Err(error));
         }
         Poll::Ready(Ok(()))
@@ -1244,23 +1231,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_write_after_one_given_up_is_told_at_most_its_length() {
+    async fn a_write_after_one_given_up_sends_its_own_bytes() {
         let (client, server) = tokio::io::duplex(64);
         let mut conn = Conn::new(Stream::Boxed(Box::new(server)), Vec::new(), Side::Server);
         let mut first = std::pin::pin!(conn.write(&[7u8; 4096]));
-        assert!(
-            futures_poll(first.as_mut()).is_none(),
-            "a frame larger than the pipe waits"
-        );
+        let given_up = futures_poll(first.as_mut());
         let reading = ours_api::task::spawn(async move {
             let mut client = client;
             let mut sink = Vec::new();
             let _ = client.read_to_end(&mut sink).await;
+            sink
         });
+        let mut sent = vec![frame_bytes(OP_BINARY, true, &[7u8; 4096], None)];
+        if given_up.is_none() {
+            // Given up before it was taken: nothing of it is on the wire.
+            sent.clear();
+        }
         let written = conn.write(b"ab").await.unwrap();
-        assert!(written <= 2, "told {written} bytes of a 2-byte write");
+        assert_eq!(written, 2);
+        conn.flush().await.unwrap();
         drop(conn);
-        reading.await.unwrap();
+        sent.push(frame_bytes(OP_BINARY, true, b"ab", None));
+        let wire = reading.await.unwrap();
+        assert_eq!(
+            wire.len(),
+            sent.concat().len(),
+            "the wire holds the frames of what each write was told it wrote"
+        );
+        assert!(
+            wire == sent.concat(),
+            "a frame on the wire is not its write's"
+        );
     }
 
     fn futures_poll<F: std::future::Future + Unpin>(future: F) -> Option<F::Output> {

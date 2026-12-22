@@ -154,6 +154,10 @@ fn interface_name(tag: &str) -> String {
 fn peer(options: &options::WireGuardPeer) -> Result<PeerConfig, String> {
     let public = ours_wireguard::keys::decode(&options.public_key)
         .map_err(|error| format!("public_key: {error}"))?;
+    // wireguard-go refuses to shake hands with such a key: anyone could answer as the peer.
+    if ours_wireguard::noise::low_order(&public) {
+        return Err("public_key: a key of low order is no peer's".to_string());
+    }
     let psk = if options.pre_shared_key.is_empty() {
         [0; 32]
     } else {
@@ -1139,6 +1143,19 @@ mod tests {
             peers: vec![options::WireGuardPeer::default()],
             ..WireGuardEndpointOptions::default()
         }
+    }
+
+    #[test]
+    fn a_peer_key_of_low_order_is_refused() {
+        let with = |public_key: &str| {
+            peer(&options::WireGuardPeer {
+                public_key: public_key.to_string(),
+                ..options::WireGuardPeer::default()
+            })
+        };
+        let error = with("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap_err();
+        assert!(error.contains("low order"), "{error}");
+        assert!(with("xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=").is_ok());
     }
 
     #[test]

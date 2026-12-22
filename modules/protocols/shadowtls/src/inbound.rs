@@ -531,40 +531,62 @@ async fn v2(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
     server.write_all(&hello).await?;
     let mut relayed = Relayed::new(&settings.password);
     let mut unproven = 0;
-    // Timed until the client proves itself or is handed over: once the handshake server is
-    // done, nothing else would end a client that stays silent.
-    let request = listen::handshake(async {
+    let mut closed = settings.closed.subscribe();
+    let request = {
         let (mut client_read, mut client_write) = tokio::io::split(&mut client);
         let (mut server_read, mut server_write) = tokio::io::split(&mut server);
         let mut chunk = vec![0u8; 16 * 1024];
         let mut server_open = true;
-        let request = loop {
-            tokio::select! {
-                read = server_read.read(&mut chunk), if server_open => {
-                    let read = read?;
-                    server_open = read != 0;
-                    relayed.write(&chunk[..read]);
-                    client_write.write_all(&chunk[..read]).await?;
-                }
-                frame = from_client.next(&mut client_read) => {
-                    let frame = frame?;
-                    if frame[0] == APPLICATION_DATA {
-                        let data = &frame[HEADER..];
-                        if data.len() >= 8 && relayed.matches(&data[..8]) {
-                            break Some(data[8..].to_vec());
+        let mut answered = false;
+        loop {
+            let timed = !answered;
+            let turn = async {
+                tokio::select! {
+                    read = server_read.read(&mut chunk), if server_open => {
+                        let read = read?;
+                        server_open = read != 0;
+                        answered |= read != 0;
+                        relayed.write(&chunk[..read]);
+                        client_write.write_all(&chunk[..read]).await?;
+                    }
+                    frame = from_client.next(&mut client_read) => {
+                        let frame = frame?;
+                        if frame[0] == APPLICATION_DATA {
+                            let data = &frame[HEADER..];
+                            if data.len() >= 8 && relayed.matches(&data[..8]) {
+                                return Ok(Some(Some(data[8..].to_vec())));
+                            }
+                            unproven += 1;
                         }
-                        unproven += 1;
-                    }
-                    server_write.write_all(&frame).await?;
-                    if unproven > FALLBACK_AFTER {
-                        break None;
+                        server_write.write_all(&frame).await?;
+                        if unproven > FALLBACK_AFTER {
+                            return Ok(Some(None));
+                        }
                     }
                 }
+                Ok::<_, io::Error>(None)
+            };
+            // Timed as a handshake until the handshake server answers, as a client of it would
+            // be; from then on a browser that keeps its connection quiet is any server's client,
+            // let go only once idle as a relay is.
+            let turn = if !timed {
+                tokio::select! {
+                    turn = tokio::time::timeout(RELAY_IDLE, turn) => turn.unwrap_or_else(|_| {
+                        Err(io::Error::new(io::ErrorKind::TimedOut, "idle before proving itself"))
+                    }),
+                    _ = closed.wait_for(|closed| *closed) => return Ok(None),
+                }
+            } else {
+                listen::handshake(turn).await
+            };
+            if let Some(request) = turn? {
+                break request;
             }
-        };
-        Ok(request)
-    })
-    .await?;
+            if timed && answered {
+                listen::handshake_done();
+            }
+        }
+    };
     listen::handshake_done();
     match request {
         Some(request) => Ok(Some((

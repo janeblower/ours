@@ -224,14 +224,11 @@ pub fn screen(head: &Head) -> Result<(), &'static [u8]> {
         return Err(MALFORMED);
     }
     let (method, _) = head.request().map_err(|_| MALFORMED)?;
-    let major = head
-        .first
-        .rsplit(' ')
-        .next()
-        .and_then(version)
-        .map_or(0, |v| v.0);
-    if major != 1 && !h2_upgrade(head) {
-        return Err(UNSUPPORTED_VERSION);
+    // In the order Go's `readRequest`, `readTransfer` and `conn.readRequest` check them.
+    let mut hosts = head.headers.get_all("host").iter();
+    let host = hosts.next();
+    if hosts.next().is_some() {
+        return Err(MALFORMED);
     }
     // Go's `transfer.go`: one coding, and that `chunked`; HTTP/1.0 has none.
     let mut codings = head.headers.get_all("transfer-encoding").iter();
@@ -241,21 +238,23 @@ pub fn screen(head: &Head) -> Result<(), &'static [u8]> {
     {
         return Err(UNSUPPORTED_ENCODING);
     }
-    let mut lengths = head.headers.get_all("content-length").iter();
-    if let Some(first) = lengths.next()
-        && (first
-            .to_str()
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .is_none()
-            || lengths.any(|other| other != first))
-    {
+    let lengths: Option<Vec<&str>> = head
+        .headers
+        .get_all("content-length")
+        .iter()
+        .map(|value| value.to_str().ok())
+        .collect();
+    if lengths.is_none_or(|lengths| content_length(lengths.into_iter()).is_err()) {
         return Err(MALFORMED);
     }
-    let mut hosts = head.headers.get_all("host").iter();
-    let host = hosts.next();
-    if hosts.next().is_some() {
-        return Err(MALFORMED);
+    let major = head
+        .first
+        .rsplit(' ')
+        .next()
+        .and_then(version)
+        .map_or(0, |v| v.0);
+    if major != 1 && !h2_upgrade(head) {
+        return Err(UNSUPPORTED_VERSION);
     }
     if !head.first.ends_with(" HTTP/1.0")
         && host.is_none()
@@ -268,6 +267,33 @@ pub fn screen(head: &Head) -> Result<(), &'static [u8]> {
         return Err(BAD_HOST);
     }
     Ok(())
+}
+
+/// A `Content-Length` from its field values as Go reads it: differing duplicates, a sign or a
+/// value past `i64::MAX` are errors.
+pub fn content_length<'a>(values: impl Iterator<Item = &'a str>) -> Result<Option<u64>, String> {
+    let values: Vec<&str> = values.map(str::trim).collect();
+    let Some(first) = values.first() else {
+        return Ok(None);
+    };
+    if values.iter().any(|value| value != first) {
+        return Err("message cannot contain multiple Content-Length headers".to_string());
+    }
+    let length = if first.is_empty() {
+        Err("invalid empty Content-Length".to_string())
+    } else if !first.bytes().all(|byte| byte.is_ascii_digit()) {
+        // Go's ParseUint: no sign.
+        Err(format!("bad Content-Length {first:?}"))
+    } else {
+        first
+            .parse::<u64>()
+            .map_err(|_| format!("bad Content-Length {first:?}"))
+    };
+    let length = length?;
+    if length > i64::MAX as u64 {
+        return Err(format!("bad Content-Length {first:?}"));
+    }
+    Ok(Some(length))
 }
 
 /// Whether `host` passes Go's `httpguts.ValidHostHeader`: only bytes of a host, port, IPv6
@@ -365,7 +391,10 @@ pub fn empty_answer(
     clock: &ours_clock::Clock,
 ) -> (String, bool, u64) {
     let old = request.first.ends_with("HTTP/1.0");
-    let length = request.get("content-length").parse::<u64>().unwrap_or(0);
+    let length = content_length(std::iter::once(request.get("content-length")))
+        .ok()
+        .flatten()
+        .unwrap_or(0);
     let chunked = !old && request.headers.contains_key("transfer-encoding");
     let too_big = chunked || length > SKIPPED_BODY;
     // A body behind `Expect: 100-continue` was never asked for: Go closes rather than read it.
@@ -722,7 +751,9 @@ mod tests {
     async fn requests_are_answered_as_go_answers_them() {
         const NOT_FOUND: &str =
             "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n";
-        let cases: [(&str, &[u8], &str, bool); 11] = [
+        const BAD_REQUEST: &str = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request";
+        const BAD_TE: &str = "HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding";
+        let cases: [(&str, &[u8], &str, bool); 15] = [
             ("head", b"HEAD / HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\n\r\n", true),
             ("options-star", b"OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nDate: <date>\r\n\r\n", true),
             ("absolute", b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n", NOT_FOUND, true),
@@ -734,6 +765,10 @@ mod tests {
             ("expect", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n", "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", false),
             ("bad-te", b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: gzip\r\n\r\n", "HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding", false),
             ("two-host", b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request", false),
+            ("http30-bad-te", b"GET / HTTP/3.0\r\nHost: example.com\r\nTransfer-Encoding: gzip\r\n\r\n", BAD_TE, false),
+            ("two-host-bad-te", b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\nTransfer-Encoding: gzip\r\n\r\n", BAD_REQUEST, false),
+            ("signed-length", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: +0\r\n\r\n", BAD_REQUEST, false),
+            ("length-past-i64", b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 9223372036854775808\r\n\r\n", BAD_REQUEST, false),
         ];
         let mask = |text: String| match text.find("Date: ") {
             Some(at) => format!("{}Date: <date>{}", &text[..at], &text[at + 35..]),

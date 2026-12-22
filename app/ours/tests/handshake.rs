@@ -209,6 +209,34 @@ fn shadowtls_v2_closes_a_client_the_handshake_server_left() {
     );
 }
 
+/// A ShadowTLS v2 stranger the handshake server answered is that server's client from then on:
+/// its quiet keep-alive is not cut off when the handshake time runs out.
+#[test]
+fn shadowtls_v2_keeps_a_stranger_the_handshake_server_answered() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut hello = [0u8; 4096];
+            let _ = stream.read(&mut hello);
+            let _ = stream.write_all(b"\x16\x03\x03\x00\x01\x02");
+            let _ = stream.read_to_end(&mut Vec::new());
+        }
+    });
+    let port = ours_testkit::free_port();
+    let config = format!(
+        "inbounds:\n  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{port}\n      version: 2\n      password: secret\n      handshake:\n        server: 127.0.0.1:{server}\n    listener:\n      first_request:\n        timeout: 500ms\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n"
+    );
+    let running = run("shadowtls-v2-answered", &config, 1);
+    let closed = closed_after(port, NAMELESS_HELLO, Duration::from_secs(2));
+    assert!(
+        closed.is_none(),
+        "closed after {closed:?}, though the handshake server answered\n{}",
+        running.log.lock().unwrap().join("\n")
+    );
+}
+
 /// A ShadowTLS v3 hello that names no server goes to the default handshake server, as anything
 /// else that is not a client's does, instead of being cut off.
 #[test]
