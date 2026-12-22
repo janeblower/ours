@@ -515,3 +515,21 @@ async fn forwarded_source_only_from_trusted_proxies() {
         task.await.unwrap();
     }
 }
+
+/// Each way of a connection goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on() {
+    let client = Client::new(options("/ws", 0, ""), Setup::default());
+    let server = Arc::new(Server::new(options("/ws", 0, ""), Setup::default()));
+    ours_testkit::transport::half_close("ws", true, async |target| {
+        let (c, s) = ours_testkit::transport::pair().await;
+        let server = Arc::clone(&server);
+        tokio::spawn(async move {
+            let connection = server.accept(s, "127.0.0.1:80".parse().unwrap()).await;
+            ours_testkit::transport::relay(connection.unwrap().stream, target).await;
+        });
+        let request = Request::new(destination(target));
+        client.connect(c, request).await.unwrap().stream
+    })
+    .await;
+}

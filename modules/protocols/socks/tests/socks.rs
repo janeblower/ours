@@ -1117,3 +1117,17 @@ fn services_for(certificates: &std::sync::Arc<ours_mod_tls::Certificates>) -> ou
     ours_config::dial::publish(&mut services, std::sync::Arc::new(ours_mod_dial::Factory));
     services
 }
+
+/// Each way of a CONNECT goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on() {
+    let server = server("").await;
+    ours_testkit::transport::half_close("socks5", true, async |target| {
+        let mut stream = TcpStream::connect(server.address).await.unwrap();
+        assert_eq!(greet5(&mut stream, None).await.unwrap(), 0);
+        assert_eq!(connect5(&mut stream, &target.to_string()).await.unwrap(), 0);
+        stream
+    })
+    .await;
+    server.close().await;
+}

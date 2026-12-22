@@ -108,6 +108,9 @@ pub struct Conn {
     outbox_written: usize,
     /// A close frame has been written, so shutdown does not write another.
     sent_close: bool,
+    /// The answer to the peer's close frame, held until this side shuts down: the peer ended its
+    /// way only, and ours goes on until then.
+    close_answer: Option<CloseBody>,
     /// A frame `poll_write` has not finished sending; `buf[..len]` was its payload.
     write_frame: Option<WriteFrame>,
     write_waiter: Option<Waker>,
@@ -173,6 +176,7 @@ impl Conn {
             outbox: Vec::new(),
             outbox_written: 0,
             sent_close: false,
+            close_answer: None,
             write_frame: None,
             write_waiter: None,
             spare: Vec::new(),
@@ -322,11 +326,7 @@ impl Conn {
                     let end = match CloseBody::decode(&payload) {
                         Ok(body) => {
                             if !self.sent_close {
-                                self.queue_control(
-                                    OP_CLOSE,
-                                    &frame::close_response(&body).encode(),
-                                );
-                                self.sent_close = true;
+                                self.close_answer = Some(frame::close_response(&body));
                             }
                             CloseEnd::from(body.code)
                         }
@@ -432,7 +432,7 @@ impl Conn {
                     Poll::Pending => pending!(),
                 }
             }
-            // The answer to a close frame goes out before reads end, so the peer sees it.
+            // A pong, or the answer to a malformed close frame, goes out before reads end.
             if let Some(end) = this.close_end {
                 if filled {
                     return Poll::Ready(Ok(()));
@@ -631,7 +631,8 @@ impl AsyncWrite for Conn {
         let this = self.get_mut();
         if !this.sent_close {
             this.sent_close = true;
-            this.queue_control(OP_CLOSE, &CloseBody::normal().encode());
+            let body = this.close_answer.take().unwrap_or_else(CloseBody::normal);
+            this.queue_control(OP_CLOSE, &body.encode());
         }
         match this.poll_outbox(cx) {
             Poll::Ready(Ok(())) => {}
@@ -1057,7 +1058,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_close_frame_ends_the_read_and_is_answered() {
+    async fn a_close_frame_ends_the_read_and_is_answered_at_the_shutdown() {
         let (mut conn, mut peer) = pair().await;
         peer.write_all(&frame_bytes(
             OP_CLOSE,
@@ -1070,9 +1071,14 @@ mod tests {
         let mut read = vec![0u8; 4];
         assert_eq!(conn.read(&mut read).await.unwrap(), 0);
 
-        let mut answer = [0u8; 4];
-        peer.read_exact(&mut answer).await.unwrap();
-        assert_eq!(answer, [0x88, 0x02, 0x03, 0xe8]);
+        conn.write_all(b"late").await.unwrap();
+        conn.shutdown().await.unwrap();
+        let mut rest = Vec::new();
+        peer.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(
+            rest,
+            [&[0x82, 0x04][..], b"late", &[0x88, 0x02, 0x03, 0xe8]].concat()
+        );
     }
 
     #[tokio::test]
@@ -1219,6 +1225,7 @@ mod tests {
         }
         assert_eq!(got, payload);
         assert!(calls.ranges.load(std::sync::atomic::Ordering::Relaxed) > 3);
+        conn.shutdown().await.unwrap();
         let mut answers = [0u8; 7];
         peer.read_exact(&mut answers).await.unwrap();
         assert_eq!(answers, [0x8a, 0x01, b'p', 0x88, 0x02, 0x03, 0xe8]);

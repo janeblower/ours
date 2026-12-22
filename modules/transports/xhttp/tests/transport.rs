@@ -946,3 +946,60 @@ async fn a_carrier_that_fails_a_session_leaves_the_pool() {
     drop(echo(again).await);
     accept.abort();
 }
+
+/// Each way of a session goes on after the other ended, in every mode and HTTP version.
+#[tokio::test]
+async fn a_half_closed_session_carries_on() {
+    for version in ["1.1", "2"] {
+        for mode in ["packet-up", "stream-up", "stream-one"] {
+            let options = Config {
+                path: "/test".into(),
+                http_version: version.into(),
+                mode: mode.into(),
+                ..Default::default()
+            };
+            let mut server_options = options.clone();
+            server_options.http_version = String::new();
+            let case = format!("{version} {mode}");
+            // Packet-up has no end of the upload to carry, as in Xray.
+            let ends = mode != "packet-up";
+            ours_testkit::transport::half_close(&case, ends, async |target| {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                let server = Arc::new(
+                    ours_mod_transport_xhttp::Server::new(&server_options, &Setup::default())
+                        .unwrap(),
+                );
+                // Over HTTP/1.1 the upload and the download are connections of their own.
+                tokio::spawn(async move {
+                    loop {
+                        let (io, peer) = listener.accept().await.unwrap();
+                        let server = Arc::clone(&server);
+                        tokio::spawn(async move {
+                            let mut incoming =
+                                server.accept_session(Stream::Tcp(io), peer).await.unwrap();
+                            while let Some(connection) = incoming.receiver.recv().await {
+                                let stream = connection.unwrap().stream;
+                                tokio::spawn(ours_testkit::transport::relay(stream, target));
+                            }
+                        });
+                    }
+                });
+                let client =
+                    ours_mod_transport_xhttp::Client::new(&options, &Setup::default()).unwrap();
+                let dial: ours_transport_api::Dial = Arc::new(move || {
+                    Box::pin(async move {
+                        Ok(Stream::Tcp(tokio::net::TcpStream::connect(address).await?))
+                    })
+                });
+                let request = Request::new(ours_api::Destination::Socket(target));
+                client
+                    .connect_dial(dial().await.unwrap(), request, Arc::clone(&dial))
+                    .await
+                    .unwrap()
+                    .stream
+            })
+            .await;
+        }
+    }
+}

@@ -978,3 +978,14 @@ fn options_out_of_range_are_refused() {
         assert!(error.contains(wanted), "{extra}: {error}");
     }
 }
+
+/// Each way of a stream goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_connection_carries_on() {
+    let pair = pair("password", "").await;
+    ours_testkit::transport::half_close("hysteria2", true, async |target| {
+        pair.connect(target).await
+    })
+    .await;
+    pair.server.close(&pair.runtime).await;
+}

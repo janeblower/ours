@@ -550,3 +550,28 @@ async fn the_client_sends_its_fields_in_grpc_go_s_order() {
         );
     }
 }
+
+/// Each way of a stream goes on after the other ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_closed_stream_carries_on() {
+    let config = Config {
+        service_name: "test".into(),
+        ..Default::default()
+    };
+    let client = options::client(&config, &Setup::default()).unwrap();
+    let server = std::sync::Arc::new(options::server(&config, &Setup::default()).unwrap());
+    ours_testkit::transport::half_close("grpc", true, async |target| {
+        let (c, s) = pair().await;
+        let server = std::sync::Arc::clone(&server);
+        tokio::spawn(async move {
+            let mut incoming = server
+                .accept_session(s, "127.0.0.1:80".parse().unwrap())
+                .await
+                .unwrap();
+            let connection = incoming.receiver.recv().await.unwrap().unwrap();
+            ours_testkit::transport::relay(connection.stream, target).await;
+        });
+        client.connect(c, request()).await.unwrap().stream
+    })
+    .await;
+}
