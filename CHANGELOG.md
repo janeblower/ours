@@ -144,8 +144,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   a request with several faults gets the answer Go gives first, `Content-Length: +N` or one of 2^63
   and more, a target with a port that is no number, a control character or `%+1` is `400`, a folded
   field is read, a space in a field's name has its own `400`, `Expect` other than `100-continue` is
-  `417`, a kept HTTP/1.0 connection is announced. The `ws` client reads a response head of up to
-  64 KiB (was 1 MiB) whose status line is exactly `HTTP/1.1`.
+  `417`, a kept HTTP/1.0 connection is announced, a refused `CONNECT` ends the connection. The `ws`
+  client reads a response head of up to 64 KiB (was 1 MiB) whose status line is exactly `HTTP/1.1`.
 - `ws` answers the peer's close frame when its own side shuts down, so data still flows the other
   way; with sing-box and Xray it closes as before.
 - Subscriptions and rule-set downloads: a redirect to another host or from https to http carries

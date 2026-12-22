@@ -106,6 +106,22 @@ async fn an_old_request_is_answered_in_its_version_and_closed() {
 }
 
 #[tokio::test]
+async fn a_connect_gets_no_length_and_ends_the_connection() {
+    for version in ["1.1", "1.0"] {
+        let request = format!(
+            "CONNECT a:443 HTTP/{version}\r\nHost: a:443\r\nConnection: keep-alive\r\n\r\n"
+        );
+        let mut client = serve(request.as_bytes(), "");
+        let expected = format!("HTTP/{version} 200 OK\r\nServer: Caddy\r\nDate: <date>\r\n\r\n");
+        assert_eq!(
+            until_end(&mut client).await.as_deref(),
+            Some(&*expected),
+            "HTTP/{version}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn what_go_cannot_parse_gets_its_400_once_a_line_ends() {
     let cases: [(&str, &[u8], &str); 4] = [
         ("garbage line", b"\x00\x01binary garbage\n", MALFORMED),
