@@ -69,18 +69,37 @@ impl Activity {
             self.touch();
         }
     }
-    pub fn wrap(&self, stream: Stream) -> Tracked {
-        Tracked {
+    pub fn wrap(&self, stream: Stream) -> H2Io {
+        H2Io {
             stream,
-            activity: self.clone(),
+            activity: Some(self.clone()),
         }
     }
 }
-pub struct Tracked {
+
+/// A connection as HTTP/2 reads it: through the stream's own ranges read where it has one,
+/// touching the client's read-idle clock on every read.
+pub struct H2Io {
     stream: Stream,
-    activity: Activity,
+    activity: Option<Activity>,
 }
-impl AsyncRead for Tracked {
+
+impl H2Io {
+    pub fn new(stream: Stream) -> H2Io {
+        H2Io {
+            stream,
+            activity: None,
+        }
+    }
+
+    fn touch(&self) {
+        if let Some(activity) = &self.activity {
+            activity.touch();
+        }
+    }
+}
+
+impl AsyncRead for H2Io {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -90,12 +109,12 @@ impl AsyncRead for Tracked {
         let before = buf.filled().len();
         let result = Pin::new(&mut this.stream).poll_read(cx, buf);
         if buf.filled().len() > before {
-            this.activity.touch();
+            this.touch();
         }
         result
     }
 }
-impl AsyncWrite for Tracked {
+impl AsyncWrite for H2Io {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -121,7 +140,7 @@ impl AsyncWrite for Tracked {
     }
 }
 
-impl ours_h2::Io for Tracked {
+impl ours_h2::Io for H2Io {
     fn poll_read_ranges(
         &mut self,
         cx: &mut Context<'_>,
@@ -133,7 +152,7 @@ impl ours_h2::Io for Tracked {
         };
         let read = reader.poll_read_ranges(cx, buf, data);
         if matches!(read, Poll::Ready(Ok(n)) if n > 0) {
-            self.activity.touch();
+            self.touch();
         }
         Some(read)
     }

@@ -1,6 +1,7 @@
 //! V2Ray HTTP camouflage, HTTP/1.1 tunnels and multiplexed HTTP/2 bodies.
 pub mod grpc;
 pub mod keepalive;
+pub use keepalive::H2Io;
 pub mod tunnel;
 use crate::http1::{self, Prefixed, bad};
 use getrandom::SysRng;
@@ -658,7 +659,7 @@ impl ServerTransport for Server {
                     return Ok(Incoming::single(self.accept_h1(stream, peer).await?));
                 }
                 config.max_concurrent_streams = SERVER_STREAMS;
-                let mut connection = ours_h2::server::handshake(H2Io(stream), config);
+                let mut connection = ours_h2::server::handshake(H2Io::new(stream), config);
                 let (tx, receiver) = tokio::sync::mpsc::channel(32);
                 let (guard, mut stopped) = Driver::channel();
                 let driver = Arc::downgrade(&guard);
@@ -831,88 +832,6 @@ impl Server {
                 &self.options.trusted,
             ),
         ))
-    }
-}
-/// A server's connection as HTTP/2 reads it: through the stream's own ranges read where it
-/// has one.
-pub struct H2Io(pub Stream);
-
-impl tokio::io::AsyncRead for H2Io {
-    fn poll_read(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_read(cx, buf)
-    }
-}
-
-impl tokio::io::AsyncWrite for H2Io {
-    fn poll_write(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        data: &[u8],
-    ) -> std::task::Poll<io::Result<usize>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_write(cx, data)
-    }
-    fn poll_write_vectored(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        bufs: &[io::IoSlice<'_>],
-    ) -> std::task::Poll<io::Result<usize>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_write_vectored(cx, bufs)
-    }
-    fn is_write_vectored(&self) -> bool {
-        self.0.is_write_vectored()
-    }
-    fn poll_flush(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_flush(cx)
-    }
-    fn poll_shutdown(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().0).poll_shutdown(cx)
-    }
-}
-
-impl ours_h2::Io for H2Io {
-    fn poll_read_ranges(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut [u8],
-        data: &mut Vec<std::ops::Range<usize>>,
-    ) -> Option<std::task::Poll<io::Result<usize>>> {
-        match self.0.read_form().unless_spliced() {
-            ours_api::stream::ReadForm::Ranges(reader) => {
-                Some(reader.poll_read_ranges(cx, buf, data))
-            }
-            _ => None,
-        }
-    }
-
-    fn record_room(&mut self) -> Option<ours_bufpool::RecordRoom> {
-        match self.0.write_form() {
-            ours_api::stream::WriteForm::Records(writer) => Some(writer.record_room()),
-            _ => None,
-        }
-    }
-
-    fn poll_write_records(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut Option<ours_bufpool::Buf>,
-        records: &[std::ops::Range<usize>],
-    ) -> std::task::Poll<io::Result<()>> {
-        match self.0.write_form() {
-            ours_api::stream::WriteForm::Records(writer) => {
-                writer.poll_write_records(cx, buf, records)
-            }
-            _ => std::task::Poll::Ready(Err(io::ErrorKind::Unsupported.into())),
-        }
     }
 }
 /// Configuration factories used by protocols.
