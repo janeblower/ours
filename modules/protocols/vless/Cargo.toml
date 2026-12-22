@@ -21,7 +21,7 @@ memchr.workspace = true
 ours-vlessenc = { workspace = true, optional = true }
 rand_core.workspace = true
 getrandom.workspace = true
-ring.workspace = true
+sha1.workspace = true
 ours-json.workspace = true
 ours-api.workspace = true
 ours-bufpool.workspace = true

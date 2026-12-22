@@ -11,7 +11,7 @@ publish.workspace = true
 
 [dependencies]
 ours-config.workspace = true
-ring = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 ours-http = { workspace = true, optional = true }
 ours-tls-options.workspace = true
 http = { workspace = true, optional = true }
@@ -47,7 +47,7 @@ workspace = true
 [features]
 default = ["udp", "tcp", "tls", "https", "quic", "h3", "local", "mdns", "hosts", "fakeip"]
 udp = ["tcp"]
-tcp = ["dep:ring"]
+tcp = ["dep:getrandom"]
 tls = ["ours-mod-tls/implementation", "tcp"]
 https = ["ours-mod-tls/implementation", "dep:ours-http", "dep:http", "dep:base64"]
 quic = ["ours-mod-tls/implementation", "ours-mod-tls/quic", "dep:ours-quic"]
