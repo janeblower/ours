@@ -248,9 +248,9 @@ strip = "symbols"
 # quinn 0.11.12 / quinn-proto 0.11.19 / quinn-udp 0.5.16 with upstream's later 0.11.x fixes and our
 # changes on top; all three come from it so quinn's path dependencies resolve to one copy.
 [patch.crates-io]
-quinn = { git = "https://github.com/janeblower/quinn", rev = "26f6e171476ad8dc70332c339f574ab38cecc926" }
-quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "26f6e171476ad8dc70332c339f574ab38cecc926" }
-quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "26f6e171476ad8dc70332c339f574ab38cecc926" }
+quinn = { git = "https://github.com/janeblower/quinn", rev = "01185594edbc64634f63352a6d5b267aff4d6644" }
+quinn-proto = { git = "https://github.com/janeblower/quinn", rev = "01185594edbc64634f63352a6d5b267aff4d6644" }
+quinn-udp = { git = "https://github.com/janeblower/quinn", rev = "01185594edbc64634f63352a6d5b267aff4d6644" }
 # rustls 0.23.49 with a server handshake shaped like Go crypto/tls's (docs/architecture/build.md,
 # "The rustls fork").
 rustls = { git = "https://github.com/janeblower/rustls", rev = "e30d9b1053286045e435fcbbfb91b4337d5a31ca" }
