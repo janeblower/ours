@@ -174,7 +174,9 @@ if [ "$YES" = 0 ]; then
 fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT INT TERM
+trap 'rm -rf "$tmp"' EXIT
+# Exit, not go on: the name in /tmp is free for anyone once the directory is removed.
+trap 'exit 1' INT TERM
 
 fetch() {
 	if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$2" "$1"
@@ -198,10 +200,11 @@ have=$(sha256sum "$tmp/$ASSET" | awk '{print $1}')
 chmod 755 "$tmp/$ASSET"
 # An update is checked before it replaces anything: a binary that refuses the configuration
 # would only restart and fail, with the old one gone.
+# Asked once: with $BIN a symbolic link, the service does not run what replaces it.
+if service_environ; then seen=1; else seen=0; fi
 if [ -e "$CONF" ] && ! check_as_service "$tmp/$ASSET"; then
-	if [ "$pid" = 0 ]; then
-		# shellcheck disable=SC2016 # the notation, not a variable
-		echo 'note: ours is not running: the ${NAME} values its service is given were not seen' >&2
+	if [ "$seen" = 0 ]; then
+		echo "note: the ours service is not running $BIN as root: the \${NAME} values it is given were not seen" >&2
 	fi
 	[ "$FORCE" = 1 ] || die "the new binary rejects $CONF; nothing was changed (--force installs it anyway)"
 	echo "warning: installing a binary that rejects $CONF (--force)" >&2
@@ -264,25 +267,53 @@ echo "Done. Installed $("$BIN" version 2>/dev/null | head -n 1)"
 echo "License: GPL-3.0-or-later, $URL/LICENSE; the third-party code in it: $URL/THIRD-PARTY-LICENSES-$ARCH.txt"
 }
 
-# check_as_service BIN: BIN's check of the configuration with the environment of the running
-# service added, so that the ${NAME} values the service is given count, not this shell's.
-check_as_service() {
-	pid=0
-	if command -v systemctl >/dev/null 2>&1; then
-		pid=$(systemctl show -p MainPID --value ours 2>/dev/null) || pid=0
-	fi
-	if [ "${pid:-0}" = 0 ]; then
-		for dir in /proc/[0-9]*; do
-			read -r comm 2>/dev/null <"$dir/comm" || continue
-			if [ "$comm" = "${BIN##*/}" ]; then pid=${dir#/proc/}; break; fi
-		done
-	fi
-	if [ "${pid:-0}" != 0 ] && cat "/proc/$pid/environ" >"$tmp/environ" 2>/dev/null; then
-		# shellcheck disable=SC2016 # expanded by the inner shell
-		xargs -0 sh -c 'bin=$1 conf=$2; shift 2; exec env "$@" "$bin" check -c "$conf"' \
-			sh "$1" "$CONF" <"$tmp/environ"
+# service_pid: the PID the service manager has for the service, empty when it does not run.
+service_pid() {
+	if [ "$INIT" = procd ]; then
+		ubus call service list '{"name":"ours"}' 2>/dev/null |
+			jsonfilter -e '@.ours.instances.*.pid' 2>/dev/null | head -n 1
 	else
-		pid=0
+		systemctl show -p MainPID --value ours 2>/dev/null | grep -vx 0
+	fi
+}
+
+# service_environ: the environment of the running service to $tmp/environ. Only of the process the
+# service manager names, of root and running $BIN: anyone can start a process called ours.
+service_environ() {
+	pid=$(service_pid) || return 1
+	[ -n "$pid" ] || return 1
+	cat "/proc/$pid/environ" >"$tmp/environ" 2>/dev/null || return 1
+	# Not the owner of /proc/PID: that is root for any process that is not dumpable.
+	grep -q '^Uid:[[:space:]]*0[[:space:]]*0[[:space:]]' "/proc/$pid/status" 2>/dev/null || return 1
+	exe=$(readlink "/proc/$pid/exe") || return 1
+	[ "${exe% (deleted)}" = "$(readlink -f "$BIN")" ] || return 1
+	# Still the service's: the PID was not another process's meanwhile.
+	[ "$(service_pid)" = "$pid" ]
+}
+
+# check_as_service BIN: BIN's check of the configuration with the environment of the running
+# service, when seen, added, so that the ${NAME} values the service is given count, not this
+# shell's.
+check_as_service() {
+	if [ "$seen" = 1 ]; then
+		# An entry without = would be a command to env. -s: by default xargs splits what is over
+		# 128 KiB between several runs.
+		# ENV and PS4 pass, a configuration may use them: only an interactive or tracing shell
+		# reads them, and SHELLOPTS, which could make one trace, does not pass.
+		# shellcheck disable=SC2016 # expanded by the inner shell
+		xargs -0 -s 1000000 sh -c '
+			bin=$1 conf=$2
+			shift 2
+			for var; do
+				shift
+				case $var in [A-Za-z_]*=*) ;; *) continue ;; esac
+				case ${var%%=*} in
+				*[!A-Za-z0-9_]* | LD_* | GLIBC_TUNABLES | GCONV_PATH | PATH | IFS | BASH_ENV | SHELLOPTS | BASHOPTS) ;;
+				*) set -- "$@" "$var" ;;
+				esac
+			done
+			exec env "$@" "$bin" check -c "$conf"' sh "$1" "$CONF" <"$tmp/environ"
+	else
 		"$1" check -c "$CONF"
 	fi
 }

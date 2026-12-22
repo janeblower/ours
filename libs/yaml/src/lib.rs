@@ -346,11 +346,12 @@ impl<'a> Reader<'a> {
     /// Where the list of a key starts. The parser reports one whose `-` stand in the key's
     /// column from past the first of them.
     fn list_start(&self, key: Span, start: usize) -> usize {
-        let line = self.source[..start]
-            .rfind('\n')
-            .map_or(0, |index| index + 1);
-        let text = self.source[line..].trim_start_matches(' ');
-        if line >= key.end && text.starts_with('-') {
+        // Not past the key: a document may be one long line.
+        let Some(newline) = self.source[key.end..start].rfind('\n') else {
+            return start;
+        };
+        let text = self.source[key.end + newline + 1..].trim_start_matches(' ');
+        if text.starts_with('-') {
             self.source.len() - text.len()
         } else {
             start
@@ -518,6 +519,21 @@ mod tests {
                 "{source:?}: from {start}"
             );
         }
+    }
+
+    #[test]
+    fn lists_on_one_line_parse_in_linear_time() {
+        let elapsed = |separator: &str| {
+            let text = format!("[{}]", vec!["{k: [1]}"; 100_000].join(separator));
+            let start = std::time::Instant::now();
+            assert!(parse(&text).is_ok());
+            start.elapsed()
+        };
+        let (lines, one_line) = (elapsed(",\n"), elapsed(", "));
+        assert!(
+            one_line < lines * 3,
+            "one line: {one_line:?}, a line each: {lines:?}"
+        );
     }
 
     #[test]

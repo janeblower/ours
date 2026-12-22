@@ -27,8 +27,9 @@ installs the [systemd unit](#running-as-a-service) or the procd script
 [`dist/openwrt/ours.init`](../../dist/openwrt/ours.init) of the same release, checked the same
 way. An existing configuration is never overwritten; the new binary checks it first, with the
 environment of the running service (where `${NAME}` values come from), and if it refuses it,
-nothing is replaced (`--force` installs anyway). The variables of a stopped or restarting service
-are not seen: with `${NAME}` in the configuration, start it before the update or use `--force`.
+nothing is replaced (`--force` installs anyway). They are taken only from the `ours` service of
+systemd or procd, running the installed binary as root: with `${NAME}` in the configuration, start
+it before the update; if it is stopped, runs as another user or is started otherwise, use `--force`.
 If there is no configuration, the installer writes the one from [First run](#first-run), readable
 by root only, and checks it with `ours check`. Without `systemctl` (Alpine, Void) it asks for `--no-service`.
 
