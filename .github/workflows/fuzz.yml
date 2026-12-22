@@ -66,9 +66,9 @@ jobs:
         id: pack
         if: always() && steps.corpus.outcome == 'success'
         run: |
-          for fuzz in $(cat "$RUNNER_TEMP/fuzz-crates"); do
+          while read -r fuzz; do
             [ ! -d "$fuzz/corpus" ] || echo "$fuzz/corpus"
-          done | tar -czf "$RUNNER_TEMP/fuzz-corpus.tgz" -T -
+          done < "$RUNNER_TEMP/fuzz-crates" | tar -czf "$RUNNER_TEMP/fuzz-corpus.tgz" -T -
       - if: always() && steps.pack.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
