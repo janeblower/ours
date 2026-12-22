@@ -127,7 +127,9 @@ jobs:
       - run: python3 tests/run.py -- cargo build -p ours
       - run: python3 tests/run.py -- python3 tests/dashboard/test_admin.py
       - run: python3 tests/run.py -- python3 tests/dashboard/test_demo.py
-      # Every browser scenario, in the Chrome of the runner image.
+      # Every browser scenario, in the Chromium of the runner image. Its sandbox needs a user
+      # namespace, which Ubuntu's AppArmor keeps from an unprivileged process.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: python3 tests/run.py -- python3 tests/dashboard/test_browser.py
       - name: Keep the logs
         if: failure()
