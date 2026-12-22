@@ -17,7 +17,7 @@ use ours_api::{
 };
 use ours_config::options::DirectInboundOptions;
 use ours_net_sys::SocketOptions;
-use ours_relay::udpnat::{Injected, ReplySender, UdpNat, UdpNatConfig};
+use ours_relay::udpnat::{Injected, ReplySender, SocketReplies, UdpNat, UdpNatConfig};
 use ours_runtime::listen::{self, Binding, Tasks};
 use tokio::net::{TcpListener, UdpSocket};
 use tracing::{error, info};
@@ -242,12 +242,7 @@ async fn receive(socket: UdpSocket, target: Target, timeout: Duration) {
     loop {
         let (packet, meta) = receiver.recv_retry(&socket, &name).await;
         let source = unmap(meta.source);
-        let reply = || {
-            Box::new(Replies {
-                socket: Arc::clone(&socket),
-                sender: Default::default(),
-            }) as Box<dyn ReplySender>
-        };
+        let reply = || Box::new(SocketReplies::new(Arc::clone(&socket))) as Box<dyn ReplySender>;
         if let Some(flow) = nat.push(source, destination.clone(), packet, reply) {
             let metadata = Metadata::new(
                 Arc::clone(&target.tag),
@@ -258,35 +253,6 @@ async fn receive(socket: UdpSocket, target: Target, timeout: Duration) {
             );
             target.dispatcher.route_packet(flow, metadata, timeout);
         }
-    }
-}
-
-/// Replies leave from the socket the packets came to, as the client expects.
-struct Replies {
-    socket: Arc<UdpSocket>,
-    sender: ours_net_sys::batch::Sender,
-}
-
-impl ReplySender for Replies {
-    fn enable_batching(&mut self) {
-        self.sender.enable_batching();
-    }
-
-    fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
-        self.sender.poll_ready(&self.socket, cx)
-    }
-
-    fn poll_flush(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
-        self.sender.poll_flush(&self.socket, cx)
-    }
-
-    fn send_reply(
-        &mut self,
-        packet: ours_bufpool::Buf,
-        _from: &Destination,
-        to: SocketAddr,
-    ) -> io::Result<()> {
-        self.sender.send(&self.socket, packet, to)
     }
 }
 

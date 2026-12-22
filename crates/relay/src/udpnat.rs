@@ -79,6 +79,39 @@ pub trait ReplySender: Send {
     fn send_reply(&mut self, packet: Buf, from: &Destination, to: SocketAddr) -> io::Result<()>;
 }
 
+/// Replies that leave from the socket the client's datagrams came to, as the client expects.
+pub struct SocketReplies {
+    socket: Arc<tokio::net::UdpSocket>,
+    sender: ours_net_sys::batch::Sender,
+}
+
+impl SocketReplies {
+    pub fn new(socket: Arc<tokio::net::UdpSocket>) -> Self {
+        SocketReplies {
+            socket,
+            sender: Default::default(),
+        }
+    }
+}
+
+impl ReplySender for SocketReplies {
+    fn enable_batching(&mut self) {
+        self.sender.enable_batching();
+    }
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.sender.poll_ready(&self.socket, cx)
+    }
+
+    fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.sender.poll_flush(&self.socket, cx)
+    }
+
+    fn send_reply(&mut self, packet: Buf, _from: &Destination, to: SocketAddr) -> io::Result<()> {
+        self.sender.send(&self.socket, packet, to)
+    }
+}
+
 pub struct UdpNat {
     config: UdpNatConfig,
     flows: Mutex<Flows>,
