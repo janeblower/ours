@@ -363,16 +363,17 @@ async fn dial(
 }
 
 /// Carries a connection that is not this protocol's to the real server and back, until either
-/// side is done, [`RELAY_IDLE`] passes without a byte or the inbound closes.
+/// side is done, [`RELAY_IDLE`] passes without a byte or the inbound closes. `from_server` and
+/// `from_client` were read of each side already.
 async fn relay(
     mut client: Io,
-    client_read: &[u8],
+    from_server: &[u8],
     mut server: Io,
-    server_read: &[u8],
+    from_client: &[u8],
     mut closed: tokio::sync::watch::Receiver<bool>,
 ) -> io::Result<()> {
-    server.write_all(client_read).await?;
-    client.write_all(server_read).await?;
+    server.write_all(from_client).await?;
+    client.write_all(from_server).await?;
     let moved = Arc::new(AtomicU64::new(0));
     let mut client = Counted(client, Arc::clone(&moved));
     let mut server = Counted(server, Arc::clone(&moved));
@@ -782,6 +783,32 @@ mod tests {
             task.is_finished(),
             "still relaying after idling past the limit"
         );
+    }
+
+    /// Bytes read of a side before the relay go on to the other one, not back.
+    #[tokio::test]
+    async fn what_was_read_goes_to_the_other_side() {
+        let (_closing, closed) = tokio::sync::watch::channel(false);
+        let (client, mut client_far) = tokio::io::duplex(64);
+        let (server, mut server_far) = tokio::io::duplex(64);
+        ours_api::task::spawn(async move {
+            relay(
+                Box::new(client),
+                b"answer",
+                Box::new(server),
+                b"request",
+                closed,
+            )
+            .await
+        });
+        let (mut to_client, mut to_server) = ([0; 6], [0; 7]);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            client_far.read_exact(&mut to_client).await.unwrap();
+            server_far.read_exact(&mut to_server).await.unwrap();
+        })
+        .await
+        .expect("bytes read before the relay did not reach the other side");
+        assert_eq!((&to_client, &to_server), (b"answer", b"request"));
     }
 
     #[tokio::test]
