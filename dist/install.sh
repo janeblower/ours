@@ -202,12 +202,16 @@ if [ "$SERVICE" = y ] && lost=$(own_variables); then
 	[ "$FORCE" = 1 ] || die "$lost; nothing was changed (--force goes on without them)"
 	echo "warning: $lost" >&2
 fi
+if [ "$INIT" = procd ]; then
+	service_file ours.init dist/openwrt
+	sed -e "s|^PROG=.*|PROG=$BIN|" -e "s|^CONF=.*|CONF=$CONF|" "$tmp/ours.init" >"$tmp/service"
+fi
 # An update is checked before it replaces anything: a binary that refuses the configuration
 # would only restart and fail, with the old one gone.
 # Asked once: with $BIN a symbolic link, the service does not run what replaces it.
 if service_environ; then seen=1; else seen=0; fi
 if [ -e "$CONF" ] && ! check_as_service "$tmp/$ASSET"; then
-	if [ "$seen" = 0 ]; then
+	if [ "$seen" = 0 ] && { [ "$INIT" = systemd ] || [ ! -e "$CONFDIR/env" ]; }; then
 		echo "note: the ours service is not running $BIN as root: the \${NAME} values it is given were not seen" >&2
 	fi
 	[ "$FORCE" = 1 ] || die "the new binary rejects $CONF; nothing was changed (--force installs it anyway)"
@@ -244,8 +248,6 @@ umask 022
 
 if [ "$SERVICE" = y ]; then
 	if [ "$INIT" = procd ]; then
-		service_file ours.init dist/openwrt
-		sed -e "s|^PROG=.*|PROG=$BIN|" -e "s|^CONF=.*|CONF=$CONF|" "$tmp/ours.init" >"$tmp/service"
 		replace_service /etc/init.d/ours
 		chmod 755 /etc/init.d/ours
 		/etc/init.d/ours enable
@@ -336,7 +338,7 @@ service_environ() {
 
 # check_as_service BIN: BIN's check of the configuration with the environment of the running
 # service, when seen, added, so that the ${NAME} values the service is given count, not this
-# shell's.
+# shell's. When not, with what the new init script reads from the env file.
 check_as_service() {
 	if [ "$seen" = 1 ]; then
 		# An entry without = would be a command to env. -s: by default xargs splits what is over
@@ -356,6 +358,9 @@ check_as_service() {
 				esac
 			done
 			exec env "$@" "$bin" check -c "$conf"' sh "$1" "$CONF" <"$tmp/environ"
+	elif [ "$INIT" = procd ] && grep -q '^env_run()' "$tmp/service"; then
+		# shellcheck disable=SC1091
+		(. "$tmp/service" && env_run "$1" check -c "$CONF")
 	else
 		"$1" check -c "$CONF"
 	fi
