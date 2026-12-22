@@ -164,21 +164,7 @@ pub fn reason(code: u16) -> &'static str {
 
 /// The time of `clock` as `http.TimeFormat` writes it: `Mon, 02 Jan 2006 15:04:05 GMT`.
 pub fn date(clock: &ours_clock::Clock) -> String {
-    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let seconds = clock.unix_seconds();
-    let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    let (year, month, day) = ours_clock::civil_from_days(days as i64);
-    format!(
-        "{}, {day:02} {} {year:04} {:02}:{:02}:{:02} GMT",
-        DAYS[(days % 7) as usize],
-        MONTHS[(month - 1) as usize],
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
+    ours_clock::http_date(clock.unix_seconds())
 }
 
 /// `textproto.CanonicalMIMEHeaderKey`: `x-padding` as `X-Padding`.

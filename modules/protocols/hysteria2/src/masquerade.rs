@@ -653,27 +653,10 @@ fn range(header: &str, size: u64) -> Result<Option<(u64, u64)>, ()> {
     Ok(Some((start, end - start)))
 }
 
-const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
 /// `http.TimeFormat`: `Mon, 02 Jan 2006 15:04:05 GMT`.
 pub fn http_date(time: SystemTime) -> String {
-    let seconds = time
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_secs();
-    let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    let (year, month, day) = ours_clock::civil_from_days(days as i64);
-    format!(
-        "{}, {day:02} {} {year:04} {:02}:{:02}:{:02} GMT",
-        DAYS[(days % 7) as usize],
-        MONTHS[(month - 1) as usize],
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
+    let seconds = time.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO);
+    ours_clock::http_date(seconds.as_secs())
 }
 
 pub fn parse_http_date(text: &str) -> Option<u64> {
@@ -689,7 +672,7 @@ pub fn parse_http_date(text: &str) -> Option<u64> {
     if zone != "GMT" {
         return None;
     }
-    let month = MONTHS.iter().position(|name| *name == month)? as u32 + 1;
+    let month = ours_clock::MONTHS.iter().position(|name| *name == month)? as u32 + 1;
     let (day, year) = (day.parse::<u32>().ok()?, year.parse::<i64>().ok()?);
     let mut clock = time.split(':').map(|part| part.parse::<u64>().ok());
     let (hour, minute, second) = (clock.next()??, clock.next()??, clock.next()??);

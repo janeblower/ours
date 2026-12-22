@@ -115,6 +115,27 @@ pub fn until_next(last: SystemTime, every: Duration, now: SystemTime) -> Duratio
         .map_or(Duration::ZERO, |wait| wait.min(every))
 }
 
+/// The months as HTTP dates name them.
+pub const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// `seconds` since the Unix epoch as `http.TimeFormat` writes them:
+/// `Mon, 02 Jan 2006 15:04:05 GMT`.
+pub fn http_date(seconds: u64) -> String {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    let (year, month, day) = civil_from_days(days as i64);
+    format!(
+        "{}, {day:02} {} {year:04} {:02}:{:02}:{:02} GMT",
+        DAYS[(days % 7) as usize],
+        MONTHS[(month - 1) as usize],
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
 /// The date `days` after 1970-01-01 in the proleptic Gregorian calendar: the year, the month
 /// (1–12) and the day (1–31). Howard Hinnant's `civil_from_days`.
 pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
