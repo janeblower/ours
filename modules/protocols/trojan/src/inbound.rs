@@ -145,7 +145,7 @@ pub fn build_with(
     }
     ours_proto::decoy::offer_alpn(&mut tls_options, fallbacks.is_some());
 
-    let tls = ours_tls_options::Tls::of(services)?.server(&tls_options)?;
+    let tls = ours_tls_options::Tls::of(services)?.server(services, &tls_options)?;
     let address = match &listen.listen {
         Some(addr) => addr.0.to_std().ok_or("listen: invalid address")?,
         None => Ipv6Addr::UNSPECIFIED.into(),

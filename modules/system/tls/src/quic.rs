@@ -47,7 +47,7 @@ impl QuicTls for Certificates {
 
     fn server(&self, options: &InboundTLSOptions, alpn: &[&str]) -> Result<ServerTls, String> {
         Ok(ServerTls::new(
-            Server::timed(options, self.clock().clone())?.quic(alpn)?,
+            Server::timed(options, self.clock().clone(), None)?.quic(alpn)?,
         ))
     }
 }

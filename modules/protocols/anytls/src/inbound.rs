@@ -82,7 +82,7 @@ pub fn build(
         Some(tls) => {
             let mut tls = tls.clone();
             ours_proto::decoy::offer_alpn(&mut tls, false);
-            Some(ours_tls_options::Tls::of(services)?.server(&tls)?)
+            Some(ours_tls_options::Tls::of(services)?.server(services, &tls)?)
         }
         None => None,
     };

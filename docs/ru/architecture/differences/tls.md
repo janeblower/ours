@@ -38,5 +38,5 @@ v1.14.4.
 | REALITY, uTLS, `fragment`, kTLS поверх QUIC | **нет** (Hysteria, TUIC, DoQ) | `modules/system/tls/src/client.rs`, `server.rs` | — (у эталона REALITY и uTLS поверх QUIC тоже нет) |
 | `fragment` без `record_split`: пауза между частями | **иначе**: всегда `fallback_delay` (по умолчанию 500 мс); на Linux эталон ждёт подтверждения части (`TCP_INFO`, `tcpi_unacked`) и спит `fallback_delay`, только если подтверждение пришло быстрее 20 мс, как за прозрачным прокси | `libs/tls13/src/fragment.rs` | редко нужно: одна пауза на рукопожатие |
 | REALITY + `spoof`, `verify_names`, `certificate_sha256`, `disable_sni` | **нет** | `modules/system/tls/src/client.rs` | — |
-| REALITY-сервер: параметры dial у `handshake` кроме адреса | **нет**: ``reality.handshake: dialer options are not implemented yet`` | `modules/system/tls/src/server.rs` | не доделано |
+| REALITY-сервер: параметры dial у `handshake` кроме адреса | есть, в блоке `handshake.dial`; имя разрешается через секцию `dns` | `crates/tls-options/src/factory.rs`, `modules/system/tls/src/server.rs` | — |
 | kTLS (`ktls: {tx, rx}`; в sing-box `kernel_tx`, `kernel_rx`) | есть под feature `unstable-ktls`; только наборы с поддержкой ядра | `libs/tls13/src/ktls.rs` | — |

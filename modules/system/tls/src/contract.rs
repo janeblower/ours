@@ -81,8 +81,12 @@ impl TlsFactory for Certificates {
         not(feature = "implementation"),
         allow(clippy::redundant_clone, reason = "the stand-in clock is owned")
     )]
-    fn server(&self, options: &InboundTLSOptions) -> Result<Arc<dyn TlsServer>, String> {
-        Ok(Server::timed(options, self.clock().clone())?)
+    fn server(
+        &self,
+        options: &InboundTLSOptions,
+        site: Option<Arc<dyn ours_api::dial::Dialer>>,
+    ) -> Result<Arc<dyn TlsServer>, String> {
+        Ok(Server::timed(options, self.clock().clone(), site)?)
     }
 
     fn browser(&self, options: &OutboundTLSOptions) -> Option<&'static str> {

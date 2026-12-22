@@ -130,6 +130,7 @@ impl Server {
     pub fn timed(
         _options: &InboundTLSOptions,
         _clock: ours_clock::Clock,
+        _site: Option<Arc<dyn ours_api::dial::Dialer>>,
     ) -> Result<Arc<Self>, String> {
         Err(UNAVAILABLE.into())
     }
