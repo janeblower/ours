@@ -1,5 +1,5 @@
-# Checks of the repository: build, tests, Clippy, the static musl binary, the oldest supported
-# Rust, an aarch64 cross build, tests on big-endian 32-bit PowerPC, dependencies against
+# Checks of the repository: build, tests, Clippy, the static musl binary and its size, the oldest
+# supported Rust, an aarch64 cross build, tests on big-endian 32-bit PowerPC, dependencies against
 # deny.toml, a replay of the fuzz targets the change reaches, the netns scenarios, the
 # end-to-end scenarios in Docker and, for a release, interoperability with sing-box and Xray.
 #
@@ -162,17 +162,36 @@ jobs:
             target/x86_64-unknown-linux-musl/dist/ours
             LICENSE
             THIRD-PARTY-LICENSES.txt
-      # Sizes repeat with the pinned toolchain; tests/size.toml holds the ones to hold to.
-      - run: python3 tests/size.py
-      # dist strips the symbols cargo-bloat reads; release is the same code with them.
+
+  # Not a required check: red means that a person decides whether the growth is worth it. Not on a
+  # push, where a red job would fail the whole run, which release.yml and the fuzz job wait to pass.
+  size:
+    name: binary size
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install
+      # The cache of the musl job: this one never runs on master and has none of its own.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: musl
+          save-if: false
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-bloat@0.12.1
-      - name: Report the size
+      # Sizes repeat with the pinned toolchain; tests/size.toml holds the ones to compare with.
+      - run: python3 tests/size.py
+      # dist strips the symbols cargo-bloat reads; release is the same code with them.
+      - name: Report the crates
+        if: ${{ !cancelled() && hashFiles('target/x86_64-unknown-linux-musl/dist/ours') != '' }}
+        shell: bash
         run: |
           {
-            echo "### Binary size"
-            echo "dist: $(stat -c %s target/x86_64-unknown-linux-musl/dist/ours) bytes"
             echo "#### Crates"
             echo '```'
             cargo bloat -p ours --release --target x86_64-unknown-linux-musl --crates -n 20
@@ -181,7 +200,7 @@ jobs:
             echo '```'
             cargo bloat -p ours --release --target x86_64-unknown-linux-musl -n 15
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The binary's feature sets that build.toml promises: each feature alone, the minimal build
   # without the omitted implementations and default minus one. Some 160 checks, so not on a pull

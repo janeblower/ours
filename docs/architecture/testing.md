@@ -94,6 +94,12 @@ files only). A release tag replays every target and then fuzzes each for 60 seco
 (`FUZZ_TOOLCHAIN`) so that the cache of sanitized third-party dependencies, saved once per `Cargo.lock` by a
 `master` run that built every fuzz crate, stays valid.
 
+`binary size` (`tests/size.py`) runs on pull requests and by hand. It builds the full and the router profile
+and fails when one is larger than `tests/size.toml` by more than 3 % (full) or 2 % (router), 16 KiB at least;
+a shrink is only reported. The check is not required and does not block a merge: explain the growth in the
+description of the pull request and update the snapshot with `python3 tests/size.py --update` or from the
+job's summary, which has the table, the new contents of the file and the size by crate.
+
 `dependencies (cargo deny)` checks advisories on pushes, tags and pull requests that change `Cargo.lock`;
 `deny.yml` checks them weekly, along with a build on the newest stable Rust. While `rust-version` is the pinned
 toolchain, the `oldest supported Rust` job builds nothing. The `e2e` label added to a pull request later runs
