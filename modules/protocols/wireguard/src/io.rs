@@ -285,7 +285,8 @@ pub async fn from_tun(
             wire.prefix_len(Kind::Transport)
         };
         let headroom = prefix + TRANSPORT_HEADER_LEN;
-        let mut stride = prefix + Keypair::sealed_len(first);
+        // UDP GSO cuts the batch every `stride` bytes: exactly what a full segment is sealed to.
+        let mut stride = headroom + plain_padded(first, shared.mtu) + TAG_LEN;
         let mut split = false;
         if !plain && wire.varies() {
             // Padded datagrams stay within the window, which the first segment widens to itself.
@@ -865,6 +866,9 @@ pub async fn timers(shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ours_wireguard::device::PeerConfig;
+    use ours_wireguard::ext::{Plain, Vanilla};
+    use ours_wireguard::noise::StaticKeys;
 
     #[test]
     fn padding_stops_at_the_mtu() {
@@ -877,6 +881,82 @@ mod tests {
             (1400, 1420, 1408),
         ] {
             assert_eq!(plain_padded(len, mtu), padded, "len {len}, mtu {mtu}");
+        }
+    }
+
+    /// Two devices with a session; the second's peer is where `endpoint` says.
+    fn session(endpoint: SocketAddr) -> (Device, Device) {
+        let [a, b] = [[1; 32], [2; 32]];
+        let device = |private, peer: [u8; 32], endpoint| {
+            let peer = PeerConfig {
+                public: StaticKeys::new(peer).public,
+                psk: [0; 32],
+                endpoint,
+                allowed_ips: vec![("0.0.0.0".parse().unwrap(), 0)],
+                persistent_keepalive: None,
+                reserved: None,
+            };
+            Device::new(private, &[peer], Arc::new(Plain), Arc::new(Vanilla)).unwrap()
+        };
+        let (one, two) = (device(a, b, Some(endpoint)), device(b, a, None));
+        let sent = one.initiate(&one.peers[0], Instant::now(), false);
+        let mut initiation = sent.unwrap().pop().unwrap();
+        let handled = two.handshake(&mut initiation, Kind::Initiation, 0, endpoint, false);
+        let mut response = handled.reply.unwrap();
+        one.handshake(&mut response, Kind::Response, 0, endpoint, false);
+        (one, two)
+    }
+
+    /// The MTU need not be a multiple of 16: every datagram a super-packet is cut into must still
+    /// be one the peer opens.
+    #[tokio::test]
+    async fn segments_of_any_mtu_are_opened_by_the_peer() {
+        for mtu in [1280, 1408, 1412, 1419, 1420] {
+            let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let (one, two) = session(receiver.local_addr().unwrap());
+            let nat = Arc::new(Nat::new(Vec::new(), Duration::from_secs(60)));
+            let shared = Arc::new(Shared::new("test".into(), Arc::new(one), nat, vec![], mtu));
+            let (near, far) = std::os::unix::net::UnixDatagram::pair().unwrap();
+            near.set_nonblocking(true).unwrap();
+            let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            #[allow(deprecated, reason = "the replacement requires unsafe code")]
+            let tun = Arc::new(AsyncFd::new(OwnedFd::from(near)).unwrap());
+            let task = ours_api::task::spawn(from_tun(shared, tun, Arc::new(sender), false));
+
+            let payload = 3 * (mtu - 40) + 100;
+            let mut packet = vec![0u8; 40 + payload];
+            packet[0] = 0x45;
+            packet[2..4].copy_from_slice(&((40 + payload) as u16).to_be_bytes());
+            packet[8] = 64;
+            packet[9] = crate::nat::TCP;
+            packet[12..20].copy_from_slice(&[10, 0, 0, 1, 10, 0, 0, 2]);
+            packet[32] = 0x50;
+            packet[33] = 0x10;
+            let hdr = VnetHdr {
+                flags: 1,
+                gso_type: 1,
+                hdr_len: 40,
+                gso_size: (mtu - 40) as u16,
+                csum_start: 20,
+                csum_offset: 16,
+            };
+            far.send(&[&hdr.encode()[..], &packet].concat()).unwrap();
+
+            for (segment, len) in [mtu, mtu, mtu, 140].into_iter().enumerate() {
+                let mut message = vec![0u8; 2048];
+                let received = receiver.recv(&mut message);
+                let received = tokio::time::timeout(Duration::from_secs(5), received).await;
+                message.truncate(received.unwrap().unwrap());
+                let index = session::receiver(&message).unwrap();
+                let (_, keypair) = two.transport(index).unwrap();
+                let opened = keypair.open(&mut message);
+                assert_eq!(
+                    opened,
+                    Some((segment as u64, plain_padded(len, mtu))),
+                    "MTU {mtu}, segment {segment}"
+                );
+            }
+            task.abort();
         }
     }
 

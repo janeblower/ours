@@ -191,6 +191,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ### Fixed
 
+- WireGuard with an MTU that is not a multiple of 16 (1420, 1412) sends bulk traffic the peer can
+  open: since 0.1.2 all but the last segment of each batch was cut wrong and dropped, which left
+  tens of megabits of a gigabit.
 - `ours` ends quietly instead of panicking when the reader of its output leaves early
   (`ours version | head -1`).
 - An HTTP inbound refusing with `407` keeps the connection it announces as kept, and a request
