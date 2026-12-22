@@ -161,10 +161,23 @@ impl Shared {
         tasks.iter().for_each(AbortHandle::abort);
     }
 
-    /// Takes the server for one that ends both ways at a FIN, as the reference does: a stream
-    /// already shut would wait for a FIN it never sends.
-    fn keeps_no_halves(&self) {
-        self.peer_halves.store(HALVES_NOT_KEPT, Ordering::Release);
+    /// Takes a server that sent no settings for one that keeps no halves; they may be coming in
+    /// on another thread, and what they say stands.
+    fn settings_overdue(&self) {
+        let untold = self.peer_halves.compare_exchange(
+            HALVES_UNTOLD,
+            HALVES_NOT_KEPT,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        if untold.is_ok() {
+            self.end_shut_streams();
+        }
+    }
+
+    /// For a server that ends both ways at a FIN, as the reference does: a stream already shut
+    /// would wait for a FIN it never sends.
+    fn end_shut_streams(&self) {
         let shut: Vec<_> = lock(&self.streams)
             .values()
             .filter(|half| half.shut.load(Ordering::Acquire))
@@ -307,10 +320,8 @@ impl Session {
             let watched = Arc::downgrade(shared);
             let watch = ours_api::task::spawn(async move {
                 tokio::time::sleep(SYNACK_TIMEOUT).await;
-                if let Some(shared) = watched.upgrade()
-                    && shared.peer_halves.load(Ordering::Acquire) == HALVES_UNTOLD
-                {
-                    shared.keeps_no_halves();
+                if let Some(shared) = watched.upgrade() {
+                    shared.settings_overdue();
                 }
             });
             lock(&shared.tasks).push(watch.abort_handle());
@@ -630,7 +641,8 @@ async fn read_frames(
                 if settings.get(HALF_CLOSE).is_some_and(|value| value == "1") {
                     shared.peer_halves.store(HALVES_KEPT, Ordering::Release);
                 } else {
-                    shared.keeps_no_halves();
+                    shared.peer_halves.store(HALVES_NOT_KEPT, Ordering::Release);
+                    shared.end_shut_streams();
                 }
             }
             // The reference reads no payload for a command it does not know.
@@ -1114,6 +1126,37 @@ mod tests {
             .expect("a stream shut after the settings came ends at once")
             .unwrap();
         assert!(got.is_empty(), "{got:?}");
+    }
+
+    /// Settings that come in as they fall overdue are not overruled.
+    #[test]
+    fn overdue_settings_do_not_overrule_those_that_came() {
+        let sessions: Vec<_> = (0..20_000).map(|_| shared(true)).collect();
+        let (turn, done) = (AtomicU32::new(0), AtomicU32::new(0));
+        let wait = |count: &AtomicU32, until: u32| {
+            while count.load(Ordering::Acquire) != until {
+                std::hint::spin_loop();
+            }
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for (round, session) in (1..).zip(&sessions) {
+                    wait(&turn, round);
+                    session.peer_halves.store(HALVES_KEPT, Ordering::Release);
+                    done.store(round, Ordering::Release);
+                }
+            });
+            for (round, session) in (1..).zip(&sessions) {
+                turn.store(round, Ordering::Release);
+                session.settings_overdue();
+                wait(&done, round);
+            }
+        });
+        let overruled = sessions
+            .iter()
+            .filter(|session| session.peer_halves.load(Ordering::Acquire) != HALVES_KEPT)
+            .count();
+        assert_eq!(overruled, 0, "of {} sessions", sessions.len());
     }
 
     /// A version 1 server sends no settings and no FIN after the client's: a shut stream ends

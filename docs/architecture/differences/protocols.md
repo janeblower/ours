@@ -38,6 +38,7 @@ module is the error ``unknown inbound type `x` ``.
 | Packets that reach a new UDP flow before its outbound session opens | **different**: they wait in the flow's queue (up to 256 packets and 256 KiB) and leave once it opens; the reference (`udpnat2` in sing) may drop them | `crates/relay/src/udpnat.rs`; `expect_udp_start` in `tests/e2e/run.sh` (ours only) | — |
 | `shadowtls` v3: a ClientHello with no server name | **different**: it goes to the default handshake server, as any connection that is not a client's; the reference closes it, which no TLS server does | `modules/protocols/shadowtls/src/inbound.rs`; `app/ours/tests/handshake.rs` | — |
 | `shadowtls`: a stranger carried to the handshake server | **different**: let go after 5 minutes without a byte either way and when the inbound closes, as a REALITY visitor; it stays outside routing, since its connection to the server is already open mid-handshake (the reference has neither limit) | `modules/protocols/shadowtls/src/inbound.rs` | — |
+| `shadowtls` v2: the handshake server closes before the client has proven itself | **different**: the client gets its FIN, as with any server; the reference keeps the client open until it sends something | `modules/protocols/shadowtls/src/inbound.rs`; `app/ours/tests/handshake.rs` | — |
 
 ## Answering a foreign client on inbounds with TLS
 

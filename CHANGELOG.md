@@ -135,7 +135,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   no longer a load error, the peer waits for it.
 - ShadowTLS: a stranger passed to the site is let go after 5 min idle and when the inbound closes
   (with v2, once the site has answered it, no longer 60 s after accept); the handshake deadline
-  holds until the client is known; v3 without SNI goes to the site.
+  holds until the client is known; v3 without SNI goes to the site; with v2 it sees the site close
+  when the site does; what it sent right after its hello goes to the site, not back to it.
 - HTTP/1 of the `ws`, `httpupgrade` and `xhttp` transports and of the decoy answers as Go's server:
   `HEAD` without a length, `OPTIONS *`, absolute and authority targets, `505` for HTTP/2 and later,
   `CONNECT` closes the connection, a request with several faults gets the answer Go gives first, and

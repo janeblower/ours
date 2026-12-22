@@ -417,12 +417,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin, C: PacketCodec> Framed<S, C> {
             self.end -= self.start;
             self.start = 0;
         }
+        if self.input.capacity() == 0 {
+            self.input = ours_bufpool::take_initialized(Self::READ_CHUNK);
+        }
         if self.input.len() - self.end < Self::READ_CHUNK {
             self.input.resize(self.end + Self::READ_CHUNK, 0);
         }
         let mut read = ReadBuf::new(&mut self.input[self.end..]);
-        ready!(Pin::new(&mut self.stream).poll_read(cx, &mut read))?;
+        let polled = Pin::new(&mut self.stream).poll_read(cx, &mut read);
         let n = read.filled().len();
+        if polled.is_pending() && self.end == 0 {
+            // An idle flow holds no buffer.
+            let _ = ours_bufpool::recycle_vec(std::mem::take(&mut self.input));
+        }
+        ready!(polled)?;
         if n == 0 {
             self.closed = true;
             return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
@@ -564,6 +572,46 @@ mod tests {
         assert_eq!(&data, b"\x16\x03\x01");
         // The prefix is dropped once given back.
         assert!(prefixed.prefix.is_empty());
+    }
+
+    /// Each packet after a byte of its length.
+    struct Lengths;
+
+    impl PacketCodec for Lengths {
+        fn parse(&self, input: &[u8]) -> io::Result<Option<(Range<usize>, Destination, usize)>> {
+            let whole = input
+                .first()
+                .map(|&length| 1..1 + usize::from(length))
+                .filter(|payload| payload.end <= input.len());
+            Ok(whole.map(|payload| {
+                let to = Destination::Domain("example.com".into(), 53);
+                (payload.clone(), to, payload.end)
+            }))
+        }
+
+        fn encode(&mut self, _: &[u8], _: &Destination, _: &mut Vec<u8>) -> io::Result<()> {
+            unreachable!("the test only receives")
+        }
+    }
+
+    #[tokio::test]
+    async fn an_idle_packet_flow_holds_no_read_buffer() {
+        let (near, mut far) = tokio::io::duplex(64);
+        let mut flow = Framed::new(near, Lengths, Vec::new());
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        for (wire, packet) in [(&b"\x02hi"[..], &b"hi"[..]), (b"\x01!\x03a", b"!")] {
+            far.write_all(wire).await.unwrap();
+            let Poll::Ready(Ok((got, _))) = flow.poll_recv(&mut cx) else {
+                panic!("no packet of {wire:?}")
+            };
+            assert_eq!(&got[..], packet);
+            assert!(flow.poll_recv(&mut cx).is_pending());
+            assert_eq!(flow.input.capacity() == 0, flow.end == 0, "{wire:?}");
+        }
+        // The packet cut off by the last read is kept while the rest is waited for.
+        far.write_all(b"bc").await.unwrap();
+        let (got, _) = std::future::poll_fn(|cx| flow.poll_recv(cx)).await.unwrap();
+        assert_eq!(&got[..], b"abc");
     }
 
     #[tokio::test]

@@ -171,7 +171,7 @@ fn a_silent_or_slow_first_request_is_closed() {
 const NAMELESS_HELLO: &[u8] = b"\x16\x03\x01\x00\x04\x01\x00\x00\x00";
 
 /// A handshake server that answers nothing and hands back what it read, until the client closed.
-fn handshake_server(close_at_once: bool) -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
+fn handshake_server() -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (send, receive) = std::sync::mpsc::channel();
@@ -182,31 +182,38 @@ fn handshake_server(close_at_once: bool) -> (u16, std::sync::mpsc::Receiver<Vec<
             let length = stream.read(&mut read).unwrap_or(0);
             read.truncate(length);
             let _ = send.send(read);
-            if !close_at_once {
-                let mut rest = Vec::new();
-                let _ = stream.read_to_end(&mut rest);
-            }
+            let _ = stream.read_to_end(&mut Vec::new());
         }
     });
     (port, receive)
 }
 
-/// A ShadowTLS v2 client that never proves itself is closed when its handshake time runs out,
-/// even after the handshake server it was carried to closed.
+/// A ShadowTLS v2 client that has not proven itself sees the handshake server close when it
+/// does, whether or not that answered first, and not when a timer of ours runs out.
 #[test]
 fn shadowtls_v2_closes_a_client_the_handshake_server_left() {
-    let (server, _) = handshake_server(true);
-    let port = ours_testkit::free_port();
-    let config = format!(
-        "inbounds:\n  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{port}\n      version: 2\n      password: secret\n      handshake:\n        server: 127.0.0.1:{server}\n    listener:\n      first_request:\n        timeout: 500ms\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n"
-    );
-    let running = run("shadowtls-v2", &config, 1);
-    let closed = closed_after(port, NAMELESS_HELLO, Duration::from_secs(5));
-    assert!(
-        closed.is_some(),
-        "still open after 5 s\n{}",
-        running.log.lock().unwrap().join("\n")
-    );
+    for answer in [&b""[..], b"\x15\x03\x01\x00\x02\x02\x28"] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = stream.write_all(answer);
+            }
+        });
+        let port = ours_testkit::free_port();
+        let config = format!(
+            "inbounds:\n  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{port}\n      version: 2\n      password: secret\n      handshake:\n        server: 127.0.0.1:{server}\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n"
+        );
+        let running = run("shadowtls-v2", &config, 1);
+        let closed = closed_after(port, NAMELESS_HELLO, Duration::from_secs(5));
+        assert!(
+            closed.is_some(),
+            "still open after 5 s, the handshake server answered {answer:?}\n{}",
+            running.log.lock().unwrap().join("\n")
+        );
+    }
 }
 
 /// A ShadowTLS v2 stranger the handshake server answered is that server's client from then on:
@@ -241,7 +248,7 @@ fn shadowtls_v2_keeps_a_stranger_the_handshake_server_answered() {
 /// else that is not a client's does, instead of being cut off.
 #[test]
 fn shadowtls_v3_gives_a_nameless_hello_to_the_handshake_server() {
-    let (server, received) = handshake_server(false);
+    let (server, received) = handshake_server();
     let port = ours_testkit::free_port();
     let config = format!(
         "inbounds:\n  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{port}\n      version: 3\n      users:\n        - name: alice\n          password: secret\n      handshake:\n        server: 127.0.0.1:{server}\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n"

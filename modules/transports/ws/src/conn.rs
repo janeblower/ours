@@ -111,7 +111,7 @@ pub struct Conn {
     /// The answer to the peer's close frame, held until this side shuts down: the peer ended its
     /// way only, and ours goes on until then.
     close_answer: Option<CloseBody>,
-    /// A frame `poll_write` has not finished sending; `buf[..len]` was its payload.
+    /// A frame a write took, which the connection has not taken whole yet.
     write_frame: Option<WriteFrame>,
     write_waiter: Option<Waker>,
     /// The allocation of the last sent frame, reused by the next one until a flush.
