@@ -32,6 +32,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   about half the memory; with the kernel's socket buffers, which then hold more, at 15 to 27 % less.
 - `install.sh` offers the UPX build by default only when less than 20 MiB is free, was 32: unpacked,
   it takes 6 to 7 MiB more memory. The question now says so.
+- `runtime.shards` left automatic follows the CPU quota of the cgroup (`cpu.max`), not only the CPUs
+  allowed: a container with one CPU of a 32-CPU host starts 2 shards, not 32.
 
 ### Fixed
 

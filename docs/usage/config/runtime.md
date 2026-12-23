@@ -20,7 +20,7 @@ runtime:
 |---|---|---|---|
 | `cpus` | `auto` or a list of CPU numbers, for example `[2, 3]` | `auto` | Which CPUs the shards run on. `auto` is all CPUs the process is allowed to run on (the `taskset`/cgroup mask). Every number in the list must be in this mask, otherwise the configuration fails the check. An empty list and repeats are an error |
 | `cpu_affinity` | `pin`, `none` | `none` | `pin` binds shard `i` to the `i`-th CPU of the list (round-robin if there are more shards). `none` lets each shard run on any CPU of the list wherever the system scheduler puts it |
-| `shards` | integer | `0` — a shard per CPU from `cpus` | How many shards to start |
+| `shards` | integer | `0` — a shard per CPU from `cpus`; under a cgroup CPU quota (`cpu.max`), at most one more than its whole CPUs | How many shards to start |
 | `quic_window_budget` | a size (`16 MB`, `4096 kb`), `-1` for no limit | 1/64 of the machine's memory, from 4 to 16 MiB | How much all QUIC connections of the process together may grow their receive windows beyond the initial ones ([below](#quic-receive-windows)) |
 | `stream_placement` | `spread`, `local` | `spread` | Whether an HTTP/2 session (`grpc`, `http`, `xhttp`) and the relays of its streams may run on different shards: `spread` — the session moves from a saturated shard to a free one; `local` — everything on one shard ([below](#http2-session-streams)) |
 | `zerocopy` | `off`, `basic`, `all` | `basic` | Which sends hand data to the kernel by `MSG_ZEROCOPY` instead of copying it ([below](#zerocopy)) |

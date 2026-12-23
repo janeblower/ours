@@ -59,8 +59,13 @@ impl Layout {
         }
     }
 
-    /// The `runtime` section applied to the CPUs the process may run on, `allowed`.
-    pub fn of(options: &RuntimeOptions, allowed: &[usize]) -> Result<Layout, String> {
+    /// The `runtime` section applied to the CPUs the process may run on, `allowed`, and to
+    /// `parallelism`, as many CPUs as its cgroup's quota lets it use at once.
+    pub fn of(
+        options: &RuntimeOptions,
+        allowed: &[usize],
+        parallelism: usize,
+    ) -> Result<Layout, String> {
         let cpus = match &options.cpus {
             Cpus::Auto => allowed.to_vec(),
             Cpus::List(cpus) => {
@@ -74,7 +79,9 @@ impl Layout {
             }
         };
         let shards = match options.shards {
-            0 => cpus.len().max(1),
+            // Shards past the quota run no more work: they spend it in bursts that stall every
+            // shard together for the rest of each period.
+            0 => cpus.len().min(parallelism).max(1),
             shards => shards as usize,
         };
         Ok(Layout {
@@ -479,7 +486,7 @@ mod tests {
     #[test]
     fn layout_takes_listed_cpus_only_from_the_mask() {
         let allowed = [0, 1, 2, 3];
-        let auto = Layout::of(&RuntimeOptions::default(), &allowed).unwrap();
+        let auto = Layout::of(&RuntimeOptions::default(), &allowed, usize::MAX).unwrap();
         assert_eq!(
             auto,
             Layout {
@@ -494,12 +501,18 @@ mod tests {
             cpus: Cpus::List(vec![2, 3]),
             ..Default::default()
         };
-        assert_eq!(Layout::of(&listed, &allowed).unwrap().shards, 2);
+        assert_eq!(Layout::of(&listed, &allowed, usize::MAX).unwrap().shards, 2);
+        assert_eq!(Layout::of(&listed, &allowed, 1).unwrap().shards, 1);
+        let quota = Layout::of(&RuntimeOptions::default(), &allowed, 2).unwrap();
+        assert_eq!(
+            (quota.cpus.as_slice(), quota.shards),
+            (&[0, 1, 2, 3][..], 2)
+        );
         let outside = RuntimeOptions {
             cpus: Cpus::List(vec![1, 7]),
             ..Default::default()
         };
-        let error = Layout::of(&outside, &allowed).unwrap_err();
+        let error = Layout::of(&outside, &allowed, usize::MAX).unwrap_err();
         assert!(error.contains("CPU 7"), "{error}");
         let more = RuntimeOptions {
             cpus: Cpus::List(vec![1]),
@@ -507,7 +520,7 @@ mod tests {
             shards: 3,
             ..Default::default()
         };
-        let more = Layout::of(&more, &allowed).unwrap();
+        let more = Layout::of(&more, &allowed, 1).unwrap();
         assert_eq!(
             (more.cpu(0), more.cpu(1), more.cpu(2)),
             (Some(1), Some(1), Some(1))
@@ -545,7 +558,7 @@ mod tests {
                 &mut ours_codec::Cx::new(),
             )
             .map_err(|error| error.to_string())?;
-            Ok::<_, String>(Layout::of(&options, &[0]).unwrap().zerocopy)
+            Ok::<_, String>(Layout::of(&options, &[0], 1).unwrap().zerocopy)
         };
         assert_eq!(decode("{}"), Ok(Zerocopy::Basic));
         assert_eq!(decode(r#"{"zerocopy": "off"}"#), Ok(Zerocopy::Off));
