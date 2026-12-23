@@ -43,6 +43,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - Hysteria 2 inbound: an address whose host has a bracket, a space or a control character in it
   (`[[a]:80`) is refused, as other malformed addresses are; it was taken for a name. The same holds
   for the authority of an HTTP proxy request and the `public_endpoint` of `clients`.
+- `ours clients remove` and the Admin API: a peer above the `[Interface]` section of a WireGuard
+  `config_file` can be removed; it was refused. In a file with two `PublicKey` lines in one `[Peer]`,
+  the peer removed is the one the endpoint runs with, not another that has the key first.
 
 ### Security
 
