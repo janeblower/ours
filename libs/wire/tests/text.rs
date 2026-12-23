@@ -103,6 +103,7 @@ fn http_connect() {
                     text::Error::Unclosed => format!("missing ']' in authority {text:?}"),
                     text::Error::AfterBracket => format!("invalid authority {text:?}"),
                     text::Error::TooManyColons => format!("too many colons in authority {text:?}"),
+                    text::Error::InvalidHost => format!("invalid host in authority {text:?}"),
                 })?;
                 if name.is_empty() {
                     return Err(format!("invalid authority {text:?}: no host"));
@@ -164,5 +165,22 @@ fn a_mapped_address_stays_ipv6() {
             Host::Ip("::ffff:192.0.2.7".parse().unwrap()),
             "{host}"
         );
+    }
+}
+
+/// Found by fuzzing Hysteria 2: `[[2+\0]:80` read as a name whose written form does not read.
+#[test]
+fn a_host_no_name_can_be_is_refused() {
+    for byte in (0..=b' ').chain([0x7f, b'[', b']']) {
+        let byte = char::from(byte);
+        for text in [format!("a{byte}b:80"), format!("a{byte}b")] {
+            assert!(text::split(&text).is_err(), "{text:?}");
+        }
+        let text = format!("[a{byte}b]:80");
+        assert!(text::split(&text).is_err(), "{text:?}");
+    }
+    for name in ["_srv._tcp.example", "a*b", "пример.рф", "fe80::1%eth0"] {
+        let text = format!("[{name}]:80");
+        assert_eq!(text::split(&text), Ok((name, Some("80"))));
     }
 }

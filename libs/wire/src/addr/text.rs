@@ -29,6 +29,8 @@ pub enum Error {
     AfterBracket,
     /// A colon in the host out of brackets, and the host is no IPv6 address.
     TooManyColons,
+    /// A bracket, a space or an ASCII control character in the host.
+    InvalidHost,
 }
 
 impl fmt::Display for Error {
@@ -37,6 +39,7 @@ impl fmt::Display for Error {
             Error::Unclosed => f.write_str("missing ']'"),
             Error::AfterBracket => f.write_str("unexpected text after ']'"),
             Error::TooManyColons => f.write_str("too many colons"),
+            Error::InvalidHost => f.write_str("bracket, space or control character in the host"),
         }
     }
 }
@@ -46,8 +49,20 @@ impl std::error::Error for Error {}
 /// Splits `host`, `host:port`, `[host]` or `[host]:port` into the host, out of its brackets, and
 /// the port as written. Without brackets the port is what follows the last colon, and a host
 /// with a colon of its own must be an IPv6 address: `2001:db8::1` is refused as Go's
-/// `net.SplitHostPort` refuses it, while `::ffff:192.0.2.7:80` is that address at port 80.
+/// `net.SplitHostPort` refuses it, while `::ffff:192.0.2.7:80` is that address at port 80. So is
+/// a host with a bracket left in it, and here one with a space or a control character too.
 pub fn split(text: &str) -> Result<(&str, Option<&str>), Error> {
+    let (host, port) = split_port(text)?;
+    if host
+        .bytes()
+        .any(|byte| byte <= b' ' || matches!(byte, 0x7f | b'[' | b']'))
+    {
+        return Err(Error::InvalidHost);
+    }
+    Ok((host, port))
+}
+
+fn split_port(text: &str) -> Result<(&str, Option<&str>), Error> {
     if let Some(bracketed) = text.strip_prefix('[') {
         let (host, after) = bracketed.split_once(']').ok_or(Error::Unclosed)?;
         return match after {

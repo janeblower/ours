@@ -23,6 +23,12 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 - Dashboard: the logo of ours, and its mark as the tab icon, which follows the light or dark theme.
 
+### Fixed
+
+- Hysteria 2 inbound: an address whose host has a bracket, a space or a control character in it
+  (`[[a]:80`) is refused, as other malformed addresses are; it was taken for a name. The same holds
+  for the authority of an HTTP proxy request and the `public_endpoint` of `clients`.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

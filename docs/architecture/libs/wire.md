@@ -46,7 +46,8 @@ Hysteria 2, HTTP CONNECT, the HTTP client's URL, SOCKS4a, the WireGuard client e
 in a binary layout). `split(text)` takes the host out of its brackets (`[v6]`, `[v6]:port`),
 otherwise the port follows the last colon, and a host with a colon of its own must be an IPv6
 address (`2001:db8::1` is refused, as `net.SplitHostPort` refuses it; `::ffff:192.0.2.7:80` is that
-address at port 80); `Error` is an unclosed bracket, text after it, or too many colons.
+address at port 80). A bracket, a space or an ASCII control character left in the host is refused
+too. `Error` is an unclosed bracket, text after it, too many colons, or such a host.
 `port(text)` takes decimal digits only, as `strconv.ParseUint(text, 10, 16)`: no sign, space or
 empty port. `host(text)` reads a host as sing's `M.ParseSocksaddrHostPort`: brackets come off an
 address and stay on a domain (`[example.com]`), an IPv4-mapped IPv6 address stays IPv6.

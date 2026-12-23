@@ -266,6 +266,26 @@ mod tests {
         }
     }
 
+    /// Found by fuzzing: the name in `[[2+...]` was written back as text that did not read.
+    #[test]
+    fn an_address_no_host_can_have_leaves_the_message_without_one() {
+        let message = |address: &str| {
+            let mut bytes = vec![0, 0, 0, 7, 0, 3, 0, 1, address.len() as u8];
+            bytes.extend_from_slice(address.as_bytes());
+            bytes.extend_from_slice(b"data");
+            Codec::decode(&bytes).unwrap().unwrap()
+        };
+        for address in ["[[2+\0\0\x006]:0998", "a b:53", "a\0:53", "a]:53"] {
+            let message = message(address);
+            assert_eq!(message.destination, None, "{address:?}");
+            assert_eq!(message.data, b"data");
+        }
+        assert_eq!(
+            message("_a.пример.:53").destination,
+            Some(Destination::Domain("_a.пример.".into(), 53))
+        );
+    }
+
     #[test]
     fn addresses_read_as_they_are_written() {
         for text in [

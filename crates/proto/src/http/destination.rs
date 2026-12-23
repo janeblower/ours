@@ -31,6 +31,7 @@ impl Authority {
             text::Error::Unclosed => format!("missing ']' in authority {text:?}"),
             text::Error::AfterBracket => format!("invalid authority {text:?}"),
             text::Error::TooManyColons => format!("too many colons in authority {text:?}"),
+            text::Error::InvalidHost => format!("invalid host in authority {text:?}"),
         })?;
         if host.is_empty() {
             return Err(format!("invalid authority {text:?}: no host"));
