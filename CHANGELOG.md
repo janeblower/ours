@@ -23,6 +23,11 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 - Dashboard: the logo of ours, and its mark as the tab icon, which follows the light or dark theme.
 
+### Changed
+
+- `runtime.shards` left automatic follows the CPU quota of the cgroup (`cpu.max`), not only the CPUs
+  allowed: a container with one CPU of a 32-CPU host starts 2 shards, not 32.
+
 ### Fixed
 
 - AmneziaWG: a signature (`awg.i1`–`i5`, `I1`–`I5` of a `config_file`) longer than a UDP datagram

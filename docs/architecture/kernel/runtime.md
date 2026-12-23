@@ -10,8 +10,10 @@ English | [Русский](../../ru/architecture/kernel/runtime.md)
 `Runtime::start(&Layout)` starts `layout.shards` threads `shard-<n>` and builds a
 single-threaded tokio runtime in each. `Layout` is the configuration's `runtime` section
 ([runtime](../../usage/config/runtime.md)) applied to the process CPU mask
-(`Layout::of(options, allowed)`; the binary takes `ours_net_sys::allowed_cpus()` and the flags `--cpus`,
-`--cpu-affinity`, `--shards`): a CPU from the list outside the mask is a configuration error. With `pin` shard `i`
+(`Layout::of(options, allowed, parallelism)`; the binary takes `ours_net_sys::allowed_cpus()`,
+`std::thread::available_parallelism()` plus one and the flags `--cpus`, `--cpu-affinity`,
+`--shards`; automatic `shards` are capped at `parallelism`, which counts the cgroup's `cpu.max`
+quota, rounded down by std, hence the one more): a CPU from the list outside the mask is a configuration error. With `pin` shard `i`
 is bound to `cpus[i mod N]`, with `none` (the default) — to the whole `cpus` set; a failure is
 only a warning. `Runtime::new(cpus)` — a shard bound to each CPU, an empty list — one
 unbound shard (this is how tests run).
