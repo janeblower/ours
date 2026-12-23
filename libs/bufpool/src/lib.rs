@@ -450,6 +450,9 @@ pub fn trim_all() {
     TRIM_ALL.fetch_add(1, Ordering::Relaxed);
 }
 
+/// 16 MiB of 256 KiB buffers a thread.
+const CROWDED: usize = 64;
+
 /// Buffers of one size. Each thread keeps at most `max_cached` free ones; others are freed on
 /// return.
 pub struct BufPool {
@@ -513,11 +516,18 @@ impl BufPool {
         self.with_slot(|slot| slot.spare.free.len()).unwrap_or(0)
     }
 
-    /// Buffers this thread took and has not returned, for diagnostics: a buffer dropped on
+    /// Buffers this thread took and has not returned, about: a buffer dropped on
     /// another thread counts as returned once this one took it in.
     pub fn in_use(&self) -> usize {
         self.with_slot(|slot| usize::try_from(slot.taken).unwrap_or(0))
             .unwrap_or(0)
+    }
+
+    /// Whether this thread holds so many of the pool's buffers that whoever can do with a smaller
+    /// one should: a buffer stays taken while its peer is slow to read, so with many such peers
+    /// each holds one, where a few serve any number of peers that keep up.
+    pub fn is_crowded(&self) -> bool {
+        self.in_use() >= CROWDED
     }
 
     /// Frees the buffers of this pool this thread kept and no [`BufPool::get`] needed since the
@@ -631,6 +641,18 @@ mod tests {
         assert!(reused.is_empty());
         assert_eq!(reused.headroom(), 16);
         assert_eq!((pool.cached(), pool.in_use()), (1, 1));
+    }
+
+    #[test]
+    fn a_pool_is_crowded_while_many_of_its_buffers_are_taken() {
+        let _counting = counting();
+        let pool = BufPool::new(64, 0, 8);
+        let mut held: Vec<Buf> = (1..CROWDED).map(|_| pool.get()).collect();
+        assert!(!pool.is_crowded());
+        held.push(pool.get());
+        assert!(pool.is_crowded());
+        held.pop();
+        assert!(!pool.is_crowded());
     }
 
     #[test]

@@ -25,6 +25,9 @@ nothing.
 - Streams: `stream_pool()` (16 KiB — one TLS record), `large_stream_pool()` (64 KiB — for
   protocols whose frames are larger than a TLS record) and `huge_stream_pool()` (256 KiB, cached up to 8 per thread —
   copying through in-process TLS: sixteen records per system call).
+- `BufPool::is_crowded` — this thread has 64 of the pool's buffers out. A buffer stays taken while
+  its peer is slow to read, so past that the relay reads into 64 KiB instead of 256, and TLS seals
+  4 records at a time instead of 16: a thousand slow peers do not hold a thousand large buffers.
 - `RecordRoom` — how a stream that seals records in place (its own TLS) wants to see them in
   the buffer handed to it: the room before the plaintext, its limit, the room after, records per buffer.
 - `take_vec`/`recycle_vec` — a per-thread cache of `Vec<u8>` (up to 8 of them and up to 512 KiB in total: a batch of

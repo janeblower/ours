@@ -27,6 +27,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 - A TLS connection that has sent its request and waits for the first data holds no buffers: 1000 such
   connections of a `vless` outbound took about 87 KiB each.
+- Many connections with slow receivers share a budget of large buffers, 64 of a kind on each thread,
+  and past it use smaller ones: with 1000 TLS connections moving data at once the process peaks at
+  about half the memory; with the kernel's socket buffers, which then hold more, at 15 to 27 % less.
 
 ### Fixed
 
