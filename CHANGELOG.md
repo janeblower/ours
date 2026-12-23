@@ -23,6 +23,11 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 - Dashboard: the logo of ours, and its mark as the tab icon, which follows the light or dark theme.
 
+### Changed
+
+- `install.sh` offers the UPX build by default only when less than 20 MiB is free, was 32: unpacked,
+  it takes 6 to 7 MiB more memory. The question now says so.
+
 ### Fixed
 
 - AmneziaWG: a signature (`awg.i1`–`i5`, `I1`–`I5` of a `config_file`) longer than a UDP datagram

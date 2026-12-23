@@ -60,8 +60,8 @@ above follows this table.
 | `ours-aarch64-linux-upx` | Routers with little flash |
 | `SHA256SUMS` | Checksums of the files above |
 
-A UPX binary takes about a third of the flash but unpacks into RAM on every start: use it when
-flash is what you are short of.
+A UPX binary takes about a third of the flash but unpacks into RAM on every start, 6–7 MiB that the
+kernel cannot reclaim: use it when flash is what you are short of.
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS

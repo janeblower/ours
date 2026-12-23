@@ -16,8 +16,8 @@ curl -fsSL https://janeblower.github.io/ours/install.sh | sh
 
 It detects the system (Debian-based with systemd, or OpenWrt with procd), the architecture and
 the free space, and asks about each setting; Enter accepts the default in brackets: the
-architecture, the build (the UPX-compressed binary is the default when little space is free, as
-on an OpenWrt overlay), the version (`latest` or a tag), the binary path (`/usr/local/bin/ours`
+architecture, the build (the UPX-compressed binary is the default when less than 20 MiB is free, as
+on a small OpenWrt overlay), the version (`latest` or a tag), the binary path (`/usr/local/bin/ours`
 on Debian, `/usr/bin/ours` on OpenWrt), the configuration directory (`/etc/ours`) and whether to
 install and enable the service. After a summary it asks `Install? [Y/n]`. Without a terminal it
 accepts all defaults.
