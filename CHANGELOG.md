@@ -25,11 +25,11 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ### Changed
 
-- A TLS connection that has sent its request and waits for the first data holds no buffers: 1000 such
-  connections of a `vless` outbound took about 87 KiB each.
+- A TLS connection that has sent its request and waits for the first data gives its buffers back:
+  with a `vless` outbound it takes about 28 KiB, was 88.
 - Many connections with slow receivers share a budget of large buffers, 64 of a kind on each thread,
   and past it use smaller ones: with 1000 TLS connections moving data at once the process peaks at
-  about half the memory; with the kernel's socket buffers, which then hold more, at 15 to 27 % less.
+  about half the memory, and with the kernel's socket buffers, which then hold more, at a third less.
 - `install.sh` offers the UPX build by default only when less than 20 MiB is free, was 32: unpacked,
   it takes 6 to 7 MiB more memory. The question now says so.
 - `runtime.shards` left automatic follows the CPU quota of the cgroup (`cpu.max`), not only the CPUs
