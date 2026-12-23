@@ -512,24 +512,32 @@ pub fn append_peer(text: &str, peer: &WireGuardPeer) -> String {
 /// `text` without the `[Peer]` section of `public_key`. The comments right above the next
 /// section are that section's and stay.
 pub fn remove_peer(path: &str, text: &str, public_key: &str) -> Result<String, String> {
-    let (_, peers) =
+    let (interface, peers) =
         sections(text).map_err(|(line, message)| format!("{path}:{line}: {message}"))?;
     let index = peers
         .iter()
         .position(|section| {
+            // Of a repeated key the last one counts, as in `parse`.
             section
                 .entries
                 .iter()
-                .any(|entry| entry.key == "publickey" && entry.value == public_key)
+                .rfind(|entry| entry.key == "publickey")
+                .is_some_and(|entry| entry.value == public_key)
         })
         .ok_or_else(|| format!("{path}: no peer with public key {public_key}"))?;
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let is_comment = |line: &str| line.trim().starts_with('#') && name_comment(line).is_none();
     let start = peers[index].line - 1;
-    let mut end = peers
+    // `[Interface]` may stand anywhere, after a peer too.
+    let next = peers
         .get(index + 1)
-        .map_or(lines.len(), |next| next.line - 1);
-    if index + 1 < peers.len() {
+        .into_iter()
+        .chain([&interface])
+        .map(|section| section.line - 1)
+        .filter(|line| *line > start)
+        .min();
+    let mut end = next.unwrap_or(lines.len());
+    if next.is_some() {
         while end > start + 1 && {
             let line = lines[end - 1].trim();
             line.is_empty() || is_comment(line)
@@ -585,6 +593,30 @@ mod tests {
         );
         assert_eq!(peer.persistent_keepalive_interval, Range("25".into()));
         assert!(file.warnings.is_empty());
+    }
+
+    /// Found by fuzzing: the section of the last peer ran to the end of the file.
+    #[test]
+    fn removing_a_peer_keeps_an_interface_below_it() {
+        let interface = format!("[Interface]\nPrivateKey = {KEY}\n");
+        let text = format!("[Peer]\nPublicKey = {PEER}\n\n# mine\n{interface}");
+        assert_eq!(
+            remove_peer("wg0.conf", &text, PEER).unwrap(),
+            format!("\n# mine\n{interface}")
+        );
+    }
+
+    #[test]
+    fn a_peer_is_removed_by_the_key_it_is_read_with() {
+        let first = format!("[Peer]\nPublicKey = {PEER}\nPublicKey = {KEY}\n");
+        let text = text("", &format!("{first}\n[Peer]\nPublicKey = {PEER}\n"));
+        let left = parse("wg0.conf", &remove_peer("wg0.conf", &text, PEER).unwrap()).unwrap();
+        let keys: Vec<&str> = left
+            .peers
+            .iter()
+            .map(|peer| peer.public_key.as_str())
+            .collect();
+        assert_eq!(keys, [KEY]);
     }
 
     #[cfg(feature = "awg")]
