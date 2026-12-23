@@ -98,6 +98,7 @@ TCP-сегменты, отвергается, а любой мусор сбра�
 | `socks`, `mixed` вход | имя пользователя SOCKS4 без `users` | **иначе**: эталон берёт его пользователем для `auth_user`; у нас непроверенное имя не учитывается, и клиент не выбирает себе маршрут и метку метрик | `crates/proto/src/socks/inbound.rs` | — |
 | `http` вход и выход | HTTP/2, HTTP/3, UDP через CONNECT-UDP | **нет**: только HTTP/1.1 `CONNECT` | `crates/proto/src/http/inbound.rs`, `modules/protocols/http/src/outbound.rs` | не доделано (sing-box 1.15): там выход по умолчанию HTTP/2 с откатом на 1.1 |
 | `socks` выход | UDP через SOCKS4 | **нет** (протокол не умеет) | `modules/protocols/socks/src/outbound.rs` | — |
+| `socks` выход, `version: 4a` | имя назначения с NUL внутри | **иначе**: отказ; эталон пишет его как есть, и прокси принимает остаток имени за данные | `crates/proto/src/socks/socks4.rs` | — |
 | `shadowsocks` вход | `managed` (SSM API) | **нет**: ``managed: not implemented yet`` | `modules/protocols/shadowsocks/src/inbound.rs` | редко нужно: нужен сервис `ssm-api` |
 | `shadowsocks` вход | `destinations` (relay) | **нет**: ``destinations: relay is not implemented yet`` | там же | редко нужно |
 | `shadowsocks` вход и выход | `method: aes-192-gcm` | **нет**: ``unsupported method: aes-192-gcm``; в `ring` нет AES-192, а ради метода, который никто не выбирает вместо `aes-128-gcm`/`aes-256-gcm`, пришлось бы держать второй, более медленный AES-GCM | `modules/protocols/shadowsocks/src/method.rs` | — |

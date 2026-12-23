@@ -162,6 +162,15 @@ impl Outbound {
     /// Dials the proxy and sends one `CONNECT`; gives the tunnel, with whatever the proxy sent
     /// after its answer in front of it.
     pub async fn connect(&self, destination: &Destination) -> io::Result<Stream> {
+        // A name comes from an inbound's client: these would end the request line or a header.
+        if let Destination::Domain(name, _) = destination
+            && name.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("space or control character in the host {name:?}"),
+            ));
+        }
         let mut stream = self.dial().await?;
         stream.write_all(&self.request_head(destination)).await?;
         stream.flush().await?;
@@ -419,6 +428,19 @@ mod tests {
             head_of(&with_host.request_head(&Destination::Domain("example.com".into(), 443)));
         assert!(text.starts_with("CONNECT example.com:443 HTTP/1.1\r\n"));
         assert!(text.contains("Host: front.example\r\n"));
+    }
+
+    #[tokio::test]
+    async fn a_name_that_would_add_a_header_is_refused() {
+        let plain = outbound("", "", Vec::new(), None);
+        for name in ["a\r\nX: y\r\n", "a b", "a\0"] {
+            let error = plain
+                .connect(&Destination::Domain(name.into(), 443))
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{name:?}");
+        }
     }
 
     #[test]

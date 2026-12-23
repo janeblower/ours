@@ -32,6 +32,13 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   (`[[a]:80`) is refused, as other malformed addresses are; it was taken for a name. The same holds
   for the authority of an HTTP proxy request and the `public_endpoint` of `clients`.
 
+### Security
+
+- `http` outbound: a destination name with a space or a control character is refused. A client of
+  another inbound, such as `socks`, could put a line break in the name and add headers of its own
+  to the `CONNECT` request sent to the upstream proxy. The `socks` outbound with `version: 4a`
+  refuses a NUL in the name, which ended it early.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added
