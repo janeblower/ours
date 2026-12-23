@@ -97,14 +97,14 @@ struct Batch {
 /// Batches of up to this many full records come from the smaller of the two pools.
 const SMALL_BATCH: usize = 4;
 
-fn batch_pool(size: usize) -> &'static BufPool {
-    static SMALL: OnceLock<BufPool> = OnceLock::new();
-    static LARGE: OnceLock<BufPool> = OnceLock::new();
-    if size <= SMALL_BATCH * Batch::stride(MAX_PLAINTEXT) {
-        SMALL.get_or_init(|| BufPool::new(SMALL_BATCH * Batch::stride(MAX_PLAINTEXT), 0, 16))
-    } else {
-        LARGE.get_or_init(|| BufPool::new(RECORDS_PER_WRITE * Batch::stride(MAX_PLAINTEXT), 0, 16))
-    }
+fn small_batches() -> &'static BufPool {
+    static POOL: OnceLock<BufPool> = OnceLock::new();
+    POOL.get_or_init(|| BufPool::new(SMALL_BATCH * Batch::stride(MAX_PLAINTEXT), 0, 16))
+}
+
+fn large_batches() -> &'static BufPool {
+    static POOL: OnceLock<BufPool> = OnceLock::new();
+    POOL.get_or_init(|| BufPool::new(RECORDS_PER_WRITE * Batch::stride(MAX_PLAINTEXT), 0, 16))
 }
 
 impl Batch {
@@ -139,7 +139,12 @@ impl Batch {
     fn reserve(&mut self, records: usize, max: usize) {
         let size = records * Self::stride(max);
         if self.buf.as_ref().is_none_or(|buf| buf.len() < size) {
-            let mut buf = batch_pool(size).get();
+            let pool = if size <= small_batches().capacity() {
+                small_batches()
+            } else {
+                large_batches()
+            };
+            let mut buf = pool.get();
             buf.commit(buf.tailroom());
             self.buf = Some(buf);
         }
@@ -879,7 +884,9 @@ impl<S: AsyncWrite + Unpin> TlsStream<S> {
             }
             self.written += written;
         }
-        self.outgoing.clear();
+        // Not left for the flush: a request written alone, as VLESS's is, may get none until data
+        // follows, and the storage the cache gave for it may be a whole read buffer.
+        recycle_buffer(std::mem::take(&mut self.outgoing));
         self.written = 0;
         Poll::Ready(Ok(()))
     }
@@ -945,7 +952,12 @@ impl<S: AsyncWrite + Unpin> TlsStream<S> {
                 Poll::Ready(ready) => ready?,
                 Poll::Pending => return Poll::Ready(Ok(None)),
             }
-            self.batch.reserve(RECORDS_PER_WRITE, max);
+            let records = if large_batches().is_crowded() {
+                SMALL_BATCH
+            } else {
+                RECORDS_PER_WRITE
+            };
+            self.batch.reserve(records, max);
             let batch = &mut self.batch;
             let placed: [usize; RECORDS_PER_WRITE] =
                 std::array::from_fn(|index| batch.place(index, max, 0, 0));
@@ -953,6 +965,9 @@ impl<S: AsyncWrite + Unpin> TlsStream<S> {
             let mut taken = 0;
             let mut slices: [io::IoSliceMut<'_>; RECORDS_PER_WRITE] =
                 std::array::from_fn(|index| {
+                    if index >= records {
+                        return io::IoSliceMut::new(&mut []);
+                    }
                     let (_, slot) =
                         std::mem::take(&mut rest).split_at_mut(placed[index] + HEADER - taken);
                     let (payload, after) = slot.split_at_mut(max);
@@ -1425,7 +1440,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<S> {
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         ready!(this.poll_send(cx))?;
-        recycle_buffer(std::mem::take(&mut this.outgoing));
         this.batch.release();
         ready!(this.poll_key_update(cx))?;
         Pin::new(&mut this.io).poll_flush(cx)
@@ -2007,6 +2021,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_read_into_records_is_short_while_many_batches_are_held() {
+        let (io, _peer) = tokio::io::duplex(1024 * 1024);
+        let mut stream = TlsStream::new(io, Incoming::default(), done(false, MAX_PLAINTEXT));
+        let mut source = Source {
+            data: vec![7; RECORDS_PER_WRITE * MAX_PLAINTEXT],
+            at: 0,
+            ready: true,
+            spurious: false,
+        };
+        let mut held = Vec::new();
+        while !large_batches().is_crowded() {
+            held.push(large_batches().get());
+        }
+        let taken = std::future::poll_fn(|cx| stream.poll_write_from(cx, &mut source))
+            .await
+            .unwrap();
+        assert_eq!(taken, Some(SMALL_BATCH * MAX_PLAINTEXT));
+        assert_eq!(
+            stream.batch.buf.as_ref().map(Buf::capacity),
+            Some(small_batches().capacity())
+        );
+    }
+
+    #[tokio::test]
     async fn plaintext_read_into_records_is_sealed_there_and_sent_in_order() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let suite = SUITES[0];
@@ -2154,6 +2192,15 @@ mod tests {
             "a sent buffer goes back to its pool"
         );
         assert_eq!(reader.await.unwrap(), [6, MAX_PLAINTEXT, 1, 5000, 5]);
+    }
+
+    #[tokio::test]
+    async fn a_sent_write_keeps_no_storage_without_a_flush() {
+        use tokio::io::AsyncWriteExt;
+        let (io, _peer) = tokio::io::duplex(1024);
+        let mut stream = TlsStream::new(io, Incoming::default(), done(false, MAX_PLAINTEXT));
+        stream.write_all(b"request").await.unwrap();
+        assert_eq!(stream.outgoing.capacity(), 0);
     }
 
     #[test]

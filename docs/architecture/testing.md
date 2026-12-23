@@ -88,9 +88,10 @@ hours did not. It runs each target of the fuzz crates whose code or workspace de
 campaigns' minimized corpora (`fuzz/seeds/`), which also keeps the targets building. A change to
 `Cargo.lock`, the root `Cargo.toml`, the toolchain, CI or the fuzz scripts, and a manual run, take every
 fuzz crate. Finding bugs is the campaigns' job: `.github/workflows/fuzz.yml` fuzzes every target for ten
-minutes each week, in six shards, starting from the corpus the previous runs left (the `fuzz-corpus-*`
+minutes each week, in twenty shards of equally many targets, starting from the corpus the previous runs left (the `fuzz-corpus-*`
 artifacts, kept 30 days; `tests/fuzz_corpus.sh` takes the newest one of each fuzz crate, regular
-files only). A release tag replays every target and then fuzzes each for 60 seconds from the last campaign's corpus. The nightly is pinned
+files only). A target that fails does not stop its shard: the job fails at the end and lists every
+failed target with the input it kept, in the log and in the run's summary (`tests/fuzz_run.sh`). A release tag replays every target and then fuzzes each for 60 seconds from the last campaign's corpus. The nightly is pinned
 (`FUZZ_TOOLCHAIN`) so that the cache of sanitized third-party dependencies, saved once per `Cargo.lock` by a
 `master` run that built every fuzz crate, stays valid.
 

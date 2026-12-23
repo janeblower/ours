@@ -19,9 +19,23 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
+## [0.2.1] - 2026-12-23
+
 ### Added
 
 - Dashboard: the logo of ours, and its mark as the tab icon, which follows the light or dark theme.
+
+### Changed
+
+- A TLS connection that has sent its request and waits for the first data gives its buffers back:
+  with a `vless` outbound it takes about 28 KiB, was 88.
+- Many connections with slow receivers share a budget of large buffers, 64 of a kind on each thread,
+  and past it use smaller ones: with 1000 TLS connections moving data at once the process peaks at
+  about half the memory, and with the kernel's socket buffers, which then hold more, at a third less.
+- `install.sh` offers the UPX build by default only when less than 20 MiB is free, was 32: unpacked,
+  it takes 6 to 7 MiB more memory. The question now says so.
+- `runtime.shards` left automatic follows the CPU quota of the cgroup (`cpu.max`), not only the CPUs
+  allowed: a container with one CPU of a 32-CPU host starts 2 shards, not 32.
 
 ### Fixed
 
@@ -31,6 +45,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - Hysteria 2 inbound: an address whose host has a bracket, a space or a control character in it
   (`[[a]:80`) is refused, as other malformed addresses are; it was taken for a name. The same holds
   for the authority of an HTTP proxy request and the `public_endpoint` of `clients`.
+- `ours clients remove` and the Admin API: a peer above the `[Interface]` section of a WireGuard
+  `config_file` can be removed; it was refused. In a file with two `PublicKey` lines in one `[Peer]`,
+  the peer removed is the one the endpoint runs with, not another that has the key first.
 
 ### Security
 

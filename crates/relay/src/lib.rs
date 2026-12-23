@@ -564,7 +564,7 @@ impl Copy {
                 .clamp(1, 320 * 1024);
             let pool = if size > 256 * 1024 {
                 jumbo_stream_pool()
-            } else if size > 64 * 1024 {
+            } else if size > 64 * 1024 && !huge_stream_pool().is_crowded() {
                 huge_stream_pool()
             } else if size > 16 * 1024 {
                 large_stream_pool()

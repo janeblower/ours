@@ -33,7 +33,8 @@ a client without a fingerprint) is rustls in `ours-mod-tls`.
   fails the FIPS 203 check is an invalid share, here and in the REALITY server.
 - `conn::TlsStream` — an established connection: data, post-handshake messages (tickets,
   KeyUpdate), close_notify. A write of a whole record (16 KiB) or more is sealed into a batch
-  (up to 16 records): each record in its own slot, the plaintext placed at the same offset modulo
+  (up to 16 records; up to 4 while many large batches are held): each record in its own slot, the
+  plaintext placed at the same offset modulo
   64 as in the source (musl's `memcpy` is much slower between differently
   aligned addresses), and the batch leaves in one `writev`. `poll_write_from` lets the source (the relay's `readv`)
   read the plaintext straight into the batch's slots, and the records are sealed in place — without a copy
