@@ -5,6 +5,8 @@ every build shares (the lockfile, the toolchain, the root manifest, CI) selects 
 
     tests/fuzz_affected.py <base>   # changes between <base> and HEAD
     tests/fuzz_affected.py          # every fuzz crate
+    tests/fuzz_affected.py --shard 3/20
+        # the fourth of twenty equal parts of all targets: a crate, then its targets in this part
 """
 import json
 import subprocess
@@ -80,15 +82,30 @@ def affected(changed, fuzzers, graph):
             or any(under(path, directory) for path in code for directory in closure(deps, graph))]
 
 
+def shard(targets, index, count):
+    """Part `index` of `count` of the targets (directory -> their names), a line per crate. Taken in
+    a row, not every n-th: a part then builds two or three crates."""
+    every = [(fuzz, name) for fuzz, names in sorted(targets.items()) for name in names]
+    lines = {}
+    for fuzz, name in every[len(every) * index // count:len(every) * (index + 1) // count]:
+        lines.setdefault(fuzz, [fuzz]).append(name)
+    return [" ".join(line) for line in lines.values()]
+
+
 def main():
     root = PurePosixPath(git("rev-parse", "--show-toplevel").strip())
-    fuzzers = {}
+    fuzzers, targets = {}, {}
     for manifest in git("-C", str(root), "ls-files", "*/fuzz/Cargo.toml").split():
         with open(root / manifest, "rb") as file:
-            deps = tomllib.load(file).get("dependencies", {})
-        fuzzers[str(PurePosixPath(manifest).parent)] = path_deps(manifest, deps)
+            parsed = tomllib.load(file)
+        fuzz = str(PurePosixPath(manifest).parent)
+        fuzzers[fuzz] = path_deps(manifest, parsed.get("dependencies", {}))
+        targets[fuzz] = [target["name"] for target in parsed.get("bin", [])]
     if len(sys.argv) < 2:
         print("\n".join(sorted(fuzzers)))
+        return
+    if sys.argv[1] == "--shard":
+        print("\n".join(shard(targets, *map(int, sys.argv[2].split("/")))))
         return
     changed = git("-C", str(root), "diff", "--name-only", f"{sys.argv[1]}...HEAD").split()
     print("\n".join(affected(changed, fuzzers, workspace_graph(root))))

@@ -20,13 +20,12 @@ env:
   CARGO_TERM_COLOR: never
   FUZZ_TOOLCHAIN: nightly-2026-11-02
   FUZZ_SECONDS: 600
-  SHARDS: 6
 
 jobs:
   fuzz:
     name: fuzz (shard ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 150
     permissions:
       contents: read
       # The previous run's corpus is an artifact of it.
@@ -34,12 +33,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        # All the jobs a free account runs at once: other CI waits while a campaign goes on.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 tests/fuzz_affected.py | awk -v n="$SHARDS" -v i="${{ matrix.shard }}" 'NR % n == i' > "$RUNNER_TEMP/fuzz-crates"
+      - run: python3 tests/fuzz_affected.py --shard "${{ matrix.shard }}/${{ strategy.job-total }}" > "$RUNNER_TEMP/fuzz-crates"
       - run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -66,7 +66,7 @@ jobs:
         id: pack
         if: always() && steps.corpus.outcome == 'success'
         run: |
-          while read -r fuzz; do
+          while read -r fuzz _; do
             [ ! -d "$fuzz/corpus" ] || echo "$fuzz/corpus"
           done < "$RUNNER_TEMP/fuzz-crates" | tar -czf "$RUNNER_TEMP/fuzz-corpus.tgz" -T -
       - if: always() && steps.pack.outcome == 'success'

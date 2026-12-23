@@ -8,7 +8,8 @@
 #   tests/fuzz_corpus.sh <crates-file>
 set -euo pipefail
 
-mapfile -t missing <"$1"
+# Whole crates, whichever of their targets the lines name: what is packed again then misses none.
+mapfile -t missing < <(cut -d" " -f1 "$1")
 unpacked=$(mktemp -d)
 trap 'rm -rf "$unpacked"' EXIT
 

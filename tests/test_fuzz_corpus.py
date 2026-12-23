@@ -37,9 +37,9 @@ class Corpus(unittest.TestCase):
             for crate in crates:
                 archive.add(source, f"{crate}/corpus/parse/{run}")
 
-    def take(self, *crates):
+    def take(self, *crates, targets=""):
         listed = self.temp / "crates"
-        listed.write_text("".join(f"{crate}\n" for crate in crates))
+        listed.write_text("".join(f"{crate}{targets}\n" for crate in crates))
         done = subprocess.run(
             [SCRIPT, listed], cwd=self.temp / "work", capture_output=True, text=True,
             env=os.environ | {"PATH": f"{self.temp / 'bin'}:{os.environ['PATH']}",
@@ -62,6 +62,16 @@ class Corpus(unittest.TestCase):
         done, inputs = self.take("b/fuzz")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(inputs, {"b/fuzz": ["1"]})
+
+    def test_a_crate_split_between_shards_takes_what_each_of_them_found(self):
+        self.pack("1", 0, "a/fuzz")
+        self.pack("1", 1, "a/fuzz")
+        found = self.temp / "runs/1/fuzz-corpus-1/fuzz-corpus.tgz"
+        with tarfile.open(found, "w:gz") as archive:
+            archive.add(self.temp / "input", "a/fuzz/corpus/parse/other")
+        done, inputs = self.take("a/fuzz", targets=" parse")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(inputs, {"a/fuzz": ["1", "other"]})
 
     def test_a_failed_download_is_not_an_absent_corpus(self):
         self.pack("1", 0, "a/fuzz")
