@@ -23,6 +23,11 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 - Dashboard: the logo of ours, and its mark as the tab icon, which follows the light or dark theme.
 
+### Changed
+
+- A TLS connection that has sent its request and waits for the first data holds no buffers: 1000 such
+  connections of a `vless` outbound took about 87 KiB each.
+
 ### Fixed
 
 - AmneziaWG: a signature (`awg.i1`–`i5`, `I1`–`I5` of a `config_file`) longer than a UDP datagram

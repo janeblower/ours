@@ -479,6 +479,7 @@ impl AsyncRead for VlessStream {
         // Nothing is held when there is nothing to read: the storage kept for gathering goes.
         if polled.is_pending() {
             this.input.release();
+            let _ = ours_bufpool::recycle_vec(std::mem::take(&mut this.scratch));
         }
         polled
     }
@@ -524,7 +525,8 @@ impl VlessStream {
                 return Pin::new(&mut this.conn).poll_read(cx, buf);
             }
             if this.scratch.is_empty() {
-                this.scratch = vec![0; CHUNK];
+                this.scratch = ours_bufpool::take_initialized(CHUNK);
+                this.scratch.resize(CHUNK, 0);
             }
             let mut read = ReadBuf::new(&mut this.scratch);
             let n = match Pin::new(&mut this.conn).poll_read(cx, &mut read) {
@@ -800,6 +802,19 @@ mod tests {
         client.read_exact(&mut read).await.unwrap();
         assert_eq!(read, hello);
         drop(serving.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_client_waiting_for_the_response_holds_no_buffer() {
+        let (near, _far) = tokio::io::duplex(64);
+        let mut client =
+            VlessStream::client(Conn::from(Stream::Boxed(Box::new(near))), Vec::new(), None);
+        let mut buf = [0; 16];
+        let waiting = std::future::poll_fn(|cx| {
+            Poll::Ready(Pin::new(&mut client).poll_read(cx, &mut ReadBuf::new(&mut buf)))
+        });
+        assert!(waiting.await.is_pending());
+        assert_eq!(client.scratch.capacity(), 0);
     }
 
     /// Xray and sing-box servers end without a response when the target ended without data:

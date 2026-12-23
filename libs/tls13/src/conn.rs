@@ -879,7 +879,9 @@ impl<S: AsyncWrite + Unpin> TlsStream<S> {
             }
             self.written += written;
         }
-        self.outgoing.clear();
+        // Not left for the flush: a request written alone, as VLESS's is, may get none until data
+        // follows, and the storage the cache gave for it may be a whole read buffer.
+        recycle_buffer(std::mem::take(&mut self.outgoing));
         self.written = 0;
         Poll::Ready(Ok(()))
     }
@@ -1425,7 +1427,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<S> {
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         ready!(this.poll_send(cx))?;
-        recycle_buffer(std::mem::take(&mut this.outgoing));
         this.batch.release();
         ready!(this.poll_key_update(cx))?;
         Pin::new(&mut this.io).poll_flush(cx)
@@ -2154,6 +2155,15 @@ mod tests {
             "a sent buffer goes back to its pool"
         );
         assert_eq!(reader.await.unwrap(), [6, MAX_PLAINTEXT, 1, 5000, 5]);
+    }
+
+    #[tokio::test]
+    async fn a_sent_write_keeps_no_storage_without_a_flush() {
+        use tokio::io::AsyncWriteExt;
+        let (io, _peer) = tokio::io::duplex(1024);
+        let mut stream = TlsStream::new(io, Incoming::default(), done(false, MAX_PLAINTEXT));
+        stream.write_all(b"request").await.unwrap();
+        assert_eq!(stream.outgoing.capacity(), 0);
     }
 
     #[test]
