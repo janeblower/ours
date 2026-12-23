@@ -25,6 +25,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ### Fixed
 
+- AmneziaWG: a signature (`awg.i1`–`i5`, `I1`–`I5` of a `config_file`) longer than a UDP datagram
+  carries, 65507 bytes, is a configuration error that names the field. `ours check` took any
+  length, and one such as `<rc 9000000000000000>` stopped the whole process at the first handshake.
 - Hysteria 2 inbound: an address whose host has a bracket, a space or a control character in it
   (`[[a]:80`) is refused, as other malformed addresses are; it was taken for a name. The same holds
   for the authority of an HTTP proxy request and the `public_endpoint` of `clients`.

@@ -235,6 +235,16 @@ mod tests {
     }
 
     #[test]
+    fn a_signature_too_long_to_send_names_its_field() {
+        let options = AwgOptions {
+            i3: "<rc 9000000000000000>".into(),
+            ..AwgOptions::default()
+        };
+        let error = parse(Some(&options)).unwrap_err();
+        assert!(error.starts_with("awg.i3: "), "{error}");
+    }
+
+    #[test]
     fn what_the_kernel_module_lacks_is_an_obstacle() {
         let options = AwgOptions {
             i2: "<b 0x01><dz 2>".into(),
