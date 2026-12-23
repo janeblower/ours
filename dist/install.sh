@@ -133,12 +133,13 @@ for path in "$BIN" "$CONFDIR"; do
 done
 CONF=$CONFDIR/config.yaml
 
-# Free space where the binary goes: a router's overlay is often a few MB.
+# Free space where the binary goes: a router's overlay is often a few MB. UPX only when the plain
+# binary (16 MB) does not fit: unpacked, it holds 6-7 MB of memory the kernel cannot reclaim.
 bindir=$(dirname "$BIN")
 mkdir -p "$bindir"
 free_kb=$(df -Pk "$bindir" | awk 'NR==2 {print $4}')
-if [ "${free_kb:-0}" -lt 32768 ]; then DEF_BUILD=upx; else DEF_BUILD=plain; fi
-ask BUILD "Build (plain/upx), ${free_kb:-?} KB free" "$DEF_BUILD"
+if [ "${free_kb:-0}" -lt 20480 ]; then DEF_BUILD=upx; else DEF_BUILD=plain; fi
+ask BUILD "Build (plain: 16 MB of disk; upx: 6 MB, but 7 MB more memory), ${free_kb:-?} KB free" "$DEF_BUILD"
 case $BUILD in plain|upx) ;; *) die "build must be plain or upx" ;; esac
 
 ask SERVICE "Install and enable the $INIT service at boot (y/n)" y
