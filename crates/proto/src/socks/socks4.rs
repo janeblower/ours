@@ -102,6 +102,12 @@ fn write_nul_string(out: &mut Vec<u8>, string: &str, what: &str) -> io::Result<(
             format!("{what} too long"),
         ));
     }
+    if string.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{what} contains a NUL"),
+        ));
+    }
     out.extend_from_slice(string.as_bytes());
     out.push(0);
     Ok(())
@@ -295,6 +301,16 @@ mod tests {
         for len in 0..written.len() {
             assert_eq!(read_request(&written[..len]), Ok(None), "{len}");
         }
+    }
+
+    #[test]
+    fn a_hostname_with_a_nul_is_not_written() {
+        let request = Request {
+            command: COMMAND_CONNECT,
+            destination: Destination::Domain(Arc::from("a\0b"), 443),
+            username: String::new(),
+        };
+        assert!(write_request(&request).is_err());
     }
 
     #[test]

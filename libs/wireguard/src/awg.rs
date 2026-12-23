@@ -17,6 +17,10 @@ use crate::range::{Range, below, fill};
 /// The prefix header protection takes its nonce from needs at least this many bytes.
 pub const NONCE_LEN: usize = 12;
 
+/// The most a UDP datagram carries over IPv4. The kernel module takes signatures up to 65535 bytes,
+/// amneziawg-go any, but neither can send more than this.
+const MAX_DATAGRAM: usize = 65507;
+
 /// XORs `data` with the ChaCha20 keystream of `key` and `nonce` from block zero.
 fn protect(key: &[u8; 32], nonce: &[u8], data: &mut [u8]) {
     let nonce: [u8; NONCE_LEN] = nonce[..NONCE_LEN].try_into().expect("a nonce");
@@ -216,7 +220,12 @@ impl Signature {
                 Tag::Random(len) | Tag::Letters(len) | Tag::Digits(len) | Tag::Zeros(len) => *len,
                 Tag::Time | Tag::Counter => 4,
             })
-            .sum();
+            .fold(0, usize::saturating_add);
+        if len > MAX_DATAGRAM {
+            return Err(format!(
+                "longer than the {MAX_DATAGRAM} bytes a UDP datagram carries"
+            ));
+        }
         Ok(Some(Signature { tags, len }))
     }
 
@@ -628,6 +637,24 @@ mod tests {
     fn a_byte_tag_that_is_not_hex_is_refused() {
         for spec in ["<b \u{fffd}0>", "<b 0x\u{fffd}0>", "<b 0x+1>"] {
             assert!(Signature::parse(spec).is_err(), "{spec}");
+        }
+    }
+
+    /// Found by fuzzing: the lengths added up past `usize`, and one alone aborted the process
+    /// when the datagram was allocated.
+    #[test]
+    fn a_signature_no_datagram_carries_is_refused() {
+        for spec in [
+            "<rc 9000000000000000>",
+            "<rc 9223372036854775807><r 9223372036854775807><rd 9>",
+            "<dz 65508>",
+            "<r 65503><t><c>",
+        ] {
+            assert!(Signature::parse(spec).is_err(), "{spec}");
+        }
+        for spec in ["<dz 65507>", "<r 65499><t><c>"] {
+            let signature = Signature::parse(spec).unwrap().unwrap();
+            assert_eq!(signature.write(0, 0).len(), MAX_DATAGRAM, "{spec}");
         }
     }
 

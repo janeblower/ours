@@ -6,7 +6,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use ours_wire::addr::text;
-use ours_wire::addr::{Address, Host};
+use ours_wire::addr::Address;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(written) = std::str::from_utf8(data) else {
@@ -23,10 +23,8 @@ fuzz_target!(|data: &[u8]| {
         host: text::host(host),
         port,
     };
-    if let Host::Ip(ip) = address.host {
-        let again = address.to_string();
-        let (host, again_port) = text::split(&again).expect("a written address splits");
-        assert_eq!(text::host(host), Host::Ip(ip));
-        assert_eq!(again_port.and_then(text::port), Some(port));
-    }
+    let again = address.to_string();
+    let (host, again_port) = text::split(&again).expect("a written address splits");
+    assert_eq!(text::host(host), address.host);
+    assert_eq!(again_port.and_then(text::port), Some(port));
 });

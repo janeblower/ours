@@ -72,7 +72,7 @@ configuration. Without the block, or with zeros, it is plain WireGuard on the wi
 | field | what it does | side |
 |---|---|---|
 | `jc`, `jmin`, `jmax` | `jc` junk datagrams of length `jmin`…`jmax` before each initiation | own |
-| `i1`–`i5` | signature datagrams before the junk, made of tags: `<b 0x…>` bytes, `<r N>` random, `<rc N>` letters, `<rd N>` digits, `<t>` time (4 bytes BE), `<c>` counter (as in the kernel module), `<d>`, `<ds>`, `<dz N>` (as in amneziawg-go: empty / `N` zeros); text outside `<…>` is ignored | own |
+| `i1`–`i5` | signature datagrams before the junk, made of tags: `<b 0x…>` bytes, `<r N>` random, `<rc N>` letters, `<rd N>` digits, `<t>` time (4 bytes BE), `<c>` counter (as in the kernel module), `<d>`, `<ds>`, `<dz N>` (as in amneziawg-go: empty / `N` zeros); text outside `<…>` is ignored; at most 65507 bytes each, what a UDP datagram carries | own |
 | `s1`–`s4` | random bytes before the initiation, the response, the cookie and transport messages | both |
 | `h1`–`h4` | the message type: a number or a range `N-M` (a random value for each message); the ranges do not overlap; MAC1 is computed over the written value | both |
 | `header_protection_key` | header protection (3.x): 32 bytes, base64 (`awg genkey`) or 64 hex; XOR with a ChaCha20 keystream with a nonce from the first 12 bytes of the prefix — the whole message for handshakes, the 16-byte header for transport; needs `s1`–`s4` ≥ 12 | both |
