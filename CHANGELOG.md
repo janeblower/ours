@@ -19,6 +19,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
+## [0.2.1] - 2026-12-23
+
 ### Added
 
 - Dashboard: the logo of ours, and its mark as the tab icon, which follows the light or dark theme.
