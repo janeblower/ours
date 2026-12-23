@@ -3,7 +3,7 @@ from pathlib import Path
 import tomllib
 import unittest
 
-from fuzz_affected import affected
+from fuzz_affected import affected, shard
 
 FUZZERS = {"libs/wire/fuzz": {"libs/wire"}, "libs/h2/fuzz": {"libs/h2"}}
 GRAPH = {"libs/h2": {"libs/wire"}, "libs/wire": set()}
@@ -25,6 +25,19 @@ class Affected(unittest.TestCase):
         self.assertEqual(self.pick("Cargo.lock"), ["libs/h2/fuzz", "libs/wire/fuzz"])
         self.assertEqual(self.pick(".cargo/config.toml"), ["libs/h2/fuzz", "libs/wire/fuzz"])
         self.assertEqual(self.pick("tests/fuzz_run.sh"), ["libs/h2/fuzz", "libs/wire/fuzz"])
+
+
+class Shards(unittest.TestCase):
+    def test_shards_split_every_target_once_and_evenly(self):
+        targets = {"b/fuzz": ["x"], "a/fuzz": ["p", "q", "r", "s"], "c/fuzz": ["y", "z"]}
+        self.assertEqual(shard(targets, 0, 3), ["a/fuzz p q"])
+        for count in (1, 3, 7, 9):
+            parts = [shard(targets, index, count) for index in range(count)]
+            sizes = [sum(len(line.split()) - 1 for line in part) for part in parts]
+            self.assertLessEqual(max(sizes) - min(sizes), 1)
+            split = [(line.split()[0], name) for part in parts for line in part
+                     for name in line.split()[1:]]
+            self.assertEqual(split, [(fuzz, name) for fuzz in sorted(targets) for name in targets[fuzz]])
 
 
 class Manifests(unittest.TestCase):

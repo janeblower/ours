@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs the targets of the fuzz crates a file lists (directories, as tests/fuzz_affected.py prints
-# them): each once over its saved inputs, the past failures and the seeds; given seconds, each is
-# then fuzzed that long, keeping what it finds in fuzz/corpus.
+# Runs the targets of the fuzz crates a file lists (a directory a line, as tests/fuzz_affected.py
+# prints them; followed by targets, only those): each once over its saved inputs, the past failures
+# and the seeds; given seconds, each is then fuzzed that long, keeping what it finds in fuzz/corpus.
 #
 #   tests/fuzz_run.sh <crates-file> <target-dir> [seconds]
 #
@@ -17,12 +17,12 @@ empty=$(mktemp -d)
 # libFuzzer's default allows an input 20 minutes: a slow one would only end the run, not fail it.
 limits=(-timeout=10 -rss_limit_mb=2048)
 
-for fuzz in $(cat "$crates"); do
+while read -r fuzz only <&3; do
 	cd "$root/$(dirname "$fuzz")"
 	# A fuzz crate is outside the workspace: started from the workspace's lock, it resolves the
 	# dependencies they share to the versions the binary is built with, not to the newest.
 	cp "$root/Cargo.lock" fuzz/Cargo.lock
-	for target in $(cargo +"$toolchain" fuzz list); do
+	for target in ${only:-$(cargo +"$toolchain" fuzz list)}; do
 		inputs=()
 		if [ -d "fuzz/regressions/$target" ]; then inputs+=("fuzz/regressions/$target"); fi
 		if [ -d "fuzz/seeds/$target" ]; then inputs+=("fuzz/seeds/$target"); fi
@@ -38,4 +38,4 @@ for fuzz in $(cat "$crates"); do
 			cargo +"$toolchain" fuzz run --target-dir "$target_dir" "$target" "${dirs[@]}" -- "${opts[@]}"
 		fi
 	done
-done
+done 3<"$crates"
