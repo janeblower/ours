@@ -82,6 +82,19 @@ checks dependencies against `deny.toml`, fuzzes, runs the netns scenarios (`test
 netns tests in a user namespace, the browser tests of the dashboard and E2E on `ours` and `sing-box`. A release
 tag also runs `tests/interop` against sing-box and Xray.
 
+A pull request and a push to `master` run only what the change reaches (`tests/affected.py`, the `changes` job;
+a push counts from the last `master` run that passed):
+
+| Changed | What runs |
+|---|---|
+| Texts, the docs site | formatting and the Python tests of `tests/` |
+| `docs/usage`, the READMEs, `examples/` | the same and the tests of the examples (`app/ours/tests/docs.rs`) |
+| `app/ui/web`, `app/ui/assets`, `tests/dashboard` | the same quick checks, the dashboard's build, its tests and those of `ours-ui` |
+| Anything else | everything; E2E only if the change can reach the binary or the scenarios |
+
+The `e2e` label on a pull request adds E2E; a tag and a manual run take everything. A new path runs everything
+until it is listed in `tests/affected.py`.
+
 A pull request or a push to `master` does not fuzz: a short run finds next to nothing that a campaign of
 hours did not. It runs each target of the fuzz crates whose code or workspace dependencies the change touches
 (`tests/fuzz_affected.py`) once over its saved inputs, the past failures (`fuzz/regressions/`) and the

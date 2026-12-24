@@ -3,9 +3,12 @@
 # deny.toml, a replay of the fuzz targets the change reaches, the netns scenarios, the
 # end-to-end scenarios in Docker and, for a release, interoperability with sing-box and Xray.
 #
-# The e2e job is the long one (Docker images, a musl build, about fifty scenarios twice): a pull
-# request runs it only when tests/e2e_affected.py says the change can reach the binary or the
-# harness, or when it carries the `e2e` label; a push, a tag and a manual run always do.
+# The `changes` job picks what a change needs (tests/affected.py): texts take only the quick checks
+# and the tests of their examples, the dashboard its build and tests, anything else every job. e2e,
+# the long one, also runs for the `e2e` label. A tag and a manual run take everything.
+#
+# Not `paths-ignore`: a workflow it skips leaves the required checks pending and the pull request
+# unmergeable, while a job skipped by `if` counts as passed.
 
 name: CI
 
@@ -14,31 +17,8 @@ on:
     branches: [master]
     # A release: every check, and fuzzing of every target.
     tags: ['v*']
-    # Texts that neither go into the binary nor are read by a check. docs/usage is not here:
-    # tests/docs.rs checks its examples and the dashboard tests read admin-api.json.
-    paths-ignore: &texts
-      - README.md
-      - README.ru.md
-      - CHANGELOG.md
-      - CONTRIBUTING.md
-      - SECURITY.md
-      - docs/README.md
-      - docs/ru/README.md
-      - docs/architecture/**
-      - docs/ru/architecture/**
-      - .github/ISSUE_TEMPLATE/**
-      - .github/pull_request_template.md
-      # The docs site and the release: pages.yml builds and checks the site.
-      - docs/.vitepress/**
-      - docs/package.json
-      - docs/package-lock.json
-      - .github/workflows/pages.yml
-      - .github/workflows/release.yml
-      - dist/install.sh
-      - dist/openwrt/**
   # The `e2e` label added later runs e2e.yml alone.
   pull_request:
-    paths-ignore: *texts
   workflow_dispatch:
 
 permissions:
@@ -62,14 +42,61 @@ env:
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
+  changes:
+    name: what to run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # The base of a master push is the commit of master's last passed run.
+      actions: read
+    outputs:
+      base: ${{ steps.pick.outputs.base }}
+      code: ${{ steps.pick.outputs.code }}
+      docs: ${{ steps.pick.outputs.docs }}
+      dashboard: ${{ steps.pick.outputs.dashboard }}
+      e2e: ${{ steps.pick.outputs.e2e }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # A push to master counts from the last run that passed, not from the previous push: a newer
+      # push cancels the run of an older one. No base, or one that is gone, takes everything.
+      - name: Pick what the change reaches
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          REF: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=
+          if [ "$EVENT" = pull_request ]; then
+            base="origin/$BASE_REF"
+          elif [ "$EVENT" = push ] && [ "$REF" = refs/heads/master ]; then
+            base=$(gh run list --workflow ci.yml --branch master --event push --status success --limit 1 \
+              --json headSha --jq '.[0].headSha // empty') || base=
+          fi
+          git cat-file -e "$base^{commit}" 2>/dev/null || base=
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          python3 tests/affected.py ${base:+"$base"} >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
   check:
     name: build, tests, clippy
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      CODE: ${{ needs.changes.outputs.code }}
+      DOCS: ${{ needs.changes.outputs.docs }}
+      DASHBOARD: ${{ needs.changes.outputs.dashboard }}
     steps:
       # The test binaries of the workspace outgrow the ~14 GB a runner has free; the preinstalled
       # SDKs this job never uses give back about 25 GB more.
       - name: Free disk space
+        if: env.CODE == 'true'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,26 +113,34 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          # An entry is immutable: one saved by a run that built only a part would stay that small.
+          save-if: ${{ github.ref == 'refs/heads/master' && env.CODE == 'true' }}
       # kTLS tests skip themselves without the `tls` module; with it they run.
-      - run: sudo modprobe tls
+      - if: env.CODE == 'true'
+        run: sudo modprobe tls
       # The tree builds with the lock it carries; nothing later may update it either.
-      - run: python3 tests/run.py -- cargo build --locked --workspace --all-targets
+      - if: env.CODE == 'true'
+        run: python3 tests/run.py -- cargo build --locked --workspace --all-targets
       # OURS_EXPECT turns the skip of a listed capability into a failure.
-      - run: python3 tests/run.py -- cargo test --workspace
+      - if: env.CODE == 'true'
+        run: python3 tests/run.py -- cargo test --workspace
         env:
           OURS_EXPECT: ktls,zerocopy
       # Heap allocations of fixed scenarios against app/allocs/allocs.toml. Built alone, not with
       # the workspace: unified features could take other code paths.
-      - run: python3 tests/run.py -- cargo run -p ours-allocs
+      - if: env.CODE == 'true'
+        run: python3 tests/run.py -- cargo run -p ours-allocs
       # kTLS is unstable and out of the default build; its tests run apart so it does not rot.
-      - run: python3 tests/run.py -- cargo test -p ours-mod-tls -p ours-tls13 -p ours-relay -p ours-mod-vless -p ours-mod-http --features unstable-ktls
+      - if: env.CODE == 'true'
+        run: python3 tests/run.py -- cargo test -p ours-mod-tls -p ours-tls13 -p ours-relay -p ours-mod-vless -p ours-mod-http --features unstable-ktls
         env:
           OURS_EXPECT: ktls,zerocopy
       # Reads the kernel's global TLS counters, so it runs alone.
-      - run: python3 tests/run.py -- cargo test -p ours-mod-http --features unstable-ktls --test integration -- --ignored --exact inbound::the_inbound_honors_kernel_tls_options
+      - if: env.CODE == 'true'
+        run: python3 tests/run.py -- cargo test -p ours-mod-http --features unstable-ktls --test integration -- --ignored --exact inbound::the_inbound_honors_kernel_tls_options
       # kTLS takes new keys only from Linux 6.14; an older runner kernel skips it and says so.
-      - run: |
+      - if: env.CODE == 'true'
+        run: |
           if [ "$(printf '6.14\n%s\n' "$(uname -r)" | sort -V | head -n 1)" = 6.14 ]; then
             python3 tests/run.py -- cargo test -p ours-mod-vless --features unstable-ktls --test vless -- --ignored --exact server_ktls_key_update_under_load
           else
@@ -113,24 +148,39 @@ jobs:
           fi
         env:
           OURS_EXPECT: ktls
-      - run: python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
-      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+      - if: env.CODE == 'true'
+        run: python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
+      - if: env.CODE == 'true'
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-hack
-      - run: python3 tests/run.py -- python3 tests/features.py --crates
+      - if: env.CODE == 'true'
+        run: python3 tests/run.py -- python3 tests/features.py --crates
+      # The part of `cargo test --workspace` that reads the texts and the dashboard's files.
+      - if: env.CODE != 'true' && env.DOCS == 'true'
+        run: 'python3 tests/run.py -- cargo test -p ours --test integration docs::'
+      - if: env.CODE != 'true' && env.DASHBOARD == 'true'
+        run: python3 tests/run.py -- cargo test -p ours-ui
       # app/ui/assets is the build of app/ui/web, kept in the tree so cargo needs no Node.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - if: env.DASHBOARD == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - run: npm ci && npm run build && git diff --exit-code -- ../assets
+      - if: env.DASHBOARD == 'true'
+        run: npm ci && npm run build && git diff --exit-code -- ../assets
         working-directory: app/ui/web
-      - run: python3 tests/run.py -- cargo build -p ours
-      - run: python3 tests/run.py -- python3 tests/dashboard/test_admin.py
-      - run: python3 tests/run.py -- python3 tests/dashboard/test_demo.py
+      - if: env.DASHBOARD == 'true'
+        run: python3 tests/run.py -- cargo build -p ours
+      - if: env.DASHBOARD == 'true'
+        run: python3 tests/run.py -- python3 tests/dashboard/test_admin.py
+      - if: env.DASHBOARD == 'true'
+        run: python3 tests/run.py -- python3 tests/dashboard/test_demo.py
       # Every browser scenario, in the Chromium of the runner image. Its sandbox needs a user
       # namespace, which Ubuntu's AppArmor keeps from an unprivileged process.
-      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: python3 tests/run.py -- python3 tests/dashboard/test_browser.py
+      - if: env.DASHBOARD == 'true'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: env.DASHBOARD == 'true'
+        run: python3 tests/run.py -- python3 tests/dashboard/test_browser.py
       - name: Keep the logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -140,6 +190,8 @@ jobs:
 
   musl:
     name: static musl binary
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -167,7 +219,8 @@ jobs:
   # push, where a red job would fail the whole run, which release.yml and the fuzz job wait to pass.
   size:
     name: binary size
-    if: github.event_name != 'push'
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -207,7 +260,8 @@ jobs:
   # request.
   features:
     name: feature sets of the binary
-    if: github.event_name != 'pull_request'
+    needs: changes
+    if: github.event_name != 'pull_request' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -225,6 +279,8 @@ jobs:
   # namespace.
   system:
     name: system checks (netns)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -253,6 +309,8 @@ jobs:
   # pinned toolchain, `check` keeps it and this job builds nothing; deny.yml checks the newest stable.
   msrv:
     name: oldest supported Rust
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -278,6 +336,8 @@ jobs:
   # under qemu, the tests stay on x86_64.
   aarch64:
     name: aarch64 cross build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -303,6 +363,8 @@ jobs:
   # the group's delay rankings race emulated probes.
   big-endian:
     name: big-endian tests (powerpc)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -340,6 +402,8 @@ jobs:
   # when it changes the lock, so that news about a dependency does not fail an unrelated change.
   deps:
     name: dependencies (cargo deny)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -373,13 +437,10 @@ jobs:
   # matter (past failures and the campaigns' minimized corpora) and keeps the targets building.
   fuzz:
     name: fuzzing (replay)
-    if: github.ref_type != 'tag'
+    needs: changes
+    if: github.ref_type != 'tag' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    permissions:
-      contents: read
-      # The base of a master push is the commit of master's last passed run.
-      actions: read
     env:
       # A fixed nightly, so the cached sanitized dependencies stay valid between runs.
       FUZZ_TOOLCHAIN: nightly-2026-11-02
@@ -388,33 +449,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Only the fuzz crates whose code or dependencies the change touches; a manual run, a new
-      # branch or a base that is gone takes them all. A push to master counts from the last run
-      # that passed, not from the previous push: a newer push cancels the run of an older one.
+      # Only the fuzz crates whose code or dependencies the change touches; all without a base.
       - name: Pick the fuzz crates the change reaches
         id: pick
         env:
-          EVENT: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          BEFORE: ${{ github.event.before }}
-          REF: ${{ github.ref }}
-          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ needs.changes.outputs.base }}
         run: |
-          case "$EVENT" in
-            pull_request) base="origin/$BASE_REF" ;;
-            push) base="$BEFORE" ;;
-            *) base="" ;;
-          esac
-          if [ "$EVENT" = push ] && [ "$REF" = refs/heads/master ]; then
-            base=$(gh run list --workflow ci.yml --branch master --event push --status success --limit 1 \
-              --json headSha --jq '.[0].headSha // empty') || base=""
-          fi
           python3 tests/fuzz_affected.py > "$RUNNER_TEMP/fuzz-all"
-          if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
-            python3 tests/fuzz_affected.py "$base" > "$RUNNER_TEMP/fuzz-crates"
-          else
-            cp "$RUNNER_TEMP/fuzz-all" "$RUNNER_TEMP/fuzz-crates"
-          fi
+          python3 tests/fuzz_affected.py ${BASE:+"$BASE"} > "$RUNNER_TEMP/fuzz-crates"
           echo "$(wc -l < "$RUNNER_TEMP/fuzz-crates") of $(wc -l < "$RUNNER_TEMP/fuzz-all") fuzz crates:"
           cat "$RUNNER_TEMP/fuzz-crates"
           [ -s "$RUNNER_TEMP/fuzz-crates" ] && echo "any=true" >> "$GITHUB_OUTPUT" || echo "any=false" >> "$GITHUB_OUTPUT"
@@ -564,38 +606,13 @@ jobs:
           python3 protocols_singbox.py --ours "$ours" --sing-box "$RUNNER_TEMP/bin/sing-box"
           python3 vless_xray_mux.py --ours "$ours" --xray "$RUNNER_TEMP/bin/xray"
 
-  # A skipped job counts as passed for branch protection, but a skipped matrix is not expanded:
-  # a required check named `e2e (ours)` would stay pending, so `e2e ok` is the one to require.
-  changes:
-    name: e2e needed
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      e2e: ${{ steps.pick.outputs.e2e }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Pick whether the change can reach e2e
-        id: pick
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'e2e') }}
-        run: |
-          if [ "$EVENT" = pull_request ] && [ "$LABELED" != true ]; then
-            echo "e2e=$(python3 tests/e2e_affected.py "origin/$BASE_REF")" >> "$GITHUB_OUTPUT"
-          else
-            echo "e2e=true" >> "$GITHUB_OUTPUT"
-          fi
-          cat "$GITHUB_OUTPUT"
-
   e2e:
     needs: changes
-    if: needs.changes.outputs.e2e == 'true'
+    if: needs.changes.outputs.e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'e2e')
     uses: ./.github/workflows/e2e.yml
 
+  # The one to require: a skipped matrix is not expanded, so `e2e (ours)` would stay pending. It
+  # also fails with `changes`, whose failure skips every other job, and a skipped one passes.
   e2e-ok:
     name: e2e ok
     needs: [changes, e2e]
@@ -607,5 +624,5 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           E2E: ${{ needs.e2e.result }}
         run: |
-          echo "e2e needed: $CHANGES, e2e: $E2E"
+          echo "changes: $CHANGES, e2e: $E2E"
           [ "$CHANGES" = success ] && { [ "$E2E" = success ] || [ "$E2E" = skipped ]; }

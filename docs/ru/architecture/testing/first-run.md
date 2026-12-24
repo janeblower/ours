@@ -90,6 +90,6 @@ python3 tests/run.py -- python3 tests/dashboard/test_demo.py
 ## CI
 
 `.github/workflows/ci.yml` запускается на push в `master`, на теги и на pull request'ы: обязательный
-набор, rustfmt, тесты дашборда, сборка musl, кросс-сборки, cargo-deny, повтор fuzz-целей и E2E. В pull
-request'е E2E идёт, только если `tests/e2e_affected.py` решил, что изменение доходит до бинаря, или если
-у него есть метка `e2e`. Подробно — в [Проверках](../testing.md#ci).
+набор, rustfmt, тесты дашборда, сборка musl, кросс-сборки, cargo-deny, повтор fuzz-целей и E2E. Для
+изменения идёт только то, до чего оно доходит по `tests/affected.py`: текст или JS и CSS дашборда не
+запускают всё. Метка `e2e` на pull request'е добавляет E2E. Подробно — в [Проверках](../testing.md#ci).
