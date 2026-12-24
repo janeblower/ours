@@ -5,6 +5,10 @@
   </picture>
 </h1>
 
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18668/badge)](https://www.bestpractices.dev/projects/18668)
+[![OpenSSF Baseline](https://www.bestpractices.dev/projects/18668/baseline)](https://www.bestpractices.dev/projects/18668)
+[![Покрытие строк](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjaneblower%2Fours%2Fbadges%2Fcoverage.json)](https://github.com/janeblower/ours/actions/workflows/coverage.yml)
+
 [English version](README.md)
 
 **Прокси-ядро для Linux, которое меняешь на ходу.** Один статический бинарник на Rust. Совместим по проводу с sing-box и Xray.

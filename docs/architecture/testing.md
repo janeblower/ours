@@ -95,6 +95,11 @@ failed target with the input it kept, in the log and in the run's summary (`test
 (`FUZZ_TOOLCHAIN`) so that the cache of sanitized third-party dependencies, saved once per `Cargo.lock` by a
 `master` run that built every fuzz crate, stays valid.
 
+`.github/workflows/coverage.yml` measures the line coverage of `cargo test --workspace` with `cargo llvm-cov`
+on a push to `master` that changes the code, and by hand. The percentage goes to `coverage.json` in the
+`badges` branch, from which the README badge is drawn. Fuzzing, the netns and the end-to-end scenarios are not
+counted, and no threshold is enforced.
+
 `binary size` (`tests/size.py`) runs on pull requests and by hand. It builds the full and the router profile
 and fails when one is larger than `tests/size.toml` by more than 3 % (full) or 2 % (router), 16 KiB at least;
 a shrink is only reported. The check is not required and does not block a merge: explain the growth in the

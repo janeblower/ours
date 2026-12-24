@@ -92,6 +92,12 @@ def shard(targets, index, count):
     return [" ".join(line) for line in lines.values()]
 
 
+def show(lines):
+    """A line each, and none for no lines: CI takes any output for a crate."""
+    for line in lines:
+        print(line)
+
+
 def main():
     root = PurePosixPath(git("rev-parse", "--show-toplevel").strip())
     fuzzers, targets = {}, {}
@@ -102,13 +108,13 @@ def main():
         fuzzers[fuzz] = path_deps(manifest, parsed.get("dependencies", {}))
         targets[fuzz] = [target["name"] for target in parsed.get("bin", [])]
     if len(sys.argv) < 2:
-        print("\n".join(sorted(fuzzers)))
+        show(sorted(fuzzers))
         return
     if sys.argv[1] == "--shard":
-        print("\n".join(shard(targets, *map(int, sys.argv[2].split("/")))))
+        show(shard(targets, *map(int, sys.argv[2].split("/"))))
         return
     changed = git("-C", str(root), "diff", "--name-only", f"{sys.argv[1]}...HEAD").split()
-    print("\n".join(affected(changed, fuzzers, workspace_graph(root))))
+    show(affected(changed, fuzzers, workspace_graph(root)))
 
 
 if __name__ == "__main__":

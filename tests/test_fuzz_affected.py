@@ -1,5 +1,7 @@
 """Which fuzz crates tests/fuzz_affected.py picks for a change, and that they build what ships."""
 from pathlib import Path
+import subprocess
+import sys
 import tomllib
 import unittest
 
@@ -25,6 +27,12 @@ class Affected(unittest.TestCase):
         self.assertEqual(self.pick("Cargo.lock"), ["libs/h2/fuzz", "libs/wire/fuzz"])
         self.assertEqual(self.pick(".cargo/config.toml"), ["libs/h2/fuzz", "libs/wire/fuzz"])
         self.assertEqual(self.pick("tests/fuzz_run.sh"), ["libs/h2/fuzz", "libs/wire/fuzz"])
+
+    def test_no_crate_prints_no_line(self):
+        script = Path(__file__).resolve().parent / "fuzz_affected.py"
+        run = subprocess.run([sys.executable, str(script), "HEAD"], cwd=script.parent,
+                             check=True, capture_output=True, text=True)
+        self.assertEqual(run.stdout, "")
 
 
 class Shards(unittest.TestCase):
