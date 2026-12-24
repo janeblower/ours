@@ -5,6 +5,10 @@
   </picture>
 </h1>
 
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18668/badge)](https://www.bestpractices.dev/projects/18668)
+[![OpenSSF Baseline](https://www.bestpractices.dev/projects/18668/baseline)](https://www.bestpractices.dev/projects/18668)
+[![Line coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjaneblower%2Fours%2Fbadges%2Fcoverage.json)](https://github.com/janeblower/ours/actions/workflows/coverage.yml)
+
 [Русская версия](README.ru.md)
 
 **A Linux proxy kernel you change while it runs.** One static Rust binary. Wire-compatible with sing-box and Xray.
