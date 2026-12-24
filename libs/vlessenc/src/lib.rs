@@ -826,7 +826,8 @@ mod tests {
             }
         }
 
-        let (client_io, server_io) = tokio::io::duplex(4096);
+        // Both sides write their padded hello before they read: it has to fit in the pipe.
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
         let (client_result, server_result) =
             tokio::join!(client.connect(client_io), server.accept(server_io));
         let mut client_io = client_result.unwrap();
