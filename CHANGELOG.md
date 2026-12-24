@@ -19,6 +19,11 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
+### Fixed
+
+- Dashboard: long addresses and domains no longer push the tables of the Adblock pages out of
+  their cards, and the blocks of the Adblock pages have space between them again.
+
 ## [0.2.1] - 2026-12-23
 
 ### Added

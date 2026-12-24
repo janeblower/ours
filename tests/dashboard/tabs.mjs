@@ -37,6 +37,17 @@ await check('all links of the inbound are shown','$("client-result").textContent
 await capture('clients');
 await evaluate('document.querySelector("[data-tab=adblock]").click()');await until('$("adblock")&&!$("adblock").hidden&&$("adblock").textContent.includes("DNS-запросов")');
 await check('the Adblock tab opens on its summary','$("adblock").textContent.includes("Заблокировано")');
+await send('Emulation.setDeviceMetricsOverride',{width:1200,height:1300,deviceScaleFactor:1,mobile:false});
+await evaluate(`{const real=window.fetch;window.fetch=async(url,...rest)=>{const r=await real(url,...rest);if(!String(url).includes('adblock/stats'))return r;
+const d='a-long-name.'.repeat(6)+'example';return Response.json({...await r.json(),top_blocked:[[d,2]],top_queried:[[d,38]],top_clients:[['fd00:1111:2222:3333:4444:5555:6666:7777',1232,190]]});};}
+document.querySelector('#ab-period button').click()`);
+await until('$("ab-panel").textContent.includes("fd00:1111")');
+await check('long names stay inside the cards of the summary','(t=>t.length>=4&&t.every(e=>e.getBoundingClientRect().right<=e.parentElement.getBoundingClientRect().right)||t.map(e=>[e.offsetWidth,e.parentElement.offsetWidth]))([...document.querySelectorAll("#ab-panel .card>table")])');
+await check('the blocks of the summary are 16px apart','(g=>g.length===3&&g.every(v=>Math.round(v)===16)||g)([...$("ab-panel").children].slice(1).map(e=>e.getBoundingClientRect().top-e.previousElementSibling.getBoundingClientRect().bottom))');
+await capture('adblock-summary');
+await evaluate('$("ab-tab-clients").click()');await until('$("ab-panel").textContent.includes("Активные клиенты")');
+await check('long names stay inside the cards of the clients','(t=>t.length>=1&&t.every(e=>e.getBoundingClientRect().right<=e.parentElement.getBoundingClientRect().right)||t.map(e=>[e.offsetWidth,e.parentElement.offsetWidth]))([...document.querySelectorAll("#ab-panel .card>table")])');
+await capture('adblock-clients');
 await evaluate('[...$("adblock").querySelectorAll("button")].find(b=>b.textContent==="Списки и правила").click()');await until('$("adblock").textContent.includes("ads.example")');
 await check('its own rules are listed','$("adblock").textContent.includes("||ads.example^")||$("adblock").textContent.slice(0,300)');
 await capture('adblock');
