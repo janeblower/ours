@@ -80,9 +80,9 @@ function Stats() {
         <div class="pad"><Chart series={s().series} /></div>
       </div>
       <div class="grid3">
-        <div class="card"><header><h3>{T('Чаще блокируются')}</h3></header><Table label={T('Чаще блокируются')} rows={s().top_blocked} empty={T('Блокировок не было.')}>{([d, n]) => <tr><td class="mono ell">{d}</td><td class="r">{num(n)}</td></tr>}</Table></div>
-        <div class="card"><header><h3>{T('Чаще запрашиваются')}</h3></header><Table label={T('Чаще запрашиваются')} rows={s().top_queried} empty={T('Запросов не было.')}>{([d, n]) => <tr><td class="mono ell">{d}</td><td class="r">{num(n)}</td></tr>}</Table></div>
-        <div class="card"><header><h3>{T('Клиенты · доля блокировок')}</h3></header><Table label={T('Клиенты · доля блокировок')} rows={s().top_clients} empty={T('Клиентов не было.')}>{([c, n, b]) => <tr><td class="ell">{c}</td><td class="r">{num(n)}</td><td><Bar part={b} whole={n} /></td></tr>}</Table></div>
+        <div class="card"><header><h3>{T('Чаще блокируются')}</h3></header><Table label={T('Чаще блокируются')} rows={s().top_blocked} empty={T('Блокировок не было.')}>{([d, n]) => <tr><td class="mono ell" title={d}>{d}</td><td class="r">{num(n)}</td></tr>}</Table></div>
+        <div class="card"><header><h3>{T('Чаще запрашиваются')}</h3></header><Table label={T('Чаще запрашиваются')} rows={s().top_queried} empty={T('Запросов не было.')}>{([d, n]) => <tr><td class="mono ell" title={d}>{d}</td><td class="r">{num(n)}</td></tr>}</Table></div>
+        <div class="card"><header><h3>{T('Клиенты · доля блокировок')}</h3></header><Table label={T('Клиенты · доля блокировок')} rows={s().top_clients} empty={T('Клиентов не было.')}>{([c, n, b]) => <tr><td class="ell" title={c}>{c}</td><td class="r">{num(n)}</td><td><Bar part={b} whole={n} /></td></tr>}</Table></div>
       </div>
       <div class="grid2 even">
         <div class="card"><header><h3>{T('Срабатывания по спискам')}</h3></header>
@@ -215,7 +215,7 @@ function Clients() {
       </div>
       <div class="card">
         <header><h3>{T('Активные клиенты ·')} {name()}</h3></header>
-        <Table label={T('Клиенты')} rows={stats().top_clients} empty={T('Запросов не было.')}>{([c, n, b]) => <tr><td>{c}</td><td class="r">{num(n)}</td><td class="r bad">{num(b)}</td><td><Bar part={b} whole={n} /></td></tr>}</Table>
+        <Table label={T('Клиенты')} rows={stats().top_clients} empty={T('Запросов не было.')}>{([c, n, b]) => <tr><td class="ell" title={c}>{c}</td><td class="r">{num(n)}</td><td class="r bad">{num(b)}</td><td><Bar part={b} whole={n} /></td></tr>}</Table>
       </div>
     </div>
   );
@@ -293,7 +293,7 @@ export function Adblock() {
           <div class="subtabs" role="tablist" aria-label="Adblock" onKeyDown={subKeys}>
             <For each={VIEWS}>{([key, name]) => <button type="button" role="tab" id={'ab-tab-' + key} data-ab={key} aria-controls="ab-panel" aria-selected={String(sub() === key)} tabindex={sub() === key ? 0 : -1} onClick={() => setSub(key)}>{name}</button>}</For>
           </div>
-          <div id="ab-panel" role="tabpanel" aria-labelledby={'ab-tab-' + sub()}>
+          <div id="ab-panel" class="stack" role="tabpanel" aria-labelledby={'ab-tab-' + sub()}>
             <Show when={stats() && log()}>
               {sub() === 'stats' ? <Stats /> : sub() === 'log' ? <Log /> : sub() === 'lists' ? <Lists /> : sub() === 'clients' ? <Clients /> : <Settings />}
             </Show>

@@ -210,8 +210,9 @@ th[aria-sort=ascending] .sort::after{content:" ▲"}th[aria-sort=descending] .so
 .subtabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--flow)}
 .ab-chart{display:block;width:100%;height:120px}.ab-chart .all{fill:var(--flow);opacity:.3}.ab-chart .blk{fill:var(--bad);opacity:.8}
 .legend-keys{font-size:12px;color:var(--muted)}.key.all{color:var(--flow)}.key.blk{color:var(--bad);margin-left:8px}
-.meter{display:inline-block;width:70px;height:6px;border-radius:3px;background:var(--sunk);vertical-align:middle;overflow:hidden}
+.meter{display:block;width:48px;height:6px;border-radius:3px;background:var(--rule);overflow:hidden}
 .meter b{display:block;height:100%;background:var(--bad)}
+#ab-panel td.ell{width:100%;max-width:0}#ab-panel td.ell~td{padding-left:0}
 .ab-rules{background:var(--sunk);border:1px solid var(--rule);border-radius:6px;padding:10px 12px;margin:0 0 10px;overflow:auto;max-height:320px;font:12.5px/1.6 var(--mono)}
 tr.off td:not(:first-child){opacity:.55}
 .switch{appearance:none;width:30px;height:18px;min-height:0;padding:0;border-radius:9px;background:var(--rule);border:0;position:relative;cursor:pointer;vertical-align:middle}
