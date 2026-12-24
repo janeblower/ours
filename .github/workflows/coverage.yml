@@ -9,6 +9,8 @@ on:
     branches: [master]
     paths:
       - app/**
+      - '!app/ui/web/**'
+      - '!app/ui/assets/**'
       - crates/**
       - libs/**
       - modules/**

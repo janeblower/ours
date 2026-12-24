@@ -90,6 +90,6 @@ python3 tests/run.py -- python3 tests/dashboard/test_demo.py
 ## CI
 
 `.github/workflows/ci.yml` runs on pushes to `master`, on tags and on pull requests: the mandatory set,
-rustfmt, the dashboard tests, the musl build, cross builds, cargo-deny, a fuzz replay and E2E. A pull
-request runs E2E only when `tests/e2e_affected.py` says the change reaches the binary, or when it has the
-`e2e` label. Details are in [Checks](../testing.md#ci).
+rustfmt, the dashboard tests, the musl build, cross builds, cargo-deny, a fuzz replay and E2E. A change
+runs only what `tests/affected.py` says it reaches: a text or the dashboard's JS and CSS do not run it all.
+The `e2e` label on a pull request adds E2E. Details are in [Checks](../testing.md#ci).

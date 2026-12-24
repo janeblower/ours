@@ -1,7 +1,7 @@
 # The documentation site on GitHub Pages (VitePress, docs/.vitepress): docs/ in English at the
 # root, docs/ru/ under ru/, and the installer at /install.sh. build.toml is here because the
 # Build your own page shows it. A pull request gets the same build and checks as a deploy,
-# without the deploy; CI skips changes that touch only the site.
+# without the deploy; ci.yml runs only its quick checks for a change of the site alone.
 
 name: Pages
 
