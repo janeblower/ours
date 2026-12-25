@@ -58,6 +58,51 @@ route:
 def port():
     return free_port()
 
+SCHEMA = json.loads((Path(__file__).resolve().parents[2] / 'docs/usage/admin-api.json').read_text())
+KINDS = {'object': dict, 'array': list, 'string': str, 'integer': int, 'boolean': bool, 'null': type(None)}
+
+def resolved(part):
+    while '$ref' in part:
+        target = SCHEMA
+        for key in part['$ref'].split('/')[1:]: target = target[key]
+        part = target
+    return part
+
+def mismatches(value, part, where):
+    """Where `value` is not what the schema `part` says. A field it does not name is a mismatch too:
+    a client learns of fields from the description."""
+    part = resolved(part)
+    if 'oneOf' in part:
+        tried = [mismatches(value, one, where) for one in part['oneOf']]
+        return [] if [] in tried else min(tried, key=len)
+    kinds = part.get('type', [])
+    kinds = [kinds] if isinstance(kinds, str) else kinds
+    if kinds and not any(isinstance(value, KINDS[k]) and (k != 'integer' or not isinstance(value, bool)) for k in kinds):
+        return [f'{where}: {json.dumps(value)[:80]} is not {kinds}']
+    if 'const' in part and value != part['const'] or 'enum' in part and value not in part['enum']:
+        return [f'{where}: {json.dumps(value)[:80]} is not listed']
+    if isinstance(value, list):
+        return [m for i, item in enumerate(value) for m in mismatches(item, part.get('items', {}), f'{where}[{i}]')]
+    if not isinstance(value, dict): return []
+    named, more = part.get('properties', {}), part.get('additionalProperties')
+    found = [f'{where}: no `{key}`' for key in part.get('required', []) if key not in value]
+    for key, item in value.items():
+        if key in named: found += mismatches(item, named[key], f'{where}.{key}')
+        elif isinstance(more, dict): found += mismatches(item, more, f'{where}.{key}')
+        elif named and more is not True: found.append(f'{where}: `{key}` is not described')
+    return found
+
+def undescribed(method, endpoint, status, data):
+    """How an answer differs from the description of its request in admin-api.json."""
+    path = '/' + endpoint.split('?')[0]
+    candidates = [path, path.rpartition('/')[0] + '/{action}', '/{module}/{path}']
+    ops = next((SCHEMA['paths'][c] for c in candidates if method.lower() in SCHEMA['paths'].get(c, {})), None)
+    if ops is None: return [] if status == 404 else [f'{method} {path} is not described']
+    # Any request may be refused, whether its own answers say so or not.
+    refusal = {'$ref': '#/components/responses/' + ('SignIn' if status == 401 else 'Error')}
+    answer = resolved(ops[method.lower()]['responses'].get(str(status), refusal))
+    return mismatches(data, answer.get('content', {}).get('application/json', {}).get('schema', {}), f'{method} {path} {status}')
+
 class Fixture(unittest.TestCase):
     # What `config` is called with besides the proxy port.
     config_args = {}
@@ -126,6 +171,7 @@ class Fixture(unittest.TestCase):
         body = None if payload is None else json.dumps(payload)
         client.request('GET' if payload is None else 'POST', prefix+endpoint, body=body, headers=h)
         response = client.getresponse(); status = response.status; data = json.loads(response.read()); client.close()
+        if prefix == '/api/v1/': self.assertEqual(undescribed('GET' if payload is None else 'POST', endpoint, status, data), [], 'the answer is not as docs/usage/admin-api.json has it')
         return status, data
 
     def state(self):
@@ -162,31 +208,13 @@ class Dashboard(Fixture):
         status, r = self.call('state', prefix='/api/'); self.assertEqual(status, 404, r); self.assertIn('/api/v1/', r['error'])
 
     def test_00b_answers_follow_the_published_schema(self):
-        schema = json.loads((Path(__file__).resolve().parents[2] / 'docs/usage/admin-api.json').read_text())
-        def check(value, part, where):
-            while '$ref' in part:
-                target = schema
-                for key in part['$ref'].split('/')[1:]: target = target[key]
-                part = target
-            kind = part.get('type')
-            if kind == 'array':
-                self.assertIsInstance(value, list, where)
-                for i, item in enumerate(value): check(item, part.get('items', {}), f'{where}[{i}]')
-            elif kind == 'object':
-                self.assertIsInstance(value, dict, where)
-                missing = set(part.get('required', [])) - set(value)
-                self.assertFalse(missing, f'{where}: missing {missing}')
-                for key, sub in part.get('properties', {}).items():
-                    if key in value: check(value[key], sub, f'{where}.{key}')
-            if 'const' in part: self.assertEqual(value, part['const'], where)
-            if 'enum' in part: self.assertIn(value, part['enum'], where)
+        schema = SCHEMA
         json_answers = lambda ops: 'application/json' in ops['get']['responses']['200'].get('content', {})
-        resources = [path[1:] for path, ops in schema['paths'].items() if 'get' in ops and '{' not in path and json_answers(ops)]
+        resources = [path[1:] for path, ops in schema['paths'].items() if 'get' in ops and '{' not in path and not path.startswith('/adblock/') and json_answers(ops)]
         self.assertEqual(sorted(resources), sorted(['status', 'config', 'connections', 'groups', 'outbounds', 'events', 'subscriptions', 'clients', 'disk', 'traffic']))
         with self.socks():
             for resource in resources:
                 status, data = self.call(resource); self.assertEqual(status, 200, (resource, data))
-                check(data, schema['paths']['/'+resource]['get']['responses']['200']['content']['application/json']['schema'], resource)
 
     def test_01_auth_host_origin_and_static_csp(self):
         self.assertEqual(self.call(auth=False)[0], 401)
