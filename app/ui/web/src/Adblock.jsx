@@ -305,7 +305,7 @@ const PROBLEMS = { syntax: T('не правило'), modifier: T('модифик
 // A list from a file is not quoted, so an unknown modifier of it has no name.
 const problem = w => w.problem === 'modifier' && !w.what ? T('модификатор не для DNS') : (PROBLEMS[w.problem] || PROBLEMS.syntax).replace('{}', w.what || '');
 const skipText = w => T`строка ${num(w.line)}: ` + problem(w);
-const fault = e => /unexpected status: (\d+)/.test(e) ? T`сервер ответил ${/status: (\d+)/.exec(e)[1]}` : /timed out/.test(e) ? T('сервер не ответил') : e;
+const fault = e => /unexpected status: (\d+)/.test(e) ? T`сервер ответил ${/status: (\d+)/.exec(e)[1]}` : /timed out/.test(e) ? T('сервер не ответил') : /refused/.test(e) ? T('в соединении отказано') : e;
 const sectionOf = l => ['adblock', l.kind === 'allow' ? 'allow_lists' : 'lists'];
 
 function ListState(props) {
