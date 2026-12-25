@@ -82,6 +82,15 @@ pub struct WireGuardPeer {
     /// Seconds; AmneziaWG takes a range `N-M` too.
     pub persistent_keepalive_interval: Range,
     pub reserved: ByteSlice,
+    /// `false` keeps the peer and its addresses and refuses its handshakes; `# Enabled = false`
+    /// in a configuration file.
+    pub enabled: Option<bool>,
+}
+
+impl WireGuardPeer {
+    pub fn enabled(&self) -> bool {
+        self.enabled != Some(false)
+    }
 }
 
 /// A number, as a number or a string `N`, or a range of them, `N-M`.

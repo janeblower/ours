@@ -4,7 +4,8 @@
 //!
 //! Keys are matched as `wg` matches them, ignoring case, and also ignoring `_` so that the
 //! UAPI spelling of AmneziaWG 3.x keys (`header_protection_key`) reads as `HeaderProtectionKey`.
-//! A peer's name is the comment `# Name = <name>` inside its section, as wg-easy writes it.
+//! A peer's name is the comment `# Name = <name>` inside its section, as wg-easy writes it; a
+//! disabled one has `# Enabled = false` there.
 
 use ours_codec::Cx;
 use ours_codec::types::{Listable, Prefix, Prefixable};
@@ -25,6 +26,7 @@ struct Entry {
 struct Section {
     line: usize,
     name: String,
+    disabled: bool,
     entries: Vec<Entry>,
 }
 
@@ -35,13 +37,23 @@ fn normalize(key: &str) -> String {
         .collect()
 }
 
-/// The `# Name = <name>` comment, if the line is one.
-fn name_comment(line: &str) -> Option<&str> {
+/// The value of the comment `# <key> = <value>`, if the line is one.
+fn comment<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let rest = line.trim_start().strip_prefix('#')?;
-    let (key, value) = rest.split_once('=')?;
-    key.trim()
-        .eq_ignore_ascii_case("name")
+    let (written, value) = rest.split_once('=')?;
+    written
+        .trim()
+        .eq_ignore_ascii_case(key)
         .then(|| value.trim())
+}
+
+/// The value of `# Enabled = `, if the line is that comment and says a boolean.
+fn enabled_comment(line: &str) -> Option<bool> {
+    match comment(line, "enabled")?.to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
 }
 
 /// The sections of `text`: the interface, then the peers. Errors are `(line, message)`.
@@ -51,13 +63,15 @@ fn sections(text: &str) -> Result<(Section, Vec<Section>), (usize, String)> {
     let mut current: Option<bool> = None;
     for (index, raw) in text.lines().enumerate() {
         let line = index + 1;
-        if let Some(name) = name_comment(raw) {
-            if current == Some(true)
-                && let Some(peer) = peers.last_mut()
-            {
+        if current == Some(true)
+            && let Some(peer) = peers.last_mut()
+        {
+            if let Some(name) = comment(raw, "name") {
                 peer.name = name.to_string();
             }
-            continue;
+            if let Some(enabled) = enabled_comment(raw) {
+                peer.disabled = !enabled;
+            }
         }
         let content = raw.split('#').next().unwrap_or_default().trim();
         if content.is_empty() {
@@ -299,6 +313,7 @@ fn peer(
 ) -> Result<WireGuardPeer, (usize, String)> {
     let mut peer = WireGuardPeer {
         name: section.name.clone(),
+        enabled: section.disabled.then_some(false),
         ..WireGuardPeer::default()
     };
     let mut allowed = Vec::new();
@@ -374,7 +389,13 @@ pub fn load(options: &mut WireGuardEndpointOptions) -> Result<(), String> {
     let path = options.config_file.clone();
     let text = std::fs::read_to_string(&path)
         .map_err(|error| format!("config_file: read {path}: {error}"))?;
-    let file = parse(&path, &text)?;
+    take(options, &text)
+}
+
+/// Takes what `text`, the `config_file` of `options`, can say.
+pub fn take(options: &mut WireGuardEndpointOptions, text: &str) -> Result<(), String> {
+    let path = options.config_file.clone();
+    let file = parse(&path, text)?;
     let ignored = [
         ("private_key", !options.private_key.is_empty()),
         ("listen_port", options.listen_port != 0),
@@ -459,6 +480,9 @@ pub fn peer_section(peer: &WireGuardPeer) -> String {
     if !peer.name.is_empty() {
         text.push_str(&format!("# Name = {}\n", peer.name));
     }
+    if !peer.enabled() {
+        text.push_str("# Enabled = false\n");
+    }
     text.push_str(&format!("PublicKey = {}\n", peer.public_key));
     if !peer.pre_shared_key.is_empty() {
         text.push_str(&format!("PresharedKey = {}\n", peer.pre_shared_key));
@@ -509,9 +533,12 @@ pub fn append_peer(text: &str, peer: &WireGuardPeer) -> String {
     out
 }
 
-/// `text` without the `[Peer]` section of `public_key`. The comments right above the next
-/// section are that section's and stay.
-pub fn remove_peer(path: &str, text: &str, public_key: &str) -> Result<String, String> {
+/// The interface and the peers of `text`, and which of them has `public_key`.
+fn find(
+    path: &str,
+    text: &str,
+    public_key: &str,
+) -> Result<(Section, Vec<Section>, usize), String> {
     let (interface, peers) =
         sections(text).map_err(|(line, message)| format!("{path}:{line}: {message}"))?;
     let index = peers
@@ -525,8 +552,72 @@ pub fn remove_peer(path: &str, text: &str, public_key: &str) -> Result<String, S
                 .is_some_and(|entry| entry.value == public_key)
         })
         .ok_or_else(|| format!("{path}: no peer with public key {public_key}"))?;
+    Ok((interface, peers, index))
+}
+
+/// `text` with the keys of the peer `public_key` replaced; its preshared key only if it has one.
+pub fn rekey_peer(
+    path: &str,
+    text: &str,
+    public_key: &str,
+    new: &WireGuardPeer,
+) -> Result<String, String> {
+    let (_, peers, index) = find(path, text, public_key)?;
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
+    for entry in &peers[index].entries {
+        let value = match entry.key.as_str() {
+            "publickey" => &new.public_key,
+            "presharedkey" => &new.pre_shared_key,
+            _ => continue,
+        };
+        let line = &mut lines[entry.line - 1];
+        *line = line.replacen(&entry.value, value, 1);
+    }
+    Ok(lines.concat())
+}
+
+/// `text` with the peer `public_key` enabled, or disabled by the comment `# Enabled = false`.
+pub fn enable_peer(
+    path: &str,
+    text: &str,
+    public_key: &str,
+    enabled: bool,
+) -> Result<String, String> {
+    let (interface, peers, index) = find(path, text, public_key)?;
+    let start = peers[index].line;
+    let end = peers
+        .iter()
+        .chain([&interface])
+        .map(|section| section.line - 1)
+        .filter(|line| *line >= start)
+        .min();
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let end = end.unwrap_or(lines.len());
+    let mut section = lines[start..end].to_vec();
+    section.retain(|line| enabled_comment(line).is_none());
+    if !enabled {
+        let crlf = lines[start - 1].ends_with("\r\n");
+        let comment = if crlf {
+            "# Enabled = false\r\n"
+        } else {
+            "# Enabled = false\n"
+        };
+        section.insert(0, comment);
+    }
+    lines.splice(start..end, section);
+    Ok(lines.concat())
+}
+
+/// `text` without the `[Peer]` section of `public_key`. The comments right above the next
+/// section are that section's and stay.
+pub fn remove_peer(path: &str, text: &str, public_key: &str) -> Result<String, String> {
+    let (interface, peers, index) = find(path, text, public_key)?;
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let is_comment = |line: &str| line.trim().starts_with('#') && name_comment(line).is_none();
+    let is_comment = |line: &str| {
+        line.trim().starts_with('#')
+            && comment(line, "name").is_none()
+            && enabled_comment(line).is_none()
+    };
     let start = peers[index].line - 1;
     // `[Interface]` may stand anywhere, after a peer too.
     let next = peers
@@ -787,5 +878,56 @@ mod tests {
             )
         );
         assert!(remove_peer("x", &original, "missing").is_err());
+    }
+
+    #[test]
+    fn a_peer_is_disabled_and_enabled_again_by_a_comment() {
+        for original in [
+            format!(
+                "[Interface]\nPrivateKey = {KEY}\n\n[Peer]\nPublicKey = {KEY}\n\n# the phone\n[Peer]\n# Name = phone\nPublicKey = {PEER}\nAllowedIPs = 10.8.0.2/32\n"
+            ),
+            format!("[Peer]\nPublicKey = {PEER}\n\n[Interface]\nPrivateKey = {KEY}"),
+        ] {
+            for original in [original.clone(), original.replace('\n', "\r\n")] {
+                let off = enable_peer("x", &original, PEER, false).unwrap();
+                let states = |text: &str| -> Vec<(String, bool)> {
+                    let peers = parse("x", text).unwrap().peers;
+                    peers
+                        .iter()
+                        .map(|peer| (peer.public_key.clone(), peer.enabled()))
+                        .collect()
+                };
+                let expected: Vec<(String, bool)> = states(&original)
+                    .into_iter()
+                    .map(|(key, _)| (key.clone(), key != PEER))
+                    .collect();
+                assert_eq!(states(&off), expected, "{off}");
+                assert_eq!(off.matches("Enabled").count(), 1, "{off}");
+                assert_eq!(enable_peer("x", &off, PEER, false).unwrap(), off);
+                assert_eq!(enable_peer("x", &off, PEER, true).unwrap(), original);
+                assert!(
+                    !remove_peer("x", &off, PEER).unwrap().contains("Enabled"),
+                    "the comment goes with its peer"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_peer_gets_new_keys_in_place() {
+        let original = format!(
+            "[Interface]\nPrivateKey = {KEY}\n\n[Peer]\nPublicKey = {PEER} # mine\nPresharedKey = {PEER}\nAllowedIPs = 10.8.0.2/32\n"
+        );
+        let new = WireGuardPeer {
+            public_key: KEY.into(),
+            pre_shared_key: "next".into(),
+            ..WireGuardPeer::default()
+        };
+        assert_eq!(
+            rekey_peer("x", &original, PEER, &new).unwrap(),
+            format!(
+                "[Interface]\nPrivateKey = {KEY}\n\n[Peer]\nPublicKey = {KEY} # mine\nPresharedKey = next\nAllowedIPs = 10.8.0.2/32\n"
+            )
+        );
     }
 }

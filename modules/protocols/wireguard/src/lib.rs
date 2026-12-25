@@ -409,7 +409,17 @@ pub fn build(
         ));
     }
     let wire: Arc<dyn Wire> = wire.unwrap_or_else(|| Arc::new(Plain));
-    let device = Device::new(private, &peers, wire, negotiation)?.with_timings(awg.timings.clone());
+    // A disabled peer is checked as the others are; the device does not know it.
+    let (served, names): (Vec<PeerConfig>, Vec<_>) = peers
+        .iter()
+        .cloned()
+        .zip(names)
+        .zip(&options.peers)
+        .filter(|(_, options)| options.enabled())
+        .map(|(served, _)| served)
+        .unzip();
+    let device =
+        Device::new(private, &served, wire, negotiation)?.with_timings(awg.timings.clone());
     // The wireguard module takes one keepalive interval, not a range.
     let needs_awg = awg.kernel.is_some()
         || peers.iter().any(|peer| {
@@ -477,7 +487,7 @@ pub fn build(
     } else {
         options.mtu
     };
-    let routes: Vec<(IpAddr, u8)> = peers
+    let routes: Vec<(IpAddr, u8)> = served
         .iter()
         .flat_map(|peer| {
             peer.allowed_ips
@@ -492,7 +502,7 @@ pub fn build(
         private_key: private,
         listen_port: options.listen_port,
         fwmark: socket.routing_mark,
-        peers: peers
+        peers: served
             .iter()
             .map(|peer| ours_net_info::wireguard::Peer {
                 public_key: peer.public,
