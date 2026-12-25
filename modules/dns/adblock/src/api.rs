@@ -10,6 +10,7 @@ use std::time::UNIX_EPOCH;
 use ours_json::{Member, Node, Value};
 
 use crate::engine::Verdict;
+use crate::rules;
 use crate::runtime::{Shared, now};
 use crate::stats::Outcome;
 use crate::syntax::{BlockResponse, Source};
@@ -122,8 +123,11 @@ impl Endpoints {
             let warnings = compiled
                 .map(|compiled| {
                     array(compiled.warnings.iter().map(|warning| {
+                        let (problem, what) = warning.problem();
                         object(vec![
                             ("line", number(u64::from(warning.line))),
+                            ("problem", text(problem)),
+                            ("what", what.map_or(Value::Null, text)),
                             ("text", text(&warning.text)),
                         ])
                     }))
@@ -472,6 +476,16 @@ impl ours_api::admin::Endpoints for Endpoints {
                 let started =
                     shared.update(field_text(body, "name").filter(|name| !name.is_empty()))?;
                 Ok(object(vec![("started", number(started as u64))]))
+            }
+            "rule" => {
+                let line = field_text(body, "text").ok_or("missing string: text")?;
+                let (warning, comment) = rules::examine(line);
+                let (problem, what) = warning.as_ref().map(rules::Warning::problem).unzip();
+                Ok(object(vec![
+                    ("problem", problem.map_or(Value::Null, text)),
+                    ("what", what.flatten().map_or(Value::Null, text)),
+                    ("comment", Value::Bool(comment)),
+                ]))
             }
             "clear_stats" => {
                 lock(&shared.stats).clear();

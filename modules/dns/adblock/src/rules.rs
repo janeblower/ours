@@ -52,6 +52,28 @@ pub struct Warning {
     pub text: String,
 }
 
+impl Warning {
+    /// What is wrong as a code, and the modifier it is about. Told from the text, which is all
+    /// a compiled list on disk keeps of a warning.
+    pub fn problem(&self) -> (&'static str, Option<&str>) {
+        if let Some(rest) = self.text.strip_prefix("modifier ") {
+            (
+                "modifier",
+                Some(rest.strip_suffix(NOT_FOR_DNS).unwrap_or(rest)),
+            )
+        } else if self.text.starts_with('$') {
+            ("value", self.text.split([':', ' ']).next())
+        } else if self.text.starts_with("bad regular expression") {
+            ("regex", None)
+        } else {
+            ("syntax", None)
+        }
+    }
+}
+
+/// How the warning of an unknown modifier ends, after its name.
+const NOT_FOR_DNS: &str = " is not for DNS, rule skipped";
+
 /// A list read: trie keys, the other rules, what `$badfilter` disables, and what was skipped.
 #[derive(Default)]
 pub struct Parsed {
@@ -351,6 +373,29 @@ fn punycode(label: &str, out: &mut String) {
     }
 }
 
+/// What is wrong with `text` as a rule of the section, and whether it is none at all, such as
+/// a comment.
+pub fn examine(text: &str) -> (Option<Warning>, bool) {
+    let refused = |text: &str| Warning {
+        line: 1,
+        text: text.into(),
+    };
+    if text.trim().contains(['\n', '\r']) {
+        return (Some(refused("a rule is one line")), false);
+    }
+    let mut parsed = Parsed::default();
+    parsed.line(1, text, false);
+    let warning = match parsed.warnings.pop() {
+        None if parsed.skipped > 0 => Some(refused("a cosmetic rule is not for DNS")),
+        warning => warning,
+    };
+    let comment = warning.is_none()
+        && parsed.keys.is_empty()
+        && parsed.complex.is_empty()
+        && parsed.badfilter.is_empty();
+    (warning, comment)
+}
+
 /// Reads a list, whichever format it is in. The keys of a text list take the place of its text.
 pub fn parse(mut content: Vec<u8>, allow_list: bool) -> Parsed {
     let mut parsed = Parsed::default();
@@ -527,6 +572,9 @@ impl Parsed {
                     badfilter = true;
                     continue;
                 }
+                ("client" | "dnstype", None | Some("")) => {
+                    return Err(format!("${name} needs a value"));
+                }
                 ("client", Some(value)) => clients = client_refs(value)?,
                 ("dnstype", Some(value)) => types = Some(dns_types(value)?),
                 ("dnsrewrite", value) => {
@@ -537,7 +585,7 @@ impl Parsed {
                         _ => return Err("$dnsrewrite needs a value".into()),
                     };
                 }
-                (name, _) => return Err(format!("modifier ${name} is not for DNS, rule skipped")),
+                (name, _) => return Err(format!("modifier ${name}{NOT_FOR_DNS}")),
             }
             kept.push(modifier);
         }
@@ -702,7 +750,7 @@ fn complex(pattern: &str) -> Result<Pattern, String> {
         Some(rest) => (true, rest),
         None => (false, rest),
     };
-    if rest.contains(['^', '|', '/', ':', '?', '&', '=']) {
+    if rest.contains(|c: char| c.is_whitespace() || "^|/:?&=".contains(c)) {
         return Err(format!("`{pattern}` is not a host name pattern"));
     }
     let parts = rest.split('*').map(Box::from).collect();
@@ -853,6 +901,42 @@ mod tests {
             split_list("client='a, b'|c,important"),
             ["client='a, b'|c", "important"]
         );
+    }
+
+    #[test]
+    fn a_warning_tells_its_problem() {
+        let problem = |line: &str| {
+            let (warning, comment) = examine(line);
+            warning.map_or_else(
+                || if comment { "comment" } else { "" }.to_string(),
+                |warning| {
+                    let (problem, what) = warning.problem();
+                    format!("{problem} {}", what.unwrap_or("-"))
+                },
+            )
+        };
+        for (line, want) in [
+            ("||ads.example^", ""),
+            ("@@||ok.example^$important", ""),
+            ("0.0.0.0 ads.example", ""),
+            ("||ads.example^$badfilter", ""),
+            ("/^ad[0-9]+/", ""),
+            ("! note", "comment"),
+            ("", "comment"),
+            ("||ads.example^$popup", "modifier $popup"),
+            ("||ads.example^$third-party=x", "modifier $third-party"),
+            ("||ads.example^$client", "value $client"),
+            ("||ads.example^$client=", "value $client"),
+            ("||ads.example^$dnstype=BOGUS", "value $dnstype"),
+            ("||ads.example^$dnsrewrite", "value $dnsrewrite"),
+            ("/(open/", "regex -"),
+            ("https://ads.example/x", "syntax -"),
+            ("not a rule", "syntax -"),
+            ("example.org##.banner", "syntax -"),
+            ("||a.example^\n||b.example^", "syntax -"),
+        ] {
+            assert_eq!(problem(line), want, "{line:?}");
+        }
     }
 
     #[test]
