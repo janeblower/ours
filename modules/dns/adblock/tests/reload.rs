@@ -172,6 +172,37 @@ impl Test {
         self.api().get(path).unwrap()
     }
 
+    fn post(&self, path: &str, body: &str) -> Result<Value, String> {
+        let body = ours_json::parse(body.as_bytes()).unwrap().value;
+        self.api().post(path, &body)
+    }
+
+    /// The list `name` as `status` tells of it.
+    fn list(&self, name: &str) -> Value {
+        items(get(&self.get("status"), "lists"))
+            .find(|list| get(list, "name") == &string(name))
+            .unwrap_or_else(|| panic!("no list {name}"))
+    }
+
+    /// Waits for the update of the list `name` to end.
+    async fn idle(&self, name: &str) -> Value {
+        for _ in 0..500 {
+            let list = self.list(name);
+            let status = (
+                get(&list, "updating"),
+                get(&list, "loaded"),
+                get(&list, "error"),
+            );
+            if status.0 == &Value::Bool(false)
+                && (status.1 == &Value::Bool(true) || status.2 != &Value::Null)
+            {
+                return list;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the update of {name} did not end: {:?}", self.list(name));
+    }
+
     fn compiled(&self) -> Arc<ours_mod_adblock::list::Compiled> {
         let loaded = self
             .shared()
@@ -193,6 +224,24 @@ fn get<'a>(value: &'a Value, key: &str) -> &'a Value {
         .value
 }
 
+fn items(value: &Value) -> impl Iterator<Item = Value> {
+    let Value::Array(items) = value else {
+        panic!("{value:?} is no array")
+    };
+    items.clone().into_iter().map(|item| item.value)
+}
+
+fn string(text: &str) -> Value {
+    Value::String(text.into())
+}
+
+fn integer(value: &Value) -> u64 {
+    let Value::Number(number) = value else {
+        panic!("{value:?} is no number")
+    };
+    number.as_str().parse().unwrap()
+}
+
 /// The fields `keys` of an object, `-` for null.
 fn row(value: &Value, keys: &[&str]) -> String {
     let field = |key: &&str| match get(value, key) {
@@ -203,6 +252,69 @@ fn row(value: &Value, keys: &[&str]) -> String {
         other => format!("{other:?}"),
     };
     keys.iter().map(field).collect::<Vec<_>>().join(" ")
+}
+
+/// A server of lists: counts the requests, answers with `body`, or 503 without one, once `hold`
+/// is free.
+struct Web {
+    address: std::net::SocketAddr,
+    requests: AtomicUsize,
+    body: std::sync::Mutex<Option<&'static str>>,
+    hold: tokio::sync::Mutex<()>,
+}
+
+impl Web {
+    async fn start(body: Option<&'static str>) -> Arc<Web> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let web = Arc::new(Web {
+            address: listener.local_addr().unwrap(),
+            requests: AtomicUsize::new(0),
+            body: std::sync::Mutex::new(body),
+            hold: tokio::sync::Mutex::new(()),
+        });
+        let served = Arc::clone(&web);
+        ours_api::task::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut buffer = [0; 1024];
+                    match stream.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => request.extend_from_slice(&buffer[..count]),
+                    }
+                }
+                served.requests.fetch_add(1, Ordering::SeqCst);
+                let _free = served.hold.lock().await;
+                let (status, body) = match *served.body.lock().unwrap() {
+                    Some(body) => ("200 OK", body),
+                    None => ("503 Service Unavailable", ""),
+                };
+                let length = body.len();
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = stream.write_all(answer.as_bytes()).await;
+            }
+        });
+        web
+    }
+
+    fn serve(&self, body: Option<&'static str>) {
+        *self.body.lock().unwrap() = body;
+    }
+
+    fn requests(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
+    }
+
+    /// The section's list `web`, at an address with a token; goes in after the list `file`.
+    fn section(&self) -> String {
+        format!(
+            "    web:\n      url: http://{}/block.txt?token=secret",
+            self.address
+        )
+    }
 }
 
 const NULL: IpAddr = IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
@@ -471,6 +583,97 @@ async fn enforce_on_route_refuses_connections_to_blocked_names() {
         Some("adblock ||ads.example^")
     );
     assert_eq!(test.shared().refuse(&destination("ok.example")), None);
+    test.instance.close(&test.runtime).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_without_a_version_is_tried_again_soon() {
+    let web = Web::start(None).await;
+    let test = Test::start(&web.section(), false).await;
+    for wait in [10, 30, 60, 60] {
+        let list = test.idle("web").await;
+        let left = integer(get(&list, "next_try")).saturating_sub(ours_mod_adblock::runtime::now());
+        assert!(
+            left <= wait && left + 5 > wait,
+            "tried again in {left} s, not {wait}"
+        );
+        assert_eq!(
+            row(&list, &["loaded", "updated", "error"]),
+            "false - unexpected status: 503 Service Unavailable"
+        );
+        assert_eq!(
+            row(&test.get("summary"), &["active", "loaded", "total"]),
+            "true 1 2"
+        );
+        let started = test.post("update", r#"{"name": "web"}"#).unwrap();
+        assert_eq!(integer(get(&started, "started")), 1);
+    }
+    test.idle("web").await;
+
+    web.serve(Some("||web.example^\n"));
+    test.post("update", r#"{"name": "web"}"#).unwrap();
+    let list = test.idle("web").await;
+    assert_eq!(row(&list, &["loaded", "error", "next_try"]), "true - -");
+    let updated = integer(get(&list, "updated"));
+    assert_eq!(
+        row(&test.get("summary"), &["active", "loaded", "total"]),
+        "true 2 2"
+    );
+
+    // What works stays, with its date, and the update after an error is not put off.
+    web.serve(None);
+    test.post("update", "{}").unwrap();
+    let list = test.idle("web").await;
+    assert_eq!(row(&list, &["loaded", "rules"]), "true 1");
+    assert_eq!(integer(get(&list, "updated")), updated);
+    let left = integer(get(&list, "next_try")).saturating_sub(ours_mod_adblock::runtime::now());
+    assert!((295..=300).contains(&left), "tried again in {left} s");
+    web.serve(Some("||web.example^\n||more.example^\n"));
+    test.post("update", "{}").unwrap();
+    let list = test.idle("web").await;
+    assert_eq!(row(&list, &["rules", "error", "next_try"]), "2 - -");
+    test.instance.close(&test.runtime).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_on_its_way_is_not_asked_for_again() {
+    let web = Web::start(Some("||web.example^\n")).await;
+    let hold = web.hold.lock().await;
+    let test = Test::start(&web.section(), false).await;
+    let started = |body: &str| integer(get(&test.post("update", body).unwrap(), "started"));
+    assert_eq!(
+        row(&test.list("web"), &["updating", "loaded"]),
+        "true false"
+    );
+    assert_eq!(
+        started(r#"{"name": "web"}"#),
+        0,
+        "the first download goes on"
+    );
+    drop(hold);
+    test.idle("web").await;
+
+    let hold = web.hold.lock().await;
+    assert_eq!(started(r#"{"name": "web"}"#), 1);
+    assert_eq!(started(r#"{"name": "web"}"#), 0);
+    assert_eq!(
+        started(r#"{"kind": "allow"}"#),
+        0,
+        "there are no allow lists"
+    );
+    assert_eq!(started(r#"{"name": "file", "kind": "block"}"#), 1);
+    drop(hold);
+    test.idle("web").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(web.requests(), 2, "an update pressed twice downloads once");
+
+    for (body, want) in [
+        (r#"{"name": "none"}"#, "no list `none`"),
+        (r#"{"name": "web", "kind": "allow"}"#, "no list `web`"),
+        (r#"{"kind": "rules"}"#, "kind: expected block or allow"),
+    ] {
+        assert_eq!(test.post("update", body).unwrap_err(), want);
+    }
     test.instance.close(&test.runtime).await;
 }
 

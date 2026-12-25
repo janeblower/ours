@@ -24,12 +24,19 @@ use crate::engine::{self, Active, Engine, Verdict};
 use crate::list::{Compiled, Hit};
 use crate::querylog::{self, Entry, QueryLog};
 use crate::stats::{Event, Outcome, Stats};
-use crate::syntax::{Options, Source};
+use crate::syntax::{List, Options, Source};
 
 /// Statistics and the file of the query log are written this often at most.
 const FLUSH: Duration = Duration::from_secs(10 * 60);
 /// A list that failed to download is tried again this soon, unless its update is sooner.
 const RETRY: Duration = Duration::from_secs(5 * 60);
+/// While a list has no version to filter with, it is tried again sooner: the network of a router
+/// may come up after the process. The last one repeats.
+const FIRST_RETRIES: [Duration; 3] = [
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
 
 /// Lists compile one at a time, so their peaks of scratch memory never add up.
 static COMPILING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -67,6 +74,10 @@ pub struct Loaded {
 pub struct Status {
     pub updated: Option<SystemTime>,
     pub error: Option<String>,
+    /// It is being downloaded, read or compiled, or is about to be.
+    pub updating: bool,
+    /// After an error: when it is tried again, in seconds since the epoch.
+    pub next_try: Option<u64>,
 }
 
 impl Loaded {
@@ -92,12 +103,29 @@ impl Loaded {
         lock(&self.status).clone()
     }
 
-    fn set(&self, updated: Option<SystemTime>, error: Option<String>) {
+    /// Has the list updated now, unless it already is.
+    fn wake(&self) -> bool {
         let mut status = lock(&self.status);
-        if updated.is_some() {
-            status.updated = updated;
+        let idle = !status.updating;
+        if idle {
+            status.updating = true;
+            self.wake.notify_one();
         }
-        status.error = error;
+        idle
+    }
+
+    async fn begin(&self) {
+        {
+            let mut status = lock(&self.status);
+            status.updating = true;
+            status.next_try = None;
+        }
+        // What woke it while it was about to start is served by this start.
+        tokio::select! {
+            biased;
+            () = self.wake.notified() => {}
+            () = std::future::ready(()) => {}
+        }
     }
 }
 
@@ -248,7 +276,11 @@ impl Shared {
             if let Some(earlier) = earlier {
                 earlier.stop();
                 loaded.compiled.store(earlier.compiled.load_full());
-                *lock(&loaded.status) = earlier.status();
+                let status = earlier.status();
+                if status.updating {
+                    loaded.wake.notify_one();
+                }
+                *lock(&loaded.status) = status;
             }
             if tokio::runtime::Handle::try_current().is_ok() {
                 let task = ours_api::task::spawn(follow(
@@ -318,31 +350,22 @@ impl Shared {
         self.refresh(&state);
     }
 
-    /// Downloads or reads again one list, or all of them.
-    pub fn update(&self, name: Option<&str>) -> Result<usize, String> {
+    /// Downloads or reads again the lists `chosen` picks, but those on their way already; how
+    /// many it started, or `None` when none was picked.
+    pub fn update(&self, chosen: impl Fn(&List, bool) -> bool) -> Result<Option<usize>, String> {
         let state = lock(&self.state);
         let Some(options) = &state.options else {
             return Err("adblock is not configured".into());
         };
-        let mut woken = 0;
-        for (list, allow) in options
-            .lists
-            .iter()
-            .map(|list| (list, false))
-            .chain(options.allow_lists.iter().map(|list| (list, true)))
-        {
-            if name.is_some_and(|name| name != list.name) {
-                continue;
-            }
-            if let Some(loaded) = state.loaded.get(&loaded_key(&list.source, allow)) {
-                loaded.wake.notify_one();
-                woken += 1;
+        let mut started = None;
+        for (list, allow) in options.every_list() {
+            if chosen(list, allow)
+                && let Some(loaded) = state.loaded.get(&loaded_key(&list.source, allow))
+            {
+                *started.get_or_insert(0) += usize::from(loaded.wake());
             }
         }
-        match (name, woken) {
-            (Some(name), 0) => Err(format!("no list `{name}`")),
-            _ => Ok(woken),
-        }
+        Ok(started)
     }
 
     /// Writes the statistics and the pending query log.
@@ -377,6 +400,12 @@ impl Shared {
                 warn!("adblock: keep compiled list {}: {error}", file.display());
             }
         }
+        info!(
+            "adblock: {}: {} rules, {} skipped",
+            loaded.source.key(),
+            compiled.rules,
+            compiled.skipped
+        );
         for warning in &compiled.warnings {
             tracing::debug!(
                 "adblock: {}: line {}: {}",
@@ -434,6 +463,46 @@ async fn fetch(source: &Source, reach: Option<&Reach>) -> Result<Vec<u8>, String
     }
 }
 
+/// Downloads or reads a list and, when its content changed, compiles it and filters with it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "list ages are compared with file modification times, the host's wall time"
+)]
+async fn renew(
+    shared: &Weak<Shared>,
+    loaded: &Loaded,
+    key: &str,
+    reach: Option<&Reach>,
+    path: Option<&Path>,
+) -> Result<(), String> {
+    let content = fetch(&loaded.source, reach).await?;
+    let hash = crate::list::hash(&content);
+    if loaded
+        .compiled
+        .load()
+        .as_ref()
+        .is_some_and(|compiled| compiled.hash == hash)
+    {
+        if let Some(path) = path {
+            let _ = std::fs::File::options()
+                .write(true)
+                .open(cache_file(path, key))
+                .and_then(|file| file.set_modified(SystemTime::now()));
+        }
+        return Ok(());
+    }
+    let allow = loaded.allow;
+    let _compiling = COMPILING.acquire().await;
+    let compiled = tokio::task::spawn_blocking(move || Compiled::compile(content, allow))
+        .await
+        .map_err(|error| format!("compile: {error}"))?;
+    if let Some(shared) = shared.upgrade() {
+        shared.take(loaded, compiled, key, path);
+        ours_api::memory::purge();
+    }
+    Ok(())
+}
+
 /// Keeps one source compiled: from disk at first, then downloaded on its schedule or read again
 /// when its file changes, and whenever woken.
 #[expect(
@@ -462,7 +531,7 @@ async fn follow(
         .flatten();
         if let Some((compiled, modified)) = read {
             loaded.compiled.store(Some(Arc::new(compiled)));
-            loaded.set(Some(modified), None);
+            lock(&loaded.status).updated = Some(modified);
             let Some(shared) = shared.upgrade() else {
                 return;
             };
@@ -470,88 +539,75 @@ async fn follow(
             ours_api::memory::purge();
         }
     }
+    let watched = matches!(loaded.source, Source::Path(_));
     let mut watcher = match &loaded.source {
         Source::Path(file) => ours_net_sys::watch::Watcher::new(file)
             .map_err(|error| warn!("adblock: watch {}: {error}", file.display()))
             .ok(),
         Source::Url { .. } => None,
     };
-    let mut first = true;
+    // A file is read at once, and so is a list that failed before its settings changed.
+    let mut due = (watched || loaded.status().error.is_some()).then_some(Duration::ZERO);
+    let mut failures = 0;
     loop {
-        let wait = match (&loaded.source, loaded.status().updated) {
-            (Source::Url { update, .. }, Some(updated)) => {
-                ours_clock::until_next(updated, *update, SystemTime::now())
-            }
-            (Source::Url { .. }, None) => Duration::ZERO,
-            (Source::Path(_), _) if first => Duration::ZERO,
-            (Source::Path(_), _) => Duration::MAX,
-        };
-        if !first || !wait.is_zero() {
-            let sleep = tokio::time::sleep(wait.min(Duration::from_secs(365 * 24 * 3600)));
-            match &mut watcher {
-                Some(watcher) => tokio::select! {
-                    () = sleep => {}
-                    () = loaded.wake.notified() => {}
-                    result = watcher.changed() => if result.is_err() { return },
-                },
-                None => tokio::select! {
-                    () = sleep => {}
-                    () = loaded.wake.notified() => {}
+        let wait = due
+            .take()
+            .unwrap_or_else(|| match (&loaded.source, loaded.status().updated) {
+                (Source::Url { update, .. }, Some(updated)) => {
+                    ours_clock::until_next(updated, *update, SystemTime::now())
+                }
+                (Source::Url { .. }, None) => Duration::ZERO,
+                (Source::Path(_), _) => Duration::MAX,
+            });
+        if !wait.is_zero() {
+            tokio::select! {
+                () = tokio::time::sleep(wait.min(Duration::from_secs(365 * 24 * 3600))) => {}
+                () = loaded.wake.notified() => {}
+                result = async {
+                    match &mut watcher {
+                        Some(watcher) => watcher.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => if result.is_err() {
+                    watcher = None;
                 },
             }
         }
-        first = false;
-        match fetch(&loaded.source, reach.as_ref()).await {
-            Ok(content) => {
-                let hash = crate::list::hash(&content);
-                if loaded
-                    .compiled
-                    .load()
-                    .as_ref()
-                    .is_some_and(|compiled| compiled.hash == hash)
-                {
-                    loaded.set(Some(SystemTime::now()), None);
-                    if let Some(path) = &path {
-                        let file = cache_file(path, &key);
-                        let _ = std::fs::File::options()
-                            .write(true)
-                            .open(&file)
-                            .and_then(|file| file.set_modified(SystemTime::now()));
-                    }
-                    continue;
-                }
-                let allow = loaded.allow;
-                let _compiling = COMPILING.acquire().await;
-                let Ok(compiled) =
-                    tokio::task::spawn_blocking(move || Compiled::compile(content, allow)).await
-                else {
-                    return;
-                };
-                info!(
-                    "adblock: {}: {} rules, {} skipped",
-                    loaded.source.key(),
-                    compiled.rules,
-                    compiled.skipped
-                );
-                loaded.set(Some(SystemTime::now()), None);
-                let Some(shared) = shared.upgrade() else {
-                    return;
-                };
-                shared.take(&loaded, compiled, &key, path.as_deref());
-                ours_api::memory::purge();
+        loaded.begin().await;
+        let renewed = renew(&shared, &loaded, &key, reach.as_ref(), path.as_deref()).await;
+        if shared.strong_count() == 0 {
+            return;
+        }
+        let mut status = Status {
+            updated: loaded.status().updated,
+            ..Status::default()
+        };
+        match renewed {
+            Ok(()) => {
+                failures = 0;
+                status.updated = Some(SystemTime::now());
             }
             Err(error) => {
-                warn!("adblock: {}: {error}", loaded.source.key());
-                loaded.set(None, Some(error));
                 if let Source::Url { update, .. } = &loaded.source {
-                    tokio::select! {
-                        () = tokio::time::sleep(RETRY.min(*update)) => {}
-                        () = loaded.wake.notified() => {}
-                    }
-                    first = true;
+                    let retry = match loaded.compiled.load().as_ref() {
+                        Some(_) => RETRY,
+                        None => FIRST_RETRIES[failures.min(FIRST_RETRIES.len() - 1)],
+                    };
+                    due = Some(retry.min(*update));
+                    failures += 1;
                 }
+                let key = loaded.source.key();
+                match due {
+                    Some(due) => {
+                        status.next_try = Some(now() + due.as_secs());
+                        warn!("adblock: {key}: {error}; next try in {}s", due.as_secs());
+                    }
+                    None => warn!("adblock: {key}: {error}"),
+                }
+                status.error = Some(error);
             }
         }
+        *lock(&loaded.status) = status;
     }
 }
 

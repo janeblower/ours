@@ -200,25 +200,25 @@ impl Endpoints {
                         .map_or(Value::Null, |since| number(since.as_secs())),
                 ),
                 ("error", status.error.map_or(Value::Null, text)),
+                ("updating", Value::Bool(status.updating)),
+                ("next_try", status.next_try.map_or(Value::Null, number)),
                 ("warnings", warnings),
             ])
         };
         let mut lists = Vec::new();
-        for (entries, allow) in [(&options.lists, false), (&options.allow_lists, true)] {
-            for entry in entries {
-                let loaded = shared.loaded_for(&entry.source, allow);
-                let compiled = loaded
-                    .as_ref()
-                    .and_then(|loaded| loaded.compiled.load_full());
-                lists.push(list(
-                    &entry.name,
-                    if allow { "allow" } else { "block" },
-                    entry.enabled,
-                    source(&entry.source),
-                    compiled.as_deref(),
-                    loaded.map(|loaded| loaded.status()),
-                ));
-            }
+        for (entry, allow) in options.every_list() {
+            let loaded = shared.loaded_for(&entry.source, allow);
+            let compiled = loaded
+                .as_ref()
+                .and_then(|loaded| loaded.compiled.load_full());
+            lists.push(list(
+                &entry.name,
+                kind(allow),
+                entry.enabled,
+                source(&entry.source),
+                compiled.as_deref(),
+                loaded.map(|loaded| loaded.status()),
+            ));
         }
         if let Some(rules) = engine.lists.iter().find(|list| &*list.name == crate::RULES) {
             lists.push(list(
@@ -442,6 +442,30 @@ impl Endpoints {
             ("list", list.unwrap_or(Value::Null)),
         ]))
     }
+
+    fn update(&self, body: &Value) -> Result<Value, String> {
+        let name = field_text(body, "name").filter(|name| !name.is_empty());
+        let wanted = field_text(body, "kind").filter(|kind| !kind.is_empty());
+        if wanted.is_some_and(|wanted| wanted != kind(false) && wanted != kind(true)) {
+            return Err("kind: expected block or allow".into());
+        }
+        let started = self.0.update(|list, allow| {
+            name.is_none_or(|name| name == list.name)
+                && wanted.is_none_or(|wanted| wanted == kind(allow))
+        })?;
+        match (name, started) {
+            (Some(name), None) => Err(format!("no list `{name}`")),
+            _ => Ok(object(vec![(
+                "started",
+                number(started.unwrap_or(0) as u64),
+            )])),
+        }
+    }
+}
+
+/// How the API names a list that blocks and one that allows.
+fn kind(allow: bool) -> &'static str {
+    if allow { "allow" } else { "block" }
 }
 
 impl ours_api::admin::Endpoints for Endpoints {
@@ -504,11 +528,7 @@ impl ours_api::admin::Endpoints for Endpoints {
                 );
                 Ok(self.status())
             }
-            "update" => {
-                let started =
-                    shared.update(field_text(body, "name").filter(|name| !name.is_empty()))?;
-                Ok(object(vec![("started", number(started as u64))]))
-            }
+            "update" => self.update(body),
             "rule" => {
                 let line = field_text(body, "text").ok_or("missing string: text")?;
                 let (warning, comment) = rules::examine(line);
