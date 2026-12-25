@@ -25,6 +25,7 @@ mod resolve;
 mod tun;
 
 use ours_api::lock;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
@@ -79,6 +80,9 @@ pub struct WireGuard {
     running: Mutex<Running>,
     /// The instance's time, which the handshakes of the status are told in.
     clock: ours_clock::Clock,
+    /// By public key: the peer's name, and whether it comes to this endpoint rather than being
+    /// dialed by it.
+    people: HashMap<[u8; 32], (String, bool)>,
 }
 
 #[derive(Default)]
@@ -409,6 +413,15 @@ pub fn build(
         ));
     }
     let wire: Arc<dyn Wire> = wire.unwrap_or_else(|| Arc::new(Plain));
+    let people = peers
+        .iter()
+        .zip(&options.peers)
+        .filter(|(_, options)| options.enabled())
+        .map(|(peer, options)| {
+            let client = options.address.is_empty();
+            (peer.public, (options.name.clone(), client))
+        })
+        .collect();
     // A disabled peer is checked as the others are; the device does not know it.
     let (served, names): (Vec<PeerConfig>, Vec<_>) = peers
         .iter()
@@ -571,6 +584,7 @@ pub fn build(
         detour,
         running: Mutex::default(),
         clock: ours_config::options::clock(cx.services),
+        people,
     });
     Ok(ours_api::Endpoint {
         inbound: Arc::clone(&endpoint) as Arc<dyn Inbound>,
@@ -1031,11 +1045,14 @@ impl Outbound for WireGuard {
                     endpoint: Option<SocketAddr>,
                     handshake: Option<SystemTime>,
                     (tx, rx): (u64, u64)| {
+            let (name, client) = self.people.get(key).cloned().unwrap_or_default();
             Node::new(Value::Object(vec![
                 Member::new(
                     "public_key",
                     Value::String(ours_wireguard::keys::encode(key)),
                 ),
+                Member::new("name", Value::String(name)),
+                Member::new("client", Value::Bool(client)),
                 Member::new(
                     "endpoint",
                     endpoint.map_or(Value::Null, |at| Value::String(at.to_string())),
