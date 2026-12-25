@@ -63,6 +63,10 @@ impl Reply {
 /// Where the API is served; a change that breaks clients takes the next number.
 pub(crate) const PREFIX: &str = "/api/v1/";
 const VERSION: u64 = 1;
+/// The longest file `disk` shows: what a request may carry back.
+const SHOWN_FILE: u64 = 2 << 20;
+/// Past this a file is not a configuration.
+const LARGEST_FILE: u64 = 64 << 20;
 const MAX_STEPS: usize = 100;
 
 /// The status an error is answered with.
@@ -77,6 +81,7 @@ fn status(error: &str) -> u16 {
 }
 const UNKNOWN: &str = "unknown endpoint";
 const CONFLICT: &str = "conflict: running configuration changed; refresh before applying";
+const NOWHERE: &str = "nowhere to save: the configuration came from several files or stdin";
 
 /// The clock of `instance`, which its `ntp` service sets.
 fn clock(instance: &Instance) -> ours_clock::Clock {
@@ -167,6 +172,8 @@ pub struct State {
     started_ms: u64,
     /// Set while what runs waits to be confirmed: `previous` comes back after it.
     trial: Option<Trial>,
+    /// Why the file was not taken when last read again.
+    file_error: Option<FileError>,
 }
 #[derive(Clone, Copy)]
 struct Trial {
@@ -176,6 +183,49 @@ struct Trial {
 impl Trial {
     fn json(self) -> Value {
         obj([("until_ms", number(self.until_ms))])
+    }
+}
+#[derive(Debug, PartialEq)]
+struct FileError {
+    path: String,
+    place: Option<(u64, u64)>,
+    message: String,
+}
+impl FileError {
+    /// `error` as reading the configuration at `path`, a file or a directory with one, tells it:
+    /// `path: line:column: message`, then the line itself.
+    fn new(path: &str, error: &str) -> Self {
+        let error = error.lines().next().unwrap_or_default();
+        let (path, message) = match error.strip_prefix(path) {
+            Some(rest) if rest.starts_with([':', '/']) => match rest.split_once(": ") {
+                Some((name, message)) => (format!("{path}{name}"), message),
+                None => (path.to_string(), error),
+            },
+            _ => (path.to_string(), error),
+        };
+        let mut parts = message.splitn(3, ':');
+        let mut place = || parts.next()?.parse::<u64>().ok();
+        match (place(), place()) {
+            (Some(line), Some(column)) => Self {
+                path,
+                place: Some((line, column)),
+                message: parts.next().unwrap_or_default().trim_start().to_string(),
+            },
+            _ => Self {
+                path,
+                place: None,
+                message: message.to_string(),
+            },
+        }
+    }
+    fn json(&self) -> Value {
+        let at = |place: Option<u64>| place.map_or(Value::Null, number);
+        obj([
+            ("path", text(&self.path)),
+            ("line", at(self.place.map(|(line, _)| line))),
+            ("column", at(self.place.map(|(_, column)| column))),
+            ("message", text(&self.message)),
+        ])
     }
 }
 impl State {
@@ -193,6 +243,7 @@ impl State {
             disk: disk.map(|path| (path, running.source.as_bytes().to_vec())),
             started_ms: unix_ms(host_now()),
             trial: None,
+            file_error: None,
         })
     }
     /// Each switch to another configuration, or to other options of the same text.
@@ -206,7 +257,12 @@ impl State {
             *bytes = running.source.as_bytes().to_vec();
         }
         self.trial = None;
+        self.file_error = None;
         self.switched();
+    }
+    /// The configuration at `path` was read again and not taken: `error` says why.
+    pub fn reload_failed(&mut self, path: &str, error: &str) {
+        self.file_error = Some(FileError::new(path, error));
     }
     /// The same text loads to other options now that its subscriptions changed: there is
     /// nothing to roll back to or save.
@@ -403,6 +459,12 @@ impl State {
                     ),
                     ("confirm", self.trial.map_or(Value::Null, Trial::json)),
                     (
+                        "file_error",
+                        self.file_error
+                            .as_ref()
+                            .map_or(Value::Null, FileError::json),
+                    ),
+                    (
                         "adblock",
                         adblock(instance)
                             .and_then(|adblock| adblock.get("summary").ok())
@@ -443,6 +505,13 @@ impl State {
                     },
                 ))),
                 "subscriptions" => Ok(host.subscriptions()),
+                "disk" => {
+                    let (path, source) = self.file(SHOWN_FILE)?;
+                    Ok(obj([
+                        ("file", text(source)),
+                        ("path", text(path.display())),
+                    ]))
+                }
                 "clients" => Ok(host
                     .clients("list", &Value::Null, &running.options, &running.source)?
                     .value),
@@ -572,9 +641,13 @@ impl State {
                 Ok(applied)
             }
             "rollback" => self.restore(running, instance, host).await,
+            "reload" => self.reload(running, instance, host).await,
             "save" => {
-                self.save(running)?;
-                Ok(obj([("saved", Value::Bool(true))]))
+                let backup = self.save(running)?;
+                Ok(obj([
+                    ("saved", Value::Bool(true)),
+                    ("backup", backup.map_or(Value::Null, text)),
+                ]))
             }
             "dns" => {
                 let name = string(&body, "name")?.trim().trim_end_matches('.');
@@ -841,11 +914,63 @@ impl State {
         }
         self.apply(previous, running, instance, host).await
     }
-    fn save(&mut self, running: &Running) -> Result<(), String> {
+    /// Applies the configuration as it is in the file now.
+    async fn reload(
+        &mut self,
+        running: &mut Running,
+        instance: &mut Instance,
+        host: &dyn Host,
+    ) -> Result<Value, String> {
+        let (path, source) = self.file(LARGEST_FILE)?;
+        // The file is the owner's own: unlike a draft it may take any variable.
+        let applied = async {
+            if let Some(hint) = ours_native_config::foreign_format(source.as_bytes()) {
+                return Err(hint);
+            }
+            let options = host.load(&source)?;
+            let next = Running {
+                options,
+                source: source.clone(),
+            };
+            self.apply(next, running, instance, host)
+                .await
+                .map_err(|error| placed(&source, error, host))
+        }
+        .await;
+        match &applied {
+            Ok(_) => {
+                self.disk = Some((path, source.into_bytes()));
+                self.file_error = None;
+            }
+            Err(error) => self.reload_failed(&path.display().to_string(), error),
+        }
+        applied
+    }
+    /// The one file the configuration came from, up to `largest` bytes, as it is now.
+    fn file(&self, largest: u64) -> Result<(std::path::PathBuf, String), String> {
+        use std::io::Read;
+        let (path, _) = self.disk.as_ref().ok_or(NOWHERE)?;
+        let shown = path.display();
+        let unread = |e: std::io::Error| format!("read {shown}: {e}");
+        // Not opened before it is known to be a file: a pipe would hold the thread.
+        if !std::fs::metadata(path).map_err(unread)?.is_file() {
+            return Err(format!("read {shown}: not a regular file"));
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(largest + 1).read_to_end(&mut bytes))
+            .map_err(unread)?;
+        if bytes.len() as u64 > largest {
+            return Err(format!("read {shown}: larger than {} MiB", largest >> 20));
+        }
+        let source = String::from_utf8(bytes).map_err(|e| format!("read {shown}: {e}"))?;
+        Ok((path.clone(), source))
+    }
+    /// Writes what runs to the file, a copy of what the file held next to it first; the name of
+    /// the copy, or `None` when the file holds this already.
+    fn save(&mut self, running: &Running) -> Result<Option<String>, String> {
         use std::fs;
-        let (path, expected) = self.disk.as_mut().ok_or(
-            "saving merged/stdin configurations is unavailable; download the configuration",
-        )?;
+        let (path, expected) = self.disk.as_mut().ok_or(NOWHERE)?;
         let meta = fs::symlink_metadata(&*path).map_err(|e| e.to_string())?;
         if !meta.is_file() {
             return Err("save requires a regular configuration file, not a symlink".into());
@@ -853,12 +978,24 @@ impl State {
         if fs::read(&*path).map_err(|e| e.to_string())? != *expected {
             return Err("conflict: file changed on disk; refusing to overwrite".into());
         }
-        ours_journal::journal::replace(path, running.source.as_bytes())
-            .map_err(|e| e.to_string())?;
-        *expected = running.source.as_bytes().to_vec();
+        let mut copied = None;
+        if *expected != running.source.as_bytes() {
+            let mut copy = path.clone().into_os_string();
+            copy.push(".bak");
+            let copy = std::path::PathBuf::from(copy);
+            ours_journal::journal::replace_like(&copy, path, expected)
+                .map_err(|e| unwritten(&copy, &e))?;
+            ours_journal::journal::replace(path, running.source.as_bytes())
+                .map_err(|e| unwritten(path, &e))?;
+            *expected = running.source.as_bytes().to_vec();
+            copied = copy
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+        }
         // Saved is confirmed.
         self.trial = None;
-        Ok(())
+        self.file_error = None;
+        Ok(copied)
     }
     fn connections(&self, clock: &ours_clock::Clock) -> Value {
         array(self.monitor.snapshot().iter().map(|s| {
@@ -1080,6 +1217,25 @@ fn step(source: &str, step: &Value) -> Result<String, String> {
     edited.map_err(|e| e.message)
 }
 
+/// Why `path` was not written, in words the dashboard knows for what a person can mend.
+fn unwritten(path: &std::path::Path, error: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+            format!("write {}: permission denied", path.display())
+        }
+        _ => format!("write {}: {error}", path.display()),
+    }
+}
+
+/// A build error of `source` with the place in it of what the error names.
+fn placed(source: &str, error: String, host: &dyn Host) -> String {
+    ours_native_config::load_located(source, &host.modules().decoders())
+        .ok()
+        .and_then(|(_, origins)| ours_native_config::place(source, &origins, &error))
+        .map_or(error, |placed| placed.located(source.as_bytes()))
+}
+
 /// The inbound that stands for `dns.listen`.
 fn dns_listener(source: &str, host: &dyn Host) -> Option<String> {
     let (_, origins) = ours_native_config::load_located(source, &host.modules().decoders()).ok()?;
@@ -1269,6 +1425,68 @@ mod tests {
             let error = step(source, &json(asked)).unwrap_err();
             assert!(error.contains(expected), "{asked}: {error}");
         }
+    }
+
+    #[test]
+    fn a_file_error_is_told_with_its_place() {
+        let path = "/etc/ours/config.yaml";
+        for (given, error, expected) in [
+            (
+                path,
+                "/etc/ours/config.yaml: 12:3: unknown field `lvel`: did you mean `level`?\n   |\n12 |   lvel: info",
+                (
+                    path,
+                    Some((12, 3)),
+                    "unknown field `lvel`: did you mean `level`?",
+                ),
+            ),
+            (
+                path,
+                "4:1: expected a value",
+                (path, Some((4, 1)), "expected a value"),
+            ),
+            (
+                "/etc/ours",
+                "/etc/ours/config.yaml: 2:5: expected a value",
+                (path, Some((2, 5)), "expected a value"),
+            ),
+            (
+                path,
+                "read config at /etc/ours/config.yaml: No such file or directory (os error 2)",
+                (
+                    path,
+                    None,
+                    "read config at /etc/ours/config.yaml: No such file or directory (os error 2)",
+                ),
+            ),
+            (
+                path,
+                "outbound `a`: 1:2 is odd",
+                (path, None, "outbound `a`: 1:2 is odd"),
+            ),
+        ] {
+            let (path, place, message) = expected;
+            let expected = FileError {
+                path: path.into(),
+                place,
+                message: message.into(),
+            };
+            assert_eq!(FileError::new(given, error), expected, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_may_not_be_written_is_told_in_one_way() {
+        use std::io::{Error, ErrorKind};
+        let path = std::path::Path::new("/etc/ours/config.yaml");
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::ReadOnlyFilesystem] {
+            assert_eq!(
+                unwritten(path, &Error::from(kind)),
+                "write /etc/ours/config.yaml: permission denied"
+            );
+        }
+        let full = unwritten(path, &Error::from(ErrorKind::StorageFull));
+        assert!(full.starts_with("write /etc/ours/config.yaml: "), "{full}");
     }
 
     #[test]

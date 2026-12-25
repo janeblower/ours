@@ -841,7 +841,9 @@ async fn reload(
     let result = async {
         let loaded = read_config(args)?;
         let options = loaded.config.clone();
-        let reloaded = apply(args, instance, runtime, logger, capture, &options).await?;
+        let reloaded = apply(args, instance, runtime, logger, capture, &options)
+            .await
+            .map_err(|error| loaded.placed(error))?;
         let source = String::from_utf8_lossy(&loaded.source).into_owned();
         Ok::<_, String>((reloaded, ui::Running { options, source }))
     }
@@ -864,6 +866,16 @@ async fn reload(
         }
         Err(error) => {
             tracing::error!("reload: {error}");
+            if let Some(state) = dashboard {
+                state.reload_failed(
+                    args.configs
+                        .iter()
+                        .chain(&args.directories)
+                        .next()
+                        .map_or("", String::as_str),
+                    &error,
+                );
+            }
             false
         }
     }

@@ -55,6 +55,9 @@ impl State {
     ) -> bool {
         match request {}
     }
+    pub fn reload_failed(&mut self, _: &str, _: &str) {
+        match *self {}
+    }
     pub fn trial_ends(&self) -> Option<tokio::time::Instant> {
         match *self {}
     }
