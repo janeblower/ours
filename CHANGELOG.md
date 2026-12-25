@@ -103,6 +103,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - A user removed from `users`, or given another key, loses access with the reload: the user's
   connections and the sessions of `hysteria`, `hysteria2`, `tuic`, `anytls` and `mux` are closed. The
   client used to keep opening connections through its old session until it reconnected.
+- An error in the configuration prints the line of the file on a terminal only. The line may hold a
+  password, and under systemd it went to the journal, in a container to its log. If `ours` ever
+  refused a configuration there, look for passwords in that log before you share it.
 
 ## [0.2.1] - 2026-12-23
 

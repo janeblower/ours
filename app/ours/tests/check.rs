@@ -36,6 +36,10 @@ fn check_leaves_the_cache_file_alone() {
 }
 
 fn check(args: &[&str], config: &str) -> (bool, String) {
+    ours("check", args, config)
+}
+
+fn ours(command: &str, args: &[&str], config: &str) -> (bool, String) {
     static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("ours-check-args-{}-{call}", std::process::id()));
@@ -43,7 +47,7 @@ fn check(args: &[&str], config: &str) -> (bool, String) {
     let path = dir.join("config.yaml");
     std::fs::write(&path, config).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ours"))
-        .arg("check")
+        .arg(command)
         .args(
             args.iter()
                 .map(|arg| arg.replace("{}", &path.display().to_string())),
@@ -109,13 +113,28 @@ fn check_refuses_what_run_would() {
     assert!(!ok && error.contains("give `-c` or `-C` once"), "{error}");
 }
 
+/// Off a terminal the output is kept: the journal, the log of a container or of CI.
 #[test]
-fn check_shows_the_line_of_the_error() {
-    let (ok, error) = check(&["-c", "{}"], &format!("log:\n  level: loud\n{DIRECT}"));
-    assert!(
-        !ok && error.contains("\n  |\n2 |   level: loud\n  |   ^^^^^\n"),
-        "{error}"
-    );
+fn an_error_keeps_the_line_of_the_file_out_of_logs() {
+    let inline = |more: &str| {
+        format!(
+            "inbounds:\n  s: {{socks: {{listen: 127.0.0.1:1, users: [{{username: a, password: hunter2{more}}}]}}}}\n{DIRECT}"
+        )
+    };
+    for (config, told) in [
+        // Refused while it is read, and only when it is built.
+        (inline(", no_such: 1"), "unknown field `no_such`"),
+        (
+            inline("").replace("127.0.0.1:1,", "127.0.0.1:1, detour: none,"),
+            "`none`",
+        ),
+    ] {
+        for command in ["run", "check"] {
+            let (ok, error) = ours(command, &["-c", "{}"], &config);
+            assert!(!ok && error.contains(told), "{command}: {error}");
+            assert!(!error.contains("hunter2"), "{command}: {error}");
+        }
+    }
 }
 
 #[test]
