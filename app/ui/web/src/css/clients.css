@@ -1,0 +1,51 @@
+/* clients */
+/* room to scroll the last row out from under a message */
+#client-list{padding-bottom:64px}
+:is(#client-result,#ask)>header{flex-wrap:nowrap}:is(#client-result,#ask)>header h3{min-width:0;overflow-wrap:anywhere}
+.client-table th,.client-table td{padding-inline:12px}
+.client-table th:first-child,.client-table td:first-child{padding-left:16px}
+.client-table .who{min-width:150px}
+.who-in{display:flex;gap:9px}.who-in .dot{margin-top:6px}.who-in>div{min-width:0}
+.client-table .who .link{font-weight:650;color:var(--ink);text-align:left;white-space:normal;overflow-wrap:anywhere}
+.client-table .who .link:hover{color:var(--flow)}
+.client-table .dot.on{background:var(--ok)}
+.client-table .key{max-width:190px;font-size:11.5px}
+.client-table .used{white-space:nowrap}
+.client-table tr.off .who .link{color:var(--muted)}
+.row-acts{display:flex;justify-content:flex-end;gap:6px}
+.client-add{position:relative}
+.add-note:empty{display:none}
+.add-note{flex-basis:100%}
+.client-dns{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px 16px;border-top:1px solid var(--rule)}
+.client-dns input{width:180px}
+[aria-invalid=true]{border-color:var(--bad)}
+.access-host{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:4px 8px}
+.access-host input,#server-host-note{grid-column:1/-1}
+#server-host-note{min-height:40px}#server-host-note p{margin:4px 0 0}
+#client-result .qr{width:340px;padding:4px;margin:0 auto 10px}
+#client-result summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#client-result summary>:first-child{margin-right:auto}
+#client-result summary::before{content:"▸";color:var(--faint)}
+#client-result details[open]>summary::before{content:"▾"}
+#client-result .alert{margin:0 0 10px}
+#client-result .alert .actions{margin-top:8px}
+@media(max-width:1279px){.row-acts{flex-wrap:wrap}}
+/* the menu takes 215px until 860px, so the table gives way to rows earlier */
+@media(max-width:1100px){
+  .client-table,.client-table tbody{display:block}
+  .client-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .client-table tr{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 12px;padding:12px 16px;border-bottom:1px solid var(--rule)}
+  .client-table tr td,.client-table tr td:first-child{padding:0;border:0}
+  .client-table .may{grid-row:1;grid-column:2}
+  .client-table .key{display:none}
+  .client-table .used,.client-table .net,.client-table .do{grid-column:1/-1}
+  .client-table .who .link{min-height:0}
+  .row-acts{justify-content:flex-start}
+}
+@media(max-width:860px){
+  .client-add{flex:1 1 100%}.client-add input{flex:1;min-width:0}
+  .client-dns input{flex:1;min-width:140px}
+  .modal:has(>#client-result){padding:0;place-items:stretch}
+  .modal>#client-result{width:100%;height:100%;border:0;border-radius:0}
+  #client-result .qr{width:min(100%,380px)}
+}

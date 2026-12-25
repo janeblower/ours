@@ -1,0 +1,73 @@
+/* graph */
+#graph-view{display:flex;flex-direction:column;gap:10px}
+#graph-view .graph{height:calc(100vh - 254px)}
+#graph-view.max .graph{height:auto}
+.graph-tools{display:flex;align-items:center;gap:6px;min-width:0}
+.graph-tools input{flex:0 1 340px;min-width:0}
+.graph-tools output{font-size:12.5px;color:var(--muted);white-space:nowrap}
+.graphwrap{min-width:0}
+#object-editor{margin:0;min-width:0}
+#object-title{flex:1;overflow-wrap:anywhere;min-width:0}
+#object-links{flex-basis:100%;font-size:12.5px;overflow-wrap:anywhere}
+#object-error{margin-top:8px}
+@media(min-width:1200px){
+  #graph-view.with-form:not(.max){display:grid;grid-template-columns:minmax(0,1fr) minmax(340px,420px);gap:10px 14px}
+  .with-form:not(.max)>.graph-tools,.with-form:not(.max)>.empty{grid-column:1/-1}
+  .with-form:not(.max)>#object-editor{display:flex;flex-direction:column;max-height:calc(100vh - 254px);min-height:440px;overflow:auto}
+  .with-form:not(.max) #object-form{flex:1;display:flex;flex-direction:column;min-height:0}
+  .with-form:not(.max) #object-source{flex:1;resize:none}
+}
+
+/* Long names are cut; the whole name is in the tip and in the card. */
+.graph .gcard{overflow:hidden}
+.graph .gline{flex-wrap:nowrap}.graph .xarea .gline{flex-wrap:wrap}
+.graph .gcard b,.graph .gcard .t{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.graph .gline b{flex:0 1 auto}.graph .gline .t{flex:0 1 auto}
+.graph .gcard.group>.t{white-space:normal}
+.graph .chip{display:inline-flex;gap:4px;padding-inline:4px;max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip .nm{overflow:hidden;text-overflow:ellipsis;min-width:0}
+/* A delay keeps its width, so a new number moves nothing. */
+.chip .ms{flex:none;min-width:3.7em;text-align:right;font-variant-numeric:tabular-nums}
+.gset{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.svc{font-size:11px;padding:1px 6px;border-radius:8px;border:1px solid var(--rule);color:var(--muted)}
+.grow.service{background:var(--block);border-style:dashed}
+
+.gedges .k-detour{stroke:var(--ok);stroke-dasharray:2 4;stroke-linecap:round}.gedges .gtip.k-detour{fill:var(--ok)}
+
+.searching:not(.focus) :is(.gcard,.grow,.gset,.gfold):not(.match){opacity:.3}
+.searching:not(.focus) .gedges{opacity:.25}
+.graph .match{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn)}
+.graph .match.current{border-color:var(--flow);box-shadow:0 0 0 3px var(--flow)}
+.graph .new{opacity:1!important;border-color:var(--flow);box-shadow:0 0 0 3px var(--flow);animation:new-object .7s ease-in-out 3 alternate}
+@keyframes new-object{from{box-shadow:0 0 0 1px var(--flow)}to{box-shadow:0 0 0 6px color-mix(in srgb,var(--flow) 45%,transparent)}}
+
+#gpop{display:flex;flex-direction:column;width:min(440px,calc(100% - 16px));max-width:none;max-height:calc(100% - 60px);cursor:auto}
+#gpop pre{flex:0 1 auto;min-height:44px;max-height:240px}
+#gpop header,#gpop .gnum,#gpop .gstate,#gpop .gacts{flex:none}
+#gpop header{align-items:baseline}#gpop header b{overflow-wrap:anywhere;min-width:0}#gpop header .gnote{overflow-wrap:anywhere;min-width:0}
+#gpop .gacts button{min-height:30px}
+.gpop .gnum,.gpop .gstate{margin:0 0 6px;font-size:12.5px;color:var(--muted)}.gpop .gstate{color:var(--ink)}.gpop .gstate.bad{color:var(--bad)}
+.gpop .gx{min-width:28px;min-height:28px}
+
+/* What is said must be seen over the graph on the whole screen. */
+body.graph-max #toast{z-index:45}
+body.graph-max #config #notice{position:fixed;z-index:44;left:12px;right:12px;top:58px}
+
+.add-form{display:flex;flex-direction:column;gap:12px}.add-form p{margin:0}
+.add-field{display:flex;flex-direction:column;gap:4px;min-width:0;border:0;margin:0;padding:0}
+.add-field>label,.add-field legend{font-size:12.5px;font-weight:600;padding:0}.add-field legend{margin-bottom:6px}
+.add-field>span{font-size:12.5px;min-height:0;overflow-wrap:anywhere}.add-field>span:empty{display:none}
+.add-field input:not([type=checkbox]),.add-field select{width:100%}
+.add-field [aria-invalid=true]{border-color:var(--bad)}
+.add-members{max-height:210px;overflow:auto;border:1px solid var(--rule);border-radius:6px;padding:4px 8px;display:flex;flex-direction:column}
+.add-members .chk{flex:none;display:flex;align-items:center;gap:8px;min-height:28px;overflow-wrap:anywhere}
+#add-menu .menu-list{width:max-content;max-width:calc(100vw - 24px)}
+#add-menu .menu-list button{white-space:normal}
+
+@media(max-width:860px){
+  #graph-view .graph{height:56vh}
+  .graph-tools input{flex:1}
+  #gpop .gacts button,.gpop .gx{min-height:40px}.gpop .gx{min-width:40px}
+  #gpop pre{max-height:130px}
+  .add-members .chk{min-height:40px}
+}

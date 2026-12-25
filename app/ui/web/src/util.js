@@ -4,26 +4,39 @@ export const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;'
 export const list = value => value == null ? [] : Array.isArray(value) ? value : [value];
 export const num = n => Number(n || 0).toLocaleString(LANG);
 
+// Units and time, one way for every page: a space before the unit, a 24-hour clock.
+const fixed = (n, d) => n.toLocaleString(LANG, { minimumFractionDigits: d, maximumFractionDigits: d });
 export function bytes(n) {
-  if (n < 1024) return Math.round(n) + ' B';
-  const units = ['KiB', 'MiB', 'GiB'];
+  n = Number(n) || 0;
+  if (n < 1024) return Math.round(n) + ' ' + T('Б');
+  const units = [T('КиБ'), T('МиБ'), T('ГиБ'), T('ТиБ')];
   let i = -1;
-  do { n /= 1024; i++; } while (n >= 1024 && i < 2);
-  return n.toFixed(1) + ' ' + units[i];
+  do { n /= 1024; i++; } while (n >= 1024 && i < 3);
+  return fixed(n, 1) + ' ' + units[i];
 }
-
+/** `null` — not known yet. */
+export const rate = n => n == null ? '—' : bytes(n) + T('/с');
+export const ms = n => num(Math.round(n)) + ' ' + T('мс');
 export function duration(ms) {
   const s = Math.floor(ms / 1000), m = Math.floor(s / 60), h = Math.floor(m / 60), pad = n => String(n).padStart(2, '0');
-  return s < 10 ? (ms / 1000).toLocaleString(LANG, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + T('с')
-    : s < 60 ? s + T('с') : m < 60 ? T`${m}м ${pad(s % 60)}с` : h < 24 ? T`${h}ч ${pad(m % 60)}м` : T`${Math.floor(h / 24)}д ${h % 24}ч`;
+  return s < 10 ? fixed(ms / 1000, 1) + ' ' + T('с') : s < 60 ? s + ' ' + T('с') : m < 60 ? T`${m} мин ${pad(s % 60)} с` : h < 24 ? T`${h} ч ${pad(m % 60)} мин` : T`${Math.floor(h / 24)} д ${h % 24} ч`;
+}
+export const clock = t => new Date(t).toLocaleTimeString(LANG, { hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+export const day = t => new Date(t).toLocaleDateString(LANG, { day: 'numeric', month: 'short', year: 'numeric' });
+export const dateTime = t => day(t) + ', ' + clock(t);
+/** How long ago: «только что», «5 мин назад», «2 ч назад». */
+export function ago(t, now = Date.now()) {
+  const d = (now - t) / 1000;
+  return d < 90 ? T('только что') : d < 5400 ? T`${Math.round(d / 60)} мин назад` : d < 129600 ? T`${Math.round(d / 3600)} ч назад` : T`${Math.round(d / 86400)} дн назад`;
 }
 
-export function download(text, name) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/yaml' }));
+/** Text from the network with its hidden and direction-changing characters shown as ⟨U+202E⟩. */
+export const visible = s => String(s ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, c => `⟨U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`);
+
+export function download(text, name, type = 'application/yaml') {
+  const url = URL.createObjectURL(new Blob([text], { type }));
   const a = document.createElement('a');
   a.href = url; a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-
-export const copy = text => navigator.clipboard?.writeText(text);
 export const inView = e => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; };
