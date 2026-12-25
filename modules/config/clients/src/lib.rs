@@ -198,6 +198,9 @@ fn check_name(name: &str) -> Result<&str, String> {
     if name.chars().any(char::is_control) {
         return Err("name: control characters are not allowed".into());
     }
+    if !ours_native_config::variables(&edit::scalar(name)).is_empty() {
+        return Err(format!("name: `{name}` is read as a variable"));
+    }
     Ok(name)
 }
 

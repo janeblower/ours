@@ -755,6 +755,7 @@ fn names_are_checked_the_same_for_every_client() {
             refused("x\n[Peer]"),
             "name: control characters are not allowed"
         );
+        assert_eq!(refused("${HOME}"), "name: `${HOME}` is read as a variable");
         assert!(add(&loaded, &source, tag, &"я".repeat(64), None, &[]).is_ok());
     }
     for name in ["", "  "] {
