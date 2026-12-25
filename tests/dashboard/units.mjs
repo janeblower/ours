@@ -38,6 +38,7 @@ test('numbers, units and words', () => {
   ];
   for (const [got, inRu, inEn] of cases) assert.equal(got, ru ? inRu : inEn);
   assert.equal(visible('a\u202eb\u200b'), 'a⟨U+202E⟩b⟨U+200B⟩');
+  assert.equal(visible('a\\u{202e}b'), 'a⟨U+202E⟩b');
 });
 
 test('a comparison rebuilds both texts', () => {

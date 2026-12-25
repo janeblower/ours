@@ -30,8 +30,9 @@ export function ago(t, now = Date.now()) {
   return d < 90 ? T('только что') : d < 5400 ? T`${Math.round(d / 60)} мин назад` : d < 129600 ? T`${Math.round(d / 3600)} ч назад` : T`${Math.round(d / 86400)} дн назад`;
 }
 
-/** Text from the network with its hidden and direction-changing characters shown as ⟨U+202E⟩. */
-export const visible = s => String(s ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, c => `⟨U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`);
+/** Text from the network with its hidden and direction-changing characters shown as ⟨U+202E⟩; the
+ *  server writes those of the names it checks as \\u{202e}. */
+export const visible = s => String(s ?? '').replace(/\\u\{([0-9a-f]{1,6})\}/g, (_, hex) => `⟨U+${hex.toUpperCase().padStart(4, '0')}⟩`).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, c => `⟨U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`);
 
 export function download(text, name, type = 'application/yaml') {
   const url = URL.createObjectURL(new Blob([text], { type }));
