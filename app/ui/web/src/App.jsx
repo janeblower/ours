@@ -12,6 +12,7 @@ import { Clients } from './Clients.jsx';
 import { Adblock, filterState } from './Adblock.jsx';
 import { Login } from './Login.jsx';
 import { CopyByHand, ErrorExtras, Modal, Question, dismissNotice, modalOpen } from './ui/kit.jsx';
+import { keepFocus } from './ui/act.js';
 import { HELP } from './ui/help.js';
 
 const ICONS = {
@@ -104,12 +105,16 @@ export function PauseButton() {
 }
 export const DemoChip = () => <Show when={demo()}><span class="status warn demo-chip" title={T('10 синтетических соединений. Трассы рассчитаны explain; изменения не применяются к прокси.')}>{T('Демо')}</span></Show>;
 
+// What closes may hold the focus.
+const closing = close => () => { const back = keepFocus(); close(); back(); };
+const closeNotice = closing(dismissNotice), closeToast = closing(() => toastBox.set(null));
+
 export function Notice() {
   return (
     <Show when={notice.get()}>{n => (
       <div id="notice" role="alert" class={['alert', n().neutral || n().kind === 'warn' ? 'warn' : 'bad']}>
         <div class="alert-text"><ErrorText error={n()} /><ErrorExtras error={n()} /></div>
-        <Show when={!n().lost}><button type="button" class="x" aria-label={T('Закрыть сообщение')} onClick={dismissNotice}>✕</button></Show>
+        <Show when={!n().lost}><button type="button" class="x" aria-label={T('Закрыть сообщение')} onClick={closeNotice}>✕</button></Show>
       </div>
     )}</Show>
   );
@@ -209,7 +214,7 @@ function Toast() {
   onSettled(() => { addEventListener('resize', place); addEventListener('scroll', place, true); return () => { removeEventListener('resize', place); removeEventListener('scroll', place, true); }; });
   return (
     <Show when={toastBox.get()}>{t => (
-      <div id="toast" class={{ bad: t().bad }} style={{ bottom: lift() + 'px', right: aside() + 'px' }} onClick={() => toastBox.set(null)}>
+      <div id="toast" class={{ bad: t().bad }} style={{ bottom: lift() + 'px', right: aside() + 'px' }} onClick={closeToast}>
         <span role="status">{t().text}</span>
         <Show when={t().action}>{a => <button type="button" class="small" onClick={e => { e.stopPropagation(); const { run } = a(); toastBox.set(null); run(); }}>{a().label}</button>}</Show>
         <button type="button" class="x" aria-label={T('Закрыть сообщение')}>✕</button>
@@ -239,7 +244,7 @@ function Elsewhere(props) {
 
 const typing = el => el?.matches?.('input,textarea,select,[contenteditable]');
 addEventListener('keydown', e => {
-  if (e.key === 'Escape' && toastBox.v && !e.defaultPrevented) { toastBox.set(null); return; }
+  if (e.key === 'Escape' && toastBox.v && !e.defaultPrevented) { closeToast(); return; }
   if (!snap.v || modalOpen() || e.altKey) return;
   if (e.key === '/' && !e.ctrlKey && !e.metaKey && !typing(e.target)) {
     const page = document.getElementById(view.v), field = [...page?.querySelectorAll('[data-search]') || []].find(x => x.checkVisibility());
