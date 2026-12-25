@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use ours_api::dispatch::Refused;
 use ours_api::session::unmap;
-use ours_api::{Dispatch, Metadata, Network, Stream};
+use ours_api::{Access, Dispatch, Metadata, Network, Stream};
 use ours_runtime::listen::HANDSHAKE_TIMEOUT;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::Instant;
@@ -79,8 +79,7 @@ pub struct Server {
     pub kind: Kind,
     pub tag: Arc<str>,
     /// The users a request authenticates against; a reload swaps the list in place, so a
-    /// connection opened after it checks the new one while the running ones keep the answer
-    /// they already got.
+    /// connection opened after it checks the new one.
     pub authenticator: Arc<arc_swap::ArcSwap<Authenticator>>,
     /// The `udp_timeout` a mixed inbound hands its SOCKS side; sing-box's default otherwise.
     pub udp_timeout: Duration,
@@ -218,7 +217,7 @@ impl Server {
         stream: &mut Stream,
         request: &Request,
         rest: Vec<u8>,
-        user: Option<Arc<str>>,
+        user: Option<(Arc<str>, Access)>,
         source: SocketAddr,
         dispatcher: &Arc<dyn Dispatch>,
     ) -> Result<Option<Vec<u8>>, String> {
@@ -253,7 +252,7 @@ impl Server {
             destination.clone(),
         );
         match &user {
-            Some(user) => tracing::info!(
+            Some((user, _)) => tracing::info!(
                 "inbound/{}[{}]: [{user}] inbound connection to {destination}",
                 self.kind.type_name(),
                 self.tag
@@ -264,8 +263,8 @@ impl Server {
                 self.tag
             ),
         }
-        if let Some(user) = user {
-            metadata.learn().user = Some(user);
+        if let Some((user, access)) = user {
+            metadata.set_user(Some(user), access);
         }
         let mut client = crate::http::forward::Replay::new(
             rest,
@@ -446,14 +445,14 @@ impl Server {
 
     /// The user a request authenticated as; `Some(None)` when the inbound has no users, because
     /// then nothing is asked of the client and the connection is routed without one.
-    fn authenticate(&self, request: &Request) -> Option<Option<Arc<str>>> {
+    fn authenticate(&self, request: &Request) -> Option<Option<(Arc<str>, Access)>> {
         let authenticator = self.authenticator.load();
         if !authenticator.required() {
             return Some(None);
         }
         let authorization = std::str::from_utf8(request.header("proxy-authorization")?).ok()?;
-        let user = authenticator.check(authorization)?;
-        Some(Some(Arc::from(user)))
+        let (user, access) = authenticator.authenticate(authorization)?;
+        Some(Some((Arc::from(user), access.clone())))
     }
 
     /// Answers `200`, then hands the connection to the dispatcher with what came after the head.
@@ -462,7 +461,7 @@ impl Server {
         stream: &mut Stream,
         request: Request,
         rest: Vec<u8>,
-        user: Option<Arc<str>>,
+        user: Option<(Arc<str>, Access)>,
         source: SocketAddr,
         dispatcher: Arc<dyn Dispatch>,
     ) -> Result<(), String> {
@@ -486,7 +485,7 @@ impl Server {
             destination.clone(),
         );
         match &user {
-            Some(user) => tracing::info!(
+            Some((user, _)) => tracing::info!(
                 "inbound/{}[{}]: [{user}] inbound connection to {destination}",
                 self.kind.type_name(),
                 self.tag
@@ -497,8 +496,8 @@ impl Server {
                 self.tag
             ),
         }
-        if let Some(user) = user {
-            metadata.learn().user = Some(user);
+        if let Some((user, access)) = user {
+            metadata.set_user(Some(user), access);
         }
         let pending = std::mem::replace(stream, Stream::Boxed(Box::new(tokio::io::empty())));
         let stream = Prefixed::new(rest, pending);

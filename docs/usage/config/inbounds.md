@@ -95,5 +95,19 @@ happens to already accepted connections is set by [`reload`](reload.md).
 
 A change of `users` alone does not rebuild the inbound: for `http`, `mixed`, `socks`,
 `shadowsocks`, `trojan`, `anytls`, `hysteria`, `hysteria2`, `tuic`, `vless` and `mtproto` the new list applies
-to new connections, and the open ones keep working. An invalid list (for example, a key that does
-not fit the `method` of `shadowsocks`) rejects the whole reload.
+at once. An invalid list (for example, a key that does not fit the `method` of `shadowsocks`)
+rejects the whole reload.
+
+A user who was removed, or whose entry changed in anything (the key, the name, `flow`), loses
+access with the reload: the user's connections and sessions are closed under any
+[`reload`](reload.md) policy, `keep` included. A session here is what carries many connections: the
+QUIC connection of `hysteria`, `hysteria2` and `tuic`, the session of `anytls`, a
+[`mux`](../blocks/mux.md) connection. A client with the old key does not get in again. The
+connections of the other users keep working. The same holds for the users of `shadowtls`, though a
+change of them rebuilds the inbound, and for all users of an inbound that was removed.
+
+- Users without a `name` cannot be told apart: when one of them is removed or changed, all
+  connections of the inbound without a user name are closed. Clients with a valid key reconnect.
+- Two entries with one name on one inbound count as one user.
+- An inbound with one `password` and no `users` (`shadowsocks`, `shadowtls` v2) has no users to
+  revoke: after a change of the password the open connections stay, unless the policy is `close`.

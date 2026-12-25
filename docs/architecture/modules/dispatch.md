@@ -56,10 +56,12 @@ The whole module is `src/lib.rs`:
 
 ## Reload
 
-- `reload(routing)` — new connections follow the new snapshot; live ones walk the rules again on the
-  already collected metadata, and the reload policy decides: keep, close, redirect (only for a
-  packet stream). The same outbound object, if reload did not rebuild it, counts as the same.
-- `preview(&routing)` — the same estimate without changes (for `diff`/the dashboard).
+- `switch(routing)` — new connections follow the new snapshot.
+- `settle(cut)` — live connections walk the rules again on the already collected metadata, and the
+  reload policy decides: keep, close, redirect (only for a packet stream); a refusal closes, and
+  the connections of the users in `cut` are closed whatever the policy. The same outbound object,
+  if reload did not rebuild it, counts as the same.
+- `preview(&routing, cut, closing)` — the same estimate without changes (for `diff`/the dashboard).
 - `rule_set_updated(tag)` — a small reload: it concerns only connections whose rules looked at
   this rule-set; `rule_sets_changed()` wakes those who watch the rules outside the dispatcher.
 

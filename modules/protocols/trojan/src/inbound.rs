@@ -9,11 +9,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::options::TrojanInboundOptions;
+use ours_api::access::InboundAccess;
 use ours_api::dispatch::UDP_TIMEOUT;
 use ours_api::session::unmap;
 use ours_api::shard::Handover;
 use ours_api::tls::TlsServer;
-use ours_api::{BoxFuture, Dispatch, Inbound, Network, ShardInfo, SocketIdentity, Stream};
+use ours_api::{Access, BoxFuture, Dispatch, Inbound, Network, ShardInfo, SocketIdentity, Stream};
 use ours_proto::carrier::{Front, Peer};
 use ours_runtime::listen;
 use tokio::io::AsyncReadExt;
@@ -34,6 +35,7 @@ struct User {
     /// The name, or the index when it has none; only a name goes into the metadata.
     label: Arc<str>,
     named: bool,
+    access: Access,
 }
 
 /// Users by key; a later user with the same key takes it over, as it does in sing-box's service.
@@ -44,6 +46,7 @@ pub struct TrojanInbound {
     front: Arc<Front>,
     identity: Option<SocketIdentity>,
     users: Users,
+    access: InboundAccess,
     tls: Arc<dyn TlsServer>,
     replay: Arc<ReplayFilter>,
     anti_replay: bool,
@@ -58,7 +61,7 @@ pub struct TrojanInbound {
     smux: Option<ours_api::mux::SessionServer>,
 }
 
-fn users_of(options: &TrojanInboundOptions) -> Result<Table, String> {
+fn users_of(options: &TrojanInboundOptions, access: &InboundAccess) -> Result<Table, String> {
     let mut users = Table::new();
     for (index, user) in options.users.iter().enumerate() {
         if user.password.is_empty() {
@@ -73,7 +76,12 @@ fn users_of(options: &TrojanInboundOptions) -> Result<Table, String> {
         // A second user with the same password would be unreachable behind the first, and
         // sing-box's service refuses the pair rather than dropping one.
         let key = crate::protocol::key(&user.password);
-        if let Some(previous) = users.insert(key, Arc::new(User { label, named })) {
+        let known = User {
+            label,
+            named,
+            access: access.of(user),
+        };
+        if let Some(previous) = users.insert(key, Arc::new(known)) {
             return Err(format!(
                 "users[{index}]: user already exists: password used by {}",
                 previous.label
@@ -120,7 +128,8 @@ pub fn build_with(
     if options.users.is_empty() {
         return Err("users is required".to_string());
     }
-    let users = users_of(options)?;
+    let access = InboundAccess::new(tag, services);
+    let users = users_of(options, &access)?;
     // Trojan is TLS by definition; a configuration without it is refused here rather than opened
     // as a plain TCP port that no client can speak to.
     let tls_block = blocks.get::<ours_tls_options::InboundTLSOptions>("tls");
@@ -168,6 +177,7 @@ pub fn build_with(
         front: Arc::new(front),
         identity: listen.socket_identity(),
         users: Users::new(users),
+        access,
         tls,
         handshake_timeout: crate::handshake_timeout(&tls_options),
         replay: Arc::new(ReplayFilter::new()),
@@ -237,14 +247,14 @@ impl Inbound for TrojanInbound {
     }
 
     /// Users change without touching the sockets or the TLS settings: connections opened after the
-    /// reload check the new list, the ones running keep what they were authorised with.
+    /// reload check the new list, and those of a user no longer on it are closed.
     fn validate_hot(&self, blocks: &ours_api::config::Blocks) -> Result<(), String> {
-        users_of(blocks.protocol::<TrojanInboundOptions>()?).map(drop)
+        users_of(blocks.protocol::<TrojanInboundOptions>()?, &self.access).map(drop)
     }
 
     fn hot_changed(&self, blocks: &ours_api::config::Blocks) {
         if let Ok(options) = blocks.protocol::<TrojanInboundOptions>()
-            && let Ok(users) = users_of(options)
+            && let Ok(users) = users_of(options, &self.access)
         {
             self.users.replace(users);
         }
@@ -451,12 +461,12 @@ async fn route(
                 tag: Arc::clone(&shared.front.tag),
                 kind: TYPE,
                 user: user.named.then(|| Arc::clone(&user.label)),
+                access: Some(user.access.clone()),
                 source,
                 udp_timeout: shared.udp_timeout,
             };
-            return config
-                .serve(Box::new(into_stream(conn, pending)), socket, route)
-                .await;
+            let stream = user.access.stream(into_stream(conn, pending));
+            return config.serve(stream, socket, route).await;
         }
         COMMAND_TCP => {
             let stream = into_stream(conn, pending);
@@ -484,10 +494,12 @@ async fn route(
                 dispatcher: Arc::clone(&shared.dispatcher),
                 tag: Arc::clone(&shared.front.tag),
                 user: user.named.then(|| Arc::clone(&user.label)),
+                access: user.access.clone(),
                 source,
                 udp_timeout: shared.udp_timeout,
             };
-            return crate::mux::serve(server, into_stream(conn, pending), router).await;
+            let stream = Stream::Boxed(user.access.stream(into_stream(conn, pending)));
+            return crate::mux::serve(server, stream, router).await;
         }
         command => {
             return Err(crate::protocol::invalid(format!(
@@ -505,6 +517,8 @@ fn metadata(
     source: SocketAddr,
     destination: ours_api::Destination,
 ) -> ours_api::Metadata {
-    let user = user.named.then_some(&user.label);
-    shared.front.metadata(network, source, destination, user)
+    let mut metadata = shared.front.metadata(network, source, destination);
+    let name = user.named.then(|| Arc::clone(&user.label));
+    metadata.set_user(name, user.access.clone());
+    metadata
 }

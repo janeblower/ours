@@ -358,6 +358,7 @@ pub fn own(decoders: ours_api::config::Decoders) -> ours_api::config::Decoders {
 mod tests {
     use std::sync::Arc;
 
+    use ours_api::dispatch::CutUsers;
     use ours_api::{
         ConnectionImpact, Dispatch, DispatchControl, Metadata, Routing, Services, Stream,
     };
@@ -401,10 +402,22 @@ mod tests {
     }
 
     impl DispatchControl for Nothing {
-        fn reload(&self, _routing: Routing) -> (usize, usize) {
+        fn switch(&self, _routing: Routing) {}
+        fn settle(&self, _cut: &CutUsers) -> (usize, usize) {
             (0, 0)
         }
-        fn preview(&self, _routing: &Routing) -> ConnectionImpact {
+        fn close_inbound(&self, _tag: &str) -> usize {
+            0
+        }
+        fn close_revoked(&self) -> usize {
+            0
+        }
+        fn preview(
+            &self,
+            _routing: &Routing,
+            _cut: &CutUsers,
+            _closing: &std::collections::HashSet<String>,
+        ) -> ConnectionImpact {
             ConnectionImpact::default()
         }
         fn rule_set_updated(&self, _tag: &str) -> (usize, usize) {

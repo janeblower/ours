@@ -12,6 +12,7 @@ use ours_api::config::{Blocks, Config};
 use ours_api::options::{NetworkStrategy, ReloadPolicy};
 use ours_codec::RefKind;
 use ours_config::options::{ReloadOptions, RouteOptions, RuntimeOptions};
+use ours_json::{Node, Value};
 use ours_runtime::quic_budget::QuicWindowBudget;
 use tracing::{error, info};
 
@@ -19,8 +20,10 @@ use crate::adapter::{no_rule_sets, no_rules};
 use crate::graph::{Graph, effective_tag};
 use crate::modules::Modules;
 use crate::runtime::Runtime;
+use ours_api::access::{Accesses, UserKey, user_key};
 use ours_api::adapter::{BoxFuture, Context, Inbound, Outbound, Outbounds, RuleSet, Updated};
 use ours_api::component::{ComponentId, ComponentKind};
+use ours_api::dispatch::CutUsers;
 use ours_api::dns::no_dns;
 use ours_api::dns::{Dns, DnsCell, Resolver};
 use ours_api::plan::Plan;
@@ -74,6 +77,7 @@ struct Own {
     own_mark: ours_net_sys::OwnMark,
     clock: ours_clock::Clock,
     quic_window_budget: Arc<QuicWindowBudget>,
+    accesses: Arc<Accesses>,
 }
 
 impl Default for Own {
@@ -84,6 +88,7 @@ impl Default for Own {
             own_mark: ours_net_sys::OwnMark::default(),
             clock: ours_clock::Clock::default(),
             quic_window_budget: Arc::default(),
+            accesses: Arc::default(),
         }
     }
 }
@@ -93,6 +98,7 @@ impl Own {
         services.insert(Arc::new(self.own_mark.clone()));
         services.insert(Arc::new(self.clock.clone()));
         services.insert(Arc::clone(&self.quic_window_budget));
+        services.insert(Arc::clone(&self.accesses));
     }
 
     /// Takes the memory budgets of the configuration that runs from its `runtime` section.
@@ -110,7 +116,8 @@ impl Own {
 #[derive(Debug)]
 pub struct Reloaded {
     pub plan: Plan,
-    /// Live connections the reload policy closed.
+    /// Live connections that were closed: by the reload policy, with their inbound or with the
+    /// access of their user.
     pub closed: usize,
     /// Live connections it kept.
     pub kept: usize,
@@ -269,15 +276,52 @@ impl Instance {
     ) -> Result<(Plan, ConnectionImpact), String> {
         // Checking mode: a preview opens no files a configuration names, as `check` opens none.
         let built = build(config, modules, Some(self), &self.units, &self.own, true)?;
-        let impact = self.dispatcher.preview(&built.routing);
+        let closing = self
+            .inbounds
+            .iter()
+            .filter(|started| {
+                started.inbound.carries_connections()
+                    && !built
+                        .inbounds
+                        .iter()
+                        .any(|(kept, _)| Arc::ptr_eq(&kept.inbound, &started.inbound))
+            })
+            .map(|started| started.id.tag.clone())
+            .collect();
+        let (cut, _) = self.cut_users(config);
+        let impact = self.dispatcher.preview(&built.routing, &cut, &closing);
         Ok((built.plan, impact))
+    }
+
+    /// The users `config` removes or changes, and those it has.
+    fn cut_users(&self, config: &Config) -> (CutUsers, HashSet<UserKey>) {
+        let current: HashSet<UserKey> = config
+            .inbounds
+            .iter()
+            .enumerate()
+            .flat_map(|(index, (name, blocks))| {
+                let tag = effective_tag(name, index);
+                users_of(blocks).map(move |user| user_key(&tag, &user.value))
+            })
+            .collect();
+        let mut cut = CutUsers::default();
+        for Started { id, blocks, .. } in &self.inbounds {
+            for user in users_of(blocks) {
+                if !current.contains(&user_key(&id.tag, &user.value)) {
+                    let names = cut.0.entry(id.tag.clone()).or_default();
+                    names.insert(name_of(&user.value).to_string());
+                }
+            }
+        }
+        (cut, current)
     }
 
     /// Moves to another configuration. Components the plan leaves unchanged keep running as they
     /// are, the rest are built first: if any of them fails to build, or a new rule-set to start,
     /// nothing changes. Then new connections go by the new routing, replaced inbounds hand their
     /// sockets over to the successors that open in their place — the ones nothing takes over close
-    /// first, as they used to — and the reload policies close the live connections they say to.
+    /// first, as they used to — users that were removed or changed lose their access, and the reload
+    /// policies close the live connections they say to.
     /// If an inbound fails to open, the inbounds it replaced open again, the routing stays, and
     /// whatever it does not take over stays closed.
     pub async fn reload(
@@ -287,6 +331,7 @@ impl Instance {
         runtime: &Runtime,
     ) -> Result<Reloaded, String> {
         let mut built = build(config, modules, Some(self), &self.units, &self.own, false)?;
+        let (cut, users) = self.cut_users(config);
         // Every failure must leave the routing as it was, so the point where everything has
         // committed is the one place the table may move: it swaps with the routing, below.
         let mut fresh_rule_sets = Unrouted(built.fresh_rule_sets());
@@ -317,7 +362,9 @@ impl Instance {
         // successor replaces keeps accepting until the successor has the socket, then stops.
         // The list follows each step: a reload dropped half way, as a stopping process drops it,
         // leaves `close` the inbounds that are open, once each.
+        let mut ended = 0;
         for started in closed.iter().rev() {
+            ended += self.close_carried(started);
             started.inbound.close().await;
             runtime.handover().release(&started.id);
             self.inbounds
@@ -342,6 +389,7 @@ impl Instance {
         }
         self.inbounds.extend(fresh.iter().cloned());
         for started in replaced.iter().rev() {
+            ended += self.close_carried(started);
             started.inbound.close().await;
             self.inbounds
                 .retain(|listed| !Arc::ptr_eq(&listed.inbound, &started.inbound));
@@ -356,7 +404,25 @@ impl Instance {
         self.own
             .dns_cell
             .set(Arc::clone(&built.dns), built.default_resolver.clone());
-        let (closed, kept) = self.dispatcher.reload(built.routing);
+        self.dispatcher.switch(built.routing);
+        // Applied once the routing is in place, so a connection opened meanwhile already sees
+        // the new rules; nothing taking over a socket can fail after this point.
+        for ((started, _), (_, blocks)) in built.inbounds.iter().zip(&config.inbounds) {
+            if let Some(previous) = self
+                .inbounds
+                .iter()
+                .find(|previous| previous.id == started.id)
+                && Arc::ptr_eq(&previous.inbound, &started.inbound)
+                && previous.blocks != *blocks
+            {
+                previous.inbound.hot_changed(blocks);
+            }
+        }
+        // Only then: before it, the users that are gone would still get in and open more.
+        let (closed, kept) = self.dispatcher.settle(&cut);
+        // This ends their sessions, and what they were opening while the others were closed.
+        self.own.accesses.retain(&users);
+        let late = self.dispatcher.close_revoked();
         fresh_rule_sets.0.clear();
         // The detour table moves with the routing, never before it: a detour must not resolve to
         // an outbound the running configuration does not route to yet, nor to one a failed reload
@@ -381,19 +447,6 @@ impl Instance {
             .filter(|old| !running(old, &built.outbounds))
         {
             outbound.close();
-        }
-        // Applied once the routing is in place, so a connection opened meanwhile already sees
-        // the new rules; nothing taking over a socket can fail after this point.
-        for ((started, _), (_, blocks)) in built.inbounds.iter().zip(&config.inbounds) {
-            if let Some(previous) = self
-                .inbounds
-                .iter()
-                .find(|previous| previous.id == started.id)
-                && Arc::ptr_eq(&previous.inbound, &started.inbound)
-                && previous.blocks != *blocks
-            {
-                previous.inbound.hot_changed(blocks);
-            }
         }
         let retired_rule_sets: Vec<(String, Arc<dyn RuleSet>)> = self
             .rule_sets
@@ -427,9 +480,18 @@ impl Instance {
         self.services = built.services;
         Ok(Reloaded {
             plan: built.plan,
-            closed,
+            closed: ended + closed + late,
             kept,
         })
+    }
+
+    /// Closes the live connections of an inbound about to close, if they end with it; returns how
+    /// many.
+    fn close_carried(&self, started: &Started) -> usize {
+        match started.inbound.carries_connections() {
+            true => self.dispatcher.close_inbound(&started.id.tag),
+            false => 0,
+        }
     }
 
     /// Closes the inbounds in reverse order, then stops updating the rule-sets and writes out
@@ -973,6 +1035,38 @@ fn replaced_by(fresh: &[Started], started: &Started) -> Option<usize> {
             && successor.inbound.udp_listener_fragmentation()
                 == started.inbound.udp_listener_fragmentation()
     })
+}
+
+/// The `users` of an inbound's protocol block.
+fn users_of(blocks: &Blocks) -> impl Iterator<Item = &Node> {
+    let members = match blocks.kind().and_then(|kind| blocks.canonical_of(kind)) {
+        Some(Value::Object(members)) => members.as_slice(),
+        _ => &[],
+    };
+    members
+        .iter()
+        .find(|member| member.key == "users")
+        .and_then(|member| match &member.value.value {
+            Value::Array(users) => Some(users),
+            _ => None,
+        })
+        .into_iter()
+        .flatten()
+}
+
+/// The name a user's connections carry; empty for a user without one.
+fn name_of(user: &Value) -> &str {
+    let Value::Object(members) = user else {
+        return "";
+    };
+    members
+        .iter()
+        .find(|member| matches!(member.key.as_str(), "name" | "username"))
+        .and_then(|member| match &member.value.value {
+            Value::String(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 /// The entities' own reload policies, by name: the kernel's `reload` block of each.

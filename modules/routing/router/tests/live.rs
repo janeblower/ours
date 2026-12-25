@@ -6,8 +6,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ours_api::dispatch::Why;
 use ours_api::{
-    BoxFuture, Destination, Metadata, Network, Outbound, PacketConn, Stream, unavailable,
+    Access, BoxFuture, Destination, Metadata, Network, Outbound, PacketConn, Stream, unavailable,
 };
 use std::sync::LazyLock;
 
@@ -160,16 +161,69 @@ async fn sniffed_data_reaches_the_outbound_and_reloads_reroute_by_the_rules() {
         .unwrap();
     assert!(closed(&mut client).await, "rerouted to b by the new rules");
 
-    let (id, _client) = connect(
+    let (id, mut client) = connect(
         &instance,
         Destination::Domain("www.a.example".into(), 80),
         b"",
     )
     .await;
-    assert_eq!(
-        reached(&instance, id).await.0,
-        "b",
-        "new connections take the new rules"
-    );
+    let (outbound, _far) = reached(&instance, id).await;
+    assert_eq!(outbound, "b", "new connections take the new rules");
     drop(far);
+
+    let block = |reload: &str| {
+        config(&format!(
+            r#"[{{"match": {{"domain_suffix": "a.example"}}, "do": {{"options": {{"reload": "{reload}"}}}}}},
+                {{"match": {{"domain_suffix": ["a.example"]}}, "to": "block"}}]"#
+        ))
+    };
+    let (_, impact) = instance.preview_reload(&block("keep"), &REGISTRY).unwrap();
+    assert_eq!((impact.closed, impact.kept), (0, 1));
+    let kept = instance
+        .reload(&block("keep"), &REGISTRY, &runtime)
+        .await
+        .unwrap();
+    assert_eq!((kept.closed, kept.kept), (0, 1));
+    assert!(!closed(&mut client).await, "refused now, but kept");
+
+    let blocked = block("reroute_changed");
+    let (_, impact) = instance.preview_reload(&blocked, &REGISTRY).unwrap();
+    assert_eq!(
+        (impact.closed, impact.by[Why::Rule as usize]),
+        (1, 1),
+        "the rules refuse it now"
+    );
+    let reloaded = instance
+        .reload(&blocked, &REGISTRY, &runtime)
+        .await
+        .unwrap();
+    assert_eq!((reloaded.closed, reloaded.kept), (1, 0));
+    assert!(closed(&mut client).await);
+
+    // The user is removed while the connection still waits for something to sniff.
+    instance
+        .reload(&config(r#"[{"do": "sniff"}]"#), &REGISTRY, &runtime)
+        .await
+        .unwrap();
+    let access = Access::default();
+    let (mut client, server) = tokio::io::duplex(4096);
+    let source: SocketAddr = "192.0.2.1:1000".parse().unwrap();
+    let destination = Destination::Domain("b.example".into(), 80);
+    let mut metadata = Metadata::new("in".into(), "test", Network::Tcp, source, destination);
+    metadata.set_user(Some("alice".into()), access.clone());
+    instance
+        .dispatcher()
+        .route_stream(Stream::Boxed(Box::new(server)), metadata);
+    tokio::task::yield_now().await;
+    access.revoke();
+    client.write_all(request).await.unwrap();
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut rest))
+        .await
+        .expect("a revoked user's connection is refused")
+        .unwrap();
+    assert!(
+        CAPTURED.lock().unwrap().is_empty(),
+        "it reached no outbound"
+    );
 }

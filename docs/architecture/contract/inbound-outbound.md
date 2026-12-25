@@ -51,8 +51,9 @@ belongs to the kernel and is allowed for all. The list may depend on features (`
 | `start(dispatcher, shard, sockets)` | on every shard, inside its runtime | open the listeners (or take the handed-over ones, if `!shard.owned`), put copies into `Handover`, accept and hand to the dispatcher; an error leaves nothing open on the shard |
 | `socket_identity()` | reload | what the listening sockets are bound with (`SocketIdentity`); the kernel hands the sockets to a successor that reports the same; `None` by default |
 | `close()` | closing/replacement | stop accepting on all shards; the future completes when the sockets are closed; accepted connections keep living |
+| `carries_connections()` | closing/replacement | whether the connections live on what the inbound opened (a QUIC endpoint, a tunnel) and end with it: the kernel then closes and counts them; `false` by default |
 | `attach(cx, dial_table)` | right after the build | for inbounds that dial themselves |
-| `validate_hot(blocks)` / `hot_changed(blocks)` | reload without a rebuild | check and apply "hot" changes (users and so on) — only for new connections |
+| `validate_hot(blocks)` / `hot_changed(blocks)` | reload without a rebuild | check and apply "hot" changes (users and so on); the access of removed users is revoked by the kernel |
 | `inject(dispatcher, stream, source)` | another inbound named this one as its `detour` | accept the stream as if from client `source`; `Unsupported` by default |
 | `inject_packet(dispatcher, conn, source)` | the same, for a packet flow | accept the datagrams of `conn` as if client `source` sent them to the address each carries, replying through `conn`; `Unsupported` by default |
 

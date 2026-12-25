@@ -4,6 +4,7 @@
 use crate::{Host, Running};
 use ours_api::Network;
 use ours_api::config::Config;
+use ours_api::dispatch::Why;
 use ours_api::plan::Change;
 use ours_json::{Member, Node, Value};
 use ours_kernel::{Graph, Instance};
@@ -408,9 +409,20 @@ impl State {
                             ("kept", number(impact.kept as u64)),
                             ("moved", number(impact.moved as u64)),
                             (
+                                "by",
+                                obj(Why::ALL.map(|why| {
+                                    (why.name(), number(impact.by[why as usize] as u64))
+                                })),
+                            ),
+                            (
                                 "examples",
-                                array(impact.examples.iter().map(|(id, action)| {
-                                    obj([("id", text(id)), ("action", text(action))])
+                                array(impact.examples.iter().map(|example| {
+                                    obj([
+                                        ("id", text(example.id)),
+                                        ("action", text(example.action)),
+                                        ("why", text(example.why.map_or("", Why::name))),
+                                        ("destination", text(visible(&example.destination))),
+                                    ])
                                 })),
                             ),
                         ]),

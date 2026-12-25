@@ -126,8 +126,8 @@ impl StreamHandler for Route {
             self.source,
             destination,
         );
-        if let Some(user) = &self.user {
-            metadata.learn().user = Some(Arc::clone(user));
+        if let Some(access) = &self.access {
+            metadata.set_user(self.user.clone(), access.clone());
         }
         if network == Network::Tcp {
             tracing::info!(

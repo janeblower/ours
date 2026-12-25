@@ -3,12 +3,13 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use ours_api::access::InboundAccess;
 use ours_api::component::{ComponentId, ComponentKind};
 use ours_api::session::unmap;
 use ours_api::shard::Handover;
 use ours_api::stream::Prefixed;
 use ours_api::{
-    BoxFuture, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity, Stream,
+    Access, BoxFuture, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity, Stream,
 };
 use ours_net_sys::SocketOptions;
 use ours_proto::fallback::Fallbacks;
@@ -28,6 +29,7 @@ struct User {
     /// The name, or the index when it has none; only a name goes into the metadata.
     label: Arc<str>,
     named: bool,
+    access: Access,
 }
 
 type Table = HashMap<[u8; 16], Arc<User>>;
@@ -46,7 +48,7 @@ fn secret_of(text: &str) -> Option<[u8; 16]> {
     Some(secret)
 }
 
-fn users_of(options: &MtprotoInboundOptions) -> Result<Table, String> {
+fn users_of(options: &MtprotoInboundOptions, access: &InboundAccess) -> Result<Table, String> {
     let mut users = Table::new();
     for (index, user) in options.users.iter().enumerate() {
         let secret = secret_of(&user.secret)
@@ -57,7 +59,12 @@ fn users_of(options: &MtprotoInboundOptions) -> Result<Table, String> {
         } else {
             Arc::from(index.to_string())
         };
-        if let Some(previous) = users.insert(secret, Arc::new(User { label, named })) {
+        let known = User {
+            label,
+            named,
+            access: access.of(user),
+        };
+        if let Some(previous) = users.insert(secret, Arc::new(known)) {
             return Err(format!(
                 "users[{index}]: secret already used by {}",
                 previous.label
@@ -77,6 +84,7 @@ pub struct MtprotoInbound {
     socket: SocketOptions,
     identity: Option<SocketIdentity>,
     users: Users,
+    access: InboundAccess,
     seen: Arc<Seen>,
     detour: String,
     fallbacks: Option<Arc<Fallbacks>>,
@@ -92,13 +100,15 @@ pub fn build(
 ) -> Result<Arc<dyn Inbound>, String> {
     let listen = &options.listen;
     let address = listen.address()?;
+    let access = InboundAccess::new(tag, services);
     Ok(Arc::new(MtprotoInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),
         listen: SocketAddr::new(address, listen.listen_port),
         socket: listen.socket_options(services)?,
         identity: listen.socket_identity(),
-        users: Users::new(users_of(options)?),
+        users: Users::new(users_of(options, &access)?),
+        access,
         seen: Arc::new(Seen::new()),
         detour: listen.detour.clone(),
         fallbacks: Fallbacks::new(&options.fallbacks)?.map(Arc::new),
@@ -146,12 +156,12 @@ impl Inbound for MtprotoInbound {
     }
 
     fn validate_hot(&self, blocks: &ours_api::config::Blocks) -> Result<(), String> {
-        users_of(blocks.protocol::<MtprotoInboundOptions>()?).map(drop)
+        users_of(blocks.protocol::<MtprotoInboundOptions>()?, &self.access).map(drop)
     }
 
     fn hot_changed(&self, blocks: &ours_api::config::Blocks) {
         if let Ok(options) = blocks.protocol::<MtprotoInboundOptions>()
-            && let Ok(users) = users_of(options)
+            && let Ok(users) = users_of(options, &self.access)
         {
             self.users.replace(users);
         }
@@ -214,9 +224,8 @@ async fn serve(tcp: TcpStream, source: SocketAddr, shared: &Shared) -> io::Resul
                 source,
                 destination.into(),
             );
-            if user.named {
-                metadata.learn().user = Some(Arc::clone(&user.label));
-            }
+            let name = user.named.then(|| Arc::clone(&user.label));
+            metadata.set_user(name, user.access.clone());
             shared
                 .dispatcher
                 .route_stream(Stream::Spliced(relay), metadata);
@@ -327,6 +336,7 @@ mod tests {
         let user = Arc::new(User {
             label: Arc::from("alice"),
             named: true,
+            access: Access::default(),
         });
         Users::new(Table::from([(SECRET, user)]))
     }

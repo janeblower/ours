@@ -9,13 +9,15 @@ use std::time::Duration;
 
 use crate::options::AnyTLSInboundOptions;
 use arc_swap::ArcSwap;
+use ours_api::access::InboundAccess;
 use ours_api::component::{ComponentId, ComponentKind};
 use ours_api::dispatch::UDP_TIMEOUT;
 use ours_api::session::unmap;
 use ours_api::shard::Handover;
 use ours_api::tls::TlsServer;
 use ours_api::{
-    BoxFuture, Destination, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity, Stream,
+    Access, BoxFuture, Destination, Dispatch, Inbound, Metadata, Network, ShardInfo,
+    SocketIdentity, Stream,
 };
 use ours_net_sys::SocketOptions;
 use ours_runtime::listen::{self, Binding, Tasks};
@@ -32,18 +34,28 @@ use crate::session::Session;
 
 const TYPE: &str = "anytls";
 
-/// Names by the SHA-256 of the password; a later user with the same password takes it over, as
-/// in the reference's map.
-type Users = ours_proto::users::Users<[u8; 32], Arc<str>>;
+#[derive(Clone)]
+struct User {
+    name: Arc<str>,
+    access: Access,
+}
 
-fn users_of(options: &AnyTLSInboundOptions) -> HashMap<[u8; 32], Arc<str>> {
+/// Users by the SHA-256 of the password; a later user with the same password takes it over, as
+/// in the reference's map.
+type Users = ours_proto::users::Users<[u8; 32], User>;
+
+fn users_of(options: &AnyTLSInboundOptions, access: &InboundAccess) -> HashMap<[u8; 32], User> {
     options
         .users
         .iter()
         .map(|user| {
             let mut key = [0u8; 32];
             key.copy_from_slice(&Sha256::digest(user.password.as_bytes()));
-            (key, Arc::from(user.name.as_str()))
+            let known = User {
+                name: Arc::from(user.name.as_str()),
+                access: access.of(user),
+            };
+            (key, known)
         })
         .collect()
 }
@@ -55,6 +67,7 @@ pub struct AnyTlsInbound {
     socket: SocketOptions,
     identity: Option<SocketIdentity>,
     users: Users,
+    access: InboundAccess,
     tls: Option<Arc<dyn TlsServer>>,
     padding: Arc<ArcSwap<Padding>>,
     udp_timeout: Duration,
@@ -88,6 +101,7 @@ pub fn build(
         false => options.padding_scheme.0.join("\n"),
     };
     let padding = Padding::new(scheme.as_bytes()).ok_or("incorrect padding scheme format")?;
+    let access = InboundAccess::new(tag, services);
     let duration = |value: &ours_codec::types::Duration| value.positive();
     Ok(Arc::new(AnyTlsInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
@@ -95,7 +109,8 @@ pub fn build(
         listen: listen_at,
         socket: listen.socket_options(services)?,
         identity: listen.socket_identity(),
-        users: Users::new(users_of(options)),
+        users: Users::new(users_of(options, &access)),
+        access,
         tls,
         padding: Arc::new(ArcSwap::from_pointee(padding)),
         udp_timeout: duration(&listen.listener.udp.timeout.0).unwrap_or(UDP_TIMEOUT),
@@ -146,10 +161,10 @@ impl Inbound for AnyTlsInbound {
     }
 
     /// Users change without touching the sockets: connections opened after the reload check the
-    /// new list, the sessions running keep the user they authenticated as.
+    /// new list, and the sessions of a user no longer on it are closed.
     fn hot_changed(&self, blocks: &ours_api::config::Blocks) {
         if let Ok(options) = blocks.protocol::<AnyTLSInboundOptions>() {
-            self.users.replace(users_of(options));
+            self.users.replace(users_of(options, &self.access));
         }
     }
 
@@ -186,7 +201,7 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
             match authenticate(stream, &shared).await {
                 Ok((conn, user)) => {
                     listen::handshake_done();
-                    serve(Box::new(conn), user, source, shared)
+                    serve(conn, user, source, shared)
                 }
                 Err(Refused { error, conn }) => {
                     ours_runtime::listen::refused(
@@ -229,8 +244,8 @@ async fn within<T>(
     listen::handshake(step).await
 }
 
-/// The connection past TLS, the password and its padding, with the user's name.
-async fn authenticate(tcp: TcpStream, shared: &Shared) -> Result<(Stream, Arc<str>), Refused> {
+/// The connection past TLS, the password and its padding, with the user.
+async fn authenticate(tcp: TcpStream, shared: &Shared) -> Result<(Stream, User), Refused> {
     let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
     let (mut conn, alpn) = match &shared.tls {
         None => (Stream::Tcp(tcp), String::new()),
@@ -256,7 +271,7 @@ async fn read_user<S: tokio::io::AsyncRead + Unpin>(
     conn: &mut S,
     shared: &Shared,
     read: &mut Vec<u8>,
-) -> io::Result<Arc<str>> {
+) -> io::Result<User> {
     // As sing-anytls: the password comes in the first read, or the connection is no client's.
     let mut password = [0u8; 32];
     let size = conn.read(&mut password).await?;
@@ -280,15 +295,10 @@ async fn read_user<S: tokio::io::AsyncRead + Unpin>(
     Ok(user)
 }
 
-fn serve(
-    conn: Box<dyn ours_api::stream::AsyncStream>,
-    user: Arc<str>,
-    source: SocketAddr,
-    shared: Arc<Shared>,
-) {
+fn serve(conn: Stream, user: User, source: SocketAddr, shared: Arc<Shared>) {
     let padding = Arc::clone(&shared.padding);
-    Session::server(conn, padding, move |stream| {
-        let (shared, user) = (Arc::clone(&shared), Arc::clone(&user));
+    Session::server(user.access.stream(conn), padding, move |stream| {
+        let (shared, user) = (Arc::clone(&shared), user.clone());
         ours_api::task::spawn_isolated(async move {
             if let Err(error) = route(stream, user, source, &shared).await {
                 error!(
@@ -302,7 +312,7 @@ fn serve(
 
 async fn route(
     mut stream: crate::session::Stream,
-    user: Arc<str>,
+    User { name, access }: User,
     source: SocketAddr,
     shared: &Shared,
 ) -> io::Result<()> {
@@ -312,13 +322,13 @@ async fn route(
     // acknowledgement. Routing here owns the stream by then, and a client only waits for the
     // acknowledgement to keep the session, so it is given at once; a failure closes the stream.
     stream.acknowledge();
-    match user.is_empty() {
+    match name.is_empty() {
         true => info!(
             "inbound/{TYPE}[{}]: inbound connection to {destination}",
             shared.tag
         ),
         false => info!(
-            "inbound/{TYPE}[{}]: [{user}] inbound connection to {destination}",
+            "inbound/{TYPE}[{}]: [{name}] inbound connection to {destination}",
             shared.tag
         ),
     }
@@ -329,9 +339,7 @@ async fn route(
         source,
         destination,
     );
-    if !user.is_empty() {
-        metadata.learn().user = Some(user);
-    }
+    metadata.set_user((!name.is_empty()).then_some(name), access);
     let stream = Stream::Spliced(Box::new(stream));
     let Some(version) = uot::version_of(&metadata.destination) else {
         shared.dispatcher.route_stream(stream, metadata);

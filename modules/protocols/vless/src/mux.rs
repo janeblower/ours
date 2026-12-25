@@ -9,14 +9,14 @@ use std::sync::{
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use ours_api::{Destination, Dispatch, Metadata, Network, PacketConn, Stream};
+use ours_api::stream::AsyncStream;
+use ours_api::{Access, Destination, Dispatch, Metadata, Network, PacketConn, Stream};
 use ours_bufpool::{Buf, packet_buf};
 use ours_wire::addr::Variant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinSet;
 
-use crate::conn::VlessStream;
 use crate::protocol::address_error;
 
 use ours_wire::cool::{
@@ -168,10 +168,11 @@ async fn bridge_tcp(
 }
 
 pub async fn serve(
-    stream: VlessStream,
+    stream: Box<dyn AsyncStream>,
     dispatcher: Arc<dyn Dispatch>,
     tag: Arc<str>,
     user: Option<Arc<str>>,
+    access: Access,
     source: SocketAddr,
     idle: Duration,
 ) -> io::Result<()> {
@@ -252,9 +253,7 @@ pub async fn serve(
                     };
                     let mut metadata =
                         Metadata::new(Arc::clone(&tag), "vless", net, source, destination.clone());
-                    if let Some(user) = &user {
-                        metadata.learn().user = Some(Arc::clone(user));
-                    }
+                    metadata.set_user(user.clone(), access.clone());
                     if network == TCP {
                         let (routed, bridge) = tokio::io::duplex(64 * 1024);
                         dispatcher.route_stream(Stream::Boxed(Box::new(routed)), metadata);

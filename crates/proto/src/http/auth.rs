@@ -4,7 +4,16 @@
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 
+use ours_api::Access;
+use ours_api::access::InboundAccess;
 use ours_codec::types::User;
+
+#[derive(Debug)]
+struct Entry {
+    name: String,
+    password: String,
+    access: Access,
+}
 
 /// The users an inbound accepts, by name.
 ///
@@ -12,16 +21,30 @@ use ours_codec::types::User;
 /// map in order and a repeated key overwrites.
 #[derive(Clone, Debug, Default)]
 pub struct Authenticator {
-    users: Arc<[(String, String)]>,
+    users: Arc<[Entry]>,
 }
 
 impl Authenticator {
     pub fn new(users: &[User]) -> Authenticator {
-        let mut entries: Vec<(String, String)> = Vec::with_capacity(users.len());
+        Authenticator::build(users, |_| Access::default())
+    }
+
+    /// The users of an inbound, each with the access its reloads keep.
+    pub fn of(users: &[User], access: &InboundAccess) -> Authenticator {
+        Authenticator::build(users, |user| access.of(user))
+    }
+
+    fn build(users: &[User], access: impl Fn(&User) -> Access) -> Authenticator {
+        let mut entries: Vec<Entry> = Vec::with_capacity(users.len());
         for user in users {
-            match entries.iter_mut().find(|(name, _)| *name == user.username) {
-                Some(entry) => entry.1 = user.password.clone(),
-                None => entries.push((user.username.clone(), user.password.clone())),
+            let new = Entry {
+                name: user.username.clone(),
+                password: user.password.clone(),
+                access: access(user),
+            };
+            match entries.iter_mut().find(|entry| entry.name == new.name) {
+                Some(entry) => *entry = new,
+                None => entries.push(new),
             }
         }
         Authenticator {
@@ -44,9 +67,7 @@ impl Authenticator {
 
     /// Whether `username` with `password` is a configured user.
     pub fn verify(&self, username: &str, password: &str) -> bool {
-        self.users.iter().any(|(name, secret)| {
-            name == username && bool::from(secret.as_bytes().ct_eq(password.as_bytes()))
-        })
+        self.find(username, password).is_some()
     }
 
     /// Checks a `Proxy-Authorization` value; gives the user it names.
@@ -55,9 +76,19 @@ impl Authenticator {
     /// `strings.EqualFold`, and the credentials are base64 of `username:password`, split at the
     /// first colon so a password may contain one.
     pub fn check(&self, authorization: &str) -> Option<&str> {
+        self.authenticate(authorization).map(|(name, _)| name)
+    }
+
+    /// As [`check`](Self::check), with the user's access.
+    pub fn authenticate(&self, authorization: &str) -> Option<(&str, &Access)> {
         let (username, password) = parse_basic(authorization)?;
-        let user = self.users.iter().find(|(name, _)| *name == username)?;
-        bool::from(user.1.as_bytes().ct_eq(password.as_bytes())).then_some(user.0.as_str())
+        let user = self.find(&username, &password)?;
+        Some((&user.name, &user.access))
+    }
+
+    fn find(&self, username: &str, password: &str) -> Option<&Entry> {
+        let user = self.users.iter().find(|entry| entry.name == username)?;
+        bool::from(user.password.as_bytes().ct_eq(password.as_bytes())).then_some(user)
     }
 }
 

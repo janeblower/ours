@@ -9,10 +9,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::options::Hysteria2InboundOptions;
+use ours_api::access::InboundAccess;
 use ours_api::component::{ComponentId, ComponentKind};
 use ours_api::shard::Handover;
-use ours_api::{BoxFuture, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity};
-use ours_quic::server::{Listen, Server};
+use ours_api::{
+    Access, BoxFuture, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity,
+};
+use ours_quic::server::{Listen, Server, hold};
 use ours_quic::udp::{self, Flow, Sessions};
 use ours_quic::{Connection, RecvStream, SendStream};
 use ours_quinn_ext::{BiStream, h3, varint};
@@ -28,20 +31,34 @@ const TYPE: &str = "hysteria2";
 /// to the site.
 const MASQUERADES: usize = 16;
 
-/// Names by password; a user without a name is known by its index, which is not shown.
-type Users = ours_proto::users::Users<String, Arc<str>>;
+/// A user without a name is not shown.
+#[derive(Clone)]
+struct User {
+    name: Arc<str>,
+    access: Access,
+}
 
-fn users_of(options: &Hysteria2InboundOptions) -> HashMap<String, Arc<str>> {
+/// Users by password.
+type Users = ours_proto::users::Users<String, User>;
+
+fn users_of(options: &Hysteria2InboundOptions, access: &InboundAccess) -> HashMap<String, User> {
     options
         .users
         .iter()
-        .map(|user| (user.password.clone(), Arc::from(user.name.as_str())))
+        .map(|user| {
+            let known = User {
+                name: Arc::from(user.name.as_str()),
+                access: access.of(user),
+            };
+            (user.password.clone(), known)
+        })
         .collect()
 }
 
 struct Settings {
     tag: Arc<str>,
     users: Users,
+    access: InboundAccess,
     send_bps: u64,
     receive_bps: u64,
     ignore_client_bandwidth: bool,
@@ -84,6 +101,7 @@ pub fn build(
         &ours_quic::window_budget(services),
     )?))?;
     let udp_timeout = listen.udp_timeout;
+    let access = InboundAccess::new(tag, services);
     Ok(Arc::new(Hysteria2Inbound {
         server: Server::new(
             ComponentId::new(ComponentKind::Inbound, tag),
@@ -94,7 +112,8 @@ pub fn build(
         ),
         settings: Arc::new(Settings {
             tag: tag.into(),
-            users: Users::new(users_of(options)),
+            users: Users::new(users_of(options, &access)),
+            access,
             send_bps: crate::bps("up_mbps", options.up_mbps)?,
             receive_bps: crate::bps("down_mbps", options.down_mbps)?,
             ignore_client_bandwidth: options.ignore_client_bandwidth,
@@ -146,11 +165,17 @@ impl Inbound for Hysteria2Inbound {
     }
 
     /// Users change without touching the socket: connections that authenticate after the reload
-    /// are checked against the new list.
+    /// are checked against the new list, and those of a user no longer on it are closed.
     fn hot_changed(&self, blocks: &ours_api::config::Blocks) {
         if let Ok(options) = blocks.protocol::<Hysteria2InboundOptions>() {
-            self.settings.users.replace(users_of(options));
+            self.settings
+                .users
+                .replace(users_of(options, &self.settings.access));
         }
+    }
+
+    fn carries_connections(&self) -> bool {
+        true
     }
 
     fn close(&self) -> BoxFuture<'static, ()> {
@@ -167,7 +192,7 @@ async fn serve(
     let _control = h3::open_server_control(connection).await?;
     ours_api::task::spawn_isolated(h3::drain_uni(connection.clone()));
     // Set by the request that authenticated the connection, for the tasks of its streams.
-    let user = Arc::new(std::sync::OnceLock::<Arc<str>>::new());
+    let user = Arc::new(std::sync::OnceLock::<User>::new());
     let masquerades = Arc::new(tokio::sync::Semaphore::new(MASQUERADES));
     loop {
         let (send, mut receive) = connection.accept_bi().await.map_err(io::Error::other)?;
@@ -187,15 +212,8 @@ async fn serve(
                 return;
             };
             if let (protocol::FRAME_TCP_REQUEST, Some(user)) = (kind, user.get()) {
-                if let Err(error) = stream(
-                    send,
-                    receive,
-                    Arc::clone(user),
-                    source,
-                    &settings,
-                    &dispatcher,
-                )
-                .await
+                if let Err(error) =
+                    stream(send, receive, user, source, &settings, &dispatcher).await
                 {
                     error!(
                         "inbound/{TYPE}[{}]: handle stream request: {error}",
@@ -225,7 +243,8 @@ async fn serve(
             .await
             {
                 Ok(Some(authenticated)) => {
-                    if user.set(Arc::clone(&authenticated)).is_ok() {
+                    if user.set(authenticated.clone()).is_ok() {
+                        hold(&connection, &authenticated.access);
                         ours_api::task::spawn_isolated(datagrams(
                             connection,
                             authenticated,
@@ -263,7 +282,7 @@ async fn request(
     source: SocketAddr,
     settings: &Arc<Settings>,
     masquerades: &Arc<tokio::sync::Semaphore>,
-) -> io::Result<Option<Arc<str>>> {
+) -> io::Result<Option<User>> {
     let field = |name: &str| h3::field(&fields, name).unwrap_or_default();
     let is_auth = field(":method") == "POST"
         && field(":authority") == protocol::AUTHORITY
@@ -334,8 +353,8 @@ async fn request(
     .await?;
     if let Some(user) = &user {
         debug!(
-            "inbound/{TYPE}[{}]: [{user}] authenticated connection from {source}",
-            settings.tag
+            "inbound/{TYPE}[{}]: [{}] authenticated connection from {source}",
+            settings.tag, user.name
         );
     }
     Ok(user)
@@ -344,7 +363,7 @@ async fn request(
 async fn stream(
     mut send: SendStream,
     mut receive: RecvStream,
-    user: Arc<str>,
+    user: &User,
     source: SocketAddr,
     settings: &Settings,
     dispatcher: &Arc<dyn Dispatch>,
@@ -359,18 +378,18 @@ async fn stream(
     info!(
         "inbound/{TYPE}[{}]: {}inbound connection to {destination}",
         settings.tag,
-        ours_quic::user_label(&user)
+        ours_quic::user_label(&user.name)
     );
     dispatcher.route_stream(
         ours_quic::stream(BiStream::new(send, receive, Vec::new())),
-        metadata(settings, &user, Network::Tcp, source, destination),
+        metadata(settings, user, Network::Tcp, source, destination),
     );
     Ok(())
 }
 
 fn metadata(
     settings: &Settings,
-    user: &Arc<str>,
+    user: &User,
     network: Network,
     source: SocketAddr,
     destination: ours_api::Destination,
@@ -382,16 +401,15 @@ fn metadata(
         source,
         destination,
     );
-    if !user.is_empty() {
-        metadata.learn().user = Some(Arc::clone(user));
-    }
+    let name = (!user.name.is_empty()).then(|| Arc::clone(&user.name));
+    metadata.set_user(name, user.access.clone());
     metadata
 }
 
 /// Gives each datagram to its flow, opening one for a session not seen before.
 async fn datagrams(
     connection: Connection,
-    user: Arc<str>,
+    user: User,
     source: SocketAddr,
     settings: Arc<Settings>,
     dispatcher: Arc<dyn Dispatch>,
@@ -409,7 +427,7 @@ async fn datagrams(
         info!(
             "inbound/{TYPE}[{}]: {}inbound packet connection to {destination}",
             settings.tag,
-            ours_quic::user_label(&user)
+            ours_quic::user_label(&user.name)
         );
         dispatcher.route_packet(
             Box::new(flow),

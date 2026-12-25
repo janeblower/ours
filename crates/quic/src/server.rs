@@ -11,7 +11,7 @@ use std::time::Duration;
 use ours_api::component::ComponentId;
 use ours_api::dispatch::UDP_TIMEOUT;
 use ours_api::shard::{Handover, Sockets};
-use ours_api::{BoxFuture, Dispatch, ShardInfo, SocketIdentity};
+use ours_api::{Access, BoxFuture, Dispatch, ShardInfo, SocketIdentity};
 use ours_config::options::ListenOptions;
 use ours_net_sys::SocketOptions;
 use ours_quinn_ext::Obfs;
@@ -72,6 +72,17 @@ impl Listen {
         plane.keep(id.clone(), Sockets::default());
         Ok(udp)
     }
+}
+
+/// Closes `connection` once its user's access is revoked.
+pub fn hold(connection: &Connection, access: &Access) {
+    let (connection, revoked) = (connection.clone(), access.revoked());
+    ours_api::task::spawn_isolated(async move {
+        tokio::select! {
+            () = revoked => connection.close(0u32.into(), b""),
+            _ = connection.closed() => {}
+        }
+    });
 }
 
 /// The endpoints an inbound runs, one a shard, with the task accepting on each.

@@ -19,8 +19,24 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
+### Added
+
+- Admin API: `impact` of `preview` says why connections would be closed (`by`, `why`) and where the
+  connections in `examples` go.
+
+### Changed
+
+- A reload that makes the rules refuse a live connection (`to: block`) closes it under
+  `reroute_changed`; it used to stay. With `reload: keep` it still does.
+
 ### Fixed
 
+- A user removed from `users`, or given another key, loses access with the reload: the user's
+  connections and the sessions of `hysteria`, `hysteria2`, `tuic`, `anytls` and `mux` are closed. The
+  client used to keep opening connections through its old session until it reconnected.
+- The connections that end with a rebuilt `hysteria`, `hysteria2`, `tuic` or `wireguard` are counted
+  as closed, not kept.
+- `auth_user` matches the UDP flows of the users of a `shadowsocks` inbound.
 - Dashboard: long addresses and domains no longer push the tables of the Adblock pages out of
   their cards, and the blocks of the Adblock pages have space between them again.
 
