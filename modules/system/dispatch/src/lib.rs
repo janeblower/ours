@@ -24,13 +24,14 @@ use ours_api::adapter::{BoxFuture, Outbound};
 pub use ours_api::dispatch::{
     Connected, ConnectionImpact, Dispatch, DispatchControl, Policies, Refused, Routing,
 };
-use ours_api::dns::{Dns, FakeHold, FakeIp, Lookup, Resolver};
+use ours_api::dns::{Dns, Failure, FakeHold, FakeIp, Lookup, Resolver};
 use ours_api::route::{Evaluation, RejectMethod, Rules, Sniff};
 use ours_api::session::{Destination, Metadata, Network};
 use ours_api::stream::{PacketConn, Prefixed, Queued, ServerStatus, Stream};
 use ours_bufpool::Buf;
 use ours_relay::Moved;
 use ours_route_api::walk::{Decision, Step, step_limited, udp_timeout, walk};
+use ours_tracker::observe::{Blame, Counters, DNS_OUTBOUND};
 use ours_tracker::{Redirect, Tracked, Tracker};
 
 pub use ours_api::dispatch::UDP_TIMEOUT;
@@ -240,6 +241,9 @@ impl Dispatcher {
     pub fn reload(&self, routing: Routing) -> (usize, usize) {
         let routing = Arc::new(routing);
         self.routing.store(Arc::clone(&routing));
+        if let Some(monitor) = self.tracker.monitor() {
+            monitor.rerouted();
+        }
         self.reconsider(&routing, None)
     }
 
@@ -342,6 +346,7 @@ impl Dispatcher {
         enrich(first.host.as_deref(), first.rules.as_ref(), &mut metadata);
         loop {
             let generation = self.generation.load(Ordering::Acquire);
+            let revision = self.tracker.monitor().map(|monitor| monitor.revision());
             let routing = self.routing.load_full();
             metadata.restore_destination();
             let mut evaluation = Evaluation::default();
@@ -364,6 +369,7 @@ impl Dispatcher {
                         s.metadata = Arc::new(metadata.clone());
                         s.trace = trace.clone().unwrap_or_default();
                         s.trace_truncated = evaluation.next > s.trace.len();
+                        s.revision = revision.unwrap_or_default();
                     });
                     match step {
                         Step::Done(decision) => break decision,
@@ -394,6 +400,7 @@ impl Dispatcher {
                                 tracked.observe(|s| {
                                     s.state = "error".into();
                                     s.reason = error.clone();
+                                    s.blame = Failure::of(&error).map(unresolved);
                                 });
                                 // A name that does not exist is the client's to send, not a fault here.
                                 match error.contains("NXDOMAIN") {
@@ -420,6 +427,8 @@ impl Dispatcher {
                 tracked.observe(|s| {
                     s.state = "rejected".into();
                     s.reason = reason.clone();
+                    let rule = reason.strip_prefix("adblock ").unwrap_or(&reason);
+                    s.blame = Some(Blame::Adblock(rule.to_string()));
                 });
                 return Err(Refused::Rejected(RejectMethod::Default));
             }
@@ -433,6 +442,7 @@ impl Dispatcher {
                     tracked.observe(|s| {
                         s.state = "rejected".into();
                         s.reason = method.name().into();
+                        s.blame = Some(Blame::Rule(evaluation.rule));
                     });
                     return Err(Refused::Rejected(*method));
                 }
@@ -509,8 +519,8 @@ impl Dispatcher {
             let Routed {
                 metadata,
                 outbound,
+                evaluation: Evaluation { rule, .. },
                 fake_hold: _fake_hold,
-                ..
             } = match routed {
                 Ok(Route::Relay(routed)) => routed,
                 Ok(Route::HijackDns { metadata, dns }) => {
@@ -524,7 +534,8 @@ impl Dispatcher {
                 Err(error) => {
                     tracked.observe(|s| {
                         s.state = "failed".into();
-                        s.reason = error;
+                        s.reason = error.to_string();
+                        s.blame = blame(&metadata, outbound.as_ref(), rule, &error);
                     });
                     debug!("[{id}] connection closed: the outbound did not open");
                     return close_unanswered(stream);
@@ -557,6 +568,7 @@ impl Dispatcher {
                 closed,
                 ended.error.as_ref(),
             ) {
+                hint.show(&tracked, outbound.as_ref());
                 hint.log();
             }
         }));
@@ -572,7 +584,10 @@ impl Dispatcher {
         let mut empty = Stream::Boxed(Box::new(tokio::io::empty()));
         let routed = Box::pin(self.route(metadata, Input::Stream(&mut empty), &tracked)).await?;
         let Routed {
-            metadata, outbound, ..
+            metadata,
+            outbound,
+            evaluation: Evaluation { rule, .. },
+            ..
         } = match routed {
             Route::Relay(routed) => routed,
             Route::HijackDns { .. } => return Err(Refused::Rejected(RejectMethod::Default)),
@@ -582,7 +597,8 @@ impl Dispatcher {
             .map_err(|error| {
                 tracked.observe(|s| {
                     s.state = "failed".into();
-                    s.reason = error;
+                    s.reason = error.to_string();
+                    s.blame = blame(&metadata, outbound.as_ref(), rule, &error);
                 });
                 match dialing(outbound.as_ref()).kind() {
                     "block" => Refused::Rejected(RejectMethod::Default),
@@ -664,6 +680,7 @@ impl Dispatcher {
                     tracked.observe(|s| {
                         s.state = "failed".into();
                         s.reason = error.to_string();
+                        s.blame = blame(&metadata, outbound.as_ref(), evaluation.rule, &error);
                     });
                     return log_error(&metadata, outbound.as_ref(), &error);
                 }
@@ -698,7 +715,10 @@ impl Dispatcher {
                 ended.outbound_failed,
                 ended.error.as_ref(),
             ) {
-                Some(hint) => hint.log(),
+                Some(hint) => {
+                    hint.show(&tracked, outbound);
+                    hint.log();
+                }
                 None if ended.error.is_none() => {
                     if let Some(warning) = dispatcher.unanswered.ended(
                         &metadata,
@@ -707,7 +727,9 @@ impl Dispatcher {
                         idle,
                         Instant::now(),
                     ) {
-                        warn!("{warning}");
+                        let hint = Hint::Unanswered(warning);
+                        hint.show(&tracked, outbound);
+                        hint.log();
                     }
                 }
                 None => {}
@@ -793,7 +815,7 @@ impl Outbound for DnsOutbound {
     }
 
     fn tag(&self) -> &str {
-        "dns-out"
+        DNS_OUTBOUND
     }
 
     fn connect_stream<'a>(
@@ -955,12 +977,84 @@ async fn resolve(
 const DNS_TIMEOUT: Duration = Duration::from_secs(10);
 /// How many queries of one packet flow are answered at a time.
 const MAX_ASKING: usize = 64;
+/// How often an idle flow looks whether its last queries were answered.
+const ASKING_CHECK: Duration = Duration::from_millis(500);
+
+/// How many of the names a DNS flow asked for its record shows.
+const SHOWN_QUERIES: usize = 8;
+
+/// What a DNS flow shows of itself while it runs.
+struct Asked<'a> {
+    tracked: &'a Tracked,
+    /// `None` when nobody looks.
+    counters: Option<Arc<Counters>>,
+    up: u64,
+    down: u64,
+    /// The names asked for last, the newest first.
+    names: VecDeque<String>,
+}
+
+impl<'a> Asked<'a> {
+    fn new(tracked: &'a Tracked) -> Asked<'a> {
+        Asked {
+            counters: tracked.counters(),
+            tracked,
+            up: 0,
+            down: 0,
+            names: VecDeque::new(),
+        }
+    }
+
+    fn query(&mut self, query: &[u8]) {
+        let Some(counters) = &self.counters else {
+            return;
+        };
+        let first = self.up == 0;
+        self.up += query.len() as u64;
+        counters.set(self.up, self.down);
+        let name = ours_dns_wire::Message::parse(query)
+            .ok()
+            .and_then(|message| Some(message.questions.first()?.name.domain()));
+        let new = name.filter(|name| self.names.front() != Some(name));
+        if !first && new.is_none() {
+            return;
+        }
+        if let Some(name) = new {
+            self.names.retain(|known| *known != name);
+            self.names.truncate(SHOWN_QUERIES - 1);
+            self.names.push_front(name);
+        }
+        self.tracked.observe(|s| {
+            s.state = "active".into();
+            s.queries = self.names.iter().cloned().collect();
+        });
+    }
+
+    fn answer(&mut self, answer: &[u8]) {
+        self.down += answer.len() as u64;
+        if let Some(counters) = &self.counters {
+            counters.set(self.up, self.down);
+        }
+    }
+
+    /// The flow ends because a query failed; one a rule drops is no failure.
+    fn failed(&self, error: &str) {
+        self.tracked.observe(|s| {
+            s.reason = error.to_string();
+            if error != "rejected" {
+                s.state = "error".into();
+                s.blame = Failure::of(error).map(unresolved);
+            }
+        });
+    }
+}
 
 /// Answers the queries of a stream, framed by length, in turn, until it ends or a query
 /// fails.
 async fn hijack_stream(mut stream: Stream, metadata: &Metadata, dns: &dyn Dns, tracked: Tracked) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let id = metadata.id;
+    let mut asked = Asked::new(&tracked);
     let result: Result<(), String> = async {
         loop {
             let length = match tokio::time::timeout(DNS_TIMEOUT, stream.read_u16()).await {
@@ -975,6 +1069,7 @@ async fn hijack_stream(mut stream: Stream, metadata: &Metadata, dns: &dyn Dns, t
                 .await
                 .map_err(timed_out)?
                 .map_err(|error| error.to_string())?;
+            asked.query(&query);
             let response = dns.exchange(&query, metadata, false).await?;
             let length =
                 u16::try_from(response.len()).map_err(|_| "response too large".to_string())?;
@@ -983,18 +1078,14 @@ async fn hijack_stream(mut stream: Stream, metadata: &Metadata, dns: &dyn Dns, t
                 .await
                 .map_err(timed_out)?
                 .map_err(|error| error.to_string())?;
+            asked.answer(&response);
         }
     }
     .await;
-    // The registry entry stays until the stream is done, as for a relayed connection.
-    let _tracked = tracked;
     match result {
         Ok(()) => debug!("[{id}] connection closed"),
         Err(error) => {
-            _tracked.observe(|s| {
-                s.state = "error".into();
-                s.reason = error.clone();
-            });
+            asked.failed(&error);
             debug!("[{id}] connection closed: {error}");
         }
     }
@@ -1089,6 +1180,7 @@ async fn hijack_packet(
         tokio::sync::mpsc::unbounded_channel::<Result<(Vec<u8>, Destination), String>>();
     let mut deadline = Instant::now() + idle;
     let mut asking: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let mut asked = Asked::new(&tracked);
     let failure = loop {
         let next = match queued.pop_front() {
             Some(packet) => Some(Ok(packet)),
@@ -1098,6 +1190,7 @@ async fn hijack_packet(
                     Ok((response, destination)) => {
                         deadline = Instant::now() + idle;
                         if poll_fn(|cx| conn.poll_send_ready(cx)).await.is_ok() {
+                            asked.answer(&response);
                             let mut packet = ours_bufpool::packet_buf(response.len());
                             if packet.extend_from_slice(&response).is_ok() {
                                 let _ = conn.send(packet, &destination);
@@ -1107,7 +1200,15 @@ async fn hijack_packet(
                     }
                     Err(error) => break Some(error),
                 },
-                () = tokio::time::sleep_until(deadline) => break None,
+                () = tokio::time::sleep_until(deadline) => {
+                    // The upstream has as long to answer as the client to ask: ending first would
+                    // leave its failure untold.
+                    if asking.iter().all(tokio::task::JoinHandle::is_finished) {
+                        break None;
+                    }
+                    deadline = Instant::now() + ASKING_CHECK;
+                    None
+                }
             },
         };
         let Some(received) = next else { continue };
@@ -1116,6 +1217,7 @@ async fn hijack_packet(
             Err(error) => break Some(error.to_string()),
         };
         deadline = Instant::now() + idle;
+        asked.query(&packet);
         // A client that asks faster than DNS answers loses the queries past the limit, as on a
         // full socket buffer, rather than piling up tasks.
         asking.retain(|task| !task.is_finished());
@@ -1133,10 +1235,12 @@ async fn hijack_packet(
         }));
     };
     asking.iter().for_each(tokio::task::JoinHandle::abort);
-    let _tracked = tracked;
     match failure {
         None => debug!("[{id}] packet connection closed"),
-        Some(error) => debug!("[{id}] packet connection closed: {error}"),
+        Some(error) => {
+            asked.failed(&error);
+            debug!("[{id}] packet connection closed: {error}");
+        }
     }
 }
 
@@ -1619,17 +1723,50 @@ fn timed_out() -> std::io::Error {
 }
 
 /// Connects where `metadata` was routed to, logging it. `Err` says why the outbound could not.
-async fn connect(metadata: &Metadata, outbound: &dyn Outbound) -> Result<Stream, String> {
+async fn connect(metadata: &Metadata, outbound: &dyn Outbound) -> std::io::Result<Stream> {
     log_outbound(metadata, outbound);
     let connected = tokio::time::timeout(CONNECT_TIMEOUT, outbound.connect_stream(metadata))
         .await
         .unwrap_or_else(|_| Err(timed_out()));
-    match connected {
-        Ok(remote) => Ok(remote),
-        Err(error) => {
-            log_error(metadata, outbound, &error);
-            Err(error.to_string())
+    connected.inspect_err(|error| log_error(metadata, outbound, error))
+}
+
+/// Who kept the connection from opening: `rule` is the one that sent it to `outbound`. `None`
+/// when the error alone says it, such as a name that does not exist.
+fn blame(
+    metadata: &Metadata,
+    outbound: &dyn Outbound,
+    rule: Option<usize>,
+    error: &std::io::Error,
+) -> Option<Blame> {
+    let member = dialing(outbound);
+    let tag = member.tag().to_string();
+    let text = error.to_string();
+    match member.kind() {
+        "block" => return Some(Blame::Rule(rule)),
+        "unavailable" => return Some(Blame::Group(tag)),
+        _ => {}
+    }
+    if member.server().is_none() && text.contains("lookup ") {
+        return Failure::of(&text).map(unresolved);
+    }
+    Some(if member.kind() == "direct" {
+        Blame::Site {
+            address: metadata.destination.to_string(),
+            tag,
         }
+    } else {
+        Blame::Server {
+            address: member.server().map(ToString::to_string),
+            tag,
+        }
+    })
+}
+
+fn unresolved(failure: Failure<'_>) -> Blame {
+    Blame::Dns {
+        upstream: failure.upstream.to_string(),
+        rule: failure.rule,
     }
 }
 
@@ -1756,6 +1893,21 @@ enum Hint {
 }
 
 impl Hint {
+    /// Tells it in the record of the connection too. An unanswered one is a warning: the server may
+    /// have closed it because the destination did.
+    fn show(&self, tracked: &Tracked, outbound: &dyn Outbound) {
+        tracked.observe(|s| {
+            let member = dialing(outbound);
+            s.blame = Some(Blame::Server {
+                address: member.server().map(ToString::to_string),
+                tag: member.tag().to_string(),
+            });
+            if matches!(self, Hint::Unanswered(_)) {
+                s.warning = Some("key");
+            }
+        });
+    }
+
     fn log(self) {
         match self {
             Hint::Failed(message) => error!("{message}"),
