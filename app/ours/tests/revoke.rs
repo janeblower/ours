@@ -284,6 +284,7 @@ fn server_config(ports: &[u16], users: &[&User]) -> String {
 }
 
 /// A SOCKS inbound for each user of each case, routed through the outbound of the same name.
+/// One shard, as AnyTLS takes an idle session only for a connection on the session's own.
 fn client_config(servers: &[u16], entrances: &[[u16; 2]]) -> String {
     let (mut inbounds, mut outbounds, mut rules) = (String::new(), String::new(), String::new());
     for ((case, server), entrances) in CASES.iter().zip(servers).zip(entrances) {
@@ -305,7 +306,7 @@ fn client_config(servers: &[u16], entrances: &[[u16; 2]]) -> String {
         }
     }
     format!(
-        "inbounds:\n{inbounds}outbounds:\n  direct: {{direct: }}\n{outbounds}route:\n  final: {{outbound: direct}}\n  rules:\n{rules}"
+        "runtime: {{shards: 1}}\ninbounds:\n{inbounds}outbounds:\n  direct: {{direct: }}\n{outbounds}route:\n  final: {{outbound: direct}}\n  rules:\n{rules}"
     )
 }
 
