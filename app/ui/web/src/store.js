@@ -104,7 +104,7 @@ addEventListener('hashchange', () => { const token = linkToken(location.hash); i
 /** Forgets who signed in, the draft and all that the tab kept: the page asks again. */
 export function logout() {
   if (isUser(credentials)) api('session/close', {}).catch(() => {});
-  remember('');
+  remember(''); spare = '';
   auth.set({ kind: snap.v?.admin?.mode || 'token', text: '' });
   live.set({ kind: 'off', text: signInText() });
   forgetDraft(); tab.clear();
@@ -157,7 +157,7 @@ export async function api(path, body, { timeout = TIMEOUT, signal, check, as } =
     const kind = value.sign_in || 'token';
     if (sent === credentials) {
       // The version before the one on trial takes this sign-in again.
-      if (sent && performance.now() < trialEnds) spare = sent;
+      if (sent && performance.now() < trialEnds) spare ||= sent;
       // Whatever was sent is refused: forgotten at once, and nothing is asked until a new sign-in.
       remember('');
     }
@@ -360,7 +360,7 @@ export async function apply(options = {}) {
   const p = previewed.v;
   if (p?.source !== draft.v || p?.revision !== snap.v.revision) throw Error(T('Сначала проверьте текущую версию черновика'));
   const admin = previewView.v?.result?.admin;
-  if (options.confirm) trialEnds = performance.now() + options.confirm * 1000 + TIMEOUT;
+  if (options.confirm) { spare = ''; trialEnds = performance.now() + options.confirm * 1000 + TIMEOUT; }
   const result = await api('apply', { source: p.source, ...options }, { check: s => s.source === p.source });
   applied = result;
   snap.v.source = p.source;
