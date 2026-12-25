@@ -19,6 +19,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-25
+
 ### Added
 
 - Admin API: `impact` of `preview` says why connections would be closed (`by`, `why`) and where the
@@ -74,9 +76,6 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ### Fixed
 
-- A user removed from `users`, or given another key, loses access with the reload: the user's
-  connections and the sessions of `hysteria`, `hysteria2`, `tuic`, `anytls` and `mux` are closed. The
-  client used to keep opening connections through its old session until it reconnected.
 - The connections that end with a rebuilt `hysteria`, `hysteria2`, `tuic` or `wireguard` are counted
   as closed, not kept.
 - `auth_user` matches the UDP flows of the users of a `shadowsocks` inbound.
@@ -98,6 +97,12 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - Admin API: `preview` refuses a wrong `log`, `runtime` or `auto_nft` with its place, as `ours check`
   does, not only `apply`. A request refused before its body is read gets the answer, not a reset
   connection.
+
+### Security
+
+- A user removed from `users`, or given another key, loses access with the reload: the user's
+  connections and the sessions of `hysteria`, `hysteria2`, `tuic`, `anytls` and `mux` are closed. The
+  client used to keep opening connections through its old session until it reconnected.
 
 ## [0.2.1] - 2026-12-23
 
