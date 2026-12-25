@@ -35,6 +35,15 @@ await check('the inbound and its client are listed','$("client-list").textConten
 await evaluate('document.querySelector("[data-links=links]").click()');await until('$("client-result")');
 await check('the link of the client is shown with its QR code','$("client-result").textContent.includes("vless://b831381d-6324-4d53-ad4f-8cda48b30811@")&&!!$("client-result").querySelector("svg")||$("client-result").textContent');
 await capture('clients');
+// The answers to the new client are made up: a server without an address of its own, and a file not written.
+await evaluate(`{const real=window.fetch;window.fetch=async(url,o)=>{if(!String(url).endsWith('clients/add'))return real(url,o);
+const {host,name}=JSON.parse(o.body);return host?Response.json({name,host,subscription:'',saved:false,warnings:[],links:[{tag:'links',type:'vless',name,enabled:true,host,link:'vless://new@'+host,qr:''}]}):Response.json({error:'host: the host has no WAN address; give the host clients reach'},{status:400});};}
+document.querySelector('#client-result .x').click();document.querySelector('[data-endpoint=links] [name=name]').value='guest';document.querySelector('[data-endpoint=links] [type=submit]').click()`);
+await until('$("host-given")');await evaluate('$("host-given").value="https://vpn.example.com";$("ask-yes").click()');
+await until('$("host-wrong")');await evaluate('$("host-given").value="vpn.example.com";$("ask-yes").click()');await until('$("client-result")');
+await check('a server that does not know its address asks for it','$("client-result").textContent.includes("vless://new@vpn.example.com")||$("client-result").textContent');
+await until('!busy&&!refreshing');await evaluate('document.querySelector("#client-result .x").click()');await until('!$("client-result")');
+await check('a client not written to the file can be saved after its window','[...document.querySelectorAll("#toast button")].some(b=>b.textContent==="Сохранить в файл")||$("toast")?.textContent');
 await evaluate('document.querySelector("[data-tab=adblock]").click()');await until('$("adblock")&&!$("adblock").hidden&&$("adblock").textContent.includes("DNS-запросов")');
 await check('the Adblock tab opens on its summary','$("adblock").textContent.includes("Заблокировано")');
 await send('Emulation.setDeviceMetricsOverride',{width:1200,height:1300,deviceScaleFactor:1,mobile:false});

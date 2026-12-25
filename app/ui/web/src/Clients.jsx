@@ -3,7 +3,7 @@ import { T, counted } from './i18n.js';
 import { view, live, snap, api, toast, ask, run, demo, explain, offline, saveAction } from './store.js';
 import { ago, bytes, visible } from './util.js';
 import { Act, Empty, Hint, locked } from './ui/kit.jsx';
-import { Access, isIpv6, openAccess, serverHost } from './Access.jsx';
+import { Access, atHost, isIpv6, openAccess } from './Access.jsx';
 import { goConnections } from './Connections.jsx';
 import { openAdd } from './Add.jsx';
 import { Page } from './App.jsx';
@@ -16,6 +16,8 @@ const closedText = n => n === 0 ? T('открытых сеансов не был
 const cutText = r => closedText(r.sessions) + (r.closed > r.sessions ? ' · ' + T`всего закрыто соединений: ${r.closed}` : '');
 // What was changed is in the file already when the running version was the file's.
 const say = (text, r) => toast([text, r.saved === false && !r.warnings?.some(w => w.startsWith('not saved: ')) && T('не записано в файл'), ...(r.warnings || []).map(w => explain(w).text)].filter(Boolean).join(' · '), { action: r.saved ? undefined : saveAction() });
+// An answer that did not come in time: a new revision tells that the change was made.
+const change = (path, body) => { const was = snap.v.revision; return api('clients/' + path, body, { check: s => s.revision !== was }); };
 
 function Row(props) {
   const c = () => props.c, tag = () => props.e.tag, wg = () => props.e.type === 'wireguard', off = () => !props.free;
@@ -25,18 +27,18 @@ function Row(props) {
   const state = () => !c().enabled ? T('отключён') : c().online ? T('в сети') : c().seen_ms ? ago(c().seen_ms, snap.get().now_ms) : T('с запуска не подключался');
   const elsewhere = () => { const rest = props.places.filter(p => p.on && p.tag !== tag()).map(p => p.tag); return rest.length ? ' ' + T`Доступ через ${rest.join(', ')} останется.` : ''; };
   // Any change of its clients makes a WireGuard endpoint anew.
-  const others = () => wg() && props.e.clients.length > 1 ? ' ' + T('Туннели остальных клиентов этого входа прервутся на несколько секунд.') : '';
+  const others = () => wg() && props.e.clients.length > 1 ? ' ' + T('Туннели остальных клиентов этого входа прервутся секунд на 15.') : '';
   // Without a name a client goes by its key, which a new one replaces.
   const show = (r, more) => openAccess({ title: `${wg() ? T('Конфиг') : T('Ссылка')} · ${titleOf(c())}`, result: r, returnTo: mine('data-open'), again: host => api('clients/export', { tag: tag(), name: c().name || r.public_key, host, private_key: r.private_key }), ...more });
-  const open = async () => show(await api('clients/export', { tag: tag(), name: idOf(c()), host: serverHost() }), { rekey: off() ? undefined : rekey });
+  const open = async () => show(await atHost(host => api('clients/export', { tag: tag(), name: idOf(c()), host })), { rekey: off() ? undefined : rekey });
   const openAll = async () => {
     const links = host => api('clients/export', { name: c().name, host });
-    openAccess({ title: T`Все ссылки ${titleOf(c())}`, result: await links(serverHost()), again: links, person: true, returnTo: mine('data-all') });
+    openAccess({ title: T`Все ссылки ${titleOf(c())}`, result: await atHost(links), again: links, person: true, returnTo: mine('data-all') });
   };
   const rekey = async el => {
     if (!await ask({ title: T`Выдать ${titleOf(c())} новый ключ?`, text: T('Прежний ключ сразу перестанет работать, открытые сеансы закроются. Новый нужно будет перенести на устройство.') + elsewhere() + others(), ok: T('Выдать новый ключ'), danger: true })) return;
     run(el, async () => {
-      const r = await api('clients/rekey', { tag: tag(), client: idOf(c()), host: serverHost() });
+      const r = await atHost(host => change('rekey', { tag: tag(), client: idOf(c()), host }));
       await props.reload();
       show(r, { once: wg(), returnTo: mine('data-rekey') });
       say(T`Новый ключ для ${titleOf(c())} · ${cutText(r)}`, r);
@@ -46,7 +48,7 @@ function Row(props) {
     const name = titleOf(c());
     if (!await ask({ title: T`Удалить клиента ${name}?`, text: T('Он больше не сможет подключиться, открытые сеансы закроются.') + elsewhere() + others(), ok: T('Удалить'), danger: true })) return;
     run(el, async () => {
-      const r = await api('clients/remove', { tag: tag(), client: idOf(c()) });
+      const r = await change('remove', { tag: tag(), client: idOf(c()) });
       await props.reload();
       say(T`Удалён ${name} · ${cutText(r)}`, r);
     });
@@ -57,7 +59,7 @@ function Row(props) {
     el.checked = c().enabled;
     if (!on && !await ask({ title: T`Отключить ${titleOf(c())}?`, text: T('Открытые сеансы закроются, новых не будет. Ключ сохранится: доступ можно включить обратно.') + elsewhere() + others(), ok: T('Отключить'), danger: true })) return;
     run(el, async () => {
-      const r = await api('clients/enable', { tag: tag(), client: idOf(c()), enabled: on });
+      const r = await change('enable', { tag: tag(), client: idOf(c()), enabled: on });
       await props.reload();
       say(on ? T`${titleOf(c())} снова может подключаться` : T`Отключён ${titleOf(c())} · ${cutText(r)}`, r);
     });
@@ -94,7 +96,7 @@ function Dns(props) {
     if (!list.every(a => IPV4.test(a) || isIpv6(a))) { setBad(T('Нужен IP-адрес, например 10.77.0.1. Несколько — через запятую.')); field.focus(); return; }
     setBad('');
     run(ev.submitter, async () => {
-      const r = await api('clients/dns', { tag: props.e.tag, dns: list.join(', ') });
+      const r = await change('dns', { tag: props.e.tag, dns: list.join(', ') });
       field.value = r.dns || '';
       await props.reload();
       say(r.dns ? T('DNS записан и попадёт в новые конфиги') : T('DNS убран: в новых конфигах строки не будет'), r);
@@ -125,7 +127,7 @@ function Endpoint(props) {
     setBad('');
     run(ev.submitter, async () => {
       let r;
-      try { r = await api('clients/add', { tag: e().tag, name, host: serverHost() }); }
+      try { r = await atHost(host => change('add', { tag: e().tag, name, host })); }
       catch (error) { if (!/^(a client named|name:)/.test(error.raw || '')) throw error; return refuse(error.message); }
       field.value = '';
       await props.reload();
@@ -134,7 +136,7 @@ function Endpoint(props) {
   };
   const openLinks = async () => {
     const links = host => api('clients/export', { tag: e().tag, host });
-    openAccess({ title: `${T('Ссылки')} · ${e().tag}`, result: await links(serverHost()), again: links, returnTo: `[data-links-all="${CSS.escape(e().tag)}"]` });
+    openAccess({ title: `${T('Ссылки')} · ${e().tag}`, result: await atHost(links), again: links, returnTo: `[data-links-all="${CSS.escape(e().tag)}"]` });
   };
   return (
     <div class="card" data-endpoint={e().tag}>

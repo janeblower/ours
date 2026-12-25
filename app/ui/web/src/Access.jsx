@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, onSettled } from 'solid-js';
 import { T } from './i18n.js';
-import { ask, box, explain, offline } from './store.js';
+import { ask, box, explain, offline, question, saveAction, toast, unsaved as unwritten } from './store.js';
 import { prefs } from './persist.js';
 import { download, visible } from './util.js';
 import { Act, Hint, Modal, copyText } from './ui/kit.jsx';
@@ -12,13 +12,38 @@ export const isIpv6 = text => /^[\da-f:.]+$/i.test(text) && text.includes(':') &
 // A name in other letters goes into links as they are read everywhere, in xn--; '' when it is no address.
 const reach = text => isIpv6(text) ? text : NAME.test(text) && parsed(text) && (/^[\x00-\x7f]*$/.test(text) ? text : parsed(text));
 /** The address clients reach this server at, as it was typed in this browser; undefined leaves it to the server. */
-export const serverHost = () => reach(prefs.get(HOST) || '') || undefined;
+const serverHost = () => reach(prefs.get(HOST) || '') || undefined;
+/** Makes a request that needs the address clients reach the server at. A server without one of its own
+ *  gives nothing to open a window with, so the address is asked for first. */
+export async function atHost(request) {
+  for (let given = '', field;;) {
+    try { return await request(serverHost()); }
+    catch (e) {
+      if (!/the host has no WAN address/.test(e.raw || e.message)) throw e;
+      if (!await ask({ title: T('Адрес сервера'), text: () => <Unknown given={given} ref={el => { field = el; }} />, ok: T('Продолжить') })) throw Object.assign(e, { shown: true });
+      given = field.value.trim();
+      if (reach(given)) prefs.set(HOST, given);
+    }
+  }
+}
+const Unknown = props => (
+  <>
+    <p id="host-why">{T('Сервер не знает своего внешнего адреса. Впишите домен или IP, по которому клиенты найдут его снаружи: он запомнится в этом браузере.')}</p>
+    <input id="host-given" ref={props.ref} value={props.given} autocomplete="off" autocapitalize="none" spellcheck={false} inputmode="url" aria-label={T('Адрес сервера')} aria-invalid={props.given ? 'true' : undefined} aria-describedby="host-why host-wrong" onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); question.v.answer(true); } }} />
+    <Show when={props.given}><p id="host-wrong" class="bad small" role="alert">{T('Нужен только домен или IP, без https:// и порта.')}</p></Show>
+  </>
+);
 
 const opened = box(null);
 // The key on screen is shown once and was neither copied nor downloaded yet.
 let unsaved = false;
 const leave = async () => !unsaved || await ask({ title: T('Закрыть и потерять ключ?'), text: T('Ключ больше не покажут, а вы его не скопировали и не скачали. Если телефон уже отсканировал QR, окно можно закрыть.'), ok: T('Закрыть'), cancel: T('Вернуться'), danger: true });
-const close = () => { unsaved = false; opened.set(null); };
+const close = () => {
+  const change = opened.v?.result;
+  unsaved = false; opened.set(null);
+  // The window lies over the messages: this one has a button.
+  if (change?.saved === false && unwritten()) toast(T('Правка действует, но не записана в файл: перезапуск её отменит.'), { action: saveAction() });
+};
 /** Opens the window with a client's configuration or links: `result` as the server gave it, `note` under it,
  *  `once` — the key in it is shown only now. `null` closes. `again(host)` asks for the same with another
  *  address of the server, `rekey` issues a new key, `returnTo` is where the focus goes after. */
@@ -90,8 +115,8 @@ function Result(props) {
           </>
         }>
           <Address />
-          <div><For each={r().links} keyed={l => l.tag + '/' + l.name}>{l => (
-            <details open={r().links.length === 1}><summary><b>{label(l())}</b><Show when={x.person}><span class="tag">{l().type}</span></Show><Show when={!l().enabled}><span class="tag warn">{T('отключён')}</span></Show> <Take of={l().tag} first={l().link === result.v.links[0].link} label={T('Копировать ссылку') + ' ' + label(l())} text={r => r.links.find(o => o.tag === l().tag && o.name === l().name).link} /></summary>
+          <div><For each={r().links} keyed={l => l.tag + '/' + l.name}>{(l, i) => (
+            <details open={r().links.length === 1}><summary><b>{label(l())}</b><Show when={x.person}><span class="tag">{l().type}</span></Show><Show when={!l().enabled}><span class="tag warn">{T('отключён')}</span></Show> <Take of={l().tag} first={l().link === result.v.links[0].link} label={T('Копировать ссылку') + ' ' + label(l())} text={r => r.links[i()].link} /></summary>
               <div class="qr" role="img" aria-label={T('QR-код со ссылкой') + ' ' + label(l())} innerHTML={l().qr} /><pre class="mono">{l().link}</pre></details>
           )}</For></div>
           <Show when={x.person && r().links.length > 1}>

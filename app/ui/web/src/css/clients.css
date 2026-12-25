@@ -18,6 +18,7 @@
 .add-note{flex-basis:100%}
 .client-dns{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px 16px;border-top:1px solid var(--rule)}
 .client-dns input{width:180px}
+#host-given{width:100%}
 [aria-invalid=true]{border-color:var(--bad)}
 .access-host{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:4px 8px}
 .access-host input,#server-host-note{grid-column:1/-1}
