@@ -212,6 +212,8 @@ const API_ERRORS = [
   [/^dns: `(.*)` is not an IP address$/, T('$1 — не IP-адрес.')],
   [/^inbound `(.*)` listens on port (\d+) .* as inbound `(.*)` does$/, T('Порт $2 уже занят входом «$3»: возьмите для «$1» другой.')],
   [/^host took (\S+), a private or CGNAT address.*/, T('Адрес $1 частный: снаружи клиенты по нему не подключатся. Укажите адрес сервера.')],
+  [/^not saved: the running configuration has changes.*/, T('Не записано в файл: в работающей версии есть и другие правки, которых нет в файле.')],
+  [/^not saved: (.*); the change lasts until the process restarts$/, T('Не записано в файл, правка действует до перезапуска: $1.')],
   [/^not a domain: (.*)/, T('Это не домен: $1.')],
   [/^too many admin connections.*/, T('Слишком много одновременных запросов к Admin API; повторите.')],
   [/^admin queue busy.*/, T('Admin API занят; повторите.')],

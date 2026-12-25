@@ -15,7 +15,7 @@ const titleOf = c => c.name ? visible(c.name) : c.public_key.slice(0, 12) + '…
 const closedText = n => n === 0 ? T('открытых сеансов не было') : n === 1 ? T('закрыт 1 сеанс') : T`закрыто ${counted(n, T('сеанс'), T('сеанса'), T('сеансов'))}`;
 const cutText = r => closedText(r.sessions) + (r.closed > r.sessions ? ' · ' + T`всего закрыто соединений: ${r.closed}` : '');
 // What was changed is in the file already when the running version was the file's.
-const say = (text, r) => toast([text, r.saved === false && T('не записано в файл'), ...(r.warnings || []).map(w => explain(w).text)].filter(Boolean).join(' · '), { action: r.saved ? undefined : saveAction() });
+const say = (text, r) => toast([text, r.saved === false && !r.warnings?.some(w => w.startsWith('not saved: ')) && T('не записано в файл'), ...(r.warnings || []).map(w => explain(w).text)].filter(Boolean).join(' · '), { action: r.saved ? undefined : saveAction() });
 
 function Row(props) {
   const c = () => props.c, tag = () => props.e.tag, wg = () => props.e.type === 'wireguard', off = () => !props.free;

@@ -28,6 +28,8 @@ export default {
 'Справка': 'Help',
 'файл на диске с ошибкой': 'the file on disk has an error',
 'не записано в файл': 'not written to the file',
+'Не записано в файл: в работающей версии есть и другие правки, которых нет в файле.': 'Not written to the file: the running version has other changes the file does not have.',
+'Не записано в файл, правка действует до перезапуска: $1.': 'Not written to the file, the change lasts until a restart: $1.',
 'Выйти?': 'Sign out?',
 'Черновик не применён и пропадёт.': 'The draft is not applied and will be lost.',
 'Забыть вход в этой вкладке': 'Forget the sign-in in this tab',
