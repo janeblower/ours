@@ -239,6 +239,9 @@ class Dashboard(Fixture):
             with socket.create_connection(('127.0.0.1', self.admin)) as c:
                 c.sendall((f'POST /api/v1/preview HTTP/1.1\r\nHost: 127.0.0.1:{self.admin}\r\nAuthorization: Bearer {self.token}\r\n'+extra+'\r\n').encode())
                 self.assertIn(f' {expected} '.encode(), c.recv(4096))
+        # A body it does not read must not cost the client the answer.
+        self.assertEqual(self.call('preview', {'source': '#'*(3<<20)}), (413, {'error': 'configuration exceeds 2 MiB'}))
+        self.assertEqual(self.call('preview', {'source': '#'*(3<<19)}, headers={'Authorization': 'Bearer no'})[0], 401)
 
     def test_03_route_simulation_uses_active_rules(self):
         status, r = self.post('route', inbound='local', destination='www.example.org:443', network='tcp')

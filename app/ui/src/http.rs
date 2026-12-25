@@ -121,6 +121,7 @@ fn serve(listener: TcpListener, auth: Arc<Auth>) -> Result<Requests, String> {
             ours_api::task::spawn(async move {
                 let _permit = permit;
                 let mut client = Client::default();
+                let mut unread = false;
                 // Only reading and writing are timed: a request the signal loop has taken runs
                 // to its end, and its answer is not dropped for having waited.
                 let reply = match read(&mut socket, &auth, peer, &authority, &mut client).await {
@@ -154,8 +155,14 @@ fn serve(listener: TcpListener, auth: Arc<Auth>) -> Result<Requests, String> {
                             }
                         }
                     }
-                    Err((401, reason)) => Reply::sign_in(&reason, auth.basic()),
-                    Err((status, reason)) => Reply::error(status, &reason),
+                    Err((status, reason)) => {
+                        // One that sends too slowly has had its time.
+                        unread = status != 408;
+                        match status {
+                            401 => Reply::sign_in(&reason, auth.basic()),
+                            _ => Reply::error(status, &reason),
+                        }
+                    }
                 };
                 let mut extra = match reply.status == 401 && auth.basic() {
                     // A challenge a browser knows opens its own window over the page's form.
@@ -185,6 +192,12 @@ fn serve(listener: TcpListener, auth: Arc<Auth>) -> Result<Requests, String> {
                     client.head,
                 );
                 let _ = tokio::time::timeout(WRITING, written).await;
+                // Closed with a part of the request unread, the connection is reset, and the
+                // client may lose the answer.
+                if unread {
+                    let _ = socket.shutdown().await;
+                    let _ = tokio::time::timeout(READING, hung_up(&mut socket)).await;
+                }
             });
         }
     });
