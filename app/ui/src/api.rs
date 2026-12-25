@@ -8,8 +8,8 @@ use ours_api::config::Config;
 use ours_api::plan::Change;
 use ours_json::{Member, Node, Value};
 use ours_kernel::{Graph, Instance};
-use std::{collections::HashMap, sync::Arc};
-use tokio::sync::oneshot;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::{sync::oneshot, time::Instant};
 pub struct Request {
     pub(crate) method: String,
     pub(crate) path: String,
@@ -165,6 +165,18 @@ pub struct State {
     /// The one file `save` writes and what it held when last read or written.
     disk: Option<(std::path::PathBuf, Vec<u8>)>,
     started_ms: u64,
+    /// Set while what runs waits to be confirmed: `previous` comes back after it.
+    trial: Option<Trial>,
+}
+#[derive(Clone, Copy)]
+struct Trial {
+    until: Instant,
+    until_ms: u64,
+}
+impl Trial {
+    fn json(self) -> Value {
+        obj([("until_ms", number(self.until_ms))])
+    }
 }
 impl State {
     /// `disk` is the file `save` may write back, when `running` came from exactly one file.
@@ -180,6 +192,7 @@ impl State {
             monitor: tracker(instance).enable_monitor(),
             disk: disk.map(|path| (path, running.source.as_bytes().to_vec())),
             started_ms: unix_ms(host_now()),
+            trial: None,
         })
     }
     /// Each switch to another configuration, or to other options of the same text.
@@ -192,12 +205,38 @@ impl State {
         if let Some((_, bytes)) = &mut self.disk {
             *bytes = running.source.as_bytes().to_vec();
         }
+        self.trial = None;
         self.switched();
     }
     /// The same text loads to other options now that its subscriptions changed: there is
     /// nothing to roll back to or save.
     pub fn refresh(&mut self) {
         self.switched();
+    }
+    /// Until when what runs waits to be confirmed.
+    pub fn trial_ends(&self) -> Option<Instant> {
+        self.trial.map(|trial| trial.until)
+    }
+    /// Brings back what ran before an apply nobody confirmed; true when it did.
+    pub async fn end_trial(
+        &mut self,
+        running: &mut Running,
+        instance: &mut Instance,
+        host: &dyn Host,
+    ) -> bool {
+        self.trial = None;
+        match self.restore(running, instance, host).await {
+            Ok(_) => {
+                tracing::warn!("the applied version was not confirmed: the previous one is back");
+                true
+            }
+            Err(error) => {
+                tracing::error!(
+                    "the applied version was not confirmed, and the previous one does not come back: {error}"
+                );
+                false
+            }
+        }
     }
     /// Whether the file `save` writes holds what runs, so reading it again changes nothing.
     pub fn on_disk(&self, running: &Running) -> bool {
@@ -362,6 +401,7 @@ impl State {
                             ("listen", text(host.listening())),
                         ]),
                     ),
+                    ("confirm", self.trial.map_or(Value::Null, Trial::json)),
                     (
                         "adblock",
                         adblock(instance)
@@ -425,6 +465,12 @@ impl State {
             return self.clients(action, &body, running, instance, host).await;
         }
         match route {
+            "confirm" => {
+                return Ok(obj([(
+                    "confirmed",
+                    Value::Bool(self.trial.take().is_some()),
+                )]));
+            }
             "generate" => {
                 if string(&body, "for") != Ok("reality") {
                     return Err("generate: expected reality".into());
@@ -505,15 +551,27 @@ impl State {
                 ]))
             }
             "apply" => {
+                let confirm = get(&body, "confirm")
+                    .map(|confirm| {
+                        within(confirm, 10, 600).ok_or("confirm: expected 10 to 600 seconds")
+                    })
+                    .transpose()?;
                 let source = string(&body, "source")?.to_string();
                 let options = host.load(&source)?;
-                self.apply(Running { options, source }, running, instance, host)
-                    .await
+                let mut applied = self
+                    .apply(Running { options, source }, running, instance, host)
+                    .await?;
+                if let (Some(seconds), Value::Object(members)) = (confirm, &mut applied) {
+                    let trial = Trial {
+                        until: Instant::now() + Duration::from_secs(seconds),
+                        until_ms: unix_ms(host_now()) + seconds * 1000,
+                    };
+                    self.trial = Some(trial);
+                    members.push(Member::new("confirm", trial.json()));
+                }
+                Ok(applied)
             }
-            "rollback" => {
-                let previous = self.previous.clone().ok_or("no previous configuration")?;
-                self.apply(previous, running, instance, host).await
-            }
+            "rollback" => self.restore(running, instance, host).await,
             "save" => {
                 self.save(running)?;
                 Ok(obj([("saved", Value::Bool(true))]))
@@ -755,6 +813,7 @@ impl State {
     ) -> Result<Value, String> {
         let reloaded = host.apply(&next.options, instance).await?;
         self.previous = Some(std::mem::replace(running, next));
+        self.trial = None;
         self.switched();
         tracing::info!(
             "dashboard: applied revision {} ({} closed, {} kept)",
@@ -767,6 +826,20 @@ impl State {
             ("closed", number(reloaded.closed as u64)),
             ("kept", number(reloaded.kept as u64)),
         ]))
+    }
+    /// Goes back to what ran before the last change.
+    async fn restore(
+        &mut self,
+        running: &mut Running,
+        instance: &mut Instance,
+        host: &dyn Host,
+    ) -> Result<Value, String> {
+        let mut previous = self.previous.clone().ok_or("no previous configuration")?;
+        // Its subscriptions may hold other servers by now.
+        if let Ok(options) = host.load(&previous.source) {
+            previous.options = options;
+        }
+        self.apply(previous, running, instance, host).await
     }
     fn save(&mut self, running: &Running) -> Result<(), String> {
         use std::fs;
@@ -783,6 +856,8 @@ impl State {
         ours_journal::journal::replace(path, running.source.as_bytes())
             .map_err(|e| e.to_string())?;
         *expected = running.source.as_bytes().to_vec();
+        // Saved is confirmed.
+        self.trial = None;
         Ok(())
     }
     fn connections(&self, clock: &ours_clock::Clock) -> Value {

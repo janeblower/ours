@@ -608,6 +608,17 @@ fn run_instance(args: &Args, options: &Config, loaded: &Loaded) -> Result<(), St
                                 }
                             }
                         },
+                        () = trial_over(&dashboard) => {
+                            if let Some(state) = &mut dashboard {
+                                let host = Admin { args, logger: &logger, auto_nft: &capture, runtime: &runtime, listening: listening.as_deref() };
+                                match stoppable(state.end_trial(&mut running, &mut instance, &host), &mut interrupt, &mut terminate).await {
+                                    Ok(true) => admin_reloaded(args, &mut admin_requests, &mut listening, &running.options).await,
+                                    Ok(false) => {}
+                                    Err(None) => break,
+                                    Err(Some(panicked)) => return Err(panicked),
+                                }
+                            }
+                        },
                         _ = rule_sets_changed.notified() => {
                             if let Err(error) = capture.resync(&instance) {
                                 tracing::error!("auto_nft: {error}");
@@ -968,6 +979,14 @@ async fn admin_reloaded(
     }
     if let Some(requests) = requests {
         requests.configure(&users);
+    }
+}
+
+/// Resolves once the time to confirm an applied configuration is over, if one waits for it.
+async fn trial_over(dashboard: &Option<ui::State>) {
+    match dashboard.as_ref().and_then(ui::State::trial_ends) {
+        Some(until) => tokio::time::sleep_until(until).await,
+        None => std::future::pending().await,
     }
 }
 

@@ -55,4 +55,10 @@ impl State {
     ) -> bool {
         match request {}
     }
+    pub fn trial_ends(&self) -> Option<tokio::time::Instant> {
+        match *self {}
+    }
+    pub async fn end_trial(&mut self, _: &mut Running, _: &mut Instance, _: &dyn Host) -> bool {
+        match *self {}
+    }
 }
