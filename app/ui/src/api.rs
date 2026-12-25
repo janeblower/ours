@@ -2,7 +2,7 @@
 //! the configuration and a reload from a signal never interleave; what waits on the network
 //! (a group's probe) answers from a task of its own.
 use crate::options::AdminRole;
-use crate::{Host, Running};
+use crate::{Host, Running, preview};
 use ours_api::Network;
 use ours_api::config::Config;
 use ours_api::plan::Change;
@@ -114,19 +114,19 @@ fn visible(name: &str) -> String {
         })
         .collect()
 }
-fn text(s: impl ToString) -> Value {
+pub(crate) fn text(s: impl ToString) -> Value {
     Value::String(s.to_string())
 }
-fn number(n: u64) -> Value {
+pub(crate) fn number(n: u64) -> Value {
     Value::Number(n.into())
 }
-fn array(values: impl IntoIterator<Item = Value>) -> Value {
+pub(crate) fn array(values: impl IntoIterator<Item = Value>) -> Value {
     Value::Array(values.into_iter().map(Node::new).collect())
 }
-fn obj<const N: usize>(pairs: [(&str, Value); N]) -> Value {
+pub(crate) fn obj<const N: usize>(pairs: [(&str, Value); N]) -> Value {
     Value::Object(pairs.into_iter().map(|(k, v)| Member::new(k, v)).collect())
 }
-fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     let Value::Object(members) = v else {
         return None;
     };
@@ -136,7 +136,7 @@ fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
         .find(|m| m.key == key)
         .map(|m| &m.value.value)
 }
-fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+pub(crate) fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
     match get(v, key) {
         Some(Value::String(s)) => Ok(s),
         _ => Err(format!("missing string: {key}")),
@@ -164,6 +164,7 @@ pub struct State {
     monitor: Arc<ours_tracker::observe::Monitor>,
     /// The one file `save` writes and what it held when last read or written.
     disk: Option<(std::path::PathBuf, Vec<u8>)>,
+    started_ms: u64,
 }
 impl State {
     /// `disk` is the file `save` may write back, when `running` came from exactly one file.
@@ -178,6 +179,7 @@ impl State {
             previous: None,
             monitor: tracker(instance).enable_monitor(),
             disk: disk.map(|path| (path, running.source.as_bytes().to_vec())),
+            started_ms: unix_ms(host_now()),
         })
     }
     /// Each switch to another configuration, or to other options of the same text.
@@ -346,6 +348,26 @@ impl State {
                     ("can_rollback", Value::Bool(self.previous.is_some())),
                     ("can_save", Value::Bool(self.disk.is_some())),
                     ("saved", Value::Bool(self.saved(running))),
+                    ("started_ms", number(self.started_ms)),
+                    (
+                        "admin",
+                        obj([
+                            (
+                                "mode",
+                                text(match preview::admin(&running.options).users.is_empty() {
+                                    true => "token",
+                                    false => "users",
+                                }),
+                            ),
+                            ("listen", text(host.listening())),
+                        ]),
+                    ),
+                    (
+                        "adblock",
+                        adblock(instance)
+                            .and_then(|adblock| adblock.get("summary").ok())
+                            .unwrap_or(Value::Null),
+                    ),
                     ("summary", self.summary(instance, host)),
                     ("groups", groups(&running.options, instance)),
                     ("outbounds", outbounds(&running.options, instance)),
@@ -435,6 +457,11 @@ impl State {
                 Ok(obj([
                     ("graph", graph(&options)),
                     ("config", ours_native_config::runtime(&options)),
+                    (
+                        "people",
+                        preview::people(&running.options, &options, &tracker(instance)),
+                    ),
+                    ("admin", preview::sign_in(&running.options, &options, host)),
                     ("objects", objects(source, host)),
                     (
                         "changes",
@@ -764,6 +791,7 @@ impl State {
             obj([
                 ("id", text(m.id)),
                 ("inbound", text(&m.inbound)),
+                ("user", text(visible(m.user().unwrap_or("")))),
                 ("network", text(m.network.name())),
                 ("source", text(m.source)),
                 ("destination", text(visible(&m.destination.to_string()))),

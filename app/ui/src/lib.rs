@@ -18,6 +18,8 @@ mod auth;
 #[cfg(feature = "api")]
 mod http;
 #[cfg(feature = "api")]
+mod preview;
+#[cfg(feature = "api")]
 pub use api::{Request, State};
 #[cfg(all(feature = "api", feature = "fuzzing"))]
 pub use http::fuzz;
@@ -93,6 +95,10 @@ pub trait Host {
         options: &Config,
         flags: &HashMap<String, String>,
     ) -> Result<Explained, String>;
+    /// The address the API is served on.
+    fn listening(&self) -> String;
+    /// The address it would be served on with `options`.
+    fn listen(&self, options: &Config) -> String;
     /// Recent log events, newest first, as (time, level, message).
     fn events(&self) -> Vec<(std::time::SystemTime, String, String)>;
     /// Loads a YAML configuration with the servers its subscriptions hold now.

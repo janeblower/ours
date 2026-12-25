@@ -615,7 +615,7 @@ fn run_instance(args: &Args, options: &Config, loaded: &Loaded) -> Result<(), St
                         },
                         Some(request) = next_admin(&mut admin_requests) => {
                             if let Some(state) = &mut dashboard {
-                                let served = stoppable(state.serve(request, &mut running, &mut instance, &Admin { args, logger: &logger, auto_nft: &capture, runtime: &runtime }), &mut interrupt, &mut terminate).await;
+                                let served = stoppable(state.serve(request, &mut running, &mut instance, &Admin { args, logger: &logger, auto_nft: &capture, runtime: &runtime, listening: listening.as_deref() }), &mut interrupt, &mut terminate).await;
                                 // The dashboard may have applied another configuration.
                                 match served {
                                     Ok(true) => admin_reloaded(args, &mut admin_requests, &mut listening, &running.options).await,
@@ -995,6 +995,7 @@ struct Admin<'a> {
     logger: &'a log::Logger,
     auto_nft: &'a auto_nft::AutoNft,
     runtime: &'a Runtime,
+    listening: Option<&'a str>,
 }
 
 impl ui::Host for Admin<'_> {
@@ -1018,6 +1019,13 @@ impl ui::Host for Admin<'_> {
         flags: &std::collections::HashMap<String, String>,
     ) -> Result<ui::Explained, String> {
         explain::dns(instance, options, flags)
+    }
+    fn listening(&self) -> String {
+        self.listening.unwrap_or_default().to_string()
+    }
+    fn listen(&self, options: &Config) -> String {
+        // Turned off in the configuration, the API stays where it is until a restart.
+        admin_listen(self.args, options).unwrap_or_else(|| self.listening())
     }
     fn events(&self) -> Vec<(std::time::SystemTime, String, String)> {
         log::events()
