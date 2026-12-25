@@ -62,7 +62,7 @@ export function Events() {
         <label class="search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4 4" /></svg>
           <input id="event-filter" data-search type="search" aria-label={T('Поиск')} placeholder={T('ID соединения, сайт, тег, ошибка')} value={filter()} onInput={e => { setFilter(e.currentTarget.value); flush(); nav.moved(); }} />
         </label>
-        <span id="event-count" class="muted">{!snap.get().loaded?.events ? '' : list().length < total() ? T`${num(list().length)} из ${num(total())}` : num(total())}</span>
+        <span id="event-count" class="muted">{!snap.get().loaded?.events ? '' : found().length < total() ? T`${num(found().length)} из ${num(total())}` : num(total())}</span>
       </div>
       <div class="event-list" ref={el => box = el}>
         <div class="fresh-slot"><Fresh count={fresh()} onClick={showFresh} /></div>
