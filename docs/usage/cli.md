@@ -155,6 +155,10 @@ the answer: servers are not queried), then the decision.
 `explain` loads rule-sets as at startup: remote ones are taken from the cache or `initial_path`,
 otherwise downloaded.
 
+`explain`, `check --fetch` and `tools` can run next to an `ours` with the same configuration: they
+read the directory of its [`cache`](config/cache.md) without locking it, and create and write
+nothing there.
+
 ## `schema`
 
 ```sh

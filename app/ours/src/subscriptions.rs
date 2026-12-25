@@ -223,7 +223,7 @@ pub fn check_fetch(
     subscriptions: &[Subscription],
     config: &ours_api::config::Config,
 ) -> Result<(), String> {
-    let instance = ours_kernel::Instance::new(config, crate::modules::get())?;
+    let instance = crate::explain::built(config)?;
     use ours_mod_subscriptions::config::{Source, printable};
     use ours_mod_subscriptions::runtime::{Reach, get, read};
     use std::sync::Arc;

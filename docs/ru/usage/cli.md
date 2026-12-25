@@ -152,6 +152,9 @@ ours explain -c config.yaml --dns example.com --type AAAA
 `explain` загружает rule-set'ы, как при запуске: remote берутся из кэша или `initial_path`, иначе
 скачиваются.
 
+`explain`, `check --fetch` и `tools` можно запускать рядом с `ours` с той же конфигурацией: они
+читают каталог его [`cache`](config/cache.md) без блокировки, ничего в нём не создают и не пишут.
+
 ## `schema`
 
 ```sh

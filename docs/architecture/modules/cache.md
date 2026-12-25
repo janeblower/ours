@@ -31,7 +31,8 @@ crate: they take the cache file through the contract, `ours_api::cache`.
 - `Provide::Schema { name: "cache" }`.
 
 `ours_config::options::file_options(sections)` — the file options before the instance starts (subscriptions
-read what they saved earlier).
+read what they saved earlier). `read_cache_only(sections)` — for a command beside the instance that
+runs: `CacheFile` reads the directory without its lock and neither creates nor writes anything.
 
 Syntax: [`cache`](../../usage/config/cache.md).
 

@@ -349,6 +349,42 @@ cache:
     assert!(listed.contains("\"updated\""), "{listed}");
     let mut fresh = tunnel(inbound, target.address);
     assert_alive(&mut fresh);
+
+    // The commands beside it read its cache and leave it as it was.
+    let files = || {
+        let mut files = Vec::new();
+        let mut next = vec![directory.join("cache")];
+        while let Some(path) = next.pop() {
+            match std::fs::read_dir(&path) {
+                Ok(entries) => next.extend(entries.map(|entry| entry.unwrap().path())),
+                Err(_) => files.push((path.clone(), std::fs::read(&path).unwrap())),
+            }
+        }
+        files.sort();
+        files
+    };
+    let before = files();
+    let fetch = ["tools", "fetch", &format!("http://{api}/api/v1/status")];
+    for (command, expected) in [
+        (&["explain", "--dns", "example.com"][..], "no rule decided"),
+        (
+            &["explain", "--inbound", "in", "--destination", "a.example:1"],
+            "=> outbound main",
+        ),
+        (&fetch, "401 Unauthorized"),
+        (&["check", "--fetch"], "1 of 1 subscriptions failed"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ours"))
+            .args(command)
+            .arg("-c")
+            .arg(&config)
+            .output()
+            .unwrap();
+        let said =
+            String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains(expected), "{command:?}: {said}");
+    }
+    assert!(files() == before, "a command wrote to the cache");
     drop(running);
     let _ = std::fs::remove_dir_all(&directory);
 }

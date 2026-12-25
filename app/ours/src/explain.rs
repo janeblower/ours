@@ -194,9 +194,16 @@ pub fn run(options: &Config, flags: &HashMap<String, String>) -> Result<(), Stri
     Ok(())
 }
 
+/// The configuration built for a command, which may run beside the instance that holds its cache.
+pub(crate) fn built(options: &Config) -> Result<Instance, String> {
+    let mut options = options.clone();
+    ours_config::options::read_cache_only(&mut options.sections);
+    Instance::new(&options, crate::modules::get())
+}
+
 /// The configuration built, its rule-sets loaded and DNS started, nothing opened.
 fn started(options: &Config) -> Result<Instance, String> {
-    let instance = Instance::new(options, crate::modules::get())?;
+    let instance = built(options)?;
     let runtime = Runtime::new(&[]).map_err(|error| format!("start runtime: {error}"))?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
