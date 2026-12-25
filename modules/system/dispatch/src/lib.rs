@@ -1801,6 +1801,9 @@ fn count_bytes(metadata: &Metadata, outbound: &dyn Outbound, up: u64, down: u64)
     metrics::add("inbound_down", &metadata.inbound, down);
     metrics::add("outbound_up", outbound.tag(), up);
     metrics::add("outbound_down", outbound.tag(), down);
+    let exit = dialing(outbound).tag();
+    metrics::add("exit_up", exit, up);
+    metrics::add("exit_down", exit, down);
     if let Some(user) = metadata
         .learned()
         .user
@@ -1822,10 +1825,12 @@ fn log_outbound(metadata: &Metadata, outbound: &dyn Outbound) {
         metadata.destination
     );
     metrics::add("outbound", outbound.tag(), 1);
+    metrics::add("exit", dialing(outbound).tag(), 1);
 }
 
 fn log_error(metadata: &Metadata, outbound: &dyn Outbound, error: &std::io::Error) {
     metrics::add("outbound_failed", outbound.tag(), 1);
+    metrics::add("exit_failed", dialing(outbound).tag(), 1);
     match destination_failed(outbound, error) {
         true => info!("{}", open_error(metadata, outbound, error)),
         false => error!("{}", open_error(metadata, outbound, error)),
