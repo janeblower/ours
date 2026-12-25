@@ -22,7 +22,7 @@ use std::{
         Arc, Mutex, RwLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::{oneshot, watch};
 /// The last completed URL probe delay, in milliseconds; None means unavailable.
@@ -67,6 +67,15 @@ pub(crate) struct Health {
     )]
     history: VecDeque<Option<u16>>,
 }
+/// The member chosen by hand that the configuration no longer has, and what of it is to be logged
+/// once the group starts: a group is built for a preview too.
+#[derive(Default)]
+struct Lost {
+    member: Option<String>,
+    /// The group before this one said the same.
+    told: bool,
+    back: bool,
+}
 /// The members connections go to now, the best first.
 #[derive(Clone)]
 struct Selected {
@@ -76,7 +85,8 @@ struct Selected {
 pub(crate) struct Inner {
     tag: String,
     rank: &'static str,
-    initial: String,
+    /// The `default` of a group chosen by hand, as written.
+    default: String,
     tags: Vec<String>,
     test: Option<Test>,
     spread: Spreader,
@@ -94,6 +104,10 @@ pub(crate) struct Inner {
     )]
     tls: Tls,
     delays: Mutex<Delays>,
+    /// The members the probe running now still waits for.
+    pending: Mutex<Vec<String>>,
+    probed: Mutex<Option<SystemTime>>,
+    lost: Mutex<Lost>,
     health: Mutex<BTreeMap<String, Health>>,
     started: AtomicBool,
     active: AtomicBool,
@@ -171,7 +185,7 @@ impl Group {
                 return Ok(Self::build(
                     tag,
                     options,
-                    selected,
+                    &manual.default,
                     chosen,
                     None,
                     Spreader::first(),
@@ -295,7 +309,7 @@ impl Group {
     fn build(
         tag: &str,
         options: &GroupOptions,
-        initial: &str,
+        default: &str,
         chosen: Vec<String>,
         test: Option<Test>,
         spread: Spreader,
@@ -307,7 +321,7 @@ impl Group {
             inner: Arc::new(Inner {
                 tag: tag.into(),
                 rank: options.rank.name(),
-                initial: initial.into(),
+                default: default.into(),
                 tags: options.outbounds.clone(),
                 test,
                 spread,
@@ -324,6 +338,9 @@ impl Group {
                 epoch: Epoch::new(),
                 tls: tls.clone(),
                 delays: Mutex::new(BTreeMap::new()),
+                pending: Mutex::default(),
+                probed: Mutex::default(),
+                lost: Mutex::default(),
                 health: Mutex::new(BTreeMap::new()),
                 started: AtomicBool::new(false),
                 active: AtomicBool::new(true),
@@ -338,11 +355,11 @@ impl Group {
     }
     /// Requests a fresh check through the same global prober, joining a check already in flight.
     pub async fn probe_once(&self) -> Result<Delays, String> {
-        let prober = self
-            .inner
-            .prober
-            .as_ref()
-            .ok_or("the group does not probe its members")?;
+        // A group chosen by hand has none of its own: it probes only when asked.
+        let prober = match &self.inner.prober {
+            Some(prober) => Arc::clone(prober),
+            None => probe::Prober::get()?,
+        };
         prober.check(Arc::downgrade(&self.inner)).await
     }
     /// Marks whether the configuration supplied a tag, rather than an automatic numeric ID.
@@ -371,6 +388,22 @@ impl Group {
     }
 }
 impl Inner {
+    /// Says what a reload did to a choice made by hand.
+    fn announce(&self) {
+        let Some(selected) = read(&self.selected).tcp.first().cloned() else {
+            return;
+        };
+        let lost = lock(&self.lost);
+        let tag = &self.tag;
+        if lost.told {
+            return;
+        }
+        if let Some(gone) = &lost.member {
+            tracing::warn!("group `{tag}`: the selected `{gone}` is gone, `{selected}` works");
+        } else if lost.back {
+            tracing::info!("group `{tag}`: the selected `{selected}` is back");
+        }
+    }
     /// Whether the members are taken in the order written: no member that answers is no member.
     fn is_ordered(&self) -> bool {
         self.test
@@ -483,21 +516,42 @@ impl ours_api::adapter::Group for Group {
         self.inner
             .test
             .is_none()
-            .then_some(self.inner.initial.as_str())
+            .then_some(self.inner.default.as_str())
     }
     fn selection_is_manual(&self) -> bool {
         self.inner.manual_choice.load(Ordering::Acquire)
     }
     fn inherit_selection(&self, previous: &dyn ours_api::adapter::Group) {
-        if self.configured_selection().is_some()
-            && self.configured_selection() == previous.configured_selection()
-            && previous.selection_is_manual()
-            && let Some(tag) = previous.selected()
-            && self.inner.tags.contains(&tag)
+        if self.configured_selection().is_none()
+            || self.configured_selection() != previous.configured_selection()
         {
+            return;
+        }
+        let gone = previous.gone();
+        let chosen = previous.selection_is_manual().then(|| previous.selected());
+        let Some(tag) = gone.clone().or_else(|| chosen.flatten()) else {
+            return;
+        };
+        if self.inner.tags.contains(&tag) {
             self.inner.update(vec![tag.clone()], vec![tag]);
             self.inner.manual_choice.store(true, Ordering::Release);
+            lock(&self.inner.lost).back = gone.is_some();
+        } else {
+            *lock(&self.inner.lost) = Lost {
+                told: gone.is_some() && !previous.members().is_empty(),
+                member: Some(tag),
+                back: false,
+            };
         }
+    }
+    fn pending(&self) -> Vec<String> {
+        lock(&self.inner.pending).clone()
+    }
+    fn probed(&self) -> Option<SystemTime> {
+        *lock(&self.inner.probed)
+    }
+    fn gone(&self) -> Option<String> {
+        lock(&self.inner.lost).member.clone()
     }
     fn selected_for(&self, network: Network) -> Option<String> {
         let tag = Group::selected_for(self, network);
@@ -559,11 +613,12 @@ impl ours_api::adapter::Group for Group {
         let changed = selected.tcp != chosen || selected.udp != chosen;
         selected.tcp = chosen.clone();
         selected.udp = chosen;
-        if !changed {
+        let replaced = lock(&self.inner.lost).member.take().is_some();
+        if !changed && !replaced {
             return Ok(());
         }
         self.inner.manual_choice.store(true, Ordering::Release);
-        if self.inner.interrupt {
+        if self.inner.interrupt && changed {
             self.inner.epoch.switch();
         }
         if self.inner.persistent_tag.load(Ordering::Acquire)
@@ -635,12 +690,14 @@ impl Outbound for Group {
         if !self.inner.restored.swap(true, Ordering::AcqRel)
             && self.inner.test.is_none()
             && self.inner.persistent_tag.load(Ordering::Acquire)
-            && let Some(tag) = cache
-                .and_then(|c| c.load_selected(&self.inner.tag))
-                .filter(|tag| self.inner.tags.contains(tag))
+            && let Some(tag) = cache.and_then(|c| c.load_selected(&self.inner.tag))
         {
-            self.inner.update(vec![tag.clone()], vec![tag]);
-            self.inner.manual_choice.store(true, Ordering::Release);
+            if self.inner.tags.contains(&tag) {
+                self.inner.update(vec![tag.clone()], vec![tag]);
+                self.inner.manual_choice.store(true, Ordering::Release);
+            } else if !self.inner.manual_choice.load(Ordering::Acquire) {
+                lock(&self.inner.lost).member.get_or_insert(tag);
+            }
         }
         if self.inner.test.is_none()
             && self.inner.persistent_tag.load(Ordering::Acquire)
@@ -657,6 +714,7 @@ impl Outbound for Group {
         }
         self.inner.active.store(true, Ordering::Release);
         self.inner.stop.send_replace(false);
+        self.inner.announce();
         self.inner.touch();
         *lock(&self.inner.next) = Instant::now();
         if let Some(prober) = &self.inner.prober {

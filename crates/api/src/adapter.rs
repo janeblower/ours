@@ -160,9 +160,16 @@ pub trait Group: Send + Sync {
     fn selection_is_manual(&self) -> bool;
     /// The configured group members, in order.
     fn members(&self) -> Vec<String>;
-    /// Last probe results, in milliseconds. Empty for selectors.
+    /// Probes the members now; the choice of a selector stays.
     fn probe_once(&self) -> BoxFuture<'_, Result<ProbeDelays, String>>;
+    /// Last probe results, in milliseconds.
     fn probe_delays(&self) -> ProbeDelays;
+    /// The members a probe running now still waits for.
+    fn pending(&self) -> Vec<String>;
+    /// When the last probe ended.
+    fn probed(&self) -> Option<std::time::SystemTime>;
+    /// The member chosen by hand that is no longer in the group, until another is chosen.
+    fn gone(&self) -> Option<String>;
     /// Changes a selector's member. URL-test groups select by their probe results.
     fn select(&self, tag: &str) -> Result<(), String>;
 }
