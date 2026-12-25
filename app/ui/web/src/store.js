@@ -201,6 +201,7 @@ async function knock() {
 const RETRY = T('Конфиг успел измениться, страница уже показывает новый. Черновик цел: нажмите «Показать изменения» ещё раз.');
 const API_ERRORS = [
   [/^conflict: running configuration changed.*/, RETRY],
+  [/^conflict: the clients changed, and `(.*)` goes by its place among them$/, T('Список клиентов успел измениться, а у «$1» нет имени: под этим номером может быть уже другой. Проверьте список и повторите.')],
   [/^conflict: file changed on disk.*/, T('Файл config.yaml изменён на диске, поэтому не перезаписан. Скачайте активную версию или перечитайте файл: ваша правка останется в черновике.'), () => [{ label: T('Скачать'), run: () => download(snap.v.source, 'config.yaml') }, { label: T('Перечитать файл'), run: rereadFile }]],
   [/^write (\S+): permission denied.*/, T('Нет прав на запись в $1. Дайте процессу права на файл или скачайте конфиг и положите его сами.'), () => [{ label: T('Скачать'), run: () => download(snap.v.source, 'config.yaml') }]],
   [/^(?:read|write) (\S+): No such file or directory.*/, T('Файла $1 нет на диске. Скачайте активную версию и положите её туда.'), () => [{ label: T('Скачать'), run: () => download(snap.v.source, 'config.yaml') }]],

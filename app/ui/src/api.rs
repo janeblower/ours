@@ -951,6 +951,14 @@ impl State {
             .ok()
             .zip(string(body, "client").ok())
             .filter(|_| matches!(action, "remove" | "enable" | "rekey"));
+        if let Some((tag, client)) = who
+            && string(body, "revision").is_ok_and(|seen| seen != self.revision())
+            && preview::goes_by_place(&running.options, tag, client)
+        {
+            return Err(format!(
+                "conflict: the clients changed, and `{client}` goes by its place among them"
+            ));
+        }
         let people = match who {
             Some(_) => self.people(running, instance, host)?,
             None => Value::Null,

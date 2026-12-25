@@ -394,6 +394,42 @@ mod clients {
         let _ = std::fs::remove_dir_all(&directory);
     }
 
+    #[test]
+    fn a_client_without_a_name_is_not_taken_for_the_next_one() {
+        let directory = directory("unnamed");
+        let path = directory.join("config.yaml");
+        let port = ours_testkit::free_port();
+        std::fs::write(&path, format!("inbounds:\n  in:\n    vless:\n      listen: 127.0.0.1:{port}\n      users:\n        - uuid: 6f1e0000-6324-4d53-ad4f-8cda48b30811\n        - uuid: b8310000-6324-4d53-ad4f-8cda48b30811\n        - uuid: 0f5a0000-6324-4d53-ad4f-8cda48b30811\n        - name: bob\n          uuid: c0de0000-6324-4d53-ad4f-8cda48b30811\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n")).unwrap();
+        let server = dashboard(&path);
+        let status = api(&server, "GET", "status", "").1;
+        let seen = field(&status, "", "revision");
+        let change = |action: &str, client: &str, more: &str| {
+            let body = format!(
+                "{{\"revision\": \"{seen}\", \"tag\": \"in\", \"client\": \"{client}\"{more}}}"
+            );
+            api(&server, "POST", &format!("clients/{action}"), &body)
+        };
+        assert!(change("remove", "user1", "").0);
+        for (action, more) in [
+            ("remove", ""),
+            ("enable", ", \"enabled\": false"),
+            ("rekey", ", \"host\": \"192.0.2.1\""),
+        ] {
+            let (ok, answer) = change(action, "user1", more);
+            assert!(
+                !ok && answer.contains("conflict: "),
+                "{action} of the one who took the place: {answer}"
+            );
+        }
+        let left = std::fs::read_to_string(&path).unwrap();
+        assert!(!left.contains("6f1e") && left.contains("b831"), "{left}");
+        assert!(
+            change("remove", "bob", "").0,
+            "a name stays with its client"
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
     /// Runs the test `name` again in a network namespace of its own, where it may make interfaces;
     /// `true` there.
     fn in_a_namespace(name: &str) -> bool {

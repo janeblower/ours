@@ -215,18 +215,19 @@
     },
     "/clients/{action}": {
       "post": {
-        "summary": "Change or export a client. A change is applied at once, and saved when the running configuration was saved; what cannot be applied is not kept in a `config_file` either. It carries no revision: it edits whatever runs. `add`: `tag`, `name`, `host`? — a peer or a user, answered as `export` answers it, a peer with `private_key` and its QR code, shown only now. `remove`: `tag`, `client`. `enable`: `tag`, `client`, `enabled`. `rekey`: `tag`, `client`, `host`? — new keys, answered as `add`. `dns`: `tag`, `dns` — the resolvers clients of an endpoint are told, addresses separated by commas, empty or null for none. `export`: `tag`, `name`, `host`?, `private_key`? of a peer; `tag`, `name`?, `host`? of an inbound; without `tag` the links in every inbound that has them, of `name` if given",
+        "summary": "Change or export a client. A change is applied at once, and saved when the running configuration was saved; what cannot be applied is not kept in a `config_file` either. It needs no revision: it edits whatever runs. `add`: `tag`, `name`, `host`? — a peer or a user, answered as `export` answers it, a peer with `private_key` and its QR code, shown only now. `remove`: `tag`, `client`. `enable`: `tag`, `client`, `enabled`. `rekey`: `tag`, `client`, `host`? — new keys, answered as `add`. `dns`: `tag`, `dns` — the resolvers clients of an endpoint are told, addresses separated by commas, empty or null for none. `export`: `tag`, `name`, `host`?, `private_key`? of a peer; `tag`, `name`?, `host`? of an inbound; without `tag` the links in every inbound that has them, of `name` if given",
         "parameters": [{ "name": "action", "in": "path", "required": true, "schema": { "enum": ["add", "remove", "enable", "rekey", "dns", "export"] } }],
         "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": {
           "tag": { "type": "string", "description": "The endpoint or the inbound" },
           "name": { "type": "string", "description": "Up to 64 characters; required of a user, optional for a peer" },
           "client": { "type": "string", "description": "The name, or the public key of a peer; a user without a name is `user1`, `user2`, … by its place" },
+          "revision": { "type": "string", "description": "Of the list `client` was taken from. A user without a name is looked for only while it is the current one, else the answer is 409: another may have taken the place" },
           "enabled": { "type": "boolean" },
           "dns": { "type": ["string", "null"] },
           "host": { "type": "string", "description": "Where clients reach the server: a domain or an IP address without a port. Without it, `public_endpoint`, the certificate's name or the WAN's address" },
           "private_key": { "type": "string", "description": "The key `add` or `rekey` answered, to make the same configuration for another `host`; it is not kept" }
         } } } } },
-        "responses": { "200": { "description": "Done", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ClientAnswer" } } } }, "400": { "$ref": "#/components/responses/Error" } }
+        "responses": { "200": { "description": "Done", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ClientAnswer" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
       }
     },
     "/adblock/summary": {

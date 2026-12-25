@@ -57,6 +57,7 @@ export default {
 'Вход изменился: войдите по имени.': 'The sign-in has changed: sign in by name.',
 'У этого пользователя только роль metrics: панель ему закрыта.': 'This user has only the role metrics: the dashboard is closed to them.',
 'Конфиг успел измениться, страница уже показывает новый. Черновик цел: нажмите «Показать изменения» ещё раз.': 'The config has changed meanwhile and the page already shows the new one. The draft is intact: press “Show changes” again.',
+'Список клиентов успел измениться, а у «$1» нет имени: под этим номером может быть уже другой. Проверьте список и повторите.': 'The list of clients has changed meanwhile, and “$1” has no name: another one may have this number now. Check the list and try again.',
 'Файл config.yaml изменён на диске, поэтому не перезаписан. Скачайте активную версию или перечитайте файл: ваша правка останется в черновике.': 'config.yaml was changed on disk, so it was not overwritten. Download the running version or read the file again: your change stays in the draft.',
 'Перечитать файл': 'Read the file again',
 'Нет прав на запись в $1. Дайте процессу права на файл или скачайте конфиг и положите его сами.': 'No permission to write $1. Give the process access to the file, or download the config and put it there yourself.',

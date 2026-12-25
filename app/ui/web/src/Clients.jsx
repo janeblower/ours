@@ -17,7 +17,9 @@ const cutText = r => closedText(r.sessions) + (r.closed > r.sessions ? ' · ' + 
 // What was changed is in the file already when the running version was the file's.
 const say = (text, r) => toast([text, r.saved === false && !r.warnings?.some(w => w.startsWith('not saved: ')) && T('не записано в файл'), ...(r.warnings || []).map(w => explain(w).text)].filter(Boolean).join(' · '), { action: r.saved ? undefined : saveAction() });
 // An answer that did not come in time: a new revision tells that the change was made.
-const change = (path, body) => { const was = snap.v.revision; return api('clients/' + path, body, { check: s => s.revision !== was }); };
+// A client without a name goes by its place, so the server is told which list it was picked from.
+let listed;
+const change = (path, body, revision = listed) => { const was = snap.v.revision; return api('clients/' + path, { ...body, revision }, { check: s => s.revision !== was }); };
 
 function Row(props) {
   const c = () => props.c, tag = () => props.e.tag, wg = () => props.e.type === 'wireguard', off = () => !props.free;
@@ -30,36 +32,36 @@ function Row(props) {
   const others = () => wg() && props.e.clients.length > 1 ? ' ' + T('Открытые соединения остальных клиентов этого входа закроются, туннели останутся.') : '';
   // Without a name a client goes by its key, which a new one replaces.
   const show = (r, more) => openAccess({ title: `${wg() ? T('Конфиг') : T('Ссылка')} · ${titleOf(c())}`, result: r, returnTo: mine('data-open'), again: host => api('clients/export', { tag: tag(), name: c().name || r.public_key, host, private_key: r.private_key }), ...more });
-  const open = async () => show(await atHost(host => api('clients/export', { tag: tag(), name: idOf(c()), host })), { rekey: off() ? undefined : rekey });
+  const open = async () => { const seen = listed; show(await atHost(host => api('clients/export', { tag: tag(), name: idOf(c()), host })), { rekey: off() ? undefined : el => rekey(el, seen) }); };
   const openAll = async () => {
     const links = host => api('clients/export', { name: c().name, host });
     openAccess({ title: T`Все ссылки ${titleOf(c())}`, result: await atHost(links), again: links, person: true, returnTo: mine('data-all') });
   };
-  const rekey = async el => {
+  const rekey = async (el, seen = listed) => {
     if (!await ask({ title: T`Выдать ${titleOf(c())} новый ключ?`, text: T('Прежний ключ сразу перестанет работать, открытые сеансы закроются. Новый нужно будет перенести на устройство.') + elsewhere() + others(), ok: T('Выдать новый ключ'), danger: true })) return;
     run(el, async () => {
-      const r = await atHost(host => change('rekey', { tag: tag(), client: idOf(c()), host }));
+      const r = await atHost(host => change('rekey', { tag: tag(), client: idOf(c()), host }, seen));
       await props.reload();
       show(r, { once: wg(), returnTo: mine('data-rekey') });
       say(T`Новый ключ для ${titleOf(c())} · ${cutText(r)}`, r);
     });
   };
   const remove = async el => {
-    const name = titleOf(c());
+    const name = titleOf(c()), seen = listed;
     if (!await ask({ title: T`Удалить клиента ${name}?`, text: T('Он больше не сможет подключиться, открытые сеансы закроются.') + elsewhere() + others(), ok: T('Удалить'), danger: true })) return;
     run(el, async () => {
-      const r = await change('remove', { tag: tag(), client: idOf(c()) });
+      const r = await change('remove', { tag: tag(), client: idOf(c()) }, seen);
       await props.reload();
       say(T`Удалён ${name} · ${cutText(r)}`, r);
     });
   };
   const toggle = async el => {
-    const on = el.checked;
+    const on = el.checked, seen = listed;
     // The switch follows the server, not the press.
     el.checked = c().enabled;
     if (!on && !await ask({ title: T`Отключить ${titleOf(c())}?`, text: T('Открытые сеансы закроются, новых не будет. Ключ сохранится: доступ можно включить обратно.') + elsewhere() + others(), ok: T('Отключить'), danger: true })) return;
     run(el, async () => {
-      const r = await change('enable', { tag: tag(), client: idOf(c()), enabled: on });
+      const r = await change('enable', { tag: tag(), client: idOf(c()), enabled: on }, seen);
       await props.reload();
       say(on ? T`${titleOf(c())} снова может подключаться` : T`Отключён ${titleOf(c())} · ${cutText(r)}`, r);
     });
@@ -92,12 +94,13 @@ function Dns(props) {
   createEffect(() => props.e.dns || '', dns => { if (dns !== known) field.value = known = dns; });
   const save = ev => {
     ev.preventDefault();
-    const list = field.value.split(/[\s,]+/).filter(Boolean);
+    const sent = field.value, list = sent.split(/[\s,]+/).filter(Boolean);
     if (!list.every(a => IPV4.test(a) || isIpv6(a))) { setBad(T('Нужен IP-адрес, например 10.77.0.1. Несколько — через запятую.')); field.focus(); return; }
     setBad('');
     run(ev.submitter, async () => {
       const r = await change('dns', { tag: props.e.tag, dns: list.join(', ') });
-      field.value = r.dns || '';
+      known = r.dns || '';
+      if (field.value === sent) field.value = known;
       await props.reload();
       say(r.dns ? T('DNS записан и попадёт в новые конфиги') : T('DNS убран: в новых конфигах строки не будет'), r);
     });
@@ -129,7 +132,7 @@ function Endpoint(props) {
       let r;
       try { r = await atHost(host => change('add', { tag: e().tag, name, host })); }
       catch (error) { if (!/^(a client named|name:)/.test(error.raw || '')) throw error; return refuse(error.message); }
-      field.value = '';
+      if (field.value.trim() === name) field.value = '';
       await props.reload();
       openAccess({ title: `${wg() ? T('Конфиг') : T('Ссылка')} · ${visible(name)}`, result: r, once: wg(), again: host => api('clients/export', { tag: e().tag, name, host, private_key: r.private_key }) });
     });
@@ -167,7 +170,7 @@ export function Clients() {
   const [list, setList] = createSignal(null), [failed, setFailed] = createSignal('');
   let asked = 0, shown = 0;
   // Answers may come out of order: an older one never replaces a newer.
-  const read = async () => { const n = ++asked, got = await api('clients'); if (n > shown) { shown = n; setList(got); } };
+  const read = async () => { const n = ++asked, revision = snap.v.revision, got = await api('clients'); if (n > shown) { shown = n; listed = revision; setList(got); } };
   // After a change the next poll makes up for an answer that did not come: a key shown once must not be lost for it.
   const reload = () => read().catch(e => { setFailed(e.message); });
   // Read again after every poll, so the figures live and the list comes by itself when the link is back.

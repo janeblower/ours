@@ -58,6 +58,16 @@ fn covers(prefix: &str, ip: IpAddr) -> bool {
     }
 }
 
+/// Whether `client` of the inbound `tag` has no name and goes by its place in the list, where
+/// another stands once the list changes.
+pub(crate) fn goes_by_place(options: &Config, tag: &str, client: &str) -> bool {
+    listed(options).iter().any(|person| {
+        person.tag == tag
+            && person.name == client
+            && matches!(person.connections, Connections::Unnamed)
+    })
+}
+
 fn listed(options: &Config) -> Vec<Person> {
     let mut people: Vec<Person> = Vec::new();
     let mut add = |(index, (name, blocks)): (usize, &(String, Blocks)), list: &str| {

@@ -399,7 +399,9 @@ Requests of the `adblock` module (without `revision`):
 - Every `POST` except updating subscriptions, `clients/*`, `session`, `confirm`, `locate`,
   `generate`, `probe` with `wait_ms`, `close` with `ids` and module requests carries the string
   `revision` from `/api/v1/status` or `/api/v1/config`. If the configuration has changed since,
-  the answer is 409: refresh the state and retry.
+  the answer is 409: refresh the state and retry. `clients/remove`, `enable` and `rekey` take it
+  too: a user without a name goes by its place in the list (`user2`), and by a former `revision` it
+  is not looked for.
 - Applying, rolling back and external reloads change the revision; a choice in a group and
   probes do not. The revisions of a restarted process differ from those of the one before.
 - Errors are returned as `{"error": "…"}`: 404 is an unknown request, 409 a revision conflict,
