@@ -174,6 +174,7 @@ fields that replace the way of choosing set by the provider.
   [`reload`](../reload.md) policy. A failed download keeps the previous servers; the retry is after
   `min(update, 5m)`. If the configuration still fails to build with the new servers, the
   previous ones stay in use and in the cache, and the reason is in the subscription's status.
+  The date there is that of the servers in use.
 - Repeated downloads are conditional (ETag, Last-Modified). The cache keeps the content, the URL and
   `subscription-userinfo`; when the URL changes the cache is not used.
 - A server that fails the check as an outbound (after `patch`) or that the configuration does not

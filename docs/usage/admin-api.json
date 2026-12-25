@@ -54,12 +54,12 @@
     "/subscriptions": {
       "get": {
         "summary": "Subscriptions: source, time, error, servers, what was left out, traffic",
-        "responses": { "200": { "description": "Subscriptions", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } } } }
+        "responses": { "200": { "description": "Subscriptions", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Subscription" } } } } } }
       }
     },
     "/subscriptions/update": {
       "post": {
-        "summary": "Downloads the subscriptions, or the one named, now; the download runs in the background. It carries no revision: a change it brings is applied to whatever runs",
+        "summary": "Downloads the subscriptions, or the one named, now; the download runs in the background, and one that already runs is not started again. It carries no revision: a change it brings is applied to whatever runs",
         "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "name": { "type": "string" } } } } } },
         "responses": { "200": { "description": "Started", "content": { "application/json": { "schema": { "type": "object", "required": ["started"], "properties": { "started": { "type": "array", "items": { "type": "string" } } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
       }
@@ -214,6 +214,25 @@
           "graph": { "type": "array", "items": { "type": "object" }, "description": "The components and what each depends on" }
         }
       },
+      "Subscription": {
+        "type": "object",
+        "required": ["name", "source", "location", "format", "servers", "skipped", "dropped", "updating", "last"],
+        "properties": {
+          "name": { "type": "string" },
+          "source": { "enum": ["remote", "file"] },
+          "location": { "type": "string", "description": "The URL without its path and credentials, or the path of the file" },
+          "format": { "type": "string", "description": "What the content is in, empty before any was read" },
+          "servers": { "type": "array", "items": { "type": "string" }, "description": "The servers in use, `<subscription>/<server>`" },
+          "skipped": { "type": "array", "items": { "$ref": "#/components/schemas/LeftOut" }, "description": "Entries that could not be read" },
+          "dropped": { "type": "array", "items": { "$ref": "#/components/schemas/LeftOut" }, "description": "Servers the configuration cannot use" },
+          "updating": { "type": "boolean", "description": "A download is asked for or running, or the configuration is taking in what it brought" },
+          "last": { "type": ["object", "null"], "required": ["added", "removed"], "properties": { "added": { "type": "integer" }, "removed": { "type": "integer" } }, "description": "How many servers the last download that succeeded added and removed; null before one" },
+          "updated": { "type": "integer", "description": "The date of the servers in use, Unix seconds: a failed download leaves it. Absent when there are none" },
+          "error": { "type": "string", "description": "Why the last download, or the reload with what it brought, failed; absent when it did not" },
+          "userinfo": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "`subscription-userinfo` of the provider: `upload`, `download`, `total` in bytes, `expire` in Unix seconds" }
+        }
+      },
+      "LeftOut": { "type": "object", "required": ["name", "reason"], "properties": { "name": { "type": "string" }, "reason": { "type": "string" } } },
       "Connections": {
         "type": "object",
         "required": ["connections", "total_live", "omitted"],
