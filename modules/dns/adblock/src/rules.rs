@@ -311,8 +311,11 @@ fn ascii(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for piece in text.to_lowercase().split_inclusive(['.', '*', '^', '|']) {
         let (label, end) = piece.split_at(piece.trim_end_matches(['.', '*', '^', '|']).len());
-        // A label is 63 bytes at most; encoding takes the square of its length.
-        if label.is_ascii() || label.chars().count() > 63 {
+        // A label is 63 bytes at most; encoding takes the square of its length. Text that is no
+        // label stays as it is written, for the warning about it.
+        let foreign =
+            |c: char| c.is_whitespace() || c.is_ascii_punctuation() && !matches!(c, '-' | '_');
+        if label.is_ascii() || label.contains(foreign) || label.chars().count() > 63 {
             out.push_str(label);
         } else {
             out.push_str("xn--");
@@ -994,6 +997,17 @@ mod tests {
             keys,
             [&b"xn--80aanufhx.xn--p1ai"[..], b"xn--e1afmkfd.xn--p1ai"]
         );
+    }
+
+    #[test]
+    fn a_warning_shows_text_beyond_ascii_as_written() {
+        for line in ["реклама на сайте", "http://пример.рф/x"] {
+            let (warning, _) = examine(line);
+            assert_eq!(
+                warning.unwrap().text,
+                format!("`{line}` is not a host name pattern")
+            );
+        }
     }
 
     #[test]
