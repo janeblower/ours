@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, onSettled } from 'solid-js';
 import { T } from './i18n.js';
-import { snap, draft, model, view, sourceMode, demo, api, run, toast, preview, previewed, previewView, setDraft } from './store.js';
+import { snap, draft, model, view, sourceMode, demo, api, run, toast, preview, previewed, previewView, setDraft, syncDraft } from './store.js';
 import * as nav from './nav.js';
 import { visible } from './util.js';
 import { mountGraph, renderGraph, updateGraphGroups, drawEdges, fitGraph, zoomGraph, maximizeGraph, graphMax, graphView, zoomLabel, selection, openConfig, openObject, form, search, searchGraph, stepSearch, pickObject, editObject, configObject, copyLink, ruleNumbers } from './graph.js';
@@ -129,7 +129,7 @@ function ObjectEditor() {
       form.set({ ...form.v, base: text });
       setDraft(result.source);
       toast(T('Объект обновлён в черновике'));
-      await preview();
+      await syncDraft();
     });
   };
   // The draft does not hold the text that failed, so a mistake in it is shown in the form.

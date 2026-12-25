@@ -4,7 +4,7 @@ import { esc, list, ms, visible } from './util.js';
 import { RANKS, placeText } from './words.js';
 import * as nav from './nav.js';
 import { openYamlAt } from './Config.jsx';
-import { snap, draft, model, view, sourceMode, action, api, ask, toast, setDraft, preview, busy, box } from './store.js';
+import { snap, draft, model, view, sourceMode, action, api, ask, toast, setDraft, syncDraft, busy, box } from './store.js';
 import { copyText } from './ui/kit.jsx';
 import { goConnections } from './Connections.jsx';
 import { duplicate } from './Add.jsx';
@@ -877,7 +877,7 @@ function moveDraftRule(id, before, focusId = '') {
     catch (e) { renderGraph(true); throw e.neutral || e.conflict || e.signin ? e : Object.assign(Error(T('Порядок правил остался прежним: сервер отказал в перестановке.')), { raw: e.raw || e.message, line: e.line, column: e.column, detail: e.detail }); }
     setDraft(result.source);
     toast(T('Порядок правил изменён в черновике'), graphMax.v ? { action: { label: T('К черновику'), run: () => { maximizeGraph(false); $('draft-bar')?.scrollIntoView({ block: 'nearest' }); $('apply')?.focus(); } } } : {});
-    await preview();
+    await syncDraft();
     if (focusId && view.v === 'config' && !sourceMode.v) { graphView.el.get(focusId)?.focus({ preventScroll: true }); reveal(graphView.el.get(focusId)); }
   });
 }
