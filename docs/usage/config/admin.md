@@ -19,7 +19,7 @@ admin:
 | Field | What it sets |
 |---|---|
 | `listen` | The Admin API address, as with `ours run --dashboard`: loopback `IP:port` only. The flag, if given, takes precedence. Without either, the Admin API is off |
-| `users` | Who logs in with HTTP Basic. Empty: log in with the random token printed at startup |
+| `users` | Who logs in with a name and password. Empty: log in with the random token printed at startup |
 
 User fields:
 
@@ -43,7 +43,19 @@ Checks at load time, with the location:
 ## Reload
 
 New `users` apply immediately on `SIGHUP`, `--watch` and applying from the dashboard; remembered
-password checks are forgotten. A new `listen` too: the process listens on the new address instead
-of the old one. Turning the Admin API on or off as a whole takes a restart; the reload writes a
+password checks are forgotten, and the sessions of a user whose record is gone or changed (the
+password, the role) are no longer taken. The others go on. A new `listen` applies too: the process
+listens on the new address instead of the old one, with the same token and sessions. Turning the Admin API on or off as a whole takes a restart; the reload writes a
 warning about it. The section does not affect the proxy components: a reload because of it
 rebuilds nothing.
+
+A mistake here can lock you out. The dashboard shows a changed sign-in before it is applied, and an
+apply can be put on trial: without a confirmation the process brings the previous address and users
+back by itself ([Applying on trial](../dashboard.md#applying-on-trial)).
+
+## The copy of the file
+
+Saving from the dashboard first copies the previous text to `<file>.bak` next to the configuration,
+with the mode and, where allowed, the owner of the configuration itself. Only one copy is kept. It
+holds the keys of the clients removed since: delete it, or save twice, if they must not stay on
+disk.
