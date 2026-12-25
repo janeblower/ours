@@ -229,6 +229,51 @@
         "responses": { "200": { "description": "Done", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ClientAnswer" } } } }, "400": { "$ref": "#/components/responses/Error" } }
       }
     },
+    "/adblock/summary": {
+      "get": {
+        "summary": "Whether queries are filtered, in short; the same as `adblock` of /status",
+        "responses": { "200": { "description": "The summary", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockSummary" } } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/status": {
+      "get": {
+        "summary": "The state of the adblock section: its lists, clients and settings",
+        "responses": { "200": { "description": "The state", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockStatus" } } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/stats": {
+      "get": {
+        "summary": "What was asked and blocked in a period",
+        "parameters": [{ "name": "period", "in": "query", "schema": { "type": "integer", "default": 86400 }, "description": "Seconds" }],
+        "responses": { "200": { "description": "The figures", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockStats" } } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/log": {
+      "get": {
+        "summary": "The latest queries",
+        "parameters": [
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "maximum": 5000, "default": 200 }, "description": "How many entries" },
+          { "name": "search", "in": "query", "schema": { "type": "string" }, "description": "A part of the name, the client or the rule" },
+          { "name": "result", "in": "query", "schema": { "type": "string" }, "description": "`all`, or a result; `blocked` takes `blocked_cname` too" },
+          { "name": "client", "in": "query", "schema": { "type": "string" }, "description": "The address of a client, or its name in `adblock.clients`" }
+        ],
+        "responses": { "200": { "description": "The log", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockLog" } } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/pause": {
+      "post": {
+        "summary": "Filters nothing for `minutes`, up to a week; 0 ends the pause",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["minutes"], "properties": { "minutes": { "type": "integer", "maximum": 10080 } } } } } },
+        "responses": { "200": { "description": "The state after it", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockStatus" } } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/stop": {
+      "post": {
+        "summary": "Filters nothing until the process restarts, or, with `stopped` false, filters again and ends a pause",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["stopped"], "properties": { "stopped": { "type": "boolean" } } } } } },
+        "responses": { "200": { "description": "The state after it", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockStatus" } } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
     "/adblock/update": {
       "post": {
         "summary": "Downloads or reads the lists of the adblock section now, in the background: one by `name`, those of one `kind`, or all. It carries no revision. A list on its way already is not asked for again",
@@ -259,7 +304,7 @@
     },
     "/{module}/{path}": {
       "get": {
-        "summary": "What a module serves; the modules that serve something are `modules` of /status. /adblock/summary answers AdblockSummary; /adblock/status the same fields and `lists`, each an AdblockList; /adblock/log an AdblockLog, filtered by `search`, `result` and `client`, `limit` entries of 5000 at most",
+        "summary": "What a module serves; the modules that serve something are `modules` of /status.",
         "parameters": [{ "$ref": "#/components/parameters/Module" }, { "$ref": "#/components/parameters/Path" }],
         "responses": { "200": { "description": "The module's answer", "content": { "application/json": { "schema": {} } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
       },
@@ -342,6 +387,53 @@
           "total": { "type": "integer", "description": "Lists that are on, block and allow lists" }
         }
       },
+      "AdblockStatus": {
+        "type": "object",
+        "description": "Without the section, `configured` alone",
+        "required": ["configured"],
+        "properties": {
+          "configured": { "type": "boolean" },
+          "enabled": { "type": "boolean", "description": "This and the fields down to `total`: as in AdblockSummary" },
+          "active": { "type": "boolean" },
+          "no_dns": { "type": "boolean" },
+          "stopped": { "type": "boolean" },
+          "paused_until": { "type": ["integer", "null"] },
+          "loaded": { "type": "integer" },
+          "total": { "type": "integer" },
+          "rules": { "type": "integer" },
+          "bytes": { "type": "integer", "description": "Memory of the compiled lists" },
+          "block_response": { "oneOf": [{ "enum": ["null_ip", "nxdomain", "refused"] }, { "type": "object", "required": ["ip"], "properties": { "ip": { "type": "array", "items": { "type": "string" } } } }] },
+          "blocked_ttl": { "type": "integer", "description": "Seconds" },
+          "check_answers": { "type": "boolean" },
+          "enforce_on_route": { "type": "boolean" },
+          "retention": { "type": "integer", "description": "Seconds the statistics are kept" },
+          "stats_path": { "type": ["string", "null"] },
+          "log_size": { "type": "integer" },
+          "log_file": { "type": ["string", "null"] },
+          "anonymize_client": { "type": "boolean" },
+          "lists": { "type": "array", "items": { "$ref": "#/components/schemas/AdblockList" } },
+          "clients": { "type": "array", "items": { "type": "object", "required": ["name", "source", "inbound", "user", "lists", "enabled"], "properties": { "name": { "type": "string" }, "source": { "type": "array", "items": { "type": "string" } }, "inbound": { "type": "array", "items": { "type": "string" } }, "user": { "type": "array", "items": { "type": "string" } }, "lists": { "type": ["array", "null"], "items": { "type": "string" }, "description": "`null`: all" }, "enabled": { "type": "boolean" } } } }
+        }
+      },
+      "AdblockStats": {
+        "type": "object",
+        "required": ["total", "blocked", "allowed", "rewritten", "cached", "micros", "bucket", "series", "top_queried", "top_blocked", "top_clients", "lists", "upstreams"],
+        "properties": {
+          "total": { "type": "integer" },
+          "blocked": { "type": "integer" },
+          "allowed": { "type": "integer", "description": "Let through by an exception" },
+          "rewritten": { "type": "integer" },
+          "cached": { "type": "integer" },
+          "micros": { "type": "integer", "description": "The time all the queries took together, microseconds" },
+          "bucket": { "type": "integer", "description": "Seconds in one row of `series`: an hour or a day" },
+          "series": { "type": "array", "items": { "type": "array", "items": { "type": "integer" } }, "description": "`[start, all, blocked]`, Unix time in seconds" },
+          "top_queried": { "type": "array", "items": { "type": "array" }, "description": "`[name, queries]`" },
+          "top_blocked": { "type": "array", "items": { "type": "array" }, "description": "`[name, queries]`" },
+          "top_clients": { "type": "array", "items": { "type": "array" }, "description": "`[client, queries, blocked]`" },
+          "lists": { "type": "array", "items": { "type": "array" }, "description": "`[list, blocked]`" },
+          "upstreams": { "type": "array", "items": { "type": "array" }, "description": "`[upstream, queries, microseconds, queries not checked]`" }
+        }
+      },
       "AdblockList": {
         "type": "object",
         "required": ["name", "kind", "enabled", "source", "loaded", "rules", "skipped", "bytes", "updated", "error", "updating", "next_try", "warnings"],
@@ -365,7 +457,7 @@
         "type": "object",
         "required": ["entries", "matched", "clients"],
         "properties": {
-          "entries": { "type": "array", "description": "Newest first", "items": { "type": "object", "required": ["id", "time", "client", "who", "name", "qtype", "result", "rule", "list", "target", "upstream", "micros", "cached", "reason"], "properties": { "id": { "type": "integer", "description": "Grows with every query" }, "time": { "type": "integer", "description": "Unix time in milliseconds" }, "result": { "enum": ["answered", "blocked", "blocked_cname", "allowed", "rewritten", "not_checked", "failed"] }, "reason": { "enum": ["off", "stopped", "paused", "client", "skip_adblock", null], "description": "Why the query was not checked, the first that holds in this order" } } } },
+          "entries": { "type": "array", "description": "Newest first", "items": { "type": "object", "required": ["id", "time", "client", "who", "name", "qtype", "result", "rule", "list", "target", "upstream", "micros", "cached", "reason"], "properties": { "id": { "type": "integer", "description": "Grows with every query" }, "time": { "type": "integer", "description": "Unix time in milliseconds" }, "client": { "type": "string" }, "who": { "type": ["string", "null"], "description": "Its name in `adblock.clients`" }, "name": { "type": "string" }, "qtype": { "type": "string" }, "rule": { "type": ["string", "null"] }, "list": { "type": ["string", "null"] }, "target": { "type": ["string", "null"], "description": "The CNAME or the address that was blocked, or the answer of a rewriting rule" }, "upstream": { "type": ["string", "null"] }, "micros": { "type": "integer" }, "cached": { "type": "boolean" }, "result": { "enum": ["answered", "blocked", "blocked_cname", "allowed", "rewritten", "not_checked", "failed"] }, "reason": { "enum": ["off", "stopped", "paused", "client", "skip_adblock", null], "description": "Why the query was not checked, the first that holds in this order" } } } },
           "matched": { "type": "integer", "description": "How many entries pass the filters, beyond `limit` too" },
           "clients": { "type": "array", "items": { "type": "string" } }
         }
@@ -601,13 +693,14 @@
       "Moved": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "Bytes up and down" },
       "Preview": {
         "type": "object",
-        "required": ["graph", "config", "objects", "changes", "kept", "impact", "people", "admin"],
+        "required": ["graph", "config", "objects", "changes", "kept", "connection_policy", "impact", "people", "admin"],
         "properties": {
           "graph": { "type": "array" },
           "config": { "type": "object" },
           "objects": { "type": "object" },
           "changes": { "type": "array", "items": { "type": "object", "required": ["id", "change", "causes"], "properties": { "id": { "type": "string" }, "change": { "enum": ["added", "removed", "updated", "dependency"], "description": "`dependency`: the same options, but components in `causes` it depends on changed" }, "causes": { "type": "array", "items": { "type": "string" } } } } },
-          "kept": { "type": "integer" },
+          "kept": { "type": "integer", "description": "Components that stay as they are" },
+          "connection_policy": { "type": "string", "description": "A note for people that is always the same: `changes` are about components, not connections" },
           "impact": {
             "type": "object",
             "description": "What applying would do to the connections live now; an estimate",
