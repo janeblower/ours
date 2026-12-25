@@ -44,10 +44,10 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   key; `dns` tells where a DNS query would go; `generate` makes keys for REALITY; `disk` and `reload`
   read the configuration file again; `preview` lists the `people` a change cuts off and how signing in
   to the dashboard changes; `close` takes `ids` and `probe` `wait_ms`.
-- Clients of `vless`, `hysteria2` and `tuic` inbounds are added, removed and given new keys from the
-  dashboard and `ours client`, as WireGuard peers are. A client may be turned off with
-  `enabled: false`, in a `config_file` with `# Enabled = false`. The dashboard shows who is online and
-  how much each client moved.
+- Clients of `vless`, `hysteria2` and `tuic` inbounds are added and removed from the dashboard and
+  with `ours client`, as WireGuard peers are; the dashboard also gives them new keys. A client may be
+  turned off with `enabled: false`, in a `config_file` with `# Enabled = false`. The dashboard shows
+  who is online and how much each client moved.
 - `endpoints.<name>.wireguard.dns`: the resolvers written into the configurations of its clients.
 - Adblock: the dashboard tells whether the filter works and why a query was not checked, checks a
   URL, an internationalized domain or a client by name, and judges a rule before it is added.
