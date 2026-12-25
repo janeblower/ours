@@ -40,3 +40,20 @@ export function download(text, name, type = 'application/yaml') {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 export const inView = e => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; };
+
+/** The token in what was pasted: the line the process prints, a link, `#token=…` or the token itself. */
+export const tokenOf = text => /token=([^&\s]+)/.exec(text)?.[1] ?? text.replace(/\s/g, '');
+
+const PORTS = { http: 80, ws: 80, https: 443, wss: 443 };
+/** Reads what people paste: an address of the browser, a name, `name:port`, an IP. Gives `{ host, port, given }` or null. */
+export function target(text) {
+  text = text.trim();
+  const url = /^([a-z][a-z0-9+.-]*):\/\//i.exec(text), rest = (url ? text.slice(url[0].length) : text).replace(/[/?#].*$/, '').replace(/^.*@/, '');
+  const m = /^\[([0-9a-f:.]+)\](?::(\d+))?$/i.exec(rest) || (rest.split(':').length > 2 ? /^([0-9a-f:.]+)$/i.exec(rest) : /^([^\s:[\]]+)(?::(\d+))?$/.exec(rest));
+  if (!m) return null;
+  const port = m[2] ? +m[2] : PORTS[url?.[1].toLowerCase()] || 443;
+  let host = m[1];
+  if (!host.includes(':')) try { host = new URL('http://' + host).hostname; } catch { return null; }
+  return port > 0 && port < 65536 ? { host: host.includes(':') ? `[${host}]` : host, port, given: !!m[2] } : null;
+}
+export const isAddress = ip => /^(\d{1,3}\.){3}\d{1,3}$/.test(ip) ? ip.split('.').every(n => n < 256) : /^[0-9a-f]*:[0-9a-f:.]*:[0-9a-f:.]*$/i.test(ip);

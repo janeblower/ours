@@ -20,7 +20,8 @@ export function pathKeys(path) {
 /** The top-level keys of a YAML text with their lines, also when the text has mistakes. */
 export function sections(text) {
   const out = [];
-  for (const m of text.matchAll(/^([A-Za-z_][\w-]*):|\n/gm)) { if (m[1]) out.push({ name: m[1], line: out.line || 1 }); else out.line = (out.line || 1) + 1; }
+  let line = 1;
+  for (const m of text.matchAll(/^([A-Za-z_][\w-]*):|\n/gm)) if (m[1]) out.push({ name: m[1], line }); else line++;
   return out;
 }
 export const lineOf = (text, at) => { let n = 1; for (let i = text.indexOf('\n'); i >= 0 && i < at; i = text.indexOf('\n', i + 1)) n++; return n; };

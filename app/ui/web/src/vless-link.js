@@ -13,7 +13,7 @@ export function readVless(text) {
   let url, name = '';
   try { url = new URL(text); } catch { throw Error(T('Адрес или порт в ссылке записан с ошибкой.')); }
   try { name = decodeURIComponent(url.hash.slice(1)); } catch { name = url.hash.slice(1); }
-  const q = url.searchParams, id = decodeURIComponent(url.username), security = q.get('security') || 'none', type = q.get('type') || 'tcp';
+  const q = url.searchParams, id = url.username, security = q.get('security') || 'none', type = q.get('type') || 'tcp';
   if (!id) throw Error(T('В ссылке нет UUID: он стоит перед знаком @.'));
   if (!ID.test(id)) throw Error(T`UUID в ссылке неполный: ${id}`);
   if (!url.hostname) throw Error(T('В ссылке нет адреса сервера.'));

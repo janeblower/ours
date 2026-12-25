@@ -1,6 +1,7 @@
 import { Show, createSignal } from 'solid-js';
 import { T } from './i18n.js';
 import { auth, live, login, notice, snap } from './store.js';
+import { tokenOf } from './util.js';
 import { keepFocus, locked } from './ui/act.js';
 import { Copy } from './ui/kit.jsx';
 import { Logo, Notice, Prefs } from './App.jsx';
@@ -12,8 +13,6 @@ const USERS = `admin:
     - username: admin
       password_hash: "$argon2id$v=19$…"
 `;
-/** The token in what was pasted: the line the process prints, a link, `#token=…` or the token itself. */
-export const tokenOf = text => /token=([^&\s]+)/.exec(text)?.[1] ?? text.replace(/\s/g, '');
 // btoa takes only Latin-1, and a name or a password may be in any script.
 const basicOf = (name, password) => 'Basic ' + btoa(String.fromCharCode(...new TextEncoder().encode(`${name}:${password}`)));
 

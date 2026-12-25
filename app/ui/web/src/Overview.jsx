@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createRoot, createSignal, flush } from 'solid-js';
 import { T, counted, plural } from './i18n.js';
 import { snap, demo, action, paused, api, downloadError, refresh, toast, run, view } from './store.js';
-import { bytes, clock, dateTime, day, duration, ms, rate as speed, visible } from './util.js';
+import { bytes, clock, dateTime, day, duration, isAddress, ms, rate as speed, target, visible } from './util.js';
 import { Act, Empty, Hint, locked } from './ui/kit.jsx';
 import * as nav from './nav.js';
 import { GROUP_TYPES, ruleNumbers, yamlIndex } from './graph.js';
@@ -271,19 +271,6 @@ export function TraceList(props) {
 }
 const Trace = props => <details><summary>{counted(props.trace.length, T('правило проверено'), T('правила проверено'), T('правил проверено'))}</summary><TraceList trace={props.trace} section={props.section} /></details>;
 
-const PORTS = { http: 80, ws: 80, https: 443, wss: 443 };
-/** Reads what people paste: an address of the browser, a name, `name:port`, an IP. Gives `{ host, port, given }` or null. */
-export function target(text) {
-  text = text.trim();
-  const url = /^([a-z][a-z0-9+.-]*):\/\//i.exec(text), rest = (url ? text.slice(url[0].length) : text).replace(/[/?#].*$/, '').replace(/^.*@/, '');
-  const m = /^\[([0-9a-f:.]+)\](?::(\d+))?$/i.exec(rest) || (rest.split(':').length > 2 ? /^([0-9a-f:.]+)$/i.exec(rest) : /^([^\s:[\]]+)(?::(\d+))?$/.exec(rest));
-  if (!m) return null;
-  const port = m[2] ? +m[2] : PORTS[url?.[1].toLowerCase()] || 443;
-  let host = m[1];
-  if (!host.includes(':')) try { host = new URL('http://' + host).hostname; } catch { return null; }
-  return port > 0 && port < 65536 ? { host: host.includes(':') ? `[${host}]` : host, port, given: !!m[2] } : null;
-}
-export const isAddress = ip => /^(\d{1,3}\.){3}\d{1,3}$/.test(ip) ? ip.split('.').every(n => n < 256) : /^[0-9a-f]*:[0-9a-f:.]*:[0-9a-f:.]*$/i.test(ip);
 const PROTOCOLS = ['tls', 'http', 'quic', 'dns', 'stun', 'bittorrent', 'dtls', 'ssh', 'rdp', 'ntp'];
 const TYPES = ['A', 'AAAA', 'HTTPS', 'CNAME', 'MX', 'TXT', 'SRV', 'PTR'];
 
