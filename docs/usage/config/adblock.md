@@ -73,7 +73,7 @@ A list is a `url` (with `update`, `24h` by default, and `via`, the outbound or g
 through; without `via`, directly) or a `path` (the file is reread when it changes). A string
 instead of a block is a URL. `enabled: false` in a list's block turns it off: the list keeps
 updating and stays compiled but does not filter, so turning it on is instant. In the dashboard this
-is a switch in the list's row (an edit of the config draft, like the other buttons of the section).
+is a switch in the list's row (an edit of the config that applies at once, like the other buttons of the section).
 
 The format is detected by itself, line by line:
 
@@ -197,8 +197,9 @@ checked after the answer is received.
 
 The Admin API (and the dashboard, the Adblock section): pause for N minutes, stop until restart,
 update lists, check a domain, clear statistics. Turning it off in the config and blocking or
-unblocking a domain from the log are edits of the config draft (`adblock.enabled`,
-`adblock.rules`) by the same path as in the Config section: check, apply, save to the file. More in
+unblocking a domain from the log are edits of the config (`adblock.enabled`, `adblock.rules`): they
+apply at once and stay until a restart unless you save them to the file. If the draft in the Config
+section already has other changes, the edit joins them and waits to be applied there. More in
 [Dashboard](../dashboard.md#adblock).
 
 Without a `dns` section there are no queries to filter, and the state says so. "Check a domain"

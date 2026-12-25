@@ -139,71 +139,110 @@ flag is a startup error.
 
 The dashboard polls for the process snapshot every two seconds while the tab is visible. Pause stops
 polling until you choose Resume. The theme button cycles through the system, light and dark themes.
+Help in each section says briefly what it is for.
+
+The address of the page names the section, the search and the filters, so it can be bookmarked and the
+browser's Back works. `/` goes to the search of the section. On a phone the sections are at the
+bottom; the last two, the language, the theme and **Sign out** are under More.
 
 If the process becomes unreachable, the dashboard marks the last snapshot as stale and disables
-configuration actions until it reconnects. In token mode, after a restart open the newly printed
+the actions until it reconnects. In token mode, after a restart open the newly printed
 URL or enter the new token in the existing tab.
 
 ### Overview
 
 - What needs attention: a default route or a group without a working outbound, a tunnel without a
-  connection, a subscription that did not update or is over its limit. A line leads to its place.
-- Active connections, separate counts of inbounds, outbounds, groups and rules, the default outbound.
+  connection, a subscription that did not update or is over its limit, Adblock that filters nothing
+  or has not loaded all its lists. A line leads to its place.
+- Active connections, the speed and the bytes since the start, the uptime, separate counts of inbounds,
+  outbounds, groups and rules, the default outbound.
 - Tunnels: WireGuard and AmneziaWG peers with the client's name or the server's address, the state,
   the time since the last handshake, speed and bytes both ways. For a client `↓` is what it
   receives.
 - Groups: the current choice separately for TCP and UDP, the latest probe delays. In `rank:
-  manual` groups a member can be chosen by hand; groups with probes can run a probe now.
-- Traffic: how much each client or outbound transferred over 24 hours, 7 or 30 days.
+  manual` groups a member can be chosen by hand; Check measures the members of a group now.
+- Traffic: how much each client or outbound transferred over 24 hours, 7 or 30 days
+  ([Traffic history](#traffic-history)).
 - Subscriptions: the source, the number of servers and how the last download changed it, what was
   skipped and why, traffic and expiry from the provider. After a failed download the error is shown
   with the date of the servers that stay in use. Update is in each row, Update all above the table.
-- Route check: the inbound, the destination, the network and the protocol found by sniffing, and
-  a trace of the rules, as in `ours explain`. Sniffing, DNS and process lookup are not performed.
+- Route check: the inbound, the destination (an address or a URL), the network, the protocol found by
+  sniffing and the source, and a trace of the rules, as in `ours explain`. Sniffing, DNS and process
+  lookup are not performed. **DNS** beside it does the same for a name: which DNS rule takes it, which
+  upstream would be asked and what Adblock decides; nobody is asked.
+
+The names of outbounds, groups and clients lead to their connections.
 
 ### Config
 
-- A graph of the components and the links between them: inbounds, rules, groups, outbounds, DNS,
-  `detour` chains. A large graph opens at no less than 60 %, from the inbounds, and is moved from
-  there; zoom with buttons, the mouse wheel and two fingers, by hand from 5 to 180 %. A group with
+**Graph** and **YAML** switch between the component graph and the editor. Changes gather in a draft and
+do nothing until it is applied. The draft outlives a reload of the page, not signing out.
+
+- The graph shows the components and the links between them: inbounds, rules, groups, outbounds, DNS,
+  `detour` chains. A large graph opens at no less than 85 %, from the inbounds, and is moved from
+  there: by the wheel, two fingers, dragging or the arrow keys. Ctrl and the wheel, a pinch and the
+  buttons zoom from 5 to 180 %. There is a search by name, domain and address. A group with
   more than five members shows five: the currently chosen ones first (with `pick` above 1, all
   taken), and a "K more" line expands the others and collapses them back; the links of
   collapsed members go from that line. The browser remembers the zoom, position and expanded
   groups when you leave the page and restores them the next time it is opened; for another
   configuration, only the zoom. Expand gives the graph the whole window,
   Collapse or `Esc` returns it to the page.
-- Graph and YAML switch between the component graph and the YAML editor. An object of the graph opens as its own YAML
-  fragment; editing the object changes only its text, the rest of the file and the comments stay.
-  To reorder a rule in the draft, drag its number or open the rule and choose Up or
-  Down. The editor has line numbers. The position in a check
-  error ("line 29, column 7") is a link that puts the cursor at that place.
-- Show changes — a full build of the draft without
-  applying it: which components would be rebuilt and how many connections would be closed, kept
-  and moved (an estimate).
-- Apply — reloads the running process with this text.
-  Connection policies are as for any reload ([`reload`](config/reload.md)).
-- Restore previous — restores the previous active configuration after
+- An object of the graph opens as its own YAML fragment; editing the object changes only its text, the
+  rest of the file and the comments stay. An object can be duplicated or shown in the YAML. To reorder
+  a rule, drag its number or open the rule and choose Up or Down. The number of a rule is its
+  place in `route.rules`; the rules `dns.listen` adds by itself are marked.
+- Add puts into the draft an inbound for clients (VLESS with REALITY, the keys are made by the
+  server), an inbound for the home network, a server from a `vless://` link, a group that chooses by
+  delay, a rule "site → outbound" or a list that blocks ads.
+- The YAML editor has line numbers and a line of the sections; `Tab` indents, `Esc` and then
+  `Tab` leaves the field. The position in a check error ("line 29, column 7") is a link that puts the
+  cursor at that place.
+- The draft is checked by itself 1.5 seconds after typing; a text over 64 KiB only with Show changes
+  (`Ctrl+Enter` or `Ctrl+S`). A check is a full build without applying. It says which lines differ,
+  which components would be rebuilt, whose access is given or taken away and how many connections
+  would be closed, why, kept and moved (an estimate).
+- Apply reloads the running process with this text.
+  Connection policies are as for any reload ([`reload`](config/reload.md)). Two changes are asked
+  about first: a new address or users of the dashboard, and a draft that would undo what somebody
+  else applied after it was started. With **Restore unless I confirm in 60 s** the text is applied
+  [on trial](#applying-on-trial): without **Keep** the previous version comes back and the change
+  returns to the draft.
+- Undo edit takes back the last change of the draft, Reset draft all of them.
+- Restore previous restores the previous active configuration after
   confirmation. The reload policy may close connections. An unapplied draft stays in the editor.
-- Save to file — writes the applied text to the configuration
+- Save to file writes the applied text to the configuration
   file, after a copy of its previous text to [`<file>.bak`](config/admin.md#the-copy-of-the-file). Available only if the process was started with a single `-c` (not `stdin`, not `-C`). The
   file is replaced atomically and keeps its mode and, where allowed, its owner; if the file
   changed on disk since it was read, or it is a symbolic link, the write is refused. With
   `--watch` the saved file is not loaded again.
-- Download — gets the text of the configuration.
+- When a save is refused because the file changed on disk, **Read the file again** applies the file, and
+  the change made here becomes a draft. If the file has a mistake, the section says so and shows the
+  line: the process runs the previous version.
+- Download gets the text of the draft or, without one, of the active configuration. It holds keys and
+  passwords: to ask for help, show the output of `ours check --view` instead.
 
 Applying and saving are separate steps: a configuration applied from the dashboard does not reach
-the disk until it is saved.
+the disk until it is saved. While the two differ, a bar offers to save.
 
 ### Connections
 
-Live connections and the latest finished ones: the inbound, the source and destination, the
+Live connections and the latest finished ones: the user, the inbound, the source and destination, the
 domain (from the request, fakeip or sniffing), the chosen chain of outbounds and groups, duration,
-volume and speed, a trace of the rules by which the route was chosen. A connection can be closed,
-and you can jump to the rule that matched in the editor.
+volume and speed. A row opens the details: a graph of the route, the trace of the rules by which it was
+chosen, the revision of the configuration that routed it. From there you can close the connection,
+jump to the rule in the configuration or to the connection's events.
 
-Besides the search, the **Filters** menu hides connections by network, protocol, inbound and
-outbound, or leaves only the failed ones. The `dns` protocol is left out by default. The browser
-remembers the filters.
+The search takes several words: a client, a domain, an address, an inbound, an outbound, a rule. The
+switch leaves the active, the finished or the failed ones, the list **Sort** or a column header sets
+the order. The **Filters** menu hides connections by client, outbound, inbound, network and
+protocol, or leaves only one value. The `dns` protocol is left out by default. The browser
+remembers the filters. A link from another section shows what it is about past the filters and does not
+change them.
+
+With a search or a filter, **Close shown** closes all active connections of the list, after a
+question. While the pointer or the focus is in the table its rows keep their places, and new ones wait
+behind the "N new" button.
 
 Up to 4096 live and 256 finished connections are kept, and besides them the last 256 that failed;
 up to 128 trace steps per connection. Records beyond that are skipped with a mark. Connections a
@@ -225,22 +264,27 @@ column names 64 clients or outbounds, the rest are added up under an empty name.
 
 ### Adblock
 
-Without an [`adblock`](config/adblock.md) section it says so and offers an example for the draft.
-Tabs:
+Without an [`adblock`](config/adblock.md) section it says so and offers an example for the draft, with a
+`dns` section if there is none. At the top is whether the filter works, and why not: off in the config,
+no `dns` section, stopped, paused, not all lists loaded. **Do not filter for 10 min** or **1 h** pauses
+it, Resume ends the pause. Tabs:
 
-- **Statistics** — queries, blocked, allowlisted, average time and cache share over 24 hours, 7 or
-  30 days; a chart by hour (by day for 7 and 30 days), top names and clients, list hits, upstreams
-  and whether their queries are filtered. Pause for 10 minutes, clearing the statistics.
-- **Query log** — time, client, name and type, result (answered, blocked, blocked by CNAME,
-  allowlisted, rewritten, not checked), rule and list, upstream and time or "cache". "Block" and
-  "Unblock" add `||name^` or `@@||name^` to `adblock.rules` of the draft and, if the draft has not
-  been changed, check and apply it right away; saving to the file is in the Config section.
-- **Lists and rules** — lists with their source, number of rules, update time, error or first
-  warning with its line; a list switch (the list's `enabled` through the draft); update now; your
-  own rules; checking a domain.
+- **Summary** — queries, blocked, allowlisted, average time and cache share over 24 hours, 7 or
+  30 days, as far as `stats.retention` goes; a chart by hour (by day for 7 and 30 days), top names and
+  clients, list hits, upstreams and whether their queries are filtered.
+- **Log** — time, client, name and type, result (answered, blocked, blocked by CNAME,
+  allowlisted, rewritten, not checked and why), rule and list, upstream and time or "cache". Block and
+  Unblock add `||name^` or `@@||name^` to `adblock.rules`, remove your own rule that says the
+  opposite and apply the change at once. `$important` is added when the rule would lose without it.
+- **Lists and rules** — lists with their source, number of rules, update time, error with the next
+  try, skipped lines; a switch, update and removal of each, adding by URL; your own rules, each checked
+  before it is added; checking a domain or a URL, for anyone or for a client.
 - **Clients** — configured clients and the ones active during the period.
-- **Settings** — current values, pause and stop until restart (without changing the config),
-  turning off and on in the config (`adblock.enabled` through the draft).
+- **Settings** — current values, stop until restart (without changing the config),
+  turning off and on in the config (`adblock.enabled`), clearing the statistics and the log.
+
+What changes the configuration here is applied at once, and the message about it offers to save it to
+the file. If the draft already has other changes, the edit only joins them and is applied in Config.
 
 ### Events
 
@@ -249,13 +293,25 @@ them, with filters by level and text: connection and DNS errors, group switches,
 
 ### Clients
 
-WireGuard endpoints with their peers, and `vless`, `hysteria2`, `tuic` inbounds with their users.
-Add creates a peer (like [`ours client add`](cli.md#ours-client)),
-applies the change immediately and shows the `wg`/`awg` configuration with a QR code, sing-box and
-Xray; the client's private key is visible only this once. The peer is appended to the endpoint's
-`config_file`; without one, to the YAML, which is saved to the file if the active configuration
-had been saved (otherwise there is a warning: unsaved edits have to be saved by hand first).
-Links are the users' links with QR codes and a subscription.
+WireGuard endpoints with their peers, and `vless`, `hysteria2`, `tuic` inbounds with their users: who is
+online or when they were last seen, their connections and bytes since the start.
+
+- Add takes a name, creates a peer or a user (like [`ours client add`](cli.md#ours-client)),
+  applies the change immediately and shows what to give away: a link with a QR code and a subscription,
+  or for WireGuard the `wg`/`awg` configuration with a QR code, sing-box and Xray. The private key of a
+  WireGuard client is visible only this once.
+- **Link** and **Config** show it again, for WireGuard without the key. **All links** collects those of
+  one person from every inbound.
+- The switch turns a client off and keeps its record; **New key** makes the old one useless;
+  **Remove** deletes the record. All three close the client's sessions. Any change of a WireGuard
+  client also closes the connections the others have open through the endpoint; their tunnels stay.
+- **Server address** in the window is the domain or IP address clients reach the server at. The browser
+  remembers it; left empty, the server chooses. A server that does not know its address asks for it.
+- **DNS for clients** of a WireGuard endpoint goes into the configurations given out from then on.
+
+A peer is appended to the endpoint's `config_file`; without one, and for a user, the YAML is changed. It
+is saved to the file if the active configuration had been saved; otherwise there is a warning, and the
+unsaved edits have to be saved first.
 
 ## Admin API
 
