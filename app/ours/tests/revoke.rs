@@ -145,6 +145,18 @@ const CASES: &[Case] = &[
         udp: true,
     },
     Case {
+        name: "vless-h3",
+        inbound: "vless: {listen: '127.0.0.1:{port}', users: {users}, {h3}, transport: {xhttp: {path: /x}}}",
+        user: uuid,
+        outbound: |user| {
+            format!(
+                "vless: {{server: '127.0.0.1:{{port}}', uuid: {}, tls: {{sni: localhost, insecure: true, alpn: [h3]}}, transport: {{xhttp: {{path: /x}}}}}}",
+                user.uuid
+            )
+        },
+        udp: true,
+    },
+    Case {
         name: "trojan-yamux",
         inbound: "trojan: {listen: '127.0.0.1:{port}', users: {users}, {tls}, mux: {}}",
         user: password,
@@ -251,6 +263,7 @@ fn server_config(ports: &[u16], users: &[&User]) -> String {
         data.join("server.pem").display(),
         data.join("server.key").display()
     );
+    let h3 = tls.replace("}", ", alpn: [h3]}");
     // Any TLS 1.3 server does for the handshake ShadowTLS relays.
     let site = CASES.iter().position(|case| case.name == "anytls").unwrap();
     let mut config = String::from(
@@ -263,7 +276,8 @@ fn server_config(ports: &[u16], users: &[&User]) -> String {
             .replace("{port}", &port.to_string())
             .replace("{site}", &ports[site].to_string())
             .replace("{users}", &format!("[{}]", users.join(", ")))
-            .replace("{tls}", &tls);
+            .replace("{tls}", &tls)
+            .replace("{h3}", &h3);
         config += &format!("  {}: {{{inbound}}}\n", case.name);
     }
     config + "outbounds:\n  direct: {direct: }\nroute: {final: {outbound: direct}}\n"
@@ -516,7 +530,10 @@ impl Bench {
             .map(|(case, entrances)| {
                 let (name, entrance) = (case.name, entrances[user]);
                 // Leaves a session behind for the next connection, where a client keeps idle ones.
-                drop(connect(name, entrance));
+                // XHTTP does not tell the server at once that a connection is over: it would count.
+                if name != "vless-h3" {
+                    drop(connect(name, entrance));
+                }
                 let tcp = connect(name, entrance);
                 let udp = case.udp.then(|| Associate::open(entrance, self.to));
                 if let Some(udp) = &udp {
@@ -632,14 +649,15 @@ fn a_changed_key_ends_what_the_old_one_opened() {
 fn the_connections_of_a_rebuilt_quic_inbound_count_as_closed() {
     let bench = Bench::start("rebuilt");
     let (alice, bob) = (bench.open(0), bench.open(1));
-    let quic = |case: &Case| matches!(case.name, "hysteria" | "hysteria2" | "tuic");
+    let quic = |case: &Case| matches!(case.name, "hysteria" | "hysteria2" | "tuic" | "vless-h3");
     let config = server_config(&bench.servers, &[&ALICE, &BOB])
         .replace(
             "hysteria: {listen",
             "hysteria: {disable_mtu_discovery: true, listen",
         )
         .replace("hysteria2: {listen", "hysteria2: {up_mbps: 200, listen")
-        .replace("tuic: {listen", "tuic: {auth_timeout: 5s, listen");
+        .replace("tuic: {listen", "tuic: {auth_timeout: 5s, listen")
+        .replace("path: /x", "path: /y");
     bench.reload(&config, 2 * count(quic));
     for mut open in alice.into_iter().chain(bob) {
         if quic(open.case) {
