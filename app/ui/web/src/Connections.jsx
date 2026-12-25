@@ -490,7 +490,7 @@ export function Connections() {
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></svg>{T('Детали')}
         </button>
       </div>
-      <FilterChips close={<Show when={narrowed() && open().length}><Act id="close-shown" class="danger" busy={T('Закрывается…')} onClick={closeShown}>{T`Закрыть показанные (${num(open().length)})`}</Act></Show>}><span id="connection-count" class="muted">{shown().length < rows().list.length ? T`${num(shown().length)} из ${num(rows().list.length)}` : num(rows().list.length)}<Show when={base().length > rows().list.length}> · {T`скрыто ${num(base().length - rows().list.length)}`}</Show></span></FilterChips>
+      <FilterChips close={<Show when={narrowed() && open().length}><Act id="close-shown" class="danger" busy={T('Закрывается…')} onClick={closeShown}>{T`Закрыть показанные (${num(open().length)})`}</Act></Show>}><span id="connection-count" class="muted">{!snap.get().loaded?.connections ? '' : shown().length < rows().list.length ? T`${num(shown().length)} из ${num(rows().list.length)}` : num(rows().list.length)}<Show when={base().length > rows().list.length}> · {T`скрыто ${num(base().length - rows().list.length)}`}</Show></span></FilterChips>
       <div class={['split', { open: !!panel() && !narrow() }]}>
         <div class="card conn-scroll" ref={el => box = el}>
           <div class="fresh-slot" ref={el => slot = el}><Fresh count={fresh()} onClick={showFresh} /></div>
