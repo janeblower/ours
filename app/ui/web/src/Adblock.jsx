@@ -344,7 +344,7 @@ function ListRows(props) {
     const a = await section().catch(failure);
     if (!a) return;
     const users = Object.entries(a.clients || {}).filter(([, v]) => l.kind === 'block' && [v.lists || []].flat().includes(l.name));
-    const text = [l.enabled && l.rules ? T`Из конфига уйдёт запись списка, ${counted(l.rules, T('правило'), T('правила'), T('правил'))} перестанут действовать.` : T('Из конфига уйдёт запись списка.'), ...(users.length ? [T`Он назван и у клиентов: ${users.map(([k]) => k).join(', ')}. Там он тоже будет убран.`] : [])].join(' ');
+    const text = [l.enabled && l.rules ? T`Из конфига уйдёт запись списка, ${counted(l.rules, T('правило'), T('правила'), T('правил'))} ${plural(l.rules, T('перестанет'), T('перестанут'), T('перестанут'))} действовать.` : T('Из конфига уйдёт запись списка.'), ...(users.length ? [T`Он назван и у клиентов: ${users.map(([k]) => k).join(', ')}. Там он тоже будет убран.`] : [])].join(' ');
     if (!await ask({ title: T`Удалить список «${l.name}»?`, text, ok: T('Удалить'), danger: true })) return;
     run(el, () => applied([...users.map(([k, v]) => without(v.lists, ['adblock', 'clients', k, 'lists'], [v.lists].flat().indexOf(l.name))), { op: 'remove', path: [...sectionOf(l), l.name] }], T`Список «${l.name}» удалён`), { focus: '#ab-add-' + l.kind });
   };
@@ -354,7 +354,7 @@ function ListRows(props) {
         <td class="on"><input type="checkbox" class="switch" checked={l().enabled} disabled={locked() || offline()} aria-label={T('Список') + ' ' + l().name + ' ' + T('включён')} onChange={e => toggle(l(), e.currentTarget)} /></td>
         <td class="name">{l().name}</td>
         <td class="muted wrap src"><span>{l().source.url || l().source.path}</span><Show when={l().source.url}><span class="sub">{every(l().source.update)}{l().source.via ? T(' · через ') + l().source.via : ''}</span></Show></td>
-        <td class="r num" data-unit={T('правил')}>{l().loaded ? num(l().rules) : '—'}</td>
+        <td class="r num" data-unit={plural(l().rules, T('правило'), T('правила'), T('правил'))}>{l().loaded ? num(l().rules) : '—'}</td>
         <td class="wrap st"><ListState list={l()} /></td>
         <td class="r do">
           <Act class="small" id={`ab-update-${l().kind}-${l().name}`} attrs={{ 'data-update': l().name }} label={l().updating ? undefined : T('Обновить') + ' ' + l().name} disabled={!l().enabled} busy={T('Обновляется…')} onClick={() => l().updating ? toast(T`«${l().name}» уже обновляется`) : update(l())}>{l().updating ? <><span class="spin" aria-hidden="true" />{T('Обновляется…')}</> : T('Обновить')}</Act>
