@@ -159,6 +159,7 @@ pub struct Monitor {
     revision: AtomicU64,
     /// When that configuration took over.
     since: Mutex<Option<SystemTime>>,
+    pub usage: crate::usage::Usage,
 }
 impl Monitor {
     pub fn revision(&self) -> u64 {
@@ -253,6 +254,7 @@ impl Monitor {
         if let Some(mut record) = records.active.remove(&id) {
             records.finished.0 += record.up.up.load(Ordering::Relaxed);
             records.finished.1 += record.up.down.load(Ordering::Relaxed);
+            self.usage.finish(&record);
             if let Some((flow, moved)) = record.take() {
                 records.spend(flow, moved);
             }

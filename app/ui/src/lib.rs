@@ -16,6 +16,8 @@ mod api;
 #[cfg(feature = "api")]
 mod auth;
 #[cfg(feature = "api")]
+mod clients;
+#[cfg(feature = "api")]
 mod history;
 #[cfg(feature = "api")]
 mod http;
@@ -66,8 +68,9 @@ pub struct Clients {
     pub warnings: Vec<String>,
     /// The YAML to apply and save.
     pub source: Option<String>,
-    /// A file the configuration reads changed: the same YAML is applied again.
-    pub reload: bool,
+    /// A file the configuration reads was changed, with what it held: the same YAML is applied
+    /// again, and if it cannot be the file is put back.
+    pub file: Option<(std::path::PathBuf, String)>,
 }
 
 /// A line of the log.
@@ -123,9 +126,10 @@ pub trait Host {
     fn subscriptions(&self) -> ours_json::Value;
     /// Downloads one subscription, or all, now; names those started.
     fn update_subscriptions(&self, name: Option<&str>) -> Result<Vec<String>, String>;
-    /// The clients module: `action` (`list`, `add`, `remove`, `export`, `generate`) with the request's
-    /// `body`, against the running configuration and its YAML `source`. A changed
-    /// `config_file` is written here; a changed YAML comes back to be applied and saved.
+    /// The clients module: `action` (`list`, `add`, `remove`, `enable`, `rekey`, `dns`, `export`,
+    /// `generate`, `writable`) with the request's `body`, against the running configuration and
+    /// its YAML `source`. A changed `config_file` is written here; a changed YAML comes back to
+    /// be applied and saved.
     fn clients(
         &self,
         action: &str,

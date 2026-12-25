@@ -45,6 +45,7 @@ fn users_of(options: &Hysteria2InboundOptions, access: &InboundAccess) -> HashMa
     options
         .users
         .iter()
+        .filter(|user| user.enabled != Some(false))
         .map(|user| {
             let known = User {
                 name: Arc::from(user.name.as_str()),

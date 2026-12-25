@@ -302,8 +302,9 @@ the host and the LAN without network until the next start; the
 
 ```sh
 ours client list -c config.yaml
-ours client add wg --name phone [--format wg|awg|qr|sing-box|xray|json] -c config.yaml > phone.conf
-ours client remove wg phone -c config.yaml
+ours client add wg --name phone [--host vpn.example.com] [--format wg|awg|qr|sing-box|xray|json] -c config.yaml > phone.conf
+ours client add vless-in --name alice [--host vpn.example.com] [--format links|subscription|qr|json] -c config.yaml
+ours client remove wg phone -c config.yaml                 # or an inbound and its user
 ours client export wg phone [--format ...]                  # without the private key
 ours client export vless-in [alice] [--host vpn.example.com] [--format links|subscription|qr|json]
 ours client export --format subscription [--host ...]       # all inbounds with links
@@ -312,11 +313,11 @@ ours client export --format subscription [--host ...]       # all inbounds with 
 Works with files, not with the running process: `add` and `remove` write the peer where the
 endpoint keeps its peers, in its [`config_file`](protocols/wireguard.md#config_file) (a `[Peer]`
 section at the end of the file) or in `peers` of this YAML (`-c`, one file; through a temporary
-file and `rename`). A running `ours` applies the change on `SIGHUP` (or by itself, with `--watch`
+file and `rename`); a user of an inbound goes to its `users`. A running `ours` applies the change on `SIGHUP` (or by itself, with `--watch`
 and peers in the YAML). The same done from the dashboard (the "Clients" section) applies
 immediately.
 
-- `add` creates keys (like `wg genkey`) and a PSK, takes the next free address from each
+- `add` with an endpoint creates keys (like `wg genkey`) and a PSK, takes the next free address from each
   `address` subnet of the endpoint (`/32` and `/128`) and prints the client's configuration. The
   client's private key is printed only here and is not stored anywhere. The default format is
   `wg`, or `awg` if the endpoint uses AmneziaWG; `wg`, `sing-box` and `xray` are not available for
@@ -324,13 +325,21 @@ immediately.
   the WireGuard/AmneziaVPN app. `sing-box` is an `endpoints` element (1.11+), `xray` an
   `outbounds` element. The server's `RandomTrailers` and `DisableCookies` go into `awg` only as a
   comment: `awg setconf` does not know such keys.
-- The server address for the client is the endpoint's
+- `add` with a `vless`, `hysteria2` or `tuic` inbound creates a user and prints the link: a UUID, a
+  password or both; for `vless` also `flow: xtls-rprx-vision`, if the first user has it or the
+  inbound is REALITY without `transport`. `--name` is required.
+- A name is up to 64 characters without control characters. `list` marks the clients turned off
+  by `enabled: false`.
+- `export` of a peer has `<PRIVATE_KEY>` in place of the key, and no `qr`.
+- The server address for the client is `--host` (a domain or an IP address, without a port),
+  otherwise the endpoint's
   [`public_endpoint`](protocols/wireguard.md#public_endpoint); `auto` takes the WAN address and
   warns if it is private or CGNAT.
 - Links are for users of the `vless` (TCP, WebSocket, HTTPUpgrade, gRPC, HTTP, XHTTP; TLS and
   REALITY), `hysteria2` and `tuic` inbounds, in the format read by v2rayN, NekoBox, Hiddify and
   the link import of Xray/sing-box clients; `subscription` is the same links line by line in
-  base64. The host is `--host`, otherwise the certificate name (`tls.sni`, except for REALITY), otherwise the WAN address.
+  base64. An inbound with VLESS Encryption has no link: with every inbound asked for, it is left
+  out with a warning. The host is `--host`, otherwise the certificate name (`tls.sni`, except for REALITY), otherwise the WAN address.
 - With a `config_file` that cannot be written, `add` and `remove` end with the error
   `not writable … adding and removing clients is disabled`.
 

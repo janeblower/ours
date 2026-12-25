@@ -24,6 +24,9 @@ English | [Русский](../../ru/architecture/crates/tracker.md)
 - `Monitor::take_traffic` gives the bytes since the last call by `Flow` (inbound, user, source, last
   outbound): of live connections from their counters, of finished ones from what `finish` put aside,
   up to 4096 flows. Nothing is added on the packet path.
+- `usage` — what each client moved since the process started, by inbound and name: finished
+  connections with a user, and what a WireGuard device counts, added up over the devices a rebuilt
+  endpoint had.
 
 ## Who uses it
 

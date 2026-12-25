@@ -22,6 +22,8 @@ pub struct VLESSUser {
     #[config(always)]
     pub uuid: String,
     pub flow: String,
+    /// `false` keeps the entry and refuses who signs in with it.
+    pub enabled: Option<bool>,
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]

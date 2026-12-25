@@ -181,6 +181,8 @@ pub struct State {
     trial: Option<Trial>,
     /// Why the file was not taken when last read again.
     file_error: Option<FileError>,
+    /// The clients of the configuration, worked out for this revision.
+    roster: Option<(u64, Value)>,
 }
 #[derive(Clone, Copy)]
 struct Trial {
@@ -256,6 +258,7 @@ impl State {
             started_ms: unix_ms(host_now()),
             trial: None,
             file_error: None,
+            roster: None,
         })
     }
     /// Writes the traffic history down, as a run that ends must.
@@ -548,9 +551,7 @@ impl State {
                         ("path", text(path.display())),
                     ]))
                 }
-                "clients" => Ok(host
-                    .clients("list", &Value::Null, &running.options, &running.source)?
-                    .value),
+                "clients" => self.people(running, instance, host),
                 _ => Err(UNKNOWN.into()),
             };
         }
@@ -895,6 +896,42 @@ impl State {
             _ => Err(UNKNOWN.into()),
         }
     }
+    /// The clients with what each does now. The page asks every two seconds, so who they are is
+    /// worked out once for a revision; a `config_file` may stop being writable without one.
+    fn people(
+        &mut self,
+        running: &Running,
+        instance: &Instance,
+        host: &dyn Host,
+    ) -> Result<Value, String> {
+        let ask = |action: &str, body: &Value| {
+            host.clients(action, body, &running.options, &running.source)
+                .map(|reply| reply.value)
+        };
+        let roster = match self.roster.take() {
+            Some((revision, roster)) if revision == self.revision => roster,
+            _ => ask("list", &Value::Null)?,
+        };
+        let now = unix_ms(host_now());
+        let mut live =
+            crate::clients::live(&roster, &self.monitor, &running.options, instance, now);
+        self.roster = Some((self.revision, roster));
+        let Value::Array(entries) = &mut live else {
+            return Ok(live);
+        };
+        for entry in entries {
+            if string(&entry.value, "config_file").is_err() {
+                continue;
+            }
+            let writable = ask("writable", &entry.value)?;
+            if let Value::Object(members) = &mut entry.value
+                && let Some(member) = members.iter_mut().find(|member| member.key == "writable")
+            {
+                member.value.value = writable;
+            }
+        }
+        Ok(live)
+    }
     /// A client action; what it changes is applied at once, and a changed YAML is saved when
     /// what runs was saved before it.
     async fn clients(
@@ -905,22 +942,54 @@ impl State {
         instance: &mut Instance,
         host: &dyn Host,
     ) -> Result<Value, String> {
+        let who = string(body, "tag")
+            .ok()
+            .zip(string(body, "client").ok())
+            .filter(|_| matches!(action, "remove" | "enable" | "rekey"));
+        let people = match who {
+            Some(_) => self.people(running, instance, host)?,
+            None => Value::Null,
+        };
+        let known = who.and_then(|(tag, client)| crate::clients::find(&people, tag, client));
         let reply = host.clients(action, body, &running.options, &running.source)?;
         let mut warnings = reply.warnings;
-        if reply.source.is_some() || reply.reload {
-            let was_saved = self.saved(running);
+        let mut saved = self.saved(running);
+        let mut closed = 0;
+        let changed = reply.source.is_some() || reply.file.is_some();
+        if changed {
             let source = reply
                 .source
                 .clone()
                 .unwrap_or_else(|| running.source.clone());
-            environment(&source, &running.source)?;
-            let options = host.load(&source)?;
-            self.apply(Running { options, source }, running, instance, host)
-                .await?;
+            crate::clients::gather(&self.monitor, &running.options, instance);
+            let applied = async {
+                environment(&source, &running.source)?;
+                let options = host.load(&source)?;
+                self.apply(Running { options, source }, running, instance, host)
+                    .await
+            }
+            .await;
+            let applied = match (applied, &reply.file) {
+                (Ok(applied), _) => applied,
+                (Err(error), Some((path, previous))) => {
+                    // What runs does not know the change, so the file must not hold it either.
+                    ours_journal::journal::replace(path, previous.as_bytes()).map_err(|kept| {
+                        format!("{error}; {} keeps the change: {kept}", path.display())
+                    })?;
+                    return Err(error);
+                }
+                (Err(error), None) => return Err(error),
+            };
+            if let Some(Value::Number(count)) = get(&applied, "closed") {
+                closed = count.as_str().parse().unwrap_or(0);
+            }
+            // A device built anew is read while it still counts less than the one before it.
+            crate::clients::gather(&self.monitor, &running.options, instance);
             if reply.source.is_some() {
-                if !was_saved {
+                if !saved {
                     warnings.push("not saved: the running configuration has changes that are not saved; save it from the configuration page".into());
                 } else if let Err(error) = self.save(running) {
+                    saved = false;
                     warnings.push(format!(
                         "not saved: {error}; the change lasts until the process restarts"
                     ));
@@ -930,6 +999,18 @@ impl State {
         let Value::Object(mut members) = reply.value else {
             return Ok(reply.value);
         };
+        if let Some((tag, _)) = who {
+            let (name, sessions) = known.unwrap_or_default();
+            if action == "remove" {
+                self.monitor.usage.forget(tag, &name);
+            }
+            let sessions = if changed { sessions } else { 0 };
+            members.push(Member::new("sessions", number(sessions)));
+            members.push(Member::new("closed", number(closed)));
+        }
+        if action != "export" {
+            members.push(Member::new("saved", Value::Bool(saved)));
+        }
         members.push(Member::new("warnings", strings(warnings)));
         members.push(Member::new("revision", text(self.revision())));
         Ok(Value::Object(members))
@@ -1451,7 +1532,7 @@ fn graph(options: &Config) -> Value {
     }))
 }
 
-fn tracker(instance: &ours_kernel::Instance) -> std::sync::Arc<ours_tracker::Tracker> {
+pub(crate) fn tracker(instance: &ours_kernel::Instance) -> std::sync::Arc<ours_tracker::Tracker> {
     instance
         .service()
         .expect("the dispatcher module publishes its tracker")

@@ -48,7 +48,7 @@
     "/outbounds": {
       "get": {
         "summary": "The outbounds and endpoints that report a state of their own, such as a tunnel's peers",
-        "responses": { "200": { "description": "Outbounds", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "required": ["tag", "kind", "status"], "properties": { "tag": { "type": "string" }, "kind": { "type": "string" }, "status": { "type": "object" } } } } } } } }
+        "responses": { "200": { "description": "Outbounds", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "required": ["tag", "kind", "status"], "properties": { "tag": { "type": "string" }, "kind": { "type": "string" }, "status": { "type": "object", "description": "A tunnel's `peers` each have `name`, and `client`: it comes to this endpoint, which has no address of it" } } } } } } } }
       }
     },
     "/events": {
@@ -209,16 +209,24 @@
     },
     "/clients": {
       "get": {
-        "summary": "WireGuard peers of endpoints and users of inbounds, with their links",
-        "responses": { "200": { "description": "Clients", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } } }, "400": { "$ref": "#/components/responses/Error" } }
+        "summary": "WireGuard peers of endpoints and users of inbounds that have links, with what each does now",
+        "responses": { "200": { "description": "Clients", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Clients" } } } } }, "400": { "$ref": "#/components/responses/Error" } }
       }
     },
     "/clients/{action}": {
       "post": {
-        "summary": "add, remove or export a client; a change is applied, and saved when the running configuration was saved. It carries no revision: it edits whatever runs",
-        "parameters": [{ "name": "action", "in": "path", "required": true, "schema": { "enum": ["add", "remove", "export"] } }],
-        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "tag": { "type": "string" }, "name": { "type": "string" }, "client": { "type": "string" }, "host": { "type": "string" } } } } } },
-        "responses": { "200": { "description": "Done", "content": { "application/json": { "schema": { "type": "object" } } } }, "400": { "$ref": "#/components/responses/Error" } }
+        "summary": "Change or export a client. A change is applied at once, and saved when the running configuration was saved; what cannot be applied is not kept in a `config_file` either. It carries no revision: it edits whatever runs. `add`: `tag`, `name`, `host`? — a peer or a user, answered as `export` answers it, a peer with `private_key` and its QR code, shown only now. `remove`: `tag`, `client`. `enable`: `tag`, `client`, `enabled`. `rekey`: `tag`, `client`, `host`? — new keys, answered as `add`. `dns`: `tag`, `dns` — the resolvers clients of an endpoint are told, addresses separated by commas, empty or null for none. `export`: `tag`, `name`, `host`?, `private_key`? of a peer; `tag`, `name`?, `host`? of an inbound; without `tag` the links in every inbound that has them, of `name` if given",
+        "parameters": [{ "name": "action", "in": "path", "required": true, "schema": { "enum": ["add", "remove", "enable", "rekey", "dns", "export"] } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": {
+          "tag": { "type": "string", "description": "The endpoint or the inbound" },
+          "name": { "type": "string", "description": "Up to 64 characters; required of a user, optional for a peer" },
+          "client": { "type": "string", "description": "The name, or the public key of a peer; a user without a name is `user1`, `user2`, … by its place" },
+          "enabled": { "type": "boolean" },
+          "dns": { "type": ["string", "null"] },
+          "host": { "type": "string", "description": "Where clients reach the server: a domain or an IP address without a port. Without it, `public_endpoint`, the certificate's name or the WAN's address" },
+          "private_key": { "type": "string", "description": "The key `add` or `rekey` answered, to make the same configuration for another `host`; it is not kept" }
+        } } } } },
+        "responses": { "200": { "description": "Done", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ClientAnswer" } } } }, "400": { "$ref": "#/components/responses/Error" } }
       }
     },
     "/{module}/{path}": {
@@ -346,6 +354,62 @@
         }
       },
       "LeftOut": { "type": "object", "required": ["name", "reason"], "properties": { "name": { "type": "string" }, "reason": { "type": "string" } } },
+      "Clients": {
+        "type": "object",
+        "required": ["tag", "type", "config_file", "writable", "clients"],
+        "properties": {
+          "tag": { "type": "string" },
+          "type": { "enum": ["wireguard", "vless", "hysteria2", "tuic"] },
+          "config_file": { "type": ["string", "null"], "description": "The file the peers are in; null when the clients are in the YAML" },
+          "writable": { "type": ["boolean", "string", "null"], "description": "Of a `config_file`: true, or why it cannot be written" },
+          "dns": { "type": ["string", "null"], "description": "Of an endpoint: the resolvers its clients are told, separated by commas" },
+          "clients": { "type": "array", "items": {
+            "type": "object",
+            "required": ["name", "enabled", "online", "seen_ms", "up", "down", "connections"],
+            "properties": {
+              "name": { "type": "string" },
+              "public_key": { "type": "string", "description": "Of a peer" },
+              "addresses": { "type": "array", "items": { "type": "string" }, "description": "Of a peer" },
+              "enabled": { "type": "boolean" },
+              "online": { "type": "boolean", "description": "A peer: a handshake within 180 s; a user: a connection now or within 60 s" },
+              "seen_ms": { "type": ["integer", "null"], "description": "Unix ms; null if not since the process started" },
+              "up": { "type": "integer", "description": "Bytes from the client since the process started, by its name whatever its key" },
+              "down": { "type": "integer" },
+              "connections": { "type": "integer" }
+            }
+          } }
+        }
+      },
+      "ClientAnswer": {
+        "type": "object",
+        "required": ["warnings", "revision"],
+        "properties": {
+          "warnings": { "type": "array", "items": { "type": "string" } },
+          "revision": { "type": "string" },
+          "saved": { "type": "boolean", "description": "Of a change: the files hold what runs" },
+          "sessions": { "type": "integer", "description": "`remove`, `enable`, `rekey`: the connections the client had there" },
+          "closed": { "type": "integer", "description": "`remove`, `enable`, `rekey`: the connections the change closed, of anybody" },
+          "removed": { "type": "string" },
+          "enabled": { "type": "boolean" },
+          "dns": { "type": ["string", "null"] },
+          "name": { "type": "string" },
+          "host": { "type": ["string", "null"] },
+          "public_key": { "type": "string" },
+          "addresses": { "type": "array", "items": { "type": "string" } },
+          "has_key": { "type": "boolean", "description": "Whether `formats` have the private key; without it `<PRIVATE_KEY>` stands there and there is no `qr`" },
+          "private_key": { "type": "string" },
+          "formats": { "type": "object", "description": "`wg`, `awg`, `sing-box`, `xray` and `qr`, an SVG" },
+          "unavailable": { "type": "object", "description": "Why a format is missing" },
+          "links": { "type": "array", "items": {
+            "type": "object",
+            "required": ["tag", "type", "name", "enabled", "host", "link", "qr"],
+            "properties": { "tag": { "type": "string" }, "type": { "type": "string" }, "name": { "type": "string" }, "enabled": { "type": "boolean" }, "host": { "type": "string" }, "link": { "type": "string" }, "qr": { "type": "string" } }
+          } },
+          "subscription": { "type": "string", "description": "The links in base64" },
+          "text": { "type": "string", "description": "Without `tag`: the links one per line" },
+          "qr": { "type": "string", "description": "Without `tag`: the code of `text`, if it fits one" }
+        }
+      },
       "Connections": {
         "type": "object",
         "required": ["connections", "total_live", "omitted"],

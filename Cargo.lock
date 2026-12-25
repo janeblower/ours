@@ -1086,6 +1086,7 @@ dependencies = [
  "ours-json",
  "ours-kernel",
  "ours-mod-dial",
+ "ours-mod-direct",
  "ours-mod-dispatch",
  "ours-mod-hysteria2",
  "ours-mod-mux",
@@ -1101,7 +1102,9 @@ dependencies = [
  "ours-net-info",
  "ours-wire",
  "ours-wireguard",
+ "ours-yaml",
  "qrcodegen",
+ "rustix",
  "x25519-dalek",
 ]
 

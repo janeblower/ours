@@ -14,7 +14,8 @@ QUIC fields are in [quic.md](../blocks/quic.md).
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `users` | list of `{name, password}` | — | The users' passwords |
+| `users` | list of `{name, password, enabled}` | — | The users' passwords; without users nobody is let in |
+| `users[].enabled` | bool | `true` | `false` keeps the entry, with its name and password, and lets nobody in with it |
 | `up_mbps`, `down_mbps` | number | `0` | The server's speed to and from the client, Mbit/s; `0` means no limit (BBR) |
 | `ignore_client_bandwidth` | bool | `false` | Ignore the speed the client declares |
 | `obfs` | block `{salamander: {password}}` or `{gecko: {…}}` | — | Packet obfuscation, see [below](#obfuscation); the kind is the key, a `type` field is an error |

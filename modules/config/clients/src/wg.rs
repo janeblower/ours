@@ -18,6 +18,8 @@ pub struct Server {
     pub mtu: u32,
     pub awg: Option<AwgOptions>,
     pub ciphers: Vec<String>,
+    /// The resolvers a client is told to use.
+    pub dns: Vec<String>,
 }
 
 /// One client: its keys and tunnel addresses. The private key is known only when it was made.
@@ -31,7 +33,8 @@ pub struct Client {
     pub addresses: Vec<String>,
 }
 
-const UNKNOWN_KEY: &str = "<the client's private key: shown once, when it was added>";
+/// What stands for the private key of a client that has it: it was shown once, when made.
+const UNKNOWN_KEY: &str = "<PRIVATE_KEY>";
 const KEEPALIVE: u32 = 25;
 /// The endpoint's MTU when it sets none, as `ours-mod-wireguard` takes it.
 const DEFAULT_MTU: u32 = 1408;
@@ -118,13 +121,37 @@ pub fn allocate(own: &[(IpAddr, u8)], peers: &[(IpAddr, u8)]) -> Result<Vec<Stri
     Ok(allocated)
 }
 
-/// What `public_endpoint` says, or for `auto` the WAN's address: a public one before a private
-/// one, IPv4 before IPv6. A private or CGNAT address is a warning: clients outside cannot reach it.
-pub fn public_endpoint(
+/// The endpoint clients are given: `host` with the endpoint's port, or its `public_endpoint`.
+pub fn reached_at(
     options: &WireGuardEndpointOptions,
+    host: Option<&str>,
     wans: &[Wan],
-    warnings: &mut Vec<String>,
 ) -> Result<String, String> {
+    let Some(host) = host else {
+        return public_endpoint(options, wans);
+    };
+    let mut named = options.clone();
+    if matches!(named.public_endpoint.trim(), "" | "auto") {
+        named.public_endpoint = host.to_string();
+    }
+    let endpoint = public_endpoint(&named, wans)?;
+    let port = endpoint
+        .rsplit_once(':')
+        .and_then(|(_, port)| text::port(port));
+    join(host.to_string(), port.unwrap_or_default())
+}
+
+/// The host of `host:port`, IPv6 without its brackets.
+pub fn host_of(endpoint: &str) -> &str {
+    endpoint
+        .rsplit_once(':')
+        .map_or(endpoint, |(host, _)| host)
+        .trim_matches(['[', ']'])
+}
+
+/// What `public_endpoint` says, or for `auto` the WAN's address: a public one before a private
+/// one, IPv4 before IPv6.
+pub fn public_endpoint(options: &WireGuardEndpointOptions, wans: &[Wan]) -> Result<String, String> {
     let given = options.public_endpoint.trim();
     let port = options.listen_port;
     if !given.is_empty() && given != "auto" {
@@ -150,9 +177,6 @@ pub fn public_endpoint(
     let address = candidates
         .first()
         .ok_or("public_endpoint: auto, and the host has no WAN address; set it to host:port")?;
-    if wan::is_private(*address) {
-        warnings.push(format!("public_endpoint: auto took {address}, a private or CGNAT address: clients outside its network cannot reach it; set public_endpoint"));
-    }
     join(address.to_string(), port)
 }
 
@@ -184,6 +208,7 @@ pub fn server(options: &WireGuardEndpointOptions, endpoint: String) -> Result<Se
             .clone()
             .filter(|awg| *awg != AwgOptions::default()),
         ciphers: options.ciphers.0.clone(),
+        dns: options.dns.0.iter().map(ToString::to_string).collect(),
     })
 }
 
@@ -192,10 +217,6 @@ pub fn new_client(
     name: &str,
     options: &WireGuardEndpointOptions,
 ) -> Result<(Client, WireGuardPeer), String> {
-    // A line break would end the `# Name =` comment of a config_file and start a section.
-    if name.chars().any(char::is_control) {
-        return Err("name: control characters are not allowed".to_string());
-    }
     if options
         .peers
         .iter()
@@ -246,6 +267,23 @@ pub fn new_client(
     let peer = ours_codec::decode_new(&Node::new(value), &mut ours_codec::Cx::new())
         .map_err(|error| error.to_string())?;
     Ok((client, peer))
+}
+
+/// The client of `peer` with fresh keys, and the peer that lets it in: the old key is let in no
+/// more.
+pub fn with_new_keys(peer: &WireGuardPeer) -> (Client, WireGuardPeer) {
+    let private = ours_wireguard::keys::generate();
+    let encode = ours_wireguard::keys::encode;
+    let mut peer = peer.clone();
+    peer.public_key = encode(&ours_wireguard::keys::public(&private));
+    if !peer.pre_shared_key.is_empty() {
+        peer.pre_shared_key = encode(&ours_wireguard::keys::random());
+    }
+    let client = Client {
+        private_key: Some(encode(&private)),
+        ..client_of(&peer)
+    };
+    (client, peer)
 }
 
 /// The client of a peer the endpoint has.
@@ -317,6 +355,9 @@ pub fn conf(server: &Server, client: &Client, awg: bool) -> Result<String, Strin
         client.private_key.as_deref().unwrap_or(UNKNOWN_KEY)
     ));
     text.push_str(&format!("Address = {}\n", client.addresses.join(", ")));
+    if !server.dns.is_empty() {
+        text.push_str(&format!("DNS = {}\n", server.dns.join(", ")));
+    }
     text.push_str(&format!("MTU = {}\n", server.mtu));
     if awg {
         let mut unsupported = Vec::new();
@@ -538,37 +579,51 @@ mod tests {
             listen_port: port,
             ..WireGuardEndpointOptions::default()
         };
-        let mut warnings = Vec::new();
         assert_eq!(
-            public_endpoint(&options("vpn.example.com:443", 51820), &[], &mut warnings).unwrap(),
+            public_endpoint(&options("vpn.example.com:443", 51820), &[]).unwrap(),
             "vpn.example.com:443"
         );
         assert_eq!(
-            public_endpoint(&options("vpn.example.com", 51820), &[], &mut warnings).unwrap(),
+            public_endpoint(&options("vpn.example.com", 51820), &[]).unwrap(),
             "vpn.example.com:51820"
         );
         assert_eq!(
-            public_endpoint(&options("2001:db8::1", 51820), &[], &mut warnings).unwrap(),
+            public_endpoint(&options("2001:db8::1", 51820), &[]).unwrap(),
             "[2001:db8::1]:51820"
         );
         assert_eq!(
-            public_endpoint(&options("[2001:db8::1]:5", 51820), &[], &mut warnings).unwrap(),
+            public_endpoint(&options("[2001:db8::1]:5", 51820), &[]).unwrap(),
             "[2001:db8::1]:5"
         );
-        assert!(warnings.is_empty());
         let wans = [wan(&["100.64.3.4"]), wan(&["203.0.113.9"])];
         assert_eq!(
-            public_endpoint(&options("auto", 51820), &wans, &mut warnings).unwrap(),
+            public_endpoint(&options("auto", 51820), &wans).unwrap(),
             "203.0.113.9:51820"
         );
-        assert!(warnings.is_empty());
         assert_eq!(
-            public_endpoint(&options("", 51820), &wans[..1], &mut warnings).unwrap(),
+            public_endpoint(&options("", 51820), &wans[..1]).unwrap(),
             "100.64.3.4:51820"
         );
-        assert_eq!(warnings.len(), 1, "CGNAT is named");
-        assert!(public_endpoint(&options("", 0), &wans, &mut warnings).is_err());
-        assert!(public_endpoint(&options("", 51820), &[], &mut warnings).is_err());
+        assert!(public_endpoint(&options("", 0), &wans).is_err());
+        assert!(public_endpoint(&options("", 51820), &[]).is_err());
+    }
+
+    #[test]
+    fn a_given_host_takes_the_place_of_the_configured_one() {
+        for (public, host, expected) in [
+            ("auto", "vpn.example.com", "vpn.example.com:51820"),
+            ("old.example.com:443", "2001:db8::1", "[2001:db8::1]:443"),
+            ("203.0.113.9", "198.51.100.1", "198.51.100.1:51820"),
+        ] {
+            let options = WireGuardEndpointOptions {
+                public_endpoint: public.into(),
+                listen_port: 51820,
+                ..WireGuardEndpointOptions::default()
+            };
+            let endpoint = reached_at(&options, Some(host), &[]).unwrap();
+            assert_eq!(endpoint, expected);
+            assert_eq!(host_of(&endpoint), host);
+        }
     }
 
     #[test]
@@ -579,7 +634,7 @@ mod tests {
             ..WireGuardEndpointOptions::default()
         };
         assert_eq!(
-            public_endpoint(&options, &[], &mut Vec::new()).unwrap_err(),
+            public_endpoint(&options, &[]).unwrap_err(),
             "public_endpoint \"vpn.example.com:+80\": invalid port \"+80\""
         );
     }
@@ -592,7 +647,7 @@ mod tests {
             ..WireGuardEndpointOptions::default()
         };
         assert_eq!(
-            public_endpoint(&options, &[], &mut Vec::new()).unwrap(),
+            public_endpoint(&options, &[]).unwrap(),
             "[2001:db8::1]:51820"
         );
     }

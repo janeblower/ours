@@ -13,7 +13,8 @@ ALPN (usually `h3`). The shared QUIC fields are in [quic.md](../blocks/quic.md).
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `users` | list of `{name, uuid, password}` | — | Users; `uuid` is required |
+| `users` | list of `{name, uuid, password, enabled}` | — | Users; `uuid` is required; without users nobody is let in |
+| `users[].enabled` | bool | `true` | `false` keeps the entry, with its name and UUID, and lets nobody in with it |
 | `congestion_control` | `cubic`, `new_reno`, `bbr` | `cubic` | Congestion control |
 | `auth_timeout` | duration | `3s` | How long to wait for the client to authenticate |
 | `zero_rtt_handshake` | bool | `false` | Accept 0-RTT (faster, but vulnerable to replay) |

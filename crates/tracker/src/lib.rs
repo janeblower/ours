@@ -12,6 +12,7 @@
 //! judge it.
 
 pub mod observe;
+pub mod usage;
 
 use ours_api::lock;
 use std::collections::HashMap;

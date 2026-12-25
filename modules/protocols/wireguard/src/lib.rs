@@ -25,6 +25,7 @@ mod resolve;
 mod tun;
 
 use ours_api::lock;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
@@ -79,6 +80,9 @@ pub struct WireGuard {
     running: Mutex<Running>,
     /// The instance's time, which the handshakes of the status are told in.
     clock: ours_clock::Clock,
+    /// By public key: the peer's name, and whether it comes to this endpoint rather than being
+    /// dialed by it.
+    people: HashMap<[u8; 32], (String, bool)>,
 }
 
 #[derive(Default)]
@@ -104,7 +108,13 @@ fn decode(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decode
     if !options.config_file.is_empty() {
         conf::load(&mut options).map_err(|error| cx.error(node, error))?;
     }
-    Ok(ours_api::config::Decoded::new(options))
+    let mut decoded = ours_api::config::Decoded::new(options);
+    // Only what clients are given: changing it must not cut their tunnels.
+    if let ours_json::Value::Object(mut members) = decoded.canonical.clone() {
+        members.retain(|member| member.key != "dns");
+        decoded.cold = Some(ours_json::Value::Object(members));
+    }
+    Ok(decoded)
 }
 
 fn masked(address: IpAddr, prefix: u8) -> IpAddr {
@@ -409,7 +419,26 @@ pub fn build(
         ));
     }
     let wire: Arc<dyn Wire> = wire.unwrap_or_else(|| Arc::new(Plain));
-    let device = Device::new(private, &peers, wire, negotiation)?.with_timings(awg.timings.clone());
+    let people = peers
+        .iter()
+        .zip(&options.peers)
+        .filter(|(_, options)| options.enabled())
+        .map(|(peer, options)| {
+            let client = options.address.is_empty();
+            (peer.public, (options.name.clone(), client))
+        })
+        .collect();
+    // A disabled peer is checked as the others are; the device does not know it.
+    let (served, names): (Vec<PeerConfig>, Vec<_>) = peers
+        .iter()
+        .cloned()
+        .zip(names)
+        .zip(&options.peers)
+        .filter(|(_, options)| options.enabled())
+        .map(|(served, _)| served)
+        .unzip();
+    let device =
+        Device::new(private, &served, wire, negotiation)?.with_timings(awg.timings.clone());
     // The wireguard module takes one keepalive interval, not a range.
     let needs_awg = awg.kernel.is_some()
         || peers.iter().any(|peer| {
@@ -477,7 +506,7 @@ pub fn build(
     } else {
         options.mtu
     };
-    let routes: Vec<(IpAddr, u8)> = peers
+    let routes: Vec<(IpAddr, u8)> = served
         .iter()
         .flat_map(|peer| {
             peer.allowed_ips
@@ -492,7 +521,7 @@ pub fn build(
         private_key: private,
         listen_port: options.listen_port,
         fwmark: socket.routing_mark,
-        peers: peers
+        peers: served
             .iter()
             .map(|peer| ours_net_info::wireguard::Peer {
                 public_key: peer.public,
@@ -561,6 +590,7 @@ pub fn build(
         detour,
         running: Mutex::default(),
         clock: ours_config::options::clock(cx.services),
+        people,
     });
     Ok(ours_api::Endpoint {
         inbound: Arc::clone(&endpoint) as Arc<dyn Inbound>,
@@ -1026,11 +1056,14 @@ impl Outbound for WireGuard {
                     endpoint: Option<SocketAddr>,
                     handshake: Option<SystemTime>,
                     (tx, rx): (u64, u64)| {
+            let (name, client) = self.people.get(key).cloned().unwrap_or_default();
             Node::new(Value::Object(vec![
                 Member::new(
                     "public_key",
                     Value::String(ours_wireguard::keys::encode(key)),
                 ),
+                Member::new("name", Value::String(name)),
+                Member::new("client", Value::Bool(client)),
                 Member::new(
                     "endpoint",
                     endpoint.map_or(Value::Null, |at| Value::String(at.to_string())),

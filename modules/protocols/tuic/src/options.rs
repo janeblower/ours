@@ -19,6 +19,8 @@ pub struct TUICUser {
     pub name: String,
     pub uuid: String,
     pub password: String,
+    /// `false` keeps the entry and refuses who signs in with it.
+    pub enabled: Option<bool>,
 }
 
 #[derive(Options, Clone, Debug, Default, PartialEq)]
