@@ -289,6 +289,16 @@ fi
 
 echo "Done. Installed $("$BIN" version 2>/dev/null | head -n 1)"
 echo "License: GPL-3.0-or-later, $URL/LICENSE; the third-party code in it: $URL/THIRD-PARTY-LICENSES-$ARCH.txt"
+if ! grep -Eq "^[\"']?admin[\"']?[[:space:]]*:" "$CONF"; then
+	case $SERVICE$INIT in
+	yprocd) again='/etc/init.d/ours restart' ;;
+	y*) again='systemctl restart ours' ;;
+	*) again='start ours again' ;;
+	esac
+	echo "Dashboard is off. To turn it on:"
+	echo "1. ours generate password-hash"
+	echo "2. add admin.listen and admin.users to $CONF, then $again"
+fi
 }
 
 # service_pid: the PID the service manager has for the service, empty when it does not run.

@@ -284,6 +284,10 @@ EOF
 chmod 755 "$work/path/systemctl"
 run_installer || cat "$work/install.log"
 check "a new configuration is its owner's only" 600 "$(stat -c %a "$work/etc/config.yaml")"
+check "and it says how to turn the dashboard on" 1 "$(grep -c "add admin.listen and admin.users to $work/etc/config.yaml" "$work/install.log" || true)"
+printf 'admin:\n  listen: 127.0.0.1:9090\n' >>"$work/etc/config.yaml"
+run_installer || cat "$work/install.log"
+check "until the configuration has it" 0 "$(grep -c 'Dashboard is off' "$work/install.log" || true)"
 # What comes from another file system is copied where mv cannot take it.
 # shellcheck disable=SC2016 # expanded by the stand-ins
 printf '#!/bin/sh\ncase $1 in *.new) exec /bin/mv "$@" ;; esac\nexit 1\n' >"$work/path/mv"
