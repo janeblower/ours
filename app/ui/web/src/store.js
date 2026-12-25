@@ -89,7 +89,9 @@ const linkToken = hash => hash.startsWith('#/') ? '' : new URLSearchParams(hash.
 async function tryLink(token) {
   history.replaceState(null, '', location.pathname + location.search);
   let r;
-  try { r = await fetch('/api/v1/status', { headers: headers(token), credentials: 'omit' }); } catch { r = { ok: !credentials }; }
+  try { r = await fetch('/api/v1/status', { headers: headers(token), credentials: 'omit' }); } catch { r = {}; }
+  // No answer about the token itself: it is tried when the page asks next.
+  if (r.status !== 401 && !r.ok) r = { ok: !credentials };
   if (r.ok) { remember(token); auth.set(null); refresh(); }
   else if (!auth.v && (snap.v || credentials)) { toast(T('Токен из ссылки не подошёл, вы остались в панели'), true); if (!snap.v) refresh(); }
   else {
