@@ -189,6 +189,8 @@ async function knock() {
   const c = spare || credentials;
   let r;
   try { r = await fetch('/api/v1/status', { headers: headers(c), credentials: 'omit', signal: AbortSignal.timeout(4000) }); } catch { return; }
+  // A proxy in front answers for the process that is gone.
+  if (r.status >= 500) return;
   if (r.ok) { remember(c); spare = ''; auth.set(null); } else if (!elsewhere.v) return;
   elsewhere.set(null);
   refresh();
