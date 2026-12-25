@@ -328,6 +328,50 @@ impl Device {
         &self.local.public
     }
 
+    /// Goes on with the sessions of the device this one is to replace, so that the peers both
+    /// have, by the same keys, need no new handshake. A session is shared, not copied: one
+    /// counter for its messages, whichever device seals them.
+    pub fn resume(&self, previous: &Device) {
+        if self.local.public != previous.local.public {
+            return;
+        }
+        for peer in &self.peers {
+            let Some(old) = previous
+                .by_public
+                .get(&peer.keys.public)
+                .map(|id| &previous.peers[*id])
+                .filter(|old| old.keys.psk == peer.keys.psk)
+            else {
+                continue;
+            };
+            if peer.endpoint().is_none()
+                && let Some(endpoint) = old.endpoint()
+            {
+                peer.set_endpoint(endpoint);
+            }
+            let old = lock(&old.state);
+            let mut state = lock(&peer.state);
+            state.latest_timestamp = old.latest_timestamp;
+            state.last_derived = old.last_derived;
+            state.previous.clone_from(&old.previous);
+            state.current.clone_from(&old.current);
+            state.next.clone_from(&old.next);
+            drop(old);
+            let mut indices = write(&self.indices);
+            for keypair in [&state.previous, &state.current, &state.next]
+                .into_iter()
+                .flatten()
+            {
+                indices.insert(
+                    keypair.local_index,
+                    Slot::Keypair(peer.id, Arc::clone(keypair)),
+                );
+            }
+            drop(indices);
+            peer.current.store(state.current.clone());
+        }
+    }
+
     /// The device with these timers instead of WireGuard's.
     pub fn with_timings(mut self, timings: Timings) -> Device {
         self.timings = timings;
@@ -1093,6 +1137,72 @@ mod tests {
             .reply
             .is_none()
         );
+    }
+
+    /// The device a reload builds goes on with the sessions of the one before it, unless the
+    /// peer's key is another.
+    #[test]
+    fn a_reloaded_device_goes_on_with_its_sessions() {
+        let keys = Keys::new();
+        let (one, two) = (keys.one(Arc::new(Vanilla)), keys.two(Arc::new(Vanilla)));
+        let (a, b) = ("192.0.2.1:1", "192.0.2.2:2");
+        let mut initiation = one
+            .initiate(&one.peers[0], Instant::now(), false)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let mut response = two
+            .handshake(
+                &mut initiation,
+                Kind::Initiation,
+                0,
+                a.parse().unwrap(),
+                false,
+            )
+            .reply
+            .unwrap();
+        one.handshake(&mut response, Kind::Response, 0, b.parse().unwrap(), false);
+        transport(&one, &two, b"before", a).unwrap();
+
+        let config = |psk| PeerConfig {
+            public: StaticKeys::new(keys.a).public,
+            psk,
+            ..Default::default()
+        };
+        let build = |private, peers: &[PeerConfig]| {
+            let next = Device::new(private, peers, Arc::new(Plain), Arc::new(Vanilla)).unwrap();
+            next.resume(&two);
+            next
+        };
+        // Another peer is first now: the sessions are found by the peer, not by its place.
+        let other = PeerConfig {
+            public: StaticKeys::new(crate::crypto::random()).public,
+            ..Default::default()
+        };
+        let next = build(keys.b, &[other, config(keys.psk)]);
+        assert_eq!(transport(&one, &next, b"after", a).unwrap(), b"after");
+        assert_eq!(next.peers[1].endpoint(), Some(a.parse().unwrap()));
+        let sending = next.sending(&next.peers[1]).unwrap();
+        assert!(Arc::ptr_eq(&sending, &two.sending(&two.peers[0]).unwrap()));
+        assert!(
+            next.handshake(
+                &mut initiation,
+                Kind::Initiation,
+                0,
+                a.parse().unwrap(),
+                false
+            )
+            .reply
+            .is_none(),
+            "a replayed initiation"
+        );
+        for (private, psk, what) in [
+            (keys.b, crate::crypto::random(), "another pre-shared key"),
+            (crate::crypto::random(), keys.psk, "another private key"),
+        ] {
+            let next = build(private, &[config(psk)]);
+            assert!(transport(&one, &next, b"after", a).is_none(), "{what}");
+        }
     }
 
     #[test]

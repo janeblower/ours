@@ -487,6 +487,31 @@ mod clients {
         assert_eq!(whose, "phone", "{connections}");
         drop(through);
 
+        // Another client is added: the tunnel goes on, sooner than a device that heard nothing
+        // for fifteen seconds starts it again.
+        post(
+            &server,
+            "clients/add",
+            "{\"tag\": \"wg\", \"name\": \"desktop\"}",
+        );
+        let (changed, open) = (Instant::now(), api(&server, "GET", "connections", "").1);
+        assert!(!open.contains("10.9.0.2:80"), "{open}");
+        let mut through = TcpStream::connect(("127.0.0.1", socks)).unwrap();
+        through
+            .write_all(&[5, 1, 0, 5, 1, 0, 1, 10, 9, 0, 2, 0, 80])
+            .unwrap();
+        while !api(&server, "GET", "connections", "")
+            .1
+            .contains("10.9.0.2:80")
+        {
+            assert!(
+                changed.elapsed() < Duration::from_secs(5),
+                "adding a client cut the tunnel of another"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(through);
+
         // Its keepalives are counted by the device alone until the endpoint is built anew.
         let polled: u64 = phone("up").parse().unwrap();
         std::thread::sleep(Duration::from_millis(2500));

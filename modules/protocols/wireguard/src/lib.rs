@@ -28,7 +28,7 @@ use ours_api::lock;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::os::fd::OwnedFd;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 use ours_api::dial::Dialer;
@@ -56,6 +56,10 @@ use options::WireGuardEndpointOptions;
 const TYPE: &str = "wireguard";
 /// sing-box's default MTU of a WireGuard endpoint.
 const DEFAULT_MTU: u32 = 1408;
+
+/// The device last started on each interface: a reload builds the endpoint anew, and the peers it
+/// did not change must not notice.
+static DEVICES: LazyLock<Mutex<HashMap<String, Weak<Device>>>> = LazyLock::new(Mutex::default);
 
 pub struct WireGuard {
     tag: Arc<str>,
@@ -950,6 +954,13 @@ impl Inbound for WireGuard {
         let socket = Arc::new(socket);
         let mut tasks = Vec::new();
         if running.tasks.is_empty() {
+            let device = &self.shared.device;
+            let previous = lock(&DEVICES).insert(self.name.clone(), Arc::downgrade(device));
+            if let Some(previous) = previous.and_then(|device| device.upgrade())
+                && !Arc::ptr_eq(&previous, device)
+            {
+                device.resume(&previous);
+            }
             *lock(&self.shared.first) = Some((Arc::clone(&socket), v6));
             self.listeners(&dispatcher, &mut tasks)?;
             tasks.push(ours_api::task::spawn(io::timers(Arc::clone(&self.shared))));

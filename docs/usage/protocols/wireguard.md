@@ -162,7 +162,7 @@ endpoints:
 | | The fork | ours |
 |---|---|---|
 | Kernel | its own `amneziawg-linux-kernel-module` with AES-GCM | the kernel modules do not negotiate: `mode: kernel` with AES is a configuration error, `auto` picks userspace |
-| Changing the list at runtime | sessions survive, the list applies from the next handshake | a reload rebuilds the endpoint, the peers handshake again |
+| Changing the list at runtime | sessions survive, the list applies from the next handshake | the same; the connections open through the endpoint close |
 
 ## `config_file`
 
@@ -209,8 +209,8 @@ endpoints:
   and `awg`). The endpoint itself does nothing with it: ours, or whoever has that address, must
   answer DNS there. Changing it does not touch the tunnels.
 
-Adding, removing, disabling a peer or changing its key rebuilds the endpoint: the tunnels of the
-others are interrupted for seconds.
+Adding, removing, disabling a peer or changing its key rebuilds the endpoint. The tunnels of the
+others go on without a new handshake; the connections they had open through the endpoint close.
 
 ## UDP of the peers' connections
 
