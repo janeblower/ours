@@ -1,15 +1,17 @@
 //! Who a request comes from: the random token of this run, or, once `admin.users` lists anyone,
-//! HTTP Basic credentials checked against their argon2id hashes.
+//! HTTP Basic credentials checked against their argon2id hashes, or the token of a session the
+//! dashboard took for them.
 use ours_api::lock;
 use std::{
     collections::HashMap,
+    io::Read,
     net::SocketAddr,
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
 
-use crate::options::{AdminRole, AdminUser};
+use crate::options::AdminUser;
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
@@ -19,6 +21,10 @@ use tokio::sync::Semaphore;
 /// How long a checked `Authorization` value is taken without hashing it again.
 const REMEMBERED: Duration = Duration::from_secs(600);
 const REMEMBERED_MAX: usize = 64;
+/// How long a session lasts without requests, and at all.
+const SESSION_IDLE: Duration = Duration::from_secs(12 * 3600);
+const SESSION_LONGEST: Duration = Duration::from_secs(7 * 24 * 3600);
+const SESSIONS_MAX: usize = 64;
 /// What a refused attempt waits before its answer: guesses come no faster than this per
 /// connection.
 const REFUSED_DELAY: Duration = Duration::from_millis(if cfg!(any(test, feature = "fuzzing")) {
@@ -35,27 +41,30 @@ pub(crate) enum Denied {
     Unauthorized { basic: bool },
 }
 
-struct User {
-    name: String,
-    hash: String,
-    role: AdminRole,
-}
-
 struct Remembered {
-    role: AdminRole,
+    user: AdminUser,
     until: Instant,
 }
 
+/// Lasts while the users list the very record it was opened with: a configuration that comes back
+/// brings the sessions of its users back.
+struct Session {
+    user: AdminUser,
+    opened: Instant,
+    used: Instant,
+}
+
 struct Users {
-    list: Arc<[User]>,
+    list: Arc<[AdminUser]>,
     /// Bumped by each change of the users: a check that started before it remembers nothing.
     generation: u64,
     remembered: HashMap<[u8; 32], Remembered>,
+    /// By the MAC of the token.
+    sessions: HashMap<[u8; 32], Session>,
 }
 
 pub(crate) struct Auth {
     token: String,
-    authority: String,
     /// Keys what is remembered, so that no credentials are kept, only a MAC of them.
     key: [u8; 32],
     users: Mutex<Users>,
@@ -64,20 +73,15 @@ pub(crate) struct Auth {
 }
 
 impl Auth {
-    pub(crate) fn new(
-        token: String,
-        key: [u8; 32],
-        authority: String,
-        users: &[AdminUser],
-    ) -> Self {
+    pub(crate) fn new(token: String, key: [u8; 32], users: &[AdminUser]) -> Self {
         let auth = Auth {
             token,
-            authority,
             key,
             users: Mutex::new(Users {
                 list: Vec::new().into(),
                 generation: 0,
                 remembered: HashMap::new(),
+                sessions: HashMap::new(),
             }),
             hashing: Semaphore::new(1),
         };
@@ -90,41 +94,34 @@ impl Auth {
         !self.lock().list.is_empty()
     }
 
-    fn url(&self, show_token: bool) -> String {
+    fn url(&self, authority: &str, show_token: bool) -> String {
         if self.basic() {
-            format!("http://{}/ (sign in as one of admin.users)", self.authority)
+            format!("http://{authority}/ (sign in as one of admin.users)")
         } else if show_token {
-            format!("http://{}/#token={}", self.authority, self.token)
+            format!("http://{authority}/#token={}", self.token)
         } else {
             format!(
-                "http://{}/ (configure admin.users to sign in)",
-                self.authority
+                "http://{authority}/ (to sign in, set admin.users; make a hash with: ours generate password-hash)"
             )
         }
     }
 
-    pub(crate) fn print_url(&self, label: &str) {
+    pub(crate) fn print_url(&self, label: &str, authority: &str) {
         // Keep the bearer token out of the systemd journal, including on hot reload.
         let show_token = std::env::var_os("JOURNAL_STREAM").is_none();
-        eprintln!("{label}: {}", self.url(show_token));
+        eprintln!("{label}: {}", self.url(authority, show_token));
     }
 
     fn set(&self, users: &[AdminUser]) {
         let mut state = self.lock();
-        state.list = users
-            .iter()
-            .map(|user| User {
-                name: user.username.clone(),
-                hash: user.password_hash.clone(),
-                role: user.role,
-            })
-            .collect();
+        state.list = users.into();
         state.generation += 1;
         state.remembered.clear();
     }
 
-    /// Takes the users of a configuration that now runs; what was remembered is forgotten.
-    pub(crate) fn configure(&self, users: &[AdminUser]) {
+    /// Takes the users of a configuration that now runs; what was remembered is forgotten. True
+    /// when the token of the run is taken again.
+    pub(crate) fn configure(&self, users: &[AdminUser]) -> bool {
         let was = self.basic();
         self.set(users);
         match (was, self.basic()) {
@@ -133,10 +130,11 @@ impl Auth {
             ),
             (true, false) => {
                 tracing::info!("admin: no users configured; the API takes the token of this run");
-                self.print_url("Dashboard");
+                return true;
             }
             _ => {}
         }
+        false
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Users> {
@@ -150,12 +148,45 @@ impl Auth {
         mac.finalize().into_bytes().into()
     }
 
-    /// The role `authorization`, the value of the header, grants.
-    pub(crate) async fn check(
+    /// Opens a session of `user`: the token that stands for its name and password from here on.
+    pub(crate) fn open_session(&self, user: AdminUser) -> std::io::Result<String> {
+        let token = random_token()?;
+        let mac = self.mac(&token);
+        let now = Instant::now();
+        let mut state = self.lock();
+        state.sessions.retain(|_, session| session.lasts(now));
+        if state.sessions.len() >= SESSIONS_MAX
+            && let Some(oldest) = state
+                .sessions
+                .iter()
+                .min_by_key(|(_, session)| session.used)
+                .map(|(mac, _)| *mac)
+        {
+            state.sessions.remove(&oldest);
+        }
+        let session = Session {
+            user,
+            opened: now,
+            used: now,
+        };
+        state.sessions.insert(mac, session);
+        Ok(token)
+    }
+
+    /// Forgets the session of `authorization`; whether there was one.
+    pub(crate) fn close_session(&self, authorization: Option<&str>) -> bool {
+        bearer(authorization).is_some_and(|token| {
+            let mac = self.mac(token);
+            self.lock().sessions.remove(&mac).is_some()
+        })
+    }
+
+    /// The user `authorization` is of; `None` for the token of the run.
+    pub(crate) async fn user(
         &self,
         authorization: Option<&str>,
         source: SocketAddr,
-    ) -> Result<AdminRole, Denied> {
+    ) -> Result<Option<AdminUser>, Denied> {
         let (list, generation, mac) = {
             let mut state = self.lock();
             if state.list.is_empty() {
@@ -163,8 +194,20 @@ impl Auth {
                 return match authorization
                     .is_some_and(|value| bool::from(value.as_bytes().ct_eq(expected.as_bytes())))
                 {
-                    true => Ok(AdminRole::Admin),
+                    true => Ok(None),
                     false => Err(Denied::Unauthorized { basic: false }),
+                };
+            }
+            if let Some(token) = bearer(authorization) {
+                let mac = self.mac(token);
+                let now = Instant::now();
+                let state = &mut *state;
+                return match state.sessions.get_mut(&mac) {
+                    Some(session) if session.lasts(now) && state.list.contains(&session.user) => {
+                        session.used = now;
+                        Ok(Some(session.user.clone()))
+                    }
+                    _ => Err(Denied::Unauthorized { basic: true }),
                 };
             }
             let Some(value) = authorization.filter(|value| {
@@ -177,7 +220,9 @@ impl Auth {
             let mac = self.mac(value);
             let now = Instant::now();
             match state.remembered.get(&mac) {
-                Some(remembered) if remembered.until > now => return Ok(remembered.role),
+                Some(remembered) if remembered.until > now => {
+                    return Ok(Some(remembered.user.clone()));
+                }
                 Some(_) => drop(state.remembered.remove(&mac)),
                 None => {}
             }
@@ -196,11 +241,11 @@ impl Auth {
         // the time an answer takes does not tell which names exist.
         let mut found = None;
         for user in list.iter() {
-            if bool::from(user.name.as_bytes().ct_eq(name.as_bytes())) {
+            if bool::from(user.username.as_bytes().ct_eq(name.as_bytes())) {
                 found = Some(user);
             }
         }
-        let hash = found.map_or_else(|| DECOY.as_str(), |user| user.hash.as_str());
+        let hash = found.map_or_else(|| DECOY.as_str(), |user| user.password_hash.as_str());
         let verified = {
             let _permit = self
                 .hashing
@@ -238,16 +283,16 @@ impl Auth {
                     state.remembered.insert(
                         mac,
                         Remembered {
-                            role: user.role,
+                            user: user.clone(),
                             until: now + REMEMBERED,
                         },
                     );
                 }
-                Ok(user.role)
+                Ok(Some(user.clone()))
             }
             _ => {
                 let reason = match found {
-                    Some(user) => format!("wrong password for `{}`", user.name),
+                    Some(user) => format!("wrong password for `{}`", user.username),
                     None => "unknown user name".to_string(),
                 };
                 refused(source, &reason);
@@ -266,6 +311,32 @@ impl Auth {
     fn remembered(&self) -> usize {
         self.lock().remembered.len()
     }
+}
+
+impl Session {
+    fn lasts(&self, now: Instant) -> bool {
+        now.duration_since(self.used) < SESSION_IDLE
+            && now.duration_since(self.opened) < SESSION_LONGEST
+    }
+}
+
+/// The token of a `Bearer` value.
+fn bearer(authorization: Option<&str>) -> Option<&str> {
+    let (scheme, token) = authorization?.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then_some(token.trim())
+}
+
+/// 32 random bytes in hex.
+pub(crate) fn random_token() -> std::io::Result<String> {
+    Ok(random()?.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub(crate) fn random() -> std::io::Result<[u8; 32]> {
+    let mut random = [0u8; 32];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(random)
 }
 
 /// A hash of no one's password, as costly as the weakest a user may have.
@@ -301,6 +372,18 @@ fn refused(source: SocketAddr, reason: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::options::AdminRole;
+
+    impl Auth {
+        async fn check(
+            &self,
+            authorization: Option<&str>,
+            source: SocketAddr,
+        ) -> Result<AdminRole, Denied> {
+            let user = self.user(authorization, source).await?;
+            Ok(user.map_or(AdminRole::Admin, |user| user.role))
+        }
+    }
 
     fn user(name: &str, password: &str, role: AdminRole) -> AdminUser {
         let hash = Argon2::default()
@@ -327,7 +410,7 @@ mod tests {
     ));
 
     fn auth(users: &[AdminUser]) -> Auth {
-        Auth::new("t0ken".into(), [7; 32], "127.0.0.1:9090".into(), users)
+        Auth::new("t0ken".into(), [7; 32], users)
     }
 
     #[tokio::test]
@@ -345,12 +428,12 @@ mod tests {
             auth.check(None, SOURCE).await,
             Err(Denied::Unauthorized { basic: false })
         );
-        assert!(
-            auth.url(true).ends_with("#token=t0ken"),
-            "{}",
-            auth.url(true)
+        let url = auth.url("127.0.0.1:9090", true);
+        assert!(url.ends_with("#token=t0ken"), "{url}");
+        assert_eq!(
+            auth.url("127.0.0.1:9090", false),
+            "http://127.0.0.1:9090/ (to sign in, set admin.users; make a hash with: ours generate password-hash)"
         );
-        assert!(!auth.url(false).contains("t0ken"));
     }
 
     #[tokio::test]
@@ -382,7 +465,8 @@ mod tests {
                 "{wrong:?}"
             );
         }
-        assert!(!auth.url(true).contains("token"), "{}", auth.url(true));
+        let url = auth.url("127.0.0.1:9090", true);
+        assert!(!url.contains("token"), "{url}");
     }
 
     #[tokio::test]
@@ -412,6 +496,64 @@ mod tests {
         assert_eq!(
             auth.check(Some(&basic("admin:other")), SOURCE).await,
             Ok(AdminRole::Metrics)
+        );
+    }
+
+    async fn signed_in(auth: &Auth, credentials: &str) -> String {
+        let user = auth.user(Some(&basic(credentials)), SOURCE).await;
+        let user = user.unwrap().expect("a user signs in");
+        format!("Bearer {}", auth.open_session(user).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_session_stands_for_its_user_while_the_record_is_listed() {
+        let (alice, bob) = (
+            user("alice", "secret", AdminRole::Admin),
+            user("bob", "other", AdminRole::Admin),
+        );
+        let auth = auth(&[alice.clone(), bob.clone()]);
+        let first = signed_in(&auth, "alice:secret").await;
+        let second = signed_in(&auth, "bob:other").await;
+        let granted = Ok(AdminRole::Admin);
+        let refused = Err(Denied::Unauthorized { basic: true });
+        assert_eq!(auth.check(Some(&first), SOURCE).await, granted);
+        assert_eq!(auth.check(Some("Bearer 00"), SOURCE).await, refused);
+        // A new password ends the sessions of its user only, and they return with the old one.
+        let changed = user("alice", "changed", AdminRole::Admin);
+        auth.configure(&[changed, bob.clone()]);
+        assert_eq!(auth.check(Some(&first), SOURCE).await, refused);
+        assert_eq!(auth.check(Some(&second), SOURCE).await, granted);
+        auth.configure(&[alice, bob]);
+        assert_eq!(auth.check(Some(&first), SOURCE).await, granted);
+        assert!(auth.close_session(Some(&first)));
+        assert!(!auth.close_session(Some(&first)));
+        assert_eq!(auth.check(Some(&first), SOURCE).await, refused);
+        assert_eq!(auth.check(Some(&second), SOURCE).await, granted);
+    }
+
+    #[tokio::test]
+    async fn sessions_end_with_time_and_give_way_to_newer_ones() {
+        let auth = auth(&[user("admin", "secret", AdminRole::Admin)]);
+        let token = signed_in(&auth, "admin:secret").await;
+        let start = Instant::now();
+        let session = |used: Duration, opened: Duration| Session {
+            user: user("admin", "secret", AdminRole::Admin),
+            opened: start + SESSION_LONGEST - opened,
+            used: start + SESSION_LONGEST - used,
+        };
+        let now = start + SESSION_LONGEST;
+        let minute = Duration::from_secs(60);
+        assert!(session(SESSION_IDLE - minute, SESSION_LONGEST - minute).lasts(now));
+        assert!(!session(SESSION_IDLE, SESSION_IDLE).lasts(now));
+        assert!(!session(minute, SESSION_LONGEST).lasts(now));
+        for _ in 0..SESSIONS_MAX {
+            signed_in(&auth, "admin:secret").await;
+        }
+        assert_eq!(auth.lock().sessions.len(), SESSIONS_MAX);
+        assert_eq!(
+            auth.check(Some(&token), SOURCE).await,
+            Err(Denied::Unauthorized { basic: true }),
+            "the oldest session is still taken"
         );
     }
 

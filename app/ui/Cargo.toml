@@ -43,9 +43,9 @@ flate2.workspace = true
 [features]
 default = ["api", "dashboard"]
 # The loopback HTTP Admin API: state, preview/apply, groups, connections.
-api = ["dep:ours-journal", "dep:ours-native-config", "dep:ours-yaml", "dep:subtle", "dep:ours-route-api", "dep:ours-tracker", "dep:argon2", "dep:base64", "dep:hmac", "dep:sha2"]
+api = ["dep:ours-journal", "dep:ours-native-config", "dep:ours-yaml", "dep:subtle", "dep:ours-route-api", "dep:ours-tracker", "dep:argon2", "dep:base64", "dep:hmac", "dep:sha2", "dep:flate2"]
 # The browser dashboard served next to the API.
-dashboard = ["api", "dep:flate2"]
+dashboard = ["api"]
 
 # Opens the request reader and the credential check to the fuzz targets.
 fuzzing = ["dashboard"]

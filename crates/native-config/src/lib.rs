@@ -17,8 +17,8 @@ pub use ours_api::config::{Config, Decoders};
 use ours_yaml as yaml;
 
 pub use edit::{
-    fragment, move_object, object_fragment, objects, path_text, place, remove_item, replace,
-    replace_object,
+    block, expand, fragment, insert, move_object, object_fragment, objects, path_text, place,
+    position, remove, remove_item, replace, replace_object, set,
 };
 pub use schema::json_schema;
 pub use tree::{Origin, Segment};

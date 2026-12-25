@@ -52,15 +52,28 @@ Two modes, chosen by `admin.users`:
 | `admin.users` | How to log in |
 |---|---|
 | not set or empty | The random token of this run: `Authorization: Bearer <token>` on every `/api/*`; the dashboard's static files are open |
-| set | HTTP Basic: `Authorization: Basic base64(name:password)` on every path, including `/`; the token is not accepted |
+| set | The page's own form, or HTTP Basic: `Authorization: Basic base64(name:password)` on every `/api/*`; the token of the run is not accepted |
 
-With users, both `/` and `/api/*` without credentials answer `401` with
-`WWW-Authenticate: Basic realm="ours", charset="UTF-8"`: the browser shows its own login window
-and from then on attaches the name and password to all of the page's requests by itself. The
-token field is not shown in this mode, and stderr prints the address without `#token=`. The
-browser keeps the name and password until all of its windows are closed: a page cannot make it
-forget them, so there is no **Sign out** in this mode. A browser that is refused the page (no
-credentials, or a user of role `metrics`) is shown a page saying so rather than JSON.
+The dashboard's files (`/`, `/app.js`, …) are open in both modes: they hold no version,
+configuration or names. With users stderr prints the address without `#token=`; without them, when
+systemd takes stderr to its journal, the line names `ours generate password-hash` instead of the
+token.
+
+The page sends the name and password once, to `POST /api/v1/session`, and keeps the token of the
+session it gets, never the password. A session ends:
+
+- with **Sign out** (`POST /api/v1/session/close`);
+- after 12 hours without requests, and after 7 days in any case;
+- when the process stops;
+- when the user's record in `admin.users` is gone or changed: the sessions of other users go on.
+
+There are up to 64 sessions; past that the one unused the longest gives way. The process stores no
+token, only its HMAC-SHA256. A user of role `metrics` gets no session.
+
+A `401` says in `sign_in` which form signs in, `users` or `token`. With users it also carries
+`WWW-Authenticate: Basic realm="ours", charset="UTF-8"` for `curl`, Prometheus and a browser that
+opens the API itself; a request with `X-Ours-Page` or `Authorization: Bearer` is answered with
+`Bearer` instead, so that the browser does not open a window of its own over the form.
 
 ```yaml
 admin:
@@ -161,7 +174,7 @@ URL or enter the new token in the existing tab.
 - Restore previous — restores the previous active configuration after
   confirmation. The reload policy may close connections. An unapplied draft stays in the editor.
 - Save to file — writes the applied text to the configuration
-  file. Available only if the process was started with a single `-c` (not `stdin`, not `-C`). The
+  file, after a copy of its previous text to [`<file>.bak`](config/admin.md#the-copy-of-the-file). Available only if the process was started with a single `-c` (not `stdin`, not `-C`). The
   file is replaced atomically and keeps its mode and, where allowed, its owner; if the file
   changed on disk since it was read, or it is a symbolic link, the write is refused. With
   `--watch` the saved file is not loaded again.
@@ -235,11 +248,12 @@ Links are the users' links with QR codes and a subscription.
 ## Admin API
 
 HTTP/1.1 on the same address, version 1 under `/api/v1/`. Every request to `/api/*` must carry an
-`Authorization` header: `Bearer <token>` or, with `admin.users`, `Basic` (see [Login](#login));
+`Authorization` header: `Bearer <token>` or, with `admin.users`, `Basic` or the `Bearer` of a session
+(see [Login](#login));
 the `Host` header must be the listener's address, `localhost` or a loopback address with another
 port (as an SSH tunnel `ssh -L 8080:127.0.0.1:9090` passes it), but not a name that merely points
 to loopback; `Origin`, if present, must be `http://` with the same `Host`. The page `/` opened by
-a foreign name answers with a hint of which address to open it at.
+a foreign name answers with the `ssh -L` command that reaches it.
 
 The OpenAPI 3.1 description is [`admin-api.json`](admin-api.json): resources, request bodies,
 response fields. Within a version, fields may be added to responses; a change that breaks clients
@@ -253,14 +267,15 @@ of one field (the dashboard polls the live resources every 2 seconds, and `confi
 
 | Request | What it returns |
 |---|---|
-| `GET /api/v1/status` | `api` (the API version, `1`), `version` (the build, as `ours version`), `revision`, `modules` — modules with their own requests, `can_rollback`, `can_save`, `saved`; `summary` — what every page shows: `total_live`, `shown` (connections in `connections`), `omitted`, `up` and `down` (bytes of every tracked connection so far, the closed ones included), `errors` (`ERROR` records in `events`); `groups` and `outbounds` as their own requests give them |
+| `GET /api/v1/status` | `api` (the API version, `1`), `version` (the build, as `ours version`), `revision`, `modules` — modules with their own requests, `can_rollback`, `can_save`, `saved`; `started_ms`; `admin` — `mode` (`users` or `token`) and the address `listen` in use; `confirm` — until when an apply [on trial](#applying-on-trial) waits (`until_ms`), or `null`; `file_error` — why the file was not taken when it was last read again (`path`, `line`, `column`, `message`), or `null`; `adblock` — the `adblock` module's own summary, or `null`; `summary` — what every page shows: `total_live`, `shown` (connections in `connections`), `omitted`, `up` and `down` (bytes of every tracked connection so far, the closed ones included), `errors` (`ERROR` records in `events`); `groups` and `outbounds` as their own requests give them |
 | `GET /api/v1/config` | `revision`, `source` (YAML), `config` (what the modules decoded), `objects` (where each object is written), `graph` (components and dependencies) |
-| `GET /api/v1/connections` | `connections` — live ones and the last 256 closed, `total_live`, `omitted`; a connection's `state` is a code (`routing`, `dialing`, `active`, `closed`, `rejected`, `failed`, `error`), `reason` the cause (the refusal method, what rejected it, the error text), `started_ms` the start (Unix, ms) |
+| `GET /api/v1/connections` | `connections` — live ones and the last 256 closed, `total_live`, `omitted`; a connection's `user` is who signed in to the inbound, `state` is a code (`routing`, `dialing`, `active`, `closed`, `rejected`, `failed`, `error`), `reason` the cause (the refusal method, what rejected it, the error text), `started_ms` the start (Unix, ms) |
 | `GET /api/v1/groups` | Groups: members, the choice for TCP/UDP (`tcp`/`udp` the best, `chosen` all taken with `pick` above 1), probe delays |
 | `GET /api/v1/outbounds` | Outbounds and endpoints with a state of their own, `tag`, `kind`, `status`; a WireGuard endpoint gives `mode`, `interface`, `mtu` and `peers`: `public_key`, `endpoint`, `handshake_ms` (the last completed handshake, Unix ms, `null` before one), `tx` and `rx` (bytes of transport datagrams) |
 | `GET /api/v1/traffic` | The [traffic history](#traffic-history): `range`, `by`, `bucket` (ms), `stored`, `names`, `series`, `today`, `month`; bytes are `[up, down]` |
 | `GET /api/v1/events` | The last 256 log records and up to 256 `WARN` and `ERROR` before them: `id` (grows), `time_ms` (Unix, ms), `level`, `message`; for `rejected by rule[N]` also `yaml`, the rule's place in `route.rules` |
 | `GET /api/v1/metrics` | Counters in the Prometheus text format (see below) |
+| `GET /api/v1/disk` | `file` — the text of the configuration file as it is now, `path`; one file up to 2 MiB |
 | `GET /api/v1/subscriptions` | The state of the subscriptions |
 | `GET /api/v1/clients` | Peers of WireGuard endpoints and users of inbounds with links |
 
@@ -268,17 +283,23 @@ Actions:
 
 | Request | What it does |
 |---|---|
+| `POST /api/v1/session`, `POST /api/v1/session/close` | Open and close a session, see [Login](#login); the answer is `token`, `name`, `role` |
 | `POST /api/v1/subscriptions/update` | Download the subscriptions now; `{"name": "work"}` for one |
-| `POST /api/v1/preview` | `{"revision", "source"}` — check the text and show the changes: `changes` — `change` (`added`, `removed`, `updated`, `dependency` with the changed `causes`) |
-| `POST /api/v1/apply` | `{"revision", "source"}` — apply the text |
+| `POST /api/v1/preview` | `{"revision", "source"}` — check the text and show the changes: `changes` — `change` (`added`, `removed`, `updated`, `dependency` with the changed `causes`); `people` — users and WireGuard peers `added`, `removed` and `cut` (the record is gone or changed; `sessions` is how many connections they have); `admin` — the address and the users of the dashboard `from` and `to`, `null` when they stay |
+| `POST /api/v1/apply` | `{"revision", "source", "confirm"?}` — apply the text; with `confirm` (10–600 seconds) [on trial](#applying-on-trial) |
+| `POST /api/v1/confirm` | `{}` — keep what was applied on trial; `confirmed` is `false` when nothing waits |
 | `POST /api/v1/rollback` | `{"revision"}` — restore the previous configuration |
-| `POST /api/v1/save` | `{"revision"}` — save the active configuration to the file |
+| `POST /api/v1/reload` | `{"revision"}` — apply the file as it is now, as `SIGHUP` does |
+| `POST /api/v1/save` | `{"revision"}` — save the active configuration to the file; `backup` is the name of the copy of the previous text, `null` when the file already held this one |
 | `POST /api/v1/select` | `{"revision", "group", "member"}` — the choice in a `manual` group |
-| `POST /api/v1/probe` | `{"revision", "group"}` — probe the group now (the answer waits up to 8 seconds; other requests are served meanwhile) |
-| `POST /api/v1/close` | `{"revision", "id"}` — close a connection |
-| `POST /api/v1/route` | `{"revision", "inbound", "destination", …}` — route check: `decision` (`outbound`, `default`, `reject`, `hijack-dns`), `outbound`, the refusal `method` |
+| `POST /api/v1/probe` | `{"revision", "group"}` — probe the group now (the answer waits up to 8 seconds, then it is an error; other requests are served meanwhile). `{"group", "wait_ms"}` waits for 100–8000 ms and answers `checked: false` if the probe still goes on |
+| `POST /api/v1/close` | `{"revision", "id"}` — close a connection; `{"ids": [...]}` (up to 4096) — those of them still open, `closed` is how many |
+| `POST /api/v1/route` | `{"revision", "inbound", "destination", …}` — route check, also by `network`, `source` (an address, the port is optional), `protocol`, `domain`, `client` and `user`: `decision` (`outbound`, `default`, `reject`, `hijack-dns`), `outbound`, the refusal `method` |
+| `POST /api/v1/dns` | `{"revision", "name", "type"?, "source"?, "inbound"?}` — where a DNS query would go, as `ours explain --dns` but by the running rules and without a single query: `rule` (`null` for `dns.final`), `trace`, `upstream` (`null` for a refusal), `adblock` — what the filter would decide |
+| `POST /api/v1/locate` | `{"source", "path"}` — the `line` and `column` of a key or a list item in the text |
+| `POST /api/v1/generate` | `{"for": "reality"}` — new keys, a `short_id` and a `uuid` for a REALITY inbound; nothing is changed or logged |
 | `POST /api/v1/edit`, `POST /api/v1/move` | Edit and move an object in the text of the draft |
-| `POST /api/v1/draft` | `{"revision", "source", "op": "set"\|"append", "path": "adblock.rules", "value"}` — set a value or append a list element at a path in the text of the draft (the value's YAML as is); missing keys are added |
+| `POST /api/v1/draft` | `{"revision", "source", "op", "path", "value"}` — one edit of the draft's text, or `{"revision", "source", "steps": [{"op", "path", …}]}` — up to 100, see [Edits of a draft](#edits-of-a-draft) |
 | `POST /api/v1/clients/add` | `{"tag", "name"}` — a new peer; the answer is `formats` (`wg`, `awg`, `qr`, `sing-box`, `xray`) with the private key, `unavailable`, `warnings`, `revision` |
 | `POST /api/v1/clients/remove` | `{"tag", "client"}` — remove a peer (by name or public key) |
 | `POST /api/v1/clients/export` | `{"tag", "name"}` — the peer's configurations without the private key; for an inbound `{"tag", "name"?, "host"?}` — `links` (link, QR) and `subscription`; an empty `tag` means all inbounds |
@@ -297,7 +318,8 @@ Requests of the `adblock` module (without `revision`):
 | `POST /api/v1/adblock/check` | `{"domain", "qtype"?, "client"?, "profile"?}` — what the rules would decide |
 | `POST /api/v1/adblock/clear_stats` | Clear the statistics and the log |
 
-- Every `POST` except updating subscriptions, `clients/*` and module requests carries the string
+- Every `POST` except updating subscriptions, `clients/*`, `session`, `confirm`, `locate`,
+  `generate`, `probe` with `wait_ms`, `close` with `ids` and module requests carries the string
   `revision` from `/api/v1/status` or `/api/v1/config`. If the configuration has changed since,
   the answer is 409: refresh the state and retry.
 - Applying, rolling back and external reloads change the revision; a choice in a group and
@@ -306,6 +328,8 @@ Requests of the `adblock` module (without `revision`):
   400 everything else; 401 means the token or the name and password are missing or did not match;
   403 is `Host`, `Origin`, or the `metrics` role outside metrics; 413 a body larger than 2 MiB;
   503 the queue or the number of connections is exhausted.
+- An answer longer than 1 KiB is compressed with gzip for a client that asks for it in
+  `Accept-Encoding`.
 - Limits: headers up to 16 KiB, a body up to 2 MiB, up to 32 simultaneous connections (beyond that
   the answer is `503`), a queue of 16 requests, 5 seconds to send a request (the check of a name
   and password not counted, `408` after them) and 15 to take the answer. A client that shuts down
@@ -319,6 +343,33 @@ TOKEN=4f2c…
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9090/api/v1/status | jq .revision
 curl -s -u admin http://127.0.0.1:9090/api/v1/status | jq .revision   # with admin.users
 ```
+
+### Applying on trial
+
+`POST /api/v1/apply` with `"confirm": 60` applies the text for 60 seconds. Unless `POST
+/api/v1/confirm` comes in time, the process brings the previous configuration back by itself, with
+its `admin.listen`, `admin.users` and the sessions opened under them, so a sign-in lost to a mistake
+returns. No request is needed for it, and the log gets a warning.
+
+Saving to the file confirms as well. Another apply, a rollback, a change of clients or a reload
+from the file ends the trial with the configuration it brings; an update of a subscription does
+not. The trial is kept in memory only: a process that restarts reads the file, which still holds
+the previous text.
+
+### Edits of a draft
+
+`op` is one of:
+
+- `set` — write `value` at `path`; missing keys are added. With `"short": "url"`, a parent written
+  as one value (`oisd: https://…`) first becomes a block with that value under `url`;
+- `append` — add `value` to the list at `path`, at the end or before the item `index`;
+- `remove` — take away the key or the item at `path` with the comment above it.
+
+`path` is a string (`route.rules[0]`) or a list of keys and item numbers
+(`["adblock", "lists", "a.b"]`), the only way to name a key with a dot. A string `value` is YAML text
+as is; any other JSON is written as YAML. A list or a mapping in brackets on the way is rewritten as
+a block; the rest of the text, comments and `${NAME}` stay as they are. The result is checked once,
+after the last step, and an error leaves nothing changed. Nothing is applied.
 
 ### Metrics
 

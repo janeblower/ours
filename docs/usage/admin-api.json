@@ -3,11 +3,24 @@
   "info": {
     "title": "ours Admin API",
     "version": "1",
-    "description": "The Admin API of `ours run --dashboard` or `admin.listen`: loopback only, every request carries `Authorization: Bearer <token>`, or, once `admin.users` lists anyone, `Authorization: Basic` with a user's name and password instead (the token is then refused, and a user of role `metrics` reads only GET /metrics). Version 1 is served under /api/v1/; a change that breaks clients takes /api/v2/. Fields may be added to any answer within a version. Besides the answers each operation lists, any request may be answered 401 (with `WWW-Authenticate` once `admin.users` lists anyone), 403 (another `Host` or `Origin`, or a role that may not), 405, 408 (the request did not arrive within 5 s, the check of credentials not counted), 413, 431 or 503 (too many connections, or the API is busy), each with an Error body. A query string is ignored, except by GET /traffic and the endpoints of modules. A client that shuts down its sending side before the answer is taken to have gone, as Go's net/http takes it: a request still in the queue is not run, and no answer is sent. A configuration sent to preview, apply or edit may take only the `${NAME}` variables the running configuration takes, or it is answered 400. See docs/usage/dashboard.md."
+    "description": "The Admin API of `ours run --dashboard` or `admin.listen`: loopback only, every request carries `Authorization: Bearer <token>`, or, once `admin.users` lists anyone, `Authorization: Basic` with a user's name and password or `Authorization: Bearer` with the token of a session that POST /session opened for them (the token of the run is then refused, and a user of role `metrics` reads only GET /metrics). Version 1 is served under /api/v1/; a change that breaks clients takes /api/v2/. Fields may be added to any answer within a version. Besides the answers each operation lists, any request may be answered 401 (`sign_in` in the body is `users` or `token`: what signs in; with `WWW-Authenticate` once `admin.users` lists anyone, `Bearer` for a request with `X-Ours-Page` or a `Bearer` credential and `Basic` for the others), 403 (another `Host` or `Origin`, or a role that may not), 405, 408 (the request did not arrive within 5 s, the check of credentials not counted), 413, 431 or 503 (too many connections, or the API is busy), each with an Error body. A query string is ignored, except by GET /traffic and the endpoints of modules. An answer longer than 1 KiB is compressed with gzip for a client whose `Accept-Encoding` lists it. A client that shuts down its sending side before the answer is taken to have gone, as Go's net/http takes it: a request still in the queue is not run, and no answer is sent. A configuration sent to preview, apply, edit, move or draft may take only the `${NAME}` variables the running configuration takes, or it is answered 400. See docs/usage/dashboard.md."
   },
   "servers": [{ "url": "http://127.0.0.1:9090/api/v1" }],
   "security": [{ "token": [] }, { "basic": [] }],
   "paths": {
+    "/session": {
+      "post": {
+        "summary": "Opens a session for the name and password of `Authorization: Basic`: its token is taken as `Authorization: Bearer` until 12 hours pass without requests, 7 days in all, the process ends or the user's record in `admin.users` changes; up to 64 sessions, the least recently used one gives way",
+        "security": [{ "basic": [] }],
+        "responses": { "200": { "description": "Opened", "content": { "application/json": { "schema": { "type": "object", "required": ["token", "name", "role"], "properties": { "token": { "type": "string" }, "name": { "type": "string" }, "role": { "type": "string" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/SignIn" }, "403": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/session/close": {
+      "post": {
+        "summary": "Forgets the session the request came with",
+        "responses": { "200": { "description": "Done", "content": { "application/json": { "schema": { "type": "object", "required": ["closed"], "properties": { "closed": { "type": "boolean", "description": "Whether there was one: false for the token of the run or a name and password" } } } } } }, "401": { "$ref": "#/components/responses/SignIn" } }
+      }
+    },
     "/status": {
       "get": {
         "summary": "The API and build versions, the revision of the running configuration, what can be done with it",
@@ -64,6 +77,12 @@
         "responses": { "200": { "description": "Metrics", "content": { "text/plain": { "schema": { "type": "string" } } } } }
       }
     },
+    "/disk": {
+      "get": {
+        "summary": "The configuration file as it is now, for a configuration that came from one file; up to 2 MiB",
+        "responses": { "200": { "description": "File", "content": { "application/json": { "schema": { "type": "object", "required": ["file", "path"], "properties": { "file": { "type": "string" }, "path": { "type": "string" } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
     "/subscriptions": {
       "get": {
         "summary": "Subscriptions: source, time, error, servers, what was left out, traffic",
@@ -86,23 +105,36 @@
     },
     "/apply": {
       "post": {
-        "summary": "Applies a configuration text to the running process",
-        "requestBody": { "$ref": "#/components/requestBodies/Source" },
-        "responses": { "200": { "description": "Applied", "content": { "application/json": { "schema": { "type": "object" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+        "summary": "Applies a configuration text to the running process; with `confirm`, for that many seconds: unless /confirm or /save comes in time, or another configuration is applied, the process brings the previous one back by itself, with its `admin.listen` and `admin.users`",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "source"], "properties": { "revision": { "type": "string" }, "source": { "type": "string", "description": "YAML configuration text" }, "confirm": { "type": "integer", "minimum": 10, "maximum": 600 } } } } } },
+        "responses": { "200": { "description": "Applied", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Applied" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
       }
     },
     "/rollback": {
       "post": {
-        "summary": "Applies the configuration that ran before",
+        "summary": "Applies the configuration that ran before, with the servers its subscriptions hold now",
         "requestBody": { "$ref": "#/components/requestBodies/Revision" },
-        "responses": { "200": { "description": "Applied", "content": { "application/json": { "schema": { "type": "object" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+        "responses": { "200": { "description": "Applied", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Applied" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+      }
+    },
+    "/confirm": {
+      "post": {
+        "summary": "Keeps the configuration applied with `confirm`. It carries no revision",
+        "responses": { "200": { "description": "Done", "content": { "application/json": { "schema": { "type": "object", "required": ["confirmed"], "properties": { "confirmed": { "type": "boolean", "description": "False when none waits" } } } } } } }
+      }
+    },
+    "/reload": {
+      "post": {
+        "summary": "Applies the configuration file as it is now, as SIGHUP does; unlike a text sent to /apply it may take any `${NAME}` variable",
+        "requestBody": { "$ref": "#/components/requestBodies/Revision" },
+        "responses": { "200": { "description": "Applied", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Applied" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
       }
     },
     "/save": {
       "post": {
-        "summary": "Writes the running configuration to the file it was read from",
+        "summary": "Writes the running configuration to the file it was read from, after a copy of what the file held to `<file>.bak` next to it, with the mode of the file; a file that holds it already is not written",
         "requestBody": { "$ref": "#/components/requestBodies/Revision" },
-        "responses": { "200": { "description": "Saved", "content": { "application/json": { "schema": { "type": "object", "required": ["saved"], "properties": { "saved": { "type": "boolean" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+        "responses": { "200": { "description": "Saved", "content": { "application/json": { "schema": { "type": "object", "required": ["saved", "backup"], "properties": { "saved": { "type": "boolean" }, "backup": { "type": ["string", "null"], "description": "The name of the copy; null when nothing was written" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
       }
     },
     "/select": {
@@ -115,22 +147,43 @@
     "/probe": {
       "post": {
         "summary": "Probes the members of a group now; answers once the probe ends, in 8 seconds at most, while other requests are served",
-        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "group"], "properties": { "revision": { "type": "string" }, "group": { "type": "string" } } } } } },
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["group"], "properties": { "revision": { "type": "string", "description": "Required without `wait_ms`" }, "group": { "type": "string" }, "wait_ms": { "type": "integer", "minimum": 100, "maximum": 8000, "description": "How long to wait for the end: past it the answer is `checked: false` and the probe goes on. Without it a probe longer than 8 seconds is an error" } } } } } },
         "responses": { "200": { "description": "Probed", "content": { "application/json": { "schema": { "type": "object", "required": ["checked"], "properties": { "checked": { "type": "boolean" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
       }
     },
     "/close": {
       "post": {
-        "summary": "Closes a connection",
-        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "id"], "properties": { "revision": { "type": "string" }, "id": { "type": "string" } } } } } },
-        "responses": { "200": { "description": "Closed", "content": { "application/json": { "schema": { "type": "object", "required": ["closed"], "properties": { "closed": { "type": "boolean" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+        "summary": "Closes a connection, or those of `ids` that are still open",
+        "requestBody": { "content": { "application/json": { "schema": { "oneOf": [{ "type": "object", "required": ["revision", "id"], "properties": { "revision": { "type": "string" }, "id": { "type": "string" } } }, { "type": "object", "required": ["ids"], "properties": { "ids": { "type": "array", "maxItems": 4096, "items": { "type": "string" } } } }] } } } },
+        "responses": { "200": { "description": "Closed", "content": { "application/json": { "schema": { "type": "object", "required": ["closed"], "properties": { "closed": { "type": ["boolean", "integer"], "description": "`true` for `id`; for `ids`, how many were closed" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
       }
     },
     "/route": {
       "post": {
         "summary": "Walks the running rules for a connection described by the request; makes no network request",
-        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision"], "properties": { "revision": { "type": "string" }, "inbound": { "type": "string" }, "destination": { "type": "string" }, "network": { "type": "string" }, "source": { "type": "string" }, "protocol": { "type": "string" }, "domain": { "type": "string" }, "client": { "type": "string" } } } } } },
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision"], "properties": { "revision": { "type": "string" }, "inbound": { "type": "string" }, "destination": { "type": "string" }, "network": { "type": "string" }, "source": { "type": "string", "description": "An address, with a port or without" }, "protocol": { "type": "string" }, "domain": { "type": "string" }, "client": { "type": "string" }, "user": { "type": "string" } } } } } },
         "responses": { "200": { "description": "Decision", "content": { "application/json": { "schema": { "type": "object", "required": ["decision", "outbound", "method", "destination", "trace"], "properties": { "decision": { "enum": ["outbound", "default", "reject", "hijack-dns"], "description": "`default`: no rule decided, `route.final` did" }, "outbound": { "type": "string", "description": "The outbound of `outbound` and `default`, empty otherwise" }, "method": { "enum": ["", "default", "drop", "reply"], "description": "The reject method of `reject`, empty otherwise" }, "destination": { "type": "string" }, "trace": { "type": "array" }, "note": { "type": "string" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+      }
+    },
+    "/dns": {
+      "post": {
+        "summary": "Walks the running DNS rules for a query described by the request; asks no server",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "name"], "properties": { "revision": { "type": "string" }, "name": { "type": "string" }, "type": { "type": "string", "default": "A" }, "source": { "type": "string", "description": "The address of who asks" }, "inbound": { "type": "string", "description": "Without it, the first address of `dns.listen`" } } } } } },
+        "responses": { "200": { "description": "Decision", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DnsRoute" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+      }
+    },
+    "/locate": {
+      "post": {
+        "summary": "Where a key or a list item is written in a text. It carries no revision",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["source", "path"], "properties": { "source": { "type": "string" }, "path": { "$ref": "#/components/schemas/Path" } } } } } },
+        "responses": { "200": { "description": "Place", "content": { "application/json": { "schema": { "type": "object", "required": ["line", "column"], "properties": { "line": { "type": "integer", "description": "From 1" }, "column": { "type": "integer", "description": "From 1" } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/generate": {
+      "post": {
+        "summary": "New keys for a REALITY inbound. It carries no revision and changes nothing",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["for"], "properties": { "for": { "const": "reality" } } } } } },
+        "responses": { "200": { "description": "Keys", "content": { "application/json": { "schema": { "type": "object", "required": ["private_key", "public_key", "short_id", "uuid"], "properties": { "private_key": { "type": "string" }, "public_key": { "type": "string" }, "short_id": { "type": "string" }, "uuid": { "type": "string" } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
       }
     },
     "/edit": {
@@ -149,8 +202,8 @@
     },
     "/draft": {
       "post": {
-        "summary": "Sets a value, or appends a list item, at a dotted path of a draft; missing keys are added",
-        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "source", "op", "path", "value"], "properties": { "revision": { "type": "string" }, "source": { "type": "string" }, "op": { "enum": ["set", "append"] }, "path": { "type": "string" }, "value": { "type": "string", "description": "YAML text of the value" } } } } } },
+        "summary": "Edits a draft: one step given in the request itself, or up to 100 of `steps`, checked once at the end. The rest of the text, its comments and `${NAME}` stay as written",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "source"], "properties": { "revision": { "type": "string" }, "source": { "type": "string" }, "steps": { "type": "array", "maxItems": 100, "items": { "$ref": "#/components/schemas/DraftStep" } }, "op": { "enum": ["set", "append", "remove"] }, "path": { "$ref": "#/components/schemas/Path" }, "value": { "description": "As in a step" } } } } } },
         "responses": { "200": { "$ref": "#/components/responses/Draft" }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
       }
     },
@@ -184,8 +237,8 @@
   },
   "components": {
     "securitySchemes": {
-      "token": { "type": "http", "scheme": "bearer", "description": "The token the process prints with the dashboard URL; taken only while `admin.users` is empty" },
-      "basic": { "type": "http", "scheme": "basic", "description": "A user of `admin.users`, checked against its argon2id hash; an answer of 401 carries `WWW-Authenticate: Basic realm=\"ours\", charset=\"UTF-8\"`" }
+      "token": { "type": "http", "scheme": "bearer", "description": "The token the process prints with the dashboard URL; taken only while `admin.users` is empty; or, with users, the token of a session" },
+      "basic": { "type": "http", "scheme": "basic", "description": "A user of `admin.users`, checked against its argon2id hash; an answer of 401 carries `WWW-Authenticate: Basic realm=\"ours\", charset=\"UTF-8\"`, unless the request has `X-Ours-Page`" }
     },
     "parameters": {
       "Module": { "name": "module", "in": "path", "required": true, "schema": { "type": "string" } },
@@ -196,15 +249,54 @@
       "Source": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "source"], "properties": { "revision": { "type": "string" }, "source": { "type": "string", "description": "YAML configuration text" } } } } } }
     },
     "responses": {
+      "SignIn": { "description": "Not signed in", "content": { "application/json": { "schema": { "type": "object", "required": ["error", "sign_in"], "properties": { "error": { "type": "string" }, "sign_in": { "enum": ["users", "token"], "description": "What signs in: a user of `admin.users`, or the token of the run" } } } } } },
       "Error": { "description": "The request was refused: `error` says why; 404 for an unknown endpoint", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "Conflict": { "description": "The revision of the request is not the running one: fetch /config and retry", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "Draft": { "description": "The edited draft text; nothing is applied", "content": { "application/json": { "schema": { "type": "object", "required": ["source"], "properties": { "source": { "type": "string" } } } } } }
     },
     "schemas": {
+      "Path": { "oneOf": [{ "type": "string", "description": "Keys through dots, items as `[0]`: `route.rules[0]`" }, { "type": "array", "items": { "type": ["string", "integer"] }, "description": "Keys and item numbers; the only way to name a key with a dot in it" }] },
+      "DraftStep": {
+        "type": "object",
+        "required": ["op", "path"],
+        "properties": {
+          "op": { "enum": ["set", "append", "remove"], "description": "`set` writes a value and adds the keys missing on the way; `append` adds an item to a list; `remove` takes a key or an item away with the comment above it" },
+          "path": { "$ref": "#/components/schemas/Path" },
+          "value": { "description": "A string is YAML text as is; anything else is written as YAML" },
+          "index": { "type": "integer", "description": "`append`: the item to stand before, instead of the end" },
+          "short": { "type": "string", "description": "`set`: when the parent is written as one value, the key that value becomes: `url` for `oisd: https://…`" }
+        }
+      },
+      "Applied": {
+        "type": "object",
+        "required": ["revision", "closed", "kept"],
+        "properties": {
+          "revision": { "type": "string" },
+          "closed": { "type": "integer", "description": "Connections the change closed" },
+          "kept": { "type": "integer" },
+          "confirm": { "$ref": "#/components/schemas/Confirm" }
+        }
+      },
+      "Confirm": { "type": "object", "required": ["until_ms"], "properties": { "until_ms": { "type": "integer", "description": "Unix time in milliseconds at which the previous configuration comes back" } } },
+      "DnsRoute": {
+        "type": "object",
+        "required": ["name", "type", "rule", "trace", "upstream", "adblock"],
+        "properties": {
+          "name": { "type": "string" },
+          "type": { "type": "string" },
+          "rule": { "type": ["object", "null"], "required": ["index", "text", "action"], "properties": { "index": { "type": "integer" }, "text": { "type": "string" }, "action": { "type": "string", "description": "`reject` for a refusal" } }, "description": "What decided; null for `dns.final`" },
+          "trace": { "type": "array", "items": { "$ref": "#/components/schemas/Traced" } },
+          "upstream": { "type": ["string", "null"], "description": "Null for a refusal" },
+          "adblock": { "type": ["object", "null"], "description": "What `POST /adblock/check` answers for the name; `not_checked` with the reason `skip_adblock` when the rule or the upstream leaves the filter out; null without an `adblock` section" }
+        }
+      },
+      "Traced": { "type": "object", "required": ["index", "rule", "action", "matched", "why"], "properties": { "index": { "type": "integer" }, "rule": { "type": "string" }, "action": { "type": "string" }, "matched": { "type": "boolean" }, "why": { "type": "string" } } },
+      "Person": { "type": "object", "required": ["tag", "name", "type"], "properties": { "tag": { "type": "string", "description": "The inbound or the endpoint" }, "name": { "type": "string", "description": "`userN` by the place for a user without a name, the public key for a peer without one" }, "type": { "type": "string" }, "sessions": { "type": "integer", "description": "In `cut`: the connections open now" } } },
+      "SignInAt": { "type": "object", "required": ["listen", "users"], "properties": { "listen": { "type": "string" }, "users": { "type": "array", "items": { "type": "object", "required": ["username", "role", "renewed"], "properties": { "username": { "type": "string" }, "role": { "enum": ["admin", "metrics"] }, "renewed": { "type": "boolean", "description": "The same name with another password hash" } } } } } },
       "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" } } },
       "Status": {
         "type": "object",
-        "required": ["api", "version", "revision", "now_ms", "modules", "can_rollback", "can_save", "saved"],
+        "required": ["api", "version", "revision", "now_ms", "modules", "can_rollback", "can_save", "saved", "started_ms", "admin", "confirm", "file_error", "adblock", "summary", "groups", "outbounds"],
         "properties": {
           "api": { "const": 1, "description": "The version of this API" },
           "version": { "type": "string", "description": "The build, as `ours version` prints it" },
@@ -213,7 +305,15 @@
           "modules": { "type": "array", "items": { "type": "string" }, "description": "Modules with endpoints of their own" },
           "can_rollback": { "type": "boolean" },
           "can_save": { "type": "boolean", "description": "The configuration came from one file it can be written back to" },
-          "saved": { "type": "boolean" }
+          "saved": { "type": "boolean" },
+          "started_ms": { "type": "integer", "description": "When the process started, Unix ms" },
+          "admin": { "type": "object", "required": ["mode", "listen"], "properties": { "mode": { "enum": ["users", "token"], "description": "What signs in" }, "listen": { "type": "string", "description": "Where the API is served: `--dashboard` goes before `admin.listen`" } } },
+          "confirm": { "oneOf": [{ "$ref": "#/components/schemas/Confirm" }, { "type": "null" }], "description": "Set while a configuration applied with `confirm` waits for it" },
+          "file_error": { "type": ["object", "null"], "required": ["path", "line", "column", "message"], "properties": { "path": { "type": "string" }, "line": { "type": ["integer", "null"] }, "column": { "type": ["integer", "null"] }, "message": { "type": "string" } }, "description": "Why the configuration file was not taken when it was last read again (`--watch`, SIGHUP, /reload); null once it is, or after a save" },
+          "adblock": { "type": ["object", "null"], "description": "`GET /adblock/summary`; null without the module's section" },
+          "summary": { "type": "object", "required": ["total_live", "shown", "omitted", "up", "down", "errors"], "properties": { "total_live": { "type": "integer" }, "shown": { "type": "integer" }, "omitted": { "type": "integer" }, "up": { "type": "integer" }, "down": { "type": "integer" }, "errors": { "type": "integer" } } },
+          "groups": { "type": "array", "items": { "$ref": "#/components/schemas/Group" } },
+          "outbounds": { "type": "array", "items": { "type": "object" }, "description": "As /outbounds answers" }
         }
       },
       "Config": {
@@ -254,10 +354,11 @@
       },
       "Connection": {
         "type": "object",
-        "required": ["id", "inbound", "network", "source", "destination", "original", "domain", "protocol", "resolved", "fake", "reverse", "chain", "state", "reason", "closed", "started_ms", "elapsed_ms", "up", "down", "trace", "trace_truncated", "revision", "warning", "blame", "queries"],
+        "required": ["id", "inbound", "user", "network", "source", "destination", "original", "domain", "protocol", "resolved", "fake", "reverse", "chain", "state", "reason", "closed", "started_ms", "elapsed_ms", "up", "down", "trace", "trace_truncated", "revision", "warning", "blame", "queries"],
         "properties": {
           "id": { "type": "string" },
           "inbound": { "type": "string" },
+          "user": { "type": "string", "description": "Who signed in to the inbound; empty for no one" },
           "network": { "enum": ["tcp", "udp"] },
           "source": { "type": "string", "description": "Address and port" },
           "destination": { "type": "string", "description": "Where it was routed to, domain or address and port; control characters and bidi overrides are escaped, as in `original`, `domain` and `queries`" },
@@ -334,7 +435,7 @@
       "Moved": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "Bytes up and down" },
       "Preview": {
         "type": "object",
-        "required": ["graph", "config", "objects", "changes", "kept", "impact"],
+        "required": ["graph", "config", "objects", "changes", "kept", "impact", "people", "admin"],
         "properties": {
           "graph": { "type": "array" },
           "config": { "type": "object" },
@@ -362,7 +463,18 @@
                 "items": { "type": "object", "required": ["id", "action", "why", "destination"], "properties": { "id": { "type": "string" }, "action": { "enum": ["close", "close TCP", "reroute UDP", "keep"] }, "why": { "enum": ["inbound", "user", "rule", "outbound", "policy", ""], "description": "Empty for one that is kept" }, "destination": { "type": "string" } } }
               }
             }
-          }
+          },
+          "people": {
+            "type": "object",
+            "required": ["added", "removed", "cut"],
+            "properties": {
+              "added": { "type": "array", "items": { "$ref": "#/components/schemas/Person" } },
+              "removed": { "type": "array", "items": { "$ref": "#/components/schemas/Person" } },
+              "cut": { "type": "array", "items": { "$ref": "#/components/schemas/Person" }, "description": "Whose record is gone or changed in any field" }
+            },
+            "description": "Users of inbounds and WireGuard peers; no keys or passwords"
+          },
+          "admin": { "oneOf": [{ "type": "object", "required": ["from", "to"], "properties": { "from": { "$ref": "#/components/schemas/SignInAt" }, "to": { "$ref": "#/components/schemas/SignInAt" } } }, { "type": "null" }], "description": "Where the dashboard is and who signs in, now and after; null when neither changes" }
         }
       }
     }

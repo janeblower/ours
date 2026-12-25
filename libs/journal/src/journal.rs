@@ -125,6 +125,12 @@ fn frame(out: &mut Vec<u8>, record: &[u8]) {
 /// or the new one whole. A file already at `path` passes its permissions and, where allowed, its
 /// owner on; a new one is private. The returned file is open at its end.
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<File> {
+    replace_like(path, path, bytes)
+}
+
+/// [`replace`] with the permissions and the owner of the file at `like`, whatever the one at
+/// `path` had: a copy is never open to more than what it copies.
+pub fn replace_like(path: &Path, like: &Path, bytes: &[u8]) -> io::Result<File> {
     let mut temporary = path.as_os_str().to_owned();
     // `%` starts an escape in file names, and no escape goes on with `t`.
     temporary.push("%tmp");
@@ -134,7 +140,7 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<File> {
         .filter(|directory| !directory.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let directory = File::open(parent)?;
-    let previous = fs::metadata(path).ok();
+    let previous = fs::metadata(like).ok();
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -401,6 +407,14 @@ mod tests {
             1,
             "a temporary file is left"
         );
+        let copy = directory.join("config.yaml.bak");
+        fs::write(&copy, "older").unwrap();
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        replace_like(&copy, &path, b"two").unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), b"two");
+        let mode = fs::metadata(&copy).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o600, "mode of the copy: {mode:o}");
         let _ = fs::remove_dir_all(&directory);
     }
 }
