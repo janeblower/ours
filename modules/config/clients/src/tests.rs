@@ -624,6 +624,23 @@ fn peers_are_edited_however_their_list_is_written() {
                     let bare_breaks = |text: &str| text.replace("\r\n", "").contains('\n');
                     assert_eq!(bare_breaks(&next), !crlf, "{case}\n{next:?}");
 
+                    for name in &before {
+                        let set = |source: &str, on: bool| {
+                            source_of(enable(&config(source), source, "wg", name, on), &case)
+                        };
+                        let off = set(&source, false);
+                        let enabled: Vec<&str> = endpoint(&config(&off), "wg")
+                            .unwrap()
+                            .peers
+                            .iter()
+                            .zip(&before)
+                            .filter_map(|(peer, name)| peer.enabled().then_some(*name))
+                            .collect();
+                        let left: Vec<&str> =
+                            before.iter().copied().filter(|one| one != name).collect();
+                        assert_eq!(enabled, left, "{case}, {name} disabled\n{off}");
+                        assert_eq!(set(&off, true), source, "{case}, {name}");
+                    }
                     for gone in &before {
                         let next = source_of(remove(&config(&source), &source, "wg", gone), &case);
                         let left: Vec<&str> =
@@ -649,6 +666,20 @@ fn inline_peers_are_refused_or_emptied() {
     let peer = |name: &str, key: &str| {
         format!("{{name: {name}, public_key: {key}, allowed_ips: [10.8.0.2/32]}}")
     };
+    let items = yaml(&format!(
+        "        - {}  # }} first\n        - {}",
+        peer("phone", PEER),
+        peer("'a, b: c'", SERVER_KEY)
+    ));
+    for who in ["phone", "a, b: c"] {
+        let off = source_of(enable(&config(&items), &items, "wg", who, false), who);
+        for peer in &endpoint(&config(&off), "wg").unwrap().peers {
+            assert_eq!(peer.enabled(), peer.name != who, "{off}");
+            assert_eq!(peer.allowed_ips.0.len(), 1, "{off}");
+        }
+        assert_eq!(names(&off), ["phone", "a, b: c"], "{off}");
+        assert!(off.contains("# } first"), "{off}");
+    }
     let one = yaml(&format!("        [{}]", peer("phone", PEER)));
     let next = source_of(remove(&config(&one), &one, "wg", "phone"), "one");
     assert!(names(&next).is_empty(), "{next}");
