@@ -149,7 +149,65 @@ async fn failed_reload_never_starts_a_new_prober_or_changes_the_active_choice() 
         Some("B")
     );
     drop(restarted);
+    // A restart without the chosen member waits for it too, and does not write another over it.
+    let without = options(&format!(
+        r#"{{{cache}, "outbounds": {{"A": {{"direct": null}}}}, "groups": {{"choice": {{"members": ["A"], "rank": {{"manual": {{"default": "A"}}}}}}}}, "route": {{"final": {{"group": "choice"}}}}}}"#
+    ));
+    for (config, selected, gone) in [
+        (&without, "A", Some("B")),
+        (&without, "A", Some("B")),
+        (&original, "B", None),
+    ] {
+        let restarted = Instance::new(config, &REGISTRY).unwrap();
+        let choice = restarted.dial_table().get("choice").unwrap();
+        let group = choice.as_group().unwrap();
+        assert_eq!(group.selected().as_deref(), Some(selected));
+        assert_eq!(group.gone().as_deref(), gone);
+    }
     let _ = std::fs::remove_dir_all(root);
+}
+#[tokio::test]
+async fn a_choice_that_left_the_group_is_remembered_until_it_is_back_or_replaced() {
+    let of = |members: &str| {
+        options(&format!(
+            r#"{{"outbounds": {{"A": {{"direct": null}}, "B": {{"direct": null}}, "C": {{"direct": null}}}}, "groups": {{"choice": {{"members": {members}}}}}, "route": {{"final": {{"group": "choice"}}}}}}"#
+        ))
+    };
+    let runtime = Runtime::new(&[]).unwrap();
+    let mut instance = Instance::new(&of(r#"["A","B","C"]"#), &REGISTRY).unwrap();
+    instance.start(&runtime).await.unwrap();
+    let state = |instance: &Instance| {
+        let choice = instance.dial_table().get("choice").unwrap();
+        let group = choice.as_group().unwrap();
+        (group.selected().unwrap(), group.gone())
+    };
+    let choice = instance.dial_table().get("choice").unwrap();
+    choice.as_group().unwrap().select("B").unwrap();
+    choice.as_group().unwrap().select("A").unwrap();
+    // The first member is the choice when it goes, and stays the one once it is back.
+    for (members, selected, gone) in [
+        (r#"["B","C"]"#, "B", Some("A")),
+        (r#"["C","B"]"#, "C", Some("A")),
+        (r#"["C","A"]"#, "A", None),
+        (r#"["C","B"]"#, "C", Some("A")),
+    ] {
+        instance
+            .reload(&of(members), &REGISTRY, &runtime)
+            .await
+            .unwrap();
+        let expected = (selected.to_string(), gone.map(str::to_string));
+        assert_eq!(state(&instance), expected, "{members}");
+    }
+    // The member that works in its place is chosen: the old one is no longer waited for.
+    let choice = instance.dial_table().get("choice").unwrap();
+    choice.as_group().unwrap().select("C").unwrap();
+    assert_eq!(state(&instance), ("C".into(), None));
+    instance
+        .reload(&of(r#"["A","C"]"#), &REGISTRY, &runtime)
+        .await
+        .unwrap();
+    assert_eq!(state(&instance), ("C".into(), None));
+    instance.close(&runtime).await;
 }
 #[test]
 fn missing_members_and_group_cycles_fail_during_build() {

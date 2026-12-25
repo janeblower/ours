@@ -936,6 +936,8 @@ pub struct PacketEnded {
     pub down: u64,
     /// The error is the outbound side's failing: over a connection, its server closing it.
     pub outbound_failed: bool,
+    /// The error is the inbound side's end of the flow: the client is done with it.
+    pub inbound_ended: bool,
     pub error: Option<io::Error>,
     /// The outbound the flow ended on, which a reload may have moved it to.
     pub outbound: Arc<dyn Outbound>,
@@ -982,6 +984,7 @@ pub async fn relay_packet_ended(
         up: up.total,
         down: down.total,
         outbound_failed: error.is_some() && (down.recv_failed || up.send_failed),
+        inbound_ended: up.recv_failed,
         error,
         outbound: outbound.outbound,
     }

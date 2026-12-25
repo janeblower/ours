@@ -181,8 +181,23 @@ Besides the search, the **Filters** menu hides connections by network, protocol,
 outbound, or leaves only the failed ones. The `dns` protocol is left out by default. The browser
 remembers the filters.
 
-Up to 4096 live and 256 finished connections are kept, up to 128 trace steps per connection;
-records beyond that are skipped with a mark.
+Up to 4096 live and 256 finished connections are kept, and besides them the last 256 that failed;
+up to 128 trace steps per connection. Records beyond that are skipped with a mark. Connections a
+rule refused count as ordinary ones.
+
+A connection that failed says who failed it: a rule, Adblock, the outbound's server, the site, the
+DNS upstream or a group without members. A server that closed a connection before any reply is a
+warning: check the key, though the site itself may have closed it. A DNS flow shows the last names
+it asked for.
+
+### Traffic history
+
+`GET /api/v1/traffic?range=24h|7d|30d&by=client|outbound` gives bytes by the hour for 24 hours or by
+the day (UTC) for 7 and 30 days. A client is the user who signed in, else the name of the WireGuard
+peer, else the name from `adblock.clients`, else the source address; an outbound is the last one of
+the chain, a group's member rather than the group. Queries to the built-in DNS are not counted. A
+column names 64 clients or outbounds, the rest are added up under an empty name. Without a
+[`cache`](config/cache.md) section the history lives until the process stops.
 
 ### Adblock
 
@@ -204,8 +219,8 @@ Appears when the configuration has an [`adblock`](config/adblock.md) section. Ta
 
 ### Events
 
-The last 256 log records (not below `log.level`) with filters by level and text: connection and
-DNS errors, group switches, reloads.
+The last 256 log records (not below `log.level`) and up to 256 `WARN` and `ERROR` records before
+them, with filters by level and text: connection and DNS errors, group switches, reloads.
 
 ### Clients
 
@@ -243,7 +258,8 @@ of one field (the dashboard polls the live resources every 2 seconds, and `confi
 | `GET /api/v1/connections` | `connections` — live ones and the last 256 closed, `total_live`, `omitted`; a connection's `state` is a code (`routing`, `dialing`, `active`, `closed`, `rejected`, `failed`, `error`), `reason` the cause (the refusal method, what rejected it, the error text), `started_ms` the start (Unix, ms) |
 | `GET /api/v1/groups` | Groups: members, the choice for TCP/UDP (`tcp`/`udp` the best, `chosen` all taken with `pick` above 1), probe delays |
 | `GET /api/v1/outbounds` | Outbounds and endpoints with a state of their own, `tag`, `kind`, `status`; a WireGuard endpoint gives `mode`, `interface`, `mtu` and `peers`: `public_key`, `endpoint`, `handshake_ms` (the last completed handshake, Unix ms, `null` before one), `tx` and `rx` (bytes of transport datagrams) |
-| `GET /api/v1/events` | The last 256 log records: `time_ms` (Unix, ms), `level`, `message` |
+| `GET /api/v1/traffic` | The [traffic history](#traffic-history): `range`, `by`, `bucket` (ms), `stored`, `names`, `series`, `today`, `month`; bytes are `[up, down]` |
+| `GET /api/v1/events` | The last 256 log records and up to 256 `WARN` and `ERROR` before them: `id` (grows), `time_ms` (Unix, ms), `level`, `message`; for `rejected by rule[N]` also `yaml`, the rule's place in `route.rules` |
 | `GET /api/v1/metrics` | Counters in the Prometheus text format (see below) |
 | `GET /api/v1/subscriptions` | The state of the subscriptions |
 | `GET /api/v1/clients` | Peers of WireGuard endpoints and users of inbounds with links |
@@ -317,6 +333,8 @@ kept and cost nothing.
 | `ours_inbound_refused_total` | `inbound` | Connections the inbound closed before routing: a failed handshake or authentication, scanners, visitors of the REALITY site |
 | `ours_outbound_connections_total` | `outbound` | Connections sent to the outbound |
 | `ours_outbound_errors_total` | `outbound` | Connections the outbound could not open |
+| `ours_exit_connections_total`, `ours_exit_errors_total` | `outbound` | The same by the outbound that carried the connection: a group's member, while `ours_outbound_*` counts the group |
+| `ours_exit_bytes_total` | `outbound`, `direction` (`up`, `down`) | Bytes of connections by the outbound that carried them |
 | `ours_user_connections_total` | `user` | Connections of an authenticated user |
 | `ours_inbound_bytes_total`, `ours_outbound_bytes_total`, `ours_user_bytes_total` | `inbound`/`outbound`/`user`, `direction` (`up`, `down`) | Bytes of connections |
 | `ours_panics_total` | — | Panics; each one is a bug in ours |

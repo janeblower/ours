@@ -43,6 +43,43 @@ pub struct Lookup<'a> {
     pub resolver: Option<&'a Resolver>,
 }
 
+/// A lookup or a query an upstream failed, as its error tells: lookups pass through dialers as
+/// text, so what decided them is read back from it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Failure<'a> {
+    /// The rule of `dns.rules` that chose the upstream; `None` for `dns.final` or a resolver.
+    pub rule: Option<usize>,
+    pub upstream: &'a str,
+    pub error: &'a str,
+}
+
+impl<'a> Failure<'a> {
+    /// `None` when the error names no upstream, such as a name that does not exist.
+    pub fn of(error: &'a str) -> Option<Failure<'a>> {
+        let (rule, rest) = match error.split_once("dns rule[") {
+            Some((_, rest)) => {
+                let (index, rest) = rest.split_once("]: ")?;
+                (Some(index.parse().ok()?), rest)
+            }
+            None => {
+                let start = error
+                    .find("dns.final: ")
+                    .or_else(|| error.find("dns resolver"))?;
+                (None, &error[start..])
+            }
+        };
+        let (_, server) = rest
+            .split_once(": dns/")
+            .or_else(|| rest.split_once("dns/"))?;
+        let (upstream, error) = server.split_once('[')?.1.split_once("]: ")?;
+        Some(Failure {
+            rule,
+            upstream,
+            error,
+        })
+    }
+}
+
 /// What a destination address stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FakeIp {

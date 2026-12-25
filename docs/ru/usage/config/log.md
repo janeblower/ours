@@ -53,6 +53,10 @@ log:
   сканер, посетитель сайта-прикрытия REALITY), пишется на `debug`; на `info` — первое за минуту
   на вход, с числом остальных: `… process connection from …: … (41 more refused since the last
   such line; debug logs each)`. Счётчик — `ours_inbound_refused_total` ([метрики](../dashboard.md#метрики)).
+- Запрос клиента к DNS, на который не ответил ни один upstream, — `WARN [7] dns: A shop.example.com:
+  dns.rules[2], upstream `isp`: timeout after 5s` (`dns.final`, если upstream выбран не правилом): раз
+  в минуту на имя и upstream и не больше 10 в минуту на upstream, остальное — на `DEBUG`. Запрос,
+  отклонённый правилом DNS, — `INFO [7] dns: A ads.example.org: refused by dns.rules[1]`.
 - Паника (ошибка в ours) пишется строкой `ERROR panic in thread … at <файл>:<строка>: …` с
   версией и коммитом — в настроенный `output`, а если он не stderr, то и в stderr. Паника в
   соединении закрывает только его; любая другая останавливает процесс так же, как `SIGTERM`
@@ -60,4 +64,4 @@ log:
   соединения — с `RUST_BACKTRACE=1`.
 
 С включённым дашбордом (`--dashboard` или `admin.listen`) последние 256 записей журнала (не ниже
-настроенного уровня) видны в разделе «События» — [Дашборд](../dashboard.md).
+настроенного уровня) и до 256 записей `WARN` и `ERROR` перед ними видны в разделе «События» — [Дашборд](../dashboard.md).

@@ -3,7 +3,7 @@
   "info": {
     "title": "ours Admin API",
     "version": "1",
-    "description": "The Admin API of `ours run --dashboard` or `admin.listen`: loopback only, every request carries `Authorization: Bearer <token>`, or, once `admin.users` lists anyone, `Authorization: Basic` with a user's name and password instead (the token is then refused, and a user of role `metrics` reads only GET /metrics). Version 1 is served under /api/v1/; a change that breaks clients takes /api/v2/. Fields may be added to any answer within a version. Besides the answers each operation lists, any request may be answered 401 (with `WWW-Authenticate` once `admin.users` lists anyone), 403 (another `Host` or `Origin`, or a role that may not), 405, 408 (the request did not arrive within 5 s, the check of credentials not counted), 413, 431 or 503 (too many connections, or the API is busy), each with an Error body. A query string is ignored, except by the endpoints of modules. A client that shuts down its sending side before the answer is taken to have gone, as Go's net/http takes it: a request still in the queue is not run, and no answer is sent. A configuration sent to preview, apply or edit may take only the `${NAME}` variables the running configuration takes, or it is answered 400. See docs/usage/dashboard.md."
+    "description": "The Admin API of `ours run --dashboard` or `admin.listen`: loopback only, every request carries `Authorization: Bearer <token>`, or, once `admin.users` lists anyone, `Authorization: Basic` with a user's name and password instead (the token is then refused, and a user of role `metrics` reads only GET /metrics). Version 1 is served under /api/v1/; a change that breaks clients takes /api/v2/. Fields may be added to any answer within a version. Besides the answers each operation lists, any request may be answered 401 (with `WWW-Authenticate` once `admin.users` lists anyone), 403 (another `Host` or `Origin`, or a role that may not), 405, 408 (the request did not arrive within 5 s, the check of credentials not counted), 413, 431 or 503 (too many connections, or the API is busy), each with an Error body. A query string is ignored, except by GET /traffic and the endpoints of modules. A client that shuts down its sending side before the answer is taken to have gone, as Go's net/http takes it: a request still in the queue is not run, and no answer is sent. A configuration sent to preview, apply or edit may take only the `${NAME}` variables the running configuration takes, or it is answered 400. See docs/usage/dashboard.md."
   },
   "servers": [{ "url": "http://127.0.0.1:9090/api/v1" }],
   "security": [{ "token": [] }, { "basic": [] }],
@@ -22,7 +22,7 @@
     },
     "/connections": {
       "get": {
-        "summary": "Live connections and the last closed ones",
+        "summary": "Live connections, the last closed ones and, besides them, the last that failed",
         "responses": { "200": { "description": "Connections", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Connections" } } } } }
       }
     },
@@ -40,13 +40,26 @@
     },
     "/events": {
       "get": {
-        "summary": "The last 256 log records, newest first",
+        "summary": "The last 256 log records and up to 256 `WARN` and `ERROR` records before them, newest first",
         "responses": { "200": { "description": "Events", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Event" } } } } } }
+      }
+    },
+    "/traffic": {
+      "get": {
+        "summary": "Bytes by client or by outbound: by the hour for a day, by the day (UTC) for a week or a month. Kept in the `cache` directory across restarts, written once an hour and at a clean stop",
+        "parameters": [
+          { "name": "range", "in": "query", "schema": { "enum": ["24h", "7d", "30d"], "default": "24h" } },
+          { "name": "by", "in": "query", "schema": { "enum": ["client", "outbound"], "default": "client" } }
+        ],
+        "responses": {
+          "200": { "description": "Traffic", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Traffic" } } } },
+          "400": { "$ref": "#/components/responses/Error" }
+        }
       }
     },
     "/metrics": {
       "get": {
-        "summary": "Counters of connections, bytes, refusals, outbound errors and panics by inbound, outbound and user, in the Prometheus text format; bytes are counted when a connection closes",
+        "summary": "Counters of connections, bytes, refusals, outbound errors and panics by inbound, outbound (the one a rule names, and the group member that carried the connection) and user, in the Prometheus text format; bytes are counted when a connection closes",
         "description": "The one request a user of role `metrics` may make.",
         "responses": { "200": { "description": "Metrics", "content": { "text/plain": { "schema": { "type": "string" } } } } }
       }
@@ -218,37 +231,107 @@
         "type": "object",
         "required": ["connections", "total_live", "omitted"],
         "properties": {
-          "connections": { "type": "array", "items": { "$ref": "#/components/schemas/Connection" }, "description": "Live connections and the last 256 closed ones" },
+          "connections": { "type": "array", "items": { "$ref": "#/components/schemas/Connection" }, "description": "Live connections, the last 256 closed ones and the last 256 that failed or carry a `warning`; one a rule refused counts as closed" },
           "total_live": { "type": "integer" },
           "omitted": { "type": "integer", "description": "Live connections not listed" }
         }
       },
       "Group": {
         "type": "object",
-        "required": ["tag", "kind", "members", "tcp", "udp", "chosen", "delays"],
+        "required": ["tag", "kind", "members", "tcp", "udp", "chosen", "delays", "pending", "gone", "probed_ms"],
         "properties": {
           "tag": { "type": "string" },
           "kind": { "type": "string" },
-          "members": { "type": "array", "items": { "type": "string" } },
+          "members": { "type": "array", "items": { "type": "string" }, "description": "Empty for a group whose subscriptions have no servers now: it refuses connections, `tcp` and `udp` are empty" },
           "tcp": { "type": "string" },
           "udp": { "type": "string" },
           "chosen": { "type": "object", "required": ["tcp", "udp"], "properties": { "tcp": { "type": "array", "items": { "type": "string" } }, "udp": { "type": "array", "items": { "type": "string" } } }, "description": "Every member connections go to now, the best first: more than one with `pick` above 1; `tcp`/`udp` are the first of each" },
-          "delays": { "type": "array", "items": { "type": "object", "properties": { "tag": { "type": "string" }, "ms": { "type": ["integer", "null"] } } } }
+          "delays": { "type": "array", "items": { "type": "object", "properties": { "tag": { "type": "string" }, "ms": { "type": ["integer", "null"] } } } },
+          "pending": { "type": "array", "items": { "type": "string" }, "description": "The members a probe running now still waits for" },
+          "gone": { "type": ["string", "null"], "description": "The member chosen by hand that left the group; it is chosen again once it is back, unless another is chosen" },
+          "probed_ms": { "type": ["integer", "null"], "description": "When the last probe ended, Unix ms; `null` before one" }
         }
       },
       "Connection": {
         "type": "object",
-        "required": ["id", "state", "reason", "closed", "started_ms", "elapsed_ms"],
+        "required": ["id", "inbound", "network", "source", "destination", "original", "domain", "protocol", "resolved", "fake", "reverse", "chain", "state", "reason", "closed", "started_ms", "elapsed_ms", "up", "down", "trace", "trace_truncated", "revision", "warning", "blame", "queries"],
         "properties": {
           "id": { "type": "string" },
+          "inbound": { "type": "string" },
+          "network": { "enum": ["tcp", "udp"] },
+          "source": { "type": "string", "description": "Address and port" },
+          "destination": { "type": "string", "description": "Where it was routed to, domain or address and port; control characters and bidi overrides are escaped, as in `original`, `domain` and `queries`" },
+          "original": { "type": "string", "description": "The destination the client asked for, before `override` and fakeip" },
+          "domain": { "type": "string", "description": "The domain found by sniffing or reverse mapping; empty for none" },
+          "protocol": { "type": "string", "description": "The sniffed protocol; empty for none" },
+          "resolved": { "type": "array", "items": { "type": "string" }, "description": "The addresses a `resolve` action found" },
+          "fake": { "type": ["string", "null"], "description": "The fakeip address and port the client connected to" },
+          "reverse": { "type": ["string", "null"], "description": "The address `domain` was found by, with `reverse_mapping`" },
+          "chain": { "type": "array", "items": { "type": "string" }, "description": "The outbound the rules chose, then the members of groups down to the one that carries the connection; `dns-out` for a flow the built-in DNS answers" },
           "state": { "enum": ["routing", "dialing", "active", "closed", "rejected", "failed", "error"], "description": "`failed`: the outbound did not open" },
-          "reason": { "type": "string", "description": "`rejected`: the reject method (`default`, `drop`, `reply`) or what refused the connection; `closed`: `dashboard` or `reload` when closed by them; `error`: the error; `active`: `no counters` for an HTTP forward; empty otherwise" },
+          "reason": { "type": "string", "description": "`rejected`: the reject method (`default`, `drop`, `reply`) or what refused the connection; `closed`: `dashboard` or `reload` when closed by them, `rejected` for a DNS flow whose query a DNS rule dropped; `error`: the error; `active`: `no counters` for an HTTP forward; empty otherwise" },
           "closed": { "type": "boolean" },
           "started_ms": { "type": "integer", "description": "Unix time in milliseconds" },
-          "elapsed_ms": { "type": "integer" }
+          "elapsed_ms": { "type": "integer" },
+          "up": { "type": "integer", "description": "Bytes from the client" },
+          "down": { "type": "integer", "description": "Bytes to the client" },
+          "trace": { "type": "array", "items": { "$ref": "#/components/schemas/Step" }, "description": "The rules it met, up to 128" },
+          "trace_truncated": { "type": "boolean" },
+          "revision": { "type": "integer", "description": "The configuration that routed it: the number before the dash of `revision` in /status" },
+          "warning": { "enum": ["key", null], "description": "`key`: the server closed the connection before any reply, as one that does not take the key does; the site may have closed it too" },
+          "blame": {
+            "description": "Who refused or failed the connection; `null` when nobody did or only `reason` tells",
+            "oneOf": [
+              { "type": "null" },
+              { "type": "object", "required": ["by", "index"], "properties": { "by": { "const": "rule" }, "index": { "type": ["integer", "null"], "description": "`null`: `route.final`" } } },
+              { "type": "object", "required": ["by", "rule"], "properties": { "by": { "const": "adblock" }, "rule": { "type": "string", "description": "The rule of the filter" } } },
+              { "type": "object", "required": ["by", "address", "tag"], "properties": { "by": { "const": "server" }, "address": { "type": ["string", "null"], "description": "The server of the outbound, if it has one" }, "tag": { "type": "string" } } },
+              { "type": "object", "required": ["by", "address", "tag"], "properties": { "by": { "const": "site" }, "address": { "type": "string" }, "tag": { "type": "string" } } },
+              { "type": "object", "required": ["by", "upstream", "rule"], "properties": { "by": { "const": "dns" }, "upstream": { "type": "string" }, "rule": { "type": ["integer", "null"], "description": "The index in `dns.rules`; `null` for `dns.final` or a resolver" } } },
+              { "type": "object", "required": ["by", "tag"], "properties": { "by": { "const": "group" }, "tag": { "type": "string" } } }
+            ]
+          },
+          "queries": { "type": "array", "items": { "type": "string" }, "description": "The last 8 different names a DNS flow asked for, the newest first; empty for others" }
         }
       },
-      "Event": { "type": "object", "required": ["time_ms", "level", "message"], "properties": { "time_ms": { "type": "integer", "description": "Unix time in milliseconds" }, "level": { "type": "string" }, "message": { "type": "string" } } },
+      "Step": {
+        "type": "object",
+        "required": ["index", "rule", "action", "matched", "why"],
+        "properties": {
+          "index": { "type": "integer", "description": "The place among the rules that run, which `rejected by rule[N]` names too" },
+          "rule": { "type": "string" },
+          "action": { "type": "string" },
+          "matched": { "type": "boolean" },
+          "why": { "type": "string" },
+          "yaml": { "type": ["integer", "null"], "description": "The place in `route.rules` of the configuration that ran it; `null` for a rule `dns.listen` adds; absent when it is not known: more than eight revisions ago" }
+        }
+      },
+      "Event": {
+        "type": "object",
+        "required": ["id", "time_ms", "level", "message"],
+        "properties": {
+          "id": { "type": "integer", "description": "Grows with each record; unique within a run of the process" },
+          "time_ms": { "type": "integer", "description": "Unix time in milliseconds" },
+          "level": { "type": "string" },
+          "message": { "type": "string", "description": "Control characters and bidi overrides are escaped" },
+          "yaml": { "type": ["integer", "null"], "description": "Of `rejected by rule[N]`: the place of the rule, as in Step" }
+        }
+      },
+      "Traffic": {
+        "type": "object",
+        "required": ["range", "by", "bucket", "stored", "names", "series", "today", "month"],
+        "properties": {
+          "range": { "enum": ["24h", "7d", "30d"] },
+          "by": { "enum": ["client", "outbound"], "description": "`client`: the user, else the name of the WireGuard peer, else the name in `adblock.clients`, else the source address. `outbound`: the last of the chain" },
+          "bucket": { "type": "integer", "description": "The width of a column in milliseconds: an hour or a day" },
+          "stored": { "type": "boolean", "description": "`false`: there is no `cache`, the history ends with the process" },
+          "names": { "type": "array", "items": { "type": "string" }, "description": "By traffic over 30 days, the most first; the empty name, the last, is what does not fit in the 64 names of a column" },
+          "series": { "type": "array", "items": { "type": "array", "prefixItems": [{ "type": "integer", "description": "The start of the column, Unix ms" }, { "type": "object", "additionalProperties": { "$ref": "#/components/schemas/Moved" } }] }, "description": "Every hour or day of the range, oldest first" },
+          "today": { "$ref": "#/components/schemas/Moved" },
+          "month": { "$ref": "#/components/schemas/Moved" }
+        }
+      },
+      "Moved": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "Bytes up and down" },
       "Preview": {
         "type": "object",
         "required": ["graph", "config", "objects", "changes", "kept", "impact"],

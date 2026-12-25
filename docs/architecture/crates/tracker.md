@@ -17,7 +17,13 @@ English | [Русский](../../ru/architecture/crates/tracker.md)
 - `Redirect`/`RedirectReceiver` — the channel through which reload hands a packet stream a new
   outbound. A TCP stream cannot be moved, it has no channel: reload closes it.
 - `observe` — optional (`enable_monitor`) bounded diagnostics: `Monitor`, `Counters`,
-  `Sample`, a trace up to `TRACE_LIMIT`. Payload and protocol secrets are not collected.
+  `Sample`, a trace up to `TRACE_LIMIT`. Payload and protocol secrets are not collected. Finished
+  connections are kept in two rings, those that failed in one of their own (`Sample::failed`);
+  `Blame` says who refused or failed one. `revision` is the configuration that routed it: the
+  dispatcher moves it on as it switches (`rerouted`), the Admin API names it (`set_revision`).
+- `Monitor::take_traffic` gives the bytes since the last call by `Flow` (inbound, user, source, last
+  outbound): of live connections from their counters, of finished ones from what `finish` put aside,
+  up to 4096 flows. Nothing is added on the packet path.
 
 ## Who uses it
 

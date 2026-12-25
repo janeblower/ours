@@ -23,11 +23,24 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 - Admin API: `impact` of `preview` says why connections would be closed (`by`, `why`) and where the
   connections in `examples` go.
+- Dashboard and Admin API: traffic by client and outbound for a day, a week and a month
+  (`GET traffic`), kept in the `cache` directory across restarts.
+- Admin API: `connections` say who refused or failed each (`blame`), that a server closed it as one
+  that does not take the key (`warning`), the names a DNS flow asked for (`queries`), the revision
+  that routed it and the place of each rule in the YAML; `events` have an `id`.
+- Groups chosen by hand are probed on request. A chosen member that left its subscription is told
+  of in the log and in `groups`, and chosen again once it is back.
+- Metrics `ours_exit_connections_total`, `ours_exit_errors_total` and `ours_exit_bytes_total` count
+  by the outbound that carried a connection, a group's member rather than the group.
 
 ### Changed
 
 - A reload that makes the rules refuse a live connection (`to: block`) closes it under
   `reroute_changed`; it used to stay. With `reload: keep` it still does.
+- Logs: a client's DNS query no upstream answered is a `WARN` with the name, the rule and the
+  upstream, once a minute for each; one a DNS rule refuses is an `INFO`. Both were `DEBUG`.
+- Admin API: failed connections and `WARN` and `ERROR` events outlive the 256 ordinary ones, a
+  group without members is listed, and `errors` of `summary` counts the last hour.
 
 ### Fixed
 
@@ -37,6 +50,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - The connections that end with a rebuilt `hysteria`, `hysteria2`, `tuic` or `wireguard` are counted
   as closed, not kept.
 - `auth_user` matches the UDP flows of the users of a `shadowsocks` inbound.
+- `do: options` right before `to: block` with the same `match` is an error that says what to do.
+- Admin API: a UDP flow its client ended is `closed`, was `error`.
 - Dashboard: long addresses and domains no longer push the tables of the Adblock pages out of
   their cards, and the blocks of the Adblock pages have space between them again.
 

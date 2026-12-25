@@ -14,15 +14,15 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const CONFIG: &str = "outbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n";
 const CHANGED: &str = "outbounds:\n  direct:\n    direct:\n  other:\n    direct:\nroute:\n  final:\n    outbound: other\n";
 
-struct Running {
-    child: Child,
+pub(crate) struct Running {
+    pub(crate) child: Child,
     token: String,
     api: SocketAddr,
-    log: Arc<Mutex<Vec<String>>>,
+    pub(crate) log: Arc<Mutex<Vec<String>>>,
 }
 
 impl Running {
-    fn start(config: &Path, watch: bool) -> Running {
+    pub(crate) fn start(config: &Path, watch: bool) -> Running {
         Running::start_with(config, watch, &[])
     }
 
@@ -68,7 +68,7 @@ impl Running {
     }
 
     /// The status line and the body of the answer.
-    fn request(&self, method: &str, path: &str, body: &str) -> (String, String) {
+    pub(crate) fn request(&self, method: &str, path: &str, body: &str) -> (String, String) {
         let mut stream = TcpStream::connect(self.api).unwrap();
         stream.set_read_timeout(Some(TIMEOUT)).unwrap();
         write!(
@@ -137,7 +137,7 @@ fn quote(text: &str) -> String {
     )
 }
 
-fn apply(running: &Running, source: &str) {
+pub(crate) fn apply(running: &Running, source: &str) {
     let body = format!(
         "{{\"revision\":{},\"source\":{}}}",
         quote(&running.revision()),
@@ -146,7 +146,7 @@ fn apply(running: &Running, source: &str) {
     running.post("apply", &body);
 }
 
-fn directory(name: &str) -> PathBuf {
+pub(crate) fn directory(name: &str) -> PathBuf {
     let directory =
         std::env::temp_dir().join(format!("ours-dashboard-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);

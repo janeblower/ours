@@ -1,13 +1,16 @@
 //! Admin API, version 1 under `/api/v1/`. Requests execute in the signal loop, so a change of
 //! the configuration and a reload from a signal never interleave; what waits on the network
 //! (a group's probe) answers from a task of its own.
-use crate::{Host, Running};
+use crate::history::History;
+use crate::positions::Positions;
+use crate::{Event, Host, Running};
 use ours_api::Network;
 use ours_api::config::Config;
 use ours_api::dispatch::Why;
 use ours_api::plan::Change;
 use ours_json::{Member, Node, Value};
 use ours_kernel::{Graph, Instance};
+use ours_tracker::observe::Blame;
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::oneshot;
 pub struct Request {
@@ -72,18 +75,18 @@ fn clock(instance: &Instance) -> ours_clock::Clock {
     clippy::disallowed_methods,
     reason = "compared with times the modules take from the host"
 )]
-fn host_now() -> std::time::SystemTime {
+pub(crate) fn host_now() -> std::time::SystemTime {
     std::time::SystemTime::now()
 }
 
 /// Milliseconds since the Unix epoch, as the browser's `Date` takes them.
-fn unix_ms(time: std::time::SystemTime) -> u64 {
+pub(crate) fn unix_ms(time: std::time::SystemTime) -> u64 {
     time.duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
 }
 /// A name a client sent, with what would hide or reorder it on the page escaped: control
 /// characters and bidi overrides, which can show one destination as another.
-fn visible(name: &str) -> String {
+pub(crate) fn visible(name: &str) -> String {
     name.chars()
         .map(|c| {
             let bidi = matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
@@ -94,19 +97,19 @@ fn visible(name: &str) -> String {
         })
         .collect()
 }
-fn text(s: impl ToString) -> Value {
+pub(crate) fn text(s: impl ToString) -> Value {
     Value::String(s.to_string())
 }
-fn number(n: u64) -> Value {
+pub(crate) fn number(n: u64) -> Value {
     Value::Number(n.into())
 }
-fn array(values: impl IntoIterator<Item = Value>) -> Value {
+pub(crate) fn array(values: impl IntoIterator<Item = Value>) -> Value {
     Value::Array(values.into_iter().map(Node::new).collect())
 }
-fn obj<const N: usize>(pairs: [(&str, Value); N]) -> Value {
+pub(crate) fn obj<const N: usize>(pairs: [(&str, Value); N]) -> Value {
     Value::Object(pairs.into_iter().map(|(k, v)| Member::new(k, v)).collect())
 }
-fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     let Value::Object(members) = v else {
         return None;
     };
@@ -136,6 +139,8 @@ pub struct State {
     monitor: Arc<ours_tracker::observe::Monitor>,
     /// The one file `save` writes and what it held when last read or written.
     disk: Option<(std::path::PathBuf, Vec<u8>)>,
+    positions: Positions,
+    history: History,
 }
 impl State {
     /// `disk` is the file `save` may write back, when `running` came from exactly one file.
@@ -144,13 +149,31 @@ impl State {
         disk: Option<std::path::PathBuf>,
         instance: &Instance,
     ) -> Result<Self, String> {
+        let monitor = tracker(instance).enable_monitor();
+        let mut positions = Positions::default();
+        positions.switched(1, Some(running), &monitor);
         Ok(Self {
             revision: 1,
             launch: std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0) as u32,
             previous: None,
-            monitor: tracker(instance).enable_monitor(),
             disk: disk.map(|path| (path, running.source.as_bytes().to_vec())),
+            positions,
+            history: History::start(Arc::clone(&monitor), &running.options),
+            monitor,
         })
+    }
+    /// Writes the traffic history down, as a run that ends must.
+    pub fn save_history(&self) {
+        self.history.save();
+    }
+    /// The next revision runs, from `running` unless its text is the last one's.
+    fn switched(&mut self, running: Option<&Running>) {
+        self.revision += 1;
+        self.positions
+            .switched(self.revision, running, &self.monitor);
+        if let Some(running) = running {
+            self.history.configure(&running.options);
+        }
     }
     /// `running` was read again from its file, replacing `previous`.
     pub fn reloaded(&mut self, previous: Running, running: &Running) {
@@ -158,12 +181,12 @@ impl State {
         if let Some((_, bytes)) = &mut self.disk {
             *bytes = running.source.as_bytes().to_vec();
         }
-        self.revision += 1;
+        self.switched(Some(running));
     }
     /// The same text loads to other options now that its subscriptions changed: there is
     /// nothing to roll back to or save.
     pub fn refresh(&mut self) {
-        self.revision += 1;
+        self.switched(None);
     }
     /// Whether the file `save` writes holds what runs, so reading it again changes nothing.
     pub fn on_disk(&self, running: &Running) -> bool {
@@ -339,15 +362,11 @@ impl State {
                 ])),
                 "groups" => Ok(groups(&running.options, instance)),
                 "outbounds" => Ok(outbounds(&running.options, instance)),
-                "events" => Ok(array(host.events().into_iter().map(
-                    |(time, level, message)| {
-                        obj([
-                            ("time_ms", number(unix_ms(time))),
-                            ("level", text(level)),
-                            ("message", text(message)),
-                        ])
-                    },
-                ))),
+                "events" => Ok(array(host.events().iter().map(|event| self.event(event)))),
+                "traffic" => {
+                    let query = request.path.split_once('?').map_or("", |(_, query)| query);
+                    self.history.answer(query)
+                }
                 "subscriptions" => Ok(host.subscriptions()),
                 "clients" => Ok(host
                     .clients("list", &Value::Null, &running.options, &running.source)?
@@ -488,7 +507,10 @@ impl State {
                     ("outbound", text(outbound)),
                     ("method", text(method)),
                     ("destination", text(routed.destination)),
-                    ("trace", trace_json(&trace)),
+                    (
+                        "trace",
+                        trace_json(&trace, |index| self.positions.of(self.revision, index)),
+                    ),
                     (
                         "note",
                         text(
@@ -622,7 +644,7 @@ impl State {
     ) -> Result<Value, String> {
         let reloaded = host.apply(&next.options, instance).await?;
         self.previous = Some(std::mem::replace(running, next));
-        self.revision += 1;
+        self.switched(Some(running));
         tracing::info!(
             "dashboard: applied revision {} ({} closed, {} kept)",
             self.revision,
@@ -651,6 +673,21 @@ impl State {
             .map_err(|e| e.to_string())?;
         *expected = running.source.as_bytes().to_vec();
         Ok(())
+    }
+    fn event(&self, event: &Event) -> Value {
+        let yaml = event
+            .message
+            .split_once("rejected by rule[")
+            .and_then(|(_, rest)| rest.split_once(']')?.0.parse().ok())
+            .and_then(|index| self.positions.at(event.time, index));
+        let mut event = vec![
+            Member::new("id", number(event.id)),
+            Member::new("time_ms", number(unix_ms(event.time))),
+            Member::new("level", text(&event.level)),
+            Member::new("message", text(visible(&event.message))),
+        ];
+        event.extend(yaml.map(|place| Member::new("yaml", place)));
+        Value::Object(event)
     }
     fn connections(&self, clock: &ours_clock::Clock) -> Value {
         array(self.monitor.snapshot().iter().map(|s| {
@@ -687,18 +724,29 @@ impl State {
                     "down",
                     number(s.up.down.load(std::sync::atomic::Ordering::Relaxed)),
                 ),
-                ("trace", trace_json(&s.trace)),
+                (
+                    "trace",
+                    trace_json(&s.trace, |index| self.positions.of(s.revision, index)),
+                ),
                 ("trace_truncated", Value::Bool(s.trace_truncated)),
+                ("revision", number(s.revision)),
+                ("warning", s.warning.map_or(Value::Null, text)),
+                ("blame", s.blame.as_ref().map_or(Value::Null, blame)),
+                (
+                    "queries",
+                    strings(s.queries.iter().map(|name| visible(name))),
+                ),
             ])
         }))
     }
     /// What every page shows: counts and byte totals, which the dashboard takes rates of.
     fn summary(&self, instance: &Instance, host: &dyn Host) -> Value {
         let (shown, up, down) = self.monitor.summary();
+        let recent = host_now() - std::time::Duration::from_secs(60 * 60);
         let errors = host
             .events()
             .iter()
-            .filter(|(_, level, _)| level == "ERROR")
+            .filter(|event| event.level == "ERROR" && event.time >= recent)
             .count();
         obj([
             ("total_live", number(tracker(instance).len() as u64)),
@@ -744,14 +792,10 @@ fn groups(options: &Config, instance: &Instance) -> Value {
                 let tag = ours_kernel::graph::effective_tag(name, i);
                 let outbound = instance.dial_table().get(&tag)?;
                 let group = outbound.as_group()?;
-                let members = group.members();
-                if members.is_empty() {
-                    return None;
-                }
                 Some(obj([
                     ("tag", text(tag)),
                     ("kind", text(outbound.kind())),
-                    ("members", strings(members)),
+                    ("members", strings(group.members())),
                     (
                         "tcp",
                         text(group.selected_for(Network::Tcp).unwrap_or_default()),
@@ -776,25 +820,54 @@ fn groups(options: &Config, instance: &Instance) -> Value {
                             ])
                         })),
                     ),
+                    ("pending", strings(group.pending())),
+                    ("gone", group.gone().map_or(Value::Null, text)),
+                    (
+                        "probed_ms",
+                        group.probed().map_or(Value::Null, |at| number(unix_ms(at))),
+                    ),
                 ]))
             }),
     )
 }
-fn trace_json(trace: &[ours_api::route::Traced]) -> Value {
-    array(
-        trace
-            .iter()
-            .take(ours_tracker::observe::TRACE_LIMIT)
-            .map(|t| {
-                obj([
-                    ("index", number(t.index as u64)),
-                    ("rule", text(&t.rule)),
-                    ("action", text(&t.action)),
-                    ("matched", Value::Bool(t.matched)),
-                    ("why", text(&t.why)),
-                ])
-            }),
-    )
+/// `yaml` gives the place a rule is written at, if it is known.
+fn trace_json(trace: &[ours_api::route::Traced], yaml: impl Fn(usize) -> Option<Value>) -> Value {
+    let limit = ours_tracker::observe::TRACE_LIMIT;
+    array(trace.iter().take(limit).map(|t| {
+        let mut step = vec![
+            Member::new("index", number(t.index as u64)),
+            Member::new("rule", text(&t.rule)),
+            Member::new("action", text(&t.action)),
+            Member::new("matched", Value::Bool(t.matched)),
+            Member::new("why", text(&t.why)),
+        ];
+        step.extend(yaml(t.index).map(|place| Member::new("yaml", place)));
+        Value::Object(step)
+    }))
+}
+/// Who refused a connection or failed to open it.
+fn blame(blame: &Blame) -> Value {
+    let index = |rule: &Option<usize>| rule.map_or(Value::Null, |index| number(index as u64));
+    match blame {
+        Blame::Rule(rule) => obj([("by", text("rule")), ("index", index(rule))]),
+        Blame::Adblock(rule) => obj([("by", text("adblock")), ("rule", text(visible(rule)))]),
+        Blame::Server { address, tag } => obj([
+            ("by", text("server")),
+            ("address", address.as_ref().map_or(Value::Null, text)),
+            ("tag", text(tag)),
+        ]),
+        Blame::Site { address, tag } => obj([
+            ("by", text("site")),
+            ("address", text(visible(address))),
+            ("tag", text(tag)),
+        ]),
+        Blame::Dns { upstream, rule } => obj([
+            ("by", text("dns")),
+            ("upstream", text(visible(upstream))),
+            ("rule", index(rule)),
+        ]),
+        Blame::Group(tag) => obj([("by", text("group")), ("tag", text(tag))]),
+    }
 }
 /// `value` as a member's YAML after its key: on the line, or indented below it.
 fn member_text(key: &str, value: &str) -> String {

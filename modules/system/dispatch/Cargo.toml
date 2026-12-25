@@ -14,6 +14,7 @@ arc-swap.workspace = true
 ours-api.workspace = true
 ours-route-api.workspace = true
 ours-bufpool.workspace = true
+ours-dns-wire.workspace = true
 ours-metrics.workspace = true
 ours-net-sys.workspace = true
 ours-relay.workspace = true

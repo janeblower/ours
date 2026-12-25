@@ -47,7 +47,8 @@ The whole module is `src/lib.rs`:
   the stream.
 - DNS hijack: a connection sent to DNS gets a `DnsOutbound` — the stream's queries (length +
   message) and packets are answered by the DNS module; tracking and the reload policy are the same as for
-  ordinary connections. The timeout is sing-box's `C.DNSTimeout`.
+  ordinary connections. The timeout is sing-box's `C.DNSTimeout`; a flow with a query still being
+  answered waits for it, so an upstream's failure is told.
 - FakeIP and `override_*`: for a packet stream with a changed destination, `Translated` substitutes
   addresses there and back; an unknown fake address closes the connection.
 - The `resolve` action — resolving the destination domain for the following rules.

@@ -54,6 +54,10 @@ What goes to the log:
   minute per inbound, with the number of the others: `… process connection from …: … (41 more
   refused since the last such line; debug logs each)`. The counter is
   `ours_inbound_refused_total` ([metrics](../dashboard.md#metrics)).
+- A client's DNS query no upstream answered is `WARN [7] dns: A shop.example.com: dns.rules[2],
+  upstream `isp`: timeout after 5s` (`dns.final` when no rule chose the upstream): once a minute for
+  a name and an upstream and at most 10 a minute for an upstream, the rest at `DEBUG`. A query a DNS
+  rule refuses is `INFO [7] dns: A ads.example.org: refused by dns.rules[1]`.
 - A panic (a bug in ours) is written as `ERROR panic in thread … at <file>:<line>: …` with the
   version and commit, to the configured `output`, and if that is not stderr, to stderr as well. A
   panic in a connection closes only that connection; any other panic stops the process the same
@@ -61,4 +65,4 @@ What goes to the log:
   the log. A backtrace of a connection panic needs `RUST_BACKTRACE=1`.
 
 With the dashboard on (`--dashboard` or `admin.listen`) the last 256 log records (not below the
-configured level) are visible in the Events section of the [Dashboard](../dashboard.md).
+configured level) and as many `WARN` and `ERROR` records before them are visible in the Events section of the [Dashboard](../dashboard.md).
