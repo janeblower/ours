@@ -101,7 +101,14 @@ fn listed(options: &Config) -> Vec<Person> {
                 .iter_mut()
                 .find(|person| person.tag == tag && person.name == name)
             {
-                Some(person) => person.entries.push(entry),
+                Some(person) => {
+                    person.entries.push(entry);
+                    if let (Connections::From(all), Connections::From(more)) =
+                        (&mut person.connections, connections)
+                    {
+                        all.extend(more);
+                    }
+                }
                 None => people.push(Person {
                     tag: tag.clone(),
                     name,
@@ -208,6 +215,38 @@ pub(crate) fn sign_in(from: &Config, to: &Config, host: &dyn Host) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peers_of_one_name_are_one_person() {
+        let mut block = ours_api::config::Decoded::new(AdminOptions::default());
+        let peers = br#"{"peers": [{"name": "phone", "public_key": "a", "allowed_ips": ["10.77.0.3/32"]}, {"name": "phone", "public_key": "b", "allowed_ips": "10.77.0.4/32"}]}"#;
+        block.canonical = ours_json::parse(peers).unwrap().value;
+        let mut config = Config::default();
+        config
+            .endpoints
+            .push(("wg".into(), Blocks::of("wireguard", block)));
+        let people = listed(&config);
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0].entries.len(), 2);
+        for (source, expected) in [
+            ("10.77.0.3", true),
+            ("10.77.0.4", true),
+            ("10.77.0.5", false),
+        ] {
+            let metadata = Metadata::new(
+                "wg".into(),
+                "wireguard",
+                ours_api::Network::Tcp,
+                (source.parse::<IpAddr>().unwrap(), 1).into(),
+                ours_api::Destination::Domain("example.org".into(), 443),
+            );
+            assert_eq!(
+                people[0].connections.include(&metadata),
+                expected,
+                "{source}"
+            );
+        }
+    }
 
     #[test]
     fn a_peer_is_told_by_its_addresses() {
