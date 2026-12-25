@@ -109,8 +109,8 @@ export function logout() {
   remember(''); spare = '';
   auth.set({ kind: snap.v?.admin?.mode || 'token', text: '' });
   live.set({ kind: 'off', text: signInText() });
-  forgetDraft(); tab.clear();
-  snap.set(null); previewed.set(null); previewView.set(null); previewModel.set(null); notice.set(null); draft.set(''); undoLog.set([]);
+  forgetDraft(); tab.clear(); dropPreview();
+  snap.set(null); previewed.set(null); notice.set(null); draft.set(''); undoLog.set([]);
   flush();
 }
 /** Signs in with a token, or with `Basic …` of a name and a password, which is changed for a session. */
@@ -363,17 +363,20 @@ export async function resetDraft() {
 }
 export async function syncDraft() {
   if (draft.v !== snap.v.source) return preview();
-  previewView.set(null);
-  showPreview(null);
+  dropPreview();
 }
 
+// An answer to a check that another one or a reset has overtaken is not shown.
+let checks = 0;
+function dropPreview() { checks++; previewView.set(null); showPreview(null); }
 export async function preview() {
-  const source = draft.v, revision = snap.v.revision;
+  const source = draft.v, revision = snap.v.revision, turn = ++checks;
   previewView.set({ pending: true });
   previewed.set(null);
   let result;
   try { result = await api('preview', { source }); }
-  catch (e) { previewView.set({ error: e }); e.shown ||= view.v === 'config'; throw e; }
+  catch (e) { if (turn !== checks) return; previewView.set({ error: e }); e.shown ||= view.v === 'config'; throw e; }
+  if (turn !== checks) return;
   showPreview({ config: decode(result.config), graph: result.graph, objects: result.objects });
   previewed.set({ source, revision });
   previewView.set({ result });
@@ -495,7 +498,7 @@ async function read() {
     stale.set(false);
     live.set({ kind: 'on', at: Date.now() });
     if (!s) { draft.set(next.source); showPreview(null); restoreDraft(); flush(); nav.arrive(); }
-    else if (!keep && moved) { draft.set(next.source); showPreview(null); previewView.set(null); }
+    else if (!keep && moved) { draft.set(next.source); dropPreview(); }
     if (expecting && now > expecting.after) {
       const done = expecting.check(next); expecting = null;
       if (notice.v?.neutral) notice.set(null);
