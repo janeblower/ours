@@ -23,7 +23,7 @@
 .graph .gline{flex-wrap:nowrap}.graph .xarea .gline{flex-wrap:wrap}
 .graph .gcard b,.graph .gcard .t{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .graph .gline b{flex:0 1 auto}.graph .gline .t{flex:0 1 auto}
-.graph .gcard.group>.t{white-space:normal}
+.graph .gcard.group>.t,.graph .gcard.more b{white-space:normal}
 .graph .chip{display:inline-flex;gap:4px;padding-inline:4px;max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chip .nm{overflow:hidden;text-overflow:ellipsis;min-width:0}
 /* A delay keeps its width, so a new number moves nothing. */
