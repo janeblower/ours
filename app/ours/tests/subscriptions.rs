@@ -296,12 +296,31 @@ cache:
         .unwrap()
         .push_str(&format!("http://{}#B\n", second.address));
     running.request("POST", "/api/v1/subscriptions/update", "{}");
-    running.wait("the second server", |listed| listed.contains("\"panel/B\""));
+    let listed = running.wait("the second server", |listed| listed.contains("\"panel/B\""));
+    assert!(
+        listed.contains("\"added\": 1") && listed.contains("\"removed\": 0"),
+        "{listed}"
+    );
     assert_alive(&mut kept);
     assert_eq!(first.accepted.load(Ordering::Relaxed), 1);
 
-    // Unchanged content is not taken in again.
+    // A download that is asked for again while it runs is not started twice.
     let fetched = &panel.as_ref().unwrap().accepted;
+    let before = fetched.load(Ordering::Relaxed);
+    let slow = content.lock().unwrap();
+    for _ in 0..3 {
+        running.request("POST", "/api/v1/subscriptions/update", "{}");
+        let listed = running.request("GET", "/api/v1/subscriptions", "");
+        assert!(listed.contains("\"updating\": true"), "{listed}");
+    }
+    drop(slow);
+    running.wait("the end of the download", |listed| {
+        listed.contains("\"updating\": false") && listed.contains("\"added\": 0")
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(fetched.load(Ordering::Relaxed), before + 1);
+
+    // Unchanged content is not taken in again.
     let before = fetched.load(Ordering::Relaxed);
     running.request(
         "POST",
@@ -327,8 +346,45 @@ cache:
         listed.contains("\"panel/B\"") && listed.contains("\"error\"")
     });
     assert!(listed.contains("\"panel/A\""), "{listed}");
+    assert!(listed.contains("\"updated\""), "{listed}");
     let mut fresh = tunnel(inbound, target.address);
     assert_alive(&mut fresh);
+
+    // The commands beside it read its cache and leave it as it was.
+    let files = || {
+        let mut files = Vec::new();
+        let mut next = vec![directory.join("cache")];
+        while let Some(path) = next.pop() {
+            match std::fs::read_dir(&path) {
+                Ok(entries) => next.extend(entries.map(|entry| entry.unwrap().path())),
+                Err(_) => files.push((path.clone(), std::fs::read(&path).unwrap())),
+            }
+        }
+        files.sort();
+        files
+    };
+    let before = files();
+    let fetch = ["tools", "fetch", &format!("http://{api}/api/v1/status")];
+    for (command, expected) in [
+        (&["explain", "--dns", "example.com"][..], "no rule decided"),
+        (
+            &["explain", "--inbound", "in", "--destination", "a.example:1"],
+            "=> outbound main",
+        ),
+        (&fetch, "401 Unauthorized"),
+        (&["check", "--fetch"], "1 of 1 subscriptions failed"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ours"))
+            .args(command)
+            .arg("-c")
+            .arg(&config)
+            .output()
+            .unwrap();
+        let said =
+            String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains(expected), "{command:?}: {said}");
+    }
+    assert!(files() == before, "a command wrote to the cache");
     drop(running);
     let _ = std::fs::remove_dir_all(&directory);
 }

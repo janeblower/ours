@@ -52,12 +52,14 @@ fn users_of(options: &TUICInboundOptions, access: &InboundAccess) -> Result<Tabl
         }
         let uuid = protocol::parse_uuid(&user.uuid)
             .map_err(|error| format!("{error} for user {index}"))?;
-        let known = User {
-            name: Arc::from(user.name.as_str()),
-            password: user.password.clone(),
-            access: access.of(user),
-        };
-        users.insert(uuid, known);
+        if user.enabled != Some(false) {
+            let known = User {
+                name: Arc::from(user.name.as_str()),
+                password: user.password.clone(),
+                access: access.of(user),
+            };
+            users.insert(uuid, known);
+        }
     }
     Ok(users)
 }

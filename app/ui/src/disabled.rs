@@ -24,6 +24,13 @@ impl Requests {
     pub fn configure(&self, _: &[crate::options::AdminUser]) {
         match *self {}
     }
+    pub async fn moved(
+        &self,
+        _: &str,
+        _: &[crate::options::AdminUser],
+    ) -> Result<Requests, String> {
+        match *self {}
+    }
 }
 
 impl State {
@@ -36,7 +43,7 @@ impl State {
     pub fn refresh(&mut self) {
         match *self {}
     }
-    pub fn on_disk(&self, _: &Running) -> bool {
+    pub fn on_disk(&mut self, _: &Running) -> bool {
         match *self {}
     }
     pub async fn serve(
@@ -47,5 +54,20 @@ impl State {
         _: &dyn Host,
     ) -> bool {
         match request {}
+    }
+    pub fn save_history(&self) {
+        match *self {}
+    }
+    pub fn reload_failed(&mut self, _: &str, _: &str) {
+        match *self {}
+    }
+    pub fn count_peers(&self, _: &Running, _: &Instance) {
+        match *self {}
+    }
+    pub fn trial_ends(&self) -> Option<tokio::time::Instant> {
+        match *self {}
+    }
+    pub async fn end_trial(&mut self, _: &mut Running, _: &mut Instance, _: &dyn Host) -> bool {
+        match *self {}
     }
 }

@@ -1,13 +1,19 @@
-import { For, Show, createMemo, createSignal } from 'solid-js';
+import { For, Show, createEffect, createSignal, onSettled } from 'solid-js';
 import { T, LANG, setLang } from './i18n.js';
-import { snap, view, live, notice, toastBox, auth, stale, busy, paused, togglePause, theme, cycleTheme, login, logout, leave, getToken, demo, dirty } from './store.js';
-import { maximizeGraph, openConfig } from './graph.js';
+import { snap, view, live, notice, toastBox, auth, stale, busy, selectedConn, paused, togglePause, theme, cycleTheme, logout, signedIn, demo, dirty, draft, previewed, sourceMode, unsaved, elsewhere, run, preview, ask } from './store.js';
+import { searchers } from './nav.js';
+import { clock } from './util.js';
+import { leaveForm, maximizeGraph, openConfig } from './graph.js';
 import { Overview } from './Overview.jsx';
-import { Config, ErrorText } from './Config.jsx';
+import { Config, ErrorText, Trial } from './Config.jsx';
 import { Connections } from './Connections.jsx';
 import { Events } from './Events.jsx';
 import { Clients } from './Clients.jsx';
-import { Adblock } from './Adblock.jsx';
+import { Adblock, filterState } from './Adblock.jsx';
+import { Login } from './Login.jsx';
+import { CopyByHand, ErrorExtras, Modal, Question, dismissNotice, modalOpen } from './ui/kit.jsx';
+import { keepFocus } from './ui/act.js';
+import { HELP } from './ui/help.js';
 
 const ICONS = {
   overview: () => <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>,
@@ -21,21 +27,22 @@ const ICONS = {
 export const Icon = props => <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">{ICONS[props.name]()}</svg>;
 
 export const TITLES = { overview: T('Обзор'), config: T('Конфиг'), connections: T('Соединения'), adblock: 'Adblock', events: T('События'), clients: T('Клиенты') };
-const hasAdblock = () => !!snap.get()?.modules?.includes('adblock');
-const tabs = () => ['overview', 'config', 'connections', ...(hasAdblock() ? ['adblock'] : []), 'events', 'clients'];
+const TABS = ['overview', 'config', 'connections', 'adblock', 'events', 'clients'];
 
+// «Конфиг» opens as it was left, the graph or the YAML; with a draft the graph shows the draft.
 export function tab(name) {
-  if (name !== 'config') maximizeGraph(false);
-  if (name === 'config') openConfig(false);
-  else view.set(name);
+  if (name !== 'config') { maximizeGraph(false); view.set(name); return; }
+  openConfig(sourceMode.v);
+  if (!sourceMode.v && snap.v && draft.v !== snap.v.source && previewed.v?.source !== draft.v) run(null, preview);
 }
 
 function count(name) {
   const s = snap.get();
   if (!s) return '';
   if (name === 'connections') return s.total_live || '';
-  if (name === 'config') return dirty() ? <><span aria-hidden="true">●</span><span class="vh">{T('черновик изменён')}</span></> : '';
+  if (name === 'config') { const what = s.file_error ? T('файл на диске с ошибкой') : dirty() ? T('черновик изменён') : unsaved() ? T('не записано в файл') : ''; return what && <span class={['mark', { bad: s.file_error }]} title={what}><span aria-hidden="true">●</span><span class="vh">{what}</span></span>; }
   if (name === 'events') return s.errors || '';
+  if (name === 'adblock') { const f = s.adblock && filterState(s.adblock); return f && f.kind !== 'ok' ? <span class={['mark', { bad: f.kind === 'bad' }]} title={f.text}><span aria-hidden="true">●</span><span class="vh">{f.text}</span></span> : ''; }
   return '';
 }
 
@@ -60,17 +67,12 @@ function Nav(props) {
 }
 
 const THEME_NAMES = { system: T('Как в системе'), light: T('Светлая'), dark: T('Тёмная') };
-// The language is set by reloading the page: a draft not applied is lost, so it is asked first.
-function changeLang(lang) {
-  if (lang === LANG) return;
-  if (dirty() && !demo() && !confirm(T('Черновик не применён и пропадёт при смене языка. Сменить язык?'))) return;
-  leave();
-  setLang(lang);
-}
-function Prefs(props) {
+// Another language is a reload, which the text in the form of an object does not outlive.
+const changeLang = lang => { if (lang !== LANG) leaveForm(() => setLang(lang)); };
+export function Prefs(props) {
   return (
-    <div class="prefs">
-      <button type="button" id={props.sheet ? undefined : 'theme-toggle'} class="icon-btn" title={T('Тема: ') + THEME_NAMES[theme.get()]} aria-label={T('Тема: ') + THEME_NAMES[theme.get()] + T('. Переключить тему')} onClick={cycleTheme}>
+    <div class="prefs" id={props.id}>
+      <button type="button" id={props.sheet || props.id ? undefined : 'theme-toggle'} class="icon-btn" title={T('Тема: ') + THEME_NAMES[theme.get()]} aria-label={T('Тема: ') + THEME_NAMES[theme.get()] + T('. Переключить тему')} onClick={cycleTheme}>
         {theme.get() === 'light' ? '☀' : theme.get() === 'dark' ? '☾' : '◐'}
       </button>
       <div class="seg" role="group" aria-label={T('Язык')}>
@@ -81,18 +83,22 @@ function Prefs(props) {
   );
 }
 
-function liveText() {
-  const l = live.get();
-  if (l.kind !== 'on') return l.text;
-  return paused.get() ? T('Обновления на паузе') : T('Подключён · ') + l.at.toLocaleTimeString(LANG);
-}
+// The state is announced when it changes; the time beside it is not part of what is announced.
+const liveText = () => live.get().kind === 'on' ? paused.get() ? T('Пауза') : T('Подключён') : live.get().text;
+const liveKind = () => live.get().kind === 'on' && paused.get() ? 'paused' : live.get().kind;
+const liveTime = () => live.get().at ? clock(live.get().at) : '';
+const revision = () => snap.get() ? T('ревизия ') + String(snap.get().revision).split('-')[0] : '';
+const version = () => (snap.get()?.version || '').replace(/^ours\s+/, '').split(/\s/)[0];
+const Resume = props => <Show when={paused.get() && snap.get()}><button type="button" class="small" id={props.id} onClick={togglePause}>▶ {T('Продолжить')}</button></Show>;
 function Live() {
-  return <span id="live" role="status" class={live.get().kind}><span class="dot" />{liveText()}</span>;
+  return <>
+    <span id="live" class={liveKind()}><span class="dot" /><span role="status">{liveText()}</span><time title={T('Время данных на странице')}>{liveTime()}</time></span>
+    <Resume id="resume" />
+  </>;
 }
-// On a narrow screen the side panel is hidden: the state of the link and the revision show here.
+// On a narrow screen the side panel is hidden: the state of the link shows here.
 function TopLive() {
-  const rev = () => snap.get() ? T('ревизия ') + String(snap.get().revision).split('-')[0] : '';
-  return <span class={['top-live', live.get().kind]} title={liveText() + (rev() ? ' · ' + rev() : '')}><span class="dot" /><span class="vh">{liveText()}</span></span>;
+  return <span class={['top-live', liveKind()]} title={[liveText(), liveTime(), revision()].filter(Boolean).join(' · ')}><Resume /><span class="dot" /><Show when={liveKind() !== 'on'}><time title={T('Время данных на странице')}>{liveTime()}</time></Show><span class="vh">{liveText()}</span></span>;
 }
 
 export function PauseButton() {
@@ -100,23 +106,42 @@ export function PauseButton() {
 }
 export const DemoChip = () => <Show when={demo()}><span class="status warn demo-chip" title={T('10 синтетических соединений. Трассы рассчитаны explain; изменения не применяются к прокси.')}>{T('Демо')}</span></Show>;
 
+// What closes may hold the focus.
+const closing = close => () => { const back = keepFocus(); close(); back(); };
+const closeNotice = closing(dismissNotice), closeToast = closing(() => toastBox.set(null));
+
 export function Notice() {
   return (
     <Show when={notice.get()}>{n => (
-      <div id="notice" role="alert" class="alert bad">
-        <ErrorText error={n()} />
+      <div id="notice" role="alert" class={['alert', n().neutral || n().kind === 'warn' ? 'warn' : 'bad']}>
+        <div class="alert-text"><ErrorText error={n()} /><ErrorExtras error={n()} /></div>
+        <Show when={!n().lost}><button type="button" class="x" aria-label={T('Закрыть сообщение')} onClick={closeNotice}>✕</button></Show>
       </div>
     )}</Show>
   );
+}
+
+function Help(props) {
+  const [open, setOpen] = createSignal(false);
+  return <>
+    <button type="button" class="ghost help" data-help={props.name} onClick={() => setOpen(true)}>{T('Справка')}</button>
+    <Show when={open()}>
+      <Modal title={T('Справка') + ' · ' + TITLES[props.name]} onClose={() => setOpen(false)}>
+        <For each={HELP[props.name].text}>{p => <p>{p}</p>}</For>
+        <p><a href={HELP[props.name].doc} target="_blank" rel="noreferrer">{T('Подробнее — в документации')}</a></p>
+      </Modal>
+    </Show>
+  </>;
 }
 
 // A section: its title and actions on one line, then its content.
 export function Page(props) {
   return (
     <section id={props.name} class={['view', props.class]} role="tabpanel" aria-labelledby={'tab-' + props.name} hidden={view.get() !== props.name}>
-      <header class="top"><Logo mark /><h2>{TITLES[props.name]}</h2>{props.top}<TopLive /></header>
+      <header class="top"><Logo mark /><h2 tabindex="-1">{TITLES[props.name]}</h2>{props.top || <span class="sp" />}<Help name={props.name} /><TopLive /></header>
       <div class="body">
-        <Show when={view.get() === props.name}><Notice /></Show>
+        <Show when={view.get() === props.name && !auth.get()}><Notice /></Show>
+        <Show when={view.get() === props.name && props.name !== 'config' && snap.get().confirm}><Trial class="float" /></Show>
         {props.children}
       </div>
     </section>
@@ -124,7 +149,7 @@ export function Page(props) {
 }
 
 // The mark is the word's first letter: the same drawing, cut by the view box.
-function Logo(props) {
+export function Logo(props) {
   return (
     <svg class="logo" viewBox={props.mark ? '1 1 58 58' : '1 1 221 58'} role="img" aria-label={props.mark ? undefined : 'ours'} aria-hidden={props.mark ? 'true' : undefined}>
       <path d="M30.73 13.17 19.52 1.1h23.02l15.71 15.71-12.04 7.61Zm16.36 13.29L58.9 19v23.54L43.68 57.76l-2.55-12.94Zm-8 19.39 2.57 13.05H18.34l2.57-13.05Zm-20.4-.11-2.37 12.02-13.4-13.4Zm-.24-2.23L1.1 41.99V19l11.81 7.46Zm-4.66-19.09L1.75 16.81 16.97 1.58l11.38 12.26ZM68.1 1.1h13.8v40.04l-13.8 3.45Zm1.05 45.5 12.58-3.15-1.57 14.15Zm14.83-3.5h22.04l1.75 15.8H82.23Zm24.12-42h13.8v44.44L109.84 57.6l-1.74-15.66Zm23.82 12.54L144.46 1.1h7.57l1.79 14.3-7.88 4.37Zm-.82 2.04 13.8 6.04V58.9h-13.8ZM154.25 1.1h6.27l10.23 11.17-1.51 4.52-13.25-1.77Zm51.49 0h14.01l-1.73 13.85-18.34.87Zm-12.28 0h9.9l-6.23 15.11-17.03 8.97V14.46Zm-12.27 25.99 16.76-8.82 22.86 14.64-16.76 8.82Zm40.71 7.73v10.72L208.54 58.9h-9.9l6.23-15.11ZM196.26 58.9h-14.01l1.73-13.85 18.34-.87Z" />
@@ -133,31 +158,19 @@ function Logo(props) {
   );
 }
 
-function Login() {
-  let input;
-  return (
-    <div class={['login', { over: !!snap.get() }]}>
-      <Show when={auth.get()} fallback={<><Notice /><p class="muted">{T('Подключение…')}</p></>}>
-        <form id="auth" class="card" onSubmit={e => { e.preventDefault(); login(input.value); }}>
-          <Logo mark />
-          <h3>{T('Подключение к ours')}</h3>
-          <p class="muted">{T('Откройте ссылку')} <code>Dashboard: http://…/#token=…</code> {T('из вывода процесса или вставьте токен. Под systemd токен в журнал не пишется: задайте пользователей в')} <code>admin.users</code>.</p>
-          <p class="bad" role="alert" id="auth-error">{auth.get()}</p>
-          <input id="token" ref={el => { input = el; requestAnimationFrame(() => el.focus()); }} type="password" autocomplete="off" placeholder={T('Токен')} aria-label={T('Токен')} aria-describedby="auth-error" aria-invalid={String(!!getToken())} />
-          <button id="login" class="primary" type="submit">{T('Подключиться')}</button>
-        </form>
-      </Show>
-    </div>
-  );
+// The draft is forgotten with the token, so it is asked first.
+async function leave() {
+  if (dirty() && !await ask({ title: T('Выйти?'), text: T('Черновик не применён и пропадёт.'), ok: T('Выйти'), danger: true })) return;
+  logout();
 }
+const Exit = props => <Show when={snap.get() && !demo() && !auth.get() && signedIn()}><button type="button" id={props.sheet ? 'sheet-logout' : 'logout'} class="ghost" title={T('Забыть вход в этой вкладке')} onClick={leave}>{T('Выйти')}</button></Show>;
 
+const [sheet, setSheet] = createSignal(false);
 function MobileBar() {
-  const [open, setOpen] = createSignal(false);
-  const first = createMemo(() => tabs().slice(0, 4));
-  const rest = createMemo(() => tabs().slice(4));
+  const first = TABS.slice(0, 4), rest = TABS.slice(4);
   let more;
-  const go = name => { setOpen(false); tab(name); };
-  const close = () => { setOpen(false); more?.focus(); };
+  const go = name => { setSheet(false); tab(name); };
+  const close = () => { setSheet(false); more?.focus(); };
   const keys = e => {
     if (e.key === 'Escape') { e.preventDefault(); close(); return; }
     const items = [...e.currentTarget.querySelectorAll('button')], i = items.indexOf(document.activeElement);
@@ -168,55 +181,117 @@ function MobileBar() {
   };
   return (
     <div class="mobile">
-      <Show when={open()}>
-        <div class="backdrop" onClick={() => setOpen(false)} />
+      <Show when={sheet()}>
+        <div class="backdrop" onClick={() => setSheet(false)} />
         <div class="sheet" role="menu" ref={el => requestAnimationFrame(() => el.querySelector('button')?.focus())} onKeyDown={keys}
-          onFocusOut={e => { if (!e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== more) setOpen(false); }}>
-          <For each={rest()}>{name => <button type="button" role="menuitem" class={{ on: view.get() === name }} onClick={() => go(name)}><Icon name={name} />{TITLES[name]}<span class="n">{count(name)}</span></button>}</For>
+          onFocusOut={e => { if (!e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== more) setSheet(false); }}>
+          <For each={rest}>{name => <button type="button" role="menuitem" class={{ on: view.get() === name }} onClick={() => go(name)}><Icon name={name} />{TITLES[name]}<span class="n">{count(name)}</span></button>}</For>
           <Prefs sheet />
+          <div class="sheet-foot"><span class="rev">{version()} · {revision()}</span><Exit sheet /></div>
         </div>
       </Show>
       <nav class="tabbar" aria-label={T('Разделы')}>
-        <For each={first()}>{name => <button type="button" class={{ on: view.get() === name }} aria-current={view.get() === name ? 'page' : undefined} onClick={() => go(name)}><Icon name={name} /><span>{TITLES[name]}</span></button>}</For>
-        <button type="button" ref={el => more = el} class={{ on: rest().includes(view.get()) }} aria-haspopup="menu" aria-expanded={String(open())} onClick={() => setOpen(!open())}><Icon name="more" /><span>{T('Ещё')}</span></button>
+        <For each={first}>{name => <button type="button" class={{ on: view.get() === name }} aria-current={view.get() === name ? 'page' : undefined} onClick={() => go(name)}><Icon name={name} /><span>{TITLES[name]}</span><span class="n">{name === 'config' || name === 'adblock' ? count(name) : ''}</span></button>}</For>
+        <button type="button" ref={el => more = el} class={{ on: rest.includes(view.get()) }} aria-haspopup="menu" aria-expanded={String(sheet())} onClick={() => setSheet(!sheet())}><Icon name="more" /><span>{T('Ещё')}</span></button>
       </nav>
     </div>
   );
 }
 
+// Above what is pinned to the bottom of the window: the draft bar and the sections of a phone.
+function Toast() {
+  const [lift, setLift] = createSignal(16), [aside, setAside] = createSignal(16);
+  const place = () => {
+    // Beside the details of a connection, whose last button stands in the same corner.
+    const card = document.querySelector('.split #connection-detail')?.getBoundingClientRect();
+    setAside(card && card.right > innerWidth - 60 && card.bottom > innerHeight - 90 ? innerWidth - card.left + 10 : 16);
+    const own = document.getElementById('toast')?.offsetHeight || 60, bars = [...document.querySelectorAll('#draft-bar,.tabbar,.sheet')].filter(e => e.checkVisibility()).map(e => e.getBoundingClientRect()).sort((a, b) => b.bottom - a.bottom);
+    let bottom = innerHeight - 16;
+    for (const r of bars) if (r.top < bottom && r.bottom > bottom - own) bottom = r.top - 10;
+    setLift(innerHeight - bottom);
+  };
+  createEffect(() => [toastBox.get(), view.get(), draft.get(), selectedConn.get(), sheet()], ([t]) => { if (t) requestAnimationFrame(place); });
+  onSettled(() => { addEventListener('resize', place); addEventListener('scroll', place, true); return () => { removeEventListener('resize', place); removeEventListener('scroll', place, true); }; });
+  return (
+    <Show when={toastBox.get()}>{t => (
+      <div id="toast" class={{ bad: t().bad }} style={{ bottom: lift() + 'px', right: aside() + 'px' }} onClick={closeToast}>
+        <span role="status">{t().text}</span>
+        <Show when={t().action}>{a => <button type="button" class="small" onClick={e => { e.stopPropagation(); const { run } = a(); toastBox.set(null); run(); }}>{a().label}</button>}</Show>
+        <button type="button" class="x" aria-label={T('Закрыть сообщение')}>✕</button>
+      </div>
+    )}</Show>
+  );
+}
+
+// What was pressed may be gone with the section it stood in: the focus goes to the title of the new one.
+const landed = () => requestAnimationFrame(() => {
+  const now = document.activeElement;
+  if (snap.v && !modalOpen() && (!now || now === document.body || !now.checkVisibility())) document.querySelector('.view:not([hidden]) h2')?.focus({ preventScroll: true });
+});
+
+// After `admin.listen` changed, this page has nobody to ask: it says where to go.
+function Elsewhere(props) {
+  const base = () => `http://${props.to.listen}/`;
+  return (
+    <div class="login over" id="elsewhere"><div class="card" role="alert">
+      <h3>{T('Панель переехала')}</h3>
+      <p>{T('Адрес изменён в конфиге. Процесс работает; откройте панель по новому адресу:')} <code>{base()}</code></p>
+      <Show when={props.to.trial}><p>{T('Там же нажмите «Оставить»: без этого через минуту вернётся прежняя версия, и панель снова откроется здесь.')}</p></Show>
+      <div class="actions"><button type="button" class="primary" onClick={() => location.assign(base() + (props.to.token && '#token=' + props.to.token))}>{T('Открыть')}</button></div>
+    </div></div>
+  );
+}
+
+const typing = el => el?.matches?.('input,textarea,select,[contenteditable]');
+addEventListener('keydown', e => {
+  if (e.key === 'Escape' && toastBox.v && !e.defaultPrevented) { closeToast(); return; }
+  if (!snap.v || modalOpen() || e.altKey) return;
+  if (e.key === '/' && !e.ctrlKey && !e.metaKey && !typing(e.target)) {
+    const page = document.getElementById(view.v), field = [...page?.querySelectorAll('[data-search]') || []].find(x => x.checkVisibility());
+    e.preventDefault();
+    if (field) field.focus(); else if (searchers[view.v]) searchers[view.v](); else [...page?.querySelectorAll('.body input:not([type=checkbox])') || []].find(x => x.checkVisibility())?.focus();
+  }
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && view.v === 'config' && draft.v !== snap.v.source) { e.preventDefault(); run(document.getElementById('preview'), preview); }
+});
+
 export function App() {
+  createEffect(() => view.get(), (v, was) => { if (was) landed(); });
+  // The sign-in and the card of a new address go by themselves when a trial ends.
+  createEffect(() => !auth.get() && !elsewhere.get(), (here, was) => { if (here && was === false) landed(); });
+  onSettled(() => { addEventListener('popstate', landed); return () => removeEventListener('popstate', landed); });
   return (
     <>
       <div class={['app', { signin: !snap.get() }]}>
         <aside>
           <div class="brand">
             <Logo />
-            <span class="ver" title={snap.get()?.version}>{(snap.get()?.version || '').replace(/^ours\s+/, '').split(/\s/)[0]}</span>
+            <span class="ver" title={snap.get()?.version}>{version()}</span>
           </div>
-          <Show when={snap.get()}><Nav items={tabs()} /></Show>
+          <Show when={snap.get()}><Nav items={TABS} /></Show>
           <div class="foot">
-            <Show when={snap.get() && !demo() && getToken()}>
-              <button type="button" id="logout" class="ghost" title={T('Забыть токен в этой вкладке')} onClick={() => { if (!dirty() || confirm(T('Черновик не применён и пропадёт. Выйти?'))) logout(); }}>{T('Выйти')}</button>
-            </Show>
+            <Exit />
             <Live />
-            <span id="revision" class="rev">{snap.get() ? T('ревизия ') + String(snap.get().revision).split('-')[0] : ''}</span>
+            <span id="revision" class="rev">{revision()}</span>
             <Prefs />
           </div>
         </aside>
         <main class={{ stale: stale.get() }} aria-busy={busy.get() ? 'true' : undefined}>
           <Show when={snap.get()} fallback={<Login />}>
             <Show when={auth.get()}><Login /></Show>
+            <Show when={elsewhere.get()}>{to => <Elsewhere to={to()} />}</Show>
             <Overview />
             <Config />
             <Connections />
-            <Show when={hasAdblock()}><Adblock /></Show>
+            <Adblock />
             <Events />
             <Clients />
           </Show>
         </main>
       </div>
       <Show when={snap.get()}><MobileBar /></Show>
-      <Show when={toastBox.get()}>{t => <div id="toast" role="status" class={{ bad: t().bad }}>{t().text}</div>}</Show>
+      <Toast />
+      <Question />
+      <CopyByHand />
     </>
   );
 }

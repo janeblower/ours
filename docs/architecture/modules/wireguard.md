@@ -74,7 +74,7 @@ The file is read in `decode`, not in `build`: the endpoint's options (and their 
 already merged with the file, so a changed file rebuilds the endpoint on an ordinary reload.
 Warnings (skipped keys, fields the file also set) are kept in `warnings`
 (`#[config(skip)]`) and logged at build time. Errors are `<file>:<line>: …`; errors of the
-`awg` block (`awg.h2: …`) refer to the line of their key. `append_peer`/`remove_peer` change only the
+`awg` block (`awg.h2: …`) refer to the line of their key. `append_peer`, `remove_peer`, `rekey_peer` and `enable_peer` change only the
 peer's section (the comments above a section belong to it), the rest of the text is kept byte for byte; writing is done by the
 [`clients`](clients.md) module.
 

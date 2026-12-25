@@ -1,0 +1,84 @@
+/* adblock */
+#ab-panel .scroll{overflow-x:auto}
+#ab-panel td.th{background:var(--sunk)}
+#ab-panel button.link.ell{display:block;max-width:100%;text-align:left;text-decoration:none}#ab-panel button.link.ell:is(:hover,:focus-visible){text-decoration:underline}
+#ab-panel button.link{min-width:0}
+.ab-note{margin:0}
+.ab-block{display:block;margin-top:4px}
+.ab-narrow{display:none}
+
+.ab-plot{position:relative}
+.ab-bars{position:relative;cursor:crosshair;touch-action:pan-y;border-radius:4px}
+.ab-chart .at{fill:var(--ink);opacity:.08}
+.ab-tip{position:absolute;bottom:calc(100% + 2px);z-index:3;padding:4px 10px;background:var(--surface);border:1px solid var(--field);border-radius:6px;box-shadow:var(--gshadow);font-size:12.5px;white-space:nowrap;pointer-events:none}
+.ab-axis{position:relative;height:18px;margin-top:4px;font-size:11.5px;color:var(--muted)}
+.ab-axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.ab-axis .first{left:0!important;transform:none}.ab-axis .last{left:auto!important;right:0;transform:none}
+
+/* The button of the news lies over the head of the table, so no row moves for it. */
+#ab-log{position:relative}
+.ab-fresh{position:sticky;top:56px;z-index:3;height:0;display:flex;justify-content:center}
+.ab-fresh .fresh{position:static;margin:2px 0 0;height:32px;box-shadow:var(--gshadow)}
+.ab-log td.name{overflow-wrap:anywhere;min-width:215px}
+#ab-panel .card>.scroll{border-radius:0 0 var(--r) var(--r)}#ab-panel #ab-log>.scroll{border-radius:var(--r)}
+#ab-panel table:has(td.ell) th~th{padding-left:0}
+.ab-log td.time,.ab-log td.srv{white-space:nowrap}
+#ab-panel .ab-clients td.wrap{overflow-wrap:break-word;min-width:0}
+#ab-panel .kv th{white-space:normal}#ab-panel .kv tr:last-child th{border-bottom:0}
+#ab-panel .stat .v{white-space:normal}
+.ab-more{min-height:32px}
+@media(min-width:861px){
+  /* Chromium loses the tabs of a dimmed scrolling row under the pointer; here they always fit. */
+  #adblock .subtabs{overflow:visible}
+}
+@media(min-width:1151px){
+  /* A long name may still make the table wider than its card: the button of the row stays in sight. */
+  :is(.ab-log,.ab-lists) td.do{position:sticky;right:0;background:var(--surface)}
+}
+@media(min-width:1151px) and (max-width:1280px){.ab-log :is(th,td){padding-inline:8px}.ab-log td.name{min-width:170px}}
+
+.ab-state{display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+button.link.warn{color:var(--warn)}
+.ab-lists :is(td.on,td.do){width:1%}.ab-lists td.src{overflow-wrap:anywhere}
+.ab-field{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--muted)}
+:is(#ab-add-error,#ab-rule-error,#ab-check-error):empty{display:none}
+#ab-add-error,#ab-rule-error,#ab-check-error{margin:8px 0 0;overflow-wrap:anywhere}
+[aria-invalid=true]{border-color:var(--bad)}
+#ab-rule,#ab-domain{flex:1}
+.ab-own{list-style:none;margin:12px 0 0;padding:0;max-height:320px;overflow:auto;border-top:1px solid var(--rule)}
+.ab-own li{display:flex;align-items:center;gap:10px;padding:5px 0;border-bottom:1px solid var(--rule)}.ab-own li:last-child{border-bottom:0}
+.ab-text{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+#ab-checked p{margin:10px 0 0;overflow-wrap:anywhere}
+#ab-clear-list{margin:0;padding-left:20px}
+
+/* From here down a row is two lines and not a line of a table: its button is always in sight. */
+@media(max-width:1150px){
+  #ab-log .scroll,.scroll:has(>.ab-lists){overflow:visible}
+  .ab-log thead,.ab-lists thead{display:none}
+  .ab-log,.ab-log tbody,.ab-lists,.ab-lists tbody{display:block}
+  .ab-log tr,.ab-lists tr{display:flex;flex-wrap:wrap;align-items:center;gap:2px 7px;padding:8px 14px;border-bottom:1px solid var(--rule)}
+  .ab-log tr:last-child,.ab-lists tr:last-child{border-bottom:0}
+  .ab-log td,.ab-lists td{padding:0;border:0;min-width:0!important}
+  .ab-log td.name{order:1;flex:1 1 calc(100% - 140px);font-weight:500}.ab-log tr:not(:has(td.do button)) td.name{flex-basis:100%}.ab-log td.name .tag{padding:0;border:0;background:none;font-size:11px}
+  .ab-log td.do{order:2}.ab-log td.do button{padding-inline:8px}.ab-log td.do:not(:has(button)){display:none}
+  .ab-log td:is(.time,.who,.why){font-size:12px}.ab-log td.time{order:3;color:var(--muted)}.ab-log td.who{order:4}.ab-log td.who .sub{display:inline;margin-left:4px}.ab-log td.res{order:5}.ab-log td.why{order:6}.ab-log td.srv{order:7;font-size:12px}
+  /* The second line always starts with the time, however short the button is. */
+  .ab-log tr:not(.none)::after{content:"";order:2;flex-basis:100%}
+  .ab-log tr.none td{width:100%}
+  .ab-lists tr{gap:4px 10px;padding:10px 14px}
+  .ab-lists td.on{width:auto;flex:none}
+  .ab-lists td.name{flex:1;font-weight:600}
+  .ab-lists td.num::after{content:" " attr(data-unit);color:var(--muted);font-size:12px}
+  .ab-lists td.src{flex:1 1 100%}.ab-lists :is(td.num,td.st){align-self:flex-start}.ab-lists td.st{flex:1 1 60%}
+  .ab-lists td.do{width:100%;text-align:left}
+}
+@media(max-width:860px){
+  .ab-wide{display:none}.ab-narrow{display:inline-flex}
+  .ab-narrow .menu-list{right:0;min-width:0}
+  .ab-fresh{top:4px}.ab-fresh .fresh{height:40px}
+  .ab-axis{font-size:11px}
+  #ab-panel button.link.ell{white-space:normal;overflow-wrap:anywhere}
+  #ab-domain{flex:1 1 100%}
+  #ab-panel .ab-clients :is(th,td){padding-right:8px}
+  .ab-log td.srv,.ab-log td.why code{display:none}
+}

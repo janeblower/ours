@@ -130,11 +130,28 @@ fn content_end(source: &str, node: &Node) -> usize {
         _ => None,
     };
     match last {
-        Some(last) if source[node.span.start..].starts_with(['[', '{']) => flow_end(source, last),
+        _ if is_flow(source, node) => flow_end(source, last.unwrap_or(node.span.start + 1)),
         Some(last) => last,
         // A block scalar's span takes the line breaks after it.
-        None => node.span.start + source[node.span.start..node.span.end].trim_end().len(),
+        None => {
+            let text = &source[node.span.start..node.span.end];
+            node.span.start + quoted(text).unwrap_or(text.trim_end().len())
+        }
     }
+}
+
+/// The length of the quoted scalar `text` starts with: its span takes a comment after it.
+fn quoted(text: &str) -> Option<usize> {
+    let quote = text.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let mut chars = text.char_indices().skip(1).peekable();
+    while let Some((at, c)) = chars.next() {
+        if c == '\\' && quote == '"' {
+            chars.next();
+        } else if c == quote && (quote == '"' || chars.next_if(|(_, c)| *c == quote).is_none()) {
+            return Some(at + 1);
+        }
+    }
+    None
 }
 
 /// Past the bracket that closes the flow collection whose last member ends at `from`.
@@ -245,8 +262,14 @@ fn indented(text: &str, column: usize) -> String {
 fn block_start(text: &str) -> bool {
     let first = text.lines().next().unwrap_or_default();
     first.starts_with("- ")
-        || ((first.contains(": ") || first.ends_with(':'))
-            && !first.starts_with(['{', '[', '"', '\'']))
+        || first == "-"
+        || match first.starts_with(['"', '\'']) {
+            // A key in quotes, or a string.
+            true => yaml::parse(first).is_ok_and(|node| matches!(node.value, Value::Object(_))),
+            false => {
+                (first.contains(": ") || first.ends_with(':')) && !first.starts_with(['{', '['])
+            }
+        }
 }
 
 /// The document with the node at `path` written as `text`.
@@ -265,7 +288,8 @@ pub fn replace(source: &str, path: &[Segment], text: &str) -> Result<String> {
                 .find(':')
                 .ok_or_else(|| Error::new("no `:` after the key"))?;
         let end = if matches!(node.value, Value::Null) {
-            line_end(source, colon)
+            let line = &source[colon..line_end(source, colon)];
+            colon + line.find(" #").unwrap_or(line.len())
         } else {
             content_end(source, node)
         };
@@ -277,8 +301,15 @@ pub fn replace(source: &str, path: &[Segment], text: &str) -> Result<String> {
         } else {
             format!(" {text}")
         };
+        // A comment after the old value stays on the key's line.
+        let comment = &source[end..line_end(source, end)];
+        let (comment, end) = match value.starts_with('\n') && comment.trim_start().starts_with('#')
+        {
+            true => (comment, end + comment.len()),
+            false => ("", end),
+        };
         return Ok(format!(
-            "{}:{}{}",
+            "{}:{comment}{}{}",
             &source[..colon],
             line_breaks(source, &value),
             &source[end..]
@@ -312,7 +343,16 @@ fn block_items<'a>(source: &str, located: &Located<'a>) -> Result<(&'a [Node], V
     if inline(source, located) || source[located.node.span.start..].starts_with('[') {
         return Err(Error::new("a list written inline is edited in the source"));
     }
-    Ok((items, dashes(source, located.node, items)))
+    let dashes = dashes(source, located.node, items);
+    if !source[line_start(source, dashes[0])..dashes[0]]
+        .trim()
+        .is_empty()
+    {
+        return Err(Error::new(
+            "a list that starts on the line of its `-` is edited in the source",
+        ));
+    }
+    Ok((items, dashes))
 }
 
 /// `count` items of the block list at `path` from `from` on, as a list.
@@ -351,6 +391,342 @@ pub fn remove_item(source: &str, path: &[Segment], index: usize) -> Result<Strin
         }
         _ => Ok(format!("{}{rest}", &source[..start])),
     }
+}
+
+/// Whether `node` is written in brackets rather than as a block.
+fn is_flow(source: &str, node: &Node) -> bool {
+    matches!(node.value, Value::Object(_) | Value::Array(_))
+        && source[node.span.start..].starts_with(['[', '{'])
+}
+
+fn is_empty(node: &Node) -> bool {
+    match &node.value {
+        Value::Null => true,
+        Value::Object(members) => members.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
+/// The document with every flow collection on the way to `path`, and the one there, written as a
+/// block; an empty one stays.
+fn unflowed(source: &str, path: &[Segment]) -> Result<String> {
+    let mut source = source.to_string();
+    for depth in 0..=path.len() {
+        let document = yaml::parse(&source)?;
+        let Ok(located) = locate(&document, &path[..depth]) else {
+            break;
+        };
+        let node = located.node;
+        if !is_flow(&source, node) || is_empty(node) {
+            continue;
+        }
+        let end = content_end(&source, node);
+        let written = &source[node.span.start..end];
+        if written.contains('\n') && written.contains('#') {
+            return Err(Error::at_span(
+                node.span,
+                "written in brackets with comments: edit it in the source",
+            ));
+        }
+        let mut text = block(&node.value);
+        if !inline(&source, &located) {
+            text.push_str(&source[end..line_end(&source, end)]);
+        }
+        source = replace(&source, &path[..depth], &text)?;
+    }
+    Ok(source)
+}
+
+/// `text`, a candidate for a string, reads back as `string` after a key and as an item.
+fn reads_as(text: &str, string: &str) -> bool {
+    let value = |source: String, path: &[Segment]| {
+        let document = yaml::parse(&source).ok()?;
+        let node = locate(&document, path).ok()?.node;
+        Some(matches!(&node.value, Value::String(text) if text == string))
+    };
+    value(format!("k: {text}\nl: 1\n"), &[Segment::key("k")]) == Some(true)
+        && value(format!("- {text}\n- 1\n"), &[Segment::Index(0)]) == Some(true)
+}
+
+/// `string` as a YAML scalar: plain when it reads back as the same string, quoted otherwise.
+fn scalar(string: &str) -> String {
+    let single = format!("'{}'", string.replace('\'', "''"));
+    [string.to_string(), single]
+        .into_iter()
+        .find(|text| !text.contains(['\n', '\r']) && reads_as(text, string))
+        .unwrap_or_else(|| {
+            let double = ours_json::to_string_pretty(&Value::String(string.to_string()));
+            double.trim_end().to_string()
+        })
+}
+
+/// `key` as it is written before its colon.
+fn key_text(key: &str) -> String {
+    let reads = yaml::parse(&format!("{key}: 1\n")).is_ok_and(
+        |document| matches!(&document.value, Value::Object(members) if members.len() == 1 && members[0].key == key),
+    );
+    match reads && !key.contains('\n') {
+        true => key.to_string(),
+        false => scalar(key),
+    }
+}
+
+/// `value` as YAML text: collections as blocks, null as nothing.
+pub fn block(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(number) => number.as_str().to_string(),
+        Value::String(text) => scalar(text),
+        Value::Array(items) if items.is_empty() => "[]".to_string(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| list_item(&block(&item.value)))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Object(members) if members.is_empty() => "{}".to_string(),
+        Value::Object(members) => members
+            .iter()
+            .map(|member| member_text(&member.key, &block(&member.value.value)))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+/// `value` as a member's YAML: on the line of its key, or indented below it.
+fn member_text(key: &str, value: &str) -> String {
+    let (key, value) = (key_text(key), value.trim_end());
+    if value.contains('\n') || block_start(value) {
+        format!("{key}:\n{}", indented(value, 2))
+    } else {
+        format!("{key}: {value}").trim_end().to_string()
+    }
+}
+
+/// `value` as an item of a list, its further lines brought under the first. One written with them
+/// already there does not read on its own.
+fn list_item(value: &str) -> String {
+    let value = value.trim_end();
+    match value.split_once('\n') {
+        Some((first, rest)) if yaml::parse(value).is_ok() => {
+            format!("- {first}\n{}", indented(rest, 2))
+        }
+        _ => format!("- {value}").trim_end().to_string(),
+    }
+}
+
+/// The document with the value at `path` written as `text`, the keys leading to it added when
+/// missing.
+pub fn set(source: &str, path: &[Segment], text: &str) -> Result<String> {
+    let Some((last, parent)) = path.split_last() else {
+        return Err(Error::new("the path names no value"));
+    };
+    let document = yaml::parse(source)?;
+    if let Ok(located) = locate(&document, path) {
+        let in_flow = (0..path.len()).any(|depth| {
+            locate(&document, &path[..depth]).is_ok_and(|above| is_flow(source, above.node))
+        });
+        // In brackets only a value after a key, with an end of its own, is replaced alone.
+        if in_flow
+            && (located.key.is_none()
+                || matches!(located.node.value, Value::Null)
+                || text.contains([',', '[', ']', '{', '}', '#', '\n'])
+                || block_start(text))
+        {
+            return replace(&unflowed(source, parent)?, path, text);
+        }
+        return replace(source, path, text);
+    }
+    let key = match last {
+        Segment::Key(key) => key,
+        Segment::Index(index) => {
+            return Err(Error::new(format!("no item {index} in the list")));
+        }
+    };
+    let member = member_text(key, text);
+    let Ok(located) = locate(&document, parent) else {
+        return set(source, parent, &member);
+    };
+    let node = located.node;
+    match &node.value {
+        Value::Null if parent.is_empty() => Ok(format!(
+            "{}{}\n",
+            match source.trim_end() {
+                "" => String::new(),
+                comments => format!("{comments}\n"),
+            },
+            line_breaks(source, &member)
+        )),
+        Value::Object(_) if parent.is_empty() && is_empty(node) => replace(source, parent, &member),
+        Value::Null | Value::Object(_) if is_empty(node) => set(source, parent, &member),
+        Value::Object(_) if is_flow(source, node) => set(&unflowed(source, parent)?, path, text),
+        Value::Object(members) => {
+            let first = members[0].key_span.start;
+            // At the end of the document, comments there included, or of the block.
+            let at = match parent.is_empty() {
+                true => source.trim_end().len(),
+                false => line_end(source, content_end(source, node)),
+            };
+            let added = indented(&format!("\n{member}"), first - line_start(source, first));
+            let newline = line_breaks(source, "\n");
+            let rest = match &source[at..] {
+                "" => &newline,
+                rest => rest,
+            };
+            Ok(format!(
+                "{}{}{rest}",
+                &source[..at],
+                line_breaks(source, &added)
+            ))
+        }
+        _ => Err(Error::at_span(
+            node.span,
+            format!("`{}` is one value: it has no keys", path_text(parent)),
+        )),
+    }
+}
+
+/// The document with a value written short, as the one of its `key`, written as a mapping with it:
+/// `oisd: https://…` for `oisd: {url: https://…}`.
+pub fn expand(source: &str, path: &[Segment], key: &str) -> Result<String> {
+    let document = yaml::parse(source)?;
+    match locate(&document, path) {
+        Ok(located) if !matches!(located.node.value, Value::Null | Value::Object(_)) => {
+            set(source, path, &member_text(key, &fragment(source, path)?))
+        }
+        _ => Ok(source.to_string()),
+    }
+}
+
+/// The document with `item` in the list at `path`, before its item `index` or at the end. What is
+/// written there without a list becomes its first item.
+pub fn insert(source: &str, path: &[Segment], index: Option<usize>, item: &str) -> Result<String> {
+    let source = &unflowed(source, path)?;
+    let document = yaml::parse(source)?;
+    let item = list_item(item);
+    let place = |count: usize| match index {
+        Some(index) if index > count => Err(Error::new(format!("no item {index} in the list"))),
+        index => Ok(index.unwrap_or(count)),
+    };
+    let Ok(located) = locate(&document, path) else {
+        place(0)?;
+        return set(source, path, &item);
+    };
+    match &located.node.value {
+        Value::Null | Value::Array(_) if is_empty(located.node) => {
+            place(0)?;
+            set(source, path, &item)
+        }
+        Value::Object(_) => Err(Error::at_span(located.node.span, "not a list")),
+        Value::Array(_) => {
+            let (items, dashes) = block_items(source, &located)?;
+            let index = place(items.len())?;
+            let column = dashes[0] - line_start(source, dashes[0]);
+            let text = line_breaks(source, &indented(&item, column));
+            if index < items.len() {
+                let at = with_comments_above(source, line_start(source, dashes[index]));
+                let newline = line_breaks(source, "\n");
+                return Ok(format!("{}{text}{newline}{}", &source[..at], &source[at..]));
+            }
+            let at = line_end(source, content_end(source, located.node));
+            let newline = line_breaks(source, "\n");
+            Ok(format!("{}{newline}{text}{}", &source[..at], &source[at..]))
+        }
+        _ => {
+            let mut items = vec![list_item(&fragment(source, path)?)];
+            items.insert(place(1)?, item);
+            set(source, path, &items.join("\n"))
+        }
+    }
+}
+
+/// The document without the key or the item at `path` and the comments right above it.
+pub fn remove(source: &str, path: &[Segment]) -> Result<String> {
+    let Some((last, parent)) = path.split_last() else {
+        return Err(Error::new("the path names no value"));
+    };
+    let source = &unflowed(source, parent)?;
+    let document = yaml::parse(source)?;
+    let above = locate(&document, parent)?;
+    match last {
+        Segment::Index(0)
+            if !matches!(
+                above.node.value,
+                Value::Null | Value::Object(_) | Value::Array(_)
+            ) =>
+        {
+            set(source, parent, "[]")
+        }
+        Segment::Index(index) => {
+            locate(&document, path)?;
+            remove_item(source, parent, *index)
+        }
+        Segment::Key(key) => {
+            locate(&document, path)?;
+            remove_member(source, &above, key)
+        }
+    }
+}
+
+fn remove_member(source: &str, above: &Located<'_>, key: &str) -> Result<String> {
+    let Value::Object(members) = &above.node.value else {
+        return Err(Error::new("not a mapping"));
+    };
+    let index = members
+        .iter()
+        .position(|member| member.key == key)
+        .ok_or_else(|| Error::new(format!("no `{key}` in the document")))?;
+    let member = &members[index];
+    let end = member.key_span.end.max(content_end(source, &member.value));
+    let line = line_start(source, member.key_span.start);
+    let start = with_comments_above(source, line);
+    let rest = &source[next_line(source, end)..];
+    // The first key of a list's item stands after its `-`, which stays.
+    let after_dash = !source[line..member.key_span.start].trim().is_empty();
+    if members.len() == 1 {
+        return match above.key {
+            Some(key) => {
+                let colon = source[key.end..]
+                    .find(':')
+                    .map(|colon| key.end + colon + 1)
+                    .ok_or_else(|| Error::new("no `:` after the key"))?;
+                Ok(format!(
+                    "{} {{}}{}{rest}",
+                    &source[..colon],
+                    &source[colon..start]
+                ))
+            }
+            None if after_dash => Ok(format!(
+                "{}{{}}{}",
+                &source[..member.key_span.start],
+                &source[line_end(source, end)..]
+            )),
+            None => Ok(format!("{}{rest}", &source[..start])),
+        };
+    }
+    if after_dash {
+        let next = with_comments_above(
+            source,
+            line_start(source, members[index + 1].key_span.start),
+        );
+        return Ok(format!(
+            "{}{}",
+            &source[..member.key_span.start],
+            source[next..].trim_start_matches(' ')
+        ));
+    }
+    Ok(format!("{}{rest}", &source[..start]))
+}
+
+/// Where the key or the item at `path` is written: its line and column, from 1.
+pub fn position(source: &str, path: &[Segment]) -> Result<(usize, usize)> {
+    let document = yaml::parse(source)?;
+    let located = locate(&document, path)?;
+    Ok(located
+        .key
+        .unwrap_or(located.node.span)
+        .line_column(source.as_bytes()))
 }
 
 /// The document with `count` items of the block list at `path` from `from` on replaced by the
@@ -814,5 +1190,236 @@ route:
             replace(&edited, &path(&["a"]), "- i\n- j").unwrap(),
             "a:\r\n- i\r\n- j\r\ne:\r\n  g: 1\r\n  h: 2\r\nf: 1\r\n"
         );
+    }
+
+    #[test]
+    fn a_value_is_set_with_the_rest_kept() {
+        let source = "# mine\nadblock:\n  lists:\n    oisd: https://big.example # large\n    own:\n      # where it is\n      url: ${LIST_URL}\n      update_interval: 12h # often\n  rules: []\n# end\n";
+        let own = path(&["adblock", "lists", "own", "enabled"]);
+        let off = set(source, &own, "false").unwrap();
+        assert_eq!(
+            off,
+            source.replace("# often\n", "# often\n      enabled: false\n")
+        );
+        assert_eq!(
+            set(&off, &own, "true").unwrap(),
+            off.replace("enabled: false", "enabled: true")
+        );
+        // A key of a list written as one value: refused, or that value named first.
+        let oisd = path(&["adblock", "lists", "oisd"]);
+        let enabled = path(&["adblock", "lists", "oisd", "enabled"]);
+        let error = set(source, &enabled, "false").unwrap_err();
+        assert!(error.message.contains("is one value"), "{error}");
+        let expanded = expand(source, &oisd, "url").unwrap();
+        assert_eq!(
+            set(&expanded, &enabled, "false").unwrap(),
+            source.replace(
+                "oisd: https://big.example # large\n",
+                "oisd: # large\n      url: https://big.example\n      enabled: false\n"
+            )
+        );
+        assert_eq!(expand(&expanded, &oisd, "url").unwrap(), expanded);
+        for (source, expected) in [
+            ("", "a:\n  b: 1\n"),
+            ("# only\n", "# only\na:\n  b: 1\n"),
+            ("{}\n", "a:\n  b: 1\n"),
+            ("a: {}\n", "a:\n  b: 1\n"),
+            ("a:\nc: 2\n", "a:\n  b: 1\nc: 2\n"),
+            (
+                "a: {c: 2, d: [x, 'y z']}\n",
+                "a:\n  c: 2\n  d:\n    - x\n    - y z\n  b: 1\n",
+            ),
+            ("a: {b: 2, c: 3}\n", "a: {b: 1, c: 3}\n"),
+            ("a:\r\n  c: 2\r\n", "a:\r\n  c: 2\r\n  b: 1\r\n"),
+            ("a:\n  c:", "a:\n  c:\n  b: 1\n"),
+        ] {
+            assert_eq!(
+                set(source, &path(&["a", "b"]), "1").unwrap(),
+                expected,
+                "{source:?}"
+            );
+        }
+        assert!(set("a:\n  - b\n", &path(&["a", "4"]), "c").is_err());
+    }
+
+    #[test]
+    fn an_edit_keeps_what_stands_next_to_the_value() {
+        for (source, segments, text, expected) in [
+            ("a: [1,\n  2]\n", &["a", "0"][..], "5", "a:\n  - 5\n  - 2\n"),
+            (
+                "a: {b: null, c: 3}\n",
+                &["a", "b"],
+                "1",
+                "a:\n  b: 1\n  c: 3\n",
+            ),
+            ("a: 'x' # why\n", &["a"], "y", "a: y # why\n"),
+            ("a: \"x\\\"#\" # why\n", &["a"], "y", "a: y # why\n"),
+            ("a: # why\n", &["a"], "y", "a: y # why\n"),
+            ("a: # why\n", &["a", "b"], "1", "a: # why\n  b: 1\n"),
+            ("a: {} # why\n", &["a", "b"], "1", "a: # why\n  b: 1\n"),
+            ("a: {}\n", &["a", "b: c"], "1", "a:\n  'b: c': 1\n"),
+            ("a: 'b: c'\n", &["a"], "'d: e'", "a: 'd: e'\n"),
+            ("a: 1\r\nb: 2", &["c"], "3", "a: 1\r\nb: 2\r\nc: 3\r\n"),
+        ] {
+            assert_eq!(
+                set(source, &path(segments), text).unwrap(),
+                expected,
+                "{source:?}"
+            );
+        }
+        assert_eq!(
+            insert("a: [] # why\n", &path(&["a"]), None, "b").unwrap(),
+            "a: # why\n  - b\n"
+        );
+        assert_eq!(
+            expand("a: 'x' # why\n", &path(&["a"]), "url").unwrap(),
+            "a: # why\n  url: 'x'\n"
+        );
+        for edited in [
+            insert("a:\n  - - b\n    - c\n", &path(&["a", "0"]), Some(0), "d"),
+            remove("a:\n  - - b\n    - c\n", &path(&["a", "0", "0"])),
+        ] {
+            let error = edited.unwrap_err();
+            assert!(error.message.contains("the line of its `-`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_item_is_put_where_it_is_asked() {
+        let rules = path(&["adblock", "rules"]);
+        for (rules_written, index, expected) in [
+            ("[\"||a^\"]", None, "\n    - '||a^'\n    - '||c^'"),
+            (
+                "['||a^', b]",
+                Some(0),
+                "\n    - '||c^'\n    - '||a^'\n    - b",
+            ),
+            ("'||a^'", None, "\n    - '||a^'\n    - '||c^'"),
+            ("[]", None, "\n    - '||c^'"),
+            ("", Some(0), "\n    - '||c^'"),
+            (
+                "\n    # ads\n    - '||a^'\n    # mine\n    - '||b^' # b",
+                None,
+                "\n    # ads\n    - '||a^'\n    # mine\n    - '||b^' # b\n    - '||c^'",
+            ),
+            (
+                "\n    # ads\n    - '||a^'\n    # mine\n    - '||b^'",
+                Some(1),
+                "\n    # ads\n    - '||a^'\n    - '||c^'\n    # mine\n    - '||b^'",
+            ),
+        ] {
+            let document = |rules: &str| {
+                format!(
+                    "adblock:\n  rules:{}{rules}\n  enabled: true\n",
+                    match rules.starts_with(['\n', '#']) || rules.is_empty() {
+                        true => "",
+                        false => " ",
+                    }
+                )
+            };
+            assert_eq!(
+                insert(&document(rules_written), &rules, index, "'||c^'").unwrap(),
+                document(expected),
+                "{rules_written:?} {index:?}"
+            );
+        }
+        assert_eq!(
+            insert("route: {}\n", &rules, None, "'||c^'").unwrap(),
+            "route: {}\nadblock:\n  rules:\n    - '||c^'\n"
+        );
+        assert!(insert("adblock:\n  rules: [a]\n", &rules, Some(2), "b").is_err());
+        assert!(insert("adblock:\n  rules:\n    a: 1\n", &rules, None, "b").is_err());
+        assert!(insert("adblock:\n  rules: [a, # why\n    b]\n", &rules, None, "c").is_err());
+        // Several lines, brought under the dash already or not.
+        for item in [
+            "match:\n  port: 1\nto: block",
+            "match:\n    port: 1\n  to: block",
+        ] {
+            let edited = insert(SOURCE, &path(&["route", "rules"]), Some(0), item).unwrap();
+            assert!(
+                edited.contains("  rules:\n    - match:\n        port: 1\n      to: block\n    # first\n    - match:"),
+                "{edited}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_or_an_item_is_removed_with_its_comment() {
+        let source = "a:\n  # one\n  b: 1 # first\n  # two\n  c:\n    - d: 1\n      # of e\n      e: 2\n    - 'x'\nf: [1, 2]\ng: h\n";
+        for (segments, expected) in [
+            (
+                &["a", "b"][..],
+                source.replace("  # one\n  b: 1 # first\n", ""),
+            ),
+            (
+                &["a", "c", "0", "d"],
+                source.replace("d: 1\n      # of e", "# of e"),
+            ),
+            (
+                &["a", "c", "0", "e"],
+                source.replace("      # of e\n      e: 2\n", ""),
+            ),
+            (&["a", "c", "1"], source.replace("    - 'x'\n", "")),
+            (&["f", "0"], source.replace("f: [1, 2]", "f:\n  - 2")),
+            (&["g", "0"], source.replace("g: h", "g: []")),
+            (&["g"], source.replace("g: h\n", "")),
+        ] {
+            assert_eq!(
+                remove(source, &path(segments)).unwrap(),
+                expected,
+                "{segments:?}"
+            );
+        }
+        let removed = |source: &str, segments: &[&str]| remove(source, &path(segments)).unwrap();
+        assert_eq!(
+            removed("a: # why\n  b: 1\nc: 2\n", &["a", "b"]),
+            "a: {} # why\nc: 2\n"
+        );
+        assert_eq!(removed("a:\n  - 1\nc: 2\n", &["a", "0"]), "a: []\nc: 2\n");
+        assert_eq!(
+            removed("a:\n  - b: 1\n  - c\n", &["a", "0", "b"]),
+            "a:\n  - {}\n  - c\n"
+        );
+        for missing in [&["z"][..], &["a", "z"], &["a", "c", "7"], &["g", "1"], &[]] {
+            assert!(remove(source, &path(missing)).is_err(), "{missing:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_is_written_to_read_back_the_same() {
+        let value = ours_json::parse(
+            br##"{"plain": "https://example.org/a?b=c", "variable": "${NAME}", "number": 12, "digits": "12", "word": "true", "empty": "", "none": null, "rule": "||x^$third-party", "hash": "a #b", "pair": "a: b", "dash": "- a", "quote": "it's", "lines": "a\nb\n", "space": " a", "true": false, "a: b": {}, "list": ["x", ["y", "z"], {"k": 1, "l": []}, null], "bell": "\u0007"}"##,
+        )
+        .unwrap()
+        .value;
+        let text = block(&value);
+        let bare = |node: &Value| ours_json::to_string_pretty(node);
+        assert_eq!(
+            bare(&yaml::parse(&text).unwrap().value),
+            bare(&value),
+            "{text}"
+        );
+        assert!(
+            text.starts_with("plain: https://example.org/a?b=c\nvariable: ${NAME}\nnumber: 12\ndigits: '12'\nword: 'true'\nempty: ''\nnone:\nrule: '||x^$third-party'\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_path_is_found_in_the_text() {
+        let source = "# top\n\nadblock:\n  lists:\n    # the big one\n    a.b: https://x\n  rules:\n    - '||a^'\n    # second\n    - '||b^'\n";
+        for (segments, expected) in [
+            (&["adblock"][..], (3, 1)),
+            (&["adblock", "lists", "a.b"], (6, 5)),
+            (&["adblock", "rules", "1"], (10, 7)),
+        ] {
+            assert_eq!(
+                position(source, &path(segments)).unwrap(),
+                expected,
+                "{segments:?}"
+            );
+        }
+        assert!(position(source, &path(&["adblock", "lists", "a"])).is_err());
+        assert!(position("a: [", &path(&["a"])).unwrap_err().span.is_some());
     }
 }

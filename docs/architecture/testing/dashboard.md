@@ -14,7 +14,8 @@ the HTTP contracts, `.mjs` — a real browser through the Chrome DevTools Protoc
   rules; editing an object without changing the rest of the YAML and the active configuration; preview,
   apply, rollback; a revision conflict; a selector and closing a connection; saving and an external
   reload; the event history; UDP observation; group probes with real HTTP checks; the API version
-  and `404` on a path without a version; responses matching the schema `docs/usage/admin-api.json`; that
+  and `404` on a path without a version; every answer of every
+  request against the schema `docs/usage/admin-api.json`, a field it does not describe included; that
   a long probe does not delay other requests.
 - `test_demo.py` — the demo data are checked against the real routing engine (the `explain` CLI),
   for `example.yaml` and `diagram.yaml`.
@@ -74,7 +75,7 @@ as above. One scenario can also be run by hand:
 | `direction-drag.mjs` | `demo.py` with `example.yaml` | the direction of the graph, all edges, dragging the background |
 | `diagram.mjs` | `demo.py --config tests/dashboard/diagram.yaml` | rules in their order, DNS hijack, fakeip, finals |
 | `browser.mjs` | a live `run -c <test_admin config> --dashboard` | the editor, a draft, preview → apply, connections and their trace, mobile width |
-| `basic-auth.mjs` | a live `run` with `admin.users` (`ADMIN_USER`/`ADMIN_PASSWORD`, by default `admin`/`secret`) | Basic authentication instead of a token |
+| `basic-auth.mjs` | a live `run` with `admin.users` (`ADMIN_USER`/`ADMIN_PASSWORD`, by default `admin`/`secret`) | the sign-in form and a session instead of a token |
 | `graph-theme.mjs` | a live `run … --dashboard` | the block grid, group placement, a selector choice, panning |
 | `diagram-edit.mjs` | a live `run … --dashboard` | editing rules and DNS servers as a draft, apply, rollback |
 | `connections.mjs` | a live `run … --dashboard` with a long destination or outbound tag | the connections table at 1280 and 390 px and with ~4350 connections |
@@ -85,8 +86,22 @@ as above. One scenario can also be run by hand:
 | `graph-zoom.mjs` | a live `run … --dashboard` (a large config only as a draft) | fitting and zooming a large graph |
 | `graph-groups.mjs` | a live `run … --dashboard` (applies groups of eight members: `manual`, `delay` with `pick: 3` and `pick: 7`, probes — to the scenario's local HTTP server) | collapsed and expanded groups, the saved zoom and position |
 | `config-errors.mjs` | a live `run … --dashboard` | an error with a position leads to its line in the editor |
-| `keyboard.mjs` | a live `run … --dashboard` with a connection open | Esc on the connection panel and the legend, the state of the link on a phone, signing out, `window.ours` only for the checks |
+| `keyboard.mjs` | a live `run … --dashboard` with a connection open | Esc on the connection panel and the legend, the filter menu by real keys while the list is polled, the state of the link on a phone, signing out, `window.ours` only for the checks |
 | `tabs.mjs` | a live `run … --dashboard`, `FREE_PORT` for a vless inbound | the Clients tab with a vless inbound's links, the Adblock tab a rule list brings, rollback |
+| `trial.mjs` | a live `run … --dashboard`, `CONFIG_FILE`, `PASSWORD_HASH` of `secret` | applying on trial, saving with a copy, a file changed by another hand, adding by forms, a changed sign-in |
+| `people.mjs` | a live `run … --dashboard` with the endpoint `wg` and the vless inbound `links`, `CONFIG_FILE` | a client added, shown with its QR code, refused under a taken name, removed; the file |
+| `adblock.mjs` | a live `run … --dashboard` with `dns.listen` and `adblock`, two names asked for | the buttons that change the configuration, against the YAML; rollback |
+| `overview.mjs` | a live `run … --dashboard` with a subscription in `SUBSCRIPTION_FILE`, a group with a probe, a connection open | updating the subscription, choosing a member, a probe, closing the connection |
+| `english.mjs` | a live `run … --dashboard` with every section filled | no Russian left in English and no sideways scrolling at 390 px |
+
+`units.mjs` needs no browser: it checks the parts of the page that are plain functions, and that
+every text of `app/ui/web/src` has a translation. `test_browser.py` runs it in both languages.
+
+`people.mjs` needs a TUN, so its test runs in a network namespace of its own (`unshare`). Where that
+is not possible it is skipped; with `OURS_EXPECT=userns-tun`, as in CI, it fails instead.
+
+A new scenario opens the page with `openPage()` of `page.mjs`: its steps wait for what they are to
+see, so no fixed pauses are needed.
 
 - The dashboard asks for confirmation when leaving a page with a changed draft. A scenario
   that leaves the draft changed after keyboard or mouse input through CDP will delay the

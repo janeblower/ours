@@ -181,6 +181,8 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - if: env.DASHBOARD == 'true'
         run: python3 tests/run.py -- python3 tests/dashboard/test_browser.py
+        env:
+          OURS_EXPECT: userns-tun
       - name: Keep the logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

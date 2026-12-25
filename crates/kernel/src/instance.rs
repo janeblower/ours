@@ -376,6 +376,13 @@ impl Instance {
             for close in closing {
                 close.await;
             }
+            // What the fresh ones opened themselves is nobody's now; what was handed over is
+            // still the running ones'.
+            for started in &fresh {
+                if replaced_by(&replaced, started).is_none() {
+                    runtime.handover().release(&started.id);
+                }
+            }
             if let Err((restore, closing)) =
                 start_replacing(&closed, &[], &self.dispatcher, runtime)
             {

@@ -105,7 +105,8 @@ capabilities проверяющего процесса и предупрежда
 проб он не видит. Различие конфигураций не ошибка — код выхода 0.
 
 `--fetch` ходит в сеть: `remote` — через `via` подписки, `file` — читается с диска. Имена
-печатаются такими, какими их отдал провайдер, до `rename` и фильтров. Если хоть одна подписка не
+печатаются до `rename` и фильтров, без знаков, которые переставили бы текст или управляли бы
+терминалом. Если хоть одна подписка не
 загрузилась, код выхода 1.
 
 ## `explain`
@@ -150,6 +151,9 @@ ours explain -c config.yaml --dns example.com --type AAAA
 
 `explain` загружает rule-set'ы, как при запуске: remote берутся из кэша или `initial_path`, иначе
 скачиваются.
+
+`explain`, `check --fetch` и `tools` можно запускать рядом с `ours` с той же конфигурацией: они
+читают каталог его [`cache`](config/cache.md) без блокировки, ничего в нём не создают и не пишут.
 
 ## `schema`
 
@@ -287,8 +291,9 @@ ours clean -c config.yaml
 
 ```sh
 ours client list -c config.yaml
-ours client add wg --name phone [--format wg|awg|qr|sing-box|xray|json] -c config.yaml > phone.conf
-ours client remove wg phone -c config.yaml
+ours client add wg --name phone [--host vpn.example.com] [--format wg|awg|qr|sing-box|xray|json] -c config.yaml > phone.conf
+ours client add vless-in --name alice [--host vpn.example.com] [--format links|subscription|qr|json] -c config.yaml
+ours client remove wg phone -c config.yaml                 # или inbound и его пользователь
 ours client export wg phone [--format ...]                  # без приватного ключа
 ours client export vless-in [alice] [--host vpn.example.com] [--format links|subscription|qr|json]
 ours client export --format subscription [--host ...]       # все inbound'ы со ссылками
@@ -296,22 +301,30 @@ ours client export --format subscription [--host ...]       # все inbound'ы 
 
 Работает с файлами, а не с запущенным процессом: `add` и `remove` пишут пира туда, где endpoint
 хранит пиров, — в его [`config_file`](protocols/wireguard.md#config_file) (секция `[Peer]` в
-конце файла) или в `peers` этого YAML (`-c`, один файл; через временный файл и `rename`).
+конце файла) или в `peers` этого YAML (`-c`, один файл; через временный файл и `rename`);
+пользователь inbound'а попадает в его `users`.
 Запущенный `ours` применяет изменение по `SIGHUP` (или сам, при `--watch` и пирах в YAML).
 То же из дашборда (раздел «Клиенты») применяется сразу.
 
-- `add` создаёт ключи (как `wg genkey`) и PSK, берёт следующий свободный адрес из каждой
+- `add` с endpoint'ом создаёт ключи (как `wg genkey`) и PSK, берёт следующий свободный адрес из каждой
   подсети `address` endpoint'а (`/32` и `/128`) и печатает конфигурацию клиента. Приватный ключ
   клиента печатается только здесь и нигде не сохраняется. Формат по умолчанию — `wg`, или `awg`,
   если endpoint использует AmneziaWG; `wg`, `sing-box` и `xray` недоступны для AmneziaWG и для
   `ciphers` без `chacha20-poly1305`. `qr` — SVG конфигурации для приложения WireGuard/AmneziaVPN.
   `sing-box` — элемент `endpoints` (1.11+), `xray` — элемент `outbounds`. `RandomTrailers` и
   `DisableCookies` сервера в `awg` попадают только комментарием: `awg setconf` таких ключей не знает.
-- Адрес сервера для клиента — [`public_endpoint`](protocols/wireguard.md#public_endpoint)
+- `add` с inbound'ом `vless`, `hysteria2` или `tuic` создаёт пользователя и печатает ссылку: UUID,
+  пароль или и то и другое; для `vless` ещё `flow: xtls-rprx-vision`, если он есть у первого
+  пользователя или inbound — REALITY без `transport`. `--name` обязателен.
+- Имя — до 64 знаков, без управляющих. `list` помечает клиентов, выключенных `enabled: false`.
+- `export` пира пишет `<PRIVATE_KEY>` вместо ключа и не даёт `qr`.
+- Адрес сервера для клиента — `--host` (домен или IP без порта), иначе
+  [`public_endpoint`](protocols/wireguard.md#public_endpoint)
   endpoint'а; `auto` берёт адрес WAN и предупреждает, если он частный или CGNAT.
 - Ссылки — для пользователей inbound'ов `vless` (TCP, WebSocket, HTTPUpgrade, gRPC, HTTP,
   XHTTP; TLS и REALITY), `hysteria2`, `tuic`, в формате, который читают v2rayN, NekoBox, Hiddify и
-  импорт ссылок Xray/sing-box-клиентов; `subscription` — они же построчно в base64. Хост —
+  импорт ссылок Xray/sing-box-клиентов; `subscription` — они же построчно в base64. У inbound'а с VLESS
+  Encryption ссылки нет: в запросе по всем inbound'ам он пропускается с предупреждением. Хост —
   `--host`, иначе имя сертификата (`tls.sni`, кроме REALITY), иначе адрес WAN.
 - `config_file`, который нельзя записать, — `add` и `remove` завершаются ошибкой
   `not writable … adding and removing clients is disabled`.

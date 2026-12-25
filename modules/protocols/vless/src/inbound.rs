@@ -65,6 +65,7 @@ fn users_of(options: &VLESSInboundOptions, access: &InboundAccess, what: &str) -
         .users
         .iter()
         .enumerate()
+        .filter(|(_, user)| user.enabled != Some(false))
         .map(|(index, user)| {
             let named = !user.name.is_empty();
             let label = if named {

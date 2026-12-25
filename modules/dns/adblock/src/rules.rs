@@ -52,6 +52,28 @@ pub struct Warning {
     pub text: String,
 }
 
+impl Warning {
+    /// What is wrong as a code, and the modifier it is about. Told from the text, which is all
+    /// a compiled list on disk keeps of a warning.
+    pub fn problem(&self) -> (&'static str, Option<&str>) {
+        if let Some(rest) = self.text.strip_prefix("modifier ") {
+            (
+                "modifier",
+                Some(rest.strip_suffix(NOT_FOR_DNS).unwrap_or(rest)),
+            )
+        } else if self.text.starts_with('$') {
+            ("value", self.text.split([':', ' ']).next())
+        } else if self.text.starts_with("bad regular expression") {
+            ("regex", None)
+        } else {
+            ("syntax", None)
+        }
+    }
+}
+
+/// How the warning of an unknown modifier ends, after its name.
+const NOT_FOR_DNS: &str = " is not for DNS, rule skipped";
+
 /// A list read: trie keys, the other rules, what `$badfilter` disables, and what was skipped.
 #[derive(Default)]
 pub struct Parsed {
@@ -281,6 +303,127 @@ pub fn is_domain(text: &str) -> bool {
         })
 }
 
+/// `text` in lower case, its labels beyond ASCII in punycode, as DNS asks for them.
+fn ascii(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let mut out = String::with_capacity(text.len());
+    for piece in text.to_lowercase().split_inclusive(['.', '*', '^', '|']) {
+        let (label, end) = piece.split_at(piece.trim_end_matches(['.', '*', '^', '|']).len());
+        // A label is 63 bytes at most; encoding takes the square of its length. Text that is no
+        // label stays as it is written, for the warning about it.
+        let foreign =
+            |c: char| c.is_whitespace() || c.is_ascii_punctuation() && !matches!(c, '-' | '_');
+        if label.is_ascii() || label.contains(foreign) || label.chars().count() > 63 {
+            out.push_str(label);
+        } else {
+            out.push_str("xn--");
+            punycode(label, &mut out);
+        }
+        out.push_str(end);
+    }
+    out
+}
+
+/// Appends `label` encoded as RFC 3492, section 6.3 has it.
+fn punycode(label: &str, out: &mut String) {
+    const BASE: u32 = 36;
+    const TMIN: u32 = 1;
+    const TMAX: u32 = 26;
+    let digit = |value: u32| char::from(b"abcdefghijklmnopqrstuvwxyz0123456789"[value as usize]);
+    let codes = || label.chars().map(u32::from);
+    out.extend(label.chars().filter(char::is_ascii));
+    let basic = codes().filter(|code| *code < 128).count() as u32;
+    if basic > 0 {
+        out.push('-');
+    }
+    let (mut handled, mut n, mut delta, mut bias) = (basic, 128, 0, 72);
+    while let Some(next) = codes().filter(|code| *code >= n).min() {
+        delta += (next - n) * (handled + 1);
+        n = next;
+        for code in codes() {
+            if code < n {
+                delta += 1;
+            }
+            if code != n {
+                continue;
+            }
+            let (mut q, mut k) = (delta, BASE);
+            loop {
+                let t = k.saturating_sub(bias).clamp(TMIN, TMAX);
+                if q < t {
+                    break;
+                }
+                out.push(digit(t + (q - t) % (BASE - t)));
+                q = (q - t) / (BASE - t);
+                k += BASE;
+            }
+            out.push(digit(q));
+            delta /= if handled == basic { 700 } else { 2 };
+            delta += delta / (handled + 1);
+            k = 0;
+            while delta > (BASE - TMIN) * TMAX / 2 {
+                delta /= BASE - TMIN;
+                k += BASE;
+            }
+            bias = k + (BASE - TMIN + 1) * delta / (delta + 38);
+            delta = 0;
+            handled += 1;
+        }
+        delta += 1;
+        n += 1;
+    }
+}
+
+/// The name rules are matched with: `text` itself, or the host of a URL; an address stays one.
+pub fn host(text: &str) -> Option<String> {
+    let text = text.trim();
+    let rest = match text.split_once("://") {
+        Some((scheme, rest)) if !scheme.contains(['/', '?', '#']) => rest,
+        _ => text,
+    };
+    let rest = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    let address = |text: &str| text.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+    let rest = match rest.rsplit_once(':') {
+        Some((host, port))
+            if address(rest).is_none() && port.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            host
+        }
+        _ => rest,
+    };
+    if let Some(address) = address(rest) {
+        return Some(address.to_string());
+    }
+    let name = ascii(rest.trim_end_matches('.'));
+    is_domain(&name).then_some(name)
+}
+
+/// What is wrong with `text` as a rule of the section, and whether it is none at all, such as
+/// a comment.
+pub fn examine(text: &str) -> (Option<Warning>, bool) {
+    let refused = |text: &str| Warning {
+        line: 1,
+        text: text.into(),
+    };
+    if text.trim().contains(['\n', '\r']) {
+        return (Some(refused("a rule is one line")), false);
+    }
+    let mut parsed = Parsed::default();
+    parsed.line(1, text, false);
+    let warning = match parsed.warnings.pop() {
+        None if parsed.skipped > 0 => Some(refused("a cosmetic rule is not for DNS")),
+        warning => warning,
+    };
+    let comment = warning.is_none()
+        && parsed.keys.is_empty()
+        && parsed.complex.is_empty()
+        && parsed.badfilter.is_empty();
+    (warning, comment)
+}
+
 /// Reads a list, whichever format it is in. The keys of a text list take the place of its text.
 pub fn parse(mut content: Vec<u8>, allow_list: bool) -> Parsed {
     let mut parsed = Parsed::default();
@@ -400,7 +543,7 @@ impl Parsed {
         let address: IpAddr = words.next()?.parse().ok()?;
         let block = address.is_unspecified() || address.is_loopback();
         for name in words {
-            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            let name = ascii(name.trim_end_matches('.'));
             if HOSTS_IGNORED.contains(&name.as_str()) {
                 continue;
             }
@@ -457,6 +600,9 @@ impl Parsed {
                     badfilter = true;
                     continue;
                 }
+                ("client" | "dnstype", None | Some("")) => {
+                    return Err(format!("${name} needs a value"));
+                }
                 ("client", Some(value)) => clients = client_refs(value)?,
                 ("dnstype", Some(value)) => types = Some(dns_types(value)?),
                 ("dnsrewrite", value) => {
@@ -467,14 +613,14 @@ impl Parsed {
                         _ => return Err("$dnsrewrite needs a value".into()),
                     };
                 }
-                (name, _) => return Err(format!("modifier ${name} is not for DNS, rule skipped")),
+                (name, _) => return Err(format!("modifier ${name}{NOT_FOR_DNS}")),
             }
             kept.push(modifier);
         }
         let pattern = if pattern.starts_with('/') {
             pattern.to_string()
         } else {
-            pattern.to_ascii_lowercase()
+            ascii(pattern)
         };
         let simple = simple(&pattern);
         let plain = clients.is_empty() && types.is_none() && !has_rewrite;
@@ -632,7 +778,7 @@ fn complex(pattern: &str) -> Result<Pattern, String> {
         Some(rest) => (true, rest),
         None => (false, rest),
     };
-    if rest.contains(['^', '|', '/', ':', '?', '&', '=']) {
+    if rest.contains(|c: char| c.is_whitespace() || "^|/:?&=".contains(c)) {
         return Err(format!("`{pattern}` is not a host name pattern"));
     }
     let parts = rest.split('*').map(Box::from).collect();
@@ -783,6 +929,89 @@ mod tests {
             split_list("client='a, b'|c,important"),
             ["client='a, b'|c", "important"]
         );
+    }
+
+    #[test]
+    fn a_warning_tells_its_problem() {
+        let problem = |line: &str| {
+            let (warning, comment) = examine(line);
+            warning.map_or_else(
+                || if comment { "comment" } else { "" }.to_string(),
+                |warning| {
+                    let (problem, what) = warning.problem();
+                    format!("{problem} {}", what.unwrap_or("-"))
+                },
+            )
+        };
+        for (line, want) in [
+            ("||ads.example^", ""),
+            ("@@||ok.example^$important", ""),
+            ("0.0.0.0 ads.example", ""),
+            ("||ads.example^$badfilter", ""),
+            ("/^ad[0-9]+/", ""),
+            ("! note", "comment"),
+            ("", "comment"),
+            ("||ads.example^$popup", "modifier $popup"),
+            ("||ads.example^$third-party=x", "modifier $third-party"),
+            ("||ads.example^$client", "value $client"),
+            ("||ads.example^$client=", "value $client"),
+            ("||ads.example^$dnstype=BOGUS", "value $dnstype"),
+            ("||ads.example^$dnsrewrite", "value $dnsrewrite"),
+            ("/(open/", "regex -"),
+            ("https://ads.example/x", "syntax -"),
+            ("not a rule", "syntax -"),
+            ("example.org##.banner", "syntax -"),
+            ("||a.example^\n||b.example^", "syntax -"),
+        ] {
+            assert_eq!(problem(line), want, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_taken_from_what_people_paste() {
+        for (text, want) in [
+            (" Ads.Example. ", Some("ads.example")),
+            ("https://u:p@ads.example:8443/x?y#z", Some("ads.example")),
+            ("ads.example/x", Some("ads.example")),
+            ("ads.example/?to=https://ok.example/", Some("ads.example")),
+            ("пример.рф", Some("xn--e1afmkfd.xn--p1ai")),
+            ("http://Bücher.example/", Some("xn--bcher-kva.example")),
+            ("例え.テスト", Some("xn--r8jz45g.xn--zckzah")),
+            ("192.0.2.1:80", Some("192.0.2.1")),
+            ("2001:DB8::1", Some("2001:db8::1")),
+            ("http://[2001:db8::1]:80/", Some("2001:db8::1")),
+            ("", None),
+            ("http://", None),
+            ("two words", None),
+            ("a..example", None),
+        ] {
+            assert_eq!(host(text).as_deref(), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn rules_beyond_ascii_match_the_name_dns_asks_for() {
+        let parsed = parse("||пример.рф^\n0.0.0.0 Реклама.рф\n".into(), false);
+        let mut keys: Vec<Vec<u8>> = parsed
+            .split_keys()
+            .map(|key| key[..key.len() - 1].iter().rev().copied().collect())
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [&b"xn--80aanufhx.xn--p1ai"[..], b"xn--e1afmkfd.xn--p1ai"]
+        );
+    }
+
+    #[test]
+    fn a_warning_shows_text_beyond_ascii_as_written() {
+        for line in ["реклама на сайте", "http://пример.рф/x"] {
+            let (warning, _) = examine(line);
+            assert_eq!(
+                warning.unwrap().text,
+                format!("`{line}` is not a host name pattern")
+            );
+        }
     }
 
     #[test]

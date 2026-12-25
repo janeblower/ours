@@ -175,6 +175,15 @@ fn parse_args() -> Result<Args, String> {
                 .insert(long.trim_start_matches('-').to_string(), value.to_string());
         }
     }
+    if let Some(dashboard) = &parsed.dashboard
+        && !dashboard
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|address| address.ip().is_loopback())
+    {
+        return Err(format!(
+            "--dashboard: `{dashboard}` is not a loopback address and port; for example --dashboard 127.0.0.1:9090"
+        ));
+    }
     // The configuration, written the way most commands take a file.
     if ["run", "check", "explain", "format", "clean"].contains(&command.as_str()) {
         match parsed.positional.as_slice() {
@@ -442,9 +451,7 @@ fn run() -> Result<(), String> {
                 }
                 auto_nft::check(&options)?;
                 let log = options.sections.get("log").cloned().unwrap_or_default();
-                log::level(&log)
-                    .and_then(|_| log::check_output(&log))
-                    .map_err(|error| loaded.placed(error))?;
+                log::check(&log).map_err(|error| loaded.placed(error))?;
                 let layout = layout(&args, &options)?;
                 for warning in layout.warnings() {
                     eprintln!("WARN {warning}");
@@ -589,7 +596,7 @@ fn run_instance(args: &Args, options: &Config, loaded: &Loaded) -> Result<(), St
                         // Never resolves without `--watch`. A file the dashboard saved already runs:
                         // reading it again would only move the revision.
                         Some(()) = received(&mut changed) => {
-                            if dashboard.as_ref().is_some_and(|state| state.on_disk(&running)) {
+                            if dashboard.as_mut().is_some_and(|state| state.on_disk(&running)) {
                                 continue;
                             }
                             match stoppable(reload(args, &mut instance, &runtime, &logger, &capture, &mut running, &mut dashboard), &mut interrupt, &mut terminate).await {
@@ -600,11 +607,26 @@ fn run_instance(args: &Args, options: &Config, loaded: &Loaded) -> Result<(), St
                             }
                         },
                         Some(()) = subscription_changes.recv() => {
+                            if let Some(state) = &dashboard {
+                                state.count_peers(&running, &instance);
+                            }
                             let reloaded = match stoppable(reload_subscriptions(args, &mut instance, &runtime, &logger, &capture, &running.source), &mut interrupt, &mut terminate).await { Ok(reloaded) => reloaded, Err(None) => break, Err(Some(panicked)) => return Err(panicked) };
                             if let Some(options) = reloaded {
                                 running.options = options;
                                 if let Some(state) = &mut dashboard {
                                     state.refresh();
+                                    state.count_peers(&running, &instance);
+                                }
+                            }
+                        },
+                        () = trial_over(&dashboard) => {
+                            if let Some(state) = &mut dashboard {
+                                let host = Admin { args, logger: &logger, auto_nft: &capture, runtime: &runtime, listening: listening.as_deref() };
+                                match stoppable(state.end_trial(&mut running, &mut instance, &host), &mut interrupt, &mut terminate).await {
+                                    Ok(true) => admin_reloaded(args, &mut admin_requests, &mut listening, &running.options).await,
+                                    Ok(false) => {}
+                                    Err(None) => break,
+                                    Err(Some(panicked)) => return Err(panicked),
                                 }
                             }
                         },
@@ -615,7 +637,7 @@ fn run_instance(args: &Args, options: &Config, loaded: &Loaded) -> Result<(), St
                         },
                         Some(request) = next_admin(&mut admin_requests) => {
                             if let Some(state) = &mut dashboard {
-                                let served = stoppable(state.serve(request, &mut running, &mut instance, &Admin { args, logger: &logger, auto_nft: &capture, runtime: &runtime }), &mut interrupt, &mut terminate).await;
+                                let served = stoppable(state.serve(request, &mut running, &mut instance, &Admin { args, logger: &logger, auto_nft: &capture, runtime: &runtime, listening: listening.as_deref() }), &mut interrupt, &mut terminate).await;
                                 // The dashboard may have applied another configuration.
                                 match served {
                                     Ok(true) => admin_reloaded(args, &mut admin_requests, &mut listening, &running.options).await,
@@ -626,6 +648,9 @@ fn run_instance(args: &Args, options: &Config, loaded: &Loaded) -> Result<(), St
                             }
                         },
                     }
+                }
+                if let Some(state) = &dashboard {
+                    state.save_history();
                 }
                 Ok::<(), String>(())
             })
@@ -827,10 +852,15 @@ async fn reload(
     dashboard: &mut Option<ui::State>,
 ) -> bool {
     let started = Instant::now();
+    if let Some(state) = dashboard {
+        state.count_peers(running, instance);
+    }
     let result = async {
         let loaded = read_config(args)?;
         let options = loaded.config.clone();
-        let reloaded = apply(args, instance, runtime, logger, capture, &options).await?;
+        let reloaded = apply(args, instance, runtime, logger, capture, &options)
+            .await
+            .map_err(|error| loaded.placed(error))?;
         let source = String::from_utf8_lossy(&loaded.source).into_owned();
         Ok::<_, String>((reloaded, ui::Running { options, source }))
     }
@@ -848,11 +878,24 @@ async fn reload(
             let previous = std::mem::replace(running, next);
             if let Some(state) = dashboard {
                 state.reloaded(previous, running);
+                state.count_peers(running, instance);
             }
             true
         }
         Err(error) => {
+            // The line of the file that follows may hold a password, and the journal has more readers.
+            let error = error.lines().next().unwrap_or_default();
             tracing::error!("reload: {error}");
+            if let Some(state) = dashboard {
+                state.reload_failed(
+                    args.configs
+                        .iter()
+                        .chain(&args.directories)
+                        .next()
+                        .map_or("", String::as_str),
+                    error,
+                );
+            }
             false
         }
     }
@@ -948,14 +991,18 @@ async fn admin_reloaded(
     let users = admin_of(options).users;
     let wanted = admin_listen(args, options);
     match (listening.as_deref(), wanted.as_deref()) {
-        (Some(now), Some(next)) if now != next => match ui::listen(next, &users).await {
-            Ok(next_requests) => {
-                info!("admin: listening on {next} instead of {now}");
-                *requests = Some(next_requests);
-                *listening = wanted;
+        (Some(now), Some(next)) if now != next => {
+            if let Some(current) = requests {
+                match current.moved(next, &users).await {
+                    Ok(moved) => {
+                        info!("admin: listening on {next} instead of {now}");
+                        *current = moved;
+                        *listening = wanted;
+                    }
+                    Err(error) => tracing::error!("admin: {error}; the Admin API stays on {now}"),
+                }
             }
-            Err(error) => tracing::error!("admin: {error}; the Admin API stays on {now}"),
-        },
+        }
         (None, Some(next)) => {
             tracing::warn!("admin: the Admin API starts on {next} after a restart")
         }
@@ -964,6 +1011,14 @@ async fn admin_reloaded(
     }
     if let Some(requests) = requests {
         requests.configure(&users);
+    }
+}
+
+/// Resolves once the time to confirm an applied configuration is over, if one waits for it.
+async fn trial_over(dashboard: &Option<ui::State>) {
+    match dashboard.as_ref().and_then(ui::State::trial_ends) {
+        Some(until) => tokio::time::sleep_until(until).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -991,6 +1046,7 @@ struct Admin<'a> {
     logger: &'a log::Logger,
     auto_nft: &'a auto_nft::AutoNft,
     runtime: &'a Runtime,
+    listening: Option<&'a str>,
 }
 
 impl ui::Host for Admin<'_> {
@@ -1007,13 +1063,38 @@ impl ui::Host for Admin<'_> {
     ) -> Result<ours_api::Metadata, String> {
         explain::connection(options, flags)
     }
-    fn events(&self) -> Vec<(std::time::SystemTime, String, String)> {
+    fn explain_dns(
+        &self,
+        instance: &Instance,
+        options: &Config,
+        flags: &std::collections::HashMap<String, String>,
+    ) -> Result<ui::Explained, String> {
+        explain::dns(instance, options, flags)
+    }
+    fn listening(&self) -> String {
+        self.listening.unwrap_or_default().to_string()
+    }
+    fn listen(&self, options: &Config) -> String {
+        admin_listen(self.args, options).unwrap_or_default()
+    }
+    fn events(&self) -> Vec<ui::Event> {
         log::events()
     }
     fn load(&self, source: &str) -> Result<Config, String> {
-        subscriptions::load(source)
-            .map(|loaded| loaded.config)
-            .map_err(|error| error.located(source.as_bytes()))
+        let loaded =
+            subscriptions::load(source).map_err(|error| error.located(source.as_bytes()))?;
+        let options = loaded.config;
+        // What applying it would refuse besides what the instance is built from.
+        log::check(&options.sections.get("log").cloned().unwrap_or_default())
+            .and_then(|()| auto_nft::check(&options))
+            .and_then(|()| layout(self.args, &options).map(drop))
+            .map_err(
+                |error| match ours_native_config::place(source, &loaded.origins, &error) {
+                    Some(placed) => placed.located(source.as_bytes()),
+                    None => error,
+                },
+            )?;
+        Ok(options)
     }
     fn subscriptions(&self) -> ours_json::Value {
         subscriptions::status()

@@ -195,6 +195,42 @@ groups:
     );
 }
 
+/// Marks that reorder text are taken out of names, and a configuration written with them works on.
+#[test]
+fn a_server_loses_the_marks_in_its_name_and_not_its_references() {
+    let source = format!(
+        "{BASE}subscriptions:
+  work:
+    file: servers.txt
+    include: \u{200e}
+groups:
+  main:
+    members:
+      - \"work/\u{202e}gro.live\"
+      - match: \"*\u{200e}NL*\"
+    rank:
+      manual:
+        default: \"work/\u{200e}NL 1\"
+"
+    );
+    let servers = held(vec![(
+        "work",
+        vec![
+            vless("\u{202e}gro.live\u{200e}", "a.example"),
+            vless("\u{200e} NL 1", "b.example"),
+            vless("NL 2", "c.example"),
+        ],
+    )]);
+    let loaded = load(&source, &servers);
+    assert_eq!(members(&loaded, "main"), ["work/gro.live", "work/NL 1"]);
+    assert_eq!(loaded.reports[0].servers, ["work/gro.live", "work/NL 1"]);
+    assert!(
+        json(&loaded).contains("\"default\":\"work/NL1\""),
+        "{}",
+        json(&loaded)
+    );
+}
+
 #[test]
 fn a_subscription_without_servers_leaves_its_groups_empty() {
     let source = format!(

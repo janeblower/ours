@@ -321,6 +321,42 @@ async fn packet(conn: &mut Box<dyn PacketConn>, data: &[u8]) -> Vec<u8> {
         .to_vec()
 }
 #[tokio::test]
+async fn a_group_chosen_by_hand_is_probed_on_request_and_keeps_its_choice() {
+    let a = backend("A", false, true, 0).await;
+    let b = backend("B", false, true, 300).await;
+    a.fail.store(true, Ordering::Relaxed);
+    let group = selector(false);
+    let _table = table(&group, &[Arc::clone(&a), Arc::clone(&b)]);
+    group.start();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(a.calls.load(Ordering::Relaxed), 0, "probed unasked");
+    assert_eq!((group.pending(), group.probed()), (vec![], None));
+    let worker = Arc::clone(&group);
+    let probe = ours_api::task::spawn(async move { worker.probe_once().await });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while group.pending() != ["B"] {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{:?}",
+            group.pending()
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(
+        group.probe_delays(),
+        [("A".into(), None)],
+        "told as it comes"
+    );
+    assert_eq!(group.probed(), None);
+    // The backends speak no TLS, which the address probed by default takes.
+    let delays = probe.await.unwrap().unwrap();
+    assert_eq!(delays, [("A".into(), None), ("B".into(), None)].into());
+    assert_eq!(b.calls.load(Ordering::Relaxed), 1);
+    assert!(group.pending().is_empty() && group.probed().is_some());
+    assert_eq!(group.selected().as_deref(), Some("A"));
+    group.close();
+}
+#[tokio::test]
 async fn pinned_selection_freezes_the_dial_and_still_observes_interrupts() {
     for interrupt in [false, true] {
         let a = backend("A", false, true, 0).await;

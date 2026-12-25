@@ -59,16 +59,23 @@ Syntax: [`adblock`](../../usage/config/adblock.md).
   are compiled synchronously when they change. A source's task: first the compiled file from
   disk (`stats.path/lists/<key hash>.bin`, the time is the mtime), then a download on schedule or
   rereading the file through a `Watcher`; identical content is not compiled, compilation is in
-  `spawn_blocking`, then `refresh` builds a new `Engine` and swaps it atomically.
+  `spawn_blocking`, then `refresh` builds a new `Engine` and swaps it atomically. After an error a
+  source without a version is tried again in 10, 30, 60, 60… s, one with a version in 5 minutes; an
+  update asked for while one runs is dropped (`Status::updating`). `idle` gives the strongest reason
+  why queries are not checked. Messages name a list by its name: an address may hold a token.
   `impl Filter` — checking a name and a response, recording statistics and the log; `impl Veto` —
   `enforce_on_route`.
 - `src/stats.rs` — counters per hour, per day — tops (up to 1000 keys a day, rare ones
   are evicted), lists, upstreams (queries, time, unchecked); JSON to disk every 10 minutes
   (`Shared::flush`) and on close.
 - `src/querylog.rs` — a ring of entries, a JSON lines file in portions (up to 2000 lines or 10 minutes),
-  rotation at 8 MiB, address anonymization.
-- `src/api.rs` — `ours_api::admin::Endpoints`: `status`, `stats`, `log`, `pause`, `stop`,
-  `update`, `check`, `clear_stats`.
+  rotation at 8 MiB, address anonymization. Entries are numbered: only the newest one's number is
+  kept, and numbering starts from the time, so numbers grow over a restart. `clear` also empties the
+  files.
+- `src/api.rs` — `ours_api::admin::Endpoints`: `status`, `summary` (what the state of the whole
+  process shows: no list is walked), `stats`, `log`, `pause`, `stop`, `update`, `check`, `rule`
+  (judges a rule without adding it), `clear_stats`. The answers are described in
+  [`admin-api.json`](../../usage/admin-api.json).
 
 ## Where the module meets the others
 
@@ -95,7 +102,8 @@ Real lists (AdGuard DNS filter, ~190 thousand rules; OISD big, ~229 thousand) ta
   `$dnsrewrite`, the blocking response, response targets), `.srs` against the sing-box matcher.
 - `tests/reload.rs` — an instance with `dns`: toggling `enabled` keeps the DNS and the compiled
   list (`Arc::ptr_eq`), `skip_adblock` on a rule and an upstream, the Admin API (statistics, the log,
-  check, pause, stop), clients, a restart with the compiled list and statistics from
+  check, pause, stop, clearing with the files), downloads (retries, an update asked for twice),
+  clients, a restart with the compiled list and statistics from
   disk, `enforce_on_route`.
 - `modules/dns/dns/tests/filter.rs` — the hook: blocking before the cache and the upstream, the cache on top,
   skipping by upstream.

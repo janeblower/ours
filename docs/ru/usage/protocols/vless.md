@@ -10,8 +10,9 @@ sing-box и Xray, включая Vision, REALITY, XUDP, mux.cool и VLESS Encryp
 
 | Поле | Тип | По умолчанию | Значение |
 |---|---|---|---|
-| `users` | список | обязательно, если нет `fallbacks` | Пользователи: `name`, `uuid` (обязательно), `flow` |
+| `users` | список | обязательно, если нет `fallbacks` | Пользователи: `name`, `uuid` (обязательно), `flow`, `enabled`; явный пустой список `[]` никого не пускает |
 | `users[].flow` | `""`, `xtls-rprx-vision` | `""` | Поток пользователя; клиент обязан прислать тот же |
+| `users[].enabled` | bool | `true` | `false` — запись остаётся, имя и UUID заняты, но по ней никого не пускает |
 | `decryption` | строка | `none` | Ключ [VLESS Encryption](#vless-encryption) сервера |
 | `fallbacks` | список | — | Куда отдать соединение, которое не VLESS: [fallbacks](#fallbacks) |
 

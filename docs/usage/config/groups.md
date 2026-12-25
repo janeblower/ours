@@ -68,7 +68,7 @@ groups:
 
 | `rank` | Who chooses |
 |---|---|
-| `manual` | A person: in the dashboard or through the Admin API. No probes |
+| `manual` | A person: in the dashboard or through the Admin API. It probes only when asked to |
 | `order` | The first in `members` order that answers the probes |
 | `delay` | Whoever answered the last probe fastest |
 | `stable` | Whoever answered fastest and most evenly over the latest probes |
@@ -84,6 +84,14 @@ A manual choice is kept:
 - across reloads, if the group's `default` did not change and the chosen member stayed in
   `members`;
 - across restarts, if [`cache`](cache.md) is enabled: the choice is stored by group name.
+
+When the chosen member leaves the group — a subscription server disappeared on update — `default`
+or the first member works in its place, and the log says so: ``group `main`: the selected
+`work/de-1` is gone, `work/nl-2` works``. Once the member is back, connections go to it again.
+Choosing another member forgets the old one.
+
+"Check" in the dashboard (`POST /api/v1/probe`) measures the members of such a group once, by the
+default `url` of [`probe`](#probe); the choice does not change.
 
 A `default` that is not in `members` is a startup error. The exception is a `default` pointing to
 a subscription server that disappeared on update: then the first member is chosen and a warning is

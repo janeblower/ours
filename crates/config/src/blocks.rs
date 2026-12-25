@@ -224,16 +224,16 @@ fn required_address(
     Ok(())
 }
 
-/// An inbound that lets in only its users needs some: without them it refuses every client.
-/// One with `fallbacks` still serves those.
+/// An inbound that lets in only its users needs them: without any it refuses every client, so
+/// an empty list is taken only as written. One with `fallbacks` still serves those.
 pub fn require_users(members: &[Member], node: &Node, what: &str) -> Result<()> {
-    let listed = |key: &str| {
+    let listed = |key: &str, empty: bool| {
         members.iter().any(|member| {
             member.key == key
-                && matches!(&member.value.value, Value::Array(items) if !items.is_empty())
+                && matches!(&member.value.value, Value::Array(items) if empty || !items.is_empty())
         })
     };
-    if listed("users") || listed("fallbacks") {
+    if listed("users", true) || listed("fallbacks", false) {
         return Ok(());
     }
     Err(error(

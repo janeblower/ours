@@ -98,8 +98,8 @@ pub(crate) fn connection(
 }
 
 pub fn run(options: &Config, flags: &HashMap<String, String>) -> Result<(), String> {
-    if let Some(domain) = flags.get("dns") {
-        return run_dns(options, flags, domain);
+    if flags.contains_key("dns") {
+        return run_dns(options, flags);
     }
     let metadata = connection(options, flags)?;
     let resolved = flags
@@ -194,9 +194,16 @@ pub fn run(options: &Config, flags: &HashMap<String, String>) -> Result<(), Stri
     Ok(())
 }
 
+/// The configuration built for a command, which may run beside the instance that holds its cache.
+pub(crate) fn built(options: &Config) -> Result<Instance, String> {
+    let mut options = options.clone();
+    ours_config::options::read_cache_only(&mut options.sections);
+    Instance::new(&options, crate::modules::get())
+}
+
 /// The configuration built, its rule-sets loaded and DNS started, nothing opened.
 fn started(options: &Config) -> Result<Instance, String> {
-    let instance = Instance::new(options, crate::modules::get())?;
+    let instance = built(options)?;
     let runtime = Runtime::new(&[]).map_err(|error| format!("start runtime: {error}"))?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -207,28 +214,38 @@ fn started(options: &Config) -> Result<Instance, String> {
     Ok(instance)
 }
 
+/// The connection a query of `flags` comes with, if they tell of one.
 #[cfg(feature = "dns")]
-fn run_dns(options: &Config, flags: &HashMap<String, String>, domain: &str) -> Result<(), String> {
+fn dns_connection(
+    options: &Config,
+    flags: &HashMap<String, String>,
+) -> Result<Option<Metadata>, String> {
+    if !flags.contains_key("inbound") {
+        return Ok(None);
+    }
+    let mut flags = flags.clone();
+    flags
+        .entry("destination".to_string())
+        .or_insert_with(|| "0.0.0.0:53".to_string());
+    flags
+        .entry("network".to_string())
+        .or_insert_with(|| "udp".to_string());
+    connection(options, &flags).map(Some)
+}
+
+/// Walks the DNS rules of `instance` for the query of `flags`.
+#[cfg(feature = "dns")]
+fn walk_dns(
+    instance: &Instance,
+    metadata: Option<&Metadata>,
+    flags: &HashMap<String, String>,
+) -> Result<(DNSQueryType, ours_mod_dns::router::Explained), String> {
     let query_type = match flags.get("type") {
         None => DNSQueryType(1),
         Some(name) => DNSQueryType::from_name(name)
             .or_else(|| name.parse().ok().map(DNSQueryType))
             .ok_or_else(|| format!("unknown query type: {name}"))?,
     };
-    let metadata = match flags.get("inbound") {
-        Some(_) => {
-            let mut flags = flags.clone();
-            flags
-                .entry("destination".to_string())
-                .or_insert_with(|| "0.0.0.0:53".to_string());
-            flags
-                .entry("network".to_string())
-                .or_insert_with(|| "udp".to_string());
-            Some(connection(options, &flags)?)
-        }
-        None => None,
-    };
-    let instance = started(options)?;
     let module = Arc::clone(instance.dns())
         .as_any()
         .downcast::<ours_mod_dns::module::Module>()
@@ -238,14 +255,84 @@ fn run_dns(options: &Config, flags: &HashMap<String, String>, domain: &str) -> R
         28 => 6,
         _ => 0,
     };
+    let domain = flags.get("dns").map_or("", String::as_str);
     let query = Query {
-        metadata: metadata.as_ref(),
+        metadata,
         domain: domain.trim_end_matches('.').to_string(),
         query_type: query_type.0,
         ip_version,
         ..Query::default()
     };
-    let explained = module.router().explain(&query);
+    Ok((query_type, module.router().explain(&query)))
+}
+
+/// Where the query of `flags` would go in the instance that runs, for the Admin API.
+#[cfg(feature = "dns")]
+pub(crate) fn dns(
+    instance: &Instance,
+    options: &Config,
+    flags: &HashMap<String, String>,
+) -> Result<ui::Explained, String> {
+    if !options.sections.sets("dns") {
+        return Err("there is no dns section".into());
+    }
+    let mut flags = flags.clone();
+    let source = match flags.get("source") {
+        None => None,
+        Some(source) => {
+            let ip: IpAddr = source
+                .parse()
+                .map_err(|_| format!("source: `{source}` is not an IP address"))?;
+            Some(SocketAddr::new(ip, 0))
+        }
+    };
+    if let Some(source) = source {
+        flags.insert("source".to_string(), source.to_string());
+    }
+    let metadata = match (dns_connection(options, &flags)?, source) {
+        (None, Some(source)) => Some(Metadata::new(
+            "".into(),
+            "",
+            Network::Udp,
+            source,
+            Destination::Socket(SocketAddr::from(([0, 0, 0, 0], 53))),
+        )),
+        (metadata, _) => metadata,
+    };
+    let (query_type, explained) = walk_dns(instance, metadata.as_ref(), &flags)?;
+    Ok(ui::Explained {
+        query_type: query_type.to_string(),
+        skip_adblock: explained.skip_adblock,
+        trace: explained
+            .steps
+            .into_iter()
+            .map(|step| ours_api::route::Traced {
+                index: step.index,
+                rule: step.rule,
+                matched: step.matched,
+                why: step.why,
+                action: step.action,
+            })
+            .collect(),
+        rule: explained.rule,
+        upstream: explained.upstream,
+    })
+}
+
+#[cfg(not(feature = "dns"))]
+pub(crate) fn dns(
+    _instance: &Instance,
+    _options: &Config,
+    _flags: &HashMap<String, String>,
+) -> Result<ui::Explained, String> {
+    Err("DNS is not built in (feature `dns`)".into())
+}
+
+#[cfg(feature = "dns")]
+fn run_dns(options: &Config, flags: &HashMap<String, String>) -> Result<(), String> {
+    let metadata = dns_connection(options, flags)?;
+    let instance = started(options)?;
+    let (_, explained) = walk_dns(&instance, metadata.as_ref(), flags)?;
     if explained.legacy {
         println!("legacy mode: address conditions filter the answers of a rule's server");
     }
@@ -269,10 +356,6 @@ fn run_dns(options: &Config, flags: &HashMap<String, String>, domain: &str) -> R
 }
 
 #[cfg(not(feature = "dns"))]
-fn run_dns(
-    _options: &Config,
-    _flags: &HashMap<String, String>,
-    _domain: &str,
-) -> Result<(), String> {
+fn run_dns(_options: &Config, _flags: &HashMap<String, String>) -> Result<(), String> {
     Err("DNS is not built in (feature `dns`)".into())
 }

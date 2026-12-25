@@ -72,7 +72,7 @@ struct Started {
 
 impl Started {
     fn new(config: &Config, outbound: Option<&str>) -> Result<Started, String> {
-        let instance = Instance::new(config, crate::modules::get())?;
+        let instance = crate::explain::built(config)?;
         let outbound = match outbound {
             Some(tag) => Arc::clone(
                 instance

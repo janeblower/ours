@@ -1,14 +1,11 @@
-//! Loopback-only HTTP transport with a bounded queue, authenticated by the token of the run or by
-//! the Basic credentials of `admin.users`.
-use crate::api::{Reply, Request};
-use crate::auth::{Auth, CHALLENGE, Denied};
+//! Loopback-only HTTP transport with a bounded queue, authenticated by the token of the run, or by
+//! the Basic credentials of `admin.users` and the sessions opened with them.
+use crate::api::{PREFIX, Reply, Request};
+use crate::auth::{Auth, CHALLENGE, Denied, random, random_token};
 use crate::options::{AdminRole, AdminUser};
-use std::{
-    io::{self, Read},
-    net::SocketAddr,
-    sync::Arc,
-    time::Duration,
-};
+#[cfg(feature = "dashboard")]
+use std::io::Read;
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -21,26 +18,57 @@ const MAX_HEAD: usize = 16 * 1024;
 const READING: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
 const WRITING: Duration = Duration::from_secs(15);
 
+/// An answer of the API longer than this is compressed for a client that asks for it.
+const GZIP_FROM: usize = 1024;
+/// And from here on outside the main thread, which everything else of the API waits for.
+const GZIP_APART: usize = 32 * 1024;
+const LABEL: &str = if cfg!(feature = "dashboard") {
+    "Dashboard"
+} else {
+    "Admin API (no dashboard in this build)"
+};
+
 /// Requests that passed authentication, waiting for the signal loop. Dropped, it stops listening.
-pub struct Requests(mpsc::Receiver<Request>, Arc<Auth>, tokio::task::AbortHandle);
+pub struct Requests {
+    received: mpsc::Receiver<Request>,
+    auth: Arc<Auth>,
+    authority: Arc<str>,
+    accepting: tokio::task::AbortHandle,
+}
 impl Drop for Requests {
     fn drop(&mut self) {
-        self.2.abort();
+        self.accepting.abort();
     }
 }
 impl Requests {
     pub async fn next(&mut self) -> Option<Request> {
-        self.0.recv().await
+        self.received.recv().await
     }
     /// Takes the users of the configuration that now runs, forgetting the credentials checked
     /// against the previous ones.
     pub fn configure(&self, users: &[AdminUser]) {
-        self.1.configure(users);
+        if self.auth.configure(users) {
+            self.auth.print_url(LABEL, &self.authority);
+        }
+    }
+    /// Listens on `addr` with the same token and sessions, for `users`: who is let in here is let
+    /// in there, and back again.
+    pub async fn moved(&self, addr: &str, users: &[AdminUser]) -> Result<Requests, String> {
+        let listener = bind(addr).await?;
+        self.auth.configure(users);
+        serve(listener, Arc::clone(&self.auth))
     }
 }
 
 /// Listens on `addr`, accepting Basic authentication with configured users or a random token.
 pub async fn listen(addr: &str, users: &[AdminUser]) -> Result<Requests, String> {
+    let listener = bind(addr).await?;
+    let token = random_token().map_err(|e| e.to_string())?;
+    let key = random().map_err(|e| e.to_string())?;
+    serve(listener, Arc::new(Auth::new(token, key, users)))
+}
+
+async fn bind(addr: &str) -> Result<TcpListener, String> {
     let addr: SocketAddr = addr
         .parse()
         .map_err(|_| "--dashboard requires a loopback IP:port")?;
@@ -50,29 +78,20 @@ pub async fn listen(addr: &str, users: &[AdminUser]) -> Result<Requests, String>
                 .into(),
         );
     }
-    let listener = TcpListener::bind(addr)
+    TcpListener::bind(addr)
         .await
-        .map_err(|e| format!("dashboard: {e}"))?;
-    let mut random = [0u8; 64];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut random))
-        .map_err(|e| e.to_string())?;
-    let token: String = random[..32].iter().map(|b| format!("{b:02x}")).collect();
-    let key: [u8; 32] = random[32..].try_into().expect("32 bytes");
+        .map_err(|e| format!("dashboard: {e}"))
+}
+
+fn serve(listener: TcpListener, auth: Arc<Auth>) -> Result<Requests, String> {
     let authority: Arc<str> = listener
         .local_addr()
         .map_err(|e| e.to_string())?
         .to_string()
         .into();
-    let what = if cfg!(feature = "dashboard") {
-        "Dashboard"
-    } else {
-        "Admin API (no dashboard in this build)"
-    };
-    let auth = Arc::new(Auth::new(token, key, authority.to_string(), users));
-    auth.print_url(what);
+    auth.print_url(LABEL, &authority);
     let (sender, receiver) = mpsc::channel(16);
-    let served = Arc::clone(&auth);
+    let served = (Arc::clone(&auth), Arc::clone(&authority));
     let accepting = ours_api::task::spawn(async move {
         let permits = Arc::new(Semaphore::new(32));
         let mut accepting = ours_runtime::listen::Accepting::default();
@@ -84,7 +103,14 @@ pub async fn listen(addr: &str, users: &[AdminUser]) -> Result<Requests, String>
                     let reply = Reply::error(503, "too many admin connections; retry");
                     let _ = tokio::time::timeout(
                         Duration::from_secs(2),
-                        write(&mut socket, reply, "", false),
+                        write(
+                            &mut socket,
+                            reply.status,
+                            reply.kind,
+                            reply.body.as_bytes(),
+                            "",
+                            false,
+                        ),
                     )
                     .await;
                 });
@@ -94,22 +120,19 @@ pub async fn listen(addr: &str, users: &[AdminUser]) -> Result<Requests, String>
                 (sender.clone(), Arc::clone(&auth), Arc::clone(&authority));
             ours_api::task::spawn(async move {
                 let _permit = permit;
-                let mut challenge = "";
-                let mut head = false;
+                let mut client = Client::default();
+                let mut unread = false;
                 // Only reading and writing are timed: a request the signal loop has taken runs
                 // to its end, and its answer is not dropped for having waited.
-                let reply = match read(&mut socket, &auth, peer, &authority, &mut head).await {
-                    Ok(Incoming::Static(reply)) => {
-                        if reply.status == 401 && auth.basic() {
-                            challenge = CHALLENGE;
-                        }
-                        reply
-                    }
+                let reply = match read(&mut socket, &auth, peer, &authority, &mut client).await {
+                    Ok(Incoming::Static(reply)) => reply,
                     #[cfg(feature = "dashboard")]
                     Ok(Incoming::Asset(asset)) => {
-                        let _ =
-                            tokio::time::timeout(WRITING, write_asset(&mut socket, asset, head))
-                                .await;
+                        let _ = tokio::time::timeout(
+                            WRITING,
+                            write_asset(&mut socket, asset, client.head),
+                        )
+                        .await;
                         return;
                     }
                     Ok(Incoming::Api(method, path, body)) => {
@@ -133,23 +156,88 @@ pub async fn listen(addr: &str, users: &[AdminUser]) -> Result<Requests, String>
                         }
                     }
                     Err((status, reason)) => {
-                        if status == 401 && auth.basic() {
-                            challenge = CHALLENGE;
+                        // One that sends too slowly has had its time.
+                        unread = status != 408;
+                        match status {
+                            401 => Reply::sign_in(&reason, auth.basic()),
+                            _ => Reply::error(status, &reason),
                         }
-                        Reply::error(status, &reason)
                     }
                 };
-                let _ =
-                    tokio::time::timeout(WRITING, write(&mut socket, reply, challenge, head)).await;
+                let mut extra = match reply.status == 401 && auth.basic() {
+                    // A challenge a browser knows opens its own window over the page's form.
+                    true if client.page => "WWW-Authenticate: Bearer realm=\"ours\"\r\n",
+                    true => CHALLENGE,
+                    false => "",
+                }
+                .to_string();
+                let long = reply.body.len() > GZIP_FROM;
+                if long {
+                    extra.push_str("Vary: Accept-Encoding\r\n");
+                }
+                let body = reply.body.into_bytes();
+                let body = match long && client.gzip {
+                    true => {
+                        extra.push_str("Content-Encoding: gzip\r\n");
+                        gzipped(body).await
+                    }
+                    false => body,
+                };
+                let written = write(
+                    &mut socket,
+                    reply.status,
+                    reply.kind,
+                    &body,
+                    &extra,
+                    client.head,
+                );
+                let _ = tokio::time::timeout(WRITING, written).await;
+                // Closed with a part of the request unread, the connection is reset, and the
+                // client may lose the answer.
+                if unread {
+                    let _ = socket.shutdown().await;
+                    let _ = tokio::time::timeout(READING, hung_up(&mut socket)).await;
+                }
             });
         }
     });
-    Ok(Requests(receiver, served, accepting.abort_handle()))
+    Ok(Requests {
+        received: receiver,
+        auth: served.0,
+        authority: served.1,
+        accepting: accepting.abort_handle(),
+    })
+}
+async fn gzipped(body: Vec<u8>) -> Vec<u8> {
+    use std::io::Write;
+    let apart = body.len() >= GZIP_APART;
+    let pack = move || {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder
+            .write_all(&body)
+            .and_then(|()| encoder.finish())
+            .expect("writing to a vector does not fail")
+    };
+    if !apart {
+        return pack();
+    }
+    tokio::task::spawn_blocking(pack)
+        .await
+        .expect("compressing does not panic")
 }
 /// Returns once the client closed its side: it no longer waits for an answer.
 async fn hung_up(socket: &mut TcpStream) {
     let mut buffer = [0u8; 512];
     while let Ok(1..) = socket.read(&mut buffer).await {}
+}
+/// What a request says of how its answer is to be written.
+#[derive(Default)]
+struct Client {
+    /// `HEAD`: without the body.
+    head: bool,
+    gzip: bool,
+    /// The dashboard's own request, which shows a form of its own when it is refused.
+    page: bool,
 }
 enum Incoming {
     Static(Reply),
@@ -162,7 +250,7 @@ async fn read<S: AsyncReadExt + Unpin>(
     auth: &Auth,
     peer: SocketAddr,
     authority: &str,
-    bodiless: &mut bool,
+    client: &mut Client,
 ) -> Result<Incoming, (u16, String)> {
     let mut deadline = tokio::time::Instant::now() + READING;
     let mut data = Vec::new();
@@ -190,8 +278,8 @@ async fn read<S: AsyncReadExt + Unpin>(
         return Err((400, "HTTP/1.1 required".into()));
     }
     // HEAD is answered as GET is, without the body.
-    *bodiless = request[0] == "HEAD";
-    let method = if *bodiless { "GET" } else { request[0] }.to_string();
+    client.head = request[0] == "HEAD";
+    let method = if client.head { "GET" } else { request[0] }.to_string();
     let path = request[1].to_string();
     let mut headers = std::collections::HashMap::new();
     for line in lines.filter(|l| !l.is_empty()) {
@@ -203,6 +291,14 @@ async fn read<S: AsyncReadExt + Unpin>(
             return Err((400, "duplicate header".into()));
         }
     }
+    let authorization = headers.get("authorization").map(|value| value.to_string());
+    let authorization = authorization.as_deref();
+    client.page = headers.contains_key("x-ours-page")
+        || authorization
+            .and_then(|value| value.get(..7))
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer "));
+    let encoding = headers.get("accept-encoding").copied();
+    client.gzip = encoding.is_some() && accepts_gzip(encoding);
     let host = headers.get("host").copied().unwrap_or("");
     if !local(host, authority) {
         if method == "GET" && path == "/" {
@@ -230,45 +326,35 @@ async fn read<S: AsyncReadExt + Unpin>(
     if length > MAX_BODY {
         return Err((413, "configuration exceeds 2 MiB".into()));
     }
-    // With users even the dashboard's files are behind the sign-in: the browser asks for the
-    // credentials once, on the page, and sends them with each request after it.
-    // A browser that opens the page and is refused gets a page saying why, not raw JSON.
-    let page = method == "GET"
-        && path == "/"
-        && headers
-            .get("accept")
-            .is_some_and(|accept| accept.contains("text/html"));
-    let refused = |(status, reason): (u16, String)| match page {
-        true => Ok(Incoming::Static(refused_page(status, &reason))),
-        false => Err((status, reason)),
-    };
-    let checking = tokio::time::Instant::now();
-    let role = match auth.basic() {
-        true => match authorize(auth, &headers, peer).await {
-            Ok(role) => Some(role),
-            Err(error) => return refused(error),
-        },
-        false => None,
-    };
-    if role == Some(AdminRole::Metrics)
-        && (method != "GET" || path.split('?').next() != Some("/api/v1/metrics"))
+    // The dashboard's files hold nothing of the configuration: the page signs in by itself.
+    #[cfg(feature = "dashboard")]
+    if method == "GET"
+        && let Some(asset) = Asset::find(&path, encoding)
     {
-        return refused((
-            403,
-            "the metrics role reads GET /api/v1/metrics only".into(),
-        ));
-    }
-    if method == "GET" {
-        #[cfg(feature = "dashboard")]
-        if let Some(asset) = Asset::find(&path, headers.get("accept-encoding").copied()) {
-            return Ok(Incoming::Asset(asset));
-        }
+        return Ok(Incoming::Asset(asset));
     }
     if !path.starts_with("/api/") {
         return Err((404, "not found".into()));
     }
-    if role.is_none() {
-        authorize(auth, &headers, peer).await?;
+    let bare = path.split('?').next().unwrap_or_default();
+    let session = match bare.strip_prefix(PREFIX) {
+        Some(session @ ("session" | "session/close")) if method == "POST" => Some(session),
+        _ => None,
+    };
+    if session == Some("session") && !auth.basic() {
+        return Err((400, "sign in with the token of this run".into()));
+    }
+    let checking = tokio::time::Instant::now();
+    let user = authorize(auth, authorization, peer, session == Some("session")).await?;
+    if user
+        .as_ref()
+        .is_some_and(|user| user.role == AdminRole::Metrics)
+        && (method != "GET" || bare != "/api/v1/metrics")
+    {
+        return Err((
+            403,
+            "the metrics role reads GET /api/v1/metrics only".into(),
+        ));
     }
     deadline += checking.elapsed();
     if method != "GET" && method != "POST" {
@@ -283,11 +369,23 @@ async fn read<S: AsyncReadExt + Unpin>(
         }
         data.extend_from_slice(&buffer[..count]);
     }
-    Ok(Incoming::Api(
-        method,
-        path,
-        data[end..end + length].to_vec(),
-    ))
+    match (session, user) {
+        (Some("session"), Some(user)) => {
+            let (name, role) = (user.username.clone(), user.role);
+            let token = auth
+                .open_session(user)
+                .map_err(|e| (503, format!("open a session: {e}")))?;
+            Ok(Incoming::Static(Reply::session(&token, &name, role)))
+        }
+        (Some(_), _) => Ok(Incoming::Static(Reply::closed(
+            auth.close_session(authorization),
+        ))),
+        (None, _) => Ok(Incoming::Api(
+            method,
+            path,
+            data[end..end + length].to_vec(),
+        )),
+    }
 }
 /// A read of the request that ends by `deadline`.
 async fn timed(
@@ -327,7 +425,6 @@ fn local(host: &str, authority: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// The page `/` answers with when opened by a name it does not take.
 fn escaped(text: &str) -> String {
     text.chars()
         .map(|c| match c {
@@ -339,56 +436,54 @@ fn escaped(text: &str) -> String {
         })
         .collect()
 }
-/// The page a browser shows when the dashboard refuses the user that signed in, or nobody did.
-fn refused_page(status: u16, reason: &str) -> Reply {
-    let reason = escaped(reason);
-    Reply {
-        status,
-        body: format!(
-            "<!doctype html><html lang=\"ru\"><meta charset=\"utf-8\"><title>ours</title>\
-             <p>Дашборд не открыт: {reason}.</p><p>Войдите как пользователь из <code>admin.users</code> \
-             с ролью <code>admin</code>: закройте все окна браузера, чтобы он забыл введённые \
-             имя и пароль, и откройте страницу снова.</p>\
-             <p lang=\"en\">The dashboard is not open: {reason}. Sign in as a user of \
-             <code>admin.users</code> with the role <code>admin</code>; close every window of the \
-             browser for it to forget the name and password it has.</p></html>\n"
-        ),
-        kind: "text/html; charset=utf-8",
-    }
-}
+/// The page `/` answers with when opened by a name it does not take.
 fn elsewhere(host: &str, authority: &str) -> String {
     let host = escaped(host);
+    let port = authority.rsplit(':').next().unwrap_or_default();
     format!(
         "<!doctype html><html lang=\"ru\"><meta charset=\"utf-8\"><title>ours</title>\
-         <p>Дашборд открывается по адресу <a href=\"http://{authority}/\">http://{authority}/</a> \
-         (или <code>localhost</code> и другой порт через SSH-туннель). Имя «{host}» не принимается: \
-         так страница защищена от сайтов, которые выдают себя за локальный адрес.</p></html>\n"
+         <p>Имя «{host}» не принимается: панель открывается только по локальному адресу сервера. \
+         Выполните на своём компьютере, заменив router адресом сервера:</p>\
+         <pre>ssh -L {port}:{authority} router</pre>\
+         <p>Пока команда работает, панель открыта на этом компьютере: адрес 127.0.0.1, порт {port}. \
+         Так страница защищена от сайтов, которые выдают себя за локальный адрес.</p>\
+         <div lang=\"en\"><p>The name “{host}” is not taken: the dashboard opens at a local address \
+         of the server only. Run this on your computer, with the address of the server for router:</p>\
+         <pre>ssh -L {port}:{authority} router</pre>\
+         <p>While it runs, the dashboard is open on that computer: address 127.0.0.1, port {port}. \
+         This keeps out the sites that pass for a local address.</p></div></html>\n"
     )
 }
 
+/// The user of a request, `None` for the token of the run. A session opens with a name and
+/// password only, or it would outlast its own limit.
 async fn authorize(
     auth: &Auth,
-    headers: &std::collections::HashMap<String, &str>,
+    authorization: Option<&str>,
     peer: SocketAddr,
-) -> Result<AdminRole, (u16, String)> {
-    auth.check(headers.get("authorization").copied(), peer)
-        .await
-        .map_err(|denied| match denied {
-            Denied::Unauthorized { basic: true } => {
-                (401, "sign in as one of the users of `admin.users`".into())
-            }
-            Denied::Unauthorized { basic: false } => (
-                401,
-                "open the dashboard URL printed by the running process, or enter its token".into(),
-            ),
-        })
+    opening: bool,
+) -> Result<Option<AdminUser>, (u16, String)> {
+    let given = authorization.filter(|value| {
+        !opening
+            || value
+                .get(..6)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("basic "))
+    });
+    auth.user(given, peer).await.map_err(|denied| match denied {
+        Denied::Unauthorized { basic: true } if opening && given.is_some() => {
+            (401, "wrong name or password".into())
+        }
+        Denied::Unauthorized { basic: true } => {
+            (401, "sign in as one of the users of `admin.users`".into())
+        }
+        Denied::Unauthorized { basic: false } => (
+            401,
+            "open the dashboard URL printed by the running process, or enter its token".into(),
+        ),
+    })
 }
-/// Writes `reply` with the headers every answer has and `extra`, whole header lines.
-async fn write(socket: &mut TcpStream, reply: Reply, extra: &str, head: bool) -> io::Result<()> {
-    let body = reply.body.as_bytes();
-    write_parts(socket, reply.status, reply.kind, body, extra, head).await
-}
-async fn write_parts(
+/// Writes an answer with the headers each has and `extra`, whole header lines.
+async fn write(
     socket: &mut TcpStream,
     status: u16,
     kind: &str,
@@ -468,7 +563,6 @@ impl Asset {
 
 /// RFC 9110 12.5.3: no `Accept-Encoding` accepts any coding; otherwise gzip must be listed
 /// without `q=0`.
-#[cfg(feature = "dashboard")]
 fn accepts_gzip(accept: Option<&str>) -> bool {
     let Some(accept) = accept else {
         return true;
@@ -491,7 +585,7 @@ async fn write_asset(socket: &mut TcpStream, asset: Asset, head: bool) -> io::Re
         true => "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n",
         false => "Vary: Accept-Encoding\r\n",
     };
-    write_parts(socket, 200, asset.kind, &asset.body, extra, head).await
+    write(socket, 200, asset.kind, &asset.body, extra, head).await
 }
 
 #[cfg(all(test, feature = "dashboard"))]
@@ -544,7 +638,7 @@ mod reading {
             password_hash: hash,
             role: AdminRole::Admin,
         }];
-        Auth::new("t0ken".into(), [7; 32], AUTHORITY.into(), &users)
+        Auth::new("t0ken".into(), [7; 32], &users)
     }
 
     fn request(body: &str, sent: usize) -> Vec<u8> {
@@ -565,8 +659,8 @@ mod reading {
         let (mut client, mut server) = tokio::io::duplex(4096);
         client.write_all(&request("{}", 2)).await.unwrap();
         let peer = SocketAddr::from(([127, 0, 0, 1], 1));
-        let mut head = false;
-        let reading = read(&mut server, &auth, peer, AUTHORITY, &mut head);
+        let mut answered = Client::default();
+        let reading = read(&mut server, &auth, peer, AUTHORITY, &mut answered);
         let release = async {
             tokio::time::sleep(READING * 3).await;
             drop(held);
@@ -592,7 +686,7 @@ mod reading {
         let peer = SocketAddr::from(([127, 0, 0, 1], 1));
         let read = tokio::time::timeout(
             READING * 10,
-            read(&mut server, &auth, peer, AUTHORITY, &mut false),
+            read(&mut server, &auth, peer, AUTHORITY, &mut Client::default()),
         )
         .await
         .expect("no answer to a body that never ends");
@@ -624,15 +718,15 @@ pub mod fuzz {
     pub struct Server(Auth);
 
     impl Server {
-        pub fn new(token: &str, authority: &str, users: &[AdminUser]) -> Self {
-            Server(Auth::new(token.into(), [7; 32], authority.into(), users))
+        pub fn new(token: &str, users: &[AdminUser]) -> Self {
+            Server(Auth::new(token.into(), [7; 32], users))
         }
 
         pub async fn read(&self, bytes: &[u8], authority: &str) -> Result<Read, (u16, String)> {
             let peer = SocketAddr::from(([127, 0, 0, 1], 1));
             let mut bytes = bytes;
             Ok(
-                match read(&mut bytes, &self.0, peer, authority, &mut false).await? {
+                match read(&mut bytes, &self.0, peer, authority, &mut Client::default()).await? {
                     Incoming::Static(reply) => Read::Static(reply.status),
                     Incoming::Asset(_) => Read::Asset,
                     Incoming::Api(method, path, body) => Read::Api(method, path, body),
@@ -642,7 +736,8 @@ pub mod fuzz {
 
         pub async fn check(&self, authorization: Option<&str>) -> Option<AdminRole> {
             let peer = SocketAddr::from(([127, 0, 0, 1], 1));
-            self.0.check(authorization, peer).await.ok()
+            let user = self.0.user(authorization, peer).await.ok()?;
+            Some(user.map_or(AdminRole::Admin, |user| user.role))
         }
     }
 

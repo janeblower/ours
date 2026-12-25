@@ -1,15 +1,19 @@
 //! Admin API, version 1 under `/api/v1/`. Requests execute in the signal loop, so a change of
 //! the configuration and a reload from a signal never interleave; what waits on the network
 //! (a group's probe) answers from a task of its own.
-use crate::{Host, Running};
+use crate::history::History;
+use crate::options::AdminRole;
+use crate::positions::Positions;
+use crate::{Event, Host, Running, preview};
 use ours_api::Network;
 use ours_api::config::Config;
 use ours_api::dispatch::Why;
 use ours_api::plan::Change;
 use ours_json::{Member, Node, Value};
 use ours_kernel::{Graph, Instance};
-use std::{collections::HashMap, sync::Arc};
-use tokio::sync::oneshot;
+use ours_tracker::observe::Blame;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::{sync::oneshot, time::Instant};
 pub struct Request {
     pub(crate) method: String,
     pub(crate) path: String,
@@ -41,10 +45,34 @@ impl Reply {
             ..Self::json(obj([("error", text(error))]))
         }
     }
+    /// A refusal that says which form signs in: with the name of a user, or with the token.
+    pub(crate) fn sign_in(error: &str, users: bool) -> Self {
+        let mode = if users { "users" } else { "token" };
+        Self {
+            status: 401,
+            ..Self::json(obj([("error", text(error)), ("sign_in", text(mode))]))
+        }
+    }
+    pub(crate) fn session(token: &str, name: &str, role: AdminRole) -> Self {
+        Self::json(obj([
+            ("token", text(token)),
+            ("name", text(name)),
+            ("role", text(role.as_str())),
+        ]))
+    }
+    pub(crate) fn closed(closed: bool) -> Self {
+        Self::json(obj([("closed", Value::Bool(closed))]))
+    }
 }
 /// Where the API is served; a change that breaks clients takes the next number.
 pub(crate) const PREFIX: &str = "/api/v1/";
 const VERSION: u64 = 1;
+/// The longest file `disk` shows: what a request may carry back.
+const SHOWN_FILE: u64 = 2 << 20;
+/// Past this a file is not a configuration.
+const LARGEST_FILE: u64 = 64 << 20;
+const MAX_IDS: usize = 4096;
+const MAX_STEPS: usize = 100;
 
 /// The status an error is answered with.
 fn status(error: &str) -> u16 {
@@ -57,6 +85,8 @@ fn status(error: &str) -> u16 {
     }
 }
 const UNKNOWN: &str = "unknown endpoint";
+const CONFLICT: &str = "conflict: running configuration changed; refresh before applying";
+const NOWHERE: &str = "nowhere to save: the configuration came from several files or stdin";
 
 /// The clock of `instance`, which its `ntp` service sets.
 fn clock(instance: &Instance) -> ours_clock::Clock {
@@ -72,18 +102,18 @@ fn clock(instance: &Instance) -> ours_clock::Clock {
     clippy::disallowed_methods,
     reason = "compared with times the modules take from the host"
 )]
-fn host_now() -> std::time::SystemTime {
+pub(crate) fn host_now() -> std::time::SystemTime {
     std::time::SystemTime::now()
 }
 
 /// Milliseconds since the Unix epoch, as the browser's `Date` takes them.
-fn unix_ms(time: std::time::SystemTime) -> u64 {
+pub(crate) fn unix_ms(time: std::time::SystemTime) -> u64 {
     time.duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
 }
 /// A name a client sent, with what would hide or reorder it on the page escaped: control
 /// characters and bidi overrides, which can show one destination as another.
-fn visible(name: &str) -> String {
+pub(crate) fn visible(name: &str) -> String {
     name.chars()
         .map(|c| {
             let bidi = matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
@@ -94,19 +124,19 @@ fn visible(name: &str) -> String {
         })
         .collect()
 }
-fn text(s: impl ToString) -> Value {
+pub(crate) fn text(s: impl ToString) -> Value {
     Value::String(s.to_string())
 }
-fn number(n: u64) -> Value {
+pub(crate) fn number(n: u64) -> Value {
     Value::Number(n.into())
 }
-fn array(values: impl IntoIterator<Item = Value>) -> Value {
+pub(crate) fn array(values: impl IntoIterator<Item = Value>) -> Value {
     Value::Array(values.into_iter().map(Node::new).collect())
 }
-fn obj<const N: usize>(pairs: [(&str, Value); N]) -> Value {
+pub(crate) fn obj<const N: usize>(pairs: [(&str, Value); N]) -> Value {
     Value::Object(pairs.into_iter().map(|(k, v)| Member::new(k, v)).collect())
 }
-fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     let Value::Object(members) = v else {
         return None;
     };
@@ -116,11 +146,19 @@ fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
         .find(|m| m.key == key)
         .map(|m| &m.value.value)
 }
-fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+pub(crate) fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
     match get(v, key) {
         Some(Value::String(s)) => Ok(s),
         _ => Err(format!("missing string: {key}")),
     }
+}
+/// A whole number between `least` and `most`.
+fn within(value: &Value, least: u64, most: u64) -> Option<u64> {
+    let Value::Number(value) = value else {
+        return None;
+    };
+    let value = value.as_str().parse().ok()?;
+    (least..=most).contains(&value).then_some(value)
 }
 fn strings(values: impl IntoIterator<Item = impl ToString>) -> Value {
     array(values.into_iter().map(text))
@@ -136,6 +174,68 @@ pub struct State {
     monitor: Arc<ours_tracker::observe::Monitor>,
     /// The one file `save` writes and what it held when last read or written.
     disk: Option<(std::path::PathBuf, Vec<u8>)>,
+    positions: Positions,
+    history: History,
+    started_ms: u64,
+    /// Set while what runs waits to be confirmed: `previous` comes back after it.
+    trial: Option<Trial>,
+    /// Why the file was not taken when last read again.
+    file_error: Option<FileError>,
+    /// The clients of the configuration, worked out for this revision.
+    roster: Option<(u64, Value)>,
+}
+#[derive(Clone, Copy)]
+struct Trial {
+    until: Instant,
+    until_ms: u64,
+}
+impl Trial {
+    fn json(self) -> Value {
+        obj([("until_ms", number(self.until_ms))])
+    }
+}
+#[derive(Debug, PartialEq)]
+struct FileError {
+    path: String,
+    place: Option<(u64, u64)>,
+    message: String,
+}
+impl FileError {
+    /// `error` as reading the configuration at `path`, a file or a directory with one, tells it:
+    /// `path: line:column: message`, then the line itself.
+    fn new(path: &str, error: &str) -> Self {
+        let error = error.lines().next().unwrap_or_default();
+        let (path, message) = match error.strip_prefix(path) {
+            Some(rest) if rest.starts_with([':', '/']) => match rest.split_once(": ") {
+                Some((name, message)) => (format!("{path}{name}"), message),
+                None => (path.to_string(), error),
+            },
+            _ => (path.to_string(), error),
+        };
+        let mut parts = message.splitn(3, ':');
+        let mut place = || parts.next()?.parse::<u64>().ok();
+        match (place(), place()) {
+            (Some(line), Some(column)) => Self {
+                path,
+                place: Some((line, column)),
+                message: parts.next().unwrap_or_default().trim_start().to_string(),
+            },
+            _ => Self {
+                path,
+                place: None,
+                message: message.to_string(),
+            },
+        }
+    }
+    fn json(&self) -> Value {
+        let at = |place: Option<u64>| place.map_or(Value::Null, number);
+        obj([
+            ("path", text(&self.path)),
+            ("line", at(self.place.map(|(line, _)| line))),
+            ("column", at(self.place.map(|(_, column)| column))),
+            ("message", text(&self.message)),
+        ])
+    }
 }
 impl State {
     /// `disk` is the file `save` may write back, when `running` came from exactly one file.
@@ -144,13 +244,40 @@ impl State {
         disk: Option<std::path::PathBuf>,
         instance: &Instance,
     ) -> Result<Self, String> {
+        let monitor = tracker(instance).enable_monitor();
+        let mut positions = Positions::default();
+        positions.switched(1, Some(running), &monitor);
         Ok(Self {
             revision: 1,
             launch: std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0) as u32,
             previous: None,
-            monitor: tracker(instance).enable_monitor(),
             disk: disk.map(|path| (path, running.source.as_bytes().to_vec())),
+            positions,
+            history: History::start(Arc::clone(&monitor), &running.options),
+            monitor,
+            started_ms: unix_ms(host_now()),
+            trial: None,
+            file_error: None,
+            roster: None,
         })
+    }
+    /// Writes the traffic history down, as a run that ends must.
+    pub fn save_history(&self) {
+        self.history.save();
+    }
+    /// The next revision runs, from `running` unless its text is the last one's.
+    fn switched(&mut self, running: Option<&Running>) {
+        self.revision += 1;
+        self.positions
+            .switched(self.revision, running, &self.monitor);
+        if let Some(running) = running {
+            self.history.configure(&running.options);
+        }
+    }
+    /// Counts what the WireGuard peers moved, before and after each switch: a device built anew
+    /// counts from zero, which shows only while it counts less than the one before it.
+    pub fn count_peers(&self, running: &Running, instance: &Instance) {
+        crate::clients::gather(&self.monitor, &running.options, instance);
     }
     /// `running` was read again from its file, replacing `previous`.
     pub fn reloaded(&mut self, previous: Running, running: &Running) {
@@ -158,19 +285,55 @@ impl State {
         if let Some((_, bytes)) = &mut self.disk {
             *bytes = running.source.as_bytes().to_vec();
         }
-        self.revision += 1;
+        self.trial = None;
+        self.file_error = None;
+        self.switched(Some(running));
+    }
+    /// The configuration at `path` was read again and not taken: `error` says why.
+    pub fn reload_failed(&mut self, path: &str, error: &str) {
+        self.file_error = Some(FileError::new(path, error));
     }
     /// The same text loads to other options now that its subscriptions changed: there is
     /// nothing to roll back to or save.
     pub fn refresh(&mut self) {
-        self.revision += 1;
+        self.switched(None);
     }
-    /// Whether the file `save` writes holds what runs, so reading it again changes nothing.
-    pub fn on_disk(&self, running: &Running) -> bool {
-        self.disk.as_ref().is_some_and(|(path, expected)| {
+    /// Until when what runs waits to be confirmed.
+    pub fn trial_ends(&self) -> Option<Instant> {
+        self.trial.map(|trial| trial.until)
+    }
+    /// Brings back what ran before an apply nobody confirmed; true when it did.
+    pub async fn end_trial(
+        &mut self,
+        running: &mut Running,
+        instance: &mut Instance,
+        host: &dyn Host,
+    ) -> bool {
+        self.trial = None;
+        match self.restore(running, instance, host).await {
+            Ok(_) => {
+                tracing::warn!("the applied version was not confirmed: the previous one is back");
+                true
+            }
+            Err(error) => {
+                tracing::error!(
+                    "the applied version was not confirmed, and the previous one does not come back: {error}"
+                );
+                false
+            }
+        }
+    }
+    /// Whether the file `save` writes holds what runs, so reading it again changes nothing; an
+    /// error it had is mended then.
+    pub fn on_disk(&mut self, running: &Running) -> bool {
+        let same = self.disk.as_ref().is_some_and(|(path, expected)| {
             *expected == running.source.as_bytes()
                 && std::fs::read(path).is_ok_and(|bytes| bytes == *expected)
-        })
+        });
+        if same {
+            self.file_error = None;
+        }
+        same
     }
     fn revision(&self) -> String {
         format!("{}-{:08x}", self.revision, self.launch)
@@ -204,23 +367,27 @@ impl State {
         let builtin = route.split_once('?').map_or(route, |(route, _)| route);
         if request.method == "POST" && builtin == "probe" {
             match self.prober(&request.body, instance) {
-                Ok(outbound) => {
+                Ok((outbound, wait)) => {
                     ours_api::task::spawn(async move {
-                        let reply =
-                            match tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                        let probed =
+                            tokio::time::timeout(wait.unwrap_or(Duration::from_secs(8)), async {
                                 let group =
                                     outbound.as_group().ok_or("outbound has no active probes")?;
                                 group.probe_once().await
                             })
-                            .await
-                            {
-                                Ok(Ok(_)) => Reply::json(obj([("checked", Value::Bool(true))])),
-                                Ok(Err(error)) => Reply::error(400, &error),
-                                Err(_) => Reply::error(
-                                    400,
-                                    "probe timed out; results will appear after completion",
-                                ),
-                            };
+                            .await;
+                        let checked =
+                            |checked| Reply::json(obj([("checked", Value::Bool(checked))]));
+                        let reply = match probed {
+                            Ok(Ok(_)) => checked(true),
+                            Ok(Err(error)) => Reply::error(400, &error),
+                            // The probe goes on without the one who asked.
+                            Err(_) if wait.is_some() => checked(false),
+                            Err(_) => Reply::error(
+                                400,
+                                "probe timed out; results will appear after completion",
+                            ),
+                        };
                         let _ = request.respond.send(reply);
                     });
                 }
@@ -251,20 +418,30 @@ impl State {
         let _ = request.respond.send(reply);
         self.revision != revision
     }
-    /// The group a probe request names, once the request is known to be current.
+    /// The group a probe request names and how long its client waits, if it says so; a request
+    /// that does not is to be current.
     fn prober(
         &self,
         body: &[u8],
         instance: &Instance,
-    ) -> Result<Arc<dyn ours_api::Outbound>, String> {
+    ) -> Result<(Arc<dyn ours_api::Outbound>, Option<Duration>), String> {
         let body = ours_json::parse(body).map_err(|e| e.to_string())?.value;
-        if string(&body, "revision")? != self.revision() {
-            return Err("conflict: running configuration changed; refresh before applying".into());
+        let wait = match get(&body, "wait_ms") {
+            None => None,
+            Some(wait) => Some(
+                within(wait, 100, 8000)
+                    .map(Duration::from_millis)
+                    .ok_or("wait_ms: expected 100 to 8000")?,
+            ),
+        };
+        if wait.is_none() && string(&body, "revision")? != self.revision() {
+            return Err(CONFLICT.into());
         }
-        instance
+        let group = instance
             .dial_table()
             .get(string(&body, "group")?)
-            .ok_or_else(|| "unknown group".to_string())
+            .ok_or("unknown group")?;
+        Ok((group, wait))
     }
     async fn execute(
         &mut self,
@@ -314,6 +491,33 @@ impl State {
                     ("can_rollback", Value::Bool(self.previous.is_some())),
                     ("can_save", Value::Bool(self.disk.is_some())),
                     ("saved", Value::Bool(self.saved(running))),
+                    ("started_ms", number(self.started_ms)),
+                    (
+                        "admin",
+                        obj([
+                            (
+                                "mode",
+                                text(match preview::admin(&running.options).users.is_empty() {
+                                    true => "token",
+                                    false => "users",
+                                }),
+                            ),
+                            ("listen", text(host.listening())),
+                        ]),
+                    ),
+                    ("confirm", self.trial.map_or(Value::Null, Trial::json)),
+                    (
+                        "file_error",
+                        self.file_error
+                            .as_ref()
+                            .map_or(Value::Null, FileError::json),
+                    ),
+                    (
+                        "adblock",
+                        adblock(instance)
+                            .and_then(|adblock| adblock.get("summary").ok())
+                            .unwrap_or(Value::Null),
+                    ),
                     ("summary", self.summary(instance, host)),
                     ("groups", groups(&running.options, instance)),
                     ("outbounds", outbounds(&running.options, instance)),
@@ -339,19 +543,20 @@ impl State {
                 ])),
                 "groups" => Ok(groups(&running.options, instance)),
                 "outbounds" => Ok(outbounds(&running.options, instance)),
-                "events" => Ok(array(host.events().into_iter().map(
-                    |(time, level, message)| {
-                        obj([
-                            ("time_ms", number(unix_ms(time))),
-                            ("level", text(level)),
-                            ("message", text(message)),
-                        ])
-                    },
-                ))),
+                "events" => Ok(array(host.events().iter().map(|event| self.event(event)))),
+                "traffic" => {
+                    let query = request.path.split_once('?').map_or("", |(_, query)| query);
+                    self.history.answer(query)
+                }
                 "subscriptions" => Ok(host.subscriptions()),
-                "clients" => Ok(host
-                    .clients("list", &Value::Null, &running.options, &running.source)?
-                    .value),
+                "disk" => {
+                    let (path, source) = self.file(SHOWN_FILE)?;
+                    Ok(obj([
+                        ("file", text(source)),
+                        ("path", text(path.display())),
+                    ]))
+                }
+                "clients" => self.people(running, instance, host),
                 _ => Err(UNKNOWN.into()),
             };
         }
@@ -370,8 +575,53 @@ impl State {
         if let Some(action) = route.strip_prefix("clients/") {
             return self.clients(action, &body, running, instance, host).await;
         }
+        match route {
+            "confirm" => {
+                return Ok(obj([(
+                    "confirmed",
+                    Value::Bool(self.trial.take().is_some()),
+                )]));
+            }
+            "generate" => {
+                if string(&body, "for") != Ok("reality") {
+                    return Err("generate: expected reality".into());
+                }
+                return Ok(host
+                    .clients(route, &body, &running.options, &running.source)?
+                    .value);
+            }
+            "locate" => {
+                let source = string(&body, "source")?;
+                let path = path(get(&body, "path"))?;
+                let (line, column) = ours_native_config::position(source, &path)
+                    .map_err(|e| e.located(source.as_bytes()))?;
+                return Ok(obj([
+                    ("line", number(line as u64)),
+                    ("column", number(column as u64)),
+                ]));
+            }
+            "close" if get(&body, "ids").is_some() => {
+                let Some(Value::Array(ids)) = get(&body, "ids") else {
+                    return Err("ids: expected a list of connection ids".into());
+                };
+                if ids.len() > MAX_IDS {
+                    return Err(format!("ids: at most {MAX_IDS}"));
+                }
+                let ids = ids
+                    .iter()
+                    .map(|id| match &id.value {
+                        Value::String(id) => id.parse().ok(),
+                        _ => None,
+                    })
+                    .collect::<Option<std::collections::HashSet<usize>>>()
+                    .ok_or("invalid connection id")?;
+                let closed = self.close(instance, &ids);
+                return Ok(obj([("closed", number(closed))]));
+            }
+            _ => {}
+        }
         if string(&body, "revision")? != self.revision() {
-            return Err("conflict: running configuration changed; refresh before applying".into());
+            return Err(CONFLICT.into());
         }
         match route {
             "preview" => {
@@ -382,6 +632,11 @@ impl State {
                 Ok(obj([
                     ("graph", graph(&options)),
                     ("config", ours_native_config::runtime(&options)),
+                    (
+                        "people",
+                        preview::people(&running.options, &options, &tracker(instance)),
+                    ),
+                    ("admin", preview::sign_in(&running.options, &options, host)),
                     ("objects", objects(source, host)),
                     (
                         "changes",
@@ -436,35 +691,108 @@ impl State {
                 ]))
             }
             "apply" => {
+                let confirm = get(&body, "confirm")
+                    .map(|confirm| {
+                        within(confirm, 10, 600).ok_or("confirm: expected 10 to 600 seconds")
+                    })
+                    .transpose()?;
                 let source = string(&body, "source")?.to_string();
                 let options = host.load(&source)?;
-                self.apply(Running { options, source }, running, instance, host)
-                    .await
+                let mut applied = self
+                    .apply(Running { options, source }, running, instance, host)
+                    .await?;
+                if let (Some(seconds), Value::Object(members)) = (confirm, &mut applied) {
+                    let trial = Trial {
+                        until: Instant::now() + Duration::from_secs(seconds),
+                        until_ms: unix_ms(host_now()) + seconds * 1000,
+                    };
+                    self.trial = Some(trial);
+                    members.push(Member::new("confirm", trial.json()));
+                }
+                Ok(applied)
             }
-            "rollback" => {
-                let previous = self.previous.clone().ok_or("no previous configuration")?;
-                self.apply(previous, running, instance, host).await
-            }
+            "rollback" => self.restore(running, instance, host).await,
+            "reload" => self.reload(running, instance, host).await,
             "save" => {
-                self.save(running)?;
-                Ok(obj([("saved", Value::Bool(true))]))
+                let backup = self.save(running)?;
+                Ok(obj([
+                    ("saved", Value::Bool(true)),
+                    ("backup", backup.map_or(Value::Null, text)),
+                ]))
+            }
+            "dns" => {
+                let name = string(&body, "name")?.trim().trim_end_matches('.');
+                if name.is_empty() {
+                    return Err("name: expected a domain".into());
+                }
+                let mut flags = flags(&body, &["inbound", "source", "type"]);
+                flags.insert("dns".to_string(), name.to_lowercase());
+                if !flags.contains_key("inbound")
+                    && let Some(listener) = dns_listener(&running.source, host)
+                {
+                    flags.insert("inbound".to_string(), listener);
+                }
+                let explained = host.explain_dns(instance, &running.options, &flags)?;
+                let filter = match adblock(instance) {
+                    None => Value::Null,
+                    Some(_) if explained.skip_adblock => obj([
+                        ("result", text("not_checked")),
+                        ("rule", Value::Null),
+                        ("list", Value::Null),
+                        ("target", Value::Null),
+                        ("reason", text("skip_adblock")),
+                        ("who", Value::Null),
+                    ]),
+                    Some(adblock) => {
+                        let mut question = vec![
+                            Member::new("domain", text(&flags["dns"])),
+                            Member::new("qtype", text(&explained.query_type)),
+                        ];
+                        if let Some(source) = flags.get("source") {
+                            question.push(Member::new("client", text(source)));
+                        }
+                        adblock.post("check", &Value::Object(question))?
+                    }
+                };
+                let rule = explained
+                    .rule
+                    .and_then(|index| explained.trace.iter().find(|step| step.index == index));
+                Ok(obj([
+                    ("name", text(&flags["dns"])),
+                    ("type", text(&explained.query_type)),
+                    (
+                        "rule",
+                        rule.map_or(Value::Null, |step| {
+                            obj([
+                                ("index", number(step.index as u64)),
+                                ("text", text(&step.rule)),
+                                ("action", text(&step.action)),
+                            ])
+                        }),
+                    ),
+                    ("trace", trace_json(&explained.trace, |_| None)),
+                    ("upstream", explained.upstream.map_or(Value::Null, text)),
+                    ("adblock", filter),
+                ]))
             }
             "route" => {
-                let mut flags = HashMap::new();
-                for key in [
-                    "inbound",
-                    "destination",
-                    "network",
-                    "source",
-                    "protocol",
-                    "domain",
-                    "client",
-                ] {
-                    if let Ok(value) = string(&body, key)
-                        && !value.is_empty()
-                    {
-                        flags.insert(key.to_string(), value.to_string());
-                    }
+                let mut flags = flags(
+                    &body,
+                    &[
+                        "inbound",
+                        "destination",
+                        "network",
+                        "source",
+                        "protocol",
+                        "domain",
+                        "client",
+                        "user",
+                    ],
+                );
+                if let Some(source) = flags.get_mut("source")
+                    && let Ok(ip) = source.parse::<std::net::IpAddr>()
+                {
+                    *source = std::net::SocketAddr::new(ip, 0).to_string();
                 }
                 let metadata = host.explain(&running.options, &flags)?;
                 let mut trace = vec![];
@@ -488,7 +816,10 @@ impl State {
                     ("outbound", text(outbound)),
                     ("method", text(method)),
                     ("destination", text(routed.destination)),
-                    ("trace", trace_json(&trace)),
+                    (
+                        "trace",
+                        trace_json(&trace, |index| self.positions.of(self.revision, index)),
+                    ),
                     (
                         "note",
                         text(
@@ -514,18 +845,7 @@ impl State {
                 let id: usize = string(&body, "id")?
                     .parse()
                     .map_err(|_| "invalid connection id")?;
-                let mut found = false;
-                tracker(instance).for_each(|c| {
-                    if c.metadata.id == id {
-                        c.close();
-                        self.monitor.update(id, |s| {
-                            s.state = "closed".into();
-                            s.reason = "dashboard".into();
-                        });
-                        found = true;
-                    }
-                });
-                if !found {
+                if self.close(instance, &[id].into()) == 0 {
                     return Err("connection already closed".into());
                 }
                 Ok(obj([("closed", Value::Bool(true))]))
@@ -542,17 +862,24 @@ impl State {
                 Ok(obj([("source", text(edited))]))
             }
             "draft" => {
-                // A value set or a list item added at a path of the draft; the rest of its text stays.
+                // The rest of the draft's text stays as written.
                 let source = string(&body, "source")?;
-                let path: Vec<ours_native_config::Segment> = string(&body, "path")?
-                    .split('.')
-                    .map(ours_native_config::Segment::key)
-                    .collect();
-                let value = string(&body, "value")?;
-                let edited = match string(&body, "op")? {
-                    "set" => draft_set(source, &path, value)?,
-                    "append" => draft_append(source, &path, value)?,
-                    other => return Err(format!("unknown draft operation: {other}")),
+                // A draft that is not YAML is told of with the place, before any step.
+                ours_native_config::position(source, &[])
+                    .map_err(|e| e.located(source.as_bytes()))?;
+                let edited = match get(&body, "steps") {
+                    None => step(source, &body)?,
+                    Some(Value::Array(steps)) if steps.len() <= MAX_STEPS => {
+                        let mut edited = source.to_string();
+                        for (index, next) in steps.iter().enumerate() {
+                            edited = step(&edited, &next.value)
+                                .map_err(|error| format!("steps[{index}]: {error}"))?;
+                        }
+                        edited
+                    }
+                    Some(_) => {
+                        return Err(format!("steps: expected a list of at most {MAX_STEPS}"));
+                    }
                 };
                 environment(&edited, &running.source)?;
                 host.load(&edited)?;
@@ -574,6 +901,42 @@ impl State {
             _ => Err(UNKNOWN.into()),
         }
     }
+    /// The clients with what each does now. The page asks every two seconds, so who they are is
+    /// worked out once for a revision; a `config_file` may stop being writable without one.
+    fn people(
+        &mut self,
+        running: &Running,
+        instance: &Instance,
+        host: &dyn Host,
+    ) -> Result<Value, String> {
+        let ask = |action: &str, body: &Value| {
+            host.clients(action, body, &running.options, &running.source)
+                .map(|reply| reply.value)
+        };
+        let roster = match self.roster.take() {
+            Some((revision, roster)) if revision == self.revision => roster,
+            _ => ask("list", &Value::Null)?,
+        };
+        let now = unix_ms(host_now());
+        let mut live =
+            crate::clients::live(&roster, &self.monitor, &running.options, instance, now);
+        self.roster = Some((self.revision, roster));
+        let Value::Array(entries) = &mut live else {
+            return Ok(live);
+        };
+        for entry in entries {
+            if string(&entry.value, "config_file").is_err() {
+                continue;
+            }
+            let writable = ask("writable", &entry.value)?;
+            if let Value::Object(members) = &mut entry.value
+                && let Some(member) = members.iter_mut().find(|member| member.key == "writable")
+            {
+                member.value.value = writable;
+            }
+        }
+        Ok(live)
+    }
     /// A client action; what it changes is applied at once, and a changed YAML is saved when
     /// what runs was saved before it.
     async fn clients(
@@ -584,31 +947,84 @@ impl State {
         instance: &mut Instance,
         host: &dyn Host,
     ) -> Result<Value, String> {
+        let who = string(body, "tag")
+            .ok()
+            .zip(string(body, "client").ok())
+            .filter(|_| matches!(action, "remove" | "enable" | "rekey"));
+        if let Some((tag, client)) = who
+            && string(body, "revision").is_ok_and(|seen| seen != self.revision())
+            && preview::goes_by_place(&running.options, tag, client)
+        {
+            return Err(format!(
+                "conflict: the clients changed, and `{client}` goes by its place among them"
+            ));
+        }
+        let people = match who {
+            Some(_) => self.people(running, instance, host)?,
+            None => Value::Null,
+        };
+        let known = who.and_then(|(tag, client)| crate::clients::find(&people, tag, client));
         let reply = host.clients(action, body, &running.options, &running.source)?;
         let mut warnings = reply.warnings;
-        if reply.source.is_some() || reply.reload {
-            let was_saved = self.saved(running);
+        let mut saved = self.saved(running);
+        let mut closed = 0;
+        let changed = reply.source.is_some() || reply.file.is_some();
+        if changed {
             let source = reply
                 .source
                 .clone()
                 .unwrap_or_else(|| running.source.clone());
-            environment(&source, &running.source)?;
-            let options = host.load(&source)?;
-            self.apply(Running { options, source }, running, instance, host)
-                .await?;
+            let applied = async {
+                environment(&source, &running.source)?;
+                let options = host.load(&source)?;
+                self.apply(Running { options, source }, running, instance, host)
+                    .await
+            }
+            .await;
+            let applied = match (applied, &reply.file) {
+                (Ok(applied), _) => applied,
+                (Err(error), Some((path, previous))) => {
+                    // What runs does not know the change, so the file must not hold it either.
+                    ours_journal::journal::replace(path, previous.as_bytes()).map_err(|kept| {
+                        format!("{error}; {} keeps the change: {kept}", path.display())
+                    })?;
+                    return Err(error);
+                }
+                (Err(error), None) => return Err(error),
+            };
+            if let Some(Value::Number(count)) = get(&applied, "closed") {
+                closed = count.as_str().parse().unwrap_or(0);
+            }
             if reply.source.is_some() {
-                if !was_saved {
-                    warnings.push("not saved: the running configuration has changes that are not saved; save it from the configuration page".into());
-                } else if let Err(error) = self.save(running) {
+                let written = match saved {
+                    true => self.save(running).map(drop),
+                    false => self.untouched(),
+                };
+                if let Err(error) = written {
+                    saved = false;
                     warnings.push(format!(
                         "not saved: {error}; the change lasts until the process restarts"
                     ));
+                } else if !saved {
+                    warnings.push("not saved: the running configuration has changes that are not saved; save it from the configuration page".into());
                 }
             }
         }
         let Value::Object(mut members) = reply.value else {
             return Ok(reply.value);
         };
+        if let Some((tag, _)) = who {
+            let (name, sessions) = known.unwrap_or_default();
+            if action == "remove" {
+                self.monitor.usage.forget(tag, &name);
+            }
+            let sessions = if changed { sessions } else { 0 };
+            members.push(Member::new("sessions", number(sessions)));
+            members.push(Member::new("closed", number(closed)));
+        }
+        if action != "export" {
+            members.push(Member::new("saved", Value::Bool(saved)));
+        }
         members.push(Member::new("warnings", strings(warnings)));
         members.push(Member::new("revision", text(self.revision())));
         Ok(Value::Object(members))
@@ -620,9 +1036,12 @@ impl State {
         instance: &mut Instance,
         host: &dyn Host,
     ) -> Result<Value, String> {
+        self.count_peers(running, instance);
         let reloaded = host.apply(&next.options, instance).await?;
         self.previous = Some(std::mem::replace(running, next));
-        self.revision += 1;
+        self.count_peers(running, instance);
+        self.trial = None;
+        self.switched(Some(running));
         tracing::info!(
             "dashboard: applied revision {} ({} closed, {} kept)",
             self.revision,
@@ -635,22 +1054,144 @@ impl State {
             ("kept", number(reloaded.kept as u64)),
         ]))
     }
-    fn save(&mut self, running: &Running) -> Result<(), String> {
+    /// Goes back to what ran before the last change.
+    async fn restore(
+        &mut self,
+        running: &mut Running,
+        instance: &mut Instance,
+        host: &dyn Host,
+    ) -> Result<Value, String> {
+        let mut previous = self.previous.clone().ok_or("no previous configuration")?;
+        // Its subscriptions may hold other servers by now. An endpoint stays as it ran: its
+        // `config_file` may be what the last change was made in.
+        if let Ok(mut options) = host.load(&previous.source) {
+            options.endpoints = previous.options.endpoints;
+            previous.options = options;
+        }
+        self.apply(previous, running, instance, host).await
+    }
+    /// Applies the configuration as it is in the file now.
+    async fn reload(
+        &mut self,
+        running: &mut Running,
+        instance: &mut Instance,
+        host: &dyn Host,
+    ) -> Result<Value, String> {
+        let shown = self.disk.as_ref().ok_or(NOWHERE)?.0.display().to_string();
+        let (path, source) = self
+            .file(LARGEST_FILE)
+            .inspect_err(|error| self.reload_failed(&shown, error))?;
+        // The file is the owner's own: unlike a draft it may take any variable.
+        let applied = async {
+            if let Some(hint) = ours_native_config::foreign_format(source.as_bytes()) {
+                return Err(hint);
+            }
+            let options = host.load(&source)?;
+            let next = Running {
+                options,
+                source: source.clone(),
+            };
+            self.apply(next, running, instance, host)
+                .await
+                .map_err(|error| placed(&source, error, host))
+        }
+        .await;
+        match &applied {
+            Ok(_) => {
+                self.disk = Some((path, source.into_bytes()));
+                self.file_error = None;
+            }
+            Err(error) => self.reload_failed(&shown, error),
+        }
+        applied
+    }
+    /// The one file the configuration came from, up to `largest` bytes, as it is now.
+    fn file(&self, largest: u64) -> Result<(std::path::PathBuf, String), String> {
+        use std::io::Read;
+        let (path, _) = self.disk.as_ref().ok_or(NOWHERE)?;
+        let shown = path.display();
+        let unread = |e: std::io::Error| format!("read {shown}: {e}");
+        // Not opened before it is known to be a file: a pipe would hold the thread.
+        if !std::fs::metadata(path).map_err(unread)?.is_file() {
+            return Err(format!("read {shown}: not a regular file"));
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(largest + 1).read_to_end(&mut bytes))
+            .map_err(unread)?;
+        if bytes.len() as u64 > largest {
+            return Err(format!("read {shown}: larger than {} MiB", largest >> 20));
+        }
+        let source = String::from_utf8(bytes).map_err(|e| format!("read {shown}: {e}"))?;
+        Ok((path.clone(), source))
+    }
+    /// Whether the file is still what it was read or written as, so it may be written over.
+    fn untouched(&self) -> Result<(), String> {
         use std::fs;
-        let (path, expected) = self.disk.as_mut().ok_or(
-            "saving merged/stdin configurations is unavailable; download the configuration",
-        )?;
-        let meta = fs::symlink_metadata(&*path).map_err(|e| e.to_string())?;
+        let (path, expected) = self.disk.as_ref().ok_or(NOWHERE)?;
+        let meta = fs::symlink_metadata(path).map_err(|e| unwritten(path, &e))?;
         if !meta.is_file() {
             return Err("save requires a regular configuration file, not a symlink".into());
         }
-        if fs::read(&*path).map_err(|e| e.to_string())? != *expected {
+        if fs::read(path).map_err(|e| unwritten(path, &e))? != *expected {
             return Err("conflict: file changed on disk; refusing to overwrite".into());
         }
-        ours_journal::journal::replace(path, running.source.as_bytes())
-            .map_err(|e| e.to_string())?;
-        *expected = running.source.as_bytes().to_vec();
         Ok(())
+    }
+    /// Writes what runs to the file, a copy of what the file held next to it first; the name of
+    /// the copy, or `None` when the file holds this already.
+    fn save(&mut self, running: &Running) -> Result<Option<String>, String> {
+        self.untouched()?;
+        let (path, expected) = self.disk.as_mut().ok_or(NOWHERE)?;
+        let mut copied = None;
+        if *expected != running.source.as_bytes() {
+            let mut copy = path.clone().into_os_string();
+            copy.push(".bak");
+            let copy = std::path::PathBuf::from(copy);
+            ours_journal::journal::replace_like(&copy, path, expected)
+                .map_err(|e| unwritten(&copy, &e))?;
+            ours_journal::journal::replace(path, running.source.as_bytes())
+                .map_err(|e| unwritten(path, &e))?;
+            *expected = running.source.as_bytes().to_vec();
+            copied = copy
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+        }
+        // Saved is confirmed.
+        self.trial = None;
+        self.file_error = None;
+        Ok(copied)
+    }
+    /// Closes the live connections of `ids`; how many there were.
+    fn close(&self, instance: &Instance, ids: &std::collections::HashSet<usize>) -> u64 {
+        let mut closed = 0;
+        tracker(instance).for_each(|c| {
+            let id = c.metadata.id;
+            if ids.contains(&id) {
+                c.close();
+                self.monitor.update(id, |s| {
+                    s.state = "closed".into();
+                    s.reason = "dashboard".into();
+                });
+                closed += 1;
+            }
+        });
+        closed
+    }
+    fn event(&self, event: &Event) -> Value {
+        let yaml = event
+            .message
+            .split_once("rejected by rule[")
+            .and_then(|(_, rest)| rest.split_once(']')?.0.parse().ok())
+            .and_then(|index| self.positions.at(event.time, index));
+        let mut event = vec![
+            Member::new("id", number(event.id)),
+            Member::new("time_ms", number(unix_ms(event.time))),
+            Member::new("level", text(&event.level)),
+            Member::new("message", text(visible(&event.message))),
+        ];
+        event.extend(yaml.map(|place| Member::new("yaml", place)));
+        Value::Object(event)
     }
     fn connections(&self, clock: &ours_clock::Clock) -> Value {
         array(self.monitor.snapshot().iter().map(|s| {
@@ -658,6 +1199,7 @@ impl State {
             obj([
                 ("id", text(m.id)),
                 ("inbound", text(&m.inbound)),
+                ("user", text(self.history.user(m))),
                 ("network", text(m.network.name())),
                 ("source", text(m.source)),
                 ("destination", text(visible(&m.destination.to_string()))),
@@ -687,18 +1229,29 @@ impl State {
                     "down",
                     number(s.up.down.load(std::sync::atomic::Ordering::Relaxed)),
                 ),
-                ("trace", trace_json(&s.trace)),
+                (
+                    "trace",
+                    trace_json(&s.trace, |index| self.positions.of(s.revision, index)),
+                ),
                 ("trace_truncated", Value::Bool(s.trace_truncated)),
+                ("revision", number(s.revision)),
+                ("warning", s.warning.map_or(Value::Null, text)),
+                ("blame", s.blame.as_ref().map_or(Value::Null, blame)),
+                (
+                    "queries",
+                    strings(s.queries.iter().map(|name| visible(name))),
+                ),
             ])
         }))
     }
     /// What every page shows: counts and byte totals, which the dashboard takes rates of.
     fn summary(&self, instance: &Instance, host: &dyn Host) -> Value {
         let (shown, up, down) = self.monitor.summary();
+        let recent = host_now() - std::time::Duration::from_secs(60 * 60);
         let errors = host
             .events()
             .iter()
-            .filter(|(_, level, _)| level == "ERROR")
+            .filter(|event| event.level == "ERROR" && event.time >= recent)
             .count();
         obj([
             ("total_live", number(tracker(instance).len() as u64)),
@@ -744,14 +1297,10 @@ fn groups(options: &Config, instance: &Instance) -> Value {
                 let tag = ours_kernel::graph::effective_tag(name, i);
                 let outbound = instance.dial_table().get(&tag)?;
                 let group = outbound.as_group()?;
-                let members = group.members();
-                if members.is_empty() {
-                    return None;
-                }
                 Some(obj([
                     ("tag", text(tag)),
                     ("kind", text(outbound.kind())),
-                    ("members", strings(members)),
+                    ("members", strings(group.members())),
                     (
                         "tcp",
                         text(group.selected_for(Network::Tcp).unwrap_or_default()),
@@ -776,99 +1325,164 @@ fn groups(options: &Config, instance: &Instance) -> Value {
                             ])
                         })),
                     ),
+                    ("pending", strings(group.pending())),
+                    ("gone", group.gone().map_or(Value::Null, text)),
+                    (
+                        "probed_ms",
+                        group.probed().map_or(Value::Null, |at| number(unix_ms(at))),
+                    ),
                 ]))
             }),
     )
 }
-fn trace_json(trace: &[ours_api::route::Traced]) -> Value {
-    array(
-        trace
-            .iter()
-            .take(ours_tracker::observe::TRACE_LIMIT)
-            .map(|t| {
-                obj([
-                    ("index", number(t.index as u64)),
-                    ("rule", text(&t.rule)),
-                    ("action", text(&t.action)),
-                    ("matched", Value::Bool(t.matched)),
-                    ("why", text(&t.why)),
-                ])
-            }),
-    )
+/// `yaml` gives the place a rule is written at, if it is known.
+fn trace_json(trace: &[ours_api::route::Traced], yaml: impl Fn(usize) -> Option<Value>) -> Value {
+    let limit = ours_tracker::observe::TRACE_LIMIT;
+    array(trace.iter().take(limit).map(|t| {
+        let mut step = vec![
+            Member::new("index", number(t.index as u64)),
+            Member::new("rule", text(&t.rule)),
+            Member::new("action", text(&t.action)),
+            Member::new("matched", Value::Bool(t.matched)),
+            Member::new("why", text(&t.why)),
+        ];
+        step.extend(yaml(t.index).map(|place| Member::new("yaml", place)));
+        Value::Object(step)
+    }))
 }
-/// `value` as a member's YAML after its key: on the line, or indented below it.
-fn member_text(key: &str, value: &str) -> String {
-    if value.contains('\n') || value.starts_with("- ") {
-        let indented: Vec<String> = value.lines().map(|line| format!("  {line}")).collect();
-        format!("{key}:\n{}", indented.join("\n"))
-    } else {
-        format!("{key}: {value}")
+/// Who refused a connection or failed to open it.
+fn blame(blame: &Blame) -> Value {
+    let index = |rule: &Option<usize>| rule.map_or(Value::Null, |index| number(index as u64));
+    match blame {
+        Blame::Rule(rule) => obj([("by", text("rule")), ("index", index(rule))]),
+        Blame::Adblock(rule) => obj([("by", text("adblock")), ("rule", text(visible(rule)))]),
+        Blame::Server { address, tag } => obj([
+            ("by", text("server")),
+            ("address", address.as_ref().map_or(Value::Null, text)),
+            ("tag", text(tag)),
+        ]),
+        Blame::Site { address, tag } => obj([
+            ("by", text("site")),
+            ("address", text(visible(address))),
+            ("tag", text(tag)),
+        ]),
+        Blame::Dns { upstream, rule } => obj([
+            ("by", text("dns")),
+            ("upstream", text(visible(upstream))),
+            ("rule", index(rule)),
+        ]),
+        Blame::Group(tag) => obj([("by", text("group")), ("tag", text(tag))]),
     }
 }
+/// The members of `body` named in `keys` that say something.
+fn flags(body: &Value, keys: &[&str]) -> HashMap<String, String> {
+    keys.iter()
+        .filter_map(|key| Some((key.to_string(), string(body, key).ok()?.to_string())))
+        .filter(|(_, value)| !value.is_empty())
+        .collect()
+}
 
-/// `source` with the member at `path` written as `value`, the members leading to it added when
-/// missing.
-fn draft_set(
-    source: &str,
-    path: &[ours_native_config::Segment],
-    value: &str,
-) -> Result<String, String> {
+/// A path into the YAML: `route.rules[3]`, or a list of keys and item numbers, which a key with
+/// a dot takes.
+fn path(value: Option<&Value>) -> Result<Vec<ours_native_config::Segment>, String> {
     use ours_native_config::Segment;
-    if let Ok(edited) = ours_native_config::replace(source, path, value) {
-        return Ok(edited);
+    const EXPECTED: &str = "path: expected a string or a list of keys and item numbers";
+    match value {
+        Some(Value::String(path)) => {
+            let mut segments = Vec::new();
+            for key in path.split('.') {
+                let (key, items) = match key.split_once('[') {
+                    Some((key, items)) if items.ends_with(']') => (key, items),
+                    _ => (key, ""),
+                };
+                segments.push(Segment::key(key));
+                for item in items.split_terminator(']') {
+                    let item = item.trim_start_matches('[');
+                    segments.push(Segment::Index(item.parse().map_err(|_| EXPECTED)?));
+                }
+            }
+            Ok(segments)
+        }
+        Some(Value::Array(segments)) => segments
+            .iter()
+            .map(|segment| match &segment.value {
+                Value::String(key) => Ok(Segment::key(key)),
+                Value::Number(index) => {
+                    let index = index.as_str().parse().map_err(|_| EXPECTED)?;
+                    Ok(Segment::Index(index))
+                }
+                _ => Err(EXPECTED.into()),
+            })
+            .collect(),
+        _ => Err(EXPECTED.into()),
     }
-    let Some((Segment::Key(last), parent)) = path.split_last() else {
-        return Err("a draft path names members".into());
-    };
-    if parent.is_empty() {
-        return Ok(format!(
-            "{}\n{}\n",
-            source.trim_end(),
-            member_text(last, value)
-        ));
-    }
-    let member = member_text(last, value);
-    let text = match ours_native_config::fragment(source, parent) {
-        Ok(fragment) if !fragment.trim().is_empty() => format!("{fragment}\n{member}"),
-        _ => member,
-    };
-    draft_set(source, parent, &text)
 }
 
-/// `source` with `item` added to the end of the list at `path`.
-fn draft_append(
-    source: &str,
-    path: &[ours_native_config::Segment],
-    item: &str,
-) -> Result<String, String> {
-    let mut items = Vec::new();
-    let whole = ours_native_config::fragment(source, path)
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    if whole.starts_with('[') {
-        // A flow list is written again as a block one; its items are taken as JSON.
-        let Value::Array(values) = ours_json::parse(whole.as_bytes())
-            .map_err(|_| "the list is written inline: edit it in the source")?
-            .value
-        else {
-            return Err("not a list".into());
-        };
-        for value in values {
-            let Value::String(text) = value.value else {
-                return Err("the list is written inline: edit it in the source".into());
+/// `source` after one edit of a draft: a value set, or an item added or removed, at a path.
+fn step(source: &str, step: &Value) -> Result<String, String> {
+    let path = path(get(step, "path"))?;
+    // A string is YAML text as it is.
+    let value = || match get(step, "value") {
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(value) => Ok(ours_native_config::block(value)),
+        None => Err("missing value".to_string()),
+    };
+    let edited = match string(step, "op")? {
+        "set" => {
+            let expanded = match (string(step, "short"), path.split_last()) {
+                (Ok(key), Some((_, parent))) => ours_native_config::expand(source, parent, key),
+                _ => Ok(source.to_string()),
             };
-            items.push(format!("- '{}'", text.replace('\'', "''")));
+            let value = value()?;
+            expanded.and_then(|source| ours_native_config::set(&source, &path, &value))
         }
-        items.push(format!("- {item}"));
-        return draft_set(source, path, &items.join("\n"));
+        "append" => {
+            let index = get(step, "index")
+                .map(|index| within(index, 0, u32::MAX.into()).ok_or("index: expected a number"))
+                .transpose()?
+                .map(|index| index as usize);
+            ours_native_config::insert(source, &path, index, &value()?)
+        }
+        "remove" => ours_native_config::remove(source, &path),
+        other => return Err(format!("unknown draft operation: {other}")),
+    };
+    edited.map_err(|e| e.message)
+}
+
+/// Why `path` was not written, in words the dashboard knows for what a person can mend.
+fn unwritten(path: &std::path::Path, error: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+            format!("write {}: permission denied", path.display())
+        }
+        _ => format!("write {}: {error}", path.display()),
     }
-    // A block list is taken as written, comments between its items too; anything else becomes
-    // a list of the one item.
-    if whole.starts_with('-') {
-        return draft_set(source, path, &format!("{whole}\n- {item}"));
-    }
-    draft_set(source, path, &format!("- {item}"))
+}
+
+/// A build error of `source` with the place in it of what the error names.
+fn placed(source: &str, error: String, host: &dyn Host) -> String {
+    ours_native_config::load_located(source, &host.modules().decoders())
+        .ok()
+        .and_then(|(_, origins)| ours_native_config::place(source, &origins, &error))
+        .map_or(error, |placed| placed.located(source.as_bytes()))
+}
+
+/// The inbound that stands for `dns.listen`.
+fn dns_listener(source: &str, host: &dyn Host) -> Option<String> {
+    let (_, origins) = ours_native_config::load_located(source, &host.modules().decoders()).ok()?;
+    origins.iter().find_map(|origin| {
+        let name = origin.id.strip_prefix("inbound[")?.strip_suffix(']')?;
+        (origin.path.first() == Some(&ours_native_config::Segment::key("dns")))
+            .then(|| name.to_string())
+    })
+}
+
+fn adblock(instance: &Instance) -> Option<Arc<dyn ours_api::admin::Endpoints>> {
+    instance
+        .service::<ours_api::admin::Admin>()?
+        .get("adblock")
+        .cloned()
 }
 
 /// Refuses a `source` that takes a variable of the environment the running configuration does
@@ -942,7 +1556,7 @@ fn graph(options: &Config) -> Value {
     }))
 }
 
-fn tracker(instance: &ours_kernel::Instance) -> std::sync::Arc<ours_tracker::Tracker> {
+pub(crate) fn tracker(instance: &ours_kernel::Instance) -> std::sync::Arc<ours_tracker::Tracker> {
     instance
         .service()
         .expect("the dispatcher module publishes its tracker")
@@ -985,55 +1599,126 @@ mod tests {
         assert_eq!(visible("пример.рф"), "пример.рф");
     }
 
+    fn json(text: &str) -> Value {
+        ours_json::parse(text.as_bytes()).unwrap().value
+    }
+
     #[test]
-    fn a_draft_gets_members_and_items_with_the_rest_kept() {
-        let path = |text: &str| {
-            text.split('.')
-                .map(ours_native_config::Segment::key)
-                .collect::<Vec<_>>()
-        };
-        let source = "# mine\nroute:\n  final:\n    outbound: direct\nadblock:\n  rules:\n    - '||a.example^'\n";
-        let added = draft_append(source, &path("adblock.rules"), "'@@||b.example^'").unwrap();
-        assert_eq!(
-            added,
-            "# mine\nroute:\n  final:\n    outbound: direct\nadblock:\n  rules:\n    - '||a.example^'\n    - '@@||b.example^'\n"
-        );
-        let off = draft_set(&added, &path("adblock.enabled"), "false").unwrap();
-        assert!(off.ends_with("adblock:\n  rules:\n    - '||a.example^'\n    - '@@||b.example^'\n  enabled: false\n"), "{off}");
-        let flow = draft_append(
-            "adblock:\n  rules: [\"||a.example^\"]\n",
-            &path("adblock.rules"),
-            "'||c^'",
-        )
-        .unwrap();
-        assert_eq!(
-            flow,
-            "adblock:\n  rules:\n    - '||a.example^'\n    - '||c^'\n"
-        );
-        let commented = draft_append(
-            "adblock:\n  rules:\n    # ads\n    - '||a^'\n    # mine\n    - '||b^'\n",
-            &path("adblock.rules"),
-            "'||c^'",
-        )
-        .unwrap();
-        assert_eq!(
-            commented,
-            "adblock:\n  rules:\n    # ads\n    - '||a^'\n    # mine\n    - '||b^'\n    - '||c^'\n"
-        );
-        let fresh = draft_append("route: {}\n", &path("adblock.rules"), "'||c^'").unwrap();
-        assert_eq!(fresh, "route: {}\nadblock:\n  rules:\n    - '||c^'\n");
-        // A list toggled in the dashboard is written whole, a bare URL becoming a block.
-        let lists = "adblock:\n  lists:\n    oisd: https://big.oisd.nl\n    own:\n      path: /etc/block.txt\n";
-        let off = draft_set(
-            lists,
-            &path("adblock.lists.oisd"),
-            "url: 'https://big.oisd.nl'\nenabled: false",
-        )
-        .unwrap();
-        assert_eq!(
-            off,
-            "adblock:\n  lists:\n    oisd:\n      url: 'https://big.oisd.nl'\n      enabled: false\n    own:\n      path: /etc/block.txt\n"
-        );
+    fn a_step_takes_yaml_text_or_a_value() {
+        let source = "adblock:\n  lists:\n    oisd: ${LIST}\n  rules: ['||a^']\n";
+        for (asked, expected) in [
+            (
+                r#"{"op": "append", "path": "adblock.rules", "value": "'||c^'"}"#,
+                "adblock:\n  lists:\n    oisd: ${LIST}\n  rules:\n    - '||a^'\n    - '||c^'\n",
+            ),
+            (
+                r#"{"op": "append", "path": ["route", "rules"], "index": 0, "value": {"match": {"domain_suffix": "example.org"}, "to": "block"}}"#,
+                "adblock:\n  lists:\n    oisd: ${LIST}\n  rules: ['||a^']\nroute:\n  rules:\n    - match:\n        domain_suffix: example.org\n      to: block\n",
+            ),
+            (
+                r#"{"op": "set", "path": ["adblock", "lists", "a.b"], "value": {"url": "https://lists.example.org/extra.txt"}}"#,
+                "adblock:\n  lists:\n    oisd: ${LIST}\n    a.b:\n      url: https://lists.example.org/extra.txt\n  rules: ['||a^']\n",
+            ),
+            (
+                r#"{"op": "set", "path": "adblock.lists.oisd.enabled", "short": "url", "value": false}"#,
+                "adblock:\n  lists:\n    oisd:\n      url: ${LIST}\n      enabled: false\n  rules: ['||a^']\n",
+            ),
+            (
+                r#"{"op": "remove", "path": "adblock.rules[0]"}"#,
+                "adblock:\n  lists:\n    oisd: ${LIST}\n  rules: []\n",
+            ),
+        ] {
+            assert_eq!(
+                step(source, &json(asked)).as_deref(),
+                Ok(expected),
+                "{asked}"
+            );
+        }
+        for (asked, expected) in [
+            (
+                r#"{"op": "set", "path": "adblock.lists.oisd.enabled", "value": false}"#,
+                "is one value",
+            ),
+            (
+                r#"{"op": "remove", "path": ["adblock", "rules", 4]}"#,
+                "no item 4",
+            ),
+            (
+                r#"{"op": "append", "path": "adblock.rules", "index": -1, "value": "x"}"#,
+                "index:",
+            ),
+            (r#"{"op": "set", "path": "a"}"#, "missing value"),
+            (r#"{"op": "set", "path": [true], "value": 1}"#, "path:"),
+            (
+                r#"{"op": "drop", "path": "a"}"#,
+                "unknown draft operation: drop",
+            ),
+        ] {
+            let error = step(source, &json(asked)).unwrap_err();
+            assert!(error.contains(expected), "{asked}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_file_error_is_told_with_its_place() {
+        let path = "/etc/ours/config.yaml";
+        for (given, error, expected) in [
+            (
+                path,
+                "/etc/ours/config.yaml: 12:3: unknown field `lvel`: did you mean `level`?\n   |\n12 |   lvel: info",
+                (
+                    path,
+                    Some((12, 3)),
+                    "unknown field `lvel`: did you mean `level`?",
+                ),
+            ),
+            (
+                path,
+                "4:1: expected a value",
+                (path, Some((4, 1)), "expected a value"),
+            ),
+            (
+                "/etc/ours",
+                "/etc/ours/config.yaml: 2:5: expected a value",
+                (path, Some((2, 5)), "expected a value"),
+            ),
+            (
+                path,
+                "read config at /etc/ours/config.yaml: No such file or directory (os error 2)",
+                (
+                    path,
+                    None,
+                    "read config at /etc/ours/config.yaml: No such file or directory (os error 2)",
+                ),
+            ),
+            (
+                path,
+                "outbound `a`: 1:2 is odd",
+                (path, None, "outbound `a`: 1:2 is odd"),
+            ),
+        ] {
+            let (path, place, message) = expected;
+            let expected = FileError {
+                path: path.into(),
+                place,
+                message: message.into(),
+            };
+            assert_eq!(FileError::new(given, error), expected, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_may_not_be_written_is_told_in_one_way() {
+        use std::io::{Error, ErrorKind};
+        let path = std::path::Path::new("/etc/ours/config.yaml");
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::ReadOnlyFilesystem] {
+            assert_eq!(
+                unwritten(path, &Error::from(kind)),
+                "write /etc/ours/config.yaml: permission denied"
+            );
+        }
+        let full = unwritten(path, &Error::from(ErrorKind::StorageFull));
+        assert!(full.starts_with("write /etc/ours/config.yaml: "), "{full}");
     }
 
     #[test]

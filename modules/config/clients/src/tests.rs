@@ -4,10 +4,12 @@ const SERVER_KEY: &str = "YFsKGxxS1VBXFikmJUj5Mfq8BALT2DfVqqvlaB9yp34=";
 const PEER: &str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
 const UUID: &str = "b831381d-6324-4d53-ad4f-8cda48b30811";
 
-fn config(text: &str) -> Config {
+fn modules() -> &'static ours_kernel::Modules {
+    static MODULES: std::sync::OnceLock<ours_kernel::Modules> = std::sync::OnceLock::new();
     static LIST: &[ours_api::Module] = &[
         ours_mod_dispatch::MODULE,
         ours_mod_dial::MODULE,
+        ours_mod_direct::OUTBOUND,
         ours_mod_tls::MODULE,
         ours_mod_tproxy::MODULE,
         ours_mod_transport::MODULE,
@@ -23,7 +25,11 @@ fn config(text: &str) -> Config {
         ours_mod_wireguard::MODULE,
         MODULE,
     ];
-    let decoders = ours_kernel::Modules::new(LIST).unwrap().decoders();
+    MODULES.get_or_init(|| ours_kernel::Modules::new(LIST).unwrap())
+}
+
+fn config(text: &str) -> Config {
+    let decoders = modules().decoders();
     ours_native_config::load(text, &decoders)
         .unwrap_or_else(|error| panic!("{}", error.located(text.as_bytes())))
 }
@@ -167,6 +173,7 @@ fn fixed_server(awg: bool) -> Server {
         mtu: 1420,
         awg,
         ciphers,
+        dns: Vec::new(),
     }
 }
 
@@ -238,7 +245,7 @@ fn awg_keys_awg_tools_rejects_become_a_comment() {
 #[test]
 fn a_client_added_to_the_yaml_gets_the_next_address_and_keeps_the_rest() {
     let source = yaml(ONE_PEER);
-    let reply = add(&config(&source), &source, "wg", "laptop", &[]).unwrap();
+    let reply = add(&config(&source), &source, "wg", "laptop", None, &[]).unwrap();
     let Some(Change::Source(next)) = &reply.change else {
         panic!("a YAML change")
     };
@@ -273,7 +280,7 @@ fn a_client_added_to_the_yaml_gets_the_next_address_and_keeps_the_rest() {
     );
     assert!(text(field(&reply.value, "formats"), "qr").starts_with("<svg"));
     assert!(
-        add(&config(next), next, "wg", "laptop", &[])
+        add(&config(next), next, "wg", "laptop", None, &[])
             .unwrap_err()
             .contains("exists")
     );
@@ -297,7 +304,7 @@ fn a_client_added_to_the_yaml_gets_the_next_address_and_keeps_the_rest() {
     };
     assert!(endpoint(&config(&empty), "wg").unwrap().peers.is_empty());
     // An endpoint written without peers gets the list.
-    let again = add(&config(&empty), &empty, "wg", "", &[]).unwrap();
+    let again = add(&config(&empty), &empty, "wg", "", None, &[]).unwrap();
     let Some(Change::Source(again)) = again.change else {
         panic!("a YAML change")
     };
@@ -308,20 +315,20 @@ fn a_client_added_to_the_yaml_gets_the_next_address_and_keeps_the_rest() {
 fn an_added_name_reads_back_as_written() {
     let source = yaml(ONE_PEER);
     for name in ["true", "NULL", "0x1F", "1e3", "a \"b\" \\c", "~"] {
-        let reply = add(&config(&source), &source, "wg", name, &[]).unwrap();
+        let reply = add(&config(&source), &source, "wg", name, None, &[]).unwrap();
         let Some(Change::Source(next)) = &reply.change else {
             panic!("a YAML change")
         };
         assert_eq!(endpoint(&config(next), "wg").unwrap().peers[1].name, name);
     }
-    let error = add(&config(&source), &source, "wg", "x\n[Peer]", &[]).unwrap_err();
+    let error = add(&config(&source), &source, "wg", "x\n[Peer]", None, &[]).unwrap_err();
     assert!(error.contains("control"), "{error}");
 }
 
 #[test]
 fn an_endpoint_without_peers_gets_a_list() {
     let source = yaml("        []").replace("      peers:\n        []\n", "");
-    let reply = add(&config(&source), &source, "wg", "first", &[]).unwrap();
+    let reply = add(&config(&source), &source, "wg", "first", None, &[]).unwrap();
     let Some(Change::Source(next)) = reply.change else {
         panic!("a YAML change")
     };
@@ -352,7 +359,7 @@ fn a_client_added_to_a_config_file_is_appended_to_it() {
         file.display()
     );
     let loaded = config(&source);
-    let reply = add(&loaded, &source, "wg", "laptop", &[]).unwrap();
+    let reply = add(&loaded, &source, "wg", "laptop", None, &[]).unwrap();
     let Some(change @ Change::File { .. }) = &reply.change else {
         panic!("a file change")
     };
@@ -399,7 +406,7 @@ fn a_client_added_to_a_config_file_is_appended_to_it() {
         .open(&file)
         .is_err()
     {
-        let error = add(&config(&source), &source, "wg", "tablet", &[]).unwrap_err();
+        let error = add(&config(&source), &source, "wg", "tablet", None, &[]).unwrap_err();
         assert!(
             error.contains("not writable") && error.contains("disabled"),
             "{error}"
@@ -412,7 +419,7 @@ fn a_client_added_to_a_config_file_is_appended_to_it() {
 fn links_match_their_golden_file_and_read_back() {
     let source = yaml(ONE_PEER);
     let loaded = config(&source);
-    let reply = export(&loaded, "", None, Some("proxy.example.com"), &[]).unwrap();
+    let reply = export(&loaded, "", None, Some("proxy.example.com"), None, &[]).unwrap();
     let Value::Array(entries) = field(&reply.value, "links") else {
         panic!("links")
     };
@@ -451,25 +458,27 @@ fn links_match_their_golden_file_and_read_back() {
         outbound(3)
     );
     // Without a host: the certificate's name, except REALITY's borrowed one.
-    let named = export(&loaded, "ws", None, None, &[]).unwrap();
+    let named = export(&loaded, "ws", None, None, None, &[]).unwrap();
     assert!(text(&named.value, "links").contains("@cdn.example.com:8443"));
     assert!(
-        export(&loaded, "reality", None, None, &[])
+        export(&loaded, "reality", None, None, None, &[])
             .unwrap_err()
             .contains("WAN")
     );
-    assert!(export(&loaded, "hy2", Some("bob"), None, &[]).is_ok());
-    assert!(export(&loaded, "hy2", Some("nobody"), None, &[]).is_err());
+    assert!(export(&loaded, "hy2", Some("bob"), None, None, &[]).is_ok());
+    assert!(export(&loaded, "hy2", Some("nobody"), None, None, &[]).is_err());
 }
 
 #[test]
 fn an_existing_peer_is_exported_without_its_private_key() {
     let source = yaml(ONE_PEER);
-    let reply = export(&config(&source), "wg", Some("phone"), None, &[]).unwrap();
+    let reply = export(&config(&source), "wg", Some("phone"), None, None, &[]).unwrap();
     let conf = text(field(&reply.value, "formats"), "wg");
+    assert!(conf.contains("PrivateKey = <PRIVATE_KEY>\n"), "{conf}");
+    assert_eq!(field(&reply.value, "has_key"), &Value::Bool(false));
     assert!(
-        conf.contains("PrivateKey = <the client's private key"),
-        "{conf}"
+        !ours_json::to_string_pretty(&reply.value).contains("<svg"),
+        "a code without the key connects nothing"
     );
     assert!(
         conf.contains("Address = 10.8.0.2/32\n") && conf.contains("AllowedIPs = 0.0.0.0/0\n"),
@@ -496,7 +505,7 @@ fn the_list_names_every_client() {
 fn an_empty_inline_list_of_peers_takes_a_client() {
     for written in ["      peers: []\n", "      peers: []   # none yet\n"] {
         let source = yaml("        []").replace("      peers:\n        []\n", written);
-        let reply = add(&config(&source), &source, "wg", "first", &[])
+        let reply = add(&config(&source), &source, "wg", "first", None, &[])
             .unwrap_or_else(|error| panic!("{written:?}: {error}"));
         let Some(Change::Source(next)) = reply.change else {
             panic!("a YAML change")
@@ -519,7 +528,7 @@ fn a_comment_in_the_peers_keeps_every_peer() {
           public_key: {SERVER_KEY}
           allowed_ips: [10.8.0.3/32]"
     ));
-    let reply = add(&config(&source), &source, "wg", "laptop", &[]).unwrap();
+    let reply = add(&config(&source), &source, "wg", "laptop", None, &[]).unwrap();
     let Some(Change::Source(next)) = reply.change else {
         panic!("a YAML change")
     };
@@ -601,7 +610,10 @@ fn peers_are_edited_however_their_list_is_written() {
                     let before: Vec<&str> = peers[..count].iter().map(|(name, ..)| *name).collect();
                     assert_eq!(names(&source), before, "{case}");
 
-                    let next = source_of(add(&config(&source), &source, "wg", "new", &[]), &case);
+                    let next = source_of(
+                        add(&config(&source), &source, "wg", "new", None, &[]),
+                        &case,
+                    );
                     assert_eq!(
                         names(&next),
                         [&before[..], &["new"]].concat(),
@@ -612,6 +624,23 @@ fn peers_are_edited_however_their_list_is_written() {
                     let bare_breaks = |text: &str| text.replace("\r\n", "").contains('\n');
                     assert_eq!(bare_breaks(&next), !crlf, "{case}\n{next:?}");
 
+                    for name in &before {
+                        let set = |source: &str, on: bool| {
+                            source_of(enable(&config(source), source, "wg", name, on), &case)
+                        };
+                        let off = set(&source, false);
+                        let enabled: Vec<&str> = endpoint(&config(&off), "wg")
+                            .unwrap()
+                            .peers
+                            .iter()
+                            .zip(&before)
+                            .filter_map(|(peer, name)| peer.enabled().then_some(*name))
+                            .collect();
+                        let left: Vec<&str> =
+                            before.iter().copied().filter(|one| one != name).collect();
+                        assert_eq!(enabled, left, "{case}, {name} disabled\n{off}");
+                        assert_eq!(set(&off, true), source, "{case}, {name}");
+                    }
                     for gone in &before {
                         let next = source_of(remove(&config(&source), &source, "wg", gone), &case);
                         let left: Vec<&str> =
@@ -637,6 +666,20 @@ fn inline_peers_are_refused_or_emptied() {
     let peer = |name: &str, key: &str| {
         format!("{{name: {name}, public_key: {key}, allowed_ips: [10.8.0.2/32]}}")
     };
+    let items = yaml(&format!(
+        "        - {}  # }} first\n        - {}",
+        peer("phone", PEER),
+        peer("'a, b: c'", SERVER_KEY)
+    ));
+    for who in ["phone", "a, b: c"] {
+        let off = source_of(enable(&config(&items), &items, "wg", who, false), who);
+        for peer in &endpoint(&config(&off), "wg").unwrap().peers {
+            assert_eq!(peer.enabled(), peer.name != who, "{off}");
+            assert_eq!(peer.allowed_ips.0.len(), 1, "{off}");
+        }
+        assert_eq!(names(&off), ["phone", "a, b: c"], "{off}");
+        assert!(off.contains("# } first"), "{off}");
+    }
     let one = yaml(&format!("        [{}]", peer("phone", PEER)));
     let next = source_of(remove(&config(&one), &one, "wg", "phone"), "one");
     assert!(names(&next).is_empty(), "{next}");
@@ -656,7 +699,453 @@ fn a_config_file_that_does_not_read_is_not_written() {
     let change = Change::File {
         path: path.clone(),
         text: "[Interface]\nnonsense\n".into(),
+        previous: "kept".into(),
     };
     assert!(persist(&change, None).unwrap_err().contains("not saved"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
+}
+
+/// `config` with the wireguard endpoint in a `config_file` at `file`.
+fn with_file(file: &Path) -> String {
+    format!(
+        "route:\n  final:\n    outbound: wg\nendpoints:\n  wg:\n    wireguard:\n      config_file: {}\n      public_endpoint: 203.0.113.1\n",
+        file.display()
+    )
+}
+
+#[test]
+fn a_user_is_added_to_and_removed_from_each_protocol() {
+    let source = yaml(ONE_PEER).replace("# the phone", "# the phone: ${NAME}\n        # kept");
+    let loaded = config(&source);
+    for (tag, first, secrets) in [
+        ("reality", "alice", &["uuid"][..]),
+        ("ws", "user1", &["uuid"]),
+        ("hy2", "bob", &["password"]),
+        ("tuic", "carol", &["uuid", "password"]),
+    ] {
+        let reply = add(
+            &loaded,
+            &source,
+            tag,
+            " mom phone ",
+            Some("vpn.example.com"),
+            &[],
+        )
+        .unwrap_or_else(|error| panic!("{tag}: {error}"));
+        let given = text(&reply.value, "links");
+        let next = source_of(Ok(reply), tag);
+        let users = |source: &str| match place(&config(source), tag).unwrap() {
+            Place::Inbound(inbound) => links::users(&inbound),
+            Place::Endpoint(_) => panic!("{tag} is an inbound"),
+        };
+        let names = |source: &str| -> Vec<String> {
+            users(source).into_iter().map(|user| user.name).collect()
+        };
+        assert_eq!(names(&next), [first, "mom phone"], "{tag}\n{next}");
+        let added = users(&next).pop().unwrap();
+        for secret in secrets {
+            let secret = text(&added.value, secret);
+            assert!(
+                !secret.is_empty() && given.contains(&secret),
+                "{tag}: {given}"
+            );
+        }
+        // REALITY hides no TLS in TLS by itself; a transport cannot carry Vision.
+        assert_eq!(
+            text(&added.value, "flow"),
+            if tag == "reality" {
+                "xtls-rprx-vision"
+            } else {
+                ""
+            }
+        );
+        assert!(given.contains("@vpn.example.com:"), "{given}");
+
+        let error = add(&config(&next), &next, tag, "mom phone", None, &[]).unwrap_err();
+        assert_eq!(error, "a client named `mom phone` exists");
+        let back = source_of(remove(&config(&next), &next, tag, "mom phone"), tag);
+        assert_eq!(back, source, "{tag}: the rest of the YAML is as it was");
+        let empty = source_of(remove(&loaded, &source, tag, first), tag);
+        assert!(users(&empty).is_empty(), "{tag}\n{empty}");
+        let again = source_of(
+            add(&config(&empty), &empty, tag, "new", Some("192.0.2.1"), &[]),
+            tag,
+        );
+        assert_eq!(names(&again), ["new"], "{tag}\n{again}");
+    }
+}
+
+#[test]
+fn names_are_checked_the_same_for_every_client() {
+    let source = yaml(ONE_PEER);
+    let loaded = config(&source);
+    for tag in ["wg", "hy2"] {
+        let refused = |name: &str| add(&loaded, &source, tag, name, None, &[]).unwrap_err();
+        assert_eq!(refused(&"я".repeat(65)), "name: at most 64 characters");
+        assert_eq!(
+            refused("x\n[Peer]"),
+            "name: control characters are not allowed"
+        );
+        assert_eq!(refused("${HOME}"), "name: `${HOME}` is read as a variable");
+        assert!(add(&loaded, &source, tag, &"я".repeat(64), None, &[]).is_ok());
+    }
+    for name in ["", "  "] {
+        assert_eq!(
+            add(&loaded, &source, "hy2", name, None, &[]).unwrap_err(),
+            "name: expected a name"
+        );
+    }
+    let twice = source.replace(
+        "        - name: bob",
+        "        - name: bob\n          password: x\n        - name: bob",
+    );
+    assert_eq!(
+        remove(&config(&twice), &twice, "hy2", "bob").unwrap_err(),
+        "several clients are named `bob`: edit the YAML"
+    );
+    assert_eq!(
+        remove(&loaded, &source, "wg", "nobody").unwrap_err(),
+        "no client `nobody`"
+    );
+}
+
+#[test]
+fn a_client_is_disabled_and_enabled_as_it_was() {
+    let source = yaml(ONE_PEER);
+    for (tag, who) in [
+        ("wg", "phone"),
+        ("wg", PEER),
+        ("ws", "user1"),
+        ("tuic", "carol"),
+    ] {
+        let set = |source: &str, on: bool| enable(&config(source), source, tag, who, on).unwrap();
+        assert_eq!(set(&source, true).change, None, "{tag}: it is on already");
+        let off = source_of(Ok(set(&source, false)), tag);
+        let listed = ours_json::to_string_pretty(&list(&config(&off)));
+        assert_eq!(listed.matches("\"enabled\": false").count(), 1, "{listed}");
+        assert_eq!(set(&off, false).change, None, "{tag}: it is off already");
+        assert!(
+            add(&config(&off), &off, tag, who, None, &[]).is_err() || who == PEER,
+            "{tag}: the name stays taken"
+        );
+        assert_eq!(source_of(Ok(set(&off, true)), tag), source, "{tag}");
+    }
+}
+
+#[test]
+fn new_keys_replace_the_old_ones_only() {
+    let source = yaml(ONE_PEER).replace(
+        "          allowed_ips: [10.8.0.2/32]",
+        &format!("          pre_shared_key: {SERVER_KEY}\n          allowed_ips: [10.8.0.2/32]"),
+    );
+    let reply = rekey(&config(&source), &source, "wg", "phone", None, &[]).unwrap();
+    let (key, public) = (
+        text(&reply.value, "private_key"),
+        text(&reply.value, "public_key"),
+    );
+    let next = source_of(Ok(reply), "wg");
+    let peer = endpoint(&config(&next), "wg").unwrap().peers[0].clone();
+    assert_eq!(peer.public_key, public);
+    assert!(public != PEER && peer.pre_shared_key != SERVER_KEY);
+    assert_eq!(
+        next.replace(&public, PEER)
+            .replace(&peer.pre_shared_key, SERVER_KEY),
+        source
+    );
+    // The key just given makes the configuration for another host, and no other key does.
+    let exported = |key: &str| {
+        export(
+            &config(&next),
+            "wg",
+            Some("phone"),
+            Some("other.example.com"),
+            Some(key),
+            &[],
+        )
+    };
+    let conf = text(field(&exported(&key).unwrap().value, "formats"), "wg");
+    assert!(conf.contains(&format!("PrivateKey = {key}\n")), "{conf}");
+    assert!(
+        conf.contains("Endpoint = other.example.com:51820\n"),
+        "{conf}"
+    );
+    for wrong in [SERVER_KEY, "x"] {
+        assert_eq!(
+            exported(wrong).unwrap_err(),
+            "private_key: not the key of this client"
+        );
+    }
+
+    for (tag, who, old) in [
+        ("reality", "alice", &[UUID][..]),
+        ("hy2", "bob", &["p@ss word"]),
+        ("tuic", "carol", &[UUID, "password: secret"]),
+    ] {
+        let reply = rekey(&config(&source), &source, tag, who, Some("192.0.2.1"), &[]).unwrap();
+        let link = text(&reply.value, "links");
+        let next = source_of(Ok(reply), tag);
+        for old in old {
+            assert_eq!(
+                next.matches(old).count(),
+                source.matches(old).count() - 1,
+                "{tag}\n{next}"
+            );
+        }
+        let again = export(&config(&next), tag, Some(who), Some("192.0.2.1"), None, &[]).unwrap();
+        assert_eq!(text(&again.value, "links"), link, "{tag}");
+    }
+}
+
+#[test]
+fn a_host_is_a_domain_or_an_address() {
+    let loaded = config(&yaml(ONE_PEER));
+    let given =
+        |tag: &str, who: &str, host: &str| export(&loaded, tag, Some(who), Some(host), None, &[]);
+    for host in ["vpn.example.com", "192.0.2.1", "2001:db8::1", "пример.рф"] {
+        let peer = given("wg", "phone", host).unwrap();
+        assert_eq!(text(&peer.value, "host"), host);
+        assert!(peer.warnings.is_empty());
+        assert_eq!(
+            text(&given("hy2", "bob", host).unwrap().value, "host"),
+            host
+        );
+    }
+    for host in [
+        "vpn.example.com:443",
+        "https://vpn.example.com",
+        "[2001:db8::1]",
+        "vpn.example.com\nPostUp = x",
+        "a b",
+        "a..b",
+        "300.1.1.1",
+        "-a.example",
+        &"a.".repeat(127),
+        &format!("{}com", "a.".repeat(126)),
+    ] {
+        for (tag, who) in [("wg", "phone"), ("hy2", "bob")] {
+            assert_eq!(
+                given(tag, who, host).unwrap_err(),
+                "host: expected a domain or an IP address",
+                "{host:?}"
+            );
+        }
+    }
+    let wans = [Wan {
+        v6: false,
+        index: 2,
+        name: "eth0".into(),
+        addresses: vec!["100.64.3.4".parse().unwrap()],
+    }];
+    let cgnat = export(&loaded, "reality", None, None, None, &wans).unwrap();
+    let private = given("wg", "phone", "10.0.0.1").unwrap();
+    for (reply, host) in [(cgnat, "100.64.3.4"), (private, "10.0.0.1")] {
+        let expected = format!("host took {host}, a private or CGNAT address");
+        assert!(
+            reply.warnings.len() == 1 && reply.warnings[0].starts_with(&expected),
+            "{:?}",
+            reply.warnings
+        );
+    }
+}
+
+#[test]
+fn clients_are_told_the_resolvers_of_the_endpoint() {
+    let source = yaml(ONE_PEER);
+    let next =
+        |source: &str, dns: &str| source_of(set_dns(&config(source), source, "wg", dns), dns);
+    let one = next(&source, "10.8.0.1");
+    let two = next(&one, "10.8.0.1, fd00::1");
+    for (source, line) in [
+        (&one, "DNS = 10.8.0.1\n"),
+        (&two, "DNS = 10.8.0.1, fd00::1\n"),
+    ] {
+        let reply = export(&config(source), "wg", Some("phone"), None, None, &[]).unwrap();
+        for format in ["wg", "awg"] {
+            let conf = text(field(&reply.value, "formats"), format);
+            assert!(conf.contains(line), "{format}: {conf}");
+        }
+    }
+    let same = set_dns(&config(&two), &two, "wg", "10.8.0.1,fd00::1").unwrap();
+    assert_eq!(same.change, None);
+    assert_eq!(text(&same.value, "dns"), "10.8.0.1, fd00::1");
+    assert_eq!(next(&two, ""), source);
+    assert_eq!(
+        set_dns(&config(&source), &source, "wg", "10.8.0.1, dns.example").unwrap_err(),
+        "dns: `dns.example` is not an IP address"
+    );
+    // The tunnels stay up: the endpoint itself does nothing with them.
+    let graph = |source: &str| ours_kernel::Graph::build(&config(source));
+    use ours_kernel::PlanBetween;
+    assert!(ours_api::plan::Plan::between(&graph(&source), &graph(&two)).is_empty());
+}
+
+#[test]
+fn a_person_gets_the_links_of_every_inbound_that_knows_them() {
+    let source = yaml(ONE_PEER)
+        .replace("name: carol", "name: alice")
+        .replace("        - uuid:", "        - name: alice\n          uuid:")
+        .replace(
+            "  ws:\n    vless:\n",
+            "  ws:\n    vless:\n      decryption: mlkem768x25519plus.native.60s.key\n",
+        );
+    let loaded = config(&source);
+    let reply = export(
+        &loaded,
+        "",
+        Some("alice"),
+        Some("vpn.example.com"),
+        None,
+        &[],
+    )
+    .unwrap();
+    let links = text(&reply.value, "text");
+    let kinds: Vec<&str> = links
+        .lines()
+        .filter_map(|link| link.split_once("://"))
+        .map(|(kind, _)| kind)
+        .collect();
+    assert_eq!(kinds, ["vless", "tuic"], "hy2 does not know her");
+    assert!(
+        reply.warnings.len() == 1 && reply.warnings[0].starts_with("inbound `ws`: "),
+        "{:?}",
+        reply.warnings
+    );
+    assert!(text(&reply.value, "qr").starts_with("<svg"));
+    assert_eq!(
+        export(&loaded, "", Some("nobody"), Some("192.0.2.1"), None, &[]).unwrap_err(),
+        "no client `nobody`"
+    );
+    let error = add(&loaded, &source, "ws", "new", Some("192.0.2.1"), &[]).unwrap_err();
+    assert!(error.contains("VLESS Encryption"), "{error}");
+}
+
+#[test]
+fn a_config_file_is_read_again_before_a_change() {
+    let directory = temp("fresh");
+    let file = directory.join("wg0.conf");
+    let original = format!(
+        "[Interface]\nPrivateKey = {SERVER_KEY}\nListenPort = 51820\nAddress = 10.8.0.1/24\n\n[Peer]\n# Name = phone\nPublicKey = {PEER}\nAllowedIPs = 10.8.0.2/32\n"
+    );
+    std::fs::write(&file, &original).unwrap();
+    let source = with_file(&file);
+    let running = config(&source);
+    let outside = format!(
+        "{original}\n[Peer]\n# Name = tablet\nPublicKey = {LAPTOP}\nAllowedIPs = 10.8.0.3/32\n"
+    );
+    std::fs::write(&file, &outside).unwrap();
+    assert_eq!(
+        add(&running, &source, "wg", "tablet", None, &[]).unwrap_err(),
+        "a client named `tablet` exists"
+    );
+    let reply = add(&running, &source, "wg", "laptop", None, &[]).unwrap();
+    assert!(text(&reply.value, "addresses").contains("10.8.0.4/32"));
+    let Some(Change::File { previous, .. }) = &reply.change else {
+        panic!("a file change")
+    };
+    assert_eq!(previous, &outside);
+    let write = |reply: Reply| {
+        persist(reply.change.as_ref().unwrap(), None).unwrap();
+        let options = endpoint(&config(&source), "wg").unwrap().clone();
+        (options, std::fs::read_to_string(&file).unwrap())
+    };
+    let (options, off) = write(enable(&running, &source, "wg", "tablet", false).unwrap());
+    let enabled: Vec<bool> = options.peers.iter().map(WireGuardPeer::enabled).collect();
+    assert_eq!(enabled, [true, false], "{off}");
+    let (_, on) = write(enable(&running, &source, "wg", "tablet", true).unwrap());
+    assert_eq!(on, outside);
+    let by_hand = original.replace("# Name = phone", "# Name = phone\n# Enabled = false");
+    std::fs::write(&file, &by_hand).unwrap();
+    let (options, _) = write(enable(&running, &source, "wg", "phone", false).unwrap());
+    assert!(
+        !options.peers[0].enabled(),
+        "what runs lets it in: the file is to be applied"
+    );
+    std::fs::write(&file, &outside).unwrap();
+    let reply = rekey(&running, &source, "wg", "tablet", None, &[]).unwrap();
+    let public = text(&reply.value, "public_key");
+    let (options, _) = write(reply);
+    assert_eq!(options.peers[1].public_key, public);
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn listing_writes_nothing_beside_a_config_file() {
+    let directory = temp("list");
+    let file = directory.join("wg0.conf");
+    std::fs::write(
+        &file,
+        format!("[Interface]\nPrivateKey = {SERVER_KEY}\nAddress = 10.8.0.1/24\n"),
+    )
+    .unwrap();
+    let loaded = config(&with_file(&file));
+    let before = std::fs::metadata(&directory).unwrap().modified().unwrap();
+    let listed = list(&loaded);
+    assert!(ours_json::to_string_pretty(&listed).contains("\"writable\": true"));
+    assert_eq!(
+        std::fs::metadata(&directory).unwrap().modified().unwrap(),
+        before
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+    let Value::String(why) = list_writable(&loaded, "wg").unwrap() else {
+        panic!("a reason")
+    };
+    assert!(why.contains("not writable"), "{why}");
+}
+
+#[test]
+fn a_disabled_peer_is_unknown_to_the_device() {
+    let source = yaml(&format!(
+        "{ONE_PEER}\n        - public_key: {LAPTOP}\n          address: 192.0.2.7\n          port: 51820\n          allowed_ips: [10.9.0.0/24]"
+    ))
+    .replace("      peers:", "      mode: userspace\n      peers:");
+    // The rest of the inbounds would want certificates.
+    let source = &source[..source.find("inbounds:").unwrap()];
+    let peers = |source: &str| {
+        let instance = ours_kernel::Instance::new(&config(source), modules()).unwrap();
+        let status = instance.dial_table().get("wg").unwrap().status().unwrap();
+        let Value::Array(peers) = field(&status, "peers").clone() else {
+            panic!("peers")
+        };
+        peers
+            .iter()
+            .map(|peer| {
+                (
+                    text(&peer.value, "name"),
+                    field(&peer.value, "client") == &Value::Bool(true),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        peers(source),
+        [("phone".to_string(), true), (String::new(), false)]
+    );
+    let off = source_of(enable(&config(source), source, "wg", "phone", false), "off");
+    assert_eq!(peers(&off), [(String::new(), false)]);
+}
+
+#[test]
+fn reality_starts_from_a_working_pair() {
+    let keys = reality().unwrap();
+    let source = yaml(ONE_PEER)
+        .replace(
+            "SNfL-4rkF6mCzsOtOyo5-4k9mPbc1ASydCIK69G5vXU",
+            &text(&keys, "private_key"),
+        )
+        .replace("0123456789abcdef", &text(&keys, "short_id"))
+        .replacen(UUID, &text(&keys, "uuid"), 1);
+    let reply = export(
+        &config(&source),
+        "reality",
+        None,
+        Some("192.0.2.1"),
+        None,
+        &[],
+    )
+    .unwrap();
+    let link = text(&reply.value, "links");
+    for key in ["public_key", "short_id", "uuid"] {
+        assert!(link.contains(&text(&keys, key)), "{key}: {link}");
+    }
+    assert_eq!(text(&keys, "short_id").len(), 16);
 }

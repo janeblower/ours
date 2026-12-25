@@ -14,7 +14,7 @@ stream at a time in each session. The server accepts any number of streams in a 
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `users` | list of `{name, password}` | required | Users |
+| `users` | list of `{name, password}` | required | Users; an explicit empty list `[]` lets nobody in |
 | `padding_scheme` | string or list of strings | the sing-anytls scheme | The padding scheme the server tells clients; the lines are as in sing-box |
 
 The default scheme:

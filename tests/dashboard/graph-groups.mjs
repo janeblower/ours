@@ -54,13 +54,15 @@ await until('graphView.nodes.get("outbound[picked]").members.filter(m=>m.kind===
 // Manual group: the chosen member (the seventh) comes first, five shown, the rest behind «ещё 3».
 await check('a group of eight shows five members, the chosen one first and marked',`(()=>{const c=${chips('big')};return c.length===5&&c[0].textContent==="m6"&&c[0].classList.contains("on")&&c.slice(1).every(x=>!x.classList.contains("on"))||c.map(x=>x.textContent+(x.classList.contains("on")?"*":""));})()`);
 await check('«ещё 3» is a labelled button, closed',`(()=>{const b=${fold('big')};return !!b&&b.tagName==="BUTTON"&&b.textContent.trim()==="ещё 3"&&b.getAttribute("aria-expanded")==="false"&&!!b.getAttribute("aria-label")||b&&b.outerHTML;})()`);
-await check('pick 3: the three chosen members first, then two others',`(()=>{const c=${chips('picked')},chosen=state.groups.find(g=>g.tag==="picked").chosen.tcp;return c.length===5&&c.slice(0,3).every(x=>chosen.includes(x.textContent.split(" ")[0])&&x.classList.contains("on"))&&c.slice(3).every(x=>!x.classList.contains("on"))&&${fold('picked')}.textContent.trim()==="ещё 3"||{chips:c.map(x=>x.textContent),chosen};})()`);
+await check('pick 3: the three chosen members first, then two others',`(()=>{const c=${chips('picked')},chosen=state.groups.find(g=>g.tag==="picked").chosen.tcp;return c.length===5&&c.slice(0,3).every(x=>chosen.includes(x.dataset.member)&&x.classList.contains("on"))&&c.slice(3).every(x=>!x.classList.contains("on"))&&${fold('picked')}.textContent.trim()==="ещё 3"||{chips:c.map(x=>x.textContent),chosen};})()`);
 await check('pick 7: five chosen members shown, no more',`(()=>{const c=${chips('many')};return c.length===5&&c.every(x=>x.classList.contains("on"))&&${fold('many')}.textContent.trim()==="ещё 3"||c.map(x=>x.textContent);})()`);
 // The two chosen members of `many` that are folded keep their links, drawn from the «ещё» row.
 await check('links of folded members leave from the «ещё K» row',`(()=>{const b=${fold('many')}.getBoundingClientRect(),hidden=graphView.nodes.get("outbound[many]").members.filter(m=>m.folded);
   const paths=hidden.map(m=>document.querySelector(\`#graph-world .edge-line[data-from="outbound[many]"][data-to="\${m.to}"]\`));
   return hidden.length===3&&paths.every(p=>{if(!p||!("folded" in p.dataset))return false;const q=p.getPointAtLength(0),s=new DOMPoint(q.x,q.y).matrixTransform(p.getScreenCTM());return s.y>=b.top-1&&s.y<=b.bottom+1;})&&paths.filter(p=>p.dataset.kind==="sel").length===2||paths.map(p=>p&&[p.dataset.kind,"folded" in p.dataset]);})()`);
 await capture('graph-groups-folded');
+// The corner of the field has the zoom buttons and a message over it: the group is brought to the middle.
+await evaluate('ours.graph.searchGraph("default: m6");ours.graph.searchGraph("");ours.flush()');
 await click('.gfold[data-fold="big"]');
 await check('«ещё 3» opens the group, the button stays focused',`(()=>{const c=${chips('big')},b=${fold('big')};return c.length===8&&c[0].textContent==="m6"&&b.getAttribute("aria-expanded")==="true"&&b.textContent.trim()==="свернуть"&&document.activeElement===b||[c.length,b.textContent,document.activeElement.outerHTML.slice(0,80)];})()`);
 await check('an opened group has no folded links','!document.querySelector(\'#graph-world .edge-line[data-from="outbound[big]"][data-folded]\')');

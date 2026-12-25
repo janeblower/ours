@@ -14,12 +14,25 @@ await new Promise(r=>ws.onopen=r);
 let seq=0;const pending=new Map(),errors=[],checks=[],failed=[];
 const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));});
 // /api/v1/connections answers are padded with synthetic connections while `extra` is set.
-let extra=0;
-const synthetic=(base,n)=>Array.from({length:n},(_,i)=>({...base,id:String(100000+i),destination:`node-${i}.cdn-${i%97}.example.net:443`,domain:`node-${i}.cdn-${i%97}.example.net`,source:`10.0.${i>>8&255}.${i&255}:${20000+i}`,up:(i*7919)%1000003,down:(i*104729)%9999991,elapsed_ms:(i*31337)%3600000,closed:i%17===0,state:i%17===0?'closed':'active',synthetic:false}));
+// Each answer has their counters further on, every connection at a speed of its own.
+let extra=0,answers=0;
+const synthetic=(base,n)=>Array.from({length:n},(_,i)=>({...base,id:String(100000+i),destination:`node-${i}.cdn-${i%97}.example.net:443`,domain:`node-${i}.cdn-${i%97}.example.net`,source:`10.0.${i>>8&255}.${i&255}:${20000+i}`,up:(i*7919)%1000003+answers*(i*37%4409),down:(i*104729)%9999991+answers*(i*101%8821),elapsed_ms:(i*31337)%3600000,closed:i%17===0,state:i%17===0?'closed':'active',synthetic:false}));
+// Failures in the server's words, and what the page says of each.
+const by=(name,rest)=>({by:name,...rest});
+const faults=[
+  ['failed','timed out',by('server',{address:'192.0.2.7:443',tag:'far'}),'Сервер 192.0.2.7:443 (far): время ожидания вышло'],
+  ['failed','Connection refused (os error 111)',by('site',{address:'192.0.2.8:443',tag:'direct'}),'Сайт 192.0.2.8:443: в соединении отказано'],
+  ['error','dns rule[1]: dns/udp[isp]: no answer to 3 queries in a row',by('dns',{upstream:'isp',rule:1}),'DNS: isp не ответил на запрос shop.example.net'],
+  ['failed','lookup fault-3.example.net: NXDOMAIN (A, AAAA)',null,'DNS: имени fault-3.example.net не существует'],
+  ['rejected','its user is gone',null,'Отклонено: клиент отключён или удалён'],
+  ['failed','the block outbound refuses connections',by('rule',{index:null}),'Отклонено маршрутом по умолчанию (route.final)'],
+  ['error','Broken pipe (os error 32)',null,'соединение оборвано'],
+];
+const failing=base=>faults.map(([state,reason,blame],i)=>({...base,id:String(200000+i),destination:`fault-${i}.example.net:443`,domain:blame?.by==='dns'?'':`fault-${i}.example.net`,queries:blame?.by==='dns'?['shop.example.net']:[],state,reason,blame,warning:null,trace:[],closed:true}));
 async function padState(m){
   const body=await send('Fetch.getResponseBody',{requestId:m.params.requestId});
   const value=JSON.parse(body.base64Encoded?Buffer.from(body.body,'base64').toString():body.body);
-  if(value.connections?.length)value.connections.push(...synthetic(value.connections[0],extra));
+  if(value.connections?.length){answers++;value.connections.push(...synthetic(value.connections[0],extra),...failing(value.connections[0]));}
   await send('Fetch.fulfillRequest',{requestId:m.params.requestId,responseCode:m.params.responseStatusCode,responseHeaders:m.params.responseHeaders,body:Buffer.from(JSON.stringify(value)).toString('base64')});
 }
 ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text);if(m.method==='Fetch.requestPaused')(extra&&m.params.request.url.endsWith('/api/v1/connections')?padState(m):send('Fetch.continueResponse',{requestId:m.params.requestId})).catch(e=>errors.push(String(e)));};
@@ -45,9 +58,10 @@ await capture('connections-390');
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});await delay(150);
 
 extra=4351;await evaluate('await refresh()');
+await delay(1600);await evaluate('await refresh()');
 await check('fixture loaded','state.connections.length>4096');
 await check('rows rendered are bounded','document.querySelectorAll("#connection-rows tr").length<=500||document.querySelectorAll("#connection-rows tr").length');
-await check('count says how many match','$("connection-count").textContent.includes(String(state.connections.length))||$("connection-count").textContent');
+await check('count says how many match','$("connection-count").textContent.replace(/\\D+/g," ").trim()==="200 "+state.connections.length.toLocaleString("ru").replace(/\\D+/g," ")||$("connection-count").textContent');
 await evaluate('document.querySelector("#connection-rows [data-detail]").focus()');
 await evaluate('window.__focused=document.activeElement.dataset.detail;await refresh()');
 await check('keyboard focus survives polling','document.activeElement?.dataset?.detail===window.__focused||document.activeElement?.tagName');
@@ -57,12 +71,21 @@ for(const q of ['elapsed_ms','trace','false','synthetic']){
 }
 await evaluate('$("filter").value="node-4242.";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()');
 await check('search finds a destination','[...document.querySelectorAll("#connection-rows [data-detail]")].map(b=>b.dataset.detail).join()==="104242"||$("connection-count").textContent');
+for(const [i,[,,,text]] of faults.entries()){
+  await evaluate(`$("filter").value="fault-${i}.";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()`);
+  await check(`says why: ${text}`,`document.querySelector("#connection-rows .why")?.innerText===${JSON.stringify(text)}||$("connection-rows").innerText`);
+}
 await evaluate('$("filter").value="";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()');
 await check('table has sortable headers','document.querySelectorAll("#connections th [data-sort]").length>=3||document.querySelectorAll("#connections th [data-sort]").length');
 await evaluate('document.querySelector("#connections th [data-sort=traffic]")?.click()');
-await check('sort by traffic puts the busiest connection first','(()=>{const top=Math.max(...state.connections.map(c=>c.up+c.down));const first=state.connections.find(c=>c.id===document.querySelector("#connection-rows [data-detail]").dataset.detail);return first.up+first.down===top||first.up+first.down;})()');
+const first=value=>`(()=>{const value=${value},first=value(state.connections.find(c=>c.id===document.querySelector("#connection-rows [data-detail]").dataset.detail)),all=state.connections.map(value);return first===Math.BEST(...all)||first;})()`;
+const speed='c=>(c.up_rate||0)+(c.down_rate||0)';
+await check('sort by traffic puts the fastest connection first',first(speed).replace('BEST','max'));
+await check('the speeds differ','new Set(state.connections.map(c=>c.up_rate)).size>100');
 await evaluate('document.querySelector("#connections th [data-sort=traffic]")?.click()');
-await check('second click reverses the order','(()=>{const low=Math.min(...state.connections.map(c=>c.up+c.down));const first=state.connections.find(c=>c.id===document.querySelector("#connection-rows [data-detail]").dataset.detail);return first.up+first.down===low;})()');
+await check('second click reverses the order',first(speed).replace('BEST','min'));
+await evaluate('$("connection-sort").value="total";$("connection-sort").dispatchEvent(new Event("change",{bubbles:true}));ours.flush()');
+await check('the list of orders puts the most traffic first',first('c=>c.up+c.down').replace('BEST','max'));
 await evaluate('[...document.querySelectorAll("#connection-rows [data-detail]")].at(-1).click()');await delay(300);
 await check('detail opens in view','(()=>{const r=$("connection-detail").getBoundingClientRect();return !$("connection-detail").hidden&&r.top<innerHeight&&r.bottom>0||{top:r.top,height:innerHeight};})()');
 await capture('connections-scale-detail');

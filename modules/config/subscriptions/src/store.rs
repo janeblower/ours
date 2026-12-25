@@ -23,8 +23,12 @@ pub struct Held {
 /// What the dashboard and `check` show of a subscription.
 #[derive(Clone, Debug, Default)]
 pub struct Status {
-    /// When the content was downloaded or read.
+    /// When the content the servers come from was downloaded, or last found unchanged.
     pub updated: Option<SystemTime>,
+    /// Asked for or running: another request does not start a second one.
+    pub updating: bool,
+    /// How many servers the last download that succeeded added and removed.
+    pub last: Option<(usize, usize)>,
     /// Why the last attempt failed; the servers are then the ones before it.
     pub error: Option<String>,
     pub format: String,
@@ -36,6 +40,14 @@ pub struct Status {
     /// What the last load made of the servers.
     pub servers: Vec<String>,
     pub dropped: Vec<(String, String)>,
+}
+
+impl Status {
+    /// The content was the same `now`.
+    pub fn unchanged(&mut self, now: SystemTime) {
+        self.updated = Some(now);
+        self.last = Some((0, 0));
+    }
 }
 
 /// By name, and by source: a draft may name another URL than the configuration that runs.

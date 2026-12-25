@@ -54,6 +54,18 @@ fn repository(path: &str) -> PathBuf {
 }
 
 #[test]
+fn a_dashboard_address_is_checked_before_anything_starts() {
+    let dir = dir("dashboard");
+    for address in ["9090", "localhost:9090", "0.0.0.0:9090"] {
+        let error = failure(&["run", "--dashboard", address], &dir);
+        assert!(
+            error.contains(&format!("--dashboard: `{address}` is not a loopback address and port; for example --dashboard 127.0.0.1:9090")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn help_names_every_command_and_describes_each() {
     let dir = dir("help");
     let help = ok(&["--help"], &dir);

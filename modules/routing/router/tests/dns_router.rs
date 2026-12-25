@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ours_api::BoxFuture;
+use ours_api::dns::Failure;
 use ours_api::options::DomainStrategy;
 use ours_mod_dns::client::{Client, ClientOptions, QueryOptions, Server};
 use ours_mod_dns::message::{RCODE_SUCCESS, TYPE_A};
@@ -234,6 +235,10 @@ fn an_explanation_asks_nobody() {
     let verdicts: Vec<bool> = explained.steps.iter().map(|step| step.matched).collect();
     assert_eq!(verdicts, [false, true, true]);
     assert_eq!(explained.decision, "server y (fake)");
+    assert_eq!(
+        (explained.rule, explained.upstream.as_deref()),
+        (Some(2), Some("y"))
+    );
     assert_eq!(y.asked(), 0, "nobody is asked");
 }
 
@@ -294,6 +299,18 @@ async fn a_failed_lookup_names_what_chose_the_server() {
                 format!("lookup {domain}: {expected}"),
                 "{mode} {domain}"
             );
+            let failure = Failure::of(&error).unwrap();
+            let expected = (
+                expected.starts_with("dns rule[1]").then_some(1),
+                if expected.contains("[x]") {
+                    "x"
+                } else {
+                    "final"
+                },
+            );
+            assert_eq!((failure.rule, failure.upstream), expected, "{error}");
+            assert_eq!(failure.error, "no answer (A, AAAA)");
         }
     }
+    assert_eq!(Failure::of("lookup nx.example: NXDOMAIN"), None);
 }

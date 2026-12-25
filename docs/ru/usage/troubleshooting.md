@@ -22,7 +22,7 @@
 | Фрагмент журнала | Что проверить |
 |---|---|
 | `rejected by rule[3]` | Найдите правило с индексом 3 в `route.rules` и проверьте его условия через `ours explain`. |
-| `lookup …: dns rule[2]: dns/udp[upstream]: no answer` | Указанный DNS-сервер выбрало правило (номер — как в выводе `ours explain --dns`), `dns.final` или резолвер outbound'а. Проверьте адрес, транспорт и доступность сервера; `Connection refused` — на его порту никто не слушает. |
+| `lookup …: dns rule[2]: dns/udp[upstream]: timeout after 10s` | Указанный DNS-сервер выбрало правило (номер — как в выводе `ours explain --dns`), `dns.final` или резолвер outbound'а. Проверьте адрес, транспорт и доступность сервера; `Connection refused` — на его порту никто не слушает. |
 | `connection to … via server … closed before any reply` | Сверьте учётные данные, транспорт и TLS на обеих сторонах, затем проверьте доступность назначения с сервера. |
 | `unknown VLESS user UUID` | Проверьте, что клиент использует UUID одного из настроенных пользователей VLESS. |
 

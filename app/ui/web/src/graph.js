@@ -1,24 +1,46 @@
 import { flush } from 'solid-js';
 import { T, counted } from './i18n.js';
-import { esc, list } from './util.js';
-import { snap, draft, model, view, sourceMode, action, api, toast, setDraft, preview, busy, box } from './store.js';
+import { esc, list, ms, visible } from './util.js';
+import { RANKS, placeText } from './words.js';
+import * as nav from './nav.js';
+import { openYamlAt } from './Config.jsx';
+import { snap, draft, model, view, sourceMode, action, api, ask, toast, setDraft, syncDraft, busy, box } from './store.js';
+import { copyText } from './ui/kit.jsx';
+import { goConnections } from './Connections.jsx';
+import { duplicate } from './Add.jsx';
 
 const $ = id => document.getElementById(id);
 export const zoomLabel = box('100%');
 export const graphMax = box(false);
 export const selection = box(null);
-let graphSelected = null;
+/** The text in the form of the selected object, apart from what the server sends: `base` is what it was started from. */
+export const form = box({ id: null, base: '', text: '' });
+export const formDirty = () => !!selection.v && form.v.text.trim() !== form.v.base.trim();
+/** What is looked for in the graph: the text, the ids found in the order they stand, and the current one. */
+export const search = box({ text: '', hits: [], at: -1 });
+let graphSelected = null, fresh = null, freshText = '';
 
 // The section with the graph or its source in view; edges are measured only when it is shown.
 export function openConfig(source) {
   if (source) maximizeGraph(false);
-  view.set('config'); sourceMode.set(source); flush();
-  if (!source) drawEdges();
+  const was = sourceMode.v;
+  sourceMode.set(source); view.set('config'); flush();
+  if (was !== source) nav.moved(true);
+  if (!source && graphView.stale) drawEdges();
 }
+
+// `dns.listen` puts rules of its own before those of the file, so a rule has two numbers: its place
+// in the YAML and its place in the router's list, which traces and events name.
+export const yamlIndex = (id, objects = model.v?.objects) => { const m = /\.rules\[(\d+)\]$/.exec(objects?.[id]?.path || ''); return m ? +m[1] : null; };
+/** «№ 4 в YAML · 7 в трассе» of the rule the router counts as `index`. */
+export function ruleNumbers(section, index, objects = model.v?.objects) {
+  return placeText(yamlIndex(`${section}.rules[${index}]`, objects), index);
+}
+const usersText = n => { const own = n.users.map(i => yamlIndex(`${n.section}.rules[${i}]`)); return [own.includes(null) ? 'dns.listen' : '', own.filter(i => i != null).join(', ')].filter(Boolean).join(', '); };
 
 // The API graph describes reload dependencies. This view lays configured objects out in
 // three columns (inputs, rules, outputs) without changing that graph or the runtime router.
-export const graphView = { x: 0, y: 0, scale: 1, width: 0, height: 0, nodes: new Map(), rows: [], edges: [], el: new Map(), fitted: false, expanded: false, signature: '', open: new Set(), foldY: new Map() };
+export const graphView = { x: 0, y: 0, scale: 1, width: 0, height: 0, nodes: new Map(), rows: [], edges: [], el: new Map(), fitted: false, whole: false, stale: true, expanded: false, signature: '', open: new Set(), foldY: new Map() };
 export const graphNode = id => graphView.nodes.get(id);
 export const graphNodeExists = id => !!graphNode(id) || !!model.v?.graph.some(n => n.id === id);
 export const GROUP_TYPES = ['group'];
@@ -30,7 +52,7 @@ export const CONTINUING = { route: ['sniff', 'resolve', 'route-options'], dns: [
 const TERMINAL_ACTIONS = ['reject', 'predefined', 'respond'];
 const COL_W = 150, MIN_GAP = 28, LANE = 8, STACK_GAP = 22, FOLD_AT = 8, MEMBERS_SHOWN = 5;
 // Endpoints (wireguard) are routed to like outbounds.
-const exits = cfg => [...(cfg?.outbounds || []), ...(cfg?.endpoints || [])];
+export const exits = cfg => [...(cfg?.outbounds || []), ...(cfg?.endpoints || [])];
 function outboundConfig(node) {
   if (node.kind !== 'outbound') return undefined;
   return exits(model.v?.config).find((o, i) => (o.tag || String(i)) === node.tag);
@@ -59,7 +81,8 @@ export function dnsServerType(config) {
 function groupChoices(node) {
   const config = outboundConfig(node);
   if (!config || !GROUP_TYPES.includes(config.type)) return null;
-  const live = snap.v && model.v?.config && draft.v === snap.v.source && snap.v.groups.find(g => g.tag === node.tag);
+  // A draft that leaves the members alone does not hide what the group does now.
+  const running = snap.v?.groups.find(g => g.tag === node.tag), live = running?.members.join('\n') === (config.members || []).join('\n') ? running : null;
   const selected = groupDefault(config), configured = isManual(config) && selected ? [selected] : [];
   const chosen = network => live ? live.chosen?.[network] || [live[network]].filter(Boolean) : configured;
   return { config, live, tcp: chosen('tcp'), udp: chosen('udp') };
@@ -68,6 +91,20 @@ function groupChoices(node) {
 function memberState(choice, tag) {
   const tcp = !!choice?.tcp.includes(tag), udp = !!choice?.udp.includes(tag);
   return { kind: tcp || udp ? 'sel' : 'cand', net: tcp === udp ? '' : tcp ? 'TCP' : 'UDP' };
+}
+// Who dials through an exit besides rules and groups: chains, DNS servers, rule-sets, subscriptions, lists.
+function neededBy(nodes) {
+  const out = new Map(), add = (tag, who) => { const id = `outbound[${tag}]`; if (nodes.has(id)) out.set(id, [...(out.get(id) || []), who]); };
+  for (const n of nodes.values()) {
+    if (n.kind === 'outbound' && n.config.detour) add(n.config.detour, T`${n.tag} (detour)`);
+    if (n.kind === 'outbound' && n.config.listen_port) add(n.tag, T('клиенты WireGuard'));
+    if (n.kind === 'dns-server' && n.config.dial?.detour) add(n.config.dial.detour, T`DNS ${n.tag}`);
+    if (n.kind === 'rule-set' && n.config.download_detour) add(n.config.download_detour, T`rule set ${n.tag}`);
+  }
+  const { subscriptions, adblock } = model.v.config;
+  for (const [name, s] of Object.entries(subscriptions || {})) if (s.remote?.via) add(s.remote.via, T`подписка ${name}`);
+  for (const kind of ['lists', 'allow_lists']) for (const [name, l] of Object.entries(adblock?.[kind] || {})) if (l.via) add(l.via, T`список ${name}`);
+  return out;
 }
 // A large group shows its chosen members first and at most MEMBERS_SHOWN of them until opened.
 function foldMembers(n) {
@@ -139,25 +176,29 @@ function buildModel() {
     n.members = (n.config.members || []).map(tag => ({ tag, to: outTarget(tag), weak: tag !== configured, ...memberState(choice, tag), ms: delays.get(tag) }));
     foldMembers(n);
   }
-  const referenced = new Set(edges.map(e => e.to));
+  const ruleTargets = new Set(edges.map(e => e.to)), referenced = new Set(ruleTargets), needs = neededBy(nodes);
+  for (const n of nodes.values()) if (n.kind === 'outbound' && nodes.has(`outbound[${n.config.detour}]`)) edges.push({ from: n.id, to: `outbound[${n.config.detour}]`, kind: 'detour' });
   for (const n of nodes.values()) for (const m of n.members || []) referenced.add(m.to);
-  for (const n of nodes.values()) n.unused = n.area === 'exit' && n.kind !== 'action' && !referenced.has(n.id);
+  for (const n of nodes.values()) { n.needs = needs.get(n.id) || []; n.alone = n.area === 'exit' && n.kind !== 'action' && !referenced.has(n.id); n.unused = n.alone && !n.needs.length; }
   // Large subscriptions: leaves no rule targets and no group selects fold into one card.
   const selected = new Set([...nodes.values()].flatMap(n => (n.members || []).filter(m => m.kind === 'sel').map(m => m.to)));
-  const ruleTargets = new Set(edges.map(e => e.to));
-  const quiet = [...nodes.values()].filter(n => n.area === 'exit' && !n.group && n.kind === 'outbound' && !ruleTargets.has(n.id) && !selected.has(n.id));
-  graphView.folded = !graphView.expanded && quiet.length > FOLD_AT ? new Set(quiet.map(n => n.id)) : new Set();
+  const quiet = [...nodes.values()].filter(n => n.area === 'exit' && !n.group && n.kind === 'outbound' && !ruleTargets.has(n.id) && !selected.has(n.id) && !n.needs.length);
+  graphView.quiet = quiet.length;
+  graphView.folded = !graphView.expanded && quiet.length > FOLD_AT ? new Set(quiet.filter(n => n.id !== fresh && n.id !== graphSelected && !(search.v.text && nodeText(n).includes(search.v.text))).map(n => n.id)) : new Set();
   graphView.nodes = nodes; graphView.rows = rows; graphView.edges = edges;
 }
 
+// A server of a subscription is shown without the name of its subscription, which stands beside it.
+const shortName = (tag, owner) => visible(owner && tag.startsWith(owner + '/') ? tag.slice(owner.length + 1) : tag);
+const msText = v => v == null ? '—' : ms(v);
 function cardHtml(n) {
-  const c = n.config || {}, attrs = `data-node="${esc(n.id)}" class="gcard`;
-  const line = (title, type) => `<span class="gline"><b>${esc(title)}</b><span class="t">${esc(type)}</span></span>`;
-  const chip = (text, ref, cls = 'dep', title = '') => `<span class="chip ${cls}"${ref ? ` data-ref="${esc(ref)}"` : ''}${title ? ` title="${esc(title)}"` : ''}>${esc(text)}</span>`;
+  const c = n.config || {}, name = visible(n.tag), attrs = `data-node="${esc(n.id)}" title="${esc(name)}" class="gcard`;
+  const line = (title, type) => `<span class="gline"><b>${esc(shortName(title, n.subscription))}</b><span class="t">${esc(type)}</span></span>`;
+  const chip = (text, ref, cls = 'dep', title = '') => `<span class="chip ${cls}"${ref ? ` data-ref="${esc(ref)}"` : ''} title="${esc(title || visible(text))}"><span class="nm">${esc(visible(text))}</span></span>`;
   const invalid = n.unresolved?.length ? ' invalid' : '';
-  if (n.kind === 'inbound') return `<button ${attrs} inbound${invalid}">${line(n.tag, c.type || '')}<span class="t">${esc(c.listen_port ? `${c.listen || '::'}:${c.listen_port}` : '')}${c.network ? ' · ' + esc(list(c.network).join(', ')) : ''}</span></button>`;
+  if (n.kind === 'inbound') return `<button ${attrs} inbound${invalid}">${line(n.tag, c.type || '')}<span class="t">${esc(c.listen_port ? `${!c.listen || c.listen === '::' ? '' : c.listen}:${c.listen_port}` : '')}${c.network ? ' · ' + esc(list(c.network).join(', ')) : ''}</span></button>`;
   if (n.kind === 'missing') return `<button ${attrs} missing invalid">${line(n.tag, T('не найден'))}</button>`;
-  if (n.kind === 'action') return `<button ${attrs} action${n.tag === 'reject' ? ' reject' : ''}">${line(n.tag, n.detail)}<span class="t">${T('правила')} ${n.users.join(', ')}</span></button>`;
+  if (n.kind === 'action') return `<button ${attrs} action${n.tag === 'reject' ? ' reject' : ''}">${line(n.tag, n.detail)}<span class="t" title="${esc(usersText(n))}">${T('правила')} ${esc(usersText(n))}</span></button>`;
   if (n.kind === 'dns-server') {
     const type = dnsServerType(c), chips = [];
     const dial = c.dial || {};
@@ -169,76 +210,108 @@ function cardHtml(n) {
   }
   if (n.group) {
     const shown = foldMembers(n), folded = n.members.filter(m => m.folded), open = graphView.open.has(n.tag);
-    const chips = shown.map(m => chip(`${m.tag}${m.ms != null ? ' ' + m.ms + 'ms' : ''}${m.net ? ' · ' + m.net : ''}`, m.to, m.kind === 'sel' ? 'on' : '', m.kind === 'sel' ? T('выбран') : T('кандидат')));
+    const chips = shown.map(m => `<span class="chip${m.kind === 'sel' ? ' on' : ''}" data-ref="${esc(m.to)}" data-member="${esc(m.tag)}" title="${esc(visible(m.tag))} · ${m.kind === 'sel' ? T('выбран') : T('кандидат')}"><span class="nm">${esc(shortName(m.tag, n.tag))}</span>${m.ms !== undefined ? `<span class="ms">${msText(m.ms)}</span>` : ''}${m.net ? `<span class="nm">· ${m.net}</span>` : ''}</span>`);
     const pending = n.choice && !n.choice.tcp.length && !n.choice.udp.length ? T('<span class="t">выбор не определён</span>') : '';
     // A button may not hold a button: the toggle is laid over the space the card keeps for it.
-    const fold = n.members.length > MEMBERS_SHOWN ? `<button type="button" class="gfold" data-fold="${esc(n.tag)}" aria-expanded="${open}" ${open ? `aria-label="${T('Свернуть участников группы')} ${esc(n.tag)}">${T('свернуть')}` : `aria-label="${T('Ещё')} ${folded.length} ${T('участников группы')} ${esc(n.tag)}" title="${esc(folded.map(m => m.tag).join(', '))}">${T('ещё')} ${folded.length}`}</button>` : '';
-    return `<button ${attrs} group${fold ? ' folds' : ''}${n.unused ? ' unused' : ''}${invalid}">${line(n.tag, c.type)}${pending}<span class="chips">${chips.join('')}</span></button>${fold}`;
+    const fold = n.members.length > MEMBERS_SHOWN ? `<button type="button" class="gfold" data-fold="${esc(n.tag)}" aria-expanded="${open}" ${open ? `aria-label="${T('Свернуть участников группы')} ${esc(n.tag)}">${T('свернуть')}` : `aria-label="${T('Ещё')} ${folded.length} ${T('участников группы')} ${esc(n.tag)}" title="${esc(visible(folded.map(m => m.tag).join(', ')))}">${T('ещё')} ${folded.length}`}</button>` : '';
+    return `<button ${attrs} group${fold ? ' folds' : ''}${n.unused ? ' unused' : ''}${invalid}">${line(n.tag, RANKS[rankName(c)] || rankName(c))}${pending}<span class="chips">${chips.join('')}</span></button>${fold}`;
   }
   const where = c.server ? `${c.server}${c.server_port ? ':' + c.server_port : ''}` : '';
   const chips = [];
   if (n.subscription) chips.push(chip(T('подписка: ') + n.subscription, '', 'dep', T('Сервер подписки: состав меняется при обновлении')));
   if (c.detour) chips.push(chip('detour: ' + c.detour, `outbound[${c.detour}]`));
   const detour = chips.length ? `<span class="chips">${chips.join('')}</span>` : '';
-  return `<button ${attrs} leaf${n.unused ? ' unused' : ''}${invalid}">${line(n.tag, c.type || n.kind)}${where ? `<span class="t">${esc(where)}</span>` : n.unused ? T('<span class="t">не используется</span>') : ''}${detour}</button>`;
+  const why = n.unused ? T('не используется') : n.alone ? T('нужен: ') + n.needs.join(', ') : '';
+  return `<button ${attrs} leaf${n.unused ? ' unused' : ''}${invalid}">${line(n.tag, c.type || n.kind)}${where ? `<span class="t">${esc(where)}</span>` : ''}${why ? `<span class="t" title="${esc(why)}">${esc(why)}</span>` : ''}${detour}</button>`;
 }
 function rowHtml(n) {
-  const demo = !!snap.v?.demo;
+  const own = yamlIndex(n.id), service = n.kind === 'rule' && own == null, still = !!snap.v?.demo || service;
   if (n.kind === 'final') return `<button class="grow final${n.to ? '' : ' noport'}" data-node="${esc(n.id)}"><span class="gi">∗</span><span class="gc"><span class="k">final — ${n.section === 'dns' ? T('резолвер по умолчанию') : T('всё остальное')}</span></span><span class="pill">${esc(n.title)}${n.auto ? T(' · авто') : ''}</span></button>`;
   const pill = n.continuing && !n.to ? `<span class="pill cont">${esc(n.action)} ↓</span>`
     : n.action === 'hijack-dns' ? '<span class="pill dns">hijack-dns</span>'
     : n.edgeKind === 'reject' ? `<span class="pill rej">reject${n.rule.method ? ' · ' + esc(n.rule.method) : ''}</span>`
     : TERMINAL_ACTIONS.includes(n.action) ? `<span class="pill">${esc(n.action)}</span>`
     : `<span class="pill" title="${esc(graphNode(n.to)?.tag || '')}">${esc(graphNode(n.to)?.tag || '')}${n.continuing ? ' ↓' : ''}</span>`;
-  const cls = ['grow', n.to ? '' : 'noport', n.action === 'hijack-dns' ? 'toleft' : '', graphNode(n.to)?.kind === 'missing' ? 'invalid' : ''].filter(Boolean).join(' ');
-  return `<button class="${cls}" data-node="${esc(n.id)}" title="${esc(ruleCondition(n.rule))}"><span class="gi${demo ? '' : ' grip'}"${demo ? '' : ' title="' + T('Перетащите, чтобы изменить порядок') + '"'}>${n.index}</span><span class="gc">${conditionHtml(n.rule)}</span>${pill}</button>`;
+  const cls = ['grow', service ? 'service' : '', n.to ? '' : 'noport', n.action === 'hijack-dns' ? 'toleft' : '', graphNode(n.to)?.kind === 'missing' ? 'invalid' : ''].filter(Boolean).join(' ');
+  return `<button class="${cls}" data-node="${esc(n.id)}" title="${esc(ruleNumbers(n.section, n.index) + '\n' + ruleCondition(n.rule))}"><span class="gi${still ? '' : ' grip'}"${still ? '' : ' title="' + T('Перетащите, чтобы изменить порядок') + '"'}>${service ? '·' : own}</span><span class="gc">${service ? `<span class="svc">${T('из dns.listen')}</span> ` : ''}${conditionHtml(n.rule)}</span>${pill}</button>`;
 }
-export function renderGraph(keepView = false) {
-  if (!model.v?.graph) return;
-  closeGraphPopover();
+/** Draws the graph anew. `keepView` holds the scale and the place, `live` — the open card: only the groups' choice changed. */
+export function renderGraph(keepView = false, live = false) {
+  const world = $('graph-world');
+  if (!model.v?.graph || !world) return;
+  const focused = document.activeElement?.closest?.('#graph-world [data-node],#graph-world .gfold'), at = focused && (focused.dataset.node ? `[data-node="${CSS.escape(focused.dataset.node)}"]` : `[data-fold="${CSS.escape(focused.dataset.fold)}"]`);
+  // When the groups change by themselves, what a person is at stays where it was on screen.
+  const held = live && ((!$('gpop').hidden && world.querySelector('.open')) || focused), was = held && !held.matches('.gfold') && held.getBoundingClientRect(), heldId = held?.dataset?.node;
+  if (!live) closeGraphPopover();
+  const place = graphSelected;
+  followRule();
+  if (fresh && model.v.objects[fresh]?.text !== freshText) fresh = null;
   buildModel();
-  $('graph').innerHTML = '<div class="graph-world" id="graph-world"></div>';
-  const world = $('graph-world'), nodes = [...graphView.nodes.values()];
+  const nodes = [...graphView.nodes.values()];
   const of = area => nodes.filter(n => n.area === area && !graphView.folded.has(n.id));
   const rows = section => graphView.rows.filter(r => r.section === section);
   const block = (cls, title, note, body) => `<section class="gblock ${cls}"><header><b>${title}</b><span>${note}</span><span class="draft" hidden>${T('порядок изменён · черновик')}</span></header>${body}</section>`;
   const exit = of('exit'), dnsOut = of('dns'), inputs = of('in'), sets = of('sets');
-  if (graphView.folded.size) exit.push({ id: 'exit.more', kind: 'more' });
+  if (graphView.folded.size || graphView.expanded && graphView.quiet > FOLD_AT) exit.push({ id: 'exit.more', kind: 'more' });
   const parts = [];
   if (inputs.length || sets.length) parts.push(`<div class="gcol1">${inputs.length ? block('gb-in', T('Входы'), String(inputs.length), inputs.map(cardHtml).join('')) : ''}${sets.length ? block('gb-sets', 'Rule sets', String(sets.length), `<div class="gsets">${sets.map(n => `<button class="gset" data-node="${esc(n.id)}">${esc(n.tag)}${n.config.type === 'remote' ? '<span class="rem" title="remote">↓</span>' : ''}</button>`).join('')}</div>`) : ''}</div>`);
   for (const section of ['route', 'dns']) {
     const r = rows(section); if (!r.length) continue;
-    const count = counted(r.length - 1, T('правило'), T('правила'), T('правил'));
+    const own = r.filter(n => n.kind === 'rule' && yamlIndex(n.id) != null).length, extra = r.length - 1 - own;
+    const count = counted(own, T('правило'), T('правила'), T('правил')) + (extra ? T` + ${extra} из dns.listen` : '');
     const finalRow = r.at(-1);
     parts.push(block(`gb-${section}`, `${section}.rules`, `${count} · final → ${esc(finalRow.title)}`, `<div class="grows" data-section="${section}">${r.map(rowHtml).join('')}</div>`));
   }
-  if (exit.length) parts.push(block('gb-exit', T('Выходы'), String(exit.length), `<div class="xarea">${exit.map(n => n.kind === 'more' ? `<button class="gcard leaf more" data-node="exit.more">${T('ещё')} ${counted(graphView.folded.size, T('выход'), T('выхода'), T('выходов'))}<span class="t">${T('не выбраны и без правил · показать')}</span></button>` : cardHtml(n)).join('')}</div>`));
+  if (exit.length) parts.push(block('gb-exit', T('Выходы'), String(exit.length), `<div class="xarea">${exit.map(n => n.kind === 'more' ? `<button class="gcard leaf more" data-node="exit.more" aria-expanded="${!graphView.folded.size}"><b>${graphView.folded.size ? `${T('ещё')} ${counted(graphView.folded.size, T('выход'), T('выхода'), T('выходов'))}` : T('свернуть')}</b><span class="t">${graphView.folded.size ? T('не выбраны и без правил · показать') : T('выходы без правил')}</span></button>` : cardHtml(n)).join('')}</div>`));
   const dnsOrder = n => Math.min(...graphView.edges.filter(e => e.to === n.id).map(e => graphNode(e.from)?.index ?? 1e3), 1e3);
   if (dnsOut.length) parts.push(block('gb-dsrv', T('DNS-серверы'), 'dns.upstreams · ' + nodes.filter(n => n.kind === 'dns-server').length, dnsOut.sort((a, b) => (a.kind === 'action' ? -1 : 0) - (b.kind === 'action' ? -1 : 0) || dnsOrder(a) - dnsOrder(b)).map(cardHtml).join('')));
-  world.innerHTML = `<span class="ghead gh-in">${T('Вход')}</span><span class="ghead gh-rules">${T('Правила')}</span><span class="ghead gh-exit">${T('Выход')}</span>${parts.join('')}<div id="gpop" class="gpop" hidden></div>`;
-  if (!nodes.length) world.innerHTML = T('<p class="graph-empty">Нет настроенных компонентов. Откройте исходник, чтобы добавить конфигурацию.</p>');
+  world.innerHTML = `<span class="ghead gh-in">${T('Вход')}</span><span class="ghead gh-rules">${T('Правила')}</span><span class="ghead gh-exit">${T('Выход')}</span>${parts.join('')}`;
+  if (!nodes.length) world.innerHTML = '';
   graphView.el = new Map([...world.querySelectorAll('[data-node]')].map(e => [e.dataset.node, e]));
   // Corridor between rules and outputs widens with the number of distinct targets.
-  const targets = new Set(graphView.edges.filter(e => graphNode(e.to)?.area === 'exit').map(e => e.to));
+  const targets = new Set(graphView.edges.filter(e => e.kind !== 'detour' && graphNode(e.to)?.area === 'exit').map(e => e.to));
   world.style.gridTemplateColumns = `220px 104px 380px ${Math.max(110, 40 + 10 * targets.size)}px auto`;
   graphView.fitted = keepView && graphView.fitted;
   graphView.signature = groupSignature();
-  if (graphSelected && (graphNode(graphSelected) || model.v?.graph.some(n => n.id === graphSelected))) selectObject(graphSelected);
-  else if (graphSelected) { graphSelected = null; selection.set(null); }
-  transformGraph(); drawEdges();
+  graphView.stale = true;
+  if (graphSelected && graphNodeExists(graphSelected)) selectObject(graphSelected);
+  else if (graphSelected && !formDirty()) clearSelection();
+  if (place !== graphSelected) { flush(); nav.moved(); }
+  transformGraph(); drawEdges(); markSearch();
+  const now = was && graphView.el.get(heldId)?.getBoundingClientRect();
+  if (now && (now.left !== was.left || now.top !== was.top)) { graphView.x += was.left - now.left; graphView.y += was.top - now.top; graphView.moved = true; transformGraph(); }
+  if (live) { const pop = $('gpop'); if (!pop.hidden) { graphView.el.get(pop.dataset.node)?.classList.add('open'); placePopover(); } }
+  if (focused && !focused.isConnected) { restoring = true; world.querySelector(at)?.focus({ preventScroll: true }); restoring = false; }
+}
+let restoring = false;
+// A rule is named by its place in the list: when the list changed, the selected one is found by its text.
+function followRule() {
+  const section = /^(route|dns)\.rules\[(\d+)\]$/.exec(graphSelected || '');
+  if (!section) return;
+  const objects = model.v.objects, base = form.v.base.trim(), text = id => objects[id]?.text.trim();
+  if (text(graphSelected) === base) return;
+  const same = Object.keys(objects).filter(id => id.startsWith(section[1] + '.rules[') && text(id) === base).sort((a, b) => Math.abs(/\d+/.exec(a)[0] - section[2]) - Math.abs(/\d+/.exec(b)[0] - section[2]))[0];
+  if (same) { graphSelected = same; form.v.id = same; }
+  else if (!formDirty()) clearSelection();
 }
 function groupSignature() {
-  return JSON.stringify([...graphView.nodes.values()].filter(n => n.group).map(n => n.members.map(m => [m.tag, m.kind, m.ms, m.net, m.folded])));
+  return JSON.stringify([...graphView.nodes.values()].filter(n => n.group).map(n => n.members.map(m => [m.tag, m.kind, m.net, m.folded, m.ms === undefined])));
 }
 // Live group choices and delays change chips and edges, not the configuration.
 export function updateGraphGroups() {
-  if (!$('graph-world') || !model.v?.config) return;
+  if (!$('graph-world') || !model.v?.config || !graphView.nodes.size) return;
   for (const n of graphView.nodes.values()) if (n.group) {
     const choice = groupChoices(n), delays = new Map((choice?.live?.delays || []).map(d => [d.tag, d.ms]));
     n.members = n.members.map(m => ({ ...m, ...memberState(choice, m.tag), ms: delays.get(m.tag) }));
     foldMembers(n);
   }
-  if (groupSignature() !== graphView.signature) renderGraph(true);
+  if (groupSignature() !== graphView.signature) renderGraph(true, true);
+  else for (const n of graphView.nodes.values()) if (n.group) for (const chip of graphView.el.get(n.id)?.querySelectorAll('[data-member]') || []) {
+    const v = chip.querySelector('.ms'), m = v && n.members.find(m => m.tag === chip.dataset.member), text = m && msText(m.ms);
+    if (text && v.textContent !== text) v.textContent = text;
+  }
+  const pop = $('gpop');
+  if (!pop.hidden && pop.querySelector('.gstate')) fillState(pop);
 }
 
 // Geometry is measured from the DOM in world units (the world is CSS-scaled).
@@ -280,8 +353,9 @@ function corridor(hops, xL, xR) {
     });
   };
   const cost = order => { const l = build(order); return crossings(segmentsOf(l.filter(x => x.kind !== 'cand'))).length * 10 + crossings(segmentsOf(l)).length; };
-  let best = null;
-  for (const start of [[...B].sort((a, b) => a.ty - b.ty), [...B].sort((a, b) => b.ty - a.ty)]) {
+  // Trying the lanes in every order costs the square of their number: many targets keep the order they stand in.
+  let best = B.length > 20 ? { order: [...B].sort((a, b) => a.ty - b.ty) } : null;
+  if (!best) for (const start of [[...B].sort((a, b) => a.ty - b.ty), [...B].sort((a, b) => b.ty - a.ty)]) {
     let order = start, c = cost(order), improved = true;
     while (improved) {
       improved = false;
@@ -319,7 +393,7 @@ function layoutExit() {
   for (const [g, ms] of members) for (const m of ms) if (members.has(m.to)) containers.set(m.to, [...(containers.get(m.to) || []), g]);
   for (const c of cards) c.style.width = COL_W + 'px';
   const heights = new Map(cards.map(c => [c.dataset.node, c.offsetHeight]));
-  const sources = graphView.edges.filter(e => ids.has(e.to) && !ids.has(e.from) && graphView.el.has(e.from));
+  const sources = graphView.edges.filter(e => e.kind !== 'detour' && ids.has(e.to) && !ids.has(e.from) && graphView.el.has(e.from));
   const rows = new Map(sources.map(e => [e.from, rel(graphView.el.get(e.from)).cy]));
   const areaBox = rel(area);
 
@@ -341,7 +415,8 @@ function layoutExit() {
       graphView.foldY.set(i.id, top + fold.offsetHeight / 2);
     }
   }
-  area.style.width = best.width + 'px'; area.style.height = best.height + 'px';
+  best.tunnels = graphView.edges.filter(e => e.kind === 'detour' && best.items.has(e.from) && best.items.has(e.to));
+  area.style.width = best.width + (best.tunnels.length ? 16 + 8 * new Set(best.tunnels.map(e => e.to)).size : 0) + 'px'; area.style.height = best.height + 'px';
   return best;
 
   function plan(stacks) {
@@ -445,7 +520,7 @@ function layoutExit() {
   }
 }
 
-function pathD(L, hops) {
+export function pathD(L, hops) {
   const P = L.pts, R = 8, J = 5;
   let d = `M${P[0][0]} ${P[0][1]}`;
   for (let i = 0; i < P.length - 1; i++) {
@@ -495,6 +570,14 @@ export function drawEdges() {
     per.forEach((hops, c) => dots.push(...corridor(hops, c ? X.areaL + X.colX[c - 1] + COL_W + 10 : start + 22, c ? X.areaL + X.colX[c] - 10 : exitBox.l - 26)));
     for (const e of X.edges) lines.push({ bus: e.tgt, kind: e.kind, src: e.src, tgt: e.tgt, folded: e.folded, pts: simplify(e.hops.flatMap(h => h.pts)) });
   }
+  if (X) {
+    // A chain leaves on the right of the exits and comes back to the one it dials through.
+    const lanes = [...new Set(X.tunnels.map(e => e.to))];
+    for (const e of X.tunnels) {
+      const a = X.items.get(e.from), b = X.items.get(e.to), lane = X.areaL + X.width + 14 + 8 * lanes.indexOf(e.to), y = i => i.top + Math.min(i.h / 2, 16) + 6;
+      lines.push({ bus: 'detour ' + e.to, kind: 'detour', src: e.from, tgt: e.to, pts: [[a.r, y(a)], [lane, y(a)], [lane, y(b)], [b.r + 2, y(b)]] });
+    }
+  }
   if (dnsBlock && dsrv) {
     const hops = graphView.edges.filter(e => graphNode(e.to)?.area === 'dns' && el(e.from) && el(e.to)).map(e => { const a = box(e.from), b = box(e.to); return { bus: e.to, kind: ['final', 'reject'].includes(e.kind) ? e.kind : 'dns', src: e.from, tgt: e.to, sx: a.r + 4, sy: a.cy, tx: b.l - 2, ty: b.cy }; });
     dots.push(...corridor(hops, rel(dnsBlock).r + 22, rel(dsrv).l - 26));
@@ -513,7 +596,7 @@ export function drawEdges() {
   svg.classList.add('gedges'); svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('width', world.offsetWidth); svg.setAttribute('height', world.offsetHeight);
   const defs = document.createElementNS(ns, 'defs');
-  for (const k of ['route', 'final', 'reject', 'dns', 'input', 'sel', 'cand']) {
+  for (const k of ['route', 'final', 'reject', 'dns', 'input', 'sel', 'cand', 'detour']) {
     const m = document.createElementNS(ns, 'marker');
     for (const [a, v] of Object.entries({ id: 'gm-' + k, viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '9', markerHeight: '9', orient: 'auto', markerUnits: 'userSpaceOnUse' })) m.setAttribute(a, v);
     const p = document.createElementNS(ns, 'path'); p.setAttribute('d', 'M0 0L10 5L0 10z'); p.classList.add('gtip', 'k-' + k); m.append(p); defs.append(m);
@@ -534,7 +617,7 @@ export function drawEdges() {
     c.dataset.from = d.src; c.dataset.to = d.tgt; svg.append(c);
   }
   world.prepend(svg);
-  graphView.width = world.offsetWidth; graphView.height = world.offsetHeight;
+  graphView.width = world.offsetWidth; graphView.height = world.offsetHeight; graphView.stale = false;
   if (!graphView.fitted && !restoreGraph()) fitGraph();
   markSelection();
 }
@@ -556,10 +639,11 @@ export function focusGraph(id, chip) {
     }
     for (const seen = new Set(); queue.length;) {
       const t = queue.shift(); if (seen.has(t)) continue; seen.add(t);
-      for (const p of paths) if (p.dataset.from === t && p.dataset.kind === 'sel') { markPath(p); queue.push(p.dataset.to); }
+      for (const p of paths) if (p.dataset.from === t && ['sel', 'detour'].includes(p.dataset.kind)) { markPath(p); queue.push(p.dataset.to); }
     }
   }
   mark(graphView.el.get(id));
+  if (graphNode(id)?.kind === 'dns-server') mark(graphView.el.get(`outbound[${graphNode(id).config.dial?.detour}]`));
   world.classList.add('focus');
 }
 // The members a group keeps folded: their links leave from its «ещё K» row.
@@ -572,26 +656,28 @@ function focusFolded(fold) {
 }
 export function clearGraphFocus() { const world = $('graph-world'); if (!world) return; world.classList.remove('focus'); world.querySelectorAll('.hl').forEach(x => x.classList.remove('hl')); }
 export function markSelection() {
-  for (const [id, e] of graphView.el) { const n = graphNode(id); e.classList.toggle('selected', !!graphSelected && (id === graphSelected || n?.section === graphSelected)); }
+  for (const [id, e] of graphView.el) { const n = graphNode(id); e.classList.toggle('selected', !!graphSelected && (id === graphSelected || n?.section === graphSelected)); e.classList.toggle('new', id === fresh); }
 }
 
 // Code popovers: any object of the graph or of a connection trace shows the YAML it is written
 // as, with its path; editing goes through the object editor.
-function configObject(objects, id) {
+export function configObject(objects, id) {
   const m = /^(route|dns)\.action\[(\d+)\]$/.exec(id), key = m ? `${m[1]}.rules[${m[2]}]` : id;
   const found = objects?.[key] ?? objects?.[key.replace(/^outbound\[/, 'endpoint[')];
   return found ? { id: key, path: found.path, value: found.text } : null;
 }
 export function closeGraphPopover() { document.querySelectorAll('.gpop').forEach(p => p.hidden = true); document.querySelectorAll('.tgraph').forEach(g => g.style.minHeight = ''); document.querySelectorAll('.gcard.open,.grow.open,.gset.open').forEach(x => x.classList.remove('open')); }
-function openPopover(container, anchor, id, title, note, value, scale = 1) {
+const COPIES = /^(?:(?:inbounds|outbounds|endpoints|groups|subscriptions|rule_sets|dns\.upstreams)\.|(?:route|dns)\.rules\[)/;
+export function openPopover(container, anchor, id, title, note, value, scale = 1) {
   closeGraphPopover();
   const pop = container.querySelector(':scope > .gpop'); if (!pop) return;
-  pop.innerHTML = `<header><b></b><span></span><button class="gx" aria-label="${T('Закрыть')}">×</button></header><pre></pre><div class="gacts"><button data-act="edit">${snap.v?.demo ? T('Открыть в редакторе') : T('Редактировать')}</button><button data-act="source">${T('Открыть в исходнике')}</button></div>`;
-  pop.querySelector('b').textContent = title; pop.querySelector('header span').textContent = note;
-  pop.querySelector('pre').textContent = value === undefined ? T('Объекта с этим тегом нет в конфиге.') : value;
+  const inGraph = container.matches('.graphwrap'), objects = inGraph ? model.v?.objects : snap.v?.objects, demo = !!snap.v?.demo, path = configObject(objects, id)?.path;
+  const rule = /^(route|dns)\.rules\[(\d+)\]$/.exec(id), exit = inGraph && /^outbound\[(.*)\]$/.exec(id);
+  pop.innerHTML = `<header><b></b><span class="gnote"></span><button class="gx" aria-label="${T('Закрыть')}">×</button></header>${rule ? `<p class="gnum">${esc(ruleNumbers(rule[1], +rule[2], objects))}</p>` : ''}${exit && snap.v && exits(snap.v.config).some(o => o.tag === exit[1]) ? '<p class="gstate"></p>' : ''}<pre></pre><div class="gacts"><button type="button" data-act="edit">${demo ? T('Открыть в редакторе') : T('Редактировать')}</button><button type="button" data-act="source">${T('Открыть в YAML')}</button>${inGraph && !demo && COPIES.test(path || '') ? `<button type="button" data-act="copy">${T('Дублировать')}</button>` : ''}${inGraph ? `<button type="button" data-act="link">${T('Скопировать ссылку')}</button>` : ''}</div>`;
+  pop.querySelector('b').textContent = visible(title); pop.querySelector('header .gnote').textContent = visible(note);
+  pop.querySelector('pre').textContent = value === undefined ? inGraph && graphNode(id)?.subscription ? T('Сервер из подписки: в YAML его нет.') : T('Объекта с этим тегом нет в конфиге.') : value;
   pop.querySelector('[data-act=edit]').hidden = value === undefined;
-  const rule = anchor.matches('.grow:not(.final)') && anchor.parentElement.matches('.grows');
-  if (rule && !snap.v?.demo) {
+  if (inGraph && anchor.matches('.grow:not(.final):not(.service)') && !demo) {
     for (const [label, direction, neighbor] of [
       [T('Выше'), -1, anchor.previousElementSibling],
       [T('Ниже'), 1, anchor.nextElementSibling],
@@ -601,14 +687,15 @@ function openPopover(container, anchor, id, title, note, value, scale = 1) {
       button.textContent = label;
       button.setAttribute('aria-label', T('Переместить правило ') + label.toLowerCase());
       button.dataset.move = direction;
-      button.disabled = !neighbor?.matches('.grow:not(.final)');
+      button.disabled = !neighbor?.matches(OWN_ROW);
       pop.querySelector('.gacts').append(button);
     }
   }
   pop.dataset.node = id;
+  pop.hidden = false; anchor.classList.add('open');
+  if (inGraph) { if (exit) { fillState(pop); } placePopover(); return; }
   const a = anchor.getBoundingClientRect(), c = container.getBoundingClientRect();
   pop.style.left = (a.left - c.left) / scale + 'px'; pop.style.top = (a.bottom - c.top) / scale + 6 + 'px'; pop.style.minWidth = Math.max(260, a.width / scale) + 'px';
-  pop.hidden = false; anchor.classList.add('open');
   // The trace box scrolls sideways, so an overflowing popover would add a vertical scrollbar:
   // grow the trace to hold it instead, and keep it inside the box horizontally.
   if (container.classList.contains('tgraph')) {
@@ -617,36 +704,134 @@ function openPopover(container, anchor, id, title, note, value, scale = 1) {
     if (need > container.offsetHeight) container.style.minHeight = need + 'px';
   }
 }
-function popoverAction(e, pop) {
+const OWN_ROW = '.grow:not(.final):not(.service)';
+// The card of an object stands over the field, not in the scaled world, beside what it is about.
+function placePopover() {
+  const pop = $('gpop'), field = $('graph'), anchor = field?.querySelector('.open');
+  if (!pop || pop.hidden || !anchor) return;
+  const f = field.getBoundingClientRect(), r = anchor.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight, room = field.clientHeight - 52;
+  const below = r.bottom - f.top + 6, above = r.top - f.top - 6 - h;
+  const fits = below + h <= room && below > 0 || above >= 8 && above + h <= room, right = r.right - f.left + 8, left = r.left - f.left - w - 8;
+  pop.style.left = (fits ? Math.max(8, Math.min(r.left - f.left, field.clientWidth - w - 8)) : right + w <= field.clientWidth - 8 ? right : left >= 8 ? left : Math.max(8, field.clientWidth - w - 8)) + 'px';
+  pop.style.top = (below + h <= room && below > 0 ? below : above >= 8 && above + h <= room ? above : Math.max(8, Math.min(below, room - h))) + 'px';
+}
+// How an exit is now: its last measured delay and the connections that go through it.
+let through = null;
+// As the Overview counts it: null — the last check failed, undefined — nobody measured. A group is as fast as what it chose:
+// one that measures by its own numbers, one chosen by hand by the newest known.
+function delayOf(tag, seen = []) {
+  const groups = snap.v.groups, g = groups.find(g => g.tag === tag);
+  if (!g || seen.includes(tag)) return groups.flatMap(g => (g.delays || []).filter(d => d.tag === tag).map(d => ({ ms: d.ms, at: g.probed_ms || 0 }))).sort((a, b) => b.at - a.at)[0]?.ms;
+  const got = [...(g.chosen?.tcp || [g.tcp]), ...(g.chosen?.udp || [g.udp])].filter(Boolean).map(m => {
+    const own = g.kind !== 'manual' && !groups.some(x => x.tag === m) && g.delays?.find(d => d.tag === m);
+    return own ? own.ms : delayOf(m, [...seen, tag]);
+  }), good = got.filter(x => x != null);
+  return good.length ? Math.min(...good) : got.includes(undefined) ? undefined : null;
+}
+function fillState(pop) {
+  const tag = /^outbound\[(.*)\]$/.exec(pop.dataset.node)?.[1], out = pop.querySelector('.gstate');
+  if (!out) return;
+  const delay = delayOf(tag);
+  const show = () => {
+    if (pop.hidden || pop.querySelector('.gstate') !== out) return;
+    const n = through?.filter(c => !c.closed && c.chain.includes(tag)).length;
+    const text = [delay === undefined ? T('задержка не измерялась') : delay === null ? T('не отвечает') : ms(delay), n === undefined ? '…' : counted(n, T('соединение'), T('соединения'), T('соединений'))].join(' · ') + ' · ';
+    if (!out.firstChild) { out.innerHTML = `<span></span><button type="button" class="link" data-act="connections">${T('Показать')}</button>`; }
+    out.classList.toggle('bad', delay === null);
+    out.firstChild.textContent = text;
+  };
+  show();
+  api('connections').then(r => { through = r.connections; show(); }, () => {});
+}
+/** Copies the address of an object without the token of the sign-in. */
+export function copyLink(id) {
+  copyText(location.href.replace(/#.*/, '') + nav.address('config', { sub: configObject(model.v?.objects, id)?.path || id }), T('Ссылка на объект скопирована'));
+}
+/** Shows an object: `then` runs when it is selected, which waits for an answer when the form holds an unsaved text. */
+export function pickObject(id, then) {
+  const go = () => { if (id) selectObject(id); else clearSelection(); if (id && graphView.folded?.has(id)) renderGraph(true); flush(); then?.(); };
+  if (id === graphSelected) return go();
+  leaveForm(go, () => nav.moved());
+}
+/** Goes on with `go`, first asking about an unsaved text in the form of an object, and `then` when it was given up. */
+export function leaveForm(go, then) {
+  if (!formDirty()) return go();
+  ask({ title: T('Отбросить правку объекта?'), text: T`Текст в форме «${selection.v.found?.path || selection.v.node.id}» изменён и не перенесён в черновик. Он пропадёт.`, ok: T('Отбросить'), cancel: T('Вернуться к форме'), danger: true }).then(yes => {
+    if (yes) { form.v.text = form.v.base; go(); then?.(); } else { openConfig(false); nav.moved(true); $('object-source')?.focus(); }
+  });
+}
+function clearSelection() { graphSelected = null; form.set({ id: null, base: '', text: '' }); selection.set(null); markSelection(); }
+/** Shows an object in the graph with its form open, by the id the graph uses: one step for «Назад». */
+export function openObject(id, focus = false) {
+  nav.quiet(() => openConfig(false));
+  if (!graphNodeExists(id)) renderGraph(true);
+  if (!graphNodeExists(id)) { nav.moved(true); return false; }
+  editObject(id, focus);
+  return true;
+}
+/** Opens the form of an object beside the graph, or under it, above what is pinned to the bottom. */
+export function editObject(id, focus = true) {
+  maximizeGraph(false);
+  pickObject(id, () => {
+    nav.moved(true);
+    fresh = null; markSelection();
+    if (focus) ($('object-source') || $('object-title'))?.focus({ preventScroll: true });
+    showForm();
+    // The field is narrower with the form beside it. Whoever scrolled the page meanwhile is left alone.
+    const top = scrollY;
+    requestAnimationFrame(() => requestAnimationFrame(() => { reveal(graphView.el.get(id)); if (scrollY === top) showForm(); }));
+  });
+}
+/** Scrolls the page so that the form with its button is over what is pinned to the bottom. */
+export function showForm() {
+  const card = $('object-editor'); if (!card?.checkVisibility()) return;
+  const r = card.getBoundingClientRect(), pinned = [...document.querySelectorAll('#draft-bar,.tabbar')].filter(e => e.checkVisibility()).map(e => e.getBoundingClientRect().top).filter(t => t > 200);
+  const down = r.bottom - Math.min(innerHeight, ...pinned) + 10, up = r.top - Math.max(48, document.querySelector('#config .top').getBoundingClientRect().bottom) - 8;
+  if (down > 0) scrollBy(0, Math.min(down, Math.max(up, 0))); else if (up < 0) scrollBy(0, up);
+}
+/** Points at an object just added: it is outlined and brought into the field. */
+export function showNew(id) {
+  maximizeGraph(false); openConfig(false);
+  fresh = id; freshText = model.v.objects[id]?.text; renderGraph(true);
+  const e = graphView.el.get(id);
+  if (!e) return;
+  e.focus({ preventScroll: true });
+  requestAnimationFrame(() => { reveal(graphView.el.get(id)); $('graph').scrollIntoView({ block: 'nearest' }); });
+}
+export function popoverAction(e, pop) {
   const act = e.target.closest('[data-act]')?.dataset.act, id = pop.dataset.node;
   const direction = e.target.closest('[data-move]')?.dataset.move;
   if (direction) {
     const row = graphView.el.get(id);
     const neighbor = direction === '-1' ? row?.previousElementSibling : row?.nextElementSibling;
-    if (!neighbor?.matches('.grow:not(.final)')) return;
+    if (!neighbor?.matches(OWN_ROW)) return;
     const before = direction === '-1' ? neighbor : neighbor.nextElementSibling;
-    moveDraftRule(id, before?.matches('.grow:not(.final)') ? before.dataset.node : '', neighbor.dataset.node);
+    moveDraftRule(id, before?.matches(OWN_ROW) ? before.dataset.node : '', neighbor.dataset.node);
   } else if (e.target.closest('.gx')) {
     const focused = pop.contains(document.activeElement);
     const anchor = pop.parentElement.querySelector('.open');
     closeGraphPopover();
     if (focused) anchor?.focus();
-  } else if (act === 'edit') { closeGraphPopover(); openConfig(false); if (graphNode(id) || model.v?.graph.some(n => n.id === id)) { selectObject(id); flush(); $('object-editor')?.scrollIntoView({ block: 'nearest' }); ($('object-source') || $('object-title'))?.focus({ preventScroll: true }); } }
-  else if (act === 'source') { closeGraphPopover(); openConfig(true); $('source')?.focus(); }
+  } else if (act === 'edit') { closeGraphPopover(); openObject(id, true); }
+  else if (act === 'source') { const owner = graphNode(id)?.subscription; closeGraphPopover(); openYamlAt((configObject(model.v?.objects, id) || owner && configObject(model.v?.objects, `outbound[${owner}]`))?.path || 'route'); }
+  else if (act === 'copy') { const from = configObject(model.v?.objects, id); closeGraphPopover(); duplicate(id, from); }
+  else if (act === 'link') copyLink(id);
+  else if (act === 'connections') { closeGraphPopover(); goConnections({ outbound: /^outbound\[(.*)\]$/.exec(id)[1] }); }
 }
-function rulePath(n) { return n.kind === 'final' ? `${n.section}.final` : `${n.section}.rules[${n.index}]`; }
+const rulePath = n => model.v?.objects?.[n.id]?.path || n.id;
 function nodeNote(n) {
   if (n.kind === 'rule') return n.rule.rule_set ? 'rule_set: ' + list(n.rule.rule_set).join(', ') : n.continuing ? T('не завершает обработку') : '';
   if (n.kind === 'final') return n.auto ? T('final не задан — первый объект') : '';
   if (n.kind === 'rule-set') { const users = graphView.rows.filter(r => r.dependencies.includes(n.id)).map(rulePath); return users.length ? T('в ') + users.join(', ') : T('не используется'); }
-  if (n.kind === 'action') return T('действие правил ') + n.users.join(', ');
+  if (n.kind === 'action') return T('действие правил ') + usersText(n);
   if (n.kind === 'missing') return T('тег не найден');
-  if (n.group) { const sel = n.members.filter(m => m.kind === 'sel').map(m => m.tag + (m.net ? ' · ' + m.net : '')); return sel.length ? T('выбран: ') + sel.join(', ') : T('выбор не определён'); }
+  if (n.needs?.length && n.alone) return T('нужен: ') + n.needs.join(', ');
+  if (n.group) { const sel = n.members.filter(m => m.kind === 'sel').map(m => visible(m.tag) + (m.net ? ' · ' + m.net : '')); return sel.length ? T('выбран: ') + sel.join(', ') : T('выбор не определён'); }
   return n.unused ? T('не используется') : '';
 }
 // The trace shows the active configuration: that is what routed the connection.
 addEventListener('keydown', e => {
-  if (e.key !== 'Escape') return;
+  if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('body > .modal')) return;
   const pop = document.querySelector('.gpop:not([hidden])');
   if (pop || !graphMax.v) {
     const anchor = pop?.contains(document.activeElement) ? pop.parentElement.querySelector('.open') : null;
@@ -658,26 +843,30 @@ addEventListener('keydown', e => {
   if (!$('graph-view')?.contains(document.activeElement)) $('graph-max')?.focus();
 });
 
+const world = () => $('graph-world');
 // Dragging a rule by its number reorders the rules in the draft; final always stays last.
 let rowDrag = null;
 function startRowDrag(e) {
   const grip = e.target.closest('.gi.grip'); if (!grip || !snap.v || snap.v.demo || busy.v) return false;
   const row = grip.closest('.grow'), rows = row.closest('.grows');
-  rowDrag = { row, rows, section: rows.dataset.section, pointer: e.pointerId, moved: false };
-  row.classList.add('dragging'); closeGraphPopover(); clearGraphFocus(); $('graph').setPointerCapture(e.pointerId);
+  rowDrag = { row, rows, section: rows.dataset.section, pointer: e.pointerId, y: e.clientY, moved: false };
+  row.classList.add('dragging'); closeGraphPopover(); clearGraphFocus();
   return true;
 }
 function moveRowDrag(e) {
-  const d = rowDrag; let before = d.rows.querySelector('.grow.final');
-  for (const r of d.rows.querySelectorAll('.grow:not(.final)')) {
+  const d = rowDrag;
+  // Until the pointer moves, a press on the number is a click on the rule.
+  if (!d.held) { if (Math.abs(e.clientY - d.y) < 5) return; d.held = true; $('graph').setPointerCapture(d.pointer); }
+  let before = d.rows.querySelector('.grow.final');
+  for (const r of d.rows.querySelectorAll(OWN_ROW)) {
     if (r === d.row) continue;
     const b = r.getBoundingClientRect();
     if (e.clientY < b.top + b.height / 2) { before = r; break; }
   }
   if (before === d.row || d.row.nextElementSibling === before) return;
   d.rows.insertBefore(d.row, before); d.moved = true;
-  d.rows.querySelectorAll('.grow:not(.final) .gi').forEach((g, i) => g.textContent = i);
-  drawEdges();
+  d.rows.querySelectorAll(OWN_ROW + ' .gi').forEach((g, i) => g.textContent = i);
+  if (graphView.edges.length < 100) drawEdges(); else world().querySelector('svg.gedges')?.remove();
 }
 function endRowDrag() {
   const d = rowDrag; rowDrag = null; d.row.classList.remove('dragging');
@@ -689,11 +878,13 @@ function endRowDrag() {
 }
 function moveDraftRule(id, before, focusId = '') {
   action(async () => {
-    const result = await api('move', { source: draft.v, id, before });
+    let result;
+    try { result = await api('move', { source: draft.v, id, before }); }
+    catch (e) { renderGraph(true); throw e.neutral || e.conflict || e.signin ? e : Object.assign(e, { message: T`Порядок правил остался прежним. ${e.message}` }); }
     setDraft(result.source);
-    toast(T('Порядок правил изменён в черновике'));
-    await preview();
-    if (focusId && view.v === 'config' && !sourceMode.v) graphView.el.get(focusId)?.focus();
+    toast(T('Порядок правил изменён в черновике'), graphMax.v ? { action: { label: T('К черновику'), run: () => { maximizeGraph(false); $('draft-bar')?.scrollIntoView({ block: 'nearest' }); $('apply')?.focus(); } } } : {});
+    await syncDraft();
+    if (focusId && view.v === 'config' && !sourceMode.v) { graphView.el.get(focusId)?.focus({ preventScroll: true }); reveal(graphView.el.get(focusId)); }
   });
 }
 
@@ -702,14 +893,16 @@ function transformGraph() {
   $('graph').scrollLeft = 0; $('graph').scrollTop = 0;
   world.style.transform = `translate(${graphView.x}px, ${graphView.y}px) scale(${graphView.scale})`;
   zoomLabel.set(Math.round(graphView.scale * 100) + '%');
+  placePopover();
 }
 // Below this a card's text is no longer readable: a larger graph is shown from its inputs
 // (top left) and panned, rather than squeezed whole into the field.
-export const READABLE_SCALE = .6;
-export function fitGraph() {
+export const READABLE_SCALE = .85;
+/** Shows the graph from its start, readable; `whole` — all of it, however small. */
+export function fitGraph(whole = false) {
   const viewport = $('graph'); if (!viewport?.clientWidth || viewport.closest('[hidden]') || !graphView.width) return;
   const fit = Math.min(1, (viewport.clientWidth - 24) / graphView.width, (viewport.clientHeight - 24) / graphView.height);
-  graphView.scale = Math.max(READABLE_SCALE, fit);
+  graphView.scale = Math.max(whole ? .05 : READABLE_SCALE, fit); graphView.whole = whole;
   graphView.x = Math.max(12, (viewport.clientWidth - graphView.width * graphView.scale) / 2);
   graphView.y = Math.max(12, (viewport.clientHeight - graphView.height * graphView.scale) / 2);
   graphView.fitted = true; graphView.manualZoom = false; graphView.moved = false; transformGraph();
@@ -749,7 +942,48 @@ export function maximizeGraph(on) {
   closeGraphPopover();
   graphMax.set(on); flush(); document.body.classList.toggle('graph-max', on);
   if (graphView.manualZoom || graphView.moved) { graphView.x = field.clientWidth / 2 - cx * s; graphView.y = field.clientHeight / 2 - cy * s; transformGraph(); }
-  else fitGraph();
+  else fitGraph(graphView.whole);
+}
+/** Moves the field so that an element of the graph is in it: only as far as needed, or to the middle. */
+function reveal(el, middle = false) {
+  const field = $('graph'); if (!el?.isConnected || !field.clientWidth) return;
+  // The card of another object may lie over this one.
+  if (!el.matches('.open')) closeGraphPopover();
+  const f = field.getBoundingClientRect(), r = el.getBoundingClientRect(), pad = 16;
+  const by = (a, b, from, to) => middle ? (from + to - a - b) / 2 : a < from + pad ? from + pad - a : b > to - pad ? Math.max(to - pad - b, from + pad - a) : 0;
+  const dx = by(r.left, r.right, f.left, f.right), dy = by(r.top, r.bottom, f.top, f.bottom - 46);
+  if (!dx && !dy) return;
+  graphView.x += dx; graphView.y += dy; graphView.moved = true; transformGraph();
+}
+
+// Search: by the name, the address and the whole text of an object, however it is cut on screen.
+function nodeText(n) {
+  return n.text ??= [visible(n.tag), n.config?.server, n.kind === 'rule' ? ruleCondition(n.rule) : '', n.kind === 'action' ? n.detail : configObject(model.v?.objects, n.id)?.value].filter(Boolean).join('\n').toLowerCase();
+}
+function markSearch() {
+  const text = search.v.text, was = search.v.hits[search.v.at], hits = text ? [...graphView.el.keys()].filter(id => graphNode(id) && nodeText(graphNode(id)).includes(text)) : [];
+  if (text || search.v.hits.length) search.set({ text, hits, at: hits.length ? Math.max(0, hits.indexOf(was)) : -1 });
+  showHits();
+}
+function showHits() {
+  const { text, hits, at } = search.v, found = new Set(hits);
+  $('graph-world').classList.toggle('searching', !!text);
+  for (const [id, e] of graphView.el) { e.classList.toggle('match', found.has(id)); e.classList.toggle('current', id === hits[at]); }
+}
+export function searchGraph(text) {
+  text = text.trim().toLowerCase();
+  search.v.at = -1; search.v.hits = [];
+  search.set({ text, hits: [], at: -1 });
+  // What is folded has no card to point at.
+  if (graphView.quiet > FOLD_AT && !graphView.expanded) renderGraph(true); else markSearch();
+  if (text) stepSearch(0);
+}
+/** Goes to the next object found (1) or the one before it (−1). */
+export function stepSearch(by) {
+  const { hits, at } = search.v;
+  if (!hits.length) return;
+  search.set({ ...search.v, at: (at + by + hits.length) % hits.length });
+  showHits(); reveal(graphView.el.get(search.v.hits[search.v.at]), true);
 }
 // Zooms by `factor` keeping the point (x, y) of the field where it is.
 function zoomAt(factor, x, y) {
@@ -765,25 +999,22 @@ const fieldPoint = (x, y) => { const v = $('graph'), r = v.getBoundingClientRect
 // Two fingers zoom around the point between them.
 const touches = new Map(); let pinch = null;
 const spread = () => { const [a, b] = [...touches.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
-// Cards are laid out, not placed: the pointer pans the field or reorders a rule.
-let graphDrag;
-export function traceClick(e) {
-  const g = e.target.closest('.tgraph'); if (!g) return;
-  const pop = e.target.closest('.gpop');
-  if (pop) return popoverAction(e, pop);
-  const target = e.target.closest('[data-cfg]');
-  if (!target || target.classList.contains('open')) return closeGraphPopover();
-  const id = target.dataset.cfg, found = configObject(snap.v.objects, id);
-  openPopover(g, target, id, found?.path || id, target.dataset.note || '', found?.value);
+// How far the graph goes in one direction before its end stands at the edge of the field.
+function panBy(dx, dy) {
+  const field = $('graph'), s = graphView.scale, to = (v, d, size, room) => { const end = room - size * s - 12; return size * s + 24 <= room || !d ? v : d < 0 ? Math.min(v, Math.max(v + d, end)) : Math.max(v, Math.min(v + d, 12)); };
+  const x = to(graphView.x, dx, graphView.width, field.clientWidth), y = to(graphView.y, dy, graphView.height, field.clientHeight - 40);
+  if (x === graphView.x && y === graphView.y) return false;
+  graphView.x = x; graphView.y = y; graphView.moved = true; transformGraph();
+  return true;
 }
+// Cards are laid out, not placed: the pointer pans the field, from a card too, or reorders a rule.
+let graphDrag;
 export function mountGraph() {
+  $('gpop').addEventListener('click', e => popoverAction(e, $('gpop')));
   $('graph').addEventListener('click', e => {
     const moved = graphDrag?.moved || graphView.reordered;
     graphView.reordered = false;
     if (moved && e.detail !== 0) return;
-    const pop = e.target.closest('.gpop');
-    if (pop) return popoverAction(e, pop);
-    if (e.target.closest('.gi.grip')) return;
     const fold = e.target.closest('.gfold');
     if (fold) {
       const tag = fold.dataset.fold;
@@ -794,34 +1025,54 @@ export function mountGraph() {
     }
     const target = e.target.closest('[data-node]'), id = target?.dataset.node, n = id && graphNode(id);
     if (!target || !n && id !== 'exit.more') return closeGraphPopover();
-    if (id === 'exit.more') { graphView.expanded = true; renderGraph(); return; }
+    if (id === 'exit.more') {
+      // The button stays under the pointer, wherever the cards around it went.
+      const was = target.getBoundingClientRect();
+      graphView.expanded = !graphView.expanded; renderGraph(true);
+      const now = graphView.el.get(id), r = now?.getBoundingClientRect();
+      if (r) { graphView.x += was.left - r.left; graphView.y += was.top - r.top; graphView.moved = true; transformGraph(); now.focus({ preventScroll: true }); }
+      return;
+    }
+    if (fresh) { fresh = null; markSelection(); }
     if (target.classList.contains('open')) return closeGraphPopover();
     const found = configObject(model.v?.objects, id);
-    openPopover($('graph-world'), target, id, found?.path || (n.kind === 'missing' ? n.tag : id), nodeNote(n), found?.value, graphView.scale);
+    openPopover($('graph').parentElement, target, id, found?.path || (n.kind === 'missing' || n.kind === 'outbound' ? n.tag : id), nodeNote(n), found?.value);
     if (e.detail === 0) $('gpop').querySelector('button:not([disabled]):not([hidden])')?.focus();
   });
   $('graph').addEventListener('mouseover', e => {
-    if (graphDrag || rowDrag) return;
+    if (graphDrag?.moved || rowDrag) return;
     const chip = e.target.closest('.chip[data-ref]'), el = chip || e.target.closest('[data-node]'), fold = e.target.closest('.gfold');
     if (fold) return focusFolded(fold);
-    if (!el || el.closest('.gpop')) return clearGraphFocus();
+    if (!el) return clearGraphFocus();
     focusGraph(chip ? chip.dataset.ref : el.dataset.node, chip);
   });
   $('graph').addEventListener('mouseleave', clearGraphFocus);
+  // The wheel moves the graph; with Ctrl, as a pinch on a touchpad sends it, it zooms. At the end of the graph the page scrolls.
   $('graph').addEventListener('wheel', e => {
-    e.preventDefault();
-    const delta = e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 400 : 1);
-    zoomAt(Math.exp(-delta / 500), ...fieldPoint(e.clientX, e.clientY));
+    const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 400 : 1, zoom = e.ctrlKey || e.metaKey;
+    if (zoom) { e.preventDefault(); zoomAt(Math.exp(-e.deltaY * unit / 500), ...fieldPoint(e.clientX, e.clientY)); return; }
+    const [dx, dy] = e.shiftKey && !e.deltaX ? [e.deltaY, 0] : [e.deltaX, e.deltaY];
+    if (panBy(-dx * unit, -dy * unit) || graphMax.v) e.preventDefault();
   }, { passive: false });
+  // The browser scrolls the field to what gets the focus; the graph is moved instead.
+  $('graph').addEventListener('scroll', () => {
+    const f = $('graph'), x = f.scrollLeft, y = f.scrollTop;
+    if (x || y) { graphView.x -= x; graphView.y -= y; graphView.moved = true; transformGraph(); if (document.activeElement.closest('#graph-world')) reveal(document.activeElement); }
+  });
+  $('graph').addEventListener('focusin', e => {
+    const el = e.target.closest('[data-node],.gfold');
+    if (el && !restoring && el.matches(':focus-visible')) { $('graph').scrollTo(0, 0); reveal(el); }
+  });
   $('graph').addEventListener('pointerdown', e => {
+    graphView.reordered = false;
     if (e.pointerType === 'touch') {
       touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (touches.size === 2) { graphDrag = null; pinch = spread(); e.preventDefault(); return; }
     }
     if (e.button !== 0) return;
     if (startRowDrag(e)) { e.preventDefault(); return; }
-    if (e.target.closest('[data-node],#gpop,.gfold')) return;
-    e.preventDefault(); window.getSelection()?.removeAllRanges(); $('graph').focus({ preventScroll: true });
+    window.getSelection()?.removeAllRanges();
+    if (!e.target.closest('[data-node],.gfold')) { e.preventDefault(); $('graph').focus({ preventScroll: true }); }
     graphDrag = { pointer: e.pointerId, startX: e.clientX, startY: e.clientY, x: graphView.x, y: graphView.y, moved: false };
   });
   $('graph').addEventListener('pointermove', e => {
@@ -833,7 +1084,7 @@ export function mountGraph() {
     if (!graphDrag || e.pointerId !== graphDrag.pointer) return;
     const d = graphDrag, dx = e.clientX - d.startX, dy = e.clientY - d.startY;
     if (!d.moved && Math.hypot(dx, dy) < 5) return;
-    e.preventDefault(); d.moved = true; $('graph').setPointerCapture(e.pointerId);
+    e.preventDefault(); if (!d.moved) clearGraphFocus(); d.moved = true; $('graph').setPointerCapture(e.pointerId);
     graphView.x = d.x + dx; graphView.y = d.y + dy; graphView.moved = true; transformGraph();
   });
   $('graph').addEventListener('click', e => { if (graphDrag?.moved && e.detail !== 0) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
@@ -841,89 +1092,24 @@ export function mountGraph() {
   $('graph').addEventListener('pointerup', untouch);
   $('graph').addEventListener('pointercancel', untouch);
   $('graph').addEventListener('pointerup', () => { if (rowDrag) { endRowDrag(); return; } const last = graphDrag; setTimeout(() => { if (graphDrag === last) graphDrag = null; }, 0); });
-  $('graph').addEventListener('pointercancel', () => { if (rowDrag) { rowDrag.row.classList.remove('dragging'); rowDrag = null; renderGraph(); } graphDrag = null; });
+  $('graph').addEventListener('pointercancel', () => { if (rowDrag) { rowDrag.row.classList.remove('dragging'); rowDrag = null; renderGraph(true); } graphDrag = null; });
   $('graph').addEventListener('keydown', e => {
     if (e.target !== $('graph') || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
     e.preventDefault(); graphView.x += e.key === 'ArrowLeft' ? 48 : e.key === 'ArrowRight' ? -48 : 0; graphView.y += e.key === 'ArrowUp' ? 48 : e.key === 'ArrowDown' ? -48 : 0; graphView.moved = true; transformGraph();
   });
   $('graph').addEventListener('selectstart', e => e.preventDefault());
   $('graph').addEventListener('dragstart', e => e.preventDefault());
-  new ResizeObserver(() => requestAnimationFrame(() => { if (!graphView.manualZoom) fitGraph(); })).observe($('graph'));
+  new ResizeObserver(() => requestAnimationFrame(() => {
+    const w = $('graph-world');
+    if (w?.offsetWidth && !graphView.stale && (w.offsetWidth !== graphView.width || w.offsetHeight !== graphView.height)) drawEdges();
+    if (!graphView.manualZoom && !graphView.moved) fitGraph(graphView.whole);
+    placePopover();
+  })).observe($('graph'));
 }
 export function selectObject(id) {
   const node = graphNode(id) || model.v?.graph.find(n => n.id === id); if (!node) return;
+  const found = node.kind === 'missing' ? null : configObject(model.v?.objects, node.kind === 'action' ? `${node.section}.rules[${node.users[0]}]` : id), text = found?.value ?? '';
+  if (form.v.id !== id || !formDirty()) form.set({ id, base: text, text });
   graphSelected = id; markSelection();
-  const found = node.kind === 'missing' ? null : configObject(model.v?.objects, node.kind === 'action' ? `${node.section}.rules[${node.users[0]}]` : id);
   selection.set({ node, found });
-}
-// A connection trace as a cut-down config graph: the inbound, only the rules that were
-// evaluated, and the chain that carried the connection (or the final action).
-const traceExpanded=new Set();
-export const expandTrace=id=>traceExpanded.add(id);
-// The rules of a trace, with long runs of misses as `{skip: [...]}` unless `expanded`: the trace
-// is about what matched.
-export function foldMisses(trace,expanded){
- const out=[];
- for(let i=0;i<trace.length;){
-  let j=i;while(j<trace.length&&!trace[j].matched)j++;
-  if(j-i>=4&&!expanded){out.push({skip:trace.slice(i,j)});i=j;}
-  else for(;i<j;i++)out.push(trace[i]);
-  if(i<trace.length)out.push(trace[i++]);
- }
- return out;
-}
-function ipValue(ip){
- ip=ip.replace(/^\[|\]$/g,'');
- if(ip.includes(':')){const [head,tail='']=ip.split('::'),h=head?head.split(':'):[],t=tail?tail.split(':'):[];if(!ip.includes('::')&&h.length!==8)return null;return{v6:true,n:[...h,...Array(Math.max(0,8-h.length-t.length)).fill('0'),...t].reduce((n,p)=>n*65536n+BigInt(parseInt(p||'0',16)||0),0n)};}
- const p=ip.split('.').map(Number);return p.length===4&&p.every(x=>Number.isInteger(x)&&x>=0&&x<256)?{v6:false,n:p.reduce((n,x)=>n*256n+BigInt(x),0n)}:null;
-}
-function inRange(ip,cidr){const [base,bits]=cidr.split('/'),a=ipValue(ip),b=ipValue(base);if(!a||!b||a.v6!==b.v6)return false;const width=a.v6?128n:32n,shift=width-BigInt(bits??width);return(a.n>>shift)===(b.n>>shift);}
-const hostOf=address=>(/^\[(.*)\]:\d+$/.exec(address)||/^(.*):\d+$/.exec(address)||[,address])[1];
-function fakePool(ip){for(const [i,s] of (snap.v.config?.dns?.servers||[]).entries())if(dnsServerType(s)==='fakeip'&&[s.inet4_range,s.inet6_range].some(r=>r&&inRange(ip,r)))return s.tag||String(i);return null;}
-// How the destination domain became known before the rules: a FakeIP address taken for its
-// domain, a reverse-mapped real address, or a pool address nobody was given (rejected).
-function traceStep(c){
- const name=c.domain||hostOf(c.destination||''),card=(cls,title,sub,why,cfg)=>`<div class="gcard dnss${cls}" data-step tabindex="0" role="button" data-cfg="${esc(cfg)}" data-note="${esc(why)}" title="${esc(why)}"><span class="gline"><b>${esc(title)}</b></span><span class="t">${esc(sub)}</span></div>`;
- if(c.fake){const ip=hostOf(c.fake),tag=fakePool(ip);return{html:card('','FakeIP · '+(tag||'fakeip'),`${ip} → ${name}`,T('Клиент подключился к адресу из пула FakeIP; домен восстановлен до правил'),`dns-server[${tag}]`)};}
- if(c.reverse)return{html:card('','reverse mapping',`${c.reverse} → ${name}`,T('Домен восстановлен по последнему DNS-ответу для этого адреса (reverse_mapping)'),'dns.reverse_mapping')};
- const host=hostOf(c.original||''),tag=host&&fakePool(host);
- return tag?{html:card(' invalid','FakeIP · '+tag,T`${host} → запись не найдена`,T('Адрес из пула FakeIP, которого никому не выдавали: соединение закрыто до правил. Включите секцию cache, чтобы записи переживали перезапуск'),`dns-server[${tag}]`),missing:true}:null;
-}
-export function traceDecision(c){const last=(c.trace||[]).at(-1);return last&&last.matched&&!CONTINUING.route.includes(last.action)?last:null;}
-export function traceGraphHtml(c){
- const trace=c.trace||[],decided=traceDecision(c),cfg=snap.v.config||{},step=traceStep(c);
- const ruleText=s=>esc(s).replace(/(^|[ (])([a-z_]+)=/g,'$1<span class="k">$2</span> ');
- const target=a=>/^route\((.*)\)$/.exec(a)?.[1]??a;
- const row=t=>{const cont=CONTINUING.route.includes(t.action),decision=t===decided;
-  const pill=!t.matched?T('<span class="pill cont">не совпало</span>'):cont?`<span class="pill cont">${esc(t.action)} ↓</span>`:t.action==='reject'?'<span class="pill rej">reject</span>':t.action==='hijack-dns'?'<span class="pill dns">hijack-dns</span>':`<span class="pill">${esc(target(t.action))}</span>`;
-  return `<div class="grow ${t.matched?'hit':'miss'}${decision?' decision':' noport'}" tabindex="0" role="button" data-cfg="route.rules[${t.index}]" data-note="${esc(t.why||(t.matched?T('совпало'):T('не совпало')))}" title="${esc(t.why||t.rule)}"><span class="gi">${t.index}</span><span class="gc">${ruleText(t.rule)}</span>${pill}</div>`;};
- const rows=foldMisses(trace,traceExpanded.has(c.id)).map(t=>t.skip?`<button class="grow skip noport" data-expand="${esc(c.id)}"><span class="gi">${t.skip[0].index}–${t.skip.at(-1).index}</span><span class="gc"><span class="k">${counted(t.skip.length,T('правило'),T('правила'),T('правил'))} ${T('не совпало · показать')}</span></span></button>`:row(t));
- if(!decided&&c.chain.length)rows.push(`<div class="grow final hit decision" tabindex="0" role="button" data-cfg="route.final" data-note="${T('ни одно правило не завершило маршрут')}"><span class="gi">∗</span><span class="gc"><span class="k">${T('final — правила не совпали')}</span></span><span class="pill">${esc(c.chain[0])}</span></div>`);
- if(!rows.length)rows.push(`<div class="grow noport"><span class="gi">—</span><span class="gc"><span class="k">${c.trace_truncated?T('трассировка сокращена'):T('правила не проверялись')}</span></span></div>`);
- const outs=new Map([...exits(cfg).map((o,i)=>[o.tag||String(i),['outbound',o]])]);
- const card=(cls,title,sub,ref='',note='')=>`<div class="gcard ${cls}" data-chain${ref?` tabindex="0" role="button" data-cfg="${esc(ref)}" data-note="${esc(note)}"`:''}><span class="gline"><b>${esc(title)}</b></span>${sub?`<span class="t">${esc(sub)}</span>`:''}</div>`;
- const by=decided?`route.rules[${decided.index}]`:'';
- let chain=c.chain.map((tag,k)=>{const [kind,o]=outs.get(tag)||[];if(!o)return tag==='reject'?card('action reject','reject','',by,T('действие правила')):card('leaf',tag,'',`outbound[${tag}]`);const next=c.chain[k+1];return card(GROUP_TYPES.includes(o.type)?'group':'leaf',tag,(GROUP_TYPES.includes(o.type)?rankName(o):o.type)+(o.server?` · ${o.server}${o.server_port?':'+o.server_port:''}`:''),`${kind}[${tag}]`,next?T('выбран: ')+next:'');});
- if(!chain.length&&decided?.action==='hijack-dns')chain=[card('dnss','DNS','hijack-dns → dns.rules',by,T('действие правила'))];
- if(!chain.length&&step?.missing)chain=[card('action reject','reject',T('FakeIP: запись не найдена'))];
- const inbound=(cfg.inbounds||[]).find((v,i)=>(v.tag||String(i))===c.inbound);
- return `<div class="tscroll"><div class="tgraph${step?' with-step':''}"><div class="tcol">${card('inbound',c.inbound||'—',inbound?.type||'',`inbound[${c.inbound}]`).replace(' data-chain',' data-in')}</div>${step?`<div class="tstep">${step.html}</div>`:''}<section class="gblock trules"><header><b>route.rules</b><span>${trace.length} ${T('проверено')}${c.trace_truncated?T(' · сокращено'):''}</span></header><div class="grows">${rows.join('')}</div></section><div class="tchain">${chain.join('')||T('<span class="note">Выбор маршрута…</span>')}</div><div class="gpop" hidden></div></div></div>`;
-}
-export function drawTraceGraph(root){
- const g=root?.querySelector('.tgraph');if(!g||!g.offsetWidth)return;
- g.querySelector('svg.gedges')?.remove();
- const base=g.getBoundingClientRect(),r=el=>{const b=el.getBoundingClientRect();return{l:b.left-base.left,r:b.right-base.left,cy:(b.top+b.bottom)/2-base.top};};
- const lines=[],link=(a,b,kind)=>{if(!a||!b)return;const s=r(a),t=r(b),x=(s.r+t.l)/2;lines.push({kind,pts:Math.abs(s.cy-t.cy)<1?[[s.r,s.cy],[t.l-2,t.cy]]:[[s.r,s.cy],[x,s.cy],[x,t.cy],[t.l-2,t.cy]]});};
- const chain=[...g.querySelectorAll('[data-chain]')],decision=g.querySelector('.grow.decision');
- const step=g.querySelector('[data-step]');
- link(g.querySelector('[data-in]'),step||g.querySelector('.grow'),'input');
- if(step&&step.classList.contains('invalid'))link(step,chain[0],'reject');else link(step,g.querySelector('.grow'),'dns');
- link(decision,chain[0],chain[0]?.classList.contains('reject')?'reject':chain[0]?.classList.contains('dnss')?'dns':decision?.classList.contains('final')?'final':'route');
- for(let i=1;i<chain.length;i++)link(chain[i-1],chain[i],'sel');
- const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.classList.add('gedges');svg.setAttribute('aria-hidden','true');svg.setAttribute('width',g.scrollWidth);svg.setAttribute('height',g.scrollHeight);
- const defs=document.createElementNS(ns,'defs');
- for(const k of ['route','final','reject','dns','input','sel']){const m=document.createElementNS(ns,'marker');for(const [a,v] of Object.entries({id:'tm-'+k,viewBox:'0 0 10 10',refX:'9',refY:'5',markerWidth:'9',markerHeight:'9',orient:'auto',markerUnits:'userSpaceOnUse'}))m.setAttribute(a,v);const p=document.createElementNS(ns,'path');p.setAttribute('d','M0 0L10 5L0 10z');p.classList.add('gtip','k-'+k);m.append(p);defs.append(m);}
- svg.append(defs);
- for(const L of lines){const p=document.createElementNS(ns,'path');p.setAttribute('d',pathD(L,[]));p.setAttribute('class','edge-line k-'+L.kind);p.setAttribute('marker-end',`url(#tm-${L.kind})`);svg.append(p);}
- g.prepend(svg);
 }

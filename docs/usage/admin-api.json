@@ -3,11 +3,24 @@
   "info": {
     "title": "ours Admin API",
     "version": "1",
-    "description": "The Admin API of `ours run --dashboard` or `admin.listen`: loopback only, every request carries `Authorization: Bearer <token>`, or, once `admin.users` lists anyone, `Authorization: Basic` with a user's name and password instead (the token is then refused, and a user of role `metrics` reads only GET /metrics). Version 1 is served under /api/v1/; a change that breaks clients takes /api/v2/. Fields may be added to any answer within a version. Besides the answers each operation lists, any request may be answered 401 (with `WWW-Authenticate` once `admin.users` lists anyone), 403 (another `Host` or `Origin`, or a role that may not), 405, 408 (the request did not arrive within 5 s, the check of credentials not counted), 413, 431 or 503 (too many connections, or the API is busy), each with an Error body. A query string is ignored, except by the endpoints of modules. A client that shuts down its sending side before the answer is taken to have gone, as Go's net/http takes it: a request still in the queue is not run, and no answer is sent. A configuration sent to preview, apply or edit may take only the `${NAME}` variables the running configuration takes, or it is answered 400. See docs/usage/dashboard.md."
+    "description": "The Admin API of `ours run --dashboard` or `admin.listen`: loopback only, every request carries `Authorization: Bearer <token>`, or, once `admin.users` lists anyone, `Authorization: Basic` with a user's name and password or `Authorization: Bearer` with the token of a session that POST /session opened for them (the token of the run is then refused, and a user of role `metrics` reads only GET /metrics). Version 1 is served under /api/v1/; a change that breaks clients takes /api/v2/. Fields may be added to any answer within a version. Besides the answers each operation lists, any request may be answered 401 (`sign_in` in the body is `users` or `token`: what signs in; with `WWW-Authenticate` once `admin.users` lists anyone, `Bearer` for a request with `X-Ours-Page` or a `Bearer` credential and `Basic` for the others), 403 (another `Host` or `Origin`, or a role that may not), 405, 408 (the request did not arrive within 5 s, the check of credentials not counted), 413, 431 or 503 (too many connections, or the API is busy), each with an Error body. A query string is ignored, except by GET /traffic and the endpoints of modules. An answer longer than 1 KiB is compressed with gzip for a client whose `Accept-Encoding` lists it. A client that shuts down its sending side before the answer is taken to have gone, as Go's net/http takes it: a request still in the queue is not run, and no answer is sent. A configuration sent to preview, apply, edit, move or draft may take only the `${NAME}` variables the running configuration takes, or it is answered 400. See docs/usage/dashboard.md."
   },
   "servers": [{ "url": "http://127.0.0.1:9090/api/v1" }],
   "security": [{ "token": [] }, { "basic": [] }],
   "paths": {
+    "/session": {
+      "post": {
+        "summary": "Opens a session for the name and password of `Authorization: Basic`: its token is taken as `Authorization: Bearer` until 12 hours pass without requests, 7 days in all, the process ends or the user's record in `admin.users` changes; up to 64 sessions, the least recently used one gives way",
+        "security": [{ "basic": [] }],
+        "responses": { "200": { "description": "Opened", "content": { "application/json": { "schema": { "type": "object", "required": ["token", "name", "role"], "properties": { "token": { "type": "string" }, "name": { "type": "string" }, "role": { "type": "string" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/SignIn" }, "403": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/session/close": {
+      "post": {
+        "summary": "Forgets the session the request came with",
+        "responses": { "200": { "description": "Done", "content": { "application/json": { "schema": { "type": "object", "required": ["closed"], "properties": { "closed": { "type": "boolean", "description": "Whether there was one: false for the token of the run or a name and password" } } } } } }, "401": { "$ref": "#/components/responses/SignIn" } }
+      }
+    },
     "/status": {
       "get": {
         "summary": "The API and build versions, the revision of the running configuration, what can be done with it",
@@ -22,7 +35,7 @@
     },
     "/connections": {
       "get": {
-        "summary": "Live connections and the last closed ones",
+        "summary": "Live connections, the last closed ones and, besides them, the last that failed",
         "responses": { "200": { "description": "Connections", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Connections" } } } } }
       }
     },
@@ -35,31 +48,50 @@
     "/outbounds": {
       "get": {
         "summary": "The outbounds and endpoints that report a state of their own, such as a tunnel's peers",
-        "responses": { "200": { "description": "Outbounds", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "required": ["tag", "kind", "status"], "properties": { "tag": { "type": "string" }, "kind": { "type": "string" }, "status": { "type": "object" } } } } } } } }
+        "responses": { "200": { "description": "Outbounds", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "required": ["tag", "kind", "status"], "properties": { "tag": { "type": "string" }, "kind": { "type": "string" }, "status": { "type": "object", "description": "A tunnel's `peers` each have `name`, and `client`: it comes to this endpoint, which has no address of it" } } } } } } } }
       }
     },
     "/events": {
       "get": {
-        "summary": "The last 256 log records, newest first",
+        "summary": "The last 256 log records and up to 256 `WARN` and `ERROR` records before them, newest first",
         "responses": { "200": { "description": "Events", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Event" } } } } } }
+      }
+    },
+    "/traffic": {
+      "get": {
+        "summary": "Bytes by client or by outbound: by the hour for a day, by the day (UTC) for a week or a month. Kept in the `cache` directory across restarts, written once an hour and at a clean stop",
+        "parameters": [
+          { "name": "range", "in": "query", "schema": { "enum": ["24h", "7d", "30d"], "default": "24h" } },
+          { "name": "by", "in": "query", "schema": { "enum": ["client", "outbound"], "default": "client" } }
+        ],
+        "responses": {
+          "200": { "description": "Traffic", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Traffic" } } } },
+          "400": { "$ref": "#/components/responses/Error" }
+        }
       }
     },
     "/metrics": {
       "get": {
-        "summary": "Counters of connections, bytes, refusals, outbound errors and panics by inbound, outbound and user, in the Prometheus text format; bytes are counted when a connection closes",
+        "summary": "Counters of connections, bytes, refusals, outbound errors and panics by inbound, outbound (the one a rule names, and the group member that carried the connection) and user, in the Prometheus text format; bytes are counted when a connection closes",
         "description": "The one request a user of role `metrics` may make.",
         "responses": { "200": { "description": "Metrics", "content": { "text/plain": { "schema": { "type": "string" } } } } }
+      }
+    },
+    "/disk": {
+      "get": {
+        "summary": "The configuration file as it is now, for a configuration that came from one file; up to 2 MiB",
+        "responses": { "200": { "description": "File", "content": { "application/json": { "schema": { "type": "object", "required": ["file", "path"], "properties": { "file": { "type": "string" }, "path": { "type": "string" } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
       }
     },
     "/subscriptions": {
       "get": {
         "summary": "Subscriptions: source, time, error, servers, what was left out, traffic",
-        "responses": { "200": { "description": "Subscriptions", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } } } }
+        "responses": { "200": { "description": "Subscriptions", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Subscription" } } } } } }
       }
     },
     "/subscriptions/update": {
       "post": {
-        "summary": "Downloads the subscriptions, or the one named, now; the download runs in the background. It carries no revision: a change it brings is applied to whatever runs",
+        "summary": "Downloads the subscriptions, or the one named, now; the download runs in the background, and one that already runs is not started again. It carries no revision: a change it brings is applied to whatever runs",
         "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "name": { "type": "string" } } } } } },
         "responses": { "200": { "description": "Started", "content": { "application/json": { "schema": { "type": "object", "required": ["started"], "properties": { "started": { "type": "array", "items": { "type": "string" } } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
       }
@@ -73,23 +105,36 @@
     },
     "/apply": {
       "post": {
-        "summary": "Applies a configuration text to the running process",
-        "requestBody": { "$ref": "#/components/requestBodies/Source" },
-        "responses": { "200": { "description": "Applied", "content": { "application/json": { "schema": { "type": "object" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+        "summary": "Applies a configuration text to the running process; with `confirm`, for that many seconds: unless /confirm or /save comes in time, or another configuration is applied, the process brings the previous one back by itself, with its `admin.listen` and `admin.users`",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "source"], "properties": { "revision": { "type": "string" }, "source": { "type": "string", "description": "YAML configuration text" }, "confirm": { "type": "integer", "minimum": 10, "maximum": 600 } } } } } },
+        "responses": { "200": { "description": "Applied", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Applied" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
       }
     },
     "/rollback": {
       "post": {
-        "summary": "Applies the configuration that ran before",
+        "summary": "Applies the configuration that ran before, with the servers its subscriptions hold now",
         "requestBody": { "$ref": "#/components/requestBodies/Revision" },
-        "responses": { "200": { "description": "Applied", "content": { "application/json": { "schema": { "type": "object" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+        "responses": { "200": { "description": "Applied", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Applied" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+      }
+    },
+    "/confirm": {
+      "post": {
+        "summary": "Keeps the configuration applied with `confirm`. It carries no revision",
+        "responses": { "200": { "description": "Done", "content": { "application/json": { "schema": { "type": "object", "required": ["confirmed"], "properties": { "confirmed": { "type": "boolean", "description": "False when none waits" } } } } } } }
+      }
+    },
+    "/reload": {
+      "post": {
+        "summary": "Applies the configuration file as it is now, as SIGHUP does; unlike a text sent to /apply it may take any `${NAME}` variable",
+        "requestBody": { "$ref": "#/components/requestBodies/Revision" },
+        "responses": { "200": { "description": "Applied", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Applied" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
       }
     },
     "/save": {
       "post": {
-        "summary": "Writes the running configuration to the file it was read from",
+        "summary": "Writes the running configuration to the file it was read from, after a copy of what the file held to `<file>.bak` next to it, with the mode of the file; a file that holds it already is not written",
         "requestBody": { "$ref": "#/components/requestBodies/Revision" },
-        "responses": { "200": { "description": "Saved", "content": { "application/json": { "schema": { "type": "object", "required": ["saved"], "properties": { "saved": { "type": "boolean" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+        "responses": { "200": { "description": "Saved", "content": { "application/json": { "schema": { "type": "object", "required": ["saved", "backup"], "properties": { "saved": { "type": "boolean" }, "backup": { "type": ["string", "null"], "description": "The name of the copy; null when nothing was written" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
       }
     },
     "/select": {
@@ -102,22 +147,43 @@
     "/probe": {
       "post": {
         "summary": "Probes the members of a group now; answers once the probe ends, in 8 seconds at most, while other requests are served",
-        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "group"], "properties": { "revision": { "type": "string" }, "group": { "type": "string" } } } } } },
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["group"], "properties": { "revision": { "type": "string", "description": "Required without `wait_ms`" }, "group": { "type": "string" }, "wait_ms": { "type": "integer", "minimum": 100, "maximum": 8000, "description": "How long to wait for the end: past it the answer is `checked: false` and the probe goes on. Without it a probe longer than 8 seconds is an error" } } } } } },
         "responses": { "200": { "description": "Probed", "content": { "application/json": { "schema": { "type": "object", "required": ["checked"], "properties": { "checked": { "type": "boolean" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
       }
     },
     "/close": {
       "post": {
-        "summary": "Closes a connection",
-        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "id"], "properties": { "revision": { "type": "string" }, "id": { "type": "string" } } } } } },
-        "responses": { "200": { "description": "Closed", "content": { "application/json": { "schema": { "type": "object", "required": ["closed"], "properties": { "closed": { "type": "boolean" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+        "summary": "Closes a connection, or those of `ids` that are still open",
+        "requestBody": { "content": { "application/json": { "schema": { "oneOf": [{ "type": "object", "required": ["revision", "id"], "properties": { "revision": { "type": "string" }, "id": { "type": "string" } } }, { "type": "object", "required": ["ids"], "properties": { "ids": { "type": "array", "maxItems": 4096, "items": { "type": "string" } } } }] } } } },
+        "responses": { "200": { "description": "Closed", "content": { "application/json": { "schema": { "type": "object", "required": ["closed"], "properties": { "closed": { "type": ["boolean", "integer"], "description": "`true` for `id`; for `ids`, how many were closed" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
       }
     },
     "/route": {
       "post": {
         "summary": "Walks the running rules for a connection described by the request; makes no network request",
-        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision"], "properties": { "revision": { "type": "string" }, "inbound": { "type": "string" }, "destination": { "type": "string" }, "network": { "type": "string" }, "source": { "type": "string" }, "protocol": { "type": "string" }, "domain": { "type": "string" }, "client": { "type": "string" } } } } } },
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision"], "properties": { "revision": { "type": "string" }, "inbound": { "type": "string" }, "destination": { "type": "string" }, "network": { "type": "string" }, "source": { "type": "string", "description": "An address, with a port or without" }, "protocol": { "type": "string" }, "domain": { "type": "string" }, "client": { "type": "string" }, "user": { "type": "string" } } } } } },
         "responses": { "200": { "description": "Decision", "content": { "application/json": { "schema": { "type": "object", "required": ["decision", "outbound", "method", "destination", "trace"], "properties": { "decision": { "enum": ["outbound", "default", "reject", "hijack-dns"], "description": "`default`: no rule decided, `route.final` did" }, "outbound": { "type": "string", "description": "The outbound of `outbound` and `default`, empty otherwise" }, "method": { "enum": ["", "default", "drop", "reply"], "description": "The reject method of `reject`, empty otherwise" }, "destination": { "type": "string" }, "trace": { "type": "array" }, "note": { "type": "string" } } } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+      }
+    },
+    "/dns": {
+      "post": {
+        "summary": "Walks the running DNS rules for a query described by the request; asks no server",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "name"], "properties": { "revision": { "type": "string" }, "name": { "type": "string" }, "type": { "type": "string", "default": "A" }, "source": { "type": "string", "description": "The address of who asks" }, "inbound": { "type": "string", "description": "Without it, the first address of `dns.listen`" } } } } } },
+        "responses": { "200": { "description": "Decision", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DnsRoute" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+      }
+    },
+    "/locate": {
+      "post": {
+        "summary": "Where a key or a list item is written in a text. It carries no revision",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["source", "path"], "properties": { "source": { "type": "string" }, "path": { "$ref": "#/components/schemas/Path" } } } } } },
+        "responses": { "200": { "description": "Place", "content": { "application/json": { "schema": { "type": "object", "required": ["line", "column"], "properties": { "line": { "type": "integer", "description": "From 1" }, "column": { "type": "integer", "description": "From 1" } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/generate": {
+      "post": {
+        "summary": "New keys for a REALITY inbound. It carries no revision and changes nothing",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["for"], "properties": { "for": { "const": "reality" } } } } } },
+        "responses": { "200": { "description": "Keys", "content": { "application/json": { "schema": { "type": "object", "required": ["private_key", "public_key", "short_id", "uuid"], "properties": { "private_key": { "type": "string" }, "public_key": { "type": "string" }, "short_id": { "type": "string" }, "uuid": { "type": "string" } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
       }
     },
     "/edit": {
@@ -136,28 +202,110 @@
     },
     "/draft": {
       "post": {
-        "summary": "Sets a value, or appends a list item, at a dotted path of a draft; missing keys are added",
-        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "source", "op", "path", "value"], "properties": { "revision": { "type": "string" }, "source": { "type": "string" }, "op": { "enum": ["set", "append"] }, "path": { "type": "string" }, "value": { "type": "string", "description": "YAML text of the value" } } } } } },
+        "summary": "Edits a draft: one step given in the request itself, or up to 100 of `steps`, checked once at the end. The rest of the text, its comments and `${NAME}` stay as written",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "source"], "properties": { "revision": { "type": "string" }, "source": { "type": "string" }, "steps": { "type": "array", "maxItems": 100, "items": { "$ref": "#/components/schemas/DraftStep" } }, "op": { "enum": ["set", "append", "remove"] }, "path": { "$ref": "#/components/schemas/Path" }, "value": { "description": "As in a step" } } } } } },
         "responses": { "200": { "$ref": "#/components/responses/Draft" }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
       }
     },
     "/clients": {
       "get": {
-        "summary": "WireGuard peers of endpoints and users of inbounds, with their links",
-        "responses": { "200": { "description": "Clients", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object" } } } } }, "400": { "$ref": "#/components/responses/Error" } }
+        "summary": "WireGuard peers of endpoints and users of inbounds that have links, with what each does now",
+        "responses": { "200": { "description": "Clients", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Clients" } } } } }, "400": { "$ref": "#/components/responses/Error" } }
       }
     },
     "/clients/{action}": {
       "post": {
-        "summary": "add, remove or export a client; a change is applied, and saved when the running configuration was saved. It carries no revision: it edits whatever runs",
-        "parameters": [{ "name": "action", "in": "path", "required": true, "schema": { "enum": ["add", "remove", "export"] } }],
-        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "tag": { "type": "string" }, "name": { "type": "string" }, "client": { "type": "string" }, "host": { "type": "string" } } } } } },
-        "responses": { "200": { "description": "Done", "content": { "application/json": { "schema": { "type": "object" } } } }, "400": { "$ref": "#/components/responses/Error" } }
+        "summary": "Change or export a client. A change is applied at once, and saved when the running configuration was saved; what cannot be applied is not kept in a `config_file` either. It needs no revision: it edits whatever runs. `add`: `tag`, `name`, `host`? — a peer or a user, answered as `export` answers it, a peer with `private_key` and its QR code, shown only now. `remove`: `tag`, `client`. `enable`: `tag`, `client`, `enabled`. `rekey`: `tag`, `client`, `host`? — new keys, answered as `add`. `dns`: `tag`, `dns` — the resolvers clients of an endpoint are told, addresses separated by commas, empty or null for none. `export`: `tag`, `name`, `host`?, `private_key`? of a peer; `tag`, `name`?, `host`? of an inbound; without `tag` the links in every inbound that has them, of `name` if given",
+        "parameters": [{ "name": "action", "in": "path", "required": true, "schema": { "enum": ["add", "remove", "enable", "rekey", "dns", "export"] } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": {
+          "tag": { "type": "string", "description": "The endpoint or the inbound" },
+          "name": { "type": "string", "description": "Up to 64 characters; required of a user, optional for a peer" },
+          "client": { "type": "string", "description": "The name, or the public key of a peer; a user without a name is `user1`, `user2`, … by its place" },
+          "revision": { "type": "string", "description": "Of the list `client` was taken from. A user without a name is looked for only while it is the current one, else the answer is 409: another may have taken the place" },
+          "enabled": { "type": "boolean" },
+          "dns": { "type": ["string", "null"] },
+          "host": { "type": "string", "description": "Where clients reach the server: a domain or an IP address without a port. Without it, `public_endpoint`, the certificate's name or the WAN's address" },
+          "private_key": { "type": "string", "description": "The key `add` or `rekey` answered, to make the same configuration for another `host`; it is not kept" }
+        } } } } },
+        "responses": { "200": { "description": "Done", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ClientAnswer" } } } }, "400": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Conflict" } }
+      }
+    },
+    "/adblock/summary": {
+      "get": {
+        "summary": "Whether queries are filtered, in short; the same as `adblock` of /status",
+        "responses": { "200": { "description": "The summary", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockSummary" } } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/status": {
+      "get": {
+        "summary": "The state of the adblock section: its lists, clients and settings",
+        "responses": { "200": { "description": "The state", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockStatus" } } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/stats": {
+      "get": {
+        "summary": "What was asked and blocked in a period",
+        "parameters": [{ "name": "period", "in": "query", "schema": { "type": "integer", "default": 86400 }, "description": "Seconds" }],
+        "responses": { "200": { "description": "The figures", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockStats" } } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/log": {
+      "get": {
+        "summary": "The latest queries",
+        "parameters": [
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "maximum": 5000, "default": 200 }, "description": "How many entries" },
+          { "name": "search", "in": "query", "schema": { "type": "string" }, "description": "A part of the name, the client or the rule" },
+          { "name": "result", "in": "query", "schema": { "type": "string" }, "description": "`all`, or a result; `blocked` takes `blocked_cname` too" },
+          { "name": "client", "in": "query", "schema": { "type": "string" }, "description": "The address of a client, or its name in `adblock.clients`" }
+        ],
+        "responses": { "200": { "description": "The log", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockLog" } } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/pause": {
+      "post": {
+        "summary": "Filters nothing for `minutes`, up to a week; 0 ends the pause",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["minutes"], "properties": { "minutes": { "type": "integer", "maximum": 10080 } } } } } },
+        "responses": { "200": { "description": "The state after it", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockStatus" } } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/stop": {
+      "post": {
+        "summary": "Filters nothing until the process restarts, or, with `stopped` false, filters again and ends a pause",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["stopped"], "properties": { "stopped": { "type": "boolean" } } } } } },
+        "responses": { "200": { "description": "The state after it", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockStatus" } } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/update": {
+      "post": {
+        "summary": "Downloads or reads the lists of the adblock section now, in the background: one by `name`, those of one `kind`, or all. It carries no revision. A list on its way already is not asked for again",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "name": { "type": "string" }, "kind": { "enum": ["block", "allow"] } } } } } },
+        "responses": { "200": { "description": "Started", "content": { "application/json": { "schema": { "type": "object", "required": ["started"], "properties": { "started": { "type": "integer", "description": "How many lists this request set going" } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/check": {
+      "post": {
+        "summary": "What the adblock rules decide for a name, for anyone or for a client, whether or not queries are filtered now",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["domain"], "properties": { "domain": { "type": "string", "description": "A name, also in its own script, or a URL" }, "client": { "type": "string", "description": "An address, or a name in `adblock.clients`" }, "profile": { "type": "string", "description": "A name in `adblock.clients`, whatever the address" }, "qtype": { "type": "string", "description": "`A` by default" } } } } } },
+        "responses": { "200": { "description": "The verdict", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockCheck" } } } }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/rule": {
+      "post": {
+        "summary": "Judges one line as a rule of `adblock.rules` without adding it",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "The judgement", "content": { "application/json": { "schema": { "type": "object", "required": ["problem", "what", "comment"], "properties": { "problem": { "enum": ["syntax", "modifier", "value", "regex", null], "description": "As in the warnings of AdblockList; null: the line has none" }, "what": { "type": ["string", "null"] }, "comment": { "type": "boolean", "description": "The line is no rule at all: empty or a comment" } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/clear_stats": {
+      "post": {
+        "summary": "Forgets the adblock statistics and the query log, in memory and on disk. 400 when a file could not be written",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Cleared", "content": { "application/json": { "schema": { "type": "object", "required": ["cleared"], "properties": { "cleared": { "const": true } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
       }
     },
     "/{module}/{path}": {
       "get": {
-        "summary": "What a module serves; the modules that serve something are `modules` of /status",
+        "summary": "What a module serves; the modules that serve something are `modules` of /status.",
         "parameters": [{ "$ref": "#/components/parameters/Module" }, { "$ref": "#/components/parameters/Path" }],
         "responses": { "200": { "description": "The module's answer", "content": { "application/json": { "schema": {} } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
       },
@@ -171,8 +319,8 @@
   },
   "components": {
     "securitySchemes": {
-      "token": { "type": "http", "scheme": "bearer", "description": "The token the process prints with the dashboard URL; taken only while `admin.users` is empty" },
-      "basic": { "type": "http", "scheme": "basic", "description": "A user of `admin.users`, checked against its argon2id hash; an answer of 401 carries `WWW-Authenticate: Basic realm=\"ours\", charset=\"UTF-8\"`" }
+      "token": { "type": "http", "scheme": "bearer", "description": "The token the process prints with the dashboard URL; taken only while `admin.users` is empty; or, with users, the token of a session" },
+      "basic": { "type": "http", "scheme": "basic", "description": "A user of `admin.users`, checked against its argon2id hash; an answer of 401 carries `WWW-Authenticate: Basic realm=\"ours\", charset=\"UTF-8\"`, unless the request has `X-Ours-Page`" }
     },
     "parameters": {
       "Module": { "name": "module", "in": "path", "required": true, "schema": { "type": "string" } },
@@ -183,15 +331,156 @@
       "Source": { "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "source"], "properties": { "revision": { "type": "string" }, "source": { "type": "string", "description": "YAML configuration text" } } } } } }
     },
     "responses": {
+      "SignIn": { "description": "Not signed in", "content": { "application/json": { "schema": { "type": "object", "required": ["error", "sign_in"], "properties": { "error": { "type": "string" }, "sign_in": { "enum": ["users", "token"], "description": "What signs in: a user of `admin.users`, or the token of the run" } } } } } },
       "Error": { "description": "The request was refused: `error` says why; 404 for an unknown endpoint", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "Conflict": { "description": "The revision of the request is not the running one: fetch /config and retry", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "Draft": { "description": "The edited draft text; nothing is applied", "content": { "application/json": { "schema": { "type": "object", "required": ["source"], "properties": { "source": { "type": "string" } } } } } }
     },
     "schemas": {
+      "Path": { "oneOf": [{ "type": "string", "description": "Keys through dots, items as `[0]`: `route.rules[0]`" }, { "type": "array", "items": { "type": ["string", "integer"] }, "description": "Keys and item numbers; the only way to name a key with a dot in it" }] },
+      "DraftStep": {
+        "type": "object",
+        "required": ["op", "path"],
+        "properties": {
+          "op": { "enum": ["set", "append", "remove"], "description": "`set` writes a value and adds the keys missing on the way; `append` adds an item to a list; `remove` takes a key or an item away with the comment above it" },
+          "path": { "$ref": "#/components/schemas/Path" },
+          "value": { "description": "A string is YAML text as is; anything else is written as YAML" },
+          "index": { "type": "integer", "description": "`append`: the item to stand before, instead of the end" },
+          "short": { "type": "string", "description": "`set`: when the parent is written as one value, the key that value becomes: `url` for `oisd: https://…`" }
+        }
+      },
+      "Applied": {
+        "type": "object",
+        "required": ["revision", "closed", "kept"],
+        "properties": {
+          "revision": { "type": "string" },
+          "closed": { "type": "integer", "description": "Connections the change closed" },
+          "kept": { "type": "integer" },
+          "confirm": { "$ref": "#/components/schemas/Confirm" }
+        }
+      },
+      "Confirm": { "type": "object", "required": ["until_ms"], "properties": { "until_ms": { "type": "integer", "description": "Unix time in milliseconds at which the previous configuration comes back" } } },
+      "DnsRoute": {
+        "type": "object",
+        "required": ["name", "type", "rule", "trace", "upstream", "adblock"],
+        "properties": {
+          "name": { "type": "string" },
+          "type": { "type": "string" },
+          "rule": { "type": ["object", "null"], "required": ["index", "text", "action"], "properties": { "index": { "type": "integer" }, "text": { "type": "string" }, "action": { "type": "string", "description": "`reject` for a refusal" } }, "description": "What decided; null for `dns.final`" },
+          "trace": { "type": "array", "items": { "$ref": "#/components/schemas/Traced" } },
+          "upstream": { "type": ["string", "null"], "description": "Null for a refusal" },
+          "adblock": { "type": ["object", "null"], "description": "What `POST /adblock/check` answers for the name; `not_checked` with the reason `skip_adblock` when the rule or the upstream leaves the filter out; null without an `adblock` section" }
+        }
+      },
+      "Traced": { "type": "object", "required": ["index", "rule", "action", "matched", "why"], "properties": { "index": { "type": "integer" }, "rule": { "type": "string" }, "action": { "type": "string" }, "matched": { "type": "boolean" }, "why": { "type": "string" } } },
+      "Person": { "type": "object", "required": ["tag", "name", "type"], "properties": { "tag": { "type": "string", "description": "The inbound or the endpoint" }, "name": { "type": "string", "description": "`userN` by the place for a user without a name, the public key for a peer without one" }, "type": { "type": "string" }, "sessions": { "type": "integer", "description": "In `cut`: the connections open now" } } },
+      "SignInAt": { "type": "object", "required": ["listen", "users"], "properties": { "listen": { "type": "string" }, "users": { "type": "array", "items": { "type": "object", "required": ["username", "role", "renewed"], "properties": { "username": { "type": "string" }, "role": { "enum": ["admin", "metrics"] }, "renewed": { "type": "boolean", "description": "The same name with another password hash" } } } } } },
+      "AdblockSummary": {
+        "type": "object",
+        "required": ["enabled", "active", "no_dns", "stopped", "paused_until", "loaded", "total"],
+        "properties": {
+          "enabled": { "type": "boolean", "description": "By the configuration" },
+          "active": { "type": "boolean", "description": "Queries are filtered now, by the lists loaded so far" },
+          "no_dns": { "type": "boolean", "description": "The configuration has no `dns`: there is nothing to filter" },
+          "stopped": { "type": "boolean" },
+          "paused_until": { "type": ["integer", "null"], "description": "Unix time in seconds" },
+          "loaded": { "type": "integer", "description": "Lists that are on and have a version to filter with" },
+          "total": { "type": "integer", "description": "Lists that are on, block and allow lists" }
+        }
+      },
+      "AdblockStatus": {
+        "type": "object",
+        "description": "Without the section, `configured` alone",
+        "required": ["configured"],
+        "properties": {
+          "configured": { "type": "boolean" },
+          "enabled": { "type": "boolean", "description": "This and the fields down to `total`: as in AdblockSummary" },
+          "active": { "type": "boolean" },
+          "no_dns": { "type": "boolean" },
+          "stopped": { "type": "boolean" },
+          "paused_until": { "type": ["integer", "null"] },
+          "loaded": { "type": "integer" },
+          "total": { "type": "integer" },
+          "rules": { "type": "integer" },
+          "bytes": { "type": "integer", "description": "Memory of the compiled lists" },
+          "block_response": { "oneOf": [{ "enum": ["null_ip", "nxdomain", "refused"] }, { "type": "object", "required": ["ip"], "properties": { "ip": { "type": "array", "items": { "type": "string" } } } }] },
+          "blocked_ttl": { "type": "integer", "description": "Seconds" },
+          "check_answers": { "type": "boolean" },
+          "enforce_on_route": { "type": "boolean" },
+          "retention": { "type": "integer", "description": "Seconds the statistics are kept" },
+          "stats_path": { "type": ["string", "null"] },
+          "log_size": { "type": "integer" },
+          "log_file": { "type": ["string", "null"] },
+          "anonymize_client": { "type": "boolean" },
+          "lists": { "type": "array", "items": { "$ref": "#/components/schemas/AdblockList" } },
+          "clients": { "type": "array", "items": { "type": "object", "required": ["name", "source", "inbound", "user", "lists", "enabled"], "properties": { "name": { "type": "string" }, "source": { "type": "array", "items": { "type": "string" } }, "inbound": { "type": "array", "items": { "type": "string" } }, "user": { "type": "array", "items": { "type": "string" } }, "lists": { "type": ["array", "null"], "items": { "type": "string" }, "description": "`null`: all" }, "enabled": { "type": "boolean" } } } }
+        }
+      },
+      "AdblockStats": {
+        "type": "object",
+        "required": ["total", "blocked", "allowed", "rewritten", "cached", "micros", "bucket", "series", "top_queried", "top_blocked", "top_clients", "lists", "upstreams"],
+        "properties": {
+          "total": { "type": "integer" },
+          "blocked": { "type": "integer" },
+          "allowed": { "type": "integer", "description": "Let through by an exception" },
+          "rewritten": { "type": "integer" },
+          "cached": { "type": "integer" },
+          "micros": { "type": "integer", "description": "The time all the queries took together, microseconds" },
+          "bucket": { "type": "integer", "description": "Seconds in one row of `series`: an hour or a day" },
+          "series": { "type": "array", "items": { "type": "array", "items": { "type": "integer" } }, "description": "`[start, all, blocked]`, Unix time in seconds" },
+          "top_queried": { "type": "array", "items": { "type": "array" }, "description": "`[name, queries]`" },
+          "top_blocked": { "type": "array", "items": { "type": "array" }, "description": "`[name, queries]`" },
+          "top_clients": { "type": "array", "items": { "type": "array" }, "description": "`[client, queries, blocked]`" },
+          "lists": { "type": "array", "items": { "type": "array" }, "description": "`[list, blocked]`" },
+          "upstreams": { "type": "array", "items": { "type": "array" }, "description": "`[upstream, queries, microseconds, queries not checked]`" }
+        }
+      },
+      "AdblockList": {
+        "type": "object",
+        "required": ["name", "kind", "enabled", "source", "loaded", "rules", "skipped", "bytes", "updated", "error", "updating", "next_try", "warnings"],
+        "properties": {
+          "name": { "type": "string" },
+          "kind": { "enum": ["block", "allow", "rules"], "description": "`rules`: the rules of the section itself" },
+          "enabled": { "type": "boolean" },
+          "source": { "description": "`path`, or `url`, `update` and `via`, the address without a name, a password and the query; for `rules` the rules" },
+          "loaded": { "type": "boolean" },
+          "rules": { "type": "integer" },
+          "skipped": { "type": "integer" },
+          "bytes": { "type": "integer" },
+          "updated": { "type": ["integer", "null"], "description": "Unix time in seconds of the version that filters; an error keeps it" },
+          "error": { "type": ["string", "null"] },
+          "updating": { "type": "boolean" },
+          "next_try": { "type": ["integer", "null"], "description": "After an error, Unix time in seconds of the next try" },
+          "warnings": { "type": "array", "items": { "type": "object", "required": ["line", "problem", "what", "text"], "properties": { "line": { "type": "integer" }, "problem": { "enum": ["syntax", "modifier", "value", "regex"] }, "what": { "type": ["string", "null"], "description": "The modifier it is about, such as `$popup`; null for an unknown one of a list from `path`" }, "text": { "type": "string", "description": "Empty for a list from `path`: a file is not quoted" } } } }
+        }
+      },
+      "AdblockLog": {
+        "type": "object",
+        "required": ["entries", "matched", "clients"],
+        "properties": {
+          "entries": { "type": "array", "description": "Newest first", "items": { "type": "object", "required": ["id", "time", "client", "who", "name", "qtype", "result", "rule", "list", "target", "upstream", "micros", "cached", "reason"], "properties": { "id": { "type": "integer", "description": "Grows with every query" }, "time": { "type": "integer", "description": "Unix time in milliseconds" }, "client": { "type": "string" }, "who": { "type": ["string", "null"], "description": "Its name in `adblock.clients`" }, "name": { "type": "string" }, "qtype": { "type": "string" }, "rule": { "type": ["string", "null"] }, "list": { "type": ["string", "null"] }, "target": { "type": ["string", "null"], "description": "The CNAME or the address that was blocked, or the answer of a rewriting rule" }, "upstream": { "type": ["string", "null"] }, "micros": { "type": "integer" }, "cached": { "type": "boolean" }, "result": { "enum": ["answered", "blocked", "blocked_cname", "allowed", "rewritten", "not_checked", "failed"] }, "reason": { "enum": ["off", "stopped", "paused", "client", "skip_adblock", null], "description": "Why the query was not checked, the first that holds in this order" } } } },
+          "matched": { "type": "integer", "description": "How many entries pass the filters, beyond `limit` too" },
+          "clients": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "AdblockCheck": {
+        "type": "object",
+        "required": ["domain", "result", "rule", "list", "target", "reason", "who", "active"],
+        "properties": {
+          "domain": { "type": "string", "description": "The name that was checked, as DNS asks for it" },
+          "result": { "enum": ["answered", "blocked", "allowed", "rewritten", "not_checked"] },
+          "rule": { "type": ["string", "null"] },
+          "list": { "type": ["string", "null"] },
+          "target": { "type": ["string", "null"], "description": "What a rewrite answers" },
+          "reason": { "enum": ["client", null], "description": "`client`: filtering is off for the client `who`" },
+          "who": { "type": ["string", "null"], "description": "The configured client" },
+          "active": { "type": "boolean", "description": "As in AdblockSummary: false changes no verdict, but queries are not filtered now" }
+        }
+      },
       "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" } } },
       "Status": {
         "type": "object",
-        "required": ["api", "version", "revision", "now_ms", "modules", "can_rollback", "can_save", "saved"],
+        "required": ["api", "version", "revision", "now_ms", "modules", "can_rollback", "can_save", "saved", "started_ms", "admin", "confirm", "file_error", "adblock", "summary", "groups", "outbounds"],
         "properties": {
           "api": { "const": 1, "description": "The version of this API" },
           "version": { "type": "string", "description": "The build, as `ours version` prints it" },
@@ -200,7 +489,15 @@
           "modules": { "type": "array", "items": { "type": "string" }, "description": "Modules with endpoints of their own" },
           "can_rollback": { "type": "boolean" },
           "can_save": { "type": "boolean", "description": "The configuration came from one file it can be written back to" },
-          "saved": { "type": "boolean" }
+          "saved": { "type": "boolean" },
+          "started_ms": { "type": "integer", "description": "When the process started, Unix ms" },
+          "admin": { "type": "object", "required": ["mode", "listen"], "properties": { "mode": { "enum": ["users", "token"], "description": "What signs in" }, "listen": { "type": "string", "description": "Where the API is served: `--dashboard` goes before `admin.listen`" } } },
+          "confirm": { "oneOf": [{ "$ref": "#/components/schemas/Confirm" }, { "type": "null" }], "description": "Set while a configuration applied with `confirm` waits for it" },
+          "file_error": { "type": ["object", "null"], "required": ["path", "line", "column", "message"], "properties": { "path": { "type": "string" }, "line": { "type": ["integer", "null"] }, "column": { "type": ["integer", "null"] }, "message": { "type": "string" } }, "description": "Why the configuration file was not taken when it was last read again (`--watch`, SIGHUP, /reload); null once it is, or after a save" },
+          "adblock": { "oneOf": [{ "$ref": "#/components/schemas/AdblockSummary" }, { "type": "null" }], "description": "`GET /adblock/summary`; null without the module's section" },
+          "summary": { "type": "object", "required": ["total_live", "shown", "omitted", "up", "down", "errors"], "properties": { "total_live": { "type": "integer" }, "shown": { "type": "integer" }, "omitted": { "type": "integer" }, "up": { "type": "integer" }, "down": { "type": "integer" }, "errors": { "type": "integer" } } },
+          "groups": { "type": "array", "items": { "$ref": "#/components/schemas/Group" } },
+          "outbounds": { "type": "array", "items": { "type": "object" }, "description": "As /outbounds answers" }
         }
       },
       "Config": {
@@ -214,50 +511,197 @@
           "graph": { "type": "array", "items": { "type": "object" }, "description": "The components and what each depends on" }
         }
       },
+      "Subscription": {
+        "type": "object",
+        "required": ["name", "source", "location", "format", "servers", "skipped", "dropped", "updating", "last"],
+        "properties": {
+          "name": { "type": "string" },
+          "source": { "enum": ["remote", "file"] },
+          "location": { "type": "string", "description": "The URL without its path and credentials, or the path of the file" },
+          "format": { "type": "string", "description": "What the content is in, empty before any was read" },
+          "servers": { "type": "array", "items": { "type": "string" }, "description": "The servers in use, `<subscription>/<server>`" },
+          "skipped": { "type": "array", "items": { "$ref": "#/components/schemas/LeftOut" }, "description": "Entries that could not be read" },
+          "dropped": { "type": "array", "items": { "$ref": "#/components/schemas/LeftOut" }, "description": "Servers the configuration cannot use" },
+          "updating": { "type": "boolean", "description": "A download is asked for or running, or the configuration is taking in what it brought" },
+          "last": { "type": ["object", "null"], "required": ["added", "removed"], "properties": { "added": { "type": "integer" }, "removed": { "type": "integer" } }, "description": "How many servers the last download that succeeded added and removed; null before one" },
+          "updated": { "type": "integer", "description": "The date of the servers in use, Unix seconds: a failed download leaves it. Absent when there are none" },
+          "error": { "type": "string", "description": "Why the last download, or the reload with what it brought, failed; absent when it did not" },
+          "userinfo": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "`subscription-userinfo` of the provider: `upload`, `download`, `total` in bytes, `expire` in Unix seconds" }
+        }
+      },
+      "LeftOut": { "type": "object", "required": ["name", "reason"], "properties": { "name": { "type": "string" }, "reason": { "type": "string" } } },
+      "Clients": {
+        "type": "object",
+        "required": ["tag", "type", "config_file", "writable", "clients"],
+        "properties": {
+          "tag": { "type": "string" },
+          "type": { "enum": ["wireguard", "vless", "hysteria2", "tuic"] },
+          "config_file": { "type": ["string", "null"], "description": "The file the peers are in; null when the clients are in the YAML" },
+          "writable": { "type": ["boolean", "string", "null"], "description": "Of a `config_file`: true, or why it cannot be written" },
+          "dns": { "type": ["string", "null"], "description": "Of an endpoint: the resolvers its clients are told, separated by commas" },
+          "clients": { "type": "array", "items": {
+            "type": "object",
+            "required": ["name", "enabled", "online", "seen_ms", "up", "down", "connections"],
+            "properties": {
+              "name": { "type": "string" },
+              "public_key": { "type": "string", "description": "Of a peer" },
+              "addresses": { "type": "array", "items": { "type": "string" }, "description": "Of a peer" },
+              "enabled": { "type": "boolean" },
+              "online": { "type": "boolean", "description": "A peer: a handshake within 180 s; a user: a connection now or within 60 s" },
+              "seen_ms": { "type": ["integer", "null"], "description": "Unix ms; null if not since the process started" },
+              "up": { "type": "integer", "description": "Bytes from the client since the process started, by its name whatever its key" },
+              "down": { "type": "integer" },
+              "connections": { "type": "integer" }
+            }
+          } }
+        }
+      },
+      "ClientAnswer": {
+        "type": "object",
+        "required": ["warnings", "revision"],
+        "properties": {
+          "warnings": { "type": "array", "items": { "type": "string" } },
+          "revision": { "type": "string" },
+          "saved": { "type": "boolean", "description": "Of a change: the files hold what runs" },
+          "sessions": { "type": "integer", "description": "`remove`, `enable`, `rekey`: the connections the client had there" },
+          "closed": { "type": "integer", "description": "`remove`, `enable`, `rekey`: the connections the change closed, of anybody" },
+          "removed": { "type": "string" },
+          "enabled": { "type": "boolean" },
+          "dns": { "type": ["string", "null"] },
+          "name": { "type": "string" },
+          "host": { "type": ["string", "null"] },
+          "public_key": { "type": "string" },
+          "addresses": { "type": "array", "items": { "type": "string" } },
+          "has_key": { "type": "boolean", "description": "Whether `formats` have the private key; without it `<PRIVATE_KEY>` stands there and there is no `qr`" },
+          "private_key": { "type": "string" },
+          "formats": { "type": "object", "description": "`wg`, `awg`, `sing-box`, `xray` and `qr`, an SVG" },
+          "unavailable": { "type": "object", "description": "Why a format is missing" },
+          "links": { "type": "array", "items": {
+            "type": "object",
+            "required": ["tag", "type", "name", "enabled", "host", "link", "qr"],
+            "properties": { "tag": { "type": "string" }, "type": { "type": "string" }, "name": { "type": "string" }, "enabled": { "type": "boolean" }, "host": { "type": "string" }, "link": { "type": "string" }, "qr": { "type": "string" } }
+          } },
+          "subscription": { "type": "string", "description": "The links in base64" },
+          "text": { "type": "string", "description": "Without `tag`: the links one per line" },
+          "qr": { "type": "string", "description": "Without `tag`: the code of `text`, if it fits one" }
+        }
+      },
       "Connections": {
         "type": "object",
         "required": ["connections", "total_live", "omitted"],
         "properties": {
-          "connections": { "type": "array", "items": { "$ref": "#/components/schemas/Connection" }, "description": "Live connections and the last 256 closed ones" },
+          "connections": { "type": "array", "items": { "$ref": "#/components/schemas/Connection" }, "description": "Live connections, the last 256 closed ones and the last 256 that failed or carry a `warning`; one a rule refused counts as closed" },
           "total_live": { "type": "integer" },
           "omitted": { "type": "integer", "description": "Live connections not listed" }
         }
       },
       "Group": {
         "type": "object",
-        "required": ["tag", "kind", "members", "tcp", "udp", "chosen", "delays"],
+        "required": ["tag", "kind", "members", "tcp", "udp", "chosen", "delays", "pending", "gone", "probed_ms"],
         "properties": {
           "tag": { "type": "string" },
           "kind": { "type": "string" },
-          "members": { "type": "array", "items": { "type": "string" } },
+          "members": { "type": "array", "items": { "type": "string" }, "description": "Empty for a group whose subscriptions have no servers now: it refuses connections, `tcp` and `udp` are empty" },
           "tcp": { "type": "string" },
           "udp": { "type": "string" },
           "chosen": { "type": "object", "required": ["tcp", "udp"], "properties": { "tcp": { "type": "array", "items": { "type": "string" } }, "udp": { "type": "array", "items": { "type": "string" } } }, "description": "Every member connections go to now, the best first: more than one with `pick` above 1; `tcp`/`udp` are the first of each" },
-          "delays": { "type": "array", "items": { "type": "object", "properties": { "tag": { "type": "string" }, "ms": { "type": ["integer", "null"] } } } }
+          "delays": { "type": "array", "items": { "type": "object", "properties": { "tag": { "type": "string" }, "ms": { "type": ["integer", "null"] } } } },
+          "pending": { "type": "array", "items": { "type": "string" }, "description": "The members a probe running now still waits for" },
+          "gone": { "type": ["string", "null"], "description": "The member chosen by hand that left the group; it is chosen again once it is back, unless another is chosen" },
+          "probed_ms": { "type": ["integer", "null"], "description": "When the last probe ended, Unix ms; `null` before one" }
         }
       },
       "Connection": {
         "type": "object",
-        "required": ["id", "state", "reason", "closed", "started_ms", "elapsed_ms"],
+        "required": ["id", "inbound", "user", "network", "source", "destination", "original", "domain", "protocol", "resolved", "fake", "reverse", "chain", "state", "reason", "closed", "started_ms", "elapsed_ms", "up", "down", "trace", "trace_truncated", "revision", "warning", "blame", "queries"],
         "properties": {
           "id": { "type": "string" },
+          "inbound": { "type": "string" },
+          "user": { "type": "string", "description": "Who signed in to the inbound, or the name of the WireGuard peer; empty for no one" },
+          "network": { "enum": ["tcp", "udp"] },
+          "source": { "type": "string", "description": "Address and port" },
+          "destination": { "type": "string", "description": "Where it was routed to, domain or address and port; control characters and bidi overrides are escaped, as in `original`, `domain` and `queries`" },
+          "original": { "type": "string", "description": "The destination the client asked for, before `override` and fakeip" },
+          "domain": { "type": "string", "description": "The domain found by sniffing or reverse mapping; empty for none" },
+          "protocol": { "type": "string", "description": "The sniffed protocol; empty for none" },
+          "resolved": { "type": "array", "items": { "type": "string" }, "description": "The addresses a `resolve` action found" },
+          "fake": { "type": ["string", "null"], "description": "The fakeip address and port the client connected to" },
+          "reverse": { "type": ["string", "null"], "description": "The address `domain` was found by, with `reverse_mapping`" },
+          "chain": { "type": "array", "items": { "type": "string" }, "description": "The outbound the rules chose, then the members of groups down to the one that carries the connection; `dns-out` for a flow the built-in DNS answers" },
           "state": { "enum": ["routing", "dialing", "active", "closed", "rejected", "failed", "error"], "description": "`failed`: the outbound did not open" },
-          "reason": { "type": "string", "description": "`rejected`: the reject method (`default`, `drop`, `reply`) or what refused the connection; `closed`: `dashboard` or `reload` when closed by them; `error`: the error; `active`: `no counters` for an HTTP forward; empty otherwise" },
+          "reason": { "type": "string", "description": "`rejected`: the reject method (`default`, `drop`, `reply`) or what refused the connection; `closed`: `dashboard` or `reload` when closed by them, `rejected` for a DNS flow whose query a DNS rule dropped; `error`: the error; `active`: `no counters` for an HTTP forward; empty otherwise" },
           "closed": { "type": "boolean" },
           "started_ms": { "type": "integer", "description": "Unix time in milliseconds" },
-          "elapsed_ms": { "type": "integer" }
+          "elapsed_ms": { "type": "integer" },
+          "up": { "type": "integer", "description": "Bytes from the client" },
+          "down": { "type": "integer", "description": "Bytes to the client" },
+          "trace": { "type": "array", "items": { "$ref": "#/components/schemas/Step" }, "description": "The rules it met, up to 128" },
+          "trace_truncated": { "type": "boolean" },
+          "revision": { "type": "integer", "description": "The configuration that routed it: the number before the dash of `revision` in /status" },
+          "warning": { "enum": ["key", null], "description": "`key`: the server closed the connection before any reply, as one that does not take the key does; the site may have closed it too" },
+          "blame": {
+            "description": "Who refused or failed the connection; `null` when nobody did or only `reason` tells",
+            "oneOf": [
+              { "type": "null" },
+              { "type": "object", "required": ["by", "index"], "properties": { "by": { "const": "rule" }, "index": { "type": ["integer", "null"], "description": "`null`: `route.final`" } } },
+              { "type": "object", "required": ["by", "rule"], "properties": { "by": { "const": "adblock" }, "rule": { "type": "string", "description": "The rule of the filter" } } },
+              { "type": "object", "required": ["by", "address", "tag"], "properties": { "by": { "const": "server" }, "address": { "type": ["string", "null"], "description": "The server of the outbound, if it has one" }, "tag": { "type": "string" } } },
+              { "type": "object", "required": ["by", "address", "tag"], "properties": { "by": { "const": "site" }, "address": { "type": "string" }, "tag": { "type": "string" } } },
+              { "type": "object", "required": ["by", "upstream", "rule"], "properties": { "by": { "const": "dns" }, "upstream": { "type": "string" }, "rule": { "type": ["integer", "null"], "description": "The index in `dns.rules`; `null` for `dns.final` or a resolver" } } },
+              { "type": "object", "required": ["by", "tag"], "properties": { "by": { "const": "group" }, "tag": { "type": "string" } } }
+            ]
+          },
+          "queries": { "type": "array", "items": { "type": "string" }, "description": "The last 8 different names a DNS flow asked for, the newest first; empty for others" }
         }
       },
-      "Event": { "type": "object", "required": ["time_ms", "level", "message"], "properties": { "time_ms": { "type": "integer", "description": "Unix time in milliseconds" }, "level": { "type": "string" }, "message": { "type": "string" } } },
+      "Step": {
+        "type": "object",
+        "required": ["index", "rule", "action", "matched", "why"],
+        "properties": {
+          "index": { "type": "integer", "description": "The place among the rules that run, which `rejected by rule[N]` names too" },
+          "rule": { "type": "string" },
+          "action": { "type": "string" },
+          "matched": { "type": "boolean" },
+          "why": { "type": "string" },
+          "yaml": { "type": ["integer", "null"], "description": "The place in `route.rules` of the configuration that ran it; `null` for a rule `dns.listen` adds; absent when it is not known: more than eight revisions ago" }
+        }
+      },
+      "Event": {
+        "type": "object",
+        "required": ["id", "time_ms", "level", "message"],
+        "properties": {
+          "id": { "type": "integer", "description": "Grows with each record; unique within a run of the process" },
+          "time_ms": { "type": "integer", "description": "Unix time in milliseconds" },
+          "level": { "type": "string" },
+          "message": { "type": "string", "description": "Control characters and bidi overrides are escaped" },
+          "yaml": { "type": ["integer", "null"], "description": "Of `rejected by rule[N]`: the place of the rule, as in Step" }
+        }
+      },
+      "Traffic": {
+        "type": "object",
+        "required": ["range", "by", "bucket", "stored", "names", "series", "today", "month"],
+        "properties": {
+          "range": { "enum": ["24h", "7d", "30d"] },
+          "by": { "enum": ["client", "outbound"], "description": "`client`: the user, else the name of the WireGuard peer, else the name in `adblock.clients`, else the source address. `outbound`: the last of the chain" },
+          "bucket": { "type": "integer", "description": "The width of a column in milliseconds: an hour or a day" },
+          "stored": { "type": "boolean", "description": "`false`: there is no `cache`, the history ends with the process" },
+          "names": { "type": "array", "items": { "type": "string" }, "description": "By traffic over 30 days, the most first; the empty name, the last, is what does not fit in the 64 names of a column" },
+          "series": { "type": "array", "items": { "type": "array", "prefixItems": [{ "type": "integer", "description": "The start of the column, Unix ms" }, { "type": "object", "additionalProperties": { "$ref": "#/components/schemas/Moved" } }] }, "description": "Every hour or day of the range, oldest first" },
+          "today": { "$ref": "#/components/schemas/Moved" },
+          "month": { "$ref": "#/components/schemas/Moved" }
+        }
+      },
+      "Moved": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "Bytes up and down" },
       "Preview": {
         "type": "object",
-        "required": ["graph", "config", "objects", "changes", "kept", "impact"],
+        "required": ["graph", "config", "objects", "changes", "kept", "connection_policy", "impact", "people", "admin"],
         "properties": {
           "graph": { "type": "array" },
           "config": { "type": "object" },
           "objects": { "type": "object" },
           "changes": { "type": "array", "items": { "type": "object", "required": ["id", "change", "causes"], "properties": { "id": { "type": "string" }, "change": { "enum": ["added", "removed", "updated", "dependency"], "description": "`dependency`: the same options, but components in `causes` it depends on changed" }, "causes": { "type": "array", "items": { "type": "string" } } } } },
-          "kept": { "type": "integer" },
+          "kept": { "type": "integer", "description": "Components that stay as they are" },
+          "connection_policy": { "type": "string", "description": "A note for people that is always the same: `changes` are about components, not connections" },
           "impact": {
             "type": "object",
             "description": "What applying would do to the connections live now; an estimate",
@@ -279,7 +723,18 @@
                 "items": { "type": "object", "required": ["id", "action", "why", "destination"], "properties": { "id": { "type": "string" }, "action": { "enum": ["close", "close TCP", "reroute UDP", "keep"] }, "why": { "enum": ["inbound", "user", "rule", "outbound", "policy", ""], "description": "Empty for one that is kept" }, "destination": { "type": "string" } } }
               }
             }
-          }
+          },
+          "people": {
+            "type": "object",
+            "required": ["added", "removed", "cut"],
+            "properties": {
+              "added": { "type": "array", "items": { "$ref": "#/components/schemas/Person" } },
+              "removed": { "type": "array", "items": { "$ref": "#/components/schemas/Person" } },
+              "cut": { "type": "array", "items": { "$ref": "#/components/schemas/Person" }, "description": "Whose record is gone or changed in any field" }
+            },
+            "description": "Users of inbounds and WireGuard peers; no keys or passwords"
+          },
+          "admin": { "oneOf": [{ "type": "object", "required": ["from", "to"], "properties": { "from": { "$ref": "#/components/schemas/SignInAt" }, "to": { "$ref": "#/components/schemas/SignInAt" } } }, { "type": "null" }], "description": "Where the dashboard is and who signs in, now and after; null when neither changes" }
         }
       }
     }

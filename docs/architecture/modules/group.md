@@ -41,11 +41,14 @@ Syntax: [`groups`](../../usage/config/groups.md).
 - `src/lib.rs` — `Group` (an outbound): members are resolved through the current `DialTable`;
   `Inner::target` chooses a member; `Pinned` — a member pinned to a connection
   regardless of later changes; `Unavailable` — a group without members (subscriptions are empty)
-  refuses new connections until a reload. `inherit_selection` carries the choice over on reload.
+  refuses new connections until a reload. `inherit_selection` carries the choice over on reload; a
+  chosen member that left is kept in `Lost` (`gone`) until it is back or another is chosen, and what
+  became of it is logged at `start`, since a group is built for a preview too.
 - `src/probe.rs` — `Prober`: one scheduler and I/O runtime per process; it survives the groups' reload,
   so that warmed-up mux sessions keep being served. Probes are bounded by a semaphore, a 15 s timeout;
-  `probe_once` joins a check already in progress.
-- `src/probe_disabled.rs` — a build without `probe`: manual groups only.
+  `probe_once` joins a check already in progress; for `Manual` it measures by the default URL and
+  leaves the choice alone. `pending` — the members a check still waits for.
+- `src/probe_disabled.rs` — a build without `probe`: manual groups only, without a check.
 - `src/spread.rs` — `Spreader`: `Hash` (a site = the last two labels of the domain, or the address), round-robin,
   random (SplitMix64 without locks), `Sticky` (a client on a site keeps a member for a given time);
   it remembers up to 1000 bindings.

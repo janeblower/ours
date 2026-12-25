@@ -31,7 +31,8 @@
 - `Provide::Schema { name: "cache" }`.
 
 `ours_config::options::file_options(sections)` — опции файла до старта экземпляра (подписки
-читают сохранённое раньше).
+читают сохранённое раньше). `read_cache_only(sections)` — для команды рядом с работающим
+экземпляром: `CacheFile` читает каталог без блокировки, ничего не создаёт и не пишет.
 
 Синтаксис: [`cache`](../../usage/config/cache.md).
 

@@ -42,8 +42,33 @@ for(const name of ['config','connections','events','clients']){
   await evaluate(`tab(${JSON.stringify(name)});await refresh()`);await delay(200);
   await check(`${name} does not scroll sideways`,fits);
 }
+// Every control of a page can be hit with a finger, and the header has no button that does nothing.
+const small=`[...document.querySelectorAll('.view:not([hidden]) :is(button,select),.tabbar button')].filter(b=>b.checkVisibility()&&!b.matches('.link,.sort,.graph *')&&b.getBoundingClientRect().height<39.5).map(b=>(b.id||b.className||b.textContent)+' '+Math.round(b.getBoundingClientRect().height))`;
+for(const name of ['overview','config','connections','events','clients']){
+  await evaluate(`tab(${JSON.stringify(name)});await refresh()`);await delay(200);
+  await check(`${name}: controls are 40 px high`,`(l=>!l.length||l)(${small})`);
+  await check(`${name}: the header has only buttons that work`,`(l=>!l.length||l)([...document.querySelectorAll('.view:not([hidden]) .top button')].filter(b=>b.checkVisibility()&&b.disabled).map(b=>b.id||b.textContent))`);
+}
+await evaluate('tab("connections")');
+await check('the order of connections is chosen from a list','$("connection-sort").checkVisibility()&&$("connection-sort").options.length>=5');
+await evaluate('tab("config");configView(true);setSource(state.source+"\\n# by hand\\n");await preview();ours.flush()');await delay(200);
+await check('«Применить» stands above the tab bar and can be pressed','(()=>{const a=$("apply"),r=a.getBoundingClientRect(),b=document.querySelector(".tabbar").getBoundingClientRect();return !a.disabled&&r.bottom<=b.top+0.5&&document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===a||[r.top,r.bottom,b.top];})()');
+await evaluate('setSource(state.source);await syncDraft()');
+const button='(()=>{const r=$("object-form").querySelector("[type=submit]").getBoundingClientRect(),b=Math.min(...[...document.querySelectorAll("#draft-bar,.tabbar")].filter(e=>e.checkVisibility()).map(e=>e.getBoundingClientRect().top));return r.top>0&&r.bottom<=b||[r.top,r.bottom,b];})()';
+await evaluate('configView(false);ours.graph.openObject("outbound[A]");ours.flush();const asIs=$("object-source").value');await delay(300);
+await evaluate('fill("object-source","x");$("object-form").requestSubmit()');await until('!busy&&!refreshing&&!!$("object-error")');await delay(100);
+await check('a mistake in the form does not push its button under the tab bar',button);
+await evaluate('fill("object-source",asIs+" # x");$("object-form").requestSubmit()');await until('!busy&&!refreshing&&!!$("draft-bar")');await delay(100);
+await check('the bar of the draft does not cover the form it came from',button);
+await evaluate('setSource(state.source);await syncDraft();clearSelection()');
 await evaluate('document.querySelector(".tabbar button:last-child").click();ours.flush()');
+await check('the «more» menu has the way out and the version','!!$("sheet-logout")&&/\\d+\\.\\d+/.test(document.querySelector(".sheet-foot").textContent)||document.querySelector(".sheet-foot")?.textContent');
 await check('theme switch in the «more» menu still switches','(()=>{const t=document.querySelector(".sheet .icon-btn"),before=document.documentElement.dataset.theme;t.click();const after=document.documentElement.dataset.theme;t.click();t.click();return before!==after||after;})()');
+await evaluate('document.querySelector(".tabbar button:last-child").click();ours.flush();tab("overview");ours.store.toast("message");ours.flush()');await delay(200);
+await evaluate('document.querySelector(".tabbar button:last-child").click();ours.flush()');await delay(200);
+await check('a message does not lie over the open menu','(()=>{const t=$("toast").getBoundingClientRect(),m=document.querySelector(".sheet").getBoundingClientRect();return t.bottom<=m.top||[t.bottom,m.top];})()');
+await evaluate('document.querySelector("#toast .x").focus();document.querySelector("#toast .x").click();ours.flush()');await delay(100);
+await check('the focus stays on the page when a message closes','!$("toast")&&document.activeElement!==document.body');
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 await evaluate('tab("overview")');
 assert.deepEqual(errors,[],'uncaught browser exceptions');

@@ -62,6 +62,10 @@ rest of the document are preserved.
   list elements — those elements);
 - `move_object(source, &origin, before)` — move a list element before another one of the same
   list or to the end (rule order);
+- `set`, `insert`, `remove` — write a value, add a list item, take a key or an item away at a path
+  (keys and item numbers), whatever object it belongs to; `expand` turns a value written short into
+  a mapping first. A collection in brackets on the way is rewritten as a block;
+- `block(&value)` — a value as YAML text; `position(source, &path)` — the line and column of a path;
 - `object_fragment`, `path_text` — read a fragment, a path as text.
 
 After an edit the text is loaded again by the same loader; an error is returned with

@@ -457,7 +457,7 @@ impl Client {
         {
             Ok(result) => result,
             Err(_) => Err(Error::Failed(format!(
-                "dns/{server:?}: no answer in {timeout:?}"
+                "dns/{server:?}: timeout after {timeout:?}"
             ))),
         }
     }

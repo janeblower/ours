@@ -51,6 +51,25 @@ fn selections_survive_restart_and_are_scoped_by_cache_id() {
         Some("backend-b")
     );
 }
+/// The names of a subscription's servers lost the marks that reorder text; a choice saved before
+/// finds its server all the same.
+#[test]
+fn a_choice_of_a_server_saved_with_its_marks_is_read_without_them() {
+    let dir = Directory::new();
+    let options = options(&dir, "");
+    {
+        let cache = CacheFile::open(&options, None).unwrap();
+        cache.store_selected("main", "work/\u{202e}gro.live");
+        cache.store_selected("own", "\u{200e}mine");
+        cache.flush();
+    }
+    let cache = CacheFile::open(&options, None).unwrap();
+    assert_eq!(
+        cache.load_selected("main").as_deref(),
+        Some("work/gro.live")
+    );
+    assert_eq!(cache.load_selected("own").as_deref(), Some("\u{200e}mine"));
+}
 #[test]
 fn live_handover_keeps_unflushed_state_and_updates_from_both_owners() {
     let dir = Directory::new();

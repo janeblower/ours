@@ -4,7 +4,7 @@ use super::{Delays, Health, Inner, Ranking};
 use ours_api::{lock, read, write};
 use std::{
     sync::{Arc, Mutex, Weak, atomic::Ordering},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::{
     sync::{Semaphore, mpsc, oneshot},
@@ -103,7 +103,15 @@ struct Checked {
     finished: bool,
 }
 impl Checked {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "shown beside the times other modules take from the host"
+    )]
     fn finish(&mut self, result: Result<Delays, String>) {
+        lock(&self.inner.pending).clear();
+        if result.is_ok() {
+            *lock(&self.inner.probed) = Some(SystemTime::now());
+        }
         let replies = {
             let mut replies = lock(&self.inner.waiters);
             let mut interval = self.inner.test.as_ref().map_or(
@@ -199,13 +207,18 @@ async fn measure(
     Ok(start.elapsed().as_millis().min(u128::from(u16::MAX)) as u16)
 }
 async fn check(inner: &Arc<Inner>, slots: Arc<Semaphore>) -> Result<Delays, String> {
-    let Some(test) = &inner.test else {
-        return Err("the group does not probe its members".into());
+    let url = match &inner.test {
+        Some(test) => test.url.clone(),
+        None => ours_http::Url::parse(ours_config::defaults::GROUP_TEST_URL)?,
     };
+    if url.https {
+        inner.tls.require_available()?;
+    }
     let mut stopped = inner.stop.subscribe();
     if *stopped.borrow() {
         return Err("URL-test group is closed".into());
     }
+    *lock(&inner.pending) = inner.tags.clone();
     let work = async {
         let mut pending = inner.tags.iter();
         let mut jobs = JoinSet::new();
@@ -218,7 +231,7 @@ async fn check(inner: &Arc<Inner>, slots: Arc<Semaphore>) -> Result<Delays, Stri
                     .member(&tag)
                     .filter(|o| o.supports(ours_api::Network::Tcp));
                 let slots = Arc::clone(&slots);
-                let url = test.url.clone();
+                let url = url.clone();
                 let tls = inner.tls.clone();
                 ours_api::task::spawn_in(&mut jobs, async move {
                     let delay = if let Some(outbound) = outbound {
@@ -237,6 +250,9 @@ async fn check(inner: &Arc<Inner>, slots: Arc<Semaphore>) -> Result<Delays, Stri
                 break;
             };
             if let Ok((tag, delay)) = result {
+                // One silent member must not hide what the others answered.
+                lock(&inner.delays).insert(tag.clone(), delay);
+                lock(&inner.pending).retain(|waiting| *waiting != tag);
                 results.insert(tag, delay);
             }
         }
@@ -247,6 +263,10 @@ async fn check(inner: &Arc<Inner>, slots: Arc<Semaphore>) -> Result<Delays, Stri
     if !inner.active.load(Ordering::Acquire) {
         return Err("URL-test group closed".into());
     }
+    let Some(test) = &inner.test else {
+        *lock(&inner.delays) = results.clone();
+        return Ok(results);
+    };
     let mut health = lock(&inner.health);
     let kept = match test.ranking {
         Ranking::Stable { samples, .. } => samples,
