@@ -18,6 +18,9 @@ English | [Русский](../../ru/architecture/crates/tracker.md)
   outbound. A TCP stream cannot be moved, it has no channel: reload closes it.
 - `observe` — optional (`enable_monitor`) bounded diagnostics: `Monitor`, `Counters`,
   `Sample`, a trace up to `TRACE_LIMIT`. Payload and protocol secrets are not collected.
+- `usage` — what each client moved since the process started, by inbound and name: finished
+  connections with a user, and what a WireGuard device counts, added up over the devices a rebuilt
+  endpoint had.
 
 ## Who uses it
 

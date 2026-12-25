@@ -10,8 +10,9 @@ with sing-box and Xray `vless`, including Vision, REALITY, XUDP, mux.cool and VL
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `users` | list | required unless there are `fallbacks` | Users: `name`, `uuid` (required), `flow` |
+| `users` | list | required unless there are `fallbacks` | Users: `name`, `uuid` (required), `flow`, `enabled`; an explicit empty list `[]` lets nobody in |
 | `users[].flow` | `""`, `xtls-rprx-vision` | `""` | The user's flow; the client must send the same one |
+| `users[].enabled` | bool | `true` | `false` keeps the entry, with its name and UUID, and lets nobody in with it |
 | `decryption` | string | `none` | The server's [VLESS Encryption](#vless-encryption) key |
 | `fallbacks` | list | — | Where to hand a connection that is not VLESS: [fallbacks](#fallbacks) |
 

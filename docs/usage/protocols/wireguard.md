@@ -168,8 +168,8 @@ endpoints:
 
 A path to an ordinary `wg`/`awg` file (`wg0.conf`, `awg0.conf`; a relative one is taken from the
 process's working directory, `-D`). The file is the source of everything it can express; the
-endpoint keeps what never occurs in the file (`mode`, `listen`, `public_endpoint`, `name`,
-`udp_*`, `workers`, the `dial` block).
+endpoint keeps what never occurs in the file (`mode`, `listen`, `public_endpoint`, `dns`,
+`name`, `udp_*`, `workers`, the `dial` block).
 
 ```yaml
 endpoints:
@@ -185,7 +185,7 @@ endpoints:
 | `[Interface]` `PrivateKey`, `ListenPort`, `Address` (several lines allowed), `MTU` | `private_key`, `listen_port`, `address`, `mtu` |
 | `Jc`, `Jmin`, `Jmax`, `S1`–`S4`, `H1`–`H4`, `I1`–`I5`, `HeaderProtectionKey`, `ContentPaddingAddition`, `RandomTrailers`, `DisableCookies`, `RekeyAfterTime`, `RekeyTimeout`, `RejectAfterTime`, `KeepaliveTimeout`, `MaxHandshakeAttempts` | the `awg` block |
 | `Ciphers` (as in the amneziawg-go fork) | `ciphers` |
-| `[Peer]` `PublicKey`, `PresharedKey`, `AllowedIPs`, `Endpoint`, `PersistentKeepalive`; the comment `# Name = …` | `peers[]` (`name`, `public_key`, …) |
+| `[Peer]` `PublicKey`, `PresharedKey`, `AllowedIPs`, `Endpoint`, `PersistentKeepalive`; the comments `# Name = …` and `# Enabled = false` | `peers[]` (`name`, `enabled`, `public_key`, …) |
 
 - Keys are case- and `_`-insensitive: `header_protection_key` (as in UAPI) = `HeaderProtectionKey`.
 - An endpoint field that the file also sets (`private_key`, `listen_port`, `address`, `mtu`,
@@ -197,8 +197,20 @@ endpoints:
   changed file rebuilds the endpoint. `--watch` does not watch the file itself.
 - Clients added through [`ours client`](../cli.md#ours-client) or the dashboard are appended to the
   end of the file as a `[Peer]` section (a temporary file and `rename`); the rest of the text and
-  the comments are not touched. If the file cannot be written, adding clients is disabled with an
-  error.
+  the comments are not touched. The file is read again before each change, so peers added to it by
+  hand are seen. A change the dashboard cannot apply is taken back out of the file. If the file
+  cannot be written, changing clients is disabled with an error.
+
+## Clients
+
+- `peers[].enabled: false` keeps a peer in the configuration, with its name and addresses taken,
+  and refuses its handshakes.
+- `dns` — an address or a list of them: the `DNS = …` line of the configurations clients get (`wg`
+  and `awg`). The endpoint itself does nothing with it: ours, or whoever has that address, must
+  answer DNS there. Changing it does not touch the tunnels.
+
+Adding, removing, disabling a peer or changing its key rebuilds the endpoint: the tunnels of the
+others are interrupted for seconds.
 
 ## UDP of the peers' connections
 

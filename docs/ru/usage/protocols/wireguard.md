@@ -163,7 +163,7 @@ endpoints:
 
 Путь к обычному файлу `wg`/`awg` (`wg0.conf`, `awg0.conf`; относительный — от рабочего каталога
 процесса, `-D`). Файл — источник всего, что он умеет выразить; в endpoint'е остаётся то, чего в
-файле не бывает (`mode`, `listen`, `public_endpoint`, `name`, `udp_*`, `workers`, блок `dial`).
+файле не бывает (`mode`, `listen`, `public_endpoint`, `dns`, `name`, `udp_*`, `workers`, блок `dial`).
 
 ```yaml
 endpoints:
@@ -179,7 +179,7 @@ endpoints:
 | `[Interface]` `PrivateKey`, `ListenPort`, `Address` (можно несколько строк), `MTU` | `private_key`, `listen_port`, `address`, `mtu` |
 | `Jc`, `Jmin`, `Jmax`, `S1`–`S4`, `H1`–`H4`, `I1`–`I5`, `HeaderProtectionKey`, `ContentPaddingAddition`, `RandomTrailers`, `DisableCookies`, `RekeyAfterTime`, `RekeyTimeout`, `RejectAfterTime`, `KeepaliveTimeout`, `MaxHandshakeAttempts` | блок `awg` |
 | `Ciphers` (как у форка amneziawg-go) | `ciphers` |
-| `[Peer]` `PublicKey`, `PresharedKey`, `AllowedIPs`, `Endpoint`, `PersistentKeepalive`; комментарий `# Name = …` | `peers[]` (`name`, `public_key`, …) |
+| `[Peer]` `PublicKey`, `PresharedKey`, `AllowedIPs`, `Endpoint`, `PersistentKeepalive`; комментарии `# Name = …` и `# Enabled = false` | `peers[]` (`name`, `enabled`, `public_key`, …) |
 
 - Ключи без учёта регистра и `_`: `header_protection_key` (как в UAPI) = `HeaderProtectionKey`.
 - Поле endpoint'а, которое задаёт и файл (`private_key`, `listen_port`, `address`, `mtu`,
@@ -191,7 +191,20 @@ endpoints:
   изменившийся файл пересобирает endpoint. За самим файлом `--watch` не следит.
 - Клиенты, добавленные через [`ours client`](../cli.md#ours-client) или дашборд, дописываются в
   конец файла секцией `[Peer]` (временный файл и `rename`), остальной текст и комментарии не
-  трогаются. Файл, который нельзя записать, — добавление клиентов отключено с ошибкой.
+  трогаются. Перед каждым изменением файл читается заново, поэтому пиры, дописанные в него
+  вручную, учитываются. Изменение, которое дашборд не смог применить, из файла убирается. Файл,
+  который нельзя записать, — правка клиентов отключена с ошибкой.
+
+## Клиенты
+
+- `peers[].enabled: false` — пир остаётся в конфигурации, его имя и адреса заняты, а хендшейки
+  отклоняются.
+- `dns` — адрес или список: строка `DNS = …` в конфигурациях, которые получают клиенты (`wg` и
+  `awg`). Сам endpoint с ней ничего не делает: отвечать на DNS по этому адресу должен ours или тот,
+  чей это адрес. Смена `dns` туннели не трогает.
+
+Добавление, удаление, отключение пира и смена его ключа пересобирают endpoint: туннели остальных
+прерываются на секунды.
 
 ## UDP соединений пиров
 
