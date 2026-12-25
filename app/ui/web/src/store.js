@@ -138,7 +138,7 @@ export async function api(path, body, { timeout = TIMEOUT, signal, check, as } =
     response = await fetch('/api/v1/' + path, {
       method: body ? 'POST' : 'GET', credentials: 'omit',
       headers: { ...headers(sent), ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body ? JSON.stringify({ revision: snap.v?.revision, ...body }) : undefined,
+      body: body ? JSON.stringify({ revision: running(), ...body }) : undefined,
       signal: limit.signal,
     });
     value = await response.json();
@@ -268,13 +268,13 @@ export function decode(view) {
 // What the graph and the editor show: the draft as its last preview read it, or else the
 // configuration that runs, decoded once per revision.
 export const previewModel = box(null);
-let running = null;
+let decoded = null;
 function currentModel() {
   if (previewModel.v) return previewModel.v;
   const s = snap.v;
   if (!s) return null;
-  if (running?.revision !== s.revision) running = { revision: s.revision, config: decode(s.view), graph: s.graph, objects: s.objects };
-  return running;
+  if (decoded?.revision !== s.revision) decoded = { revision: s.revision, config: decode(s.view), graph: s.graph, objects: s.objects };
+  return decoded;
 }
 const trackedModel = createRoot(() => createMemo(() => { previewModel.get(); snap.get(); return currentModel(); }));
 export const model = { get v() { return currentModel(); }, get: trackedModel };
@@ -286,12 +286,13 @@ function showPreview(m) {
 // The draft lives in the tab with the revision it was started from: a reload keeps it.
 const DRAFT = 'ours-draft';
 let draftRevision = null, applied = null, saving;
+// After an apply the page may not have read the new revision yet.
+const running = () => applied?.revision ?? snap.v?.revision;
 function keepDraft() {
   clearTimeout(saving);
   if (!snap.v) return;
   if (draft.v === snap.v.source || snap.v.demo) { draftRevision = null; tab.del(DRAFT); return; }
-  // After an apply the page may not have read the new revision yet.
-  draftRevision ??= applied?.source === snap.v.source ? applied.revision : snap.v.revision;
+  draftRevision ??= running();
   tab.set(DRAFT, JSON.stringify({ text: draft.v, revision: draftRevision }));
 }
 function forgetDraft() { clearTimeout(saving); draftRevision = null; tab.del(DRAFT); }
@@ -359,7 +360,7 @@ export async function apply(options = {}) {
   const admin = previewView.v?.result?.admin;
   if (options.confirm) trialEnds = performance.now() + options.confirm * 1000 + TIMEOUT;
   const result = await api('apply', { source: p.source, ...options }, { check: s => s.source === p.source });
-  applied = { source: p.source, revision: result.revision };
+  applied = result;
   snap.v.source = p.source;
   snap.v.saved = false;
   snap.v.confirm = result.confirm;
@@ -383,10 +384,12 @@ export const saveToFile = () => action(async () => {
 export const saveAction = () => snap.v?.can_save ? { label: T('Сохранить в файл'), run: saveToFile } : undefined;
 export const rereadFile = () => action(async () => {
   // What ran and was not in the file stays as the draft.
-  held = !snap.v.saved;
-  await api('reload', {});
-  toast(held ? T('Работает версия из файла; ваша правка — в черновике') : T('Работает версия из файла'));
+  const own = !snap.v.saved;
+  held = own && running();
+  try { await api('reload', {}); } catch (e) { if (!e.neutral) held = false; throw e; }
+  toast(own ? T('Работает версия из файла; ваша правка — в черновике') : T('Работает версия из файла'));
 });
+// The revision whose text the draft takes when the file has replaced it.
 let held = false;
 
 // The status every time, which carries what every page shows; a list only for the page that
@@ -399,6 +402,8 @@ async function fetchSnapshot(signal) {
   const s = snap.v;
   if (!s) live.set({ kind: 'wait', text: T('Загружается конфиг…') });
   const config = s && s.revision === status.revision ? { revision: s.revision, source: s.source, config: s.view, objects: s.objects, graph: s.graph } : await api('config', undefined, { timeout: 60000 });
+  // Another version came between the two answers: they say different things.
+  if (config.revision !== status.revision) return fetchSnapshot(signal);
   seen.add(name);
   const parts = { connections: s?.connections || [], events: s?.events || [], subscriptions: s?.subscriptions || [] };
   lists.forEach((name, i) => { parts[name] = name === 'connections' ? got[i].connections : got[i]; });
@@ -431,19 +436,20 @@ async function read() {
   loading = new AbortController();
   try {
     const next = await fetchSnapshot(loading.signal);
-    const s = snap.v, wasDirty = s && draft.v !== s.source, moved = s && s.revision !== next.revision;
+    const s = snap.v, wasDirty = s && draft.v !== s.source, moved = s && s.revision !== next.revision, reread = held && next.revision !== held;
     if (notice.v?.lost) notice.set(null);
     let keep = wasDirty;
     if (moved) {
       previewed.set(null);
       const restarted = processOf(s.revision) !== processOf(next.revision);
-      if (!wasDirty && s.source !== next.source && (held || restarted && !s.saved && s.can_save)) {
+      if (!wasDirty && s.source !== next.source && (reread || restarted && !s.saved && s.can_save)) {
         // Read again from the file, the draft is from before it: what the file changed is shown as someone else's.
         keep = true; draftRevision = restarted ? next.revision : s.revision;
         if (restarted) notice.set({ message: T('Процесс загрузил файл; ваша несохранённая версия — в черновике.'), kind: 'warn' });
       } else if (wasDirty && s.source !== next.source && draft.v !== next.source && !notice.v?.conflict) notice.set({ message: restarted ? T('Процесс перезапущен и загрузил файл. Черновик цел; сравните его с новой версией перед применением.') : T('Активный конфиг изменился. Черновик сохранён; сравните его с новой версией перед применением.'), kind: 'warn' });
     }
-    if (moved) held = false;
+    if (reread) held = false;
+    if (!s || moved) applied = null;
     const now = performance.now();
     [next.up_rate, next.down_rate] = rate('total', next.up, next.down, now);
     const keys = new Set(['total']);
