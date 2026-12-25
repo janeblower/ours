@@ -622,11 +622,16 @@ pub fn enable(
 ) -> Result<Reply, String> {
     let written = (!enabled).then_some("false");
     let change = match place(config, tag)? {
-        Place::Endpoint(options) => {
-            let (options, text) = current(options)?;
+        Place::Endpoint(running) => {
+            let (options, text) = current(running)?;
             let index = find_peer(&options, who)?;
             let peer = &options.peers[index];
-            match peer.enabled() == enabled {
+            // A file changed by hand may say it already while the endpoint does otherwise.
+            let served = running
+                .peers
+                .iter()
+                .any(|known| known.public_key == peer.public_key && known.enabled());
+            match peer.enabled() == enabled && served == enabled {
                 true => None,
                 false => change(
                     &options,

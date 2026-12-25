@@ -1021,6 +1021,14 @@ fn a_config_file_is_read_again_before_a_change() {
     assert_eq!(enabled, [true, false], "{off}");
     let (_, on) = write(enable(&running, &source, "wg", "tablet", true).unwrap());
     assert_eq!(on, outside);
+    let by_hand = original.replace("# Name = phone", "# Name = phone\n# Enabled = false");
+    std::fs::write(&file, &by_hand).unwrap();
+    let (options, _) = write(enable(&running, &source, "wg", "phone", false).unwrap());
+    assert!(
+        !options.peers[0].enabled(),
+        "what runs lets it in: the file is to be applied"
+    );
+    std::fs::write(&file, &outside).unwrap();
     let reply = rekey(&running, &source, "wg", "tablet", None, &[]).unwrap();
     let public = text(&reply.value, "public_key");
     let (options, _) = write(reply);
