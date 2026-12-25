@@ -395,7 +395,7 @@ fn lists(node: &Node, what: &str, scope: &dyn Scope) -> Result<Vec<List>> {
         {
             return Err(error(
                 entry.value.span,
-                format!("list `{}`: `{url}` is no http(s) URL", entry.key),
+                format!("list `{}`: expected an http(s) URL", entry.key),
             ));
         }
         lists.push(List {

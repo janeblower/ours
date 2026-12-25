@@ -678,6 +678,42 @@ async fn a_list_on_its_way_is_not_asked_for_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_quotes_no_token_and_no_line_of_a_file() {
+    let web = Web::start(Some("||web.example^$popup\n")).await;
+    let list = std::env::temp_dir().join(format!("ours-adblock-quote-{}", std::process::id()));
+    std::fs::write(
+        &list,
+        "||listed.example^\npassword = \"hunter2\"\nkey$hunter3\n||a.example^$dnstype=hunter4\n",
+    )
+    .unwrap();
+    let config = config(&web.section(), false, list.to_str().unwrap());
+    let test = Test::run(config, list.clone()).await;
+    test.idle("file").await;
+    let shown = test.idle("web").await;
+    assert_eq!(
+        get(get(&shown, "source"), "url"),
+        &Value::String(format!("http://{}/block.txt?…", web.address))
+    );
+    let warnings = |name: &str| -> Vec<String> {
+        items(get(&test.list(name), "warnings"))
+            .map(|warning| row(&warning, &["line", "problem", "what", "text"]))
+            .collect()
+    };
+    assert_eq!(
+        warnings("web"),
+        ["1 modifier $popup modifier $popup is not for DNS, rule skipped"]
+    );
+    assert_eq!(
+        warnings("file"),
+        ["2 syntax - ", "3 modifier - ", "4 value $dnstype "]
+    );
+    let status = ours_json::to_string_pretty(&test.get("status"));
+    assert!(!status.contains("hunter") && !status.contains("secret"));
+    test.instance.close(&test.runtime).await;
+    let _ = std::fs::remove_file(&list);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_dns_there_is_nothing_to_filter() {
     let config = "outbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\nadblock:\n  rules: ['||ads.example^']\n";
     let test = Test::run(config.into(), std::path::PathBuf::new()).await;

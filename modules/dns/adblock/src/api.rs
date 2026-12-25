@@ -95,10 +95,23 @@ fn query(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The address of a list without what may be a secret: the name and password, and the query.
+fn shown(url: &str) -> String {
+    let url = url.split('#').next().unwrap_or_default();
+    let (url, query) = match url.split_once('?') {
+        Some((url, _)) => (url, "?…"),
+        None => (url, ""),
+    };
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    format!("{scheme}://{host}{path}{query}")
+}
+
 fn source(source: &Source) -> Value {
     match source {
         Source::Url { url, update, via } => object(vec![
-            ("url", text(url)),
+            ("url", text(shown(url))),
             ("update", number(update.as_secs())),
             ("via", via.as_ref().map_or(Value::Null, text)),
         ]),
@@ -158,17 +171,20 @@ impl Endpoints {
                     kind: &str,
                     enabled: bool,
                     source_value: Value,
+                    quoted: bool,
                     compiled: Option<&crate::list::Compiled>,
                     status: Option<crate::runtime::Status>| {
             let warnings = compiled
                 .map(|compiled| {
                     array(compiled.warnings.iter().map(|warning| {
                         let (problem, what) = warning.problem();
+                        // The name of an unknown modifier is a piece of the line too.
+                        let what = what.filter(|_| quoted || problem != "modifier");
                         object(vec![
                             ("line", number(u64::from(warning.line))),
                             ("problem", text(problem)),
                             ("what", what.map_or(Value::Null, text)),
-                            ("text", text(&warning.text)),
+                            ("text", text(if quoted { &warning.text } else { "" })),
                         ])
                     }))
                 })
@@ -216,6 +232,8 @@ impl Endpoints {
                 kind(allow),
                 entry.enabled,
                 source(&entry.source),
+                // A file may be any on the host, not a list at all.
+                matches!(entry.source, Source::Url { .. }),
                 compiled.as_deref(),
                 loaded.map(|loaded| loaded.status()),
             ));
@@ -226,6 +244,7 @@ impl Endpoints {
                 "rules",
                 true,
                 array(options.rules.iter().map(text)),
+                true,
                 Some(&rules.compiled),
                 None,
             ));
@@ -553,6 +572,23 @@ impl ours_api::admin::Endpoints for Endpoints {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shown_address_keeps_no_secret() {
+        for (url, want) in [
+            (
+                "https://lists.example/a/base.txt",
+                "https://lists.example/a/base.txt",
+            ),
+            (
+                "https://user:secret@lists.example:8443/base.txt?token=secret#x",
+                "https://lists.example:8443/base.txt?…",
+            ),
+            ("http://lists.example?token=a/b@c", "http://lists.example?…"),
+        ] {
+            assert_eq!(shown(url), want);
+        }
+    }
 
     #[test]
     fn a_query_string_decodes() {

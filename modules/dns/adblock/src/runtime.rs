@@ -368,6 +368,22 @@ impl Shared {
         Ok(started)
     }
 
+    /// The names of the lists of one source, as messages name it: an address may hold a token.
+    fn names(&self, loaded: &Loaded) -> String {
+        let state = lock(&self.state);
+        let Some(options) = &state.options else {
+            return String::new();
+        };
+        let names: Vec<&str> = options
+            .every_list()
+            .filter(|(list, allow)| {
+                *allow == loaded.allow && list.source.key() == loaded.source.key()
+            })
+            .map(|(list, _)| list.name.as_str())
+            .collect();
+        names.join(", ")
+    }
+
     /// Writes the statistics and the pending query log.
     pub fn flush(&self) {
         let path = lock(&self.state).stats_path.clone();
@@ -400,19 +416,18 @@ impl Shared {
                 warn!("adblock: keep compiled list {}: {error}", file.display());
             }
         }
+        let names = self.names(loaded);
         info!(
-            "adblock: {}: {} rules, {} skipped",
-            loaded.source.key(),
-            compiled.rules,
-            compiled.skipped
+            "adblock: list `{names}`: {} rules, {} skipped",
+            compiled.rules, compiled.skipped
         );
         for warning in &compiled.warnings {
-            tracing::debug!(
-                "adblock: {}: line {}: {}",
-                loaded.source.key(),
-                warning.line,
-                warning.text
-            );
+            // A file may be any on the host: its lines are not quoted.
+            let text = match &loaded.source {
+                Source::Path(_) => warning.problem().0,
+                Source::Url { .. } => &warning.text,
+            };
+            tracing::debug!("adblock: list `{names}`: line {}: {text}", warning.line);
         }
         loaded.compiled.store(Some(Arc::new(compiled)));
         self.refreshed();
@@ -575,9 +590,9 @@ async fn follow(
         }
         loaded.begin().await;
         let renewed = renew(&shared, &loaded, &key, reach.as_ref(), path.as_deref()).await;
-        if shared.strong_count() == 0 {
+        let Some(shared) = shared.upgrade() else {
             return;
-        }
+        };
         let mut status = Status {
             updated: loaded.status().updated,
             ..Status::default()
@@ -596,13 +611,16 @@ async fn follow(
                     due = Some(retry.min(*update));
                     failures += 1;
                 }
-                let key = loaded.source.key();
+                let names = shared.names(&loaded);
                 match due {
                     Some(due) => {
                         status.next_try = Some(now() + due.as_secs());
-                        warn!("adblock: {key}: {error}; next try in {}s", due.as_secs());
+                        warn!(
+                            "adblock: list `{names}`: {error}; next try in {}s",
+                            due.as_secs()
+                        );
                     }
-                    None => warn!("adblock: {key}: {error}"),
+                    None => warn!("adblock: list `{names}`: {error}"),
                 }
                 status.error = Some(error);
             }
