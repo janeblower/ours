@@ -750,9 +750,14 @@ export function copyLink(id) {
 /** Shows an object: `then` runs when it is selected, which waits for an answer when the form holds an unsaved text. */
 export function pickObject(id, then) {
   const go = () => { if (id) selectObject(id); else clearSelection(); if (id && graphView.folded?.has(id)) renderGraph(true); flush(); then?.(); };
-  if (!formDirty() || id === graphSelected) return go();
+  if (id === graphSelected) return go();
+  leaveForm(go, () => nav.moved());
+}
+/** Goes on with `go`, first asking about an unsaved text in the form of an object, and `then` when it was given up. */
+export function leaveForm(go, then) {
+  if (!formDirty()) return go();
   ask({ title: T('Отбросить правку объекта?'), text: T`Текст в форме «${selection.v.found?.path || selection.v.node.id}» изменён и не перенесён в черновик. Он пропадёт.`, ok: T('Отбросить'), cancel: T('Вернуться к форме'), danger: true }).then(yes => {
-    if (yes) { form.v.text = form.v.base; go(); nav.moved(); } else { nav.moved(true); $('object-source')?.focus(); }
+    if (yes) { form.v.text = form.v.base; go(); then?.(); } else { openConfig(false); nav.moved(true); $('object-source')?.focus(); }
   });
 }
 function clearSelection() { graphSelected = null; form.set({ id: null, base: '', text: '' }); selection.set(null); markSelection(); }

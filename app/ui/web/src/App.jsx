@@ -3,7 +3,7 @@ import { T, LANG, setLang } from './i18n.js';
 import { snap, view, live, notice, toastBox, auth, stale, busy, selectedConn, paused, togglePause, theme, cycleTheme, logout, signedIn, demo, dirty, draft, previewed, sourceMode, unsaved, elsewhere, run, preview, ask } from './store.js';
 import { searchers } from './nav.js';
 import { clock } from './util.js';
-import { maximizeGraph, openConfig } from './graph.js';
+import { leaveForm, maximizeGraph, openConfig } from './graph.js';
 import { Overview } from './Overview.jsx';
 import { Config, ErrorText, Trial } from './Config.jsx';
 import { Connections } from './Connections.jsx';
@@ -67,6 +67,8 @@ function Nav(props) {
 }
 
 const THEME_NAMES = { system: T('Как в системе'), light: T('Светлая'), dark: T('Тёмная') };
+// Another language is a reload, which the text in the form of an object does not outlive.
+const changeLang = lang => { if (lang !== LANG) leaveForm(() => setLang(lang)); };
 export function Prefs(props) {
   return (
     <div class="prefs" id={props.id}>
@@ -74,8 +76,8 @@ export function Prefs(props) {
         {theme.get() === 'light' ? '☀' : theme.get() === 'dark' ? '☾' : '◐'}
       </button>
       <div class="seg" role="group" aria-label={T('Язык')}>
-        <button type="button" class={{ on: LANG === 'ru' }} aria-pressed={String(LANG === 'ru')} onClick={() => setLang('ru')}>RU</button>
-        <button type="button" class={{ on: LANG === 'en' }} aria-pressed={String(LANG === 'en')} onClick={() => setLang('en')}>EN</button>
+        <button type="button" class={{ on: LANG === 'ru' }} aria-pressed={String(LANG === 'ru')} onClick={() => changeLang('ru')}>RU</button>
+        <button type="button" class={{ on: LANG === 'en' }} aria-pressed={String(LANG === 'en')} onClick={() => changeLang('en')}>EN</button>
       </div>
     </div>
   );
