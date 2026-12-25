@@ -71,8 +71,8 @@ async function checkNow() {
   if (draft.v === snap.v.source) { if (previewView.v && !busy.v) syncDraft(); return; }
   if (draft.v.length > CHECK_MOST || canApply()) return;
   if (flight || busy.v || offline()) return checkSoon();
-  // A mistake in the text is a result; a lost answer is not, and the next edit asks again.
-  await check().catch(e => { if (!e.line && !e.raw) previewView.set(null); });
+  // A refusal of the text is a result, also one without a place; a lost answer is not, and the next edit asks again.
+  await check().catch(e => { if (!('raw' in e) || e.slow) previewView.set(null); });
 }
 function showResult(v) {
   if (v?.pending) { sent = draft.v; shown.set({ ...shown.v, pending: true }); return; }
