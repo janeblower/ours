@@ -219,7 +219,7 @@ fn save(
     if let Change::Source(text) = change {
         crate::subscriptions::load(text).map_err(|error| {
             format!(
-                "the change is not saved, the configuration would not load with it: {}; edit the peers in the file",
+                "the change is not saved, the configuration would not load with it: {}; edit the clients in the file",
                 error.located(text.as_bytes())
             )
         })?;
