@@ -9,6 +9,7 @@ globalThis.document = { documentElement: {} };
 const src = new URL('../../app/ui/web/src/', import.meta.url), part = name => import(new URL(name, src));
 const { bytes, duration, isAddress, target, tokenOf, visible } = await part('util.js');
 const { counted } = await part('i18n.js');
+const { prefs } = await part('persist.js');
 const { diff, parts, undone } = await part('diff.js');
 const { indentAt, pathKeys, sections, shift } = await part('yaml-edit.js');
 const { readVless } = await part('vless-link.js');
@@ -39,6 +40,13 @@ test('numbers, units and words', () => {
   for (const [got, inRu, inEn] of cases) assert.equal(got, ru ? inRu : inEn);
   assert.equal(visible('a\u202eb\u200b'), 'a⟨U+202E⟩b⟨U+200B⟩');
   assert.equal(visible('a\\u{202e}b'), 'a⟨U+202E⟩b');
+});
+
+test('what a browser refuses to store lasts while the page is open', () => {
+  prefs.set('host', 'vpn.example.com');
+  assert.equal(prefs.get('host'), 'vpn.example.com');
+  prefs.del('host');
+  assert.equal(prefs.get('host'), lang);
 });
 
 test('a comparison rebuilds both texts', () => {
