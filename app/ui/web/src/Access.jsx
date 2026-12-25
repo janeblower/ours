@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, onSettled } from 'solid-js';
 import { T } from './i18n.js';
-import { ask, box, explain, offline, question } from './store.js';
+import { ask, box, explain, offline, question, saveAction, toast, unsaved as unwritten } from './store.js';
 import { prefs } from './persist.js';
 import { download, visible } from './util.js';
 import { Act, Hint, Modal, copyText } from './ui/kit.jsx';
@@ -38,7 +38,12 @@ const opened = box(null);
 // The key on screen is shown once and was neither copied nor downloaded yet.
 let unsaved = false;
 const leave = async () => !unsaved || await ask({ title: T('Закрыть и потерять ключ?'), text: T('Ключ больше не покажут, а вы его не скопировали и не скачали. Если телефон уже отсканировал QR, окно можно закрыть.'), ok: T('Закрыть'), cancel: T('Вернуться'), danger: true });
-const close = () => { unsaved = false; opened.set(null); };
+const close = () => {
+  const change = opened.v?.result;
+  unsaved = false; opened.set(null);
+  // The window lies over the messages: this one has a button.
+  if (change?.saved === false && unwritten()) toast(T('Правка действует, но не записана в файл: перезапуск её отменит.'), { action: saveAction() });
+};
 /** Opens the window with a client's configuration or links: `result` as the server gave it, `note` under it,
  *  `once` — the key in it is shown only now. `null` closes. `again(host)` asks for the same with another
  *  address of the server, `rekey` issues a new key, `returnTo` is where the focus goes after. */
