@@ -272,6 +272,11 @@ route:
             over(&running, target, &["reason"])
         );
     }
+    assert_eq!(
+        over(&running, "empty.example:80", &["chain"]),
+        [r#"["provider"]"#],
+        "a group with nobody in it is named once"
+    );
 
     // A flow of queries is live from the first one, counts its bytes and names what it asked.
     let hidden = ask(dns, "hidden.example");

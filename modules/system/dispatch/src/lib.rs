@@ -563,7 +563,11 @@ impl Dispatcher {
                         s.chain.clear();
                         let mut member = &outbound;
                         s.chain.push(member.tag().to_string());
-                        while let Some(next) = member.connection_member() {
+                        // The stand-in for a member has the name of its group, already there.
+                        while let Some(next) = member
+                            .connection_member()
+                            .filter(|next| next.kind() != UNAVAILABLE)
+                        {
                             s.chain.push(next.tag().to_string());
                             member = next;
                         }
@@ -1818,6 +1822,9 @@ fn connection_kind(metadata: &Metadata) -> &'static str {
 /// a proxy that accepts and stays silent must not hold the inbound connection forever.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The kind of what a group without a usable member gives a connection.
+const UNAVAILABLE: &str = "unavailable";
+
 fn timed_out() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::TimedOut,
@@ -1847,7 +1854,7 @@ fn blame(
     let text = error.to_string();
     match member.kind() {
         "block" => return Some(Blame::Rule(rule)),
-        "unavailable" => return Some(Blame::Group(tag)),
+        UNAVAILABLE => return Some(Blame::Group(tag)),
         _ => {}
     }
     if member.server().is_none() && text.contains("lookup ") {
