@@ -1,6 +1,8 @@
 // The parts of the page that need no browser: reading what people paste, numbers and words, the
-// comparison of two texts and the editing of YAML. The argument is the language, `ru` or `en`.
+// comparison of two texts, the editing of YAML, and the translation of every text in the sources.
+// The argument is the language, `ru` or `en`.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 
 const lang = process.argv[2] || 'ru';
@@ -8,7 +10,7 @@ globalThis.window = { localStorage: { getItem: () => lang } };
 globalThis.document = { documentElement: {} };
 const src = new URL('../../app/ui/web/src/', import.meta.url), part = name => import(new URL(name, src));
 const { bytes, duration, isAddress, target, tokenOf, visible } = await part('util.js');
-const { counted } = await part('i18n.js');
+const { EN, counted } = await part('i18n.js');
 const { prefs } = await part('persist.js');
 const { diff, parts, undone } = await part('diff.js');
 const { indentAt, pathKeys, sections, shift } = await part('yaml-edit.js');
@@ -88,4 +90,29 @@ test('a vless link becomes an outbound, or says what is wrong', () => {
   });
   for (const bad of ['', 'vmess://x', link + ' x', link.replace(id, 'short'), link.replace(id, '%zz'), link.replace(':443', ''), link.replace('&pbk=KEY', ''), link + '\n' + link, link.replace('security=reality', 'type=xhttp')])
     assert.throws(() => readVless(bad), e => !(e instanceof URIError) && !(e instanceof TypeError), bad);
+});
+
+test('every text of the page is translated, and every translation used', () => {
+  const texts = new Set(), left = [];
+  // The text of a template from its opening quote, with {} for the values, and where it ends.
+  const template = (code, i) => {
+    let key = '';
+    while (code[++i] !== '`') {
+      if (!code.startsWith('${', i)) { key += code[i]; continue; }
+      key += '{}'; i++;
+      for (let depth = 1; depth;) { const c = code[++i]; if (c === '`') i = template(code, i).end; else if (c === '{') depth++; else if (c === '}') depth--; }
+    }
+    return { key, end: i };
+  };
+  for (const file of fs.readdirSync(src, { recursive: true }).filter(f => /\.jsx?$/.test(f) && !f.startsWith('i18n'))) {
+    const code = fs.readFileSync(new URL(file, src), 'utf8').replace(/^\s*(\/\/|\/?\*).*$|\/\*.*?\*\/|\s\/\/ .*$/gm, '');
+    const outside = code.replace(/\bT\('((?:[^'\\]|\\.)*)'\)/g, (_, text) => { texts.add(text.replaceAll("\\'", "'")); return 'T()'; });
+    for (const m of code.matchAll(/\bT`/g)) texts.add(template(code, m.index + 1).key);
+    // A line that asks for the language itself needs no T.
+    left.push(...outside.replace(/\bT`(?:[^`$]|\$(?!\{)|\$\{(?:[^{}`]|\{[^{}]*\}|`[^`]*`)*\})*`/g, '').split('\n').filter(l => /[а-яё]/i.test(l) && !l.includes("LANG === 'ru'")).map(l => `${file}: ${l.trim().slice(0, 100)}`));
+  }
+  assert.ok(texts.size > 1000, `only ${texts.size} texts were found`);
+  assert.deepEqual([...texts].filter(t => /[а-яё]/i.test(t) && !Object.hasOwn(EN, t)), [], 'no English');
+  assert.deepEqual(left, [], 'Russian outside T');
+  assert.deepEqual(Object.keys(EN).filter(t => !texts.has(t)), [], 'translations of nothing');
 });
