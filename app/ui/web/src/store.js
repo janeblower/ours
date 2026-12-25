@@ -128,6 +128,8 @@ export async function login(value) {
 const WRONG_TOKEN = T('Токен не подошёл: у каждого запуска процесса свой токен. Откройте ссылку из его вывода или введите токен этого запуска.');
 const CHANGED_SIGN_IN = T('Вход изменился: войдите по имени.');
 const TIMEOUT = 14000, SWITCHED = 'switched';
+// Questions sent by POST: without an answer nothing was done.
+const ASKS = /^(preview|route|dns|probe|locate|draft|edit|move|generate|clients\/export|adblock\/(check|rule))$/;
 let expecting = null;
 /** Asks the Admin API: GET, or POST when there is a body. `check(snapshot)` tells whether a change that got
  *  no answer in time was made after all; it is asked after the next poll. `as` signs this request alone. */
@@ -149,7 +151,7 @@ export async function api(path, body, { timeout = TIMEOUT, signal, check, as } =
     if (e instanceof SyntaxError) throw Error(T('Некорректный ответ Admin API'));
     if (!limit.signal.aborted) throw Error(T('Процесс ours не отвечает: он остановлен, перезапускается или перегружен.'));
     const s = Math.round(timeout / 1000);
-    if (!body || as) throw Object.assign(Error(T`Ответ не успел прийти за ${s} с`), { slow: true });
+    if (!body || as || ASKS.test(path)) throw Object.assign(Error(T`Ответ не успел прийти за ${s} с`), { slow: true });
     if (check) expecting = { check, after: performance.now() + 1500 };
     throw Object.assign(Error(T`Ответа нет ${s} с, действие могло выполниться`), { neutral: true });
   } finally { clearTimeout(timer); signal?.removeEventListener('abort', stop); }
