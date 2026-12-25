@@ -29,7 +29,13 @@ Dashboard: http://127.0.0.1:9090/#token=4f2c…
 Open it in a browser. The token is random and valid until the process restarts; the page removes
 it from the address bar and remembers it until the tab is closed or **Sign out** in the side
 panel forgets it. Without the token the page shows only a login form, where you can paste the
-token. If systemd sends stderr to its journal,
+token.
+
+The browser keeps the address with the token in its history, and **Sign out** does not cancel the
+token: whoever opens that history gets in until the process restarts. On a shared computer, and for
+a dashboard you keep on, set `admin.users`.
+
+If systemd sends stderr to its journal,
 ours prints the address without the token. Anywhere else the line is part of stderr, and a log
 collected from it (a file, `docker logs`) holds the token of the run: where logs are shared,
 configure `admin.users` to sign in with a name and password instead. See [Login](#login).
@@ -118,8 +124,7 @@ flag is a startup error.
 
 ## Dashboard sections
 
-The dashboard polls for the process snapshot every two seconds while the tab is visible. Refresh fetches a
-snapshot immediately. Pause stops polling until you choose Resume. The
+The dashboard polls for the process snapshot every two seconds while the tab is visible. Pause stops polling until you choose Resume. The
 theme button cycles through the system, light and dark themes.
 
 If the process becomes unreachable, the dashboard marks the last snapshot as stale and disables
@@ -128,12 +133,18 @@ URL or enter the new token in the existing tab.
 
 ### Overview
 
+- What needs attention: a default route or a group without a working outbound, a tunnel without a
+  connection, a subscription that did not update or is over its limit. A line leads to its place.
 - Active connections, separate counts of inbounds, outbounds, groups and rules, the default outbound.
+- Tunnels: WireGuard and AmneziaWG peers with the client's name or the server's address, the state,
+  the time since the last handshake, speed and bytes both ways. For a client `↓` is what it
+  receives.
 - Groups: the current choice separately for TCP and UDP, the latest probe delays. In `rank:
   manual` groups a member can be chosen by hand; groups with probes can run a probe now.
-- Subscriptions: the source, the time and error of the last download, the number of servers, what
-  was skipped and why, traffic information from the provider; the Update all
-  button.
+- Traffic: how much each client or outbound transferred over 24 hours, 7 or 30 days.
+- Subscriptions: the source, the number of servers and how the last download changed it, what was
+  skipped and why, traffic and expiry from the provider. After a failed download the error is shown
+  with the date of the servers that stay in use. Update is in each row, Update all above the table.
 - Route check: the inbound, the destination, the network and the protocol found by sniffing, and
   a trace of the rules, as in `ours explain`. Sniffing, DNS and process lookup are not performed.
 
