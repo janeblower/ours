@@ -509,7 +509,7 @@ function lost(e) {
   if (e.signin) { live.set({ kind: 'off', text: signInText() }); if (notice.v?.lost) notice.set(null); return; }
   const at = live.v.at;
   live.set({ kind: 'off', text: e.slow ? T('Ответ задерживается') : T('Нет соединения'), at });
-  notice.set({ message: e.message + (at ? T` Данные на странице — на ${clock(at)}.` : ''), lost: true });
+  notice.set({ message: at ? e.message.replace(/\.?$/, '.') + T` Данные на странице — на ${clock(at)}.` : e.message, lost: true });
   stale.set(!!snap.v);
 }
 
