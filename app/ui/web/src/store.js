@@ -166,7 +166,8 @@ export async function api(path, body, { timeout = TIMEOUT, signal, check, as } =
     auth.set({ kind: 'users', text: T('У этого пользователя только роль metrics: панель ему закрыта.') });
     throw Object.assign(Error(auth.v.text), { signin: true, shown: true });
   }
-  if (!response.ok) throw apiError(value.error || `HTTP ${response.status}`);
+  // 503: the server is taken by another request.
+  if (!response.ok) throw Object.assign(apiError(value.error || `HTTP ${response.status}`), { slow: response.status === 503 });
   if (auth.v && !as) auth.set(null);
   return value;
 }
