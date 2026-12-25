@@ -559,8 +559,7 @@ impl ours_api::admin::Endpoints for Endpoints {
                 ]))
             }
             "clear_stats" => {
-                lock(&shared.stats).clear();
-                lock(&shared.log).clear();
+                shared.clear()?;
                 Ok(object(vec![("cleared", Value::Bool(true))]))
             }
             "check" => self.check(body),

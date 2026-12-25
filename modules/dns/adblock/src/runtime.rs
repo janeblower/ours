@@ -386,18 +386,28 @@ impl Shared {
 
     /// Writes the statistics and the pending query log.
     pub fn flush(&self) {
-        let path = lock(&self.state).stats_path.clone();
-        if let Some(path) = path {
-            let json = lock(&self.stats).to_json();
-            let written = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| ours_journal::journal::replace(&path, json.as_bytes()).map(drop));
-            if let Err(error) = written {
-                warn!("adblock: save statistics {}: {error}", path.display());
-            }
+        if let Err(error) = self.save_stats() {
+            warn!("adblock: {error}");
         }
         lock(&self.log).flush();
+    }
+
+    fn save_stats(&self) -> Result<(), String> {
+        let Some(path) = lock(&self.state).stats_path.clone() else {
+            return Ok(());
+        };
+        let json = lock(&self.stats).to_json();
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| ours_journal::journal::replace(&path, json.as_bytes()).map(drop))
+            .map_err(|error| format!("save statistics {}: {error}", path.display()))
+    }
+
+    /// Forgets the statistics and the query log, on disk as well.
+    pub fn clear(&self) -> Result<(), String> {
+        lock(&self.stats).clear();
+        let log = lock(&self.log).clear();
+        self.save_stats().and(log)
     }
 
     /// Takes a compiled list in, keeps it on disk, and filters with it.

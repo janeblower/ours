@@ -714,6 +714,41 @@ async fn status_quotes_no_token_and_no_line_of_a_file() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clearing_leaves_no_query_on_disk() {
+    let data = std::env::temp_dir().join(format!("ours-adblock-clear-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let section = format!(
+        "  stats:\n    path: {}\n  log:\n    file: true",
+        data.display()
+    );
+    let test = Test::start(&section, false).await;
+    let file = data.join("querylog.jsonl");
+    let old = data.join("querylog.jsonl.1");
+    test.ask("ads.example").await;
+    test.shared().flush();
+    assert!(file.exists());
+    std::fs::write(&old, "{}\n").unwrap();
+    test.ask("listed.example").await;
+
+    let cleared = test.post("clear_stats", "{}").unwrap();
+    assert_eq!(row(&cleared, &["cleared"]), "true");
+    assert!(!file.exists() && !old.exists());
+    let stats = std::fs::read_to_string(data.join("stats.json")).unwrap();
+    assert!(!stats.contains("ads.example"), "{stats}");
+    let list = test.list.clone();
+    test.instance.close(&test.runtime).await;
+    assert!(!file.exists(), "nothing was left on its way to the file");
+
+    let test = Test::with_list(&section, false, list).await;
+    assert_eq!(integer(get(&test.get("stats"), "total")), 0);
+    std::fs::create_dir(&old).unwrap();
+    let error = test.post("clear_stats", "{}").unwrap_err();
+    assert!(error.starts_with("remove "), "{error}");
+    test.instance.close(&test.runtime).await;
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_dns_there_is_nothing_to_filter() {
     let config = "outbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\nadblock:\n  rules: ['||ads.example^']\n";
     let test = Test::run(config.into(), std::path::PathBuf::new()).await;

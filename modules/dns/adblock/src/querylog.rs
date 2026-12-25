@@ -138,8 +138,23 @@ impl QueryLog {
         self.entries.iter().rev()
     }
 
-    pub fn clear(&mut self) {
+    /// Forgets the entries, those on their way to the file and the files.
+    pub fn clear(&mut self) -> Result<(), String> {
         self.entries.clear();
+        self.pending.clear();
+        let mut result = Ok(());
+        for path in self
+            .file
+            .iter()
+            .flat_map(|file| [file.clone(), previous(file)])
+        {
+            if let Err(error) = std::fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                result = Err(format!("remove {}: {error}", path.display()));
+            }
+        }
+        result
     }
 
     pub fn flush(&mut self) {
@@ -154,12 +169,17 @@ impl QueryLog {
     }
 }
 
+/// Where a full file goes when the next one starts.
+fn previous(path: &Path) -> PathBuf {
+    path.with_extension("jsonl.1")
+}
+
 fn append(path: &Path, lines: &[String]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     if std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > FILE_LIMIT) {
-        std::fs::rename(path, path.with_extension("jsonl.1"))?;
+        std::fs::rename(path, previous(path))?;
     }
     let mut file = std::fs::OpenOptions::new()
         .create(true)
