@@ -43,7 +43,9 @@ fn users_of(options: &TUICInboundOptions) -> Result<Table, String> {
         }
         let uuid = protocol::parse_uuid(&user.uuid)
             .map_err(|error| format!("{error} for user {index}"))?;
-        users.insert(uuid, (Arc::from(user.name.as_str()), user.password.clone()));
+        if user.enabled != Some(false) {
+            users.insert(uuid, (Arc::from(user.name.as_str()), user.password.clone()));
+        }
     }
     Ok(users)
 }

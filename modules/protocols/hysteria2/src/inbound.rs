@@ -35,6 +35,7 @@ fn users_of(options: &Hysteria2InboundOptions) -> HashMap<String, Arc<str>> {
     options
         .users
         .iter()
+        .filter(|user| user.enabled != Some(false))
         .map(|user| (user.password.clone(), Arc::from(user.name.as_str())))
         .collect()
 }

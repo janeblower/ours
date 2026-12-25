@@ -62,6 +62,7 @@ fn users_of(options: &VLESSInboundOptions, what: &str) -> Table {
         .users
         .iter()
         .enumerate()
+        .filter(|(_, user)| user.enabled != Some(false))
         .map(|(index, user)| {
             let named = !user.name.is_empty();
             let label = if named {
