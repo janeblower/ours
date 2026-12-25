@@ -161,17 +161,19 @@ function Endpoint(props) {
 }
 
 export function Clients() {
-  const [list, setList] = createSignal(null);
+  const [list, setList] = createSignal(null), [failed, setFailed] = createSignal('');
   let asked = 0, shown = 0;
   // Answers may come out of order: an older one never replaces a newer.
-  const reload = async () => { const n = ++asked, got = await api('clients'); if (n > shown) { shown = n; setList(got); } };
+  const read = async () => { const n = ++asked, got = await api('clients'); if (n > shown) { shown = n; setList(got); } };
+  // After a change the next poll makes up for an answer that did not come: a key shown once must not be lost for it.
+  const reload = () => read().catch(e => { setFailed(e.message); });
   // Read again after every poll, so the figures live and the list comes by itself when the link is back.
-  createEffect(() => [view.get(), live.get(), snap.get()?.revision], ([v, l]) => { if (v === 'clients' && l.kind === 'on') reload().catch(() => {}); });
+  createEffect(() => [view.get(), live.get(), snap.get()?.revision], ([v, l]) => { if (v === 'clients' && l.kind === 'on') reload(); });
   const placesOf = name => name ? list().flatMap(e => e.clients.filter(c => c.name === name).map(c => ({ tag: e.tag, type: e.type, on: c.enabled }))) : [];
   return (
     <Page name="clients">
       <Access />
-      <Show when={list()} fallback={<p class="muted">{offline() ? T('Связи нет. Список появится сам, когда она вернётся.') : T('Загрузка…')}</p>}>
+      <Show when={list()} fallback={<p class="muted">{offline() ? T('Связи нет. Список появится сам, когда она вернётся.') : failed() || T('Загрузка…')}</p>}>
         <div id="client-list" class="stack">
           <For each={list()} keyed={e => e.tag} fallback={<div class="card"><Empty why={T('Здесь будут люди и устройства, которым вы дали доступ. Для этого нужен вход для клиентов: VLESS, Hysteria2, TUIC или WireGuard.')}><button type="button" onClick={() => openAdd('inbound')}>{T('Добавить вход для клиентов')}</button></Empty></div>}>{e => <Endpoint e={e()} placesOf={placesOf} reload={reload} />}</For>
         </div>
