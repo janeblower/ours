@@ -286,7 +286,7 @@ function CheckNote() {
 const now = box(0), onTrial = () => !!snap.get()?.confirm;
 const keepVersion = async () => {
   const { confirmed } = await api('confirm', {});
-  trial = null;
+  if (confirmed) trial = null;
   toast(confirmed ? T('Версия оставлена') : T('Время вышло: прежняя версия уже вернулась'), confirmed ? { action: saveAction() } : true);
 };
 const takeBack = () => api('rollback', {});
