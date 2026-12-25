@@ -20,9 +20,10 @@ use ours_metrics as metrics;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
+use ours_api::access::Access;
 use ours_api::adapter::{BoxFuture, Outbound};
 pub use ours_api::dispatch::{
-    Connected, ConnectionImpact, Dispatch, DispatchControl, Policies, Refused, Routing,
+    Connected, ConnectionImpact, CutUsers, Dispatch, DispatchControl, Policies, Refused, Routing,
 };
 use ours_api::dns::{Dns, FakeHold, FakeIp, Lookup, Resolver};
 use ours_api::route::{Evaluation, RejectMethod, Rules, Sniff};
@@ -53,6 +54,7 @@ trait RoutingExt {
         &self,
         metadata: &Metadata,
         outbound: &Arc<dyn Outbound>,
+        cut: &CutUsers,
         rule_set: Option<&str>,
     ) -> Option<Reloaded>;
 }
@@ -73,14 +75,19 @@ impl RoutingExt for Routing {
     }
 
     /// What a reload to this routing does to a connection opened through `outbound`: the rules
-    /// are walked again on what the connection's routing found out the first time. With
-    /// `rule_set`, only that rule-set changed: `None` when no rule the walk passed looks at it.
+    /// are walked again on what the connection's routing found out the first time, unless its user
+    /// is one of `cut`, which no policy keeps. With `rule_set`, only that rule-set changed: `None`
+    /// when no rule the walk passed looks at it.
     fn changes(
         &self,
         metadata: &Metadata,
         outbound: &Arc<dyn Outbound>,
+        cut: &CutUsers,
         rule_set: Option<&str>,
     ) -> Option<Reloaded> {
+        if cut.owns(metadata) {
+            return Some(Reloaded::Closed);
+        }
         let (decision, evaluation, _) = walk(self.rules.as_ref(), metadata, None);
         if let Some(tag) = rule_set {
             // Rules before the one that decided matched as before unless they look at the
@@ -238,22 +245,50 @@ impl Dispatcher {
         }
     }
 
-    /// Routes new connections by `routing` from now on and closes the live ones its policies
-    /// say to; returns how many were closed and how many kept.
-    pub fn reload(&self, routing: Routing) -> (usize, usize) {
-        let routing = Arc::new(routing);
-        self.routing.store(Arc::clone(&routing));
-        self.reconsider(&routing, None)
+    /// Routes new connections by `routing` from now on.
+    pub fn switch(&self, routing: Routing) {
+        self.routing.store(Arc::new(routing));
     }
 
-    /// Non-mutating snapshot of the same policy decision used by reload.
-    pub fn preview(&self, routing: &Routing) -> ConnectionImpact {
+    /// Closes the live connections of the users `cut` names and those the policies of the routing
+    /// say to; returns how many were closed and how many kept.
+    pub fn settle(&self, cut: &CutUsers) -> (usize, usize) {
+        let routing = self.routing.load_full();
+        self.reconsider(&routing, cut, None)
+    }
+
+    /// Closes the live connections whose user's access is revoked; returns how many.
+    pub fn close_revoked(&self) -> usize {
+        let mut closed = 0;
+        self.tracker.for_each(|connection| {
+            let access = connection.metadata.learned().access.as_ref();
+            if !connection.is_closing() && access.is_some_and(Access::is_revoked) {
+                self.close(connection);
+                closed += 1;
+            }
+        });
+        closed
+    }
+
+    fn close(&self, connection: &mut ours_tracker::Connection) {
+        debug!("[{}] closed by reload", connection.metadata.id);
+        connection.close();
+        if let Some(monitor) = self.tracker.monitor() {
+            monitor.update(connection.metadata.id, |s| {
+                s.state = "closed".into();
+                s.reason = "reload".into();
+            });
+        }
+    }
+
+    /// Non-mutating snapshot of the same decision a reload makes.
+    pub fn preview(&self, routing: &Routing, cut: &CutUsers) -> ConnectionImpact {
         let mut impact = ConnectionImpact::default();
         self.tracker.for_each(|c| {
             if c.is_closing() {
                 return;
             }
-            let action = match routing.changes(&c.metadata, &c.outbound, None) {
+            let action = match routing.changes(&c.metadata, &c.outbound, cut, None) {
                 Some(Reloaded::Closed) => {
                     impact.closed += 1;
                     "close"
@@ -285,25 +320,23 @@ impl Dispatcher {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.rule_sets_changed.notify_one();
         let routing = self.routing.load_full();
-        self.reconsider(&routing, Some(tag))
+        self.reconsider(&routing, &CutUsers::default(), Some(tag))
     }
 
-    fn reconsider(&self, routing: &Routing, rule_set: Option<&str>) -> (usize, usize) {
+    fn reconsider(
+        &self,
+        routing: &Routing,
+        cut: &CutUsers,
+        rule_set: Option<&str>,
+    ) -> (usize, usize) {
         let (mut closed, mut kept) = (0, 0);
         self.tracker.for_each(|connection| {
             if connection.is_closing() {
                 return;
             }
-            match routing.changes(&connection.metadata, &connection.outbound, rule_set) {
+            match routing.changes(&connection.metadata, &connection.outbound, cut, rule_set) {
                 Some(Reloaded::Closed) => {
-                    debug!("[{}] closed by reload", connection.metadata.id);
-                    connection.close();
-                    if let Some(monitor) = self.tracker.monitor() {
-                        monitor.update(connection.metadata.id, |s| {
-                            s.state = "closed".into();
-                            s.reason = "reload".into();
-                        });
-                    }
+                    self.close(connection);
                     closed += 1;
                 }
                 Some(Reloaded::Moved(outbound)) => match &connection.redirect {
@@ -313,8 +346,7 @@ impl Dispatcher {
                     }
                     // A stream cannot be moved, and a flow whose task has gone has nothing to move.
                     _ => {
-                        debug!("[{}] closed by reload", connection.metadata.id);
-                        connection.close();
+                        self.close(connection);
                         closed += 1;
                     }
                 },
@@ -343,7 +375,19 @@ impl Dispatcher {
             .fake
             .and_then(|fake| first.dns.hold_fake_ip(fake.ip()));
         enrich(first.host.as_deref(), first.rules.as_ref(), &mut metadata);
+        // The user may lose access between the inbound letting the connection in and its routing.
+        let revoked = metadata.learned().access.clone();
+        let revoked = || revoked.as_ref().is_some_and(Access::is_revoked);
         loop {
+            if revoked() {
+                debug!("[{}] connection refused: its user is gone", metadata.id);
+                metrics::add("inbound_rejected", &metadata.inbound, 1);
+                tracked.observe(|s| {
+                    s.state = "rejected".into();
+                    s.reason = "its user is gone".into();
+                });
+                return Err(Refused::Rejected(RejectMethod::Default));
+            }
             let generation = self.generation.load(Ordering::Acquire);
             let routing = self.routing.load_full();
             metadata.restore_destination();
@@ -458,7 +502,8 @@ impl Dispatcher {
             };
             let shared = Arc::new(metadata);
             let current = || {
-                std::ptr::eq(&**self.routing.load(), &*routing)
+                !revoked()
+                    && std::ptr::eq(&**self.routing.load(), &*routing)
                     && self.generation.load(Ordering::Acquire) == generation
             };
             match self
@@ -721,12 +766,20 @@ impl Dispatcher {
 }
 
 impl DispatchControl for Dispatcher {
-    fn reload(&self, routing: Routing) -> (usize, usize) {
-        Dispatcher::reload(self, routing)
+    fn switch(&self, routing: Routing) {
+        Dispatcher::switch(self, routing);
     }
 
-    fn preview(&self, routing: &Routing) -> ConnectionImpact {
-        Dispatcher::preview(self, routing)
+    fn settle(&self, cut: &CutUsers) -> (usize, usize) {
+        Dispatcher::settle(self, cut)
+    }
+
+    fn close_revoked(&self) -> usize {
+        Dispatcher::close_revoked(self)
+    }
+
+    fn preview(&self, routing: &Routing, cut: &CutUsers) -> ConnectionImpact {
+        Dispatcher::preview(self, routing, cut)
     }
 
     fn rule_set_updated(&self, tag: &str) -> (usize, usize) {

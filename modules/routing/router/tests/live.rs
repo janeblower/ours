@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ours_api::{
-    BoxFuture, Destination, Metadata, Network, Outbound, PacketConn, Stream, unavailable,
+    Access, BoxFuture, Destination, Metadata, Network, Outbound, PacketConn, Stream, unavailable,
 };
 use std::sync::LazyLock;
 
@@ -194,4 +194,31 @@ async fn sniffed_data_reaches_the_outbound_and_reloads_reroute_by_the_rules() {
         .unwrap();
     assert_eq!((reloaded.closed, reloaded.kept), (1, 0));
     assert!(closed(&mut client).await);
+
+    // The user is removed while the connection still waits for something to sniff.
+    instance
+        .reload(&config(r#"[{"do": "sniff"}]"#), &REGISTRY, &runtime)
+        .await
+        .unwrap();
+    let access = Access::default();
+    let (mut client, server) = tokio::io::duplex(4096);
+    let source: SocketAddr = "192.0.2.1:1000".parse().unwrap();
+    let destination = Destination::Domain("b.example".into(), 80);
+    let mut metadata = Metadata::new("in".into(), "test", Network::Tcp, source, destination);
+    metadata.set_user(Some("alice".into()), access.clone());
+    instance
+        .dispatcher()
+        .route_stream(Stream::Boxed(Box::new(server)), metadata);
+    tokio::task::yield_now().await;
+    access.revoke();
+    client.write_all(request).await.unwrap();
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut rest))
+        .await
+        .expect("a revoked user's connection is refused")
+        .unwrap();
+    assert!(
+        CAPTURED.lock().unwrap().is_empty(),
+        "it reached no outbound"
+    );
 }

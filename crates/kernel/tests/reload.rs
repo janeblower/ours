@@ -224,16 +224,24 @@ impl Test {
     /// Opens a connection from the inbound `inbound` and waits until it is routed; returns the
     /// client side.
     async fn connect(&self, inbound: &str) -> Client {
+        self.connect_as(inbound, None).await
+    }
+
+    /// As `connect`, of the user the inbound authenticated.
+    async fn connect_as(&self, inbound: &str, user: Option<&str>) -> Client {
         let (client, server) = tokio::io::duplex(64);
         let source: SocketAddr = "192.0.2.1:1000".parse().unwrap();
         let destination: SocketAddr = "198.51.100.1:80".parse().unwrap();
-        let metadata = Metadata::new(
+        let mut metadata = Metadata::new(
             inbound.into(),
             "test",
             Network::Tcp,
             source,
             destination.into(),
         );
+        if let Some(user) = user {
+            metadata.set_user(Some(user.into()), Default::default());
+        }
         let id = metadata.id;
         self.instance
             .dispatcher()
@@ -406,6 +414,72 @@ async fn the_policy_of_the_new_outbound_comes_before_the_inbound_and_the_default
     assert!(
         client.closed().await,
         "b's close comes before the inbound's keep"
+    );
+}
+
+/// The impact of `config` as `preview` sees it and as the reload then finds it.
+async fn impact(test: &mut Test, config: &str) -> (usize, usize) {
+    let (_, impact) = test
+        .instance
+        .preview_reload(&options(config), &REGISTRY)
+        .unwrap();
+    let reloaded = test.reload(config).await.unwrap();
+    assert_eq!(
+        (impact.closed, impact.kept),
+        (reloaded.closed, reloaded.kept),
+        "the preview and the reload agree"
+    );
+    (impact.closed, impact.kept)
+}
+
+#[tokio::test]
+async fn a_removed_or_changed_user_loses_the_connections_whatever_the_policy() {
+    let config = |inbounds: &str| {
+        format!(
+            r#"{{"inbounds": [{inbounds}], "outbounds": [{{"type": "direct", "tag": "a"}}],
+                "reload": {{"connections": "keep"}}}}"#
+        )
+    };
+    let with = |users: &str| {
+        config(&format!(
+            r#"{{"type": "direct", "tag": "users-in", "users": [{users}]}}, {{"type": "direct", "tag": "users-other"}}"#
+        ))
+    };
+    let (alice, bob, nameless) = (
+        r#"{"name": "alice", "password": "1"}"#,
+        r#"{"username": "bob", "password": "2"}"#,
+        r#"{"password": "3"}"#,
+    );
+    let mut test = Test::start(&with(&format!("{alice}, {bob}, {nameless}"))).await;
+    let mut of_alice = test.connect_as("users-in", Some("alice")).await;
+    let mut of_bob = test.connect_as("users-in", Some("bob")).await;
+    let mut of_nameless = test.connect("users-in").await;
+    let mut namesake = test.connect_as("users-other", Some("alice")).await;
+
+    let rekeyed = with(&format!(
+        r#"{bob}, {{"name": "alice", "password": "new"}}, {nameless}"#
+    ));
+    assert_eq!(impact(&mut test, &rekeyed).await, (1, 3));
+    assert!(of_alice.closed().await, "alice's key is another");
+    let mut of_alice = test.connect_as("users-in", Some("alice")).await;
+
+    assert_eq!(
+        impact(&mut test, &with(&format!("{bob}, {nameless}"))).await,
+        (1, 3)
+    );
+    assert!(of_alice.closed().await, "alice is gone");
+    assert!(!of_nameless.closed().await);
+
+    assert_eq!(impact(&mut test, &with(bob)).await, (1, 2));
+    assert!(of_nameless.closed().await, "a user without a name is gone");
+    assert!(!of_bob.closed().await);
+
+    let without = config(r#"{"type": "direct", "tag": "users-new"}"#);
+    assert_eq!(impact(&mut test, &without).await, (1, 1));
+    assert!(of_bob.closed().await, "bob went with the inbound");
+    assert!(
+        !namesake.closed().await,
+        "an inbound without users revokes nothing by going away"
     );
 }
 

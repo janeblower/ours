@@ -11,6 +11,9 @@ ours extension, not in sing-box. The value is a string, not an object.
 | `keep` | The connection stays on the outbound it was opened through, even if that outbound is no longer in the configuration or the new rules refuse the connection |
 | `close` | The connection is always closed |
 
+The connections of a removed or changed user are closed whatever the value
+([details](../config/reload.md#closed-under-any-policy)).
+
 Without the block, the policy of the top-level section `reload.connections` applies (see the
 [configuration](../config/README.md)).
 

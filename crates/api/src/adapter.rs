@@ -89,8 +89,9 @@ pub trait Inbound: Send + Sync {
     fn close(&self) -> BoxFuture<'static, ()>;
 
     /// Applies a change a reload made without rebuilding this inbound (see `Graph`): what its
-    /// decoder leaves out of the block's cold form, such as users, only affects connections
-    /// opened after it. Called once the new routing is in place.
+    /// decoder leaves out of the block's cold form, such as users. It affects the connections
+    /// opened after it; those of a removed or changed user are closed by the kernel, and sessions
+    /// end with the user's [`Access`](crate::Access). Called once the new routing is in place.
     fn validate_hot(&self, _blocks: &Blocks) -> Result<(), String> {
         Ok(())
     }

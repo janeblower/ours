@@ -24,6 +24,11 @@ outbound does not affect the connection under any policy except `close`.
 The same check runs when a remote or file [rule-set](rule-sets.md) changes: only connections whose
 route depended on that set are affected.
 
+## Closed under any policy
+
+- The connections and sessions of a user who was removed from the inbound's `users` or whose entry
+  there changed: this revokes access, see [Inbounds](inbounds.md#reload).
+
 ## A policy for some of the connections
 
 The section sets the default. It can be overridden:

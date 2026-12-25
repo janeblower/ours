@@ -26,6 +26,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ### Fixed
 
+- A user removed from `users`, or given another key, loses access with the reload: the user's
+  connections and the sessions of `hysteria`, `hysteria2`, `tuic`, `anytls` and `mux` are closed. The
+  client used to keep opening connections through its old session until it reconnected.
 - `auth_user` matches the UDP flows of the users of a `shadowsocks` inbound.
 - Dashboard: long addresses and domains no longer push the tables of the Adblock pages out of
   their cards, and the blocks of the Adblock pages have space between them again.

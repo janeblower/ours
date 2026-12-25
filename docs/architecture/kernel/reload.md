@@ -16,7 +16,8 @@ else is built anew. The DNS factory and the units decide by the plan themselves.
 A change only to the "hot" parts of blocks (what the module's decoder left out of `cold`, for example
 the inbound's users; the whole `reload` block) does not change the fingerprint: the inbound stays, the kernel
 calls `validate_hot(blocks)` during the build and `hot_changed(blocks)` after routing is
-switched. This affects only new connections.
+switched. New connections go by them; the access of removed and changed users is revoked, see
+[below](#users-and-access).
 
 The DNS factory returns the previous DNS as is if the plan has no changes to any
 `dns-server` or `dns` (`modules/dns/dns/src/module.rs`, `unchanged`): the servers, the cache, the
@@ -45,15 +46,36 @@ through `ArcSwap`. Sections that declare no components are applied by their unit
 6. **replaced** are closed.
 7. The units' `Stage::commit` — after the inbounds: the service being replaced works until its successor
    has started.
-8. `attach_services`, `DnsCell::set`, `dispatcher.reload(routing)` → `(closed, kept)`.
+8. `attach_services`, `DnsCell::set`, `dispatcher.switch(routing)`, `hot_changed` of the reused
+   inbounds with changed blocks, `dispatcher.settle(cut)` → `(closed, kept)`, `Accesses::retain`,
+   `dispatcher.close_revoked()`. In this order a connection opened meanwhile already sees the new
+   rules, and a user who is gone opens nothing after the others were closed.
 9. `DialTable::set` — the detour table switches together with routing, not earlier: a detour
    must not resolve to an outbound that is not routed yet or has not been started.
 10. `start` only of the new outbounds (the kept ones are already running), `close` of the old ones that are not in the new
     configuration.
-11. `hot_changed` of the reused inbounds with changed blocks; closing the old
-    rule-sets; replacing the state of the `Instance`.
+11. Closing the old rule-sets; replacing the state of the `Instance`.
 
-`Reloaded { plan, closed, kept }` is returned.
+`Reloaded { plan, closed, kept }` is returned; `closed` counts the connections closed for any reason.
+
+## Users and access
+
+A user is an entry of `users` in the inbound's protocol block. `Instance::cut_users` compares the
+entries of the running and the new configuration as they are written canonically: an entry that is
+gone or differs in anything is a cut user, by whatever policy.
+
+- `CutUsers` names them by the inbound's tag and the user's name; `settle` closes and counts the
+  tracked connections by that. All unnamed users of an inbound share the empty name.
+- `Access` (`crates/api/src/access.rs`) is what everything a user opened holds. An inbound takes it
+  from `InboundAccess::of(user)` next to the user's key, puts it into the metadata
+  (`Metadata::set_user`) and ends its sessions by it: a QUIC connection closes
+  (`ours_quic::server::hold`), a multiplexed carrier fails (`Access::stream`). A connection whose
+  access was revoked before it was routed is refused.
+- `Accesses` is a service of the instance: the access is found by the inbound's tag and the whole
+  entry, so an inbound rebuilt with the same user gives the user the same access, and the sessions
+  of its predecessor are still revoked by a later reload.
+- A connection handed to a `detour` belongs to the other inbound, which does not know the user: the
+  stream itself is wrapped with the access. Such connections end but are not counted.
 
 ## Live connections: policies
 

@@ -51,8 +51,10 @@ Provide::Dispatcher(fn(routing: Routing, services: &mut Services) -> Arc<dyn Dis
 
 | Метод | Что |
 | --- | --- |
-| `reload(routing)` | новые соединения — по `routing`; живые — по политикам; вернуть `(closed, kept)` |
-| `preview(&routing)` | `ConnectionImpact { closed, kept, moved, examples }` без изменений |
+| `switch(routing)` | новые соединения — по `routing` |
+| `settle(cut)` | живые соединения — по политикам, пользователей из `cut` закрыть; вернуть `(closed, kept)` |
+| `close_revoked()` | закрыть соединения, доступ которых отозван; вернуть сколько |
+| `preview(&routing, cut)` | `ConnectionImpact { closed, kept, moved, examples }` без изменений |
 | `rule_set_updated(tag)` | пересмотреть соединения, чьи правила смотрели на rule-set |
 | `rule_sets_changed()` | `Notify`, который будится после обновления rule-set'а |
 
