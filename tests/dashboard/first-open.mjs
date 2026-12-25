@@ -46,8 +46,8 @@ await evaluate('$("token").value="0".repeat(64);$("login").click()');await delay
 await check('a wrong token is said to be wrong','(t=>/не подош/i.test(t)||t)(document.body.innerText)');
 await check('a wrong token keeps the rest hidden',signin);
 await capture('first-open-wrong-token');
-await evaluate(`$("token").value=${JSON.stringify(secret)};$("login").click()`);await until('typeof state!=="undefined"&&!!state&&!refreshing');
-await check('the right token opens the dashboard','(e=>e.getClientRects().length>0&&!$("auth"))(document.querySelector("header"))');
+await evaluate(`$("token").value=${JSON.stringify(`  Dashboard: ${url.href}  `)};$("login").click()`);await until('typeof state!=="undefined"&&!!state&&!refreshing');
+await check('the line the process prints opens the dashboard','(e=>e.getClientRects().length>0&&!$("auth"))(document.querySelector("header"))');
 
 await send('Page.navigate',{url:`http://localhost:${url.port}/#token=${secret}`});await delay(300);
 await until('document.readyState==="complete"&&(typeof state==="undefined"||!!state||!!$("notice"))');

@@ -61,6 +61,8 @@ await check('links of folded members leave from the «ещё K» row',`(()=>{con
   const paths=hidden.map(m=>document.querySelector(\`#graph-world .edge-line[data-from="outbound[many]"][data-to="\${m.to}"]\`));
   return hidden.length===3&&paths.every(p=>{if(!p||!("folded" in p.dataset))return false;const q=p.getPointAtLength(0),s=new DOMPoint(q.x,q.y).matrixTransform(p.getScreenCTM());return s.y>=b.top-1&&s.y<=b.bottom+1;})&&paths.filter(p=>p.dataset.kind==="sel").length===2||paths.map(p=>p&&[p.dataset.kind,"folded" in p.dataset]);})()`);
 await capture('graph-groups-folded');
+// The corner of the field has the zoom buttons and a message over it: the group is brought to the middle.
+await evaluate('ours.graph.searchGraph("default: m6");ours.graph.searchGraph("");ours.flush()');
 await click('.gfold[data-fold="big"]');
 await check('«ещё 3» opens the group, the button stays focused',`(()=>{const c=${chips('big')},b=${fold('big')};return c.length===8&&c[0].textContent==="m6"&&b.getAttribute("aria-expanded")==="true"&&b.textContent.trim()==="свернуть"&&document.activeElement===b||[c.length,b.textContent,document.activeElement.outerHTML.slice(0,80)];})()`);
 await check('an opened group has no folded links','!document.querySelector(\'#graph-world .edge-line[data-from="outbound[big]"][data-folded]\')');
