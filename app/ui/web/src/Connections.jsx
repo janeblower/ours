@@ -25,7 +25,7 @@ const clientOf = c => c.user || hostOf(c.source || '');
 
 // What went wrong and who said no: a rule, a server, a site, DNS or a group. A warning is not an error:
 // the site itself may have closed the connection.
-const WHY = [[/connection timed out|timeout after/, T('время ожидания вышло')], [/connection refused/, T('в соединении отказано')]];
+const WHY = [[/timed out|timeout after/i, T('время ожидания вышло')], [/connection refused/i, T('в соединении отказано')], [/broken pipe|connection reset/i, T('соединение оборвано')]];
 const why = text => (WHY.find(([p]) => p.test(text)) || [, text])[1];
 const METHODS = { drop: T(' · без ответа'), reply: T(' · с ответом') };
 const LONG_DIAL = 5000;
@@ -36,18 +36,20 @@ function trouble(c) {
 }
 function findTrouble(c) {
   const b = c.blame || {}, bad = (text, raw) => ({ text: visible(text), raw: raw && visible(raw), bad: true });
-  if (c.state === 'rejected') {
+  if (c.state === 'rejected' || b.by === 'rule') {
     const d = traceDecision(c);
+    if (c.reason === 'its user is gone') return bad(T('Отклонено: клиент отключён или удалён'));
     if (b.by === 'adblock') return bad(T`Отклонено Adblock: ${b.rule}`);
     if (b.by === 'rule' && b.index === null) return bad(T('Отклонено маршрутом по умолчанию (route.final)'));
     return bad(d ? T`Отклонено правилом ${ruleName(d)}: ${d.rule || T('Любое соединение')}` + (METHODS[c.reason] || '') : T('Отклонено до правил: этот адрес FakeIP никому не выдавали'));
   }
   if (failed(c)) return bad(
-    b.by === 'dns' ? T`DNS: ${b.upstream} не ответил на запрос ${c.domain}`
+    b.by === 'dns' ? T`DNS: ${b.upstream} не ответил на запрос ${c.domain || c.queries[0]}`
+      : /NXDOMAIN/.test(c.reason) ? T`DNS: имени ${c.domain} не существует`
       : b.by === 'group' ? T`Группа ${b.tag}: нет рабочих участников`
         : b.by === 'site' || b.tag === 'direct' ? T`Сайт ${b.address || c.destination}: ${why(c.reason)}`
           : b.by === 'server' ? b.address ? T`Сервер ${b.address} (${b.tag}): ${why(c.reason)}` : T`Выход ${b.tag}: ${why(c.reason)}`
-            : c.reason || STATES[c.state], c.reason);
+            : why(c.reason) || STATES[c.state], c.reason);
   if (c.warning === 'key') return { text: b.address ? T`Сервер ${b.address} закрыл соединение; проверьте ключ` : T('Сервер закрыл соединение; проверьте ключ') };
   if (c.state === 'dialing' && c.elapsed_ms > LONG_DIAL) return { text: T`Ждёт выход ${duration(c.elapsed_ms)}` };
   return null;
