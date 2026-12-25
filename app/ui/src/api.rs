@@ -851,7 +851,7 @@ fn blame(blame: &Blame) -> Value {
         ]),
         Blame::Dns { upstream, rule } => obj([
             ("by", text("dns")),
-            ("upstream", text(upstream)),
+            ("upstream", text(visible(upstream))),
             ("rule", index(rule)),
         ]),
         Blame::Group(tag) => obj([("by", text("group")), ("tag", text(tag))]),
