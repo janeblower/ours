@@ -256,7 +256,11 @@ mod clients {
         let listen: Vec<u16> = kinds.iter().map(|_| ours_testkit::free_port()).collect();
         let mut source = String::from("# mine\ninbounds:\n");
         for (kind, port) in kinds.iter().zip(&listen) {
-            let tls = if *kind == "vless" { "" } else { &tls };
+            let tls = if *kind == "vless" {
+                "      mux: {}\n"
+            } else {
+                &tls
+            };
             source.push_str(&format!(
                 "  in-{kind}:\n    {kind}:\n      listen: 127.0.0.1:{port}\n      users: []\n{tls}"
             ));
@@ -268,8 +272,8 @@ mod clients {
         std::fs::write(&path, &source).unwrap();
         let server = dashboard(&path);
 
-        // A process of its own for each try: a QUIC session outlives the user it was opened by.
-        let connect = |links: &[String]| -> (Running, Vec<Option<TcpStream>>) {
+        // A process of its own for each try, so a session opened before does not decide it.
+        let connect = |links: &[String]| -> (Running, Vec<u16>, Vec<Option<TcpStream>>) {
             let mut client = String::from("inbounds:\n");
             let socks: Vec<u16> = kinds.iter().map(|_| ours_testkit::free_port()).collect();
             for (kind, port) in kinds.iter().zip(&socks) {
@@ -291,7 +295,7 @@ mod clients {
                     _ => format!("uuid: {user}"),
                 };
                 let tls = match *kind {
-                    "vless" => "",
+                    "vless" => "      mux: {smux: {max_connections: 1}}\n",
                     _ => "      tls:\n        sni: example.com\n        insecure: true\n",
                 };
                 client.push_str(&format!(
@@ -310,14 +314,14 @@ mod clients {
             let running = Running::start(&path);
             running.wait("tcp server started", kinds.len());
             let mut tried = Vec::new();
-            for port in socks {
+            for port in socks.clone() {
                 tried.push(std::thread::spawn(move || echoed(port, target)));
             }
             let tried = tried.into_iter().map(|one| one.join().unwrap()).collect();
-            (running, tried)
+            (running, socks, tried)
         };
         let tries = |links: &[String]| -> Vec<bool> {
-            let (_, tried) = connect(links);
+            let (_client, _, tried) = connect(links);
             tried.iter().map(Option::is_some).collect()
         };
         let each = |action: &str, more: &str| -> Vec<String> {
@@ -339,7 +343,7 @@ mod clients {
         };
 
         let first = links(each("add", "\"name\": \"guest\", \"host\": \"127.0.0.1\""));
-        let (client, open) = connect(&first);
+        let (client, socks, mut open) = connect(&first);
         assert!(open.iter().all(Option::is_some), "with the links given");
         let listed = api(&server, "GET", "clients", "").1;
         for kind in kinds {
@@ -353,6 +357,16 @@ mod clients {
 
         for answer in each("enable", "\"client\": \"guest\", \"enabled\": false") {
             assert_eq!(field(&answer, "", "sessions"), "1", "{answer}");
+            assert_eq!(field(&answer, "", "closed"), "1", "{answer}");
+        }
+        for ((kind, port), stream) in kinds.iter().zip(socks).zip(&mut open) {
+            let ended = stream.as_mut().unwrap().read(&mut [0; 1]);
+            assert!(
+                !matches!(&ended, Ok(1..))
+                    && !matches!(&ended, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+                "{kind}: the open connection stays: {ended:?}"
+            );
+            assert!(echoed(port, target).is_none(), "{kind}: the old session");
         }
         drop((client, open));
         assert_eq!(tries(&first), [false; 3], "disabled");
@@ -441,7 +455,8 @@ mod clients {
                 .to_string()
         };
         let client = directory.join("client.yaml");
-        std::fs::write(&client, format!("endpoints:\n  tunnel:\n    wireguard:\n      mode: userspace\n      private_key: {}\n      address: [10.9.0.2/32]\n      peers:\n        - address: 127.0.0.1\n          port: {port}\n          public_key: {}\n          pre_shared_key: {}\n          allowed_ips: [10.9.0.0/24]\n          persistent_keepalive_interval: 1\nroute:\n  final:\n    outbound: tunnel\n", of("PrivateKey"), of("PublicKey"), of("PresharedKey"))).unwrap();
+        let socks = ours_testkit::free_port();
+        std::fs::write(&client, format!("inbounds:\n  in:\n    socks:\n      listen: 127.0.0.1:{socks}\nendpoints:\n  tunnel:\n    wireguard:\n      mode: userspace\n      private_key: {}\n      address: [10.8.0.2/32]\n      peers:\n        - address: 127.0.0.1\n          port: {port}\n          public_key: {}\n          pre_shared_key: {}\n          allowed_ips: [10.9.0.0/24]\n          persistent_keepalive_interval: 1\nroute:\n  final:\n    outbound: tunnel\n", of("PrivateKey"), of("PublicKey"), of("PresharedKey"))).unwrap();
         let running = Running::start(&client);
         let phone = |key: &str| {
             let listed = api(&server, "GET", "clients", "").1;
@@ -456,7 +471,40 @@ mod clients {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
+        let mut through = TcpStream::connect(("127.0.0.1", socks)).unwrap();
+        through
+            .write_all(&[5, 1, 0, 5, 1, 0, 1, 10, 9, 0, 1, 0, 80])
+            .unwrap();
+        while !api(&server, "GET", "connections", "")
+            .1
+            .contains("10.9.0.1:80")
+        {
+            assert!(Instant::now() < deadline, "nothing came through the tunnel");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let connections = api(&server, "GET", "connections", "").1;
+        let whose = field(&connections, "\"inbound\": \"wg\"", "user");
+        assert_eq!(whose, "phone", "{connections}");
+        drop(through);
+
+        // Its keepalives are counted by the device alone until the endpoint is built anew.
+        let polled: u64 = phone("up").parse().unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
         drop(running);
+        std::fs::write(
+            &file,
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .replace("[Interface]\n", "[Interface]\nMTU = 1380\n"),
+        )
+        .unwrap();
+        let status = Command::new("kill")
+            .args(["-HUP", &server.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        server.wait("reloaded", 1);
+        assert!(phone("up").parse::<u64>().unwrap() > polled);
         let status = api(&server, "GET", "status", "").1;
         assert_eq!(field(&status, &public, "name"), "phone", "{status}");
         assert_eq!(field(&status, &public, "client"), "true", "{status}");
@@ -469,6 +517,26 @@ mod clients {
         );
         assert_eq!(phone("up"), up, "what the endpoint before counted is kept");
         assert_eq!(phone("seen_ms"), seen);
+
+        let turn = |enabled: bool| {
+            let body =
+                format!("{{\"tag\": \"wg\", \"client\": \"phone\", \"enabled\": {enabled}}}");
+            post(&server, "clients/enable", &body);
+        };
+        turn(false);
+        let running = Running::start(&client);
+        running.wait("ours started", 1);
+        // Long enough for a second handshake.
+        std::thread::sleep(Duration::from_secs(7));
+        assert_eq!(phone("up"), up, "a disabled peer is let in");
+        turn(true);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while phone("online") != "true" {
+            assert!(Instant::now() < deadline, "enabled again, it stays out");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        drop(running);
+        let up = phone("up");
         post(
             &server,
             "clients/rekey",
