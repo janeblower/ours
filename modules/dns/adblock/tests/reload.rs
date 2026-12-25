@@ -714,6 +714,65 @@ async fn status_quotes_no_token_and_no_line_of_a_file() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_log_numbers_queries_and_says_why_one_was_not_checked() {
+    const TV: &str =
+        "  clients:\n    tv:\n      match: {source: 192.168.1.10}\n      enabled: false\n";
+    let mut test = Test::start("", false).await;
+    test.ask("ads.example").await;
+    test.ask("lan.example").await;
+    test.reload(TV).await;
+    test.ask("ads.example").await;
+    test.post("pause", r#"{"minutes": 10}"#).unwrap();
+    test.ask("ads.example").await;
+    test.post("stop", r#"{"stopped": true}"#).unwrap();
+    test.ask("ads.example").await;
+    test.reload("  enabled: false").await;
+    test.ask("ads.example").await;
+    assert_eq!(
+        row(&test.get("summary"), &["enabled", "active", "stopped"]),
+        "false false true"
+    );
+
+    let log = test.get("log");
+    let entries: Vec<Value> = items(get(&log, "entries")).collect();
+    let reasons: Vec<String> = entries
+        .iter()
+        .map(|entry| row(entry, &["reason"]))
+        .collect();
+    assert_eq!(
+        reasons,
+        ["off", "stopped", "paused", "client", "skip_adblock", "-"]
+    );
+    let ids: Vec<u64> = entries
+        .iter()
+        .map(|entry| integer(get(entry, "id")))
+        .collect();
+    assert!(ids.windows(2).all(|pair| pair[0] == pair[1] + 1), "{ids:?}");
+    test.ask("ok.example").await;
+    let newest = test.get("log?limit=1");
+    let entry = items(get(&newest, "entries")).next().unwrap();
+    assert_eq!(integer(get(&entry, "id")), ids[0] + 1);
+
+    for (query, shown, matched) in [
+        ("limit=2", 2, 7),
+        ("limit=2&result=not_checked", 2, 6),
+        ("search=+RULES+", 1, 1),
+        ("search=nothing", 0, 0),
+    ] {
+        let log = test.get(&format!("log?{query}"));
+        assert_eq!(
+            (
+                items(get(&log, "entries")).count(),
+                integer(get(&log, "matched"))
+            ),
+            (shown, matched),
+            "{query}"
+        );
+    }
+    test.instance.close(&test.runtime).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clearing_leaves_no_query_on_disk() {
     let data = std::env::temp_dir().join(format!("ours-adblock-clear-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);

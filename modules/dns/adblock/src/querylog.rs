@@ -14,6 +14,31 @@ const FILE_LIMIT: u64 = 8 << 20;
 /// Lines kept for the file before they are written anyway.
 const PENDING: usize = 2000;
 
+/// Why a query was not checked, the strongest reason first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// By the configuration.
+    Off,
+    Stopped,
+    Paused,
+    /// Off for the client.
+    Client,
+    /// The upstream or the rule has `skip_adblock`.
+    Skipped,
+}
+
+impl Reason {
+    pub fn name(self) -> &'static str {
+        match self {
+            Reason::Off => "off",
+            Reason::Stopped => "stopped",
+            Reason::Paused => "paused",
+            Reason::Client => "client",
+            Reason::Skipped => "skip_adblock",
+        }
+    }
+}
+
 pub struct Entry {
     /// Milliseconds since the epoch.
     pub time: u64,
@@ -30,6 +55,7 @@ pub struct Entry {
     pub upstream: Box<str>,
     pub micros: u64,
     pub cached: bool,
+    pub reason: Option<Reason>,
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -37,6 +63,8 @@ const _: () = assert!(size_of::<Entry>() == 136);
 
 pub struct QueryLog {
     entries: VecDeque<Entry>,
+    /// The number of the newest entry; those before it count down.
+    last: u64,
     size: usize,
     file: Option<PathBuf>,
     pending: Vec<String>,
@@ -96,9 +124,11 @@ impl Entry {
 }
 
 impl QueryLog {
-    pub fn new(size: usize, file: Option<PathBuf>) -> QueryLog {
+    /// Entries are numbered from `first` on.
+    pub fn new(first: u64, size: usize, file: Option<PathBuf>) -> QueryLog {
         QueryLog {
             entries: VecDeque::new(),
+            last: first,
             size,
             file,
             pending: Vec::new(),
@@ -131,11 +161,12 @@ impl QueryLog {
             self.entries.pop_front();
         }
         self.entries.push_back(entry);
+        self.last += 1;
     }
 
-    /// Newest first.
-    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
-        self.entries.iter().rev()
+    /// Newest first, each with its number.
+    pub fn entries(&self) -> impl Iterator<Item = (u64, &Entry)> {
+        (0..=self.last).rev().zip(self.entries.iter().rev())
     }
 
     /// Forgets the entries, those on their way to the file and the files.

@@ -20,9 +20,9 @@ use ours_tls_options::{OutboundTLSOptions, Tls};
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
-use crate::engine::{self, Active, Engine, Verdict};
+use crate::engine::{self, Active, Engine, Profile, Verdict};
 use crate::list::{Compiled, Hit};
-use crate::querylog::{self, Entry, QueryLog};
+use crate::querylog::{self, Entry, QueryLog, Reason};
 use crate::stats::{Event, Outcome, Stats};
 use crate::syntax::{List, Options, Source};
 
@@ -172,7 +172,8 @@ impl Shared {
             engine: ArcSwapOption::empty(),
             state: Mutex::default(),
             stats: Mutex::new(Stats::new(24 * 3600)),
-            log: Mutex::new(QueryLog::new(0, None)),
+            // Numbers keep growing over a restart: a page left open tells entries by them.
+            log: Mutex::new(QueryLog::new(now() * 1000, 0, None)),
             paused_until: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
             no_dns: AtomicBool::new(false),
@@ -185,9 +186,22 @@ impl Shared {
 
     /// Whether queries are checked now.
     pub fn active(&self, engine: &Engine) -> bool {
-        engine.options.enabled
-            && !self.stopped.load(Ordering::Relaxed)
-            && self.paused_until.load(Ordering::Relaxed) <= now()
+        self.idle(engine, None).is_none()
+    }
+
+    /// Why the queries of a client are not checked now.
+    fn idle(&self, engine: &Engine, profile: Option<&Profile>) -> Option<Reason> {
+        if !engine.options.enabled {
+            Some(Reason::Off)
+        } else if self.stopped.load(Ordering::Relaxed) {
+            Some(Reason::Stopped)
+        } else if self.paused_until.load(Ordering::Relaxed) > now() {
+            Some(Reason::Paused)
+        } else if profile.is_some_and(|profile| !profile.enabled) {
+            Some(Reason::Client)
+        } else {
+            None
+        }
     }
 
     /// The lists by source, for the API.
@@ -645,6 +659,8 @@ struct Note {
     outcome: Outcome,
     hit: Option<Hit>,
     profile: Option<Arc<str>>,
+    /// Why the query was not checked.
+    reason: Option<Reason>,
 }
 
 fn client_of(metadata: Option<&Metadata>, anonymize: bool) -> (String, Option<String>) {
@@ -677,8 +693,9 @@ impl Filter for Shared {
             outcome: Outcome::NotChecked,
             hit: None,
             profile: profile.map(|profile| Arc::clone(&profile.name)),
+            reason: self.idle(&engine, profile),
         };
-        if !self.active(&engine) || profile.is_some_and(|profile| !profile.enabled) {
+        if note.reason.is_some() {
             return Checked {
                 answer: None,
                 note: Some(Box::new(note)),
@@ -747,11 +764,18 @@ impl Filter for Shared {
             .map_or(Outcome::NotChecked, |note| note.outcome);
         let mut hit = note.as_ref().and_then(|note| note.hit.clone());
         let mut target = None;
-        let profile_name = match &note {
-            Some(note) => note.profile.clone(),
-            None => engine
-                .profile(asked.metadata)
-                .map(|profile| Arc::clone(&profile.name)),
+        let (profile_name, reason) = match &note {
+            Some(note) => (note.profile.clone(), note.reason),
+            None => {
+                let profile = engine.profile(asked.metadata);
+                // Without an upstream a DNS rule answered: nothing was skipped.
+                let skipped = asked.skipped && !asked.upstream.is_empty();
+                (
+                    profile.map(|profile| Arc::clone(&profile.name)),
+                    self.idle(&engine, profile)
+                        .or(skipped.then_some(Reason::Skipped)),
+                )
+            }
         };
         if how.error.is_some() {
             outcome = Outcome::Failed;
@@ -819,6 +843,7 @@ impl Filter for Shared {
             upstream: asked.upstream.into(),
             micros,
             cached: how.cached,
+            reason,
         });
     }
 }

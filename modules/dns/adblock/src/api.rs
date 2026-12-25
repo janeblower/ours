@@ -10,6 +10,7 @@ use std::time::UNIX_EPOCH;
 use ours_json::{Member, Node, Value};
 
 use crate::engine::{Engine, Verdict};
+use crate::querylog::{Entry, Reason};
 use crate::rules;
 use crate::runtime::{Shared, now};
 use crate::stats::Outcome;
@@ -373,7 +374,7 @@ impl Endpoints {
                 .unwrap_or("")
         };
         let limit: usize = get("limit").parse().unwrap_or(200).min(5000);
-        let search = get("search").to_lowercase();
+        let search = get("search").trim().to_lowercase();
         let result = get("result");
         let client = get("client");
         let log = lock(&self.0.log);
@@ -382,30 +383,25 @@ impl Endpoints {
             "blocked" => outcome.blocked(),
             other => outcome.name() == other,
         };
-        let entries = log
-            .entries()
-            .filter(|entry| wanted(entry.outcome))
-            .filter(|entry| {
-                client.is_empty()
+        let contains = |text: &str| text.to_lowercase().contains(&search);
+        let matches = |entry: &Entry| {
+            wanted(entry.outcome)
+                && (client.is_empty()
                     || &*entry.client == client
-                    || entry.who.as_deref() == Some(client)
-            })
-            .filter(|entry| {
-                search.is_empty()
+                    || entry.who.as_deref() == Some(client))
+                && (search.is_empty()
                     || entry.name.contains(&search)
                     || entry.client.contains(&search)
-                    || entry
-                        .who
-                        .as_deref()
-                        .is_some_and(|who| who.to_lowercase().contains(&search))
-                    || entry
-                        .rule
-                        .as_deref()
-                        .is_some_and(|rule| rule.contains(&search))
-            })
-            .take(limit)
-            .map(|entry| {
-                object(vec![
+                    || entry.who.as_deref().is_some_and(contains)
+                    || entry.rule.as_deref().is_some_and(contains)
+                    || entry.list.as_deref().is_some_and(contains))
+        };
+        let (mut entries, mut matched) = (Vec::new(), 0);
+        for (id, entry) in log.entries().filter(|(_, entry)| matches(entry)) {
+            matched += 1;
+            if entries.len() < limit {
+                entries.push(object(vec![
+                    ("id", number(id)),
                     ("time", number(entry.time)),
                     ("client", text(&entry.client)),
                     ("who", entry.who.as_deref().map_or(Value::Null, text)),
@@ -418,13 +414,15 @@ impl Endpoints {
                     ("upstream", text(&entry.upstream)),
                     ("micros", number(entry.micros)),
                     ("cached", Value::Bool(entry.cached)),
-                ])
-            });
-        let entries = array(entries);
+                    ("reason", reason(entry.reason)),
+                ]));
+            }
+        }
         let clients: std::collections::BTreeSet<&str> =
-            log.entries().map(|entry| &*entry.client).collect();
+            log.entries().map(|(_, entry)| &*entry.client).collect();
         object(vec![
-            ("entries", entries),
+            ("entries", array(entries)),
+            ("matched", number(matched)),
             ("clients", array(clients.into_iter().map(text))),
         ])
     }
@@ -485,6 +483,10 @@ impl Endpoints {
 /// How the API names a list that blocks and one that allows.
 fn kind(allow: bool) -> &'static str {
     if allow { "allow" } else { "block" }
+}
+
+fn reason(reason: Option<Reason>) -> Value {
+    reason.map_or(Value::Null, |reason| text(reason.name()))
 }
 
 impl ours_api::admin::Endpoints for Endpoints {
