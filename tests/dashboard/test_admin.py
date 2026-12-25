@@ -58,9 +58,13 @@ route:
 def port():
     return free_port()
 
-class Dashboard(unittest.TestCase):
+class Fixture(unittest.TestCase):
     # What `config` is called with besides the proxy port.
     config_args = {}
+    # Whether the address comes from the command line rather than `admin.listen`.
+    flag = True
+    # Whether the configuration is given as a directory, which nothing is written back to.
+    directory = False
 
     @classmethod
     def setUpClass(cls):
@@ -85,11 +89,12 @@ class Dashboard(unittest.TestCase):
                 threading.Thread(target=exchange, args=(conn,), daemon=True).start()
         threading.Thread(target=serve, daemon=True).start()
         cls.base = config(cls.proxy, **cls.config_args)
+        if not cls.flag: cls.base += f'\nadmin:\n  listen: 127.0.0.1:{cls.admin}\n'
         cls.path.write_text('# written by hand\n'+cls.base)
         cls.log = open(Path(cls.temp.name) / 'process.log', 'w+')
         # Under systemd (a CI runner is a service) ours keeps the token out of the journal.
         env = {key: value for key, value in os.environ.items() if key != 'JOURNAL_STREAM'}
-        cls.process = subprocess.Popen([BINARY, 'run', '-c', str(cls.path), '--dashboard', f'127.0.0.1:{cls.admin}'], stdout=cls.log, stderr=cls.log, env=env)
+        cls.process = subprocess.Popen([BINARY, 'run', *(['-C', cls.temp.name] if cls.directory else ['-c', str(cls.path)]), *(['--dashboard', f'127.0.0.1:{cls.admin}'] if cls.flag else [])], stdout=cls.log, stderr=cls.log, env=env)
         for _ in range(100):
             cls.log.seek(0)
             printed = cls.log.read()
@@ -140,6 +145,8 @@ class Dashboard(unittest.TestCase):
         conn.sendall(b'dashboard-payload'); self.assertEqual(conn.recv(128), b'dashboard-payload')
         return conn
 
+
+class Dashboard(Fixture):
     def test_00_versioned_resources(self):
         status, info = self.call('status'); self.assertEqual(status, 200, info)
         self.assertEqual(info['api'], 1, info); self.assertTrue(info['version'].startswith('ours '), info)
@@ -173,7 +180,7 @@ class Dashboard(unittest.TestCase):
             if 'enum' in part: self.assertIn(value, part['enum'], where)
         json_answers = lambda ops: 'application/json' in ops['get']['responses']['200'].get('content', {})
         resources = [path[1:] for path, ops in schema['paths'].items() if 'get' in ops and '{' not in path and json_answers(ops)]
-        self.assertEqual(sorted(resources), sorted(['status', 'config', 'connections', 'groups', 'outbounds', 'events', 'subscriptions', 'clients']))
+        self.assertEqual(sorted(resources), sorted(['status', 'config', 'connections', 'groups', 'outbounds', 'events', 'subscriptions', 'clients', 'disk']))
         with self.socks():
             for resource in resources:
                 status, data = self.call(resource); self.assertEqual(status, 200, (resource, data))
@@ -193,7 +200,7 @@ class Dashboard(unittest.TestCase):
         conn = http.client.HTTPConnection('127.0.0.1', self.admin)
         conn.request('GET', '/', headers={'Host': 'evil.example'}); r = conn.getresponse(); page = r.read().decode()
         self.assertEqual(r.status, 403); self.assertTrue(r.getheader('Content-Type').startswith('text/html'), r.getheader('Content-Type'))
-        self.assertIn(f'http://127.0.0.1:{self.admin}/', page); self.assertNotIn('<script', page); conn.close()
+        self.assertIn(f'ssh -L {self.admin}:127.0.0.1:{self.admin} router', page); self.assertNotIn('<script', page); conn.close()
         conn = http.client.HTTPConnection('127.0.0.1', self.admin)
         conn.request('GET', '/', headers={'Host': '<img src=x>'}); page = conn.getresponse().read().decode(); conn.close()
         self.assertNotIn('<img', page)
@@ -237,6 +244,24 @@ class Dashboard(unittest.TestCase):
         status, r = self.post('route', inbound='local', destination='zzz.test:443', network='tcp')
         self.assertEqual(status, 200, r); self.assertEqual((r['decision'], r['outbound'], r['method']), ('default', 'choice', ''))
         self.assertEqual(self.post('route', inbound='missing', destination='example.org:443')[0], 400)
+        status, r = self.post('route', inbound='local', destination='example.org'); self.assertEqual((status, r['error']), (400, 'destination without a port: example.org'))
+        rules = """    - match:
+        source_ip_cidr: 10.0.0.41
+      to:
+        outbound: A
+    - match:
+        auth_user: alice
+      to: block
+"""
+        status, r = self.post('apply', source=config(self.proxy, rules=rules)); self.assertEqual(status, 200, r)
+        try:
+            for source, user, decision in (('10.0.0.41', '', 'outbound'), ('10.0.0.41:5000', '', 'outbound'), ('10.0.0.42', '', 'default'), ('2001:db8::1', 'alice', 'reject')):
+                status, r = self.post('route', inbound='local', destination='zzz.test:443', source=source, user=user)
+                self.assertEqual((status, r.get('decision')), (200, decision), (source, user, r))
+            for protocol in ('tls', 'http', 'quic', 'dns', 'stun', 'bittorrent', 'dtls', 'ssh', 'rdp', 'ntp'):
+                status, r = self.post('route', inbound='local', destination='8.8.8.8:6881', network='udp', protocol=protocol); self.assertEqual(status, 200, (protocol, r))
+        finally:
+            self.assertEqual(self.post('rollback')[0], 200)
 
     def test_04_object_edits_keep_the_rest_of_the_yaml(self):
         state = self.state(); source = state['source']
@@ -278,7 +303,7 @@ class Dashboard(unittest.TestCase):
         status, r = self.post('preview', source=bad); self.assertEqual(status, 400, r); self.assertIn('no group `missing`', r['error'] if 'error' in r else json.dumps(r))
         self.assertEqual(self.post('preview', source='{"outbounds": [{"type": "direct", "tag": "A"}]}')[0], 400, 'sing-box JSON is not a configuration')
         self.assertEqual(self.state()['revision'], old['revision'])
-        self.assertEqual(self.call('apply', {'revision': '0', 'source': '{}'})[0], 409)
+        self.assertEqual(self.call('apply', {'revision': '0', 'source': '{}'}), (409, {'error': 'conflict: running configuration changed; refresh before applying'}))
 
     def test_07_selector_and_close(self):
         self.assertEqual(self.post('select', group='choice', member='B')[0], 200)
@@ -294,7 +319,7 @@ class Dashboard(unittest.TestCase):
 
     def test_08_persist_conflict_and_external_reload(self):
         old = self.path.read_text(); self.path.write_text(old+'\n# external change\n')
-        self.assertEqual(self.post('save')[0], 409); self.assertIn('external change', self.path.read_text())
+        self.assertEqual(self.post('save'), (409, {'error': 'conflict: file changed on disk; refusing to overwrite'})); self.assertIn('external change', self.path.read_text())
         self.process.send_signal(signal.SIGHUP)
         for _ in range(50):
             if 'external change' in self.state()['source']: break
@@ -304,6 +329,51 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(self.post('save')[0], 200)
         self.assertEqual(self.path.read_text(), self.state()['source'])
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
+
+    def events(self, text):
+        return [e for e in self.call('events')[1] if text in e['message']]
+
+    def test_08b_save_keeps_a_copy_no_more_open_than_the_file(self):
+        written, copy = self.path.read_text(), self.path.with_name('config.yaml.bak')
+        self.assertEqual(self.post('save')[1], {'saved': True, 'backup': None}, 'the file holds what runs')
+        changed = self.state()['source'] + '# saved\n'
+        self.assertEqual(self.post('apply', source=changed)[0], 200)
+        copy.unlink(missing_ok=True); copy.mkdir()
+        status, r = self.post('save'); self.assertEqual(status, 400, r); self.assertTrue(r['error'].startswith(f'write {copy}: '), r)
+        self.assertEqual(self.path.read_text(), written, 'the file without a copy of it')
+        copy.rmdir(); copy.write_text('older'); copy.chmod(0o644); self.path.chmod(0o600)
+        status, r = self.post('save'); self.assertEqual((status, r), (200, {'saved': True, 'backup': 'config.yaml.bak'}))
+        self.assertEqual((copy.read_text(), copy.stat().st_mode & 0o777), (written, 0o600)); self.assertEqual(self.path.read_text(), changed)
+        self.assertEqual(self.post('apply', source=written)[0], 200)
+        if os.geteuid() != 0:
+            self.path.parent.chmod(0o500)
+            try: status, r = self.post('save')
+            finally: self.path.parent.chmod(0o700)
+            self.assertEqual((status, r['error']), (400, f'write {copy}: permission denied'))
+        self.assertEqual(self.post('save')[0], 200)
+
+    def test_08c_the_file_is_read_again_and_its_error_told(self):
+        written = self.path.read_text(); self.assertIsNone(self.call()[1]['file_error'])
+        broken = written.replace('level: debug', 'lvel: debug'); line = broken.split('lvel')[0].count('\n') + 1
+        self.path.write_text(broken)
+        for ask in (lambda: self.post('reload'), lambda: self.process.send_signal(signal.SIGHUP)):
+            answer = ask()
+            if answer: self.assertEqual(answer[0], 400, answer); self.assertTrue(answer[1]['error'].startswith(f'{line}:3: '), answer)
+            for _ in range(50):
+                error = self.call()[1]['file_error']
+                if error: break
+                time.sleep(.05)
+            self.assertEqual((error['path'], error['line'], error['column']), (str(self.path), line, 3)); self.assertTrue(error['message'].startswith('unknown field `lvel`'), error)
+            self.assertEqual(self.post('save')[0], 409)
+            status, r = self.call('disk'); self.assertEqual((status, r), (200, {'file': broken, 'path': str(self.path)}))
+            # A build error, which names what it is about, is placed as well.
+            self.path.write_text(written + '# mine\n')
+            status, r = self.post('reload'); self.assertEqual(status, 200, r); self.assertIn('closed', r)
+            state = self.call()[1]; self.assertEqual((state['file_error'], state['saved']), (None, True), state)
+            self.assertEqual(self.state()['source'], written + '# mine\n')
+            self.path.write_text(broken)
+        self.path.write_text(written); self.assertEqual(self.post('reload')[0], 200)
+        self.assertEqual(self.call('reload', {'revision': '0'})[0], 409)
 
     def test_09_event_history_and_exportable_unexposed_values(self):
         state = self.state(); self.assertLessEqual(len(state['events']), 256)
@@ -377,6 +447,17 @@ class Dashboard(unittest.TestCase):
         finally:
             server.shutdown();server.server_close();thread.join(timeout=3)
 
+    def test_11c_a_client_may_stop_waiting_for_a_probe(self):
+        with socket.socket() as silent:
+            silent.bind(('127.0.0.1', 0)); silent.listen()
+            probe = f"  silent:\n    members: [A]\n    rank:\n      delay:\n        probe:\n          url: http://127.0.0.1:{silent.getsockname()[1]}/\n          interval: 10m\n"
+            status, r = self.post('apply', source=config(self.proxy, groups=probe)); self.assertEqual(status, 200, r)
+            started = time.monotonic(); answer = self.call('probe', {'group': 'silent', 'wait_ms': 300})
+            self.assertEqual(answer, (200, {'checked': False})); self.assertLess(time.monotonic() - started, 3)
+            for wait in (99, 8001, '300'): self.assertEqual(self.call('probe', {'group': 'silent', 'wait_ms': wait}), (400, {'error': 'wait_ms: expected 100 to 8000'}))
+            self.assertEqual(self.call('probe', {'group': 'silent'})[0], 400, 'without `wait_ms` the revision is checked')
+            self.assertEqual(self.post('rollback')[0], 200)
+
     def test_12_client_links_need_the_token(self):
         self.assertEqual(self.call('clients', auth=False)[0], 401)
         self.assertEqual(self.call('clients/export', {'tag': ''}, auth=False)[0], 401)
@@ -407,5 +488,220 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(self.call('adblock/missing')[0], 404)
         self.assertEqual(self.post('rollback')[0], 200)
         self.assertNotIn('adblock', self.state()['modules'])
+
+    def test_14_a_draft_takes_several_edits_and_names_places(self):
+        source = self.state()['source'] + "adblock:\n  # mine\n  rules: ['||a.example^'] # one\n  lists:\n    big: https://lists.example.org/big.txt\n"
+        status, r = self.post('draft', source=source, steps=[
+            {'op': 'append', 'path': 'route.rules', 'index': 0, 'value': {'match': {'domain_suffix': 'example.net'}, 'to': 'block'}},
+            {'op': 'append', 'path': ['adblock', 'rules'], 'value': '||b.example^'.join("''")},
+            {'op': 'set', 'path': ['adblock', 'lists', 'big', 'enabled'], 'short': 'url', 'value': False},
+            {'op': 'remove', 'path': ['adblock', 'rules', 0]}])
+        self.assertEqual(status, 200, r)
+        self.assertEqual(r['source'], source.replace("  rules:\n    - match", "  rules:\n    - match:\n        domain_suffix: example.net\n      to: block\n    - match", 1).replace("['||a.example^'] # one", "# one\n    - '||b.example^'").replace('big: https', 'big:\n      url: https') + '      enabled: false\n')
+        status, r = self.post('locate', source=r['source'], path=['adblock', 'lists', 'big']); self.assertEqual((status, r['column']), (200, 5), r)
+        self.assertEqual(self.call('locate', {'source': source, 'path': 'outbounds.B'})[1], {'line': source.split('\n  B:')[0].count('\n') + 2, 'column': 3})
+        self.assertEqual(self.call('locate', {'source': source, 'path': 'outbounds.C'})[0], 400)
+        status, r = self.call('locate', {'source': 'a: [', 'path': 'a'}); self.assertEqual(status, 400); self.assertRegex(r['error'], r'^1:\d+: ')
+        for steps, expected in (([{'op': 'remove', 'path': 'adblock.rules'}, {'op': 'set', 'path': 'adblock.lists.big.enabled', 'value': True}], 'steps[1]: '),
+                                ([{'op': 'set', 'path': 'log.lvel', 'value': 'info'}], 'unknown field `lvel`'),
+                                ([{'op': 'set', 'path': 'log.level', 'value': '${OURS_SECRET}'}], 'OURS_SECRET'), ([{}] * 101, 'at most 100')):
+            status, r = self.post('draft', source=source, steps=steps); self.assertEqual(status, 400, r); self.assertIn(expected, r['error'])
+        status, r = self.post('draft', source='log: [', steps=[{'op': 'set', 'path': 'log.level', 'value': 'info'}]); self.assertEqual(status, 400); self.assertRegex(r['error'], r'^1:\d+: ')
+        self.assertEqual(self.call('draft', {'revision': '0', 'source': source, 'steps': []})[0], 409)
+        self.assertEqual(self.call('generate', {'for': 'tls'}), (400, {'error': 'generate: expected reality'}))
+
+    def test_15_a_dns_query_is_explained_without_asking(self):
+        self.assertEqual(self.post('dns', name='a.example', type='A'), (400, {'error': 'there is no dns section'}))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as asked:
+            asked.bind(('127.0.0.1', 0)); asked.settimeout(.2); at = f'127.0.0.1:{asked.getsockname()[1]}'
+            source = config(self.proxy) + f"""
+dns:
+  listen: 127.0.0.1:{port()}
+  upstreams:
+    isp: {{udp: '{at}'}}
+    raw: {{udp: '{at}', skip_adblock: true}}
+  rules:
+    - match:
+        domain_suffix: refused.example
+      to: block
+    - match:
+        source_ip_cidr: 10.0.0.41
+      to: {{upstream: raw}}
+    - match:
+        inbound: dns
+        domain: here.example
+      to: {{upstream: isp, skip_adblock: true}}
+  final: {{upstream: isp}}
+adblock:
+  rules: ['||ads.example^']
+"""
+            status, r = self.post('apply', source=source); self.assertEqual(status, 200, r)
+            try:
+                for name, source, rule, upstream, blocked in (
+                        ('WWW.Refused.example.', '', 0, None, ('not_filtered', None)), ('a.example', '10.0.0.41', 1, 'raw', ('not_checked', 'skip_adblock')),
+                        ('here.example', '10.0.0.7', 2, 'isp', ('not_checked', 'skip_adblock')), ('x.ads.example', '10.0.0.7', None, 'isp', ('blocked', None))):
+                    status, r = self.post('dns', name=name, type='A', source=source); self.assertEqual(status, 200, r)
+                    self.assertEqual((r['name'], r['type'], r['rule'] and r['rule']['index'], r['upstream']), (name.lower().rstrip('.'), 'A', rule, upstream), r)
+                    if blocked[0] != 'not_filtered': self.assertEqual((r['adblock']['result'], r['adblock'].get('reason')), blocked, r)
+                    if rule == 0: self.assertEqual(r['rule']['action'], 'reject', r)
+                    self.assertEqual(len(r['trace']), 3 if rule is None else rule + 1)
+                self.assertEqual(self.post('dns', name='a.example', type='NOPE'), (400, {'error': 'unknown query type: NOPE'}))
+                with self.assertRaises(TimeoutError, msg='an upstream was asked'): asked.recv(512)
+            finally:
+                self.assertEqual(self.post('rollback')[0], 200)
+
+    def test_16_answers_are_compressed_for_who_asks(self):
+        import gzip
+        def config_of(headers):
+            client = http.client.HTTPConnection('127.0.0.1', self.admin, timeout=12)
+            client.request('GET', '/api/v1/config', headers={'Authorization': 'Bearer '+self.token, 'Accept-Encoding': 'identity', **headers} if headers is not None else {'Authorization': 'Bearer '+self.token})
+            response = client.getresponse(); body = response.read(); client.close()
+            return response.getheader('Content-Encoding'), response.getheader('Vary'), body
+        plain = config_of({}); packed = config_of({'Accept-Encoding': 'gzip, br'})
+        self.assertEqual((plain[:2], packed[:2]), ((None, 'Accept-Encoding'), ('gzip', 'Accept-Encoding')))
+        self.assertEqual(gzip.decompress(packed[2]), plain[2]); self.assertLess(len(packed[2]), len(plain[2]) / 2)
+        # http.client asks for `identity` itself; a request without the header at all is not compressed either.
+        with socket.create_connection(('127.0.0.1', self.admin)) as c:
+            c.sendall(f'GET /api/v1/config HTTP/1.1\r\nHost: 127.0.0.1:{self.admin}\r\nAuthorization: Bearer {self.token}\r\n\r\n'.encode())
+            raw = b''
+            while part := c.recv(65536): raw += part
+        self.assertEqual(raw.split(b'\r\n\r\n', 1)[1], plain[2])
+
+    def test_17_people_are_named_before_and_after(self):
+        users = lambda *names: ''.join(f"        - username: {n}\n          password: '{p}'\n" for n, p in names)
+        with_users = lambda *names: config(self.proxy).replace(f'      listen: 127.0.0.1:{self.proxy}\n', f'      listen: 127.0.0.1:{self.proxy}\n      users:\n{users(*names)}')
+        status, r = self.post('apply', source=with_users(('alice', 'a'), ('bob', 'b'))); self.assertEqual(status, 200, r)
+        def connect(name, password):
+            conn = socket.create_connection(('127.0.0.1', self.proxy), timeout=3)
+            conn.sendall(b'\x05\x01\x02'); self.assertEqual(conn.recv(2), b'\x05\x02')
+            conn.sendall(bytes([1, len(name)]) + name.encode() + bytes([len(password)]) + password.encode()); self.assertEqual(conn.recv(2), b'\x01\x00')
+            conn.sendall(b'\x05\x01\x00\x01\x7f\x00\x00\x01'+self.echo_port.to_bytes(2, 'big')); self.assertEqual(conn.recv(10)[1], 0)
+            conn.sendall(b'x'); self.assertEqual(conn.recv(1), b'x')
+            return conn
+        try:
+            with connect('alice', 'a') as a1, connect('alice', 'a') as a2, connect('bob', 'b') as b:
+                live = [c for c in self.call('connections')[1]['connections'] if not c['closed']]
+                self.assertEqual(sorted(c['user'] for c in live), ['alice', 'alice', 'bob'])
+                status, r = self.post('preview', source=with_users(('alice', 'new'), ('carol', 'c'))); self.assertEqual(status, 200, r)
+                person = lambda name, **more: {'tag': 'local', 'name': name, 'type': 'socks', **more}
+                self.assertEqual(r['people'], {'added': [person('carol')], 'removed': [person('bob')], 'cut': [person('alice', sessions=2), person('bob', sessions=1)]})
+                self.assertIsNone(r['admin'])
+                # A user without a name goes by the place, a peer without one by its key.
+                key = 'xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg='
+                more = with_users(('alice', 'a'), ('bob', 'b')).replace('inbounds:\n', f"inbounds:\n  extra:\n    vless:\n      listen: 127.0.0.1:{port()}\n      users:\n        - uuid: b831381d-6324-4d53-ad4f-8cda48b30811\n", 1) + f"""
+endpoints:
+  wg:
+    wireguard:
+      mode: userspace
+      private_key: yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=
+      address: 10.77.0.1/24
+      peers:
+        - public_key: {key}
+          allowed_ips: 10.77.0.3/32
+"""
+                status, r = self.post('preview', source=more); self.assertEqual(status, 200, r)
+                self.assertEqual(r['people'], {'added': [{'tag': 'extra', 'name': 'user1', 'type': 'vless'}, {'tag': 'wg', 'name': key, 'type': 'wireguard'}], 'removed': [], 'cut': []})
+                ids = [c['id'] for c in live if c['user'] == 'alice']
+                self.assertEqual(self.call('close', {'ids': [*ids, '999999']}), (200, {'closed': 2}))
+                self.assertEqual((a1.recv(1), a2.recv(1)), (b'', b'')); b.sendall(b'y'); self.assertEqual(b.recv(1), b'y')
+                self.assertEqual(self.call('close', {'ids': ids}), (200, {'closed': 0}))
+                self.assertEqual(self.call('close', {'ids': ['1'] * 4097}), (400, {'error': 'ids: at most 4096'}))
+                self.assertEqual(self.call('close', {'ids': ['x']})[0], 400)
+                self.assertEqual(self.post('close', id=ids[0]), (400, {'error': 'connection already closed'}))
+        finally:
+            self.assertEqual(self.post('rollback')[0], 200)
+
+    def test_18_a_sign_in_that_changes_is_shown_first(self):
+        base = config(self.proxy); secret = password_hash('secret')
+        admin = lambda listen, *names: base + f'\nadmin:\n  listen: {listen}\n' + ''.join(('  users:\n' if i == 0 else '') + f'    - username: {n}\n      password_hash: "{h}"\n' for i, (n, h) in enumerate(names))
+        here = f'127.0.0.1:{self.admin}'
+        self.assertIsNone(self.post('preview', source=admin('127.0.0.1:1'))[1]['admin'], '`--dashboard` keeps the address')
+        status, r = self.post('preview', source=admin('127.0.0.1:1', ('me', secret))); self.assertEqual(status, 200, r)
+        self.assertEqual(r['admin'], {'from': {'listen': here, 'users': []}, 'to': {'listen': here, 'users': [{'username': 'me', 'role': 'admin', 'renewed': False}]}})
+        self.assertNotIn(secret, json.dumps(r['admin'])); self.assertEqual(self.call()[1]['admin'], {'mode': 'token', 'listen': here})
+
+
+def password_hash(password):
+    return subprocess.run([BINARY, 'generate', 'password-hash'], input=password+'\n', capture_output=True, text=True, check=True).stdout.strip()
+
+
+class FromDirectory(Fixture):
+    """A configuration nothing is written back to."""
+    directory = True
+
+    def test_there_is_no_file_to_save_to(self):
+        nowhere = (400, {'error': 'nowhere to save: the configuration came from several files or stdin'})
+        self.assertFalse(self.call()[1]['can_save'])
+        for answer in (self.post('save'), self.post('reload'), self.call('disk')): self.assertEqual(answer, nowhere)
+        self.path.write_text('log: [')
+        self.process.send_signal(signal.SIGHUP)
+        for _ in range(50):
+            error = self.call()[1]['file_error']
+            if error: break
+            time.sleep(.05)
+        self.assertEqual((error['path'], error['line']), (str(self.path), 1), error)
+
+
+class Trial(Fixture):
+    """An apply that waits to be confirmed, on an address the configuration sets."""
+    flag = False
+
+    def sign_in(self, at, credentials):
+        import base64
+        client = http.client.HTTPConnection('127.0.0.1', at, timeout=12)
+        client.request('POST', '/api/v1/session', '{}', {'Authorization': 'Basic '+base64.b64encode(credentials.encode()).decode(), 'X-Ours-Page': '1'})
+        response = client.getresponse(); data = json.loads(response.read()); client.close()
+        self.assertEqual(response.status, 200, data)
+        return data['token']
+
+    def at(self, port, token, endpoint='status', payload=None):
+        client = http.client.HTTPConnection('127.0.0.1', port, timeout=12)
+        try:
+            client.request('GET' if payload is None else 'POST', '/api/v1/'+endpoint, None if payload is None else json.dumps(payload), {'Authorization': 'Bearer '+token})
+            response = client.getresponse()
+            return response.status, json.loads(response.read())
+        except OSError: return None, None
+        finally: client.close()
+
+    def test_an_apply_is_kept_when_confirmed_saved_or_followed(self):
+        first = self.state()['source']
+        for confirm in (9, 601, '60', 10.5): self.assertEqual(self.post('apply', source=first, confirm=confirm), (400, {'error': 'confirm: expected 10 to 600 seconds'}))
+        self.assertEqual(self.call('confirm', {}), (200, {'confirmed': False}))
+        for number, end in enumerate((lambda: self.assertEqual(self.call('confirm', {}), (200, {'confirmed': True})), lambda: self.assertEqual(self.post('save')[0], 200),
+                    lambda: self.assertEqual(self.post('apply', source=first)[0], 200), lambda: self.assertEqual(self.post('rollback')[0], 200))):
+            status, r = self.post('apply', source=first+f'# {number}\n', confirm=600); self.assertEqual(status, 200, r)
+            self.assertAlmostEqual(r['confirm']['until_ms'] / 1000, time.time() + 600, delta=10)
+            self.assertEqual(self.call()[1]['confirm'], r['confirm'])
+            end(); self.assertIsNone(self.call()[1]['confirm'], number)
+        self.assertEqual(self.post('apply', source=first)[0], 200); self.post('save')
+
+    def test_an_apply_nobody_confirms_gives_the_sign_in_back(self):
+        users = lambda listen, password: config(self.proxy) + f'\nadmin:\n  listen: 127.0.0.1:{listen}\n  users:\n    - username: me\n      password_hash: "{password}"\n'
+        old, new, moved = password_hash('old'), password_hash('new'), port()
+        first = self.state()['source']; before = users(self.admin, old)
+        status, r = self.post('apply', source=before); self.assertEqual(status, 200, r)
+        session = self.sign_in(self.admin, 'me:old')
+        status, state = self.at(self.admin, session); self.assertEqual((status, state['admin']['mode']), (200, 'users'))
+        status, r = self.at(self.admin, session, 'preview', {'revision': state['revision'], 'source': users(moved, new)}); self.assertEqual(status, 200, r)
+        self.assertEqual((r['admin']['to']['listen'], r['admin']['to']['users'][0]['renewed']), (f'127.0.0.1:{moved}', True), r['admin'])
+        status, r = self.at(self.admin, session, 'apply', {'revision': state['revision'], 'source': users(moved, new), 'confirm': 10}); self.assertEqual(status, 200, r)
+        for _ in range(40):
+            if self.at(moved, session)[0] == 401: break
+            time.sleep(.05)
+        self.assertEqual((self.at(moved, session)[0], self.at(self.admin, session)[0]), (401, None), 'the old address and password still work')
+        self.assertEqual(self.at(moved, self.sign_in(moved, 'me:new'))[0], 200)
+        for _ in range(300):
+            if self.at(self.admin, session)[0] == 200: break
+            time.sleep(.05)
+        else: self.fail('the previous version did not come back')
+        status, state = self.at(self.admin, session, 'config'); self.assertEqual(state['source'], before)
+        self.assertEqual(self.at(self.admin, session)[1]['confirm'], None); self.assertIsNone(self.at(moved, session)[0])
+        self.assertTrue([e for e in self.at(self.admin, session, 'events')[1] if (e['level'], e['message']) == ('WARN', 'the applied version was not confirmed: the previous one is back')])
+        # Without users the token of the run is taken again, the same as before.
+        status, r = self.at(self.admin, session, 'apply', {'revision': state['revision'], 'source': first}); self.assertEqual(status, 200, r)
+        for _ in range(40):
+            if self.call()[0] == 200: break
+            time.sleep(.05)
+        self.assertEqual(self.call()[0], 200)
 
 if __name__ == '__main__': unittest.main()
