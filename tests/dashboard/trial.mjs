@@ -38,6 +38,12 @@ await check('taken back, the change is in the draft','state.source.includes("lev
 await evaluate('await preview();ours.flush()');await press('on-trial');await press('apply');await until('!!state.confirm&&!!$("keep")&&!busy');
 await press('keep');await saysSo('Версия оставлена');
 await check('kept, it goes on running','!state.confirm&&state.source.includes("level: info")&&!state.saved');
+// In a wide window the message fits under the bar while nothing stands over it.
+const wide=width=>send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+await wide(1440);await delay(200);
+await evaluate('ours.store.notice.set({message:"what stands over the bar ".repeat(20)});ours.flush()');
+await check('a message keeps off the bar that a notice has moved','((t,b)=>t.bottom<=b.top||t.top>=b.bottom||[t.top,t.bottom,b.top,b.bottom].join())($("toast").getBoundingClientRect(),$("draft-bar").getBoundingClientRect())');
+await evaluate('clearNotice()');await wide(1280);
 const before=await fs.readFile(file,'utf8');
 await press('save');await saysSo('config.yaml.bak');
 await check('saved','state.saved');

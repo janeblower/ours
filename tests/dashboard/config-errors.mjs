@@ -44,6 +44,9 @@ await evaluate('await new Promise(done=>requestAnimationFrame(()=>requestAnimati
 await check('line numbers follow the editor scroll','(()=>{const g=$("source-view").querySelector(".lines");return !!g&&Math.abs(g.scrollTop-$("source").scrollTop)<2||{g:g?.scrollTop,t:$("source").scrollTop};})()');
 await capture('config-error-line');
 
+// A refusal without a position is told by the check that starts itself, too.
+await evaluate('setSource("")');await until('/empty|пуст/i.test($("check-note")?.textContent)');checks.push('an emptied draft is refused in words');
+
 // An object edited in the graph: the position is in the whole file, the link leads to it in the form.
 await evaluate('setSource(state.source);invalidate();clearPreview();configView(false);await syncDraft();for(let i=0;i<state.config.route.rules.length&&!($("object-source")?.value||"").includes("outbound: B");i++)selectObject(`route.rules[${i}]`);fill("object-source",$("object-source").value.replace("outbound: B","outbound: nosuch"));$("object-form").requestSubmit()');
 await until('!busy&&!refreshing');
