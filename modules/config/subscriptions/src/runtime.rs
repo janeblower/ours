@@ -18,7 +18,9 @@ use ours_tls_options::{OutboundTLSOptions, Tls};
 use tokio::sync::{Notify, mpsc};
 use tracing::{info, warn};
 
-use crate::config::{Hwid, Imported, Reads, Report, Servers, Source, Subscription, Subscriptions};
+use crate::config::{
+    Hwid, Imported, Reads, Report, Servers, Source, Subscription, Subscriptions, printable,
+};
 use crate::saved::{SavedSubscription, load_subscription, save_subscription};
 use crate::store::{Held, Status, Store, find};
 
@@ -149,7 +151,7 @@ pub fn parse(content: &[u8]) -> Result<Parsed, String> {
 
 /// The same, leaving out the servers of protocols `supported` does not have.
 pub fn read(content: &[u8], supported: &dyn Fn(&str) -> bool) -> Result<Parsed, String> {
-    let parsed = crate::parse(content, supported).map_err(|error| error.to_string())?;
+    let parsed = crate::parse(content, supported).map_err(|error| printable(&error.to_string()))?;
     let servers = parsed
         .servers
         .into_iter()
@@ -162,7 +164,7 @@ pub fn read(content: &[u8], supported: &dyn Fn(&str) -> bool) -> Result<Parsed, 
     let skipped = parsed
         .skipped
         .into_iter()
-        .map(|skipped| (skipped.label, skipped.reason))
+        .map(|skipped| (printable(&skipped.label), printable(&skipped.reason)))
         .collect();
     Ok((servers, parsed.groups, parsed.format.to_string(), skipped))
 }

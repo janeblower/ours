@@ -420,7 +420,9 @@ impl Names {
                 )),
             };
         }
-        let alternatives = expand_braces(pattern);
+        let mut alternatives = expand_braces(pattern);
+        // The names of servers have lost the marks a pattern copied from one may still have.
+        alternatives.extend(expand_braces(&ours_config::plain_name(pattern)));
         let selected: Vec<String> = self
             .order
             .iter()

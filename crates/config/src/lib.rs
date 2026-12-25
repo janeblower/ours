@@ -226,6 +226,27 @@ pub fn address(node: &Node, what: &str) -> Result<(String, Option<u16>)> {
     }
 }
 
+/// The marks that change the order letters are shown in: with them one name passes for another.
+fn is_mark(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// A name a provider gave, without its marks.
+pub fn plain_name(name: &str) -> String {
+    name.replace(is_mark, "").trim().to_string()
+}
+
+/// `<subscription>/<server>` written down when the server was still named with its marks, as it
+/// is named now.
+pub fn server_name(name: &str) -> String {
+    match name.split_once('/') {
+        Some((subscription, server)) if server.contains(is_mark) => {
+            format!("{subscription}/{}", plain_name(server))
+        }
+        _ => name.to_string(),
+    }
+}
+
 /// Go's `os.ExpandEnv`: `$NAME` and `${NAME}`, unset ones empty.
 pub fn expand_env(text: &str) -> String {
     let mut out = String::new();

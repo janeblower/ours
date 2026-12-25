@@ -107,7 +107,8 @@ lacks the capability needed by that listener.
 results. A difference between configurations is not an error: the exit code is 0.
 
 `--fetch` goes to the network: `remote` through the subscription's `via`, `file` is read from
-disk. Names are printed as the provider served them, before `rename` and the filters. If at least
+disk. Names are printed before `rename` and the filters, without the characters that would reorder
+the text or drive a terminal. If at least
 one subscription fails to download, the exit code is 1.
 
 ## `explain`
