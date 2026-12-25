@@ -47,6 +47,14 @@ def with_users(proxy):
     return test_admin.config(proxy) + '\nadmin:\n  users:\n' + users
 
 
+class Units(unittest.TestCase):
+    def test_units(self):
+        for lang in ('ru', 'en'):
+            with self.subTest(lang=lang):
+                result = subprocess.run(['node', HERE / 'units.mjs', lang], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout)
+
+
 class Browser(unittest.TestCase):
     def setUp(self):
         chromium = os.environ.get('CHROMIUM_BINARY') or next(
