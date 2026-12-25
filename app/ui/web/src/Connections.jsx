@@ -87,7 +87,7 @@ export function setConnFilter(text) { pending = null; setFilter(text); flush(); 
 export function setConnMode(mode) { pending = null; setMode(mode); flush(); nav.moved(); }
 nav.place('connections', {
   read: () => ({ params: { q: connFilter(), ...linked()?.about, state: connMode() === 'all' ? '' : connMode() } }),
-  write: p => { pending = null; setFilter(p.params.get('q') || ''); setMode(MODES.some(([k]) => k === p.params.get('state')) ? p.params.get('state') : 'all'); link(Object.fromEntries(ABOUT.map(k => [k, p.params.get(k)]))); flush(); },
+  write: p => { pending = null; setFilter(p.params.get('q') || ''); setMode(MODES.some(([k]) => k === p.params.get('state')) ? p.params.get('state') : 'all'); link(Object.fromEntries(ABOUT.map(k => [k, p.params.get(k)]))); flush(); reveal(); flush(); },
 });
 
 // What the filter menu hides, by `group:value`, and the groups where only some values are left.
