@@ -379,7 +379,10 @@ fn punycode(label: &str, out: &mut String) {
 /// The name rules are matched with: `text` itself, or the host of a URL; an address stays one.
 pub fn host(text: &str) -> Option<String> {
     let text = text.trim();
-    let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
+    let rest = match text.split_once("://") {
+        Some((scheme, rest)) if !scheme.contains(['/', '?', '#']) => rest,
+        _ => text,
+    };
     let rest = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
     let address = |text: &str| text.trim_matches(['[', ']']).parse::<IpAddr>().ok();
@@ -970,6 +973,7 @@ mod tests {
             (" Ads.Example. ", Some("ads.example")),
             ("https://u:p@ads.example:8443/x?y#z", Some("ads.example")),
             ("ads.example/x", Some("ads.example")),
+            ("ads.example/?to=https://ok.example/", Some("ads.example")),
             ("пример.рф", Some("xn--e1afmkfd.xn--p1ai")),
             ("http://Bücher.example/", Some("xn--bcher-kva.example")),
             ("例え.テスト", Some("xn--r8jz45g.xn--zckzah")),
