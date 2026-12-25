@@ -373,6 +373,28 @@ fn punycode(label: &str, out: &mut String) {
     }
 }
 
+/// The name rules are matched with: `text` itself, or the host of a URL; an address stays one.
+pub fn host(text: &str) -> Option<String> {
+    let text = text.trim();
+    let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
+    let rest = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    let address = |text: &str| text.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+    let rest = match rest.rsplit_once(':') {
+        Some((host, port))
+            if address(rest).is_none() && port.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            host
+        }
+        _ => rest,
+    };
+    if let Some(address) = address(rest) {
+        return Some(address.to_string());
+    }
+    let name = ascii(rest.trim_end_matches('.'));
+    is_domain(&name).then_some(name)
+}
+
 /// What is wrong with `text` as a rule of the section, and whether it is none at all, such as
 /// a comment.
 pub fn examine(text: &str) -> (Option<Warning>, bool) {
@@ -936,6 +958,27 @@ mod tests {
             ("||a.example^\n||b.example^", "syntax -"),
         ] {
             assert_eq!(problem(line), want, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_taken_from_what_people_paste() {
+        for (text, want) in [
+            (" Ads.Example. ", Some("ads.example")),
+            ("https://u:p@ads.example:8443/x?y#z", Some("ads.example")),
+            ("ads.example/x", Some("ads.example")),
+            ("пример.рф", Some("xn--e1afmkfd.xn--p1ai")),
+            ("http://Bücher.example/", Some("xn--bcher-kva.example")),
+            ("例え.テスト", Some("xn--r8jz45g.xn--zckzah")),
+            ("192.0.2.1:80", Some("192.0.2.1")),
+            ("2001:DB8::1", Some("2001:db8::1")),
+            ("http://[2001:db8::1]:80/", Some("2001:db8::1")),
+            ("", None),
+            ("http://", None),
+            ("two words", None),
+            ("a..example", None),
+        ] {
+            assert_eq!(host(text).as_deref(), want, "{text:?}");
         }
     }
 

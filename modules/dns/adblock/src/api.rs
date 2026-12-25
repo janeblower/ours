@@ -2,7 +2,7 @@
 //! controls that change no configuration — pause, stop, update lists, check a name.
 
 use ours_api::lock;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
@@ -11,10 +11,12 @@ use ours_json::{Member, Node, Value};
 
 use crate::engine::{Engine, Verdict};
 use crate::querylog::{Entry, Reason};
-use crate::rules;
+use crate::rules::{self, Rewrite};
 use crate::runtime::{Shared, now};
 use crate::stats::Outcome;
 use crate::syntax::{BlockResponse, Source};
+use ours_api::{Metadata, Network};
+use ours_dns_types::options::DNSRCode;
 
 pub struct Endpoints(pub Arc<Shared>);
 
@@ -107,6 +109,25 @@ fn shown(url: &str) -> String {
     let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
     let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
     format!("{scheme}://{host}{path}{query}")
+}
+
+/// What `$dnsrewrite` rules answer: a code alone, or their records.
+fn rewritten(rewrites: &[Rewrite]) -> String {
+    let answer = |rewrite: &Rewrite| match rewrite {
+        Rewrite::Rcode(code) => {
+            let name = DNSRCode((*code).into()).name();
+            name.map_or_else(|| code.to_string(), str::to_string)
+        }
+        Rewrite::Address(address) => address.to_string(),
+        Rewrite::Cname(name) => name.to_string(),
+    };
+    let code = rewrites
+        .iter()
+        .find(|rewrite| matches!(rewrite, Rewrite::Rcode(_)));
+    match code {
+        Some(code) => answer(code),
+        None => rewrites.iter().map(answer).collect::<Vec<_>>().join(", "),
+    }
 }
 
 fn source(source: &Source) -> Value {
@@ -427,26 +448,47 @@ impl Endpoints {
         ])
     }
 
-    /// What the filter says of a name, as a client at `client` would be told.
+    /// What the filter says of a name when it works, as `client`, an address or the name of a
+    /// configured client, would be told.
     fn check(&self, body: &Value) -> Result<Value, String> {
         let engine = self.0.engine().ok_or("adblock is not configured")?;
-        let domain = field_text(body, "domain")
-            .ok_or("missing string: domain")?
-            .trim()
-            .trim_end_matches('.')
-            .to_ascii_lowercase();
+        let asked = field_text(body, "domain").ok_or("missing string: domain")?;
+        let domain = rules::host(asked).ok_or_else(|| format!("not a domain: {asked}"))?;
         let qtype = field_text(body, "qtype")
             .and_then(crate::rules::type_code)
             .unwrap_or(ours_dns_types::message::TYPE_A);
-        let address: Option<IpAddr> =
-            field_text(body, "client").and_then(|client| client.parse().ok());
-        let profile_name = field_text(body, "profile");
-        let profile = profile_name.and_then(|name| engine.profile_named(name));
-        let (result, hit) = match engine.verdict(&domain, qtype, address, profile) {
-            Verdict::Pass => ("answered", None),
-            Verdict::Allow(hit) => ("allowed", Some(hit)),
-            Verdict::Block(hit) => ("blocked", Some(hit)),
-            Verdict::Rewrite(hit, _) => ("rewritten", Some(hit)),
+        let client = field_text(body, "client");
+        let address: Option<IpAddr> = client
+            .and_then(|client| client.parse().ok())
+            .map(|address: IpAddr| address.to_canonical());
+        let profile = match (field_text(body, "profile"), address) {
+            (Some(name), _) => engine.profile_named(name),
+            (None, Some(address)) => {
+                let source = SocketAddr::new(address, 0);
+                let destination = ours_api::Destination::Socket(source);
+                engine.profile(Some(&Metadata::new(
+                    "".into(),
+                    "adblock",
+                    Network::Udp,
+                    source,
+                    destination,
+                )))
+            }
+            (None, None) => client.and_then(|name| engine.profile_named(name)),
+        };
+        let mut target = None;
+        let (result, hit) = if profile.is_some_and(|profile| !profile.enabled) {
+            ("not_checked", None)
+        } else {
+            match engine.verdict(&domain, qtype, address, profile) {
+                Verdict::Pass => ("answered", None),
+                Verdict::Allow(hit) => ("allowed", Some(hit)),
+                Verdict::Block(hit) => ("blocked", Some(hit)),
+                Verdict::Rewrite(hit, rewrites) => {
+                    target = Some(rewritten(&rewrites));
+                    ("rewritten", Some(hit))
+                }
+            }
         };
         let list = hit
             .as_ref()
@@ -457,6 +499,16 @@ impl Endpoints {
             ("result", text(result)),
             ("rule", hit.map_or(Value::Null, |hit| text(hit.text))),
             ("list", list.unwrap_or(Value::Null)),
+            ("target", target.map_or(Value::Null, text)),
+            (
+                "reason",
+                reason((result == "not_checked").then_some(Reason::Client)),
+            ),
+            (
+                "who",
+                profile.map_or(Value::Null, |profile| text(&profile.name)),
+            ),
+            ("active", Value::Bool(self.active(&engine))),
         ]))
     }
 

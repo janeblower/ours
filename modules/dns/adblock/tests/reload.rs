@@ -773,6 +773,115 @@ async fn the_log_numbers_queries_and_says_why_one_was_not_checked() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_answers_for_what_is_pasted_and_for_a_client() {
+    let test = Test::start(
+        "  clients:\n    tv:\n      match: {source: 192.168.1.10}\n      enabled: false\n    kid:\n      match: {source: 192.168.1.20}\n      lists: []\n  allow_lists:\n    more:\n      url: http://127.0.0.1:1/x\n      enabled: false\n",
+        false,
+    )
+    .await;
+    let check = |body: &str| {
+        let checked = test.post("check", body).unwrap();
+        row(
+            &checked,
+            &[
+                "domain", "result", "rule", "list", "reason", "who", "active",
+            ],
+        )
+    };
+    let blocked = "x.ads.example blocked ||ads.example^ rules - - true";
+    assert_eq!(
+        check(r#"{"domain": "https://X.ads.example:8443/a?b"}"#),
+        blocked
+    );
+    assert_eq!(
+        check(r#"{"domain": "x.ads.example", "client": "—"}"#),
+        blocked,
+        "an unknown client is anyone"
+    );
+    assert_eq!(
+        check(r#"{"domain": "пример.рф"}"#),
+        "xn--e1afmkfd.xn--p1ai answered - - - - true"
+    );
+    for client in ["tv", "192.168.1.10"] {
+        assert_eq!(
+            check(&format!(
+                r#"{{"domain": "ads.example", "client": "{client}"}}"#
+            )),
+            "ads.example not_checked - - client tv true"
+        );
+    }
+    for client in ["kid", "192.168.1.20"] {
+        assert_eq!(
+            check(&format!(
+                r#"{{"domain": "listed.example", "client": "{client}"}}"#
+            )),
+            "listed.example answered - - - kid true"
+        );
+    }
+    test.post("pause", r#"{"minutes": 10}"#).unwrap();
+    assert_eq!(
+        check(r#"{"domain": "x.ads.example"}"#),
+        "x.ads.example blocked ||ads.example^ rules - - false",
+        "a pause changes no verdict"
+    );
+    assert_eq!(
+        test.post("check", r#"{"domain": "two words"}"#)
+            .unwrap_err(),
+        "not a domain: two words"
+    );
+    let summary = test.get("summary");
+    assert_eq!(
+        row(&summary, &["loaded", "total"]),
+        "1 1",
+        "a list that is off does not count"
+    );
+    assert_eq!(
+        integer(get(&summary, "paused_until")),
+        integer(get(&test.get("status"), "paused_until"))
+    );
+    test.instance.close(&test.runtime).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_tells_what_a_rewrite_answers_and_a_rule_is_judged_without_being_added() {
+    let list = std::env::temp_dir().join(format!("ours-adblock-rewrite-{}", std::process::id()));
+    std::fs::write(
+        &list,
+        "||r.example^$dnsrewrite=192.0.2.7\n||r.example^$dnsrewrite=192.0.2.8\n||gone.example^$dnsrewrite=NXDOMAIN\n",
+    )
+    .unwrap();
+    let test = Test::with_list("", false, list.clone()).await;
+    for (domain, want) in [
+        ("r.example", "rewritten 192.0.2.7, 192.0.2.8"),
+        ("gone.example", "rewritten NXDOMAIN"),
+        ("ads.example", "blocked -"),
+    ] {
+        let checked = test
+            .post("check", &format!(r#"{{"domain": "{domain}"}}"#))
+            .unwrap();
+        assert_eq!(row(&checked, &["result", "target"]), want, "{domain}");
+    }
+    for (rule, want) in [
+        ("||new.example^", "- - false"),
+        ("||new.example^$popup", "modifier $popup false"),
+        ("! note", "- - true"),
+    ] {
+        let judged = test
+            .post("rule", &format!(r#"{{"text": "{rule}"}}"#))
+            .unwrap();
+        assert_eq!(
+            row(&judged, &["problem", "what", "comment"]),
+            want,
+            "{rule}"
+        );
+    }
+    let checked = test.post("check", r#"{"domain": "new.example"}"#).unwrap();
+    assert_eq!(row(&checked, &["result"]), "answered");
+    test.instance.close(&test.runtime).await;
+    let _ = std::fs::remove_file(&list);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clearing_leaves_no_query_on_disk() {
     let data = std::env::temp_dir().join(format!("ours-adblock-clear-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
