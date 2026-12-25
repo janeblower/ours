@@ -180,9 +180,9 @@ function AddForm(props) {
     run(e.submitter, async () => {
       try { if (!await put([await form.make(v, read(), from)].flat(), () => adding.v === props.a)) return; }
       catch (x) {
+        // The form is gone: closed by hand, or the draft was changed and only its check failed.
+        if (adding.v !== props.a) { if (known()) return; throw x; }
         x.shown = true;
-        // The form is gone when the draft was changed and only its check failed: the check says so itself.
-        if (adding.v !== props.a) return;
         if (/listens on port|address already in use/.test(x.raw || x.detail || '') && 'port' in v) setErrors({ port: x.detail || x.message });
         else {
           // A place in the text is worth a link only when the draft had the mistake before this form, and it is the place in the draft.

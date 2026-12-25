@@ -350,7 +350,7 @@ export async function preview() {
   previewed.set(null);
   let result;
   try { result = await api('preview', { source }); }
-  catch (e) { previewView.set({ error: e }); e.shown = true; throw e; }
+  catch (e) { previewView.set({ error: e }); e.shown ||= view.v === 'config'; throw e; }
   showPreview({ config: decode(result.config), graph: result.graph, objects: result.objects });
   previewed.set({ source, revision });
   previewView.set({ result });

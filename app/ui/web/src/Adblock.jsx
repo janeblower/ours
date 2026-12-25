@@ -373,7 +373,12 @@ function AddList(props) {
         const done = T`Список «${tag}» добавлен`, tail = await change([{ op: 'set', path, value: 'url: ' + quote(from) }], done);
         if (tail !== null) { await api('adblock/update', { name: tag, kind: props.kind }); await load(['status']); toast(done + T(' и скачивается') + tail, { action: saveAction() }); }
         props.onClose();
-      } catch (err) { if (err.shown) props.onClose(); else bad('url', err.message); }
+      } catch (err) {
+        if (clean() && !err.shown) return bad('url', err.message);
+        // The list is in the draft already: only its check or its applying failed.
+        props.onClose();
+        throw err;
+      }
     }, { focus: '#ab-add-' + props.kind });
   };
   return (
