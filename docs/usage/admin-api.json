@@ -155,9 +155,37 @@
         "responses": { "200": { "description": "Done", "content": { "application/json": { "schema": { "type": "object" } } } }, "400": { "$ref": "#/components/responses/Error" } }
       }
     },
+    "/adblock/update": {
+      "post": {
+        "summary": "Downloads or reads the lists of the adblock section now, in the background: one by `name`, those of one `kind`, or all. It carries no revision. A list on its way already is not asked for again",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "name": { "type": "string" }, "kind": { "enum": ["block", "allow"] } } } } } },
+        "responses": { "200": { "description": "Started", "content": { "application/json": { "schema": { "type": "object", "required": ["started"], "properties": { "started": { "type": "integer", "description": "How many lists this request set going" } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/check": {
+      "post": {
+        "summary": "What the adblock rules decide for a name, for anyone or for a client, whether or not queries are filtered now",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["domain"], "properties": { "domain": { "type": "string", "description": "A name, also in its own script, or a URL" }, "client": { "type": "string", "description": "An address, or a name in `adblock.clients`" }, "profile": { "type": "string", "description": "A name in `adblock.clients`, whatever the address" }, "qtype": { "type": "string", "description": "`A` by default" } } } } } },
+        "responses": { "200": { "description": "The verdict", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdblockCheck" } } } }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/rule": {
+      "post": {
+        "summary": "Judges one line as a rule of `adblock.rules` without adding it",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "The judgement", "content": { "application/json": { "schema": { "type": "object", "required": ["problem", "what", "comment"], "properties": { "problem": { "enum": ["syntax", "modifier", "value", "regex", null], "description": "As in the warnings of AdblockList; null: the line has none" }, "what": { "type": ["string", "null"] }, "comment": { "type": "boolean", "description": "The line is no rule at all: empty or a comment" } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/adblock/clear_stats": {
+      "post": {
+        "summary": "Forgets the adblock statistics and the query log, in memory and on disk. 400 when a file could not be removed or written",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Cleared", "content": { "application/json": { "schema": { "type": "object", "required": ["cleared"], "properties": { "cleared": { "const": true } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
     "/{module}/{path}": {
       "get": {
-        "summary": "What a module serves; the modules that serve something are `modules` of /status",
+        "summary": "What a module serves; the modules that serve something are `modules` of /status. /adblock/summary answers AdblockSummary; /adblock/status the same fields and `lists`, each an AdblockList; /adblock/log an AdblockLog, filtered by `search`, `result` and `client`, `limit` entries of 5000 at most",
         "parameters": [{ "$ref": "#/components/parameters/Module" }, { "$ref": "#/components/parameters/Path" }],
         "responses": { "200": { "description": "The module's answer", "content": { "application/json": { "schema": {} } } }, "400": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
       },
@@ -188,6 +216,61 @@
       "Draft": { "description": "The edited draft text; nothing is applied", "content": { "application/json": { "schema": { "type": "object", "required": ["source"], "properties": { "source": { "type": "string" } } } } } }
     },
     "schemas": {
+      "AdblockSummary": {
+        "type": "object",
+        "required": ["enabled", "active", "no_dns", "stopped", "paused_until", "loaded", "total"],
+        "properties": {
+          "enabled": { "type": "boolean", "description": "By the configuration" },
+          "active": { "type": "boolean", "description": "Queries are filtered now, by the lists loaded so far" },
+          "no_dns": { "type": "boolean", "description": "The configuration has no `dns`: there is nothing to filter" },
+          "stopped": { "type": "boolean" },
+          "paused_until": { "type": ["integer", "null"], "description": "Unix time in seconds" },
+          "loaded": { "type": "integer", "description": "Lists that are on and have a version to filter with" },
+          "total": { "type": "integer", "description": "Lists that are on, block and allow lists" }
+        }
+      },
+      "AdblockList": {
+        "type": "object",
+        "required": ["name", "kind", "enabled", "source", "loaded", "rules", "skipped", "bytes", "updated", "error", "updating", "next_try", "warnings"],
+        "properties": {
+          "name": { "type": "string" },
+          "kind": { "enum": ["block", "allow", "rules"], "description": "`rules`: the rules of the section itself" },
+          "enabled": { "type": "boolean" },
+          "source": { "description": "`path`, or `url`, `update` and `via`, the address without a name, a password and the query; for `rules` the rules" },
+          "loaded": { "type": "boolean" },
+          "rules": { "type": "integer" },
+          "skipped": { "type": "integer" },
+          "bytes": { "type": "integer" },
+          "updated": { "type": ["integer", "null"], "description": "Unix time in seconds of the version that filters; an error keeps it" },
+          "error": { "type": ["string", "null"] },
+          "updating": { "type": "boolean" },
+          "next_try": { "type": ["integer", "null"], "description": "After an error, Unix time in seconds of the next try" },
+          "warnings": { "type": "array", "items": { "type": "object", "required": ["line", "problem", "what", "text"], "properties": { "line": { "type": "integer" }, "problem": { "enum": ["syntax", "modifier", "value", "regex"] }, "what": { "type": ["string", "null"], "description": "The modifier it is about, such as `$popup`; null for an unknown one of a list from `path`" }, "text": { "type": "string", "description": "Empty for a list from `path`: a file is not quoted" } } } }
+        }
+      },
+      "AdblockLog": {
+        "type": "object",
+        "required": ["entries", "matched", "clients"],
+        "properties": {
+          "entries": { "type": "array", "description": "Newest first", "items": { "type": "object", "required": ["id", "time", "client", "who", "name", "qtype", "result", "rule", "list", "target", "upstream", "micros", "cached", "reason"], "properties": { "id": { "type": "integer", "description": "Grows with every query" }, "time": { "type": "integer", "description": "Unix time in milliseconds" }, "result": { "enum": ["answered", "blocked", "blocked_cname", "allowed", "rewritten", "not_checked", "failed"] }, "reason": { "enum": ["off", "stopped", "paused", "client", "skip_adblock", null], "description": "Why the query was not checked, the first that holds in this order" } } } },
+          "matched": { "type": "integer", "description": "How many entries pass the filters, beyond `limit` too" },
+          "clients": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "AdblockCheck": {
+        "type": "object",
+        "required": ["domain", "result", "rule", "list", "target", "reason", "who", "active"],
+        "properties": {
+          "domain": { "type": "string", "description": "The name that was checked, as DNS asks for it" },
+          "result": { "enum": ["answered", "blocked", "allowed", "rewritten", "not_checked"] },
+          "rule": { "type": ["string", "null"] },
+          "list": { "type": ["string", "null"] },
+          "target": { "type": ["string", "null"], "description": "What a rewrite answers" },
+          "reason": { "enum": ["client", null], "description": "`client`: filtering is off for the client `who`" },
+          "who": { "type": ["string", "null"], "description": "The configured client" },
+          "active": { "type": "boolean", "description": "As in AdblockSummary: false changes no verdict, but queries are not filtered now" }
+        }
+      },
       "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" } } },
       "Status": {
         "type": "object",

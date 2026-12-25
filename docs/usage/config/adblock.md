@@ -87,12 +87,21 @@ The format is detected by itself, line by line:
 Comments (`!`, `#`) and cosmetic rules of browser lists (`##`, `#@#`, …) are skipped silently. A
 rule with a modifier that is not in the list below is skipped whole with a warning: the name of the
 list, the line number, the reason (visible in the dashboard and in the log at the `debug` level).
+The lines of a list from `path` are not quoted: its warnings give only the line number and the kind
+of the problem.
 
 A downloaded list is compiled in the background and replaces the previous one when ready; until
 then the previous version filters. A compiled list is kept in memory by source and content: two
 lists with one URL are compiled once, turning `enabled` off and on again recompiles nothing, and a
 list unchanged on update is not compiled again. With `stats.path` compiled lists are kept on disk
 (`lists/`): after a restart the process does not download them again until their update time comes.
+
+A list that failed to download keeps filtering with the version it has and is tried again in 5
+minutes. Without a version yet (the first start, or a start without `stats.path`) it is tried again
+in 10, 30 and then every 60 seconds; until it loads its names are not blocked, and the state is
+"loaded 1 of 2 lists". Messages in the log name a list by its name, not its address, and the
+dashboard shows the address without the user name, the password and the query, which may hold a
+token.
 
 ## False matches
 
@@ -129,6 +138,9 @@ rules.
 | `$dnsrewrite=…` | Answer by ourselves: `1.2.3.4`, `::1`, `example.net` (CNAME), `NXDOMAIN`, `REFUSED`, `NOERROR;A;1.2.3.4`. The exception `@@…$dnsrewrite` removes the rewrite |
 | `$badfilter` | Disables the rule with the same text in all lists |
 
+A name may be written in its own script: `||пример.рф^` is the same rule as
+`||xn--e1afmkfd.xn--p1ai^`.
+
 The order of decision, as in AdGuard Home: an `$important` exception, an `$important` block, an
 exception, `$dnsrewrite`, a block. Of several matching rules of one kind, the log shows the most
 specific one.
@@ -164,7 +176,9 @@ dns:
     upstream: remote
 ```
 
-Such queries appear in the log as "not checked" and are counted in the statistics. Without the
+Such queries appear in the log as "not checked" and are counted in the statistics. The log also
+says why a query was not checked: filtering is off in the config, stopped, paused, off for the
+client, or skipped by `skip_adblock`; of several reasons, the first in this order. Without the
 `adblock` module in the build the field is an error.
 
 ## Order of processing a query
@@ -187,6 +201,11 @@ unblocking a domain from the log are edits of the config draft (`adblock.enabled
 `adblock.rules`) by the same path as in the Config section: check, apply, save to the file. More in
 [Dashboard](../dashboard.md#adblock).
 
+Without a `dns` section there are no queries to filter, and the state says so. "Check a domain"
+takes a name, a URL or a name in its own script, for anyone or for a client (its address or its name
+in `clients`), and answers what the rules decide even while filtering is paused or stopped. A list
+that is being updated is not downloaded a second time by another "Update".
+
 ## Statistics and log
 
 Statistics: total queries, blocked, allowed by an allow list, average response time, the share of
@@ -195,4 +214,5 @@ blocks), hits per list, queries and time per upstream. The tops are counted per 
 a thousand names per day (rare ones are evicted first). Statistics are written to disk
 (`stats.path/stats.json`) no more often than every 10 minutes and on stop; the log file
 (`log.file`) is appended to in the same portions and starts over at 8 MiB, with the previous one
-kept with the suffix `.1`.
+kept with the suffix `.1`. Clearing the statistics also clears the query log: in memory, in the log
+file and in the previous one.
