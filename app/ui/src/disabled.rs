@@ -48,4 +48,7 @@ impl State {
     ) -> bool {
         match request {}
     }
+    pub fn save_history(&self) {
+        match *self {}
+    }
 }

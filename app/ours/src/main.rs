@@ -627,6 +627,9 @@ fn run_instance(args: &Args, options: &Config, loaded: &Loaded) -> Result<(), St
                         },
                     }
                 }
+                if let Some(state) = &dashboard {
+                    state.save_history();
+                }
                 Ok::<(), String>(())
             })
             .await

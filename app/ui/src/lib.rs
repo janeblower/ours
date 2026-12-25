@@ -16,7 +16,11 @@ mod api;
 #[cfg(feature = "api")]
 mod auth;
 #[cfg(feature = "api")]
+mod history;
+#[cfg(feature = "api")]
 mod http;
+#[cfg(feature = "api")]
+mod people;
 #[cfg(feature = "api")]
 mod positions;
 #[cfg(feature = "api")]

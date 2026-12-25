@@ -1,6 +1,7 @@
 //! Admin API, version 1 under `/api/v1/`. Requests execute in the signal loop, so a change of
 //! the configuration and a reload from a signal never interleave; what waits on the network
 //! (a group's probe) answers from a task of its own.
+use crate::history::History;
 use crate::positions::Positions;
 use crate::{Event, Host, Running};
 use ours_api::Network;
@@ -73,18 +74,18 @@ fn clock(instance: &Instance) -> ours_clock::Clock {
     clippy::disallowed_methods,
     reason = "compared with times the modules take from the host"
 )]
-fn host_now() -> std::time::SystemTime {
+pub(crate) fn host_now() -> std::time::SystemTime {
     std::time::SystemTime::now()
 }
 
 /// Milliseconds since the Unix epoch, as the browser's `Date` takes them.
-fn unix_ms(time: std::time::SystemTime) -> u64 {
+pub(crate) fn unix_ms(time: std::time::SystemTime) -> u64 {
     time.duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
 }
 /// A name a client sent, with what would hide or reorder it on the page escaped: control
 /// characters and bidi overrides, which can show one destination as another.
-fn visible(name: &str) -> String {
+pub(crate) fn visible(name: &str) -> String {
     name.chars()
         .map(|c| {
             let bidi = matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
@@ -95,19 +96,19 @@ fn visible(name: &str) -> String {
         })
         .collect()
 }
-fn text(s: impl ToString) -> Value {
+pub(crate) fn text(s: impl ToString) -> Value {
     Value::String(s.to_string())
 }
-fn number(n: u64) -> Value {
+pub(crate) fn number(n: u64) -> Value {
     Value::Number(n.into())
 }
-fn array(values: impl IntoIterator<Item = Value>) -> Value {
+pub(crate) fn array(values: impl IntoIterator<Item = Value>) -> Value {
     Value::Array(values.into_iter().map(Node::new).collect())
 }
-fn obj<const N: usize>(pairs: [(&str, Value); N]) -> Value {
+pub(crate) fn obj<const N: usize>(pairs: [(&str, Value); N]) -> Value {
     Value::Object(pairs.into_iter().map(|(k, v)| Member::new(k, v)).collect())
 }
-fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     let Value::Object(members) = v else {
         return None;
     };
@@ -138,6 +139,7 @@ pub struct State {
     /// The one file `save` writes and what it held when last read or written.
     disk: Option<(std::path::PathBuf, Vec<u8>)>,
     positions: Positions,
+    history: History,
 }
 impl State {
     /// `disk` is the file `save` may write back, when `running` came from exactly one file.
@@ -155,14 +157,22 @@ impl State {
             previous: None,
             disk: disk.map(|path| (path, running.source.as_bytes().to_vec())),
             positions,
+            history: History::start(Arc::clone(&monitor), &running.options),
             monitor,
         })
+    }
+    /// Writes the traffic history down, as a run that ends must.
+    pub fn save_history(&self) {
+        self.history.save();
     }
     /// The next revision runs, from `running` unless its text is the last one's.
     fn switched(&mut self, running: Option<&Running>) {
         self.revision += 1;
         self.positions
             .switched(self.revision, running, &self.monitor);
+        if let Some(running) = running {
+            self.history.configure(&running.options);
+        }
     }
     /// `running` was read again from its file, replacing `previous`.
     pub fn reloaded(&mut self, previous: Running, running: &Running) {
@@ -352,6 +362,10 @@ impl State {
                 "groups" => Ok(groups(&running.options, instance)),
                 "outbounds" => Ok(outbounds(&running.options, instance)),
                 "events" => Ok(array(host.events().iter().map(|event| self.event(event)))),
+                "traffic" => {
+                    let query = request.path.split_once('?').map_or("", |(_, query)| query);
+                    self.history.answer(query)
+                }
                 "subscriptions" => Ok(host.subscriptions()),
                 "clients" => Ok(host
                     .clients("list", &Value::Null, &running.options, &running.source)?
