@@ -306,6 +306,10 @@ class Dashboard(Fixture):
         self.assertEqual(self.post('apply', source='{broken')[0], 400)
         bad = self.base.replace('group: choice', 'group: missing')
         status, r = self.post('preview', source=bad); self.assertEqual(status, 400, r); self.assertIn('no group `missing`', r['error'] if 'error' in r else json.dumps(r))
+        # What only applying used to refuse is told with its place as well.
+        line = self.base.split('level: debug')[0].count('\n') + 1
+        for endpoint in ('preview', 'apply'):
+            status, r = self.post(endpoint, source=self.base.replace('level: debug', 'level: infoo')); self.assertEqual(status, 400, r); self.assertTrue(r['error'].startswith(f'{line}:') and 'log.level: unknown level `infoo`' in r['error'], r)
         self.assertEqual(self.post('preview', source='{"outbounds": [{"type": "direct", "tag": "A"}]}')[0], 400, 'sing-box JSON is not a configuration')
         self.assertEqual(self.state()['revision'], old['revision'])
         self.assertEqual(self.call('apply', {'revision': '0', 'source': '{}'}), (409, {'error': 'conflict: running configuration changed; refresh before applying'}))

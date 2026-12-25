@@ -139,8 +139,10 @@ pub fn level(options: &LogOptions) -> Result<LevelFilter, String> {
     }
 }
 
-/// Whether the log file could be opened, without creating it: its directory is there.
-pub fn check_output(options: &LogOptions) -> Result<(), String> {
+/// Whether a log can be written as `options` say, without creating its file: its directory is
+/// there.
+pub fn check(options: &LogOptions) -> Result<(), String> {
+    level(options)?;
     json_format(options)?;
     match options.output.as_str() {
         _ if options.disabled => Ok(()),

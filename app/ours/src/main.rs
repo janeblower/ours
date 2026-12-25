@@ -451,9 +451,7 @@ fn run() -> Result<(), String> {
                 }
                 auto_nft::check(&options)?;
                 let log = options.sections.get("log").cloned().unwrap_or_default();
-                log::level(&log)
-                    .and_then(|_| log::check_output(&log))
-                    .map_err(|error| loaded.placed(error))?;
+                log::check(&log).map_err(|error| loaded.placed(error))?;
                 let layout = layout(&args, &options)?;
                 for warning in layout.warnings() {
                     eprintln!("WARN {warning}");
@@ -1082,9 +1080,20 @@ impl ui::Host for Admin<'_> {
         log::events()
     }
     fn load(&self, source: &str) -> Result<Config, String> {
-        subscriptions::load(source)
-            .map(|loaded| loaded.config)
-            .map_err(|error| error.located(source.as_bytes()))
+        let loaded =
+            subscriptions::load(source).map_err(|error| error.located(source.as_bytes()))?;
+        let options = loaded.config;
+        // What applying it would refuse besides what the instance is built from.
+        log::check(&options.sections.get("log").cloned().unwrap_or_default())
+            .and_then(|()| auto_nft::check(&options))
+            .and_then(|()| layout(self.args, &options).map(drop))
+            .map_err(
+                |error| match ours_native_config::place(source, &loaded.origins, &error) {
+                    Some(placed) => placed.located(source.as_bytes()),
+                    None => error,
+                },
+            )?;
+        Ok(options)
     }
     fn subscriptions(&self) -> ours_json::Value {
         subscriptions::status()
