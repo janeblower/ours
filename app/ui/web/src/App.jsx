@@ -256,6 +256,8 @@ addEventListener('keydown', e => {
 
 export function App() {
   createEffect(() => view.get(), (v, was) => { if (was) landed(); });
+  // The sign-in and the card of a new address go by themselves when a trial ends.
+  createEffect(() => !auth.get() && !elsewhere.get(), (here, was) => { if (here && was === false) landed(); });
   onSettled(() => { addEventListener('popstate', landed); return () => removeEventListener('popstate', landed); });
   return (
     <>
