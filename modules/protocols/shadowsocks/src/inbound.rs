@@ -488,11 +488,12 @@ fn push<T: ReplySender + 'static>(
     datagram: &[u8],
     out: impl FnOnce() -> T,
 ) -> io::Result<()> {
-    let psk = if shared.multi {
+    let (psk, user) = if shared.multi {
         // The identity header names which user the packet belongs to.
-        Cow::Owned(identify(shared, datagram)?)
+        let (psk, user) = identify(shared, datagram)?;
+        (Cow::Owned(psk), user)
     } else {
-        Cow::Borrowed(shared.method.client_psk())
+        (Cow::Borrowed(shared.method.client_psk()), None)
     };
     // A packet that does not open, or repeats an id, is dropped as sing-box drops it.
     let opened = if shared.multi {
@@ -525,6 +526,7 @@ fn push<T: ReplySender + 'static>(
             opened.destination,
         );
         metadata.learn().protocol = Some("shadowsocks");
+        metadata.learn().user = user;
         shared
             .dispatcher
             .route_packet(flow, metadata, shared.udp_timeout);
@@ -532,8 +534,8 @@ fn push<T: ReplySender + 'static>(
     Ok(())
 }
 
-/// The user a multi-user datagram belongs to, by the hash its identity header hides.
-fn identify(shared: &Shared, datagram: &[u8]) -> io::Result<Vec<u8>> {
+/// The key and the name of the user a multi-user datagram belongs to, by the hash its identity header hides.
+fn identify(shared: &Shared, datagram: &[u8]) -> io::Result<(Vec<u8>, Option<Arc<str>>)> {
     let users = shared.users.load();
     if shared.method.method_2022().is_none() {
         return Err(io::Error::new(
@@ -565,7 +567,10 @@ fn identify(shared: &Shared, datagram: &[u8]) -> io::Result<Vec<u8>> {
     users
         .iter()
         .find(|user| user.identity.is(&hash))
-        .map(|user| user.identity.psk.clone())
+        .map(|user| {
+            let name = user.named.then(|| Arc::clone(&user.label));
+            (user.identity.psk.clone(), name)
+        })
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid request: unknown user"))
 }
 
@@ -663,6 +668,32 @@ mod tests {
         })
         .await
         .expect("exchange on injected stream");
+    }
+
+    #[tokio::test]
+    async fn a_datagram_s_flow_is_its_user_s() {
+        let options = parsed(
+            r#"{"inbounds": [{"type": "shadowsocks", "method": "2022-blake3-aes-128-gcm",
+                "password": "AAAAAAAAAAAAAAAAAAAAAA==",
+                "users": [{"name": "alice", "password": "AQEBAQEBAQEBAQEBAQEBAQ=="}]}]}"#,
+        );
+        let services = ours_api::Services::new();
+        let blocks = ours_api::config::Blocks::new();
+        let mut served = ours_testkit::serve(build("ss", &options, &blocks, &services).unwrap());
+        let client = served
+            .send_packets("192.0.2.1:1234".parse().unwrap())
+            .unwrap();
+        let keys = "AAAAAAAAAAAAAAAAAAAAAA==:AQEBAQEBAQEBAQEBAQEBAQ==";
+        let method = Method::parse(&options.method, keys).unwrap();
+        let to = Destination::Domain("example.test".into(), 443);
+        let sealed =
+            crate::udp::seal_client(&method, method.client_psk(), 7, 1, &to, b"hello").unwrap();
+        client.send(
+            &sealed,
+            Destination::Socket("192.0.2.2:8388".parse().unwrap()),
+        );
+        let (_, metadata, _) = served.routed_packet().await;
+        assert_eq!(metadata.user(), Some("alice"));
     }
 
     #[test]

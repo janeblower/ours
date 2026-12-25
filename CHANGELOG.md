@@ -21,6 +21,7 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ### Fixed
 
+- `auth_user` matches the UDP flows of the users of a `shadowsocks` inbound.
 - Dashboard: long addresses and domains no longer push the tables of the Adblock pages out of
   their cards, and the blocks of the Adblock pages have space between them again.
 
