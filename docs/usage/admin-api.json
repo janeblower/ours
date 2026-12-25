@@ -401,7 +401,7 @@
           "admin": { "type": "object", "required": ["mode", "listen"], "properties": { "mode": { "enum": ["users", "token"], "description": "What signs in" }, "listen": { "type": "string", "description": "Where the API is served: `--dashboard` goes before `admin.listen`" } } },
           "confirm": { "oneOf": [{ "$ref": "#/components/schemas/Confirm" }, { "type": "null" }], "description": "Set while a configuration applied with `confirm` waits for it" },
           "file_error": { "type": ["object", "null"], "required": ["path", "line", "column", "message"], "properties": { "path": { "type": "string" }, "line": { "type": ["integer", "null"] }, "column": { "type": ["integer", "null"] }, "message": { "type": "string" } }, "description": "Why the configuration file was not taken when it was last read again (`--watch`, SIGHUP, /reload); null once it is, or after a save" },
-          "adblock": { "type": ["object", "null"], "description": "`GET /adblock/summary`; null without the module's section" },
+          "adblock": { "oneOf": [{ "$ref": "#/components/schemas/AdblockSummary" }, { "type": "null" }], "description": "`GET /adblock/summary`; null without the module's section" },
           "summary": { "type": "object", "required": ["total_live", "shown", "omitted", "up", "down", "errors"], "properties": { "total_live": { "type": "integer" }, "shown": { "type": "integer" }, "omitted": { "type": "integer" }, "up": { "type": "integer" }, "down": { "type": "integer" }, "errors": { "type": "integer" } } },
           "groups": { "type": "array", "items": { "$ref": "#/components/schemas/Group" } },
           "outbounds": { "type": "array", "items": { "type": "object" }, "description": "As /outbounds answers" }

@@ -182,7 +182,7 @@ class Dashboard(Fixture):
             if 'enum' in part: self.assertIn(value, part['enum'], where)
         json_answers = lambda ops: 'application/json' in ops['get']['responses']['200'].get('content', {})
         resources = [path[1:] for path, ops in schema['paths'].items() if 'get' in ops and '{' not in path and json_answers(ops)]
-        self.assertEqual(sorted(resources), sorted(['status', 'config', 'connections', 'groups', 'outbounds', 'events', 'subscriptions', 'clients', 'disk']))
+        self.assertEqual(sorted(resources), sorted(['status', 'config', 'connections', 'groups', 'outbounds', 'events', 'subscriptions', 'clients', 'disk', 'traffic']))
         with self.socks():
             for resource in resources:
                 status, data = self.call(resource); self.assertEqual(status, 200, (resource, data))
@@ -482,9 +482,10 @@ class Dashboard(Fixture):
         self.assertEqual(status, 200, r); self.assertTrue(r['source'].startswith(source.rstrip()), r['source'])
         status, r = self.post('apply', source=r['source']); self.assertEqual(status, 200, r)
         self.assertIn('adblock', self.state()['modules'])
-        status, s = self.call('adblock/status'); self.assertEqual(status, 200, s); self.assertEqual((s['rules'], s['active']), (1, True))
+        status, s = self.call('adblock/status'); self.assertEqual(status, 200, s); self.assertEqual((s['rules'], s['active'], s['no_dns']), (1, False, True))
         status, c = self.post('adblock/check', domain='x.ads.example'); self.assertEqual((c['result'], c['rule'], c['list']), ('blocked', '||ads.example^', 'rules'), c)
-        status, s = self.post('adblock/pause', minutes=5); self.assertEqual((status, s['active']), (200, False), s)
+        self.assertEqual(self.state()['adblock'], {key: s[key] for key in ('enabled', 'active', 'no_dns', 'stopped', 'paused_until', 'loaded', 'total')})
+        status, s = self.post('adblock/pause', minutes=5); self.assertEqual((status, self.state()['adblock']['paused_until']), (200, s['paused_until']), s); self.assertTrue(s['paused_until'])
         status, r = self.post('draft', source=self.state()['source'], op='set', path='adblock.enabled', value='false')
         self.assertIn('rules:\n    - \'||ads.example^\'\n  enabled: false', r['source'])
         self.assertEqual(self.call('adblock/missing')[0], 404)
@@ -510,6 +511,7 @@ class Dashboard(Fixture):
             status, r = self.post('draft', source=source, steps=steps); self.assertEqual(status, 400, r); self.assertIn(expected, r['error'])
         status, r = self.post('draft', source='log: [', steps=[{'op': 'set', 'path': 'log.level', 'value': 'info'}]); self.assertEqual(status, 400); self.assertRegex(r['error'], r'^1:\d+: ')
         self.assertEqual(self.call('draft', {'revision': '0', 'source': source, 'steps': []})[0], 409)
+        status, r = self.call('generate', {'for': 'reality'}); self.assertEqual((status, sorted(r)), (200, ['private_key', 'public_key', 'short_id', 'uuid']), r)
         self.assertEqual(self.call('generate', {'for': 'tls'}), (400, {'error': 'generate: expected reality'}))
 
     def test_15_a_dns_query_is_explained_without_asking(self):
