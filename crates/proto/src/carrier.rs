@@ -205,29 +205,24 @@ impl Front {
         );
         let mut prefix = crate::fallback::proxy_header(target.xver, peer.source, peer.local);
         prefix.extend_from_slice(&first);
-        let metadata = self.metadata(Network::Tcp, peer.source, target.destination.clone(), None);
+        let metadata = self.metadata(Network::Tcp, peer.source, target.destination.clone());
         dispatcher.route_stream(stream(prefix), metadata);
     }
 
-    /// The metadata of a connection or flow, with the user's name when it has one.
+    /// The metadata of a connection or flow.
     pub fn metadata(
         &self,
         network: Network,
         source: SocketAddr,
         destination: Destination,
-        user: Option<&Arc<str>>,
     ) -> Metadata {
-        let mut metadata = Metadata::new(
+        Metadata::new(
             Arc::clone(&self.tag),
             self.kind,
             network,
             source,
             destination,
-        );
-        if let Some(user) = user {
-            metadata.learn().user = Some(Arc::clone(user));
-        }
-        metadata
+        )
     }
 }
 

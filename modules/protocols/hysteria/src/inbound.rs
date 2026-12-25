@@ -10,12 +10,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::options::HysteriaInboundOptions;
+use ours_api::access::InboundAccess;
 use ours_api::component::{ComponentId, ComponentKind};
 use ours_api::shard::Handover;
 use ours_api::{
-    BoxFuture, Destination, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity,
+    Access, BoxFuture, Destination, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity,
 };
-use ours_quic::server::{Listen, Server};
+use ours_quic::server::{Listen, Server, hold};
 use ours_quic::udp::{self, Sessions};
 use ours_quic::{Connection, RecvStream, SendStream};
 use ours_quinn_ext::BiStream;
@@ -26,10 +27,17 @@ use crate::{HANDSHAKE_TIMEOUT, PROTOCOL_TIMEOUT};
 
 const TYPE: &str = "hysteria";
 
-/// Names by password; a user without a name is not shown.
-type Users = ours_proto::users::Users<Vec<u8>, Arc<str>>;
+/// A user without a name is not shown.
+#[derive(Clone)]
+struct User {
+    name: Arc<str>,
+    access: Access,
+}
 
-fn users_of(options: &HysteriaInboundOptions) -> HashMap<Vec<u8>, Arc<str>> {
+/// Users by password.
+type Users = ours_proto::users::Users<Vec<u8>, User>;
+
+fn users_of(options: &HysteriaInboundOptions, access: &InboundAccess) -> HashMap<Vec<u8>, User> {
     let password = |user: &crate::options::HysteriaUser| {
         if user.auth_string.is_empty() {
             user.auth.0.clone().unwrap_or_default()
@@ -40,13 +48,20 @@ fn users_of(options: &HysteriaInboundOptions) -> HashMap<Vec<u8>, Arc<str>> {
     options
         .users
         .iter()
-        .map(|user| (password(user), Arc::from(user.name.as_str())))
+        .map(|user| {
+            let known = User {
+                name: Arc::from(user.name.as_str()),
+                access: access.of(user),
+            };
+            (password(user), known)
+        })
         .collect()
 }
 
 struct Settings {
     tag: Arc<str>,
     users: Users,
+    access: InboundAccess,
     send_bps: u64,
     receive_bps: u64,
     udp_timeout: Duration,
@@ -88,6 +103,7 @@ pub fn build(
         &ours_quic::window_budget(services),
     )?)?;
     let udp_timeout = listen.udp_timeout;
+    let access = InboundAccess::new(tag, services);
     Ok(Arc::new(HysteriaInbound {
         server: Server::new(
             ComponentId::new(ComponentKind::Inbound, tag),
@@ -98,7 +114,8 @@ pub fn build(
         ),
         settings: Arc::new(Settings {
             tag: tag.into(),
-            users: Users::new(users_of(options)),
+            users: Users::new(users_of(options, &access)),
+            access,
             send_bps,
             receive_bps,
             udp_timeout,
@@ -153,10 +170,12 @@ impl Inbound for HysteriaInbound {
     }
 
     /// Users change without touching the socket: connections greeted after the reload are
-    /// checked against the new list.
+    /// checked against the new list, and those of a user no longer on it are closed.
     fn hot_changed(&self, blocks: &ours_api::config::Blocks) {
         if let Ok(options) = blocks.protocol::<HysteriaInboundOptions>() {
-            self.settings.users.replace(users_of(options));
+            self.settings
+                .users
+                .replace(users_of(options, &self.settings.access));
         }
     }
 
@@ -200,12 +219,13 @@ impl Session {
                 ));
             }
         };
-        if !user.is_empty() {
+        if !user.name.is_empty() {
             debug!(
-                "inbound/{TYPE}[{}]: [{user}] authenticated connection from {}",
-                self.settings.tag, self.source
+                "inbound/{TYPE}[{}]: [{}] authenticated connection from {}",
+                self.settings.tag, user.name, self.source
             );
         }
+        hold(&self.connection, &user.access);
         let session = Arc::new(self);
         ours_api::task::spawn_isolated(Arc::clone(&session).datagrams());
         loop {
@@ -214,7 +234,7 @@ impl Session {
                 .accept_bi()
                 .await
                 .map_err(io::Error::other)?;
-            let (session, user) = (Arc::clone(&session), Arc::clone(&user));
+            let (session, user) = (Arc::clone(&session), user.clone());
             ours_api::task::spawn_isolated(async move {
                 if let Err(error) = session.stream(send, receive, &user).await {
                     error!(
@@ -228,7 +248,7 @@ impl Session {
 
     /// Reads the client's hello and answers it: the user and the stream the hellos went on, or
     /// none for a password nobody has.
-    async fn greet(&self) -> io::Result<Option<(Arc<str>, SendStream)>> {
+    async fn greet(&self) -> io::Result<Option<(User, SendStream)>> {
         let (mut send, mut receive) = self
             .connection
             .accept_bi()
@@ -266,7 +286,7 @@ impl Session {
         Ok(Some((user, send)))
     }
 
-    fn metadata(&self, user: &Arc<str>, network: Network, destination: Destination) -> Metadata {
+    fn metadata(&self, user: &User, network: Network, destination: Destination) -> Metadata {
         let mut metadata = Metadata::new(
             Arc::clone(&self.settings.tag),
             TYPE,
@@ -274,9 +294,8 @@ impl Session {
             self.source,
             destination,
         );
-        if !user.is_empty() {
-            metadata.learn().user = Some(Arc::clone(user));
-        }
+        let name = (!user.name.is_empty()).then(|| Arc::clone(&user.name));
+        metadata.set_user(name, user.access.clone());
         metadata
     }
 
@@ -284,7 +303,7 @@ impl Session {
         &self,
         mut send: SendStream,
         mut receive: RecvStream,
-        user: &Arc<str>,
+        user: &User,
     ) -> io::Result<()> {
         let (udp, destination) =
             tokio::time::timeout(PROTOCOL_TIMEOUT, protocol::read_request(&mut receive))
@@ -297,7 +316,7 @@ impl Session {
             send.write_all(&protocol::response(true, 0, "")).await?;
             info!(
                 "inbound/{TYPE}[{tag}]: {}inbound connection to {destination}",
-                ours_quic::user_label(user)
+                ours_quic::user_label(&user.name)
             );
             self.dispatcher.route_stream(
                 ours_quic::stream(BiStream::new(send, receive, Vec::new())),
@@ -319,7 +338,7 @@ impl Session {
         );
         info!(
             "inbound/{TYPE}[{tag}]: {}inbound packet connection to {destination}",
-            ours_quic::user_label(user)
+            ours_quic::user_label(&user.name)
         );
         self.dispatcher.route_packet(
             Box::new(flow),

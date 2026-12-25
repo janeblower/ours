@@ -15,14 +15,15 @@ use subtle::ConstantTimeEq;
 
 use crate::options::{ShadowTLSHandshakeOptions, ShadowTLSInboundOptions, WildcardSNI};
 use hmac::Mac;
+use ours_api::access::InboundAccess;
 use ours_api::component::{ComponentId, ComponentKind};
 use ours_api::dial::Dialer;
 use ours_api::session::unmap;
 use ours_api::shard::Handover;
 use ours_api::stream::Prefixed;
 use ours_api::{
-    BoxFuture, Context, Destination, DialTable, Dispatch, Inbound, Metadata, Network, ShardInfo,
-    SocketIdentity, Stream,
+    Access, BoxFuture, Context, Destination, DialTable, Dispatch, Inbound, Metadata, Network,
+    ShardInfo, SocketIdentity, Stream,
 };
 use ours_atomic64::AtomicU64;
 use ours_config as config;
@@ -69,12 +70,19 @@ fn destination_of(options: &ShadowTLSHandshakeOptions) -> Option<Destination> {
     Some(server.destination())
 }
 
+#[derive(Clone)]
+struct User {
+    name: Arc<str>,
+    password: String,
+    access: Access,
+}
+
 struct Settings {
     tag: Arc<str>,
     version: i64,
     password: String,
-    /// Names and passwords, in the order a hello is checked against them.
-    users: Vec<(Arc<str>, String)>,
+    /// In the order a hello is checked against them.
+    users: Vec<User>,
     strict_mode: bool,
     wildcard: WildcardSNI,
     detour: String,
@@ -179,6 +187,7 @@ pub fn build(
         version => return Err(format!("unknown protocol version: {version}")),
     }
     let address = listen.address()?;
+    let access = InboundAccess::new(tag, services);
     Ok(Arc::new(ShadowTlsInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         listen: SocketAddr::new(address, listen.listen_port),
@@ -191,7 +200,11 @@ pub fn build(
             users: options
                 .users
                 .iter()
-                .map(|user| (Arc::from(user.name.as_str()), user.password.clone()))
+                .map(|user| User {
+                    name: Arc::from(user.name.as_str()),
+                    password: user.password.clone(),
+                    access: access.of(user),
+                })
                 .collect(),
             strict_mode: options.strict_mode,
             wildcard: options.wildcard_sni,
@@ -301,12 +314,16 @@ async fn accept(
 
 fn route(
     conn: Io,
-    user: Option<Arc<str>>,
+    user: Option<User>,
     source: SocketAddr,
     settings: &Settings,
     dispatcher: &Arc<dyn Dispatch>,
 ) -> io::Result<()> {
-    match &user {
+    let name = user
+        .as_ref()
+        .map(|user| Arc::clone(&user.name))
+        .filter(|name| !name.is_empty());
+    match &name {
         Some(user) => info!(
             "inbound/{TYPE}[{}]: [{user}] inbound connection from {source}",
             settings.tag
@@ -317,6 +334,11 @@ fn route(
         ),
     }
     if !settings.detour.is_empty() {
+        // The detour's inbound knows only its own users.
+        let conn = match &user {
+            Some(user) => user.access.stream(conn),
+            None => conn,
+        };
         return dispatcher.inject(&settings.detour, Stream::Boxed(conn), source);
     }
     // Without a detour the connection names no destination: a route to a `direct` outbound
@@ -329,7 +351,9 @@ fn route(
         source,
         destination,
     );
-    metadata.learn().user = user;
+    if let Some(user) = user {
+        metadata.set_user(name, user.access);
+    }
     dispatcher.route_stream(Stream::Boxed(conn), metadata);
     Ok(())
 }
@@ -464,7 +488,7 @@ fn prefixed(conn: Io, read: Vec<u8>) -> Io {
     }
 }
 
-type Served = io::Result<Option<(Io, Option<Arc<str>>)>>;
+type Served = io::Result<Option<(Io, Option<User>)>>;
 
 /// Version 1: the handshake is over, in each direction, with the record after the first
 /// ChangeCipherSpec, which is TLS 1.2's Finished.
@@ -641,7 +665,7 @@ async fn v3(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
     let passwords: Vec<String> = settings
         .users
         .iter()
-        .map(|(_, password)| password.clone())
+        .map(|user| user.password.clone())
         .collect();
     let user = match verify_client_hello(&hello, &passwords) {
         Ok(index) => &settings.users[index],
@@ -657,7 +681,7 @@ async fn v3(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
             return hand_over(client, &hello, server, from_client, settings).await;
         }
     };
-    let password = &user.1;
+    let password = &user.password;
 
     let mut server = listen::handshake(dial(target, named, source, settings)).await?;
     server
@@ -740,10 +764,7 @@ async fn v3(mut client: Io, source: SocketAddr, settings: &Settings, targets: &T
         hmac_verify,
         None,
     );
-    Ok(Some((
-        Box::new(conn),
-        Some(Arc::clone(&user.0)).filter(|name| !name.is_empty()),
-    )))
+    Ok(Some((Box::new(conn), Some(user.clone()))))
 }
 
 /// Hides the handshake server's application data record from the client's TLS and signs it.

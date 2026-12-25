@@ -47,6 +47,7 @@ pub fn build(
         tag,
         &options.users,
         options.listen.socket_options(services)?,
+        services,
     );
     ours_proto::http::build_mixed(
         tag,

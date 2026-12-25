@@ -11,13 +11,15 @@ use std::time::Duration;
 use subtle::ConstantTimeEq;
 
 use crate::socks::options::SocksInboundOptions;
+use ours_api::access::InboundAccess;
 use ours_api::component::{ComponentId, ComponentKind};
 use ours_api::dispatch::UDP_TIMEOUT;
 use ours_api::session::unmap;
 use ours_api::shard::Handover;
 use ours_api::stream::{ReadForm, Side, Splice, WriteForm};
 use ours_api::{
-    BoxFuture, Dispatch, Inbound, Metadata, Network, PacketConn, ShardInfo, SocketIdentity, Stream,
+    Access, BoxFuture, Dispatch, Inbound, Metadata, Network, PacketConn, ShardInfo, SocketIdentity,
+    Stream,
 };
 use ours_codec::types::User;
 use ours_net_sys::SocketOptions;
@@ -38,16 +40,19 @@ const MAX_HANDSHAKE: usize = 1024;
 
 /// Users by name with the passwords each accepts: sing-box's `auth.Authenticator`, where a name
 /// written twice accepts either password. A list with no users asks for no credentials.
-type Users = crate::users::Users<String, Vec<String>>;
-type Passwords = HashMap<String, Vec<String>>;
+type Users = crate::users::Users<String, Vec<Password>>;
+type Passwords = HashMap<String, Vec<Password>>;
 
-fn passwords_of(users: &[User]) -> Passwords {
+/// A password and the access it gives.
+type Password = (String, Access);
+
+fn passwords_of(users: &[User], access: &InboundAccess) -> Passwords {
     let mut passwords: Passwords = HashMap::new();
     for user in users {
         passwords
             .entry(user.username.clone())
             .or_default()
-            .push(user.password.clone());
+            .push((user.password.clone(), access.of(user)));
     }
     passwords
 }
@@ -58,12 +63,13 @@ fn required(users: &Passwords) -> bool {
     !users.is_empty()
 }
 
-fn verify(users: &Passwords, username: &str, password: &str) -> bool {
-    users.get(username).is_some_and(|passwords| {
-        passwords
-            .iter()
-            .any(|known| bool::from(known.as_bytes().ct_eq(password.as_bytes())))
-    })
+/// The access of the user, if the password is one of the user's.
+fn verify(users: &Passwords, username: &str, password: &str) -> Option<Access> {
+    let (_, access) = users
+        .get(username)?
+        .iter()
+        .find(|(known, _)| bool::from(known.as_bytes().ct_eq(password.as_bytes())))?;
+    Some(access.clone())
 }
 
 pub struct SocksInbound {
@@ -73,6 +79,7 @@ pub struct SocksInbound {
     socket: SocketOptions,
     identity: Option<SocketIdentity>,
     users: Users,
+    access: InboundAccess,
     udp_timeout: Duration,
     detour: String,
     tasks: Tasks,
@@ -90,13 +97,15 @@ pub fn build(
     // sing-box listens on `::` when no address is given.
     let address = listen.address()?;
     let udp_timeout = listen.udp_timeout();
+    let access = InboundAccess::new(tag, services);
     Ok(Arc::new(SocksInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),
         listen: SocketAddr::new(address, listen.listen_port),
         socket: listen.socket_options(services)?,
         identity: listen.socket_identity(),
-        users: Users::new(passwords_of(&options.users)),
+        users: Users::new(passwords_of(&options.users, &access)),
+        access,
         udp_timeout: udp_timeout.map_or(UDP_TIMEOUT, Duration::from_nanos),
         detour: listen.detour.clone(),
         tasks: Tasks::default(),
@@ -168,13 +177,14 @@ impl Inbound for SocksInbound {
     }
 
     /// Users change without touching the socket: connections opened after the reload check the
-    /// new list, the ones running stay as they were authorised.
+    /// new list, and those of a user no longer on it are closed.
     fn hot_changed(&self, blocks: &ours_api::config::Blocks) {
         if let Ok(options) = blocks.protocol::<SocksInboundOptions>() {
             if required(&self.users.load()) && options.users.is_empty() {
                 self.warn_if_open(false);
             }
-            self.users.replace(passwords_of(&options.users));
+            self.users
+                .replace(passwords_of(&options.users, &self.access));
         }
     }
 
@@ -214,21 +224,29 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
 pub struct Accepted {
     tag: Arc<str>,
     users: Users,
+    access: InboundAccess,
     options: SocketOptions,
 }
 
 impl Accepted {
-    pub fn new(tag: &str, users: &[User], options: SocketOptions) -> Accepted {
+    pub fn new(
+        tag: &str,
+        users: &[User],
+        options: SocketOptions,
+        services: &ours_api::Services,
+    ) -> Accepted {
+        let access = InboundAccess::new(tag, services);
         Accepted {
             tag: tag.into(),
-            users: Users::new(passwords_of(users)),
+            users: Users::new(passwords_of(users, &access)),
+            access,
             options,
         }
     }
 
     /// Connections opened after this authenticate against `users`.
     pub fn set_users(&self, users: &[User]) {
-        self.users.replace(passwords_of(users));
+        self.users.replace(passwords_of(users, &self.access));
     }
 
     /// Serves SOCKS on `stream`, of which the accepting inbound already read `read`.
@@ -374,7 +392,8 @@ async fn serve4(mut reader: Reader, source: SocketAddr, shared: &Shared) -> io::
         )));
     }
     let users = shared.users.load();
-    if required(&users) && !verify(&users, &request.username, "") {
+    let access = verify(&users, &request.username, "");
+    if required(&users) && access.is_none() {
         let _ = reader
             .stream
             .write_all(&socks4::write_response(&socks4::Response::rejected()))
@@ -397,8 +416,8 @@ async fn serve4(mut reader: Reader, source: SocketAddr, shared: &Shared) -> io::
         request.destination,
     );
     // Without users the name is whatever the client sent: no user to route or count by.
-    if required(&users) {
-        metadata.learn().user = Some(Arc::from(request.username.as_str()));
+    if let Some(access) = access {
+        metadata.set_user(Some(Arc::from(request.username.as_str())), access);
     }
     let stream = SocksStream::server(reader, socks4::VERSION);
     route_connection(stream, metadata, shared).await
@@ -427,8 +446,8 @@ async fn serve5(mut reader: Reader, source: SocketAddr, shared: &Shared) -> io::
         .await?;
     let user = if method == socks5::AUTH_USERNAME_PASSWORD {
         let auth = reader.message(socks5::read_auth).await?;
-        let accepted = verify(&users, &auth.username, &auth.password);
-        let status = if accepted {
+        let access = verify(&users, &auth.username, &auth.password);
+        let status = if access.is_some() {
             socks5::AUTH_STATUS_SUCCESS
         } else {
             socks5::AUTH_STATUS_FAILURE
@@ -437,19 +456,19 @@ async fn serve5(mut reader: Reader, source: SocketAddr, shared: &Shared) -> io::
             .stream
             .write_all(&socks5::write_auth_status(status))
             .await?;
-        if !accepted {
+        let Some(access) = access else {
             // sing-box logs the password too; ours keeps it out of the log.
             return Err(invalid(format!(
                 "socks5: authentication failed, username={}",
                 auth.username
             )));
-        }
-        Some(auth.username)
+        };
+        Some((auth.username, access))
     } else {
         None
     };
     let request = reader.message(socks5::read_request).await?;
-    let label = label(user.as_ref());
+    let label = label(user.as_ref().map(|(name, _)| name));
     match request.command {
         socks5::COMMAND_CONNECT => {
             info!(
@@ -463,8 +482,8 @@ async fn serve5(mut reader: Reader, source: SocketAddr, shared: &Shared) -> io::
                 source,
                 request.destination,
             );
-            if let Some(user) = &user {
-                metadata.learn().user = Some(Arc::from(user.as_str()));
+            if let Some((user, access)) = user {
+                metadata.set_user(Some(Arc::from(user)), access);
             }
             let stream = SocksStream::server(reader, socks5::VERSION);
             route_connection(stream, metadata, shared).await
@@ -496,7 +515,7 @@ async fn associate(
     mut reader: Reader,
     source: SocketAddr,
     shared: &Shared,
-    user: Option<String>,
+    user: Option<(String, Access)>,
 ) -> io::Result<()> {
     // The socket takes the family of the client's address, as sing-box's listener does.
     // A listener in a namespace answers there: the client reaches nothing else.
@@ -557,8 +576,8 @@ async fn associate(
         source,
         first.1.clone(),
     );
-    if let Some(user) = &user {
-        metadata.learn().user = Some(Arc::from(user.as_str()));
+    if let Some((user, access)) = user {
+        metadata.set_user(Some(Arc::from(user)), access);
     }
     let mut queued = std::collections::VecDeque::new();
     queued.push_back(first);

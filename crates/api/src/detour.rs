@@ -44,12 +44,17 @@ impl Detour {
 
 impl Dispatch for Detour {
     fn route_stream(&self, stream: Stream, metadata: Metadata) {
+        let stream = held(stream, &metadata);
         if let Err(error) = self.inner.inject(&self.tag, stream, metadata.source) {
             self.refuse(&metadata, &error);
         }
     }
 
     fn route_packet(&self, conn: Box<dyn PacketConn>, metadata: Metadata, _idle: Duration) {
+        let conn = match &metadata.learned().access {
+            Some(access) => access.packets(conn),
+            None => conn,
+        };
         if let Err(error) = self.inner.inject_packet(&self.tag, conn, metadata.source) {
             self.refuse(&metadata, &error);
         }
@@ -59,21 +64,18 @@ impl Dispatch for Detour {
     /// detour as a stream too: one end of a pipe goes there, the inbound writes to the other.
     fn connect(&self, metadata: Metadata) -> BoxFuture<'static, Result<Connected, Refused>> {
         let (near, far) = tokio::io::duplex(PIPE);
-        let result =
-            match self
-                .inner
-                .inject(&self.tag, Stream::Boxed(Box::new(far)), metadata.source)
-            {
-                Ok(()) => Ok(Connected {
-                    stream: Stream::Boxed(Box::new(near)),
-                    metadata,
-                    tracked: Guard::new(Arc::new(Untracked), 0),
-                }),
-                Err(error) => {
-                    self.refuse(&metadata, &error);
-                    Err(Refused::Failed)
-                }
-            };
+        let far = held(Stream::Boxed(Box::new(far)), &metadata);
+        let result = match self.inner.inject(&self.tag, far, metadata.source) {
+            Ok(()) => Ok(Connected {
+                stream: Stream::Boxed(Box::new(near)),
+                metadata,
+                tracked: Guard::new(Arc::new(Untracked), 0),
+            }),
+            Err(error) => {
+                self.refuse(&metadata, &error);
+                Err(Refused::Failed)
+            }
+        };
         Box::pin(async move { result })
     }
 
@@ -88,6 +90,15 @@ impl Dispatch for Detour {
         source: SocketAddr,
     ) -> io::Result<()> {
         self.inner.inject_packet(tag, conn, source)
+    }
+}
+
+/// The detour's inbound knows only its own users: the stream itself ends with the access of the
+/// user who opened it here.
+fn held(stream: Stream, metadata: &Metadata) -> Stream {
+    match &metadata.learned().access {
+        Some(access) => Stream::Boxed(access.stream(stream)),
+        None => stream,
     }
 }
 
@@ -179,6 +190,22 @@ mod tests {
             0,
             "a detoured stream was routed as well"
         );
+    }
+
+    #[tokio::test]
+    async fn a_stream_in_the_detour_ends_with_its_user_s_access() {
+        let recorder = Arc::new(Recorder::default());
+        let dispatcher = detour(Arc::clone(&recorder) as Arc<dyn Dispatch>, "ss-in");
+        let (stream, mut peer) = tokio::io::duplex(16);
+        let access = crate::Access::default();
+        let mut metadata = metadata();
+        metadata.set_user(None, access.clone());
+        dispatcher.route_stream(Stream::Boxed(Box::new(stream)), metadata);
+        let (_, _, mut stream) = lock(&recorder.injected).pop().unwrap();
+        peer.write_all(b"ping").await.unwrap();
+        stream.read_exact(&mut [0; 4]).await.unwrap();
+        access.revoke();
+        assert!(stream.read(&mut [0; 4]).await.is_err());
     }
 
     #[test]

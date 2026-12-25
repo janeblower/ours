@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ours_api::mux::SessionServer;
-use ours_api::{Destination, Dispatch, Metadata, Network, Stream};
+use ours_api::{Access, Destination, Dispatch, Metadata, Network, Stream};
 use ours_wire::addr::Variant;
 use tokio::io::AsyncReadExt;
 use tracing::{error, info};
@@ -33,6 +33,7 @@ pub(crate) struct Router {
     pub dispatcher: Arc<dyn Dispatch>,
     pub tag: Arc<str>,
     pub user: Option<Arc<str>>,
+    pub access: Access,
     pub source: SocketAddr,
     pub udp_timeout: Duration,
 }
@@ -75,9 +76,7 @@ async fn serve_stream(mut stream: Stream, router: &Router) -> io::Result<()> {
         router.source,
         destination.clone(),
     );
-    if let Some(user) = &router.user {
-        metadata.learn().user = Some(Arc::clone(user));
-    }
+    metadata.set_user(router.user.clone(), router.access.clone());
     let conn = match stream {
         Stream::Boxed(stream) => Conn::Other(stream),
         stream => Conn::Transport(stream),
@@ -131,6 +130,8 @@ async fn read_head(stream: &mut Stream) -> io::Result<(u8, Destination, Vec<u8>)
 mod tests {
     use std::sync::Arc;
 
+    use ours_api::Access;
+
     #[tokio::test(start_paused = true)]
     async fn a_stream_that_sends_no_head_is_given_up() {
         let (_client, server) = tokio::io::duplex(64);
@@ -138,6 +139,7 @@ mod tests {
             dispatcher: Arc::new(ours_testkit::Recorder::new().0),
             tag: "in".into(),
             user: None,
+            access: Access::default(),
             source: "192.0.2.1:1000".parse().unwrap(),
             udp_timeout: std::time::Duration::from_secs(60),
         };

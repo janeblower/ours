@@ -10,12 +10,13 @@ use std::time::Duration;
 use subtle::ConstantTimeEq;
 
 use crate::options::TUICInboundOptions;
+use ours_api::access::InboundAccess;
 use ours_api::component::{ComponentId, ComponentKind};
 use ours_api::shard::Handover;
 use ours_api::{
-    BoxFuture, Destination, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity,
+    Access, BoxFuture, Destination, Dispatch, Inbound, Metadata, Network, ShardInfo, SocketIdentity,
 };
-use ours_quic::server::{Listen, Server};
+use ours_quic::server::{Listen, Server, hold};
 use ours_quic::udp::{self, Sessions};
 use ours_quic::{Connection, RecvStream};
 use ours_quinn_ext::BiStream;
@@ -31,11 +32,19 @@ const TYPE: &str = "tuic";
 /// `auth_timeout`'s default.
 const AUTH_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Name and password by UUID; a user without a name is not shown.
-type Table = HashMap<[u8; 16], (Arc<str>, String)>;
-type Users = ours_proto::users::Users<[u8; 16], (Arc<str>, String)>;
+/// A user without a name is not shown.
+#[derive(Clone)]
+struct User {
+    name: Arc<str>,
+    password: String,
+    access: Access,
+}
 
-fn users_of(options: &TUICInboundOptions) -> Result<Table, String> {
+/// Users by UUID.
+type Table = HashMap<[u8; 16], User>;
+type Users = ours_proto::users::Users<[u8; 16], User>;
+
+fn users_of(options: &TUICInboundOptions, access: &InboundAccess) -> Result<Table, String> {
     let mut users = HashMap::new();
     for (index, user) in options.users.iter().enumerate() {
         if user.uuid.is_empty() {
@@ -43,7 +52,12 @@ fn users_of(options: &TUICInboundOptions) -> Result<Table, String> {
         }
         let uuid = protocol::parse_uuid(&user.uuid)
             .map_err(|error| format!("{error} for user {index}"))?;
-        users.insert(uuid, (Arc::from(user.name.as_str()), user.password.clone()));
+        let known = User {
+            name: Arc::from(user.name.as_str()),
+            password: user.password.clone(),
+            access: access.of(user),
+        };
+        users.insert(uuid, known);
     }
     Ok(users)
 }
@@ -51,6 +65,7 @@ fn users_of(options: &TUICInboundOptions) -> Result<Table, String> {
 struct Settings {
     tag: Arc<str>,
     users: Users,
+    access: InboundAccess,
     auth_timeout: Duration,
     heartbeat: Duration,
     udp_timeout: Duration,
@@ -81,6 +96,7 @@ pub fn build(
         &ours_quic::window_budget(services),
     )?)?;
     let udp_timeout = listen.udp_timeout;
+    let access = InboundAccess::new(tag, services);
     Ok(Arc::new(TUICInbound {
         server: Server::new(
             ComponentId::new(ComponentKind::Inbound, tag),
@@ -91,7 +107,8 @@ pub fn build(
         ),
         settings: Arc::new(Settings {
             tag: tag.into(),
-            users: Users::new(users_of(options)?),
+            users: Users::new(users_of(options, &access)?),
+            access,
             auth_timeout: options.auth_timeout.positive().unwrap_or(AUTH_TIMEOUT),
             heartbeat: options.heartbeat.positive().unwrap_or(HEARTBEAT),
             udp_timeout,
@@ -143,14 +160,18 @@ impl Inbound for TUICInbound {
     }
 
     /// Users change without touching the socket: connections that authenticate after the reload
-    /// are checked against the new list.
+    /// are checked against the new list, and those of a user no longer on it are closed.
     fn validate_hot(&self, blocks: &ours_api::config::Blocks) -> Result<(), String> {
-        users_of(blocks.protocol::<TUICInboundOptions>()?).map(drop)
+        users_of(
+            blocks.protocol::<TUICInboundOptions>()?,
+            &self.settings.access,
+        )
+        .map(drop)
     }
 
     fn hot_changed(&self, blocks: &ours_api::config::Blocks) {
         if let Ok(options) = blocks.protocol::<TUICInboundOptions>()
-            && let Ok(users) = users_of(options)
+            && let Ok(users) = users_of(options, &self.settings.access)
         {
             self.settings.users.replace(users);
         }
@@ -169,7 +190,7 @@ struct Session {
     dispatcher: Arc<dyn Dispatch>,
     flows: Sessions,
     /// The user, once the client authenticated.
-    auth: watch::Sender<Option<Arc<str>>>,
+    auth: watch::Sender<Option<User>>,
 }
 
 impl Session {
@@ -222,15 +243,15 @@ impl Session {
     }
 
     /// Waits for the client to authenticate; fails once the connection is gone.
-    async fn user(&self) -> io::Result<Arc<str>> {
+    async fn user(&self) -> io::Result<User> {
         let mut auth = self.auth.subscribe();
         tokio::select! {
-            user = auth.wait_for(Option::is_some) => user.map(|user| user.clone().unwrap_or_default()).map_err(io::Error::other),
+            user = auth.wait_for(Option::is_some) => user.map(|user| user.clone().expect("waited for")).map_err(io::Error::other),
             error = self.connection.closed() => Err(io::Error::other(error)),
         }
     }
 
-    fn metadata(&self, user: &Arc<str>, network: Network, destination: Destination) -> Metadata {
+    fn metadata(&self, user: &User, network: Network, destination: Destination) -> Metadata {
         let mut metadata = Metadata::new(
             Arc::clone(&self.settings.tag),
             TYPE,
@@ -238,9 +259,8 @@ impl Session {
             self.source,
             destination,
         );
-        if !user.is_empty() {
-            metadata.learn().user = Some(Arc::clone(user));
-        }
+        let name = (!user.name.is_empty()).then(|| Arc::clone(&user.name));
+        metadata.set_user(name, user.access.clone());
         metadata
     }
 
@@ -254,7 +274,7 @@ impl Session {
         let tag = &self.settings.tag;
         info!(
             "inbound/{TYPE}[{tag}]: {}inbound connection to {destination}",
-            ours_quic::user_label(&user)
+            ours_quic::user_label(&user.name)
         );
         let mut metadata = self.metadata(&user, Network::Tcp, destination);
         let stream = ours_quic::stream(BiStream::new(send, receive, Vec::new()));
@@ -298,13 +318,13 @@ impl Session {
                 AsyncReadExt::read_exact(&mut stream, &mut request).await?;
                 let uuid: [u8; 16] = request[..16].try_into().expect("sixteen bytes");
                 let users = self.settings.users.load();
-                let (name, password) = users.get(&uuid).ok_or_else(|| {
+                let known = users.get(&uuid).ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "authentication: unknown user",
                     )
                 })?;
-                let expected = protocol::token(&self.connection, &uuid, password)?;
+                let expected = protocol::token(&self.connection, &uuid, &known.password)?;
                 if !bool::from(expected.ct_eq(&request[16..])) {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
@@ -312,17 +332,18 @@ impl Session {
                     ));
                 }
                 if !self.auth.send_if_modified(|user| {
-                    user.is_none() && user.replace(Arc::clone(name)).is_none()
+                    user.is_none() && user.replace(known.clone()).is_none()
                 }) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "authentication: multiple authentication requests",
                     ));
                 }
-                if !name.is_empty() {
+                hold(&self.connection, &known.access);
+                if !known.name.is_empty() {
                     debug!(
-                        "inbound/{TYPE}[{}]: [{name}] authenticated connection from {}",
-                        self.settings.tag, self.source
+                        "inbound/{TYPE}[{}]: [{}] authenticated connection from {}",
+                        self.settings.tag, known.name, self.source
                     );
                 }
                 Ok(())
@@ -356,7 +377,7 @@ impl Session {
 
     /// Gives a packet to its flow, opening one for a session not seen before. The flow answers
     /// the way the packet came.
-    fn packet(&self, message: Message, over_stream: bool, user: &Arc<str>) {
+    fn packet(&self, message: Message, over_stream: bool, user: &User) {
         let Some(message) = self.flows.deliver(message) else {
             return;
         };
@@ -374,7 +395,7 @@ impl Session {
         let tag = &self.settings.tag;
         info!(
             "inbound/{TYPE}[{tag}]: {}inbound packet connection to {destination}",
-            ours_quic::user_label(user)
+            ours_quic::user_label(&user.name)
         );
         self.dispatcher.route_packet(
             Box::new(flow),

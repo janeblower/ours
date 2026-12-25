@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ours_wire::addr::{self, Address, Host, Variant, text};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use crate::access::Access;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Network {
     Tcp,
@@ -264,6 +266,8 @@ pub struct Learned {
     pub reverse: Option<IpAddr>,
     /// The user the inbound authenticated, by name.
     pub user: Option<Arc<str>>,
+    /// What the user's connections live by; set for a user without a name too.
+    pub access: Option<Access>,
     /// The process that opened the connection, when routing found it (`find_process`).
     pub process: Option<Arc<Process>>,
     /// The MAC the source address is known by, when routing found it (`find_neighbor`).
@@ -292,6 +296,7 @@ static NOTHING_LEARNED: Learned = Learned {
     fake: None,
     reverse: None,
     user: None,
+    access: None,
     process: None,
     source_mac: None,
     source_hostname: None,
@@ -380,6 +385,13 @@ impl Metadata {
 
     pub fn user(&self) -> Option<&str> {
         self.learned().user.as_deref()
+    }
+
+    /// The user the inbound authenticated: the name, if there is one, and the user's access.
+    pub fn set_user(&mut self, name: Option<Arc<str>>, access: Access) {
+        let learned = self.learn();
+        learned.user = name;
+        learned.access = Some(access);
     }
 
     /// The destination before any override: what routing starts from.

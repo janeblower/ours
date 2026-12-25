@@ -6,7 +6,6 @@
 //! 2022 methods also carry multi-user servers, where the identity header names the user; a relay
 //! server (`destinations`) is refused until its service is built.
 
-use std::borrow::Cow;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -14,12 +13,13 @@ use std::time::Duration;
 
 use crate::options::ShadowsocksInboundOptions;
 use arc_swap::ArcSwap;
+use ours_api::access::InboundAccess;
 use ours_api::component::{ComponentId, ComponentKind};
 use ours_api::dispatch::UDP_TIMEOUT;
 use ours_api::session::unmap;
 use ours_api::shard::Handover;
 use ours_api::{
-    BoxFuture, Destination, Dispatch, Inbound, Metadata, Network, PacketConn, ShardInfo,
+    Access, BoxFuture, Destination, Dispatch, Inbound, Metadata, Network, PacketConn, ShardInfo,
     SocketIdentity, Stream,
 };
 use ours_net_sys::SocketOptions;
@@ -43,9 +43,16 @@ struct User {
     label: Arc<str>,
     named: bool,
     identity: Identified,
+    access: Access,
 }
 
-impl AsRef<Identified> for User {
+impl User {
+    fn name(&self) -> Option<Arc<str>> {
+        self.named.then(|| Arc::clone(&self.label))
+    }
+}
+
+impl AsRef<Identified> for Arc<User> {
     fn as_ref(&self) -> &Identified {
         &self.identity
     }
@@ -58,7 +65,8 @@ pub struct ShadowsocksInbound {
     socket: SocketOptions,
     identity: Option<SocketIdentity>,
     method: Arc<Method>,
-    users: Arc<ArcSwap<Vec<User>>>,
+    users: Arc<ArcSwap<Vec<Arc<User>>>>,
+    access: InboundAccess,
     multi: bool,
     tcp: bool,
     udp: bool,
@@ -75,7 +83,11 @@ pub struct ShadowsocksInbound {
     tasks: Tasks,
 }
 
-fn users_of(options: &ShadowsocksInboundOptions, method: &Method) -> Result<Vec<User>, String> {
+fn users_of(
+    options: &ShadowsocksInboundOptions,
+    method: &Method,
+    access: &InboundAccess,
+) -> Result<Vec<Arc<User>>, String> {
     if options.users.is_empty() {
         return Ok(Vec::new());
     }
@@ -93,11 +105,12 @@ fn users_of(options: &ShadowsocksInboundOptions, method: &Method) -> Result<Vec<
         let user_method = Method::parse(&options.method, &user.password)
             .map_err(|error| format!("users[{index}]: {error}"))?
             .with_clock(method.clock());
-        users.push(User {
+        users.push(Arc::new(User {
             label,
             named,
             identity: Identified::new(user_method.client_psk().to_vec()),
-        });
+            access: access.of(user),
+        }));
     }
     Ok(users)
 }
@@ -141,7 +154,8 @@ pub fn build(
         Method::parse(&options.method, &options.password)?
             .with_clock(ours_config::options::clock(services)),
     );
-    let users = users_of(options, &method)?;
+    let access = InboundAccess::new(tag, services);
+    let users = users_of(options, &method, &access)?;
     let multi = !users.is_empty();
     let injected = Sessions::new(UDP_SESSION_TIMEOUT, method.udp_block(method.client_psk()));
     let address = listen.address()?;
@@ -154,6 +168,7 @@ pub fn build(
         identity: listen.socket_identity(),
         method,
         users: Arc::new(ArcSwap::from_pointee(users)),
+        access,
         multi,
         tcp: options.network.supports("tcp"),
         udp: options.network.supports("udp"),
@@ -265,13 +280,14 @@ impl Inbound for ShadowsocksInbound {
         users_of(
             blocks.protocol::<ShadowsocksInboundOptions>()?,
             &self.method,
+            &self.access,
         )
         .map(drop)
     }
 
     fn hot_changed(&self, blocks: &ours_api::config::Blocks) {
         if let Ok(options) = blocks.protocol::<ShadowsocksInboundOptions>()
-            && let Ok(users) = users_of(options, &self.method)
+            && let Ok(users) = users_of(options, &self.method, &self.access)
         {
             self.users.store(Arc::new(users));
         }
@@ -302,7 +318,7 @@ impl ShadowsocksInbound {
 struct Shared {
     tag: Arc<str>,
     method: Arc<Method>,
-    users: Arc<ArcSwap<Vec<User>>>,
+    users: Arc<ArcSwap<Vec<Arc<User>>>>,
     multi: bool,
     replay: Arc<ReplayFilter>,
     udp_timeout: Duration,
@@ -337,15 +353,7 @@ async fn serve(mut stream: Stream, source: SocketAddr, shared: &Shared) -> io::R
         if shared.multi {
             read_request_multi(&mut stream, &shared.method, &shared.replay, &users)
                 .await
-                .map(|(request, index)| {
-                    let user = &users[index];
-                    let user = (
-                        user.identity.psk.clone(),
-                        Arc::clone(&user.label),
-                        user.named,
-                    );
-                    (request, Some(user))
-                })
+                .map(|(request, index)| (request, Some(Arc::clone(&users[index]))))
         } else {
             read_request(&mut stream, &shared.method, &shared.replay)
                 .await
@@ -366,15 +374,16 @@ async fn serve(mut stream: Stream, source: SocketAddr, shared: &Shared) -> io::R
     };
     listen::handshake_done();
     let (request, user) = read?;
-    let (psk, label, named) = match user {
-        Some(user) => user,
-        None => (shared.method.client_psk().to_vec(), Arc::from(""), false),
+    let psk = match &user {
+        Some(user) => user.identity.psk.clone(),
+        None => shared.method.client_psk().to_vec(),
     };
+    let name = user.as_ref().and_then(|user| user.name());
     let destination = request.destination.clone();
     let payload = request.payload.clone();
-    if named {
+    if let Some(name) = &name {
         info!(
-            "inbound/{TYPE}[{}]: [{label}] inbound connection to {destination}",
+            "inbound/{TYPE}[{}]: [{name}] inbound connection to {destination}",
             shared.tag
         );
     } else {
@@ -395,7 +404,6 @@ async fn serve(mut stream: Stream, source: SocketAddr, shared: &Shared) -> io::R
         }
         _ => None,
     };
-    let user = named.then(|| Arc::clone(&label));
     let mut ss =
         crate::stream::Stream::server(stream, Arc::clone(&shared.method), psk, request.read);
     ours_api::stream::Splice::put_back(&mut ss, payload);
@@ -410,11 +418,16 @@ async fn serve(mut stream: Stream, source: SocketAddr, shared: &Shared) -> io::R
             dispatcher: Arc::clone(&shared.dispatcher),
             tag: Arc::clone(&shared.tag),
             kind: TYPE,
-            user,
+            user: name,
+            access: user.as_ref().map(|user| user.access.clone()),
             source,
             udp_timeout: shared.udp_timeout,
         };
-        return config.serve(Box::new(stream), socket, route).await;
+        let stream = match &user {
+            Some(user) => user.access.stream(stream),
+            None => Box::new(stream),
+        };
+        return config.serve(stream, socket, route).await;
     }
     if let Some(version) = ours_uot::version_of(&destination) {
         let mut conn =
@@ -428,8 +441,8 @@ async fn serve(mut stream: Stream, source: SocketAddr, shared: &Shared) -> io::R
             source,
             destination,
         );
-        if let Some(user) = user {
-            metadata.learn().user = Some(user);
+        if let Some(user) = &user {
+            metadata.set_user(name, user.access.clone());
         }
         shared
             .dispatcher
@@ -443,8 +456,8 @@ async fn serve(mut stream: Stream, source: SocketAddr, shared: &Shared) -> io::R
         source,
         destination,
     );
-    if named {
-        metadata.learn().user = Some(label);
+    if let Some(user) = &user {
+        metadata.set_user(name, user.access.clone());
     }
     shared.dispatcher.route_stream(stream, metadata);
     Ok(())
@@ -488,18 +501,20 @@ fn push<T: ReplySender + 'static>(
     datagram: &[u8],
     out: impl FnOnce() -> T,
 ) -> io::Result<()> {
-    let (psk, user) = if shared.multi {
-        // The identity header names which user the packet belongs to.
-        let (psk, user) = identify(shared, datagram)?;
-        (Cow::Owned(psk), user)
-    } else {
-        (Cow::Borrowed(shared.method.client_psk()), None)
+    // The identity header names which user the packet belongs to.
+    let user = match shared.multi {
+        true => Some(identify(shared, datagram)?),
+        false => None,
+    };
+    let psk = match &user {
+        Some(user) => user.identity.psk.as_slice(),
+        None => shared.method.client_psk(),
     };
     // A packet that does not open, or repeats an id, is dropped as sing-box drops it.
     let opened = if shared.multi {
-        Opened::multi(&shared.method, &psk, 1, datagram, sessions)
+        Opened::multi(&shared.method, psk, 1, datagram, sessions)
     } else {
-        Opened::client(&shared.method, &psk, datagram, sessions)
+        Opened::client(&shared.method, psk, datagram, sessions)
     }?;
     // Existing NAT flows already own a reply sender. Do not clone its keys
     // or method for each datagram; push calls this only when opening a flow.
@@ -507,7 +522,7 @@ fn push<T: ReplySender + 'static>(
         Box::new(UdpReplies {
             out: out(),
             writer: ServerWriter::new(Arc::clone(sessions)),
-            psk: psk.into_owned(),
+            psk: psk.to_vec(),
             method: Arc::clone(&shared.method),
             client_session: opened.session_id,
         }) as Box<dyn ReplySender>
@@ -526,7 +541,9 @@ fn push<T: ReplySender + 'static>(
             opened.destination,
         );
         metadata.learn().protocol = Some("shadowsocks");
-        metadata.learn().user = user;
+        if let Some(user) = &user {
+            metadata.set_user(user.name(), user.access.clone());
+        }
         shared
             .dispatcher
             .route_packet(flow, metadata, shared.udp_timeout);
@@ -534,8 +551,8 @@ fn push<T: ReplySender + 'static>(
     Ok(())
 }
 
-/// The key and the name of the user a multi-user datagram belongs to, by the hash its identity header hides.
-fn identify(shared: &Shared, datagram: &[u8]) -> io::Result<(Vec<u8>, Option<Arc<str>>)> {
+/// The user a multi-user datagram belongs to, by the hash its identity header hides.
+fn identify(shared: &Shared, datagram: &[u8]) -> io::Result<Arc<User>> {
     let users = shared.users.load();
     if shared.method.method_2022().is_none() {
         return Err(io::Error::new(
@@ -567,10 +584,7 @@ fn identify(shared: &Shared, datagram: &[u8]) -> io::Result<(Vec<u8>, Option<Arc
     users
         .iter()
         .find(|user| user.identity.is(&hash))
-        .map(|user| {
-            let name = user.named.then(|| Arc::clone(&user.label));
-            (user.identity.psk.clone(), name)
-        })
+        .cloned()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid request: unknown user"))
 }
 
@@ -694,6 +708,7 @@ mod tests {
         );
         let (_, metadata, _) = served.routed_packet().await;
         assert_eq!(metadata.user(), Some("alice"));
+        assert!(metadata.learned().access.is_some());
     }
 
     #[test]

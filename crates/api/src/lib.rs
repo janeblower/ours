@@ -3,6 +3,7 @@
 //! actions rules decide; the identity of a configured component, where an inbound runs, and the
 //! services modules publish for one another.
 
+pub mod access;
 pub mod adapter;
 pub mod admin;
 pub mod cache;
@@ -32,6 +33,7 @@ pub mod task;
 pub mod tls;
 pub mod udp;
 
+pub use access::Access;
 pub use adapter::{
     BoxFuture, Context, Dialing, Inbound, Networks, Outbound, Outbounds, RuleSet, SocketIdentity,
     Updated, unavailable,

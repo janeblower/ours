@@ -8,10 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::options::VLESSInboundOptions;
+use ours_api::access::InboundAccess;
 use ours_api::dispatch::UDP_TIMEOUT;
 use ours_api::session::unmap;
 use ours_api::shard::Handover;
-use ours_api::{BoxFuture, Dispatch, Inbound, Network, ShardInfo, SocketIdentity, Stream};
+use ours_api::{Access, BoxFuture, Dispatch, Inbound, Network, ShardInfo, SocketIdentity, Stream};
 use ours_proto::carrier::{Front, Peer};
 use ours_runtime::listen;
 use tokio::io::AsyncReadExt;
@@ -34,6 +35,7 @@ struct User {
     label: Arc<str>,
     named: bool,
     flow: String,
+    access: Access,
 }
 
 /// Users by UUID; a later user with the same UUID takes it over, as in sing-vmess.
@@ -44,6 +46,7 @@ pub struct VlessInbound {
     front: Arc<Front>,
     identity: Option<SocketIdentity>,
     users: Users,
+    access: InboundAccess,
     tls: Option<Arc<dyn ours_api::tls::TlsServer>>,
     #[cfg(feature = "vlessenc")]
     encryption: Option<Arc<ours_vlessenc::Server>>,
@@ -57,7 +60,7 @@ pub struct VlessInbound {
 }
 
 /// The users by UUID, as a later user with the same UUID taking it over does in sing-vmess.
-fn users_of(options: &VLESSInboundOptions, what: &str) -> Table {
+fn users_of(options: &VLESSInboundOptions, access: &InboundAccess, what: &str) -> Table {
     options
         .users
         .iter()
@@ -75,6 +78,7 @@ fn users_of(options: &VLESSInboundOptions, what: &str) -> Table {
                     label,
                     named,
                     flow: user.flow.clone(),
+                    access: access.of(user),
                 }),
             )
         })
@@ -119,7 +123,8 @@ pub fn build(
     let transport = ours_transport_api::server(blocks, &setup, ours_transport_api::Caps::STREAM)?;
 
     let address = listen.address()?;
-    let users = users_of(options, &format!("inbound/vless[{tag}]"));
+    let access = InboundAccess::new(tag, services);
+    let users = users_of(options, &access, &format!("inbound/vless[{tag}]"));
     if transport.is_some()
         && (options.decryption.is_empty() || options.decryption == "none")
         && options.users.iter().any(|u| !u.flow.is_empty())
@@ -177,6 +182,7 @@ pub fn build(
         front: Arc::new(front),
         identity: listen.socket_identity(),
         users: Users::new(users),
+        access,
         tls,
         #[cfg(feature = "vlessenc")]
         encryption: ours_vlessenc::Server::new(&options.decryption)?.map(Arc::new),
@@ -247,7 +253,7 @@ impl Inbound for VlessInbound {
     }
 
     /// Users change without touching the sockets or the TLS settings: connections opened after
-    /// the reload check the new list, the ones running stay as they were authorised.
+    /// the reload check the new list, and those of a user no longer on it are closed.
     fn validate_hot(&self, blocks: &ours_api::config::Blocks) -> Result<(), String> {
         let options: &VLESSInboundOptions = blocks.protocol()?;
         #[cfg(feature = "vlessenc")]
@@ -270,6 +276,7 @@ impl Inbound for VlessInbound {
         }
         self.users.replace(users_of(
             options,
+            &self.access,
             &format!("inbound/vless[{}]", self.front.tag),
         ));
     }
@@ -416,10 +423,13 @@ async fn serve_protocol(mut conn: Conn, peer: Peer, shared: Arc<Shared>) -> io::
                         tag: Arc::clone(&shared.front.tag),
                         kind: TYPE,
                         user: user.named.then(|| Arc::clone(&user.label)),
+                        access: Some(user.access.clone()),
                         source,
                         udp_timeout: shared.udp_timeout,
                     };
-                    return config.serve(Box::new(stream), socket, route).await;
+                    return config
+                        .serve(user.access.stream(stream), socket, route)
+                        .await;
                 }
             }
             info!(
@@ -462,10 +472,11 @@ async fn serve_protocol(mut conn: Conn, peer: Peer, shared: Arc<Shared>) -> io::
             ));
             #[cfg(feature = "mux-cool")]
             return crate::mux::serve(
-                stream,
+                user.access.stream(stream),
                 Arc::clone(&shared.dispatcher),
                 Arc::clone(&shared.front.tag),
                 user.named.then(|| Arc::clone(&user.label)),
+                user.access.clone(),
                 source,
                 shared.udp_timeout,
             )
@@ -494,8 +505,10 @@ fn metadata(
     source: SocketAddr,
     destination: ours_api::Destination,
 ) -> ours_api::Metadata {
-    let user = user.named.then_some(&user.label);
-    shared.front.metadata(network, source, destination, user)
+    let mut metadata = shared.front.metadata(network, source, destination);
+    let name = user.named.then(|| Arc::clone(&user.label));
+    metadata.set_user(name, user.access.clone());
+    metadata
 }
 
 enum Head<'a> {

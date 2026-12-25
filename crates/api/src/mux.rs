@@ -7,6 +7,7 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::access::Access;
 use crate::adapter::{BoxFuture, Outbound};
 use crate::dispatch::Dispatch;
 use crate::session::Destination;
@@ -54,6 +55,8 @@ pub struct Route {
     /// The inbound's type, for the metadata.
     pub kind: &'static str,
     pub user: Option<Arc<str>>,
+    /// The user's access; none on an inbound without users.
+    pub access: Option<Access>,
     pub source: SocketAddr,
     pub udp_timeout: Duration,
 }

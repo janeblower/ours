@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::http::options::HTTPMixedInboundOptions;
 use arc_swap::ArcSwap;
+use ours_api::access::InboundAccess;
 use ours_api::component::{ComponentId, ComponentKind};
 use ours_api::dispatch::UDP_TIMEOUT;
 use ours_api::shard::Handover;
@@ -27,6 +28,7 @@ pub struct HttpInbound {
     socket: SocketOptions,
     identity: Option<SocketIdentity>,
     users: Arc<ArcSwap<Authenticator>>,
+    access: InboundAccess,
     tls: Option<Arc<dyn TlsServer>>,
     socks: Option<Arc<dyn Socks>>,
     udp_timeout: Duration,
@@ -79,6 +81,7 @@ fn build_with(
     let address = listen.address()?;
     let tls = tls()?;
     let udp_timeout = listen.udp_timeout();
+    let access = InboundAccess::new(tag, services);
     Ok(Arc::new(HttpInbound {
         id: ComponentId::new(ComponentKind::Inbound, tag),
         tag: tag.into(),
@@ -86,7 +89,11 @@ fn build_with(
         listen: SocketAddr::new(address, listen.listen_port),
         socket: listen.socket_options(services)?,
         identity: listen.socket_identity(),
-        users: Arc::new(ArcSwap::from_pointee(Authenticator::new(&options.users))),
+        users: Arc::new(ArcSwap::from_pointee(Authenticator::of(
+            &options.users,
+            &access,
+        ))),
+        access,
         tls,
         socks,
         udp_timeout: udp_timeout.map_or(UDP_TIMEOUT, Duration::from_nanos),
@@ -147,8 +154,8 @@ impl Inbound for HttpInbound {
     }
 
     /// Users are left out of the fingerprint, so a reload that only changes them lands here:
-    /// connections opened after it authenticate against the new list, and the running ones keep
-    /// the answer they already got.
+    /// connections opened after it authenticate against the new list, and those of a user no
+    /// longer on it are closed.
     fn hot_changed(&self, blocks: &ours_api::config::Blocks) {
         let Ok(options) = blocks.protocol::<HTTPMixedInboundOptions>() else {
             return;
@@ -157,7 +164,8 @@ impl Inbound for HttpInbound {
         if self.users.load().required() && users.is_empty() {
             self.warn_if_open(false);
         }
-        self.users.store(Arc::new(Authenticator::new(users)));
+        self.users
+            .store(Arc::new(Authenticator::of(users, &self.access)));
         if let Some(socks) = &self.socks {
             socks.users_changed(users);
         }
