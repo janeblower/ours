@@ -39,15 +39,15 @@ await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceSca
 
 await send('Page.navigate',{url:bare});await delay(300);await until('typeof refreshing!=="undefined"&&!refreshing&&!!$("auth")');
 await check('without a token only the sign-in form is shown',signin);
-await check('the form says where the token is printed, and what to do under systemd','(t=>/Dashboard:/.test(t)&&/admin\\.users/.test(t)&&/токен/i.test(t)||t)($("auth").innerText)');
+await check('the form says where the token is printed, and what to do under systemd','(e=>{e.querySelector("#no-link summary").click();const t=e.innerText;return /Dashboard:/.test(t)&&/generate password-hash/.test(t)&&/users:/.test(t)&&/токен/i.test(t)||t;})($("auth"))');
 await check('the token field has the focus','document.activeElement===$("token")||document.activeElement?.outerHTML.slice(0,80)');
 await capture('first-open');
 await evaluate('$("token").value="0".repeat(64);$("login").click()');await delay(300);await until('!refreshing');
 await check('a wrong token is said to be wrong','(t=>/не подош/i.test(t)||t)(document.body.innerText)');
 await check('a wrong token keeps the rest hidden',signin);
 await capture('first-open-wrong-token');
-await evaluate(`$("token").value=${JSON.stringify(secret)};$("login").click()`);await until('typeof state!=="undefined"&&!!state&&!refreshing');
-await check('the right token opens the dashboard','(e=>e.getClientRects().length>0&&!$("auth"))(document.querySelector("header"))');
+await evaluate(`$("token").value=${JSON.stringify(`  Dashboard: ${url.href}  `)};$("login").click()`);await until('typeof state!=="undefined"&&!!state&&!refreshing');
+await check('the line the process prints opens the dashboard','(e=>e.getClientRects().length>0&&!$("auth"))(document.querySelector("header"))');
 
 await send('Page.navigate',{url:`http://localhost:${url.port}/#token=${secret}`});await delay(300);
 await until('document.readyState==="complete"&&(typeof state==="undefined"||!!state||!!$("notice"))');

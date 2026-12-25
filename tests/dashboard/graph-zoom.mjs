@@ -1,5 +1,5 @@
-// A large configuration in the graph: fitted at a readable scale from the inputs, zoomed by the
-// wheel and by a pinch around the point under them, a long target tag not hiding the condition;
+// A large configuration in the graph: fitted at a readable scale from the inputs, moved by
+// the wheel, zoomed by Ctrl with the wheel and by a pinch around the point under them, a long target tag not hiding the condition;
 // on a phone the small configuration is readable too. DASHBOARD_URL_FILE contains the locally
 // printed URL of `run … --dashboard` with the test_admin config; the large configuration is only
 // a draft (preview), nothing is applied. Requires a running Chromium with
@@ -34,19 +34,27 @@ await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Pag
 await evaluate('paused=true');
 const inbounds=await evaluate('state.source.slice(state.source.indexOf("inbounds:"),state.source.indexOf("outbounds:"))');
 await evaluate(`tab("config");configView(false);setSource(${JSON.stringify('log:\n  level: info\n\n'+big(inbounds))});invalidate();await preview();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));fitGraph()`);
-await check('large graph is fitted at a readable scale',`${zoom}>=60||$("graph-zoom-label").textContent`);
+await check('large graph is fitted at a readable scale',`${zoom}>=85||$("graph-zoom-label").textContent`);
 await check('fitted graph starts at the inputs','(()=>{const v=$("graph").getBoundingClientRect(),c=document.querySelector("#graph .gcard.inbound").getBoundingClientRect();return c.left>=v.left&&c.top>=v.top&&c.right<=v.right&&c.bottom<=v.bottom||{v:[v.left,v.top,v.right,v.bottom],c:[c.left,c.top,c.right,c.bottom]};})()');
 await capture('graph-zoom-fit');
-// The point under the cursor stays where it was when the wheel zooms.
+// The point under the cursor stays where it was when Ctrl with the wheel zooms.
 const probe=await evaluate('(()=>{const r=document.querySelector("#graph .grow").getBoundingClientRect();return {x:Math.round(r.left+20),y:Math.round(r.top+r.height/2),frac:(Math.round(r.left+20)-r.left)/r.width,before:'+zoom+'};})()');
 // The same point of the rule row, wherever the zoom put the row.
 const under=`(()=>{const r=document.querySelector("#graph .grow").getBoundingClientRect();return {x:r.left+${probe.frac}*r.width,y:r.top+r.height/2};})()`;
-await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:probe.x,y:probe.y,deltaX:0,deltaY:-300});await delay(200);
+await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:probe.x,y:probe.y,deltaX:0,deltaY:-300,modifiers:2});await delay(200);
 const wheeled=await evaluate(`({zoom:${zoom},at:${under}})`);
-result('the wheel zooms in around the cursor',wheeled.zoom>probe.before&&Math.hypot(wheeled.at.x-probe.x,wheeled.at.y-probe.y)<4,{probe,wheeled});
+result('Ctrl with the wheel zooms in around the cursor',wheeled.zoom>probe.before&&Math.hypot(wheeled.at.x-probe.x,wheeled.at.y-probe.y)<4,{probe,wheeled});
+await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:probe.x,y:probe.y,deltaX:0,deltaY:300,modifiers:2});await delay(200);
+result('Ctrl with the wheel zooms back out',await evaluate(zoom)<wheeled.zoom,await evaluate(zoom));
+const place='({scale:graphView.scale,x:graphView.x,y:graphView.y})',still=await evaluate(place);
 await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:probe.x,y:probe.y,deltaX:0,deltaY:300});await delay(200);
-result('the wheel zooms back out',await evaluate(zoom)<wheeled.zoom,await evaluate(zoom));
+const moved=await evaluate(place);
+result('the wheel alone moves the graph',moved.scale===still.scale&&Math.abs(moved.y-still.y+300)<1&&moved.x===still.x,{still,moved});
 await check('the page did not scroll with the wheel','scrollY===0||scrollY');
+await evaluate('tab("overview");tab("config")');await delay(200);
+await check('the place outlives another section',`JSON.stringify(${place})===${JSON.stringify(JSON.stringify(moved))}||${place}`);
+await evaluate('setSource($("source").value.replace("domain_suffix: d80.example","domain_suffix: d80.example.org"));await preview()');
+await check('and an edit of the draft',`JSON.stringify(${place})===${JSON.stringify(JSON.stringify(moved))}||${place}`);
 // Two fingers apart zoom in.
 const mid=await evaluate('(()=>{const v=$("graph").getBoundingClientRect();return {x:Math.round(v.left+v.width/2),y:Math.round(v.top+v.height/2),before:'+zoom+'};})()');
 await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
@@ -62,7 +70,7 @@ await capture('graph-zoom-long-tag');
 await evaluate('setSource(state.source);invalidate();await syncDraft()');
 await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true});
 await delay(300);await evaluate('fitGraph()');
-await check('small graph on a phone is fitted at a readable scale',`${zoom}>=60||$("graph-zoom-label").textContent`);
+await check('small graph on a phone is fitted at a readable scale',`${zoom}>=85||$("graph-zoom-label").textContent`);
 await capture('graph-zoom-phone');
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 await evaluate('configView(false);tab("overview")');

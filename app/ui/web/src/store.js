@@ -1,6 +1,12 @@
 import { createMemo, createRoot, createSignal, flush } from 'solid-js';
-import { T, LANG } from './i18n.js';
-import { inView } from './util.js';
+import { T } from './i18n.js';
+import { clock, download, inView } from './util.js';
+import { prefs, tab } from './persist.js';
+import * as nav from './nav.js';
+import { action, run } from './ui/act.js';
+import { ask, question } from './ui/ask.js';
+
+export { action, run, ask, question };
 
 // A value imperative code reads at once (`.v`) and components read reactively (`get()`):
 // a signal's own read lags its write until the next flush.
@@ -17,10 +23,7 @@ export const previewView = box(null);
 export const undoLog = box([]);
 export const paused = box(false);
 export const busy = box(false);
-export const view = box('overview');
-// A page that opens gets its list now, paused or not: pausing stops the ticks only.
-const showView = view.set;
-view.set = v => { const was = view.v; showView(v); if (v !== was && snap.v) refresh(); };
+export const view = box(nav.first()?.view || 'overview');
 export const sourceMode = box(false);
 export const live = box({ kind: 'wait', text: T('Подключение…') });
 export const notice = box(null);
@@ -28,125 +31,235 @@ export const toastBox = box(null);
 export const auth = box(null);
 export const stale = box(false);
 export const selectedConn = box(null);
+// Where the panel went after `admin.listen` was changed from this page: `{ listen, token, trial, since }`.
+export const elsewhere = box(null);
+
+// While paused, a page gets its list when it is first opened and keeps it after.
+let seen = new Set();
+const showView = view.set;
+view.set = v => {
+  const was = view.v;
+  showView(v);
+  if (v === was) return;
+  if (notice.v && !notice.v.lost) notice.set(null);
+  nav.moved(true);
+  if (!snap.v || paused.v && seen.has(v)) return;
+  // What the page left was waiting for is not needed: the new one loads at once.
+  loading?.abort(SWITCHED);
+  refresh();
+};
 
 export const demo = () => !!snap.get()?.demo;
 export const offline = () => live.get().kind === 'off';
 export const dirty = () => !!snap.get() && draft.get() !== snap.get().source;
+/** The time on the server, whose clock may differ from this one. */
+export const serverNow = () => snap.v.now_ms + Date.now() - live.v.at;
+/** The running version is not written to the file, though it could be. */
+export const unsaved = () => !!snap.get() && !snap.get().demo && snap.get().can_save && !snap.get().saved;
 
-const THEMES = ['system', 'light', 'dark'];
-export const theme = box((() => { try { const t = localStorage.getItem('dashboard-theme'); return THEMES.includes(t) ? t : 'system'; } catch { return 'system'; } })());
+const THEMES = ['system', 'light', 'dark'], storedTheme = prefs.get('dashboard-theme');
+export const theme = box(THEMES.includes(storedTheme) ? storedTheme : 'system');
 document.documentElement.dataset.theme = theme.v;
 export function cycleTheme() {
   const next = THEMES[(THEMES.indexOf(theme.v) + 1) % THEMES.length];
   theme.set(next);
   document.documentElement.dataset.theme = next;
-  try { localStorage.setItem('dashboard-theme', next); } catch {}
+  prefs.set('dashboard-theme', next);
 }
 
-export function toast(text, bad = false) {
-  toastBox.set({ text, bad });
+/** A message at the bottom; `action: { label, run }` puts a button in it. */
+export function toast(text, options = {}) {
+  const { bad = false, action } = options === true ? { bad: true } : options;
+  toastBox.set({ text, bad, action });
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => toastBox.set(null), 5000);
+  toast.timer = setTimeout(() => toastBox.set(null), action ? 10000 : 5000);
 }
 
-// A remembered token is tried only after a request without it was refused: with admin.users the
-// browser signs the requests in itself, and a token would take the place of its credentials.
-let token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
-if (location.hash) history.replaceState(null, '', location.pathname);
-if (token) sessionStorage.setItem('admin-token', token);
-addEventListener('hashchange', () => {
-  const incoming = new URLSearchParams(location.hash.slice(1)).get('token');
-  if (!incoming) return;
-  token = incoming;
-  sessionStorage.setItem('admin-token', token);
-  history.replaceState(null, '', location.pathname);
-  refresh();
-});
-export const getToken = () => token;
-export const setToken = value => { token = value; };
-// Forgets the token of this tab: the page asks for one again. Basic credentials stay with the
-// browser until it closes; there is no way for a page to drop them.
+// What signs the requests: the token of the run, or `users:` and the token of a session, which a
+// name and a password of admin.users were changed for.
+const CREDENTIALS = 'admin-token';
+let credentials = tab.get(CREDENTIALS) || '';
+export const signedIn = () => !!credentials;
+function remember(value) { credentials = value; if (value) tab.set(CREDENTIALS, value); else tab.del(CREDENTIALS); }
+const isUser = c => /^(users:|Basic )/.test(c);
+// `X-Ours-Page` keeps the browser's own sign-in window away.
+const headers = c => ({ 'X-Ours-Page': '1', ...(c && { Authorization: c.startsWith('Basic ') ? c : 'Bearer ' + c.replace(/^users:/, '') }) });
+const linkToken = hash => hash.startsWith('#/') ? '' : new URLSearchParams(hash.slice(1)).get('token') || '';
+/** A token from a link is kept only after the server took it. */
+async function tryLink(token) {
+  history.replaceState(null, '', location.pathname + location.search);
+  let r;
+  try { r = await fetch('/api/v1/status', { headers: headers(token), credentials: 'omit' }); } catch { r = {}; }
+  // No answer about the token itself: it is tried when the page asks next.
+  if (r.status !== 401 && !r.ok) r = { ok: !credentials };
+  if (r.ok) { remember(token); auth.set(null); refresh(); }
+  else if (!auth.v && (snap.v || credentials)) { toast(T('Токен из ссылки не подошёл, вы остались в панели'), true); if (!snap.v) refresh(); }
+  else {
+    const { sign_in: kind = 'token' } = await r.json().catch(() => ({}));
+    auth.set({ kind, text: kind === 'users' ? CHANGED_SIGN_IN : WRONG_TOKEN });
+    live.set({ kind: 'off', text: signInText() });
+  }
+}
+const signInText = () => auth.v?.kind === 'users' ? T('Нужен вход') : T('Нужен токен');
+addEventListener('hashchange', () => { const token = linkToken(location.hash); if (token) tryLink(token); });
+
+/** Forgets who signed in, the draft and all that the tab kept: the page asks again. */
 export function logout() {
-  token = '';
-  sessionStorage.removeItem('admin-token');
-  auth.set(T('Введите токен этого запуска.'));
-  live.set({ kind: 'off', text: T('Нужен токен') });
-  snap.set(null);
+  if (isUser(credentials)) api('session/close', {}).catch(() => {});
+  remember(''); spare = '';
+  auth.set({ kind: snap.v?.admin?.mode || 'token', text: '' });
+  live.set({ kind: 'off', text: signInText() });
+  forgetDraft(); tab.clear();
+  snap.set(null); previewed.set(null); previewView.set(null); previewModel.set(null); notice.set(null); draft.set(''); undoLog.set([]);
   flush();
 }
-export function login(value) {
-  token = value.trim();
-  sessionStorage.setItem('admin-token', token);
-  refresh();
+/** Signs in with a token, or with `Basic …` of a name and a password, which is changed for a session. */
+export async function login(value) {
+  if (!value.startsWith('Basic ')) remember(value.trim());
+  else try { remember('users:' + (await api('session', {}, { as: value })).token); }
+  catch (e) {
+    if (e.message === 'sign in with the token of this run') auth.set({ kind: 'token', text: CHANGED_SIGN_IN });
+    else lost(e);
+    return;
+  }
+  await refresh(true);
 }
 
-export async function api(path, body, retried = false) {
-  let response;
-  const sent = token;
+const WRONG_TOKEN = T('Токен не подошёл: у каждого запуска процесса свой токен. Откройте ссылку из его вывода или введите токен этого запуска.');
+const CHANGED_SIGN_IN = T('Вход изменился: войдите по имени.');
+const TIMEOUT = 14000, SWITCHED = 'switched';
+let expecting = null;
+/** Asks the Admin API: GET, or POST when there is a body. `check(snapshot)` tells whether a change that got
+ *  no answer in time was made after all; it is asked after the next poll. `as` signs this request alone. */
+export async function api(path, body, { timeout = TIMEOUT, signal, check, as } = {}) {
+  let response, value;
+  const sent = as || credentials, limit = new AbortController(), timer = setTimeout(() => limit.abort('timeout'), timeout);
+  const stop = () => limit.abort(signal.reason);
+  signal?.addEventListener('abort', stop, { once: true });
   try {
     response = await fetch('/api/v1/' + path, {
-      method: body ? 'POST' : 'GET', credentials: 'same-origin',
-      headers: { ...(sent ? { Authorization: 'Bearer ' + sent } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body ? JSON.stringify({ revision: snap.v?.revision, ...body }) : undefined,
-      signal: AbortSignal.timeout(14000),
+      method: body ? 'POST' : 'GET', credentials: 'omit',
+      headers: { ...headers(sent), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify({ revision: running(), ...body }) : undefined,
+      signal: limit.signal,
     });
-  } catch { throw Error(T('Процесс ours не отвечает: он остановлен, перезапускается или перегружен.')); }
-  let value;
-  try { value = await response.json(); } catch { throw Error(T('Некорректный ответ Admin API')); }
-  if (response.status === 401 && /^Basic/i.test(response.headers.get('WWW-Authenticate') || '')) {
-    if (sent && !retried) { token = ''; sessionStorage.removeItem('admin-token'); return api(path, body, true); }
-    throw Error(T('Имя или пароль не подошли: обновите страницу и войдите заново как пользователь из admin.users.'));
-  }
-  if (response.status === 401 && !sent && !retried && (token || sessionStorage.getItem('admin-token'))) {
-    token ||= sessionStorage.getItem('admin-token');
-    return api(path, body, true);
-  }
+    value = await response.json();
+  } catch (e) {
+    if (signal?.aborted) throw Object.assign(Error(SWITCHED), { switched: true });
+    if (e instanceof SyntaxError) throw Error(T('Некорректный ответ Admin API'));
+    if (!limit.signal.aborted) throw Error(T('Процесс ours не отвечает: он остановлен, перезапускается или перегружен.'));
+    const s = Math.round(timeout / 1000);
+    if (!body || as) throw Object.assign(Error(T`Ответ не успел прийти за ${s} с`), { slow: true });
+    if (check) expecting = { check, after: performance.now() + 1500 };
+    throw Object.assign(Error(T`Ответа нет ${s} с, действие могло выполниться`), { neutral: true });
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', stop); }
+  // Another is signed in by now, or nobody: what was read is not for this page.
+  if (!body && sent !== credentials) throw Object.assign(Error(SWITCHED), { switched: true });
   if (response.status === 401) {
-    const text = sent ? T('Токен не подошёл: у каждого запуска процесса свой токен. Откройте ссылку из его вывода или введите токен этого запуска.') : T('Введите токен этого запуска.');
-    auth.set(text);
-    throw Object.assign(Error(text), { signin: !sent });
+    const kind = value.sign_in || 'token';
+    if (sent === credentials) {
+      // The version before the one on trial takes this sign-in again.
+      if (sent && performance.now() < trialEnds) spare ||= sent;
+      // Whatever was sent is refused: forgotten at once, and nothing is asked until a new sign-in.
+      remember('');
+    }
+    auth.set({ kind, text: !sent ? '' : isUser(sent) !== (kind === 'users') ? CHANGED_SIGN_IN : as ? T('Имя или пароль не подошли.') : isUser(sent) ? T('Вход закончился: войдите снова.') : WRONG_TOKEN });
+    throw Object.assign(Error(auth.v.text), { signin: true, shown: true });
   }
-  if (!response.ok) throw apiError(value.error || `HTTP ${response.status}`);
-  auth.set(null);
+  if (response.status === 403 && /^the metrics role/.test(value.error)) {
+    auth.set({ kind: 'users', text: T('У этого пользователя только роль metrics: панель ему закрыта.') });
+    throw Object.assign(Error(auth.v.text), { signin: true, shown: true });
+  }
+  // 503: the server is taken by another request.
+  if (!response.ok) throw Object.assign(apiError(value.error || `HTTP ${response.status}`), { slow: response.status === 503 });
+  if (auth.v && sent === credentials) auth.set(null);
   return value;
 }
 
-// The server's messages and codes, in the words of the page. A configuration error keeps its
-// position, which links to the line in the editor.
+// While nobody answers this page — the panel moved, or its sign-in changed on trial — it looks
+// whether the former address or sign-in works again.
+let spare = '', trialEnds = 0;
+async function knock() {
+  if (spare && performance.now() > trialEnds + 15000) spare = '';
+  if (!elsewhere.v && !(auth.v && spare)) return;
+  // The former address still answers for a moment after the change.
+  if (elsewhere.v && performance.now() - elsewhere.v.since < 3000) return;
+  const c = spare || credentials;
+  let r;
+  try { r = await fetch('/api/v1/status', { headers: headers(c), credentials: 'omit', signal: AbortSignal.timeout(4000) }); } catch { return; }
+  if (r.ok) { remember(c); spare = ''; auth.set(null); } else if (!elsewhere.v) return;
+  elsewhere.set(null);
+  refresh();
+}
+
+// The server's messages in the words of the page, with what to do. The server's own text stays
+// under a disclosure. A configuration error keeps its position, which links to the line.
+const RETRY = T('Конфиг успел измениться, страница уже показывает новый. Черновик цел: нажмите «Показать изменения» ещё раз.');
 const API_ERRORS = [
-  [/^conflict: running configuration changed.*/, T('Активный конфиг изменился: обновите страницу перед применением.')],
+  [/^conflict: running configuration changed.*/, RETRY],
+  [/^conflict: file changed on disk.*/, T('Файл config.yaml изменён на диске, поэтому не перезаписан. Скачайте активную версию или перечитайте файл: ваша правка останется в черновике.'), () => [{ label: T('Скачать'), run: () => download(snap.v.source, 'config.yaml') }, { label: T('Перечитать файл'), run: rereadFile }]],
+  [/^write (\S+): permission denied.*/, T('Нет прав на запись в $1. Дайте процессу права на файл или скачайте конфиг и положите его сами.'), () => [{ label: T('Скачать'), run: () => download(snap.v.source, 'config.yaml') }]],
+  [/^config_file (\S+): not writable.*/, T('Файл $1 нельзя записать: клиентов этого входа нельзя менять из панели.')],
+  [/^nowhere to save.*/, T('Сохранить некуда: конфиг собран из нескольких файлов или из stdin. Скачайте его.')],
   [/^destination without a port: (.*)/, T('В назначении нет порта: $1. Пример: example.org:443.')],
   [/^unknown group$/, T('Такой группы нет.')],
+  [/^outbound not found in group: (.*)/, T('В группе нет выхода $1: её состав изменился.')],
   [/^connection already closed$/, T('Соединение уже закрыто.')],
   [/^no previous configuration$/, T('Предыдущей версии конфига нет.')],
+  [/^a client named `(.*)` exists$/, T('Клиент «$1» уже есть. Дайте другое имя.')],
+  [/^no client `(.*)`$/, T('Клиента «$1» уже нет: список обновлён.')],
+  [/^name: expected a name$/, T('Введите имя.')],
+  [/^name: at most 64 characters$/, T('Имя длиннее 64 знаков.')],
+  [/^name: control characters are not allowed$/, T('В имени есть управляющие знаки.')],
+  [/^several clients are named `(.*)`: edit the YAML$/, T('Клиентов с именем «$1» несколько: поправьте YAML.')],
+  [/^host: expected a domain or an IP address$/, T('Нужен домен или IP-адрес сервера.')],
+  [/^dns: `(.*)` is not an IP address$/, T('$1 — не IP-адрес.')],
+  [/^inbound `(.*)` listens on port (\d+) .* as inbound `(.*)` does$/, T('Порт $2 уже занят входом «$3»: возьмите для «$1» другой.')],
+  [/^host took (\S+), a private or CGNAT address.*/, T('Адрес $1 частный: снаружи клиенты по нему не подключатся. Укажите адрес сервера.')],
+  [/^not saved: the running configuration has changes.*/, T('Не записано в файл: в работающей версии есть и другие правки, которых нет в файле.')],
+  [/^not saved: (.*); the change lasts until the process restarts$/, T('Не записано в файл, правка действует до перезапуска: $1.')],
+  [/^not a domain: (.*)/, T('Это не домен: $1.')],
   [/^too many admin connections.*/, T('Слишком много одновременных запросов к Admin API; повторите.')],
   [/^admin queue busy.*/, T('Admin API занят; повторите.')],
   [/^admin stopped$/, T('Admin API остановлен.')],
   [/^configuration exceeds 2 MiB$/, T('Конфиг больше 2 МиБ.')],
   [/^cross-origin request denied$/, T('Запрос с другого сайта отклонён.')],
-  [/^invalid Host$/, T('Адрес страницы не принят: откройте дашборд по 127.0.0.1 или localhost.')],
+  [/^invalid Host$/, T('Адрес страницы не принят: откройте панель по 127.0.0.1 или localhost.')],
 ];
+const DOWNLOADS = [
+  [/^.*unexpected status: (\d+).*/, T('Сервер списка ответил ошибкой $1. Работает прежняя версия, загрузка повторится сама.')],
+  [/^.*timed out.*/, T('Сервер не ответил. Работает прежняя версия, загрузка повторится сама.')],
+];
+const DETAILS = [
+  [/^listen: `(.*)` is not `host:port`$/, T('$1 — не «адрес:порт»; порт — число от 1 до 65535.')],
+  [/`do: options` right before `to: block` changes nothing/, T('параметры соединения не действуют на отказ. Разделите правила: поставьте между ними «do: sniff».')],
+  [/^the Admin API listens on a loopback address only.*/, T('панель слушает только локальный адрес. Оставьте 127.0.0.1 и заходите через ssh -L.')],
+  [/^not a PHC hash string.*/, T('нужен хеш argon2id: его печатает команда ours generate password-hash.')],
+];
+/** A server's message in the words of the page: `{ text, raw, actions }`; `raw` is set when it was translated. */
+export function explain(message, errors = API_ERRORS) {
+  for (const [pattern, text, actions] of errors) if (pattern.test(message)) return { text: message.replace(pattern, text), raw: message, actions: actions?.() };
+  return { text: message };
+}
+/** Why a subscription was not downloaded. */
+export const downloadError = message => explain(message, DOWNLOADS).text;
 function apiError(message) {
   const at = /^(\d+):(\d+): ([^]*)$/.exec(message);
-  if (at) return Object.assign(Error(T`Ошибка в конфиге, строка ${at[1]}, столбец ${at[2]}: ${at[3]}`), { line: +at[1], column: +at[2], detail: at[3] });
-  for (const [pattern, text] of API_ERRORS) if (pattern.test(message)) return Error(message.replace(pattern, text));
-  return Error(/[а-яё]/i.test(message) ? message : 'Admin API: ' + message);
+  if (at) {
+    let detail = at[3], raw;
+    for (const [pattern, text] of DETAILS) { const m = pattern.exec(detail); if (m) { raw = at[3]; detail = text.replace(/\$(\d)/g, (_, i) => m[i]); break; } }
+    return Object.assign(Error(T`Ошибка в конфиге, строка ${at[1]}, столбец ${at[2]}: ${detail}`), { line: +at[1], column: +at[2], detail, raw });
+  }
+  const { text, raw, actions } = explain(message);
+  return Object.assign(Error(text), { raw, actions, conflict: text === RETRY });
 }
 
 export function failure(error) {
-  if (error.shown) return;
+  if (error.shown || error.switched) return;
   notice.set(error);
   flush();
   const box = document.getElementById('notice');
-  if (!box || !inView(box)) toast(error.message, true);
-}
-
-export async function action(fn) {
-  if (busy.v) return;
-  busy.set(true);
-  try { notice.set(null); toastBox.set(null); await fn(); }
-  catch (e) { failure(e); }
-  finally { busy.set(false); refresh(); }
+  if (!box || !inView(box)) toast(error.message, !error.neutral);
 }
 
 // What the cards read of the configuration the modules decoded: an inbound, outbound or rule-set
@@ -157,18 +270,19 @@ export function decode(view) {
   return {
     inbounds: entities('inbounds'), outbounds: entities('outbounds'), endpoints: entities('endpoints'), dns: sections.dns,
     route: sections.route || rules ? { ...sections.route, rules: rules || [], rule_set: entities('rule_sets') } : undefined,
+    admin: sections.admin, adblock: sections.adblock, subscriptions: sections.subscriptions,
   };
 }
 // What the graph and the editor show: the draft as its last preview read it, or else the
 // configuration that runs, decoded once per revision.
 export const previewModel = box(null);
-let running = null;
+let decoded = null;
 function currentModel() {
   if (previewModel.v) return previewModel.v;
   const s = snap.v;
   if (!s) return null;
-  if (running?.revision !== s.revision) running = { revision: s.revision, config: decode(s.view), graph: s.graph, objects: s.objects };
-  return running;
+  if (decoded?.revision !== s.revision) decoded = { revision: s.revision, config: decode(s.view), graph: s.graph, objects: s.objects };
+  return decoded;
 }
 const trackedModel = createRoot(() => createMemo(() => { previewModel.get(); snap.get(); return currentModel(); }));
 export const model = { get v() { return currentModel(); }, get: trackedModel };
@@ -176,6 +290,33 @@ function showPreview(m) {
   previewModel.set(m);
   flush();
 }
+
+// The draft lives in the tab with the revision it was started from: a reload keeps it.
+const DRAFT = 'ours-draft';
+let draftRevision = null, applied = null, saving;
+// After an apply the page may not have read the new revision yet.
+const running = () => applied?.revision ?? snap.v?.revision;
+function keepDraft() {
+  clearTimeout(saving);
+  if (!snap.v) return;
+  if (draft.v === snap.v.source || snap.v.demo) { draftRevision = null; tab.del(DRAFT); return; }
+  draftRevision ??= running();
+  tab.set(DRAFT, JSON.stringify({ text: draft.v, revision: draftRevision }));
+}
+function forgetDraft() { clearTimeout(saving); draftRevision = null; tab.del(DRAFT); }
+addEventListener('pagehide', keepDraft);
+const setText = draft.set;
+draft.set = text => { setText(text); clearTimeout(saving); saving = setTimeout(keepDraft, 200); };
+function restoreDraft() {
+  let kept = null;
+  try { kept = JSON.parse(tab.get(DRAFT)); } catch {}
+  if (typeof kept?.text !== 'string' || kept.text === snap.v.source) return tab.del(DRAFT);
+  draftRevision = kept.revision;
+  draft.set(kept.text);
+  toast(kept.revision === snap.v.revision ? T('Черновик восстановлен') : T('Черновик восстановлен. Активная версия с тех пор изменилась: сравните их перед применением.'), { action: { label: T('Сбросить'), run: resetDraft } });
+}
+/** The revision the draft was started from, or null when there is no draft. */
+export const draftBase = () => draftRevision;
 
 // Programmatic edits replace the textarea value, which the browser's own undo does not cover.
 export function setDraft(text) {
@@ -186,18 +327,20 @@ export function setDraft(text) {
   previewed.set(null);
 }
 export function editDraft(text) { draft.set(text); previewed.set(null); }
-export function undoDraft() {
+export async function undoDraft() {
   const last = undoLog.v.at(-1);
   if (!last) return;
-  if (draft.v !== last.after && !confirm(T('После последней правки черновик меняли вручную. Отмена вернёт текст до правки, ручные изменения пропадут. Продолжить?'))) return;
+  if (draft.v !== last.after && !await ask({ title: T('Отменить правку?'), text: T('После последней правки черновик меняли вручную. Отмена вернёт текст до правки, ручные изменения пропадут.'), ok: T('Отменить правку'), danger: true })) return;
   undoLog.set(undoLog.v.slice(0, -1));
   editDraft(last.before);
-  action(syncDraft);
+  await run(null, syncDraft);
 }
-export function resetDraft() {
+export async function resetDraft() {
   setDraft(snap.v.source);
-  toast(T('Черновик сброшен к активной версии; «Отменить правку» вернёт его'));
-  action(syncDraft);
+  draftRevision = null;
+  // Said after the steps that clear older messages.
+  await run(null, syncDraft);
+  toast(T('Черновик сброшен к активной версии'), { action: { label: T('Отменить'), run: undoDraft } });
 }
 export async function syncDraft() {
   if (draft.v !== snap.v.source) return preview();
@@ -211,65 +354,110 @@ export async function preview() {
   previewed.set(null);
   let result;
   try { result = await api('preview', { source }); }
-  catch (e) { previewView.set({ error: e }); e.shown = true; throw e; }
+  catch (e) { previewView.set({ error: e }); e.shown ||= view.v === 'config'; throw e; }
   showPreview({ config: decode(result.config), graph: result.graph, objects: result.objects });
   previewed.set({ source, revision });
   previewView.set({ result });
 }
 export const canApply = () => !demo() && previewed.get()?.source === draft.get() && previewed.get()?.revision === snap.get()?.revision;
-export async function apply() {
+/** Applies the checked draft. What was typed meanwhile stays a draft: the text sent becomes the running one.
+ *  `confirm` — for how many seconds it is on trial. */
+export async function apply(options = {}) {
   const p = previewed.v;
   if (p?.source !== draft.v || p?.revision !== snap.v.revision) throw Error(T('Сначала проверьте текущую версию черновика'));
-  const result = await api('apply', { source: p.source });
-  snap.v.source = draft.v;
+  const admin = previewView.v?.result?.admin;
+  if (options.confirm) { spare = ''; trialEnds = performance.now() + options.confirm * 1000 + TIMEOUT; }
+  const result = await api('apply', { source: p.source, ...options }, { check: s => s.source === p.source });
+  applied = result;
+  snap.v.source = p.source;
+  snap.v.saved = false;
+  snap.v.confirm = result.confirm;
   snap.set(snap.v);
+  draftRevision = null;
+  keepDraft();
   previewed.set(null);
+  if (admin?.to.listen && admin.from.listen !== admin.to.listen) {
+    // The token of the run is the same at the new address; a session is not carried there.
+    elsewhere.set({ listen: admin.to.listen, token: admin.to.users.length || isUser(credentials) ? '' : credentials, trial: !!options.confirm, since: performance.now() });
+    live.set({ kind: 'off', text: T('Панель на новом адресе') });
+  }
   return result;
 }
-
-// Set once the page asked about the draft itself, so the browser does not ask again.
-let leaving = false;
-export const leave = () => { leaving = true; };
-addEventListener('beforeunload', e => { if (!leaving && snap.v && draft.v !== snap.v.source && !snap.v.demo) { e.preventDefault(); e.returnValue = ''; } });
+/** Writes the running version to the file. */
+export const saveToFile = () => action(async () => {
+  const r = await api('save', {}, { check: s => s.saved });
+  toast(r.backup ? T`Сохранено, прежний файл — ${r.backup}` : T('Сохранено'));
+});
+/** The button «Сохранить в файл» for a message about an applied change. */
+export const saveAction = () => snap.v?.can_save ? { label: T('Сохранить в файл'), run: saveToFile } : undefined;
+export const rereadFile = () => action(async () => {
+  // What ran and was not in the file stays as the draft.
+  const own = !snap.v.saved;
+  held = own && running();
+  try { await api('reload', {}); } catch (e) { if (!e.neutral) held = false; throw e; }
+  toast(own ? T('Работает версия из файла; ваша правка — в черновике') : T('Работает версия из файла'));
+});
+// The revision whose text the draft takes when the file has replaced it.
+let held = false;
 
 // The status every time, which carries what every page shows; a list only for the page that
 // shows it, the last one kept for the others; the configuration only when its revision moved.
 const LISTS = { overview: ['subscriptions'], connections: ['connections'], events: ['events'] };
-async function fetchSnapshot() {
-  const lists = LISTS[view.v] || [];
-  const [status, ...got] = await Promise.all(['status', ...lists].map(r => api(r)));
+let loading = null;
+async function fetchSnapshot(signal) {
+  const lists = LISTS[view.v] || [], name = view.v;
+  const [status, ...got] = await Promise.all(['status', ...lists].map(r => api(r, undefined, { signal })));
   const s = snap.v;
-  const config = s && s.revision === status.revision ? { revision: s.revision, source: s.source, config: s.view, objects: s.objects, graph: s.graph } : await api('config');
+  if (!s) live.set({ kind: 'wait', text: T('Загружается конфиг…') });
+  const config = s && s.revision === status.revision ? { revision: s.revision, source: s.source, config: s.view, objects: s.objects, graph: s.graph } : await api('config', undefined, { timeout: 60000 });
+  // Another version came between the two answers: they say different things.
+  if (config.revision !== status.revision) return fetchSnapshot(signal);
+  seen.add(name);
   const parts = { connections: s?.connections || [], events: s?.events || [], subscriptions: s?.subscriptions || [] };
   lists.forEach((name, i) => { parts[name] = name === 'connections' ? got[i].connections : got[i]; });
-  return { ...status, ...status.summary, ...parts, ...config, view: config.config };
+  // `loaded` — the lists that came at least once: an empty one means there is nothing.
+  return { ...status, ...status.summary, ...parts, ...config, view: config.config, loaded: { ...s?.loaded, ...Object.fromEntries(lists.map(l => [l, true])) } };
 }
 
-let refreshing = false, again = false;
-export const isRefreshing = () => refreshing;
+let refreshing = null, again = false;
+export const isRefreshing = () => !!refreshing;
 // The last counters seen of each connection, peer and the totals, and when: a rate is over the
-// time since that sample, however long a page did not ask for it.
+// time since that sample, however long a page did not ask for it; the first sample gives none (null).
 const prior = new Map();
 function rate(key, up, down, now) {
   const old = prior.get(key);
-  prior.set(key, { up, down, t: now });
-  if (!old || now <= old.t) return [0, 0];
-  const dt = (now - old.t) / 1000;
-  return [Math.max(0, up - old.up) / dt, Math.max(0, down - old.down) / dt];
+  // A page read again right after an action says nothing new of the rate.
+  if (old && now - old.t < 1500) return old.rate;
+  const dt = old && (now - old.t) / 1000, rate = old ? [Math.max(0, up - old.up) / dt, Math.max(0, down - old.down) / dt] : [null, null];
+  prior.set(key, { up, down, t: now, rate });
+  return rate;
 }
-export async function refresh() {
-  if (busy.v) return;
-  if (refreshing) { again = true; return; }
-  refreshing = true;
+const processOf = revision => String(revision).split('-')[1];
+/** Reads the state again; `wait` — also after one that is on its way. */
+export async function refresh(wait = false) {
+  if (busy.v || elsewhere.v) return;
+  if (refreshing) { again = true; if (wait) await refreshing; return; }
+  refreshing = read();
+  await refreshing;
+}
+async function read() {
+  loading = new AbortController();
   try {
-    const wasOffline = live.v.kind === 'off';
-    const next = await fetchSnapshot();
-    if (wasOffline) notice.set(null);
-    const s = snap.v, wasDirty = s && draft.v !== s.source;
-    if (s && s.revision !== next.revision) {
+    const next = await fetchSnapshot(loading.signal);
+    const s = snap.v, wasDirty = s && draft.v !== s.source, moved = s && s.revision !== next.revision, reread = held && next.revision !== held;
+    if (notice.v?.lost) notice.set(null);
+    let keep = wasDirty && draft.v !== next.source;
+    if (moved) {
       previewed.set(null);
-      if (wasDirty) notice.set(T('Активный конфиг изменился. Черновик сохранён; сравните его с новой версией перед применением.'));
+      const restarted = processOf(s.revision) !== processOf(next.revision);
+      if (!wasDirty && s.source !== next.source && (reread || restarted && !s.saved && s.can_save)) {
+        // Read again from the file, the draft is from before it: what the file changed is shown as someone else's.
+        keep = true; draftRevision = restarted ? next.revision : s.revision;
+        if (restarted) notice.set({ message: T('Процесс загрузил файл; ваша несохранённая версия — в черновике.'), kind: 'warn' });
+      } else if (wasDirty && s.source !== next.source && draft.v !== next.source && !notice.v?.conflict) notice.set({ message: restarted ? T('Процесс перезапущен и загрузил файл. Черновик цел; сравните его с новой версией перед применением.') : T('Активный конфиг изменился. Черновик сохранён; сравните его с новой версией перед применением.'), kind: 'warn' });
     }
+    if (reread) held = false;
+    if (!s || moved) applied = null;
     const now = performance.now();
     [next.up_rate, next.down_rate] = rate('total', next.up, next.down, now);
     const keys = new Set(['total']);
@@ -286,32 +474,45 @@ export async function refresh() {
     next.config = decode(next.config);
     snap.set(next);
     stale.set(false);
-    live.set({ kind: 'on', at: new Date() });
-    if (!s || (!wasDirty && next.revision !== s.revision)) {
-      draft.set(next.source);
-      showPreview(null);
+    live.set({ kind: 'on', at: Date.now() });
+    if (!s) { draft.set(next.source); showPreview(null); restoreDraft(); flush(); nav.arrive(); }
+    else if (!keep && moved) { draft.set(next.source); showPreview(null); previewView.set(null); }
+    if (expecting && now > expecting.after) {
+      const done = expecting.check(next); expecting = null;
+      if (notice.v?.neutral) notice.set(null);
+      toast(done ? T('Применено') : T('Не применено: ответа не было, на сервере всё по-прежнему'), { bad: !done, action: done && !next.saved ? saveAction() : undefined });
     }
-  } catch (e) { lost(e); } finally {
-    refreshing = false;
-    if (again) { again = false; refresh(); }
+  } catch (e) { if (!e.switched) lost(e); } finally {
+    refreshing = null; loading = null;
+    if (again) { again = false; if (!auth.v || credentials) await refresh(); }
   }
 }
 
 // Whatever is on screen is from the last good answer; say so instead of keeping a green status.
 function lost(e) {
-  if (e.signin) { live.set({ kind: 'off', text: T('Нужен токен') }); notice.set(null); return; }
-  const since = live.v.at ? live.v.at.toLocaleTimeString(LANG) : '';
-  live.set({ kind: 'off', text: T('Нет соединения'), at: live.v.at });
-  notice.set(e.message + (since ? T` Данные на странице — на ${since}.` : ''));
+  if (e.signin) { live.set({ kind: 'off', text: signInText() }); if (notice.v?.lost) notice.set(null); return; }
+  const at = live.v.at;
+  live.set({ kind: 'off', text: e.slow ? T('Ответ задерживается') : T('Нет соединения'), at });
+  notice.set({ message: e.message + (at ? T` Данные на странице — на ${clock(at)}.` : ''), lost: true });
   stale.set(!!snap.v);
 }
 
 export function start() {
-  refresh();
+  const token = linkToken(location.hash);
+  nav.connect(() => view.v, v => view.set(v));
+  if (token) tryLink(token); else refresh();
   // While the sign-in form is up, every tick would only be refused again.
   setInterval(() => { if (!paused.v && !document.hidden && !auth.v) refresh(); }, 2000);
+  // Paused, the page still learns whether the process is there; its data stays.
+  setInterval(async () => {
+    if (!paused.v || document.hidden || auth.v || refreshing || elsewhere.v) return;
+    try { await api('status'); if (live.v.kind === 'off') { live.set({ kind: 'on', at: live.v.at }); stale.set(false); if (notice.v?.lost) notice.set(null); } }
+    catch (e) { if (!e.switched) lost(e); }
+  }, 10000);
+  setInterval(knock, 5000);
 }
 export function togglePause() {
   paused.set(!paused.v);
+  seen = new Set([view.v]);
   if (!paused.v) refresh();
 }

@@ -1,115 +1,182 @@
 import { For, Show, createEffect, createSignal } from 'solid-js';
-import { T } from './i18n.js';
-import { view, action, api, toast, failure } from './store.js';
-import { copy } from './util.js';
+import { T, counted } from './i18n.js';
+import { view, live, snap, api, toast, ask, run, demo, explain, offline, saveAction } from './store.js';
+import { ago, bytes, visible } from './util.js';
+import { Act, Empty, Hint, locked } from './ui/kit.jsx';
+import { Access, isIpv6, openAccess, serverHost } from './Access.jsx';
+import { goConnections } from './Connections.jsx';
+import { openAdd } from './Add.jsx';
 import { Page } from './App.jsx';
 
-const FORMATS = { wg: 'WireGuard (.conf)', awg: 'AmneziaWG (.conf)', 'sing-box': 'sing-box (endpoint)', xray: 'Xray (outbound)' };
+const LONGEST = 64;
+const IPV4 = /^((25[0-5]|2[0-4]\d|1?\d?\d)(\.(?!$)|$)){4}$/;
+const idOf = c => c.name || c.public_key;
+const titleOf = c => c.name ? visible(c.name) : c.public_key.slice(0, 12) + '…';
+const closedText = n => n === 0 ? T('открытых сеансов не было') : n === 1 ? T('закрыт 1 сеанс') : T`закрыто ${counted(n, T('сеанс'), T('сеанса'), T('сеансов'))}`;
+const cutText = r => closedText(r.sessions) + (r.closed > r.sessions ? ' · ' + T`всего закрыто соединений: ${r.closed}` : '');
+// What was changed is in the file already when the running version was the file's.
+const say = (text, r) => toast([text, r.saved === false && !r.warnings?.some(w => w.startsWith('not saved: ')) && T('не записано в файл'), ...(r.warnings || []).map(w => explain(w).text)].filter(Boolean).join(' · '), { action: r.saved ? undefined : saveAction() });
 
-function Copy(props) {
-  return <button type="button" class="small" onClick={e => { e.preventDefault(); copy(props.text); toast(T('Скопировано')); }}>{T('Копировать')}</button>;
-}
-const Warnings = props => <For each={props.r.warnings || []}>{w => <p class="bad">{w}</p>}</For>;
-
-// A client's configuration (QR, formats) or an inbound's links; the private key is shown once.
-function Result(props) {
-  const r = () => props.r;
+function Row(props) {
+  const c = () => props.c, tag = () => props.e.tag, wg = () => props.e.type === 'wireguard', off = () => !props.free;
+  const mine = attr => `[data-endpoint="${CSS.escape(tag())}"] [data-client="${CSS.escape(idOf(c()))}"] [${attr}]`;
+  const full = what => `${what} ${titleOf(c())} · ${tag()}`;
+  const links = () => wg() ? 0 : props.places.filter(p => p.type !== 'wireguard').length;
+  const state = () => !c().enabled ? T('отключён') : c().online ? T('в сети') : c().seen_ms ? ago(c().seen_ms, snap.get().now_ms) : T('с запуска не подключался');
+  const elsewhere = () => { const rest = props.places.filter(p => p.on && p.tag !== tag()).map(p => p.tag); return rest.length ? ' ' + T`Доступ через ${rest.join(', ')} останется.` : ''; };
+  // Any change of its clients makes a WireGuard endpoint anew.
+  const others = () => wg() && props.e.clients.length > 1 ? ' ' + T('Туннели остальных клиентов этого входа прервутся на несколько секунд.') : '';
+  // Without a name a client goes by its key, which a new one replaces.
+  const show = (r, more) => openAccess({ title: `${wg() ? T('Конфиг') : T('Ссылка')} · ${titleOf(c())}`, result: r, returnTo: mine('data-open'), again: host => api('clients/export', { tag: tag(), name: c().name || r.public_key, host, private_key: r.private_key }), ...more });
+  const open = async () => show(await api('clients/export', { tag: tag(), name: idOf(c()), host: serverHost() }), { rekey: off() ? undefined : rekey });
+  const openAll = async () => {
+    const links = host => api('clients/export', { name: c().name, host });
+    openAccess({ title: T`Все ссылки ${titleOf(c())}`, result: await links(serverHost()), again: links, person: true, returnTo: mine('data-all') });
+  };
+  const rekey = async el => {
+    if (!await ask({ title: T`Выдать ${titleOf(c())} новый ключ?`, text: T('Прежний ключ сразу перестанет работать, открытые сеансы закроются. Новый нужно будет перенести на устройство.') + elsewhere() + others(), ok: T('Выдать новый ключ'), danger: true })) return;
+    run(el, async () => {
+      const r = await api('clients/rekey', { tag: tag(), client: idOf(c()), host: serverHost() });
+      await props.reload();
+      show(r, { once: wg(), returnTo: mine('data-rekey') });
+      say(T`Новый ключ для ${titleOf(c())} · ${cutText(r)}`, r);
+    });
+  };
+  const remove = async el => {
+    const name = titleOf(c());
+    if (!await ask({ title: T`Удалить клиента ${name}?`, text: T('Он больше не сможет подключиться, открытые сеансы закроются.') + elsewhere() + others(), ok: T('Удалить'), danger: true })) return;
+    run(el, async () => {
+      const r = await api('clients/remove', { tag: tag(), client: idOf(c()) });
+      await props.reload();
+      say(T`Удалён ${name} · ${cutText(r)}`, r);
+    });
+  };
+  const toggle = async el => {
+    const on = el.checked;
+    // The switch follows the server, not the press.
+    el.checked = c().enabled;
+    if (!on && !await ask({ title: T`Отключить ${titleOf(c())}?`, text: T('Открытые сеансы закроются, новых не будет. Ключ сохранится: доступ можно включить обратно.') + elsewhere() + others(), ok: T('Отключить'), danger: true })) return;
+    run(el, async () => {
+      const r = await api('clients/enable', { tag: tag(), client: idOf(c()), enabled: on });
+      await props.reload();
+      say(on ? T`${titleOf(c())} снова может подключаться` : T`Отключён ${titleOf(c())} · ${cutText(r)}`, r);
+    });
+  };
   return (
-    <div id="client-result" class="card" aria-live="polite">
-      <header><h3>{r().links ? T('Ссылки') : r().name || T('Клиент')}</h3><Show when={r().public_key}><span class="mono muted ell">{r().public_key}</span></Show><span class="sp" /><button type="button" class="x" aria-label={T('Закрыть')} onClick={props.onClose}>✕</button></header>
-      <div class="pad">
-        <Warnings r={r()} />
-        <Show when={r().links} fallback={
-          <>
-            <Show when={r().formats?.qr}><div class="qr" innerHTML={r().formats.qr} /></Show>
-            <For each={Object.entries(FORMATS)}>{([k, title]) => (
-              <Show when={r().formats?.[k]} fallback={<Show when={r().unavailable?.[k]}><p class="muted">{title}: {r().unavailable[k]}</p></Show>}>
-                <details open={k === (r().formats.wg ? 'wg' : 'awg')}><summary>{title} <Copy text={r().formats[k]} /></summary><pre class="mono">{r().formats[k]}</pre></details>
-              </Show>
-            )}</For>
-            <Show when={props.note}><p class="muted">{props.note}</p></Show>
-          </>
-        }>
-          <For each={r().links}>{l => <details><summary><b>{l.name}</b> <Copy text={l.link} /></summary><div class="qr" innerHTML={l.qr} /><pre class="mono">{l.link}</pre></details>}</For>
-          <details><summary>{T('Подписка (base64)')} <Copy text={r().subscription} /></summary><pre class="mono">{r().subscription}</pre></details>
-        </Show>
-      </div>
-    </div>
+    <tr data-client={idOf(c())} class={{ off: !c().enabled }}>
+      <td class="who"><div class="who-in">
+        <span class={['dot', { on: c().online }]} />
+        <div><button type="button" class="link" title={T('Показать соединения')} aria-label={full(T('Соединения'))} onClick={() => goConnections({ client: idOf(c()), inbound: tag() })}>{titleOf(c())}</button>
+          <span class="sub">{state()}<Show when={c().connections}> · {counted(c().connections, T('соединение'), T('соединения'), T('соединений'))}</Show></span></div>
+      </div></td>
+      <Show when={wg()}><td class="mono muted net">{(c().addresses || []).join(', ')}<span class="sub key" title={c().public_key}>{c().public_key}</span></td></Show>
+      <td class="used">↓ {bytes(c().down)} <span class="muted">↑ {bytes(c().up)}</span></td>
+      <td class="may"><input type="checkbox" class="switch" data-switch={tag()} checked={c().enabled} disabled={off() || locked() || offline()} aria-label={full(T('Доступ'))} onChange={e => toggle(e.currentTarget)} /></td>
+      <td class="r do"><div class="row-acts">
+        <Act attrs={{ 'data-open': '', [wg() ? 'data-export' : 'data-links']: tag(), 'data-name': c().name }} label={full(wg() ? T('Конфиг') : T('Ссылка'))} busy={T('Открывается…')} run={open}>{wg() ? T('Конфиг') : T('Ссылка')}</Act>
+        <Show when={links() > 1}><Act attrs={{ 'data-all': c().name }} label={T`Все ссылки ${titleOf(c())} (${links()})`} busy={T('Открывается…')} run={openAll}>{T`Все ссылки (${links()})`}</Act></Show>
+        <Act attrs={{ 'data-rekey': tag() }} disabled={off()} label={full(T('Новый ключ'))} busy={T('Выдаётся…')} onClick={e => rekey(e.currentTarget)}>{T('Новый ключ')}</Act>
+        <Act class="ghost danger" attrs={{ 'data-remove': tag() }} disabled={off()} label={full(T('Удалить'))} busy={T('Удаляется…')} onClick={e => remove(e.currentTarget)}>{T('Удалить')}</Act>
+      </div></td>
+    </tr>
+  );
+}
+
+// The address that clients of a WireGuard inbound will ask for names.
+function Dns(props) {
+  const [bad, setBad] = createSignal('');
+  let field, known;
+  // The list is read every two seconds: only a new value replaces what is being typed.
+  createEffect(() => props.e.dns || '', dns => { if (dns !== known) field.value = known = dns; });
+  const save = ev => {
+    ev.preventDefault();
+    const list = field.value.split(/[\s,]+/).filter(Boolean);
+    if (!list.every(a => IPV4.test(a) || isIpv6(a))) { setBad(T('Нужен IP-адрес, например 10.77.0.1. Несколько — через запятую.')); field.focus(); return; }
+    setBad('');
+    run(ev.submitter, async () => {
+      const r = await api('clients/dns', { tag: props.e.tag, dns: list.join(', ') });
+      field.value = r.dns || '';
+      await props.reload();
+      say(r.dns ? T('DNS записан и попадёт в новые конфиги') : T('DNS убран: в новых конфигах строки не будет'), r);
+    });
+  };
+  const id = () => 'dns-' + props.e.tag;
+  return (
+    <form class="client-dns" onSubmit={save}>
+      <label for={id()}>{T('DNS для клиентов')}</label>
+      <Hint text={T('Кого устройство спросит об именах сайтов, пока включён туннель. Обычно это адрес самого сервера в туннеле; ours должен принимать DNS на нём (dns.listen). Уже выданные конфиги не меняются.')} />
+      <input id={id()} ref={el => field = el} placeholder={T('не задан')} autocomplete="off" autocapitalize="none" spellcheck={false} disabled={!props.free} aria-invalid={bad() ? 'true' : undefined} aria-describedby={id() + '-note'} onInput={() => setBad('')} />
+      <Act type="submit" busy={T('Сохраняется…')} disabled={!props.free}>{T('Сохранить')}</Act>
+      <span id={id() + '-note'} class={bad() ? 'bad small' : 'muted small'} role={bad() ? 'alert' : undefined}>{bad() || (props.e.dns ? '' : T('Без DNS бывает так: «подключено, а сайты не открываются».'))}</span>
+    </form>
   );
 }
 
 function Endpoint(props) {
-  const e = () => props.e;
-  const wg = () => e().type === 'wireguard';
-  let name;
+  const e = () => props.e, wg = () => e().type === 'wireguard', free = () => typeof e().writable !== 'string' && !demo();
+  const [bad, setBad] = createSignal('');
+  let field;
+  const refuse = text => { setBad(text); field.focus(); };
   const add = ev => {
     ev.preventDefault();
-    action(async () => {
-      const r = await api('clients/add', { tag: e().tag, name: name.value.trim() });
-      props.show(r, T('Сохраните конфигурацию сейчас: приватный ключ больше не будет показан.'));
-      name.value = '';
+    const name = field.value.trim();
+    if (!name) return refuse(T('Введите имя.'));
+    if ([...name].length > LONGEST) return refuse(T('Имя длиннее 64 знаков.'));
+    setBad('');
+    run(ev.submitter, async () => {
+      let r;
+      try { r = await api('clients/add', { tag: e().tag, name, host: serverHost() }); }
+      catch (error) { if (!/^(a client named|name:)/.test(error.raw || '')) throw error; return refuse(error.message); }
+      field.value = '';
       await props.reload();
+      openAccess({ title: `${wg() ? T('Конфиг') : T('Ссылка')} · ${visible(name)}`, result: r, once: wg(), again: host => api('clients/export', { tag: e().tag, name, host, private_key: r.private_key }) });
     });
   };
-  const exp = client => action(async () => props.show(await api('clients/export', { tag: e().tag, name: client }), wg() ? T('Приватный ключ не хранится: подставьте ключ, выданный при добавлении.') : ''));
-  const remove = client => {
-    if (!confirm(T`Удалить клиента ${client}?`)) return;
-    action(async () => {
-      const r = await api('clients/remove', { tag: e().tag, client });
-      toast(T('Клиент удалён'));
-      props.show((r.warnings || []).length ? r : null);
-      await props.reload();
-    });
+  const openLinks = async () => {
+    const links = host => api('clients/export', { tag: e().tag, host });
+    openAccess({ title: `${T('Ссылки')} · ${e().tag}`, result: await links(serverHost()), again: links, returnTo: `[data-links-all="${CSS.escape(e().tag)}"]` });
   };
   return (
     <div class="card" data-endpoint={e().tag}>
       <header>
         <h3>{e().tag}</h3><span class="tag">{e().type}</span>
-        <span class="muted ell">{e().config_file ? e().config_file + ' · ' : ''}{e().clients.length} {T('клиентов')}</span>
+        <span class="muted online">{e().config_file ? e().config_file + ' · ' : ''}{e().clients.length ? T`в сети ${e().clients.filter(c => c.online).length} из ${e().clients.length}` : T('клиентов нет')}</span>
         <span class="sp" />
-        <Show when={wg()} fallback={<button type="button" data-links={e().tag} onClick={() => exp()}>{T('Все ссылки')}</button>}>
-          <form class="inline" onSubmit={add}>
-            <input ref={el => name = el} name="name" placeholder={T('Имя клиента')} aria-label={T('Имя клиента')} autocomplete="off" disabled={typeof e().writable === 'string'} />
-            <button type="submit" class="primary" disabled={typeof e().writable === 'string'}>{T('Добавить')}</button>
-          </form>
-        </Show>
+        <Show when={!wg() && e().clients.length > 1}><Act attrs={{ 'data-links-all': e().tag }} label={T('Ссылки всех') + ' · ' + e().tag} busy={T('Открывается…')} run={openLinks}>{T('Ссылки всех')}</Act></Show>
+        <form class="inline client-add" novalidate onSubmit={add}>
+          <input ref={el => field = el} name="name" placeholder={T('Имя клиента')} aria-label={T('Имя клиента') + ' · ' + e().tag} autocomplete="off" autocapitalize="none" spellcheck={false} disabled={!free()} aria-invalid={bad() ? 'true' : undefined} aria-describedby={'add-note-' + e().tag} onInput={() => setBad('')} />
+          <Act type="submit" class="primary" label={T('Добавить клиента') + ' · ' + e().tag} busy={T('Добавляется…')} disabled={!free()}>{T('Добавить')}</Act>
+          <span id={'add-note-' + e().tag} class="bad small add-note" role="alert">{bad()}</span>
+        </form>
       </header>
-      <Show when={typeof e().writable === 'string'}><p class="pad bad">{e().writable}</p></Show>
-      <Show when={e().clients.length}>
-        <div class="scroll">
-          <table aria-label={T('Клиенты')}><tbody>
-            <For each={e().clients}>{c => (
-              <tr>
-                <td><b>{c.name || '—'}</b></td>
-                <td class="mono muted">{(c.addresses || []).join(', ')}</td>
-                <td class="mono muted ell">{c.public_key || ''}</td>
-                <td class="r">
-                  <Show when={wg()} fallback={<button type="button" data-links={e().tag} data-name={c.name} onClick={() => exp(c.name)}>{T('Ссылка')}</button>}>
-                    <button type="button" data-export={e().tag} disabled={!c.name} onClick={() => exp(c.name || c.public_key)}>{T('Конфиг и QR')}</button>
-                    <button type="button" class="ghost danger" data-remove={e().tag} data-client={c.name || c.public_key} onClick={() => remove(c.name || c.public_key)}>{T('Удалить')}</button>
-                  </Show>
-                </td>
-              </tr>
-            )}</For>
-          </tbody></table>
-        </div>
+      <Show when={typeof e().writable === 'string'}><p class="pad bad">{explain(e().writable).text}</p></Show>
+      <Show when={e().clients.length} fallback={<p class="empty">{T('Здесь пока никого. Введите имя человека или устройства и нажмите «Добавить»: ключ создаст сервер, а настройки с QR откроются сразу.')}</p>}>
+        <table class="client-table" aria-label={T('Клиенты') + ' · ' + e().tag}>
+          <thead><tr><th scope="col">{T('Клиент')}</th><Show when={wg()}><th scope="col">{T('Адрес и ключ')}</th></Show><th scope="col">{T('Трафик с запуска')}</th><th scope="col">{T('Доступ')}</th><th scope="col"><span class="vh">{T('Действия')}</span></th></tr></thead>
+          <tbody><For each={e().clients} keyed={idOf}>{c => <Row c={c()} e={e()} free={free()} places={props.placesOf(c().name)} reload={props.reload} />}</For></tbody>
+        </table>
       </Show>
+      <Show when={wg()}><Dns e={e()} free={free()} reload={props.reload} /></Show>
     </div>
   );
 }
 
 export function Clients() {
-  const [list, setList] = createSignal(null);
-  const [result, setResult] = createSignal(null);
-  const reload = async () => setList(await api('clients'));
-  createEffect(() => view.get(), v => { if (v === 'clients') reload().catch(failure); });
-  const show = (r, note) => setResult(r ? { r, note } : null);
+  const [list, setList] = createSignal(null), [failed, setFailed] = createSignal('');
+  let asked = 0, shown = 0;
+  // Answers may come out of order: an older one never replaces a newer.
+  const read = async () => { const n = ++asked, got = await api('clients'); if (n > shown) { shown = n; setList(got); } };
+  // After a change the next poll makes up for an answer that did not come: a key shown once must not be lost for it.
+  const reload = () => read().catch(e => { setFailed(e.message); });
+  // Read again after every poll, so the figures live and the list comes by itself when the link is back.
+  createEffect(() => [view.get(), live.get(), snap.get()?.revision], ([v, l]) => { if (v === 'clients' && l.kind === 'on') reload(); });
+  const placesOf = name => name ? list().flatMap(e => e.clients.filter(c => c.name === name).map(c => ({ tag: e.tag, type: e.type, on: c.enabled }))) : [];
   return (
     <Page name="clients">
-      <Show when={result()}>{x => <Result r={x().r} note={x().note} onClose={() => setResult(null)} />}</Show>
-      <Show when={list()} fallback={<p class="muted">{T('Загрузка…')}</p>}>
+      <Access />
+      <Show when={list()} fallback={<p class="muted">{offline() ? T('Связи нет. Список появится сам, когда она вернётся.') : failed() || T('Загрузка…')}</p>}>
         <div id="client-list" class="stack">
-          <For each={list()} fallback={<p class="empty card pad">{T('Нет endpoint\'ов WireGuard и inbound\'ов vless, hysteria2, tuic.')}</p>}>{e => <Endpoint e={e} show={show} reload={reload} />}</For>
+          <For each={list()} keyed={e => e.tag} fallback={<div class="card"><Empty why={T('Здесь будут люди и устройства, которым вы дали доступ. Для этого нужен вход для клиентов: VLESS, Hysteria2, TUIC или WireGuard.')}><button type="button" onClick={() => openAdd('inbound')}>{T('Добавить вход для клиентов')}</button></Empty></div>}>{e => <Endpoint e={e()} placesOf={placesOf} reload={reload} />}</For>
         </div>
       </Show>
     </Page>

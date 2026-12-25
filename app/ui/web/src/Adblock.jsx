@@ -1,69 +1,194 @@
-import { For, Show, createEffect, createSignal, onSettled } from 'solid-js';
-import { T, LANG, counted } from './i18n.js';
-import { snap, draft, view, paused, busy, action, api, toast, setDraft, preview, apply } from './store.js';
-import { num } from './util.js';
-import { openConfig } from './graph.js';
+import { For, Show, createEffect, createMemo, createSignal, flush, onSettled, untrack } from 'solid-js';
+import { T, counted, plural } from './i18n.js';
+import { snap, draft, view, paused, busy, action, api, failure, toast, setDraft, preview, apply, ask, run, saveAction, saveToFile, unsaved, offline } from './store.js';
+import * as nav from './nav.js';
+import { ago, bytes, clock, dateTime, day, duration, ms as millis, num, visible } from './util.js';
+import { Act, Empty, Fresh, Hint, Modal, locked } from './ui/kit.jsx';
+import { openYamlAt } from './Config.jsx';
+import { goConnections } from './Connections.jsx';
 import { Page } from './App.jsx';
 
-const ms = micros => micros < 1000 ? T('<1 мс') : num(Math.round(micros / 1000)) + T(' мс');
+const ms = micros => micros < 1000 ? T('<1 мс') : millis(micros / 1000);
+// There is nothing to filter without DNS, so an example for a configuration that has none brings it too.
+const DNS_EXAMPLE = `listen: 10.0.0.1:53\nupstreams:\n  isp:\n    udp: 192.0.2.53\nfinal:\n  upstream: isp`;
+const EXAMPLE = `lists:\n  base:\n    url: https://lists.example.org/base.txt\n    update: 24h\nrules: []`;
 const quote = text => "'" + String(text).replace(/'/g, "''") + "'";
-const RESULTS = { answered: T('ответ'), blocked: T('заблокирован'), blocked_cname: T('заблокирован по CNAME'), allowed: T('белый список'), rewritten: T('переписан'), not_checked: T('не проверялся'), failed: T('ошибка') };
 const listName = name => name === 'rules' ? T('Свои правила') : name;
-function ago(seconds) {
-  if (!seconds) return '—';
-  const d = (snap.v?.now_ms ?? Date.now()) / 1000 - seconds;
-  if (d < 90) return T('только что');
-  if (d < 5400) return Math.round(d / 60) + T(' мин назад');
-  if (d < 129600) return Math.round(d / 3600) + T(' ч назад');
-  return Math.round(d / 86400) + T(' дн назад');
-}
-const every = s => s % 86400 === 0 ? T('каждые ') + s / 86400 + T(' дн') : s % 3600 === 0 ? T('каждые ') + s / 3600 + T(' ч') : T('каждые ') + Math.round(s / 60) + T(' мин');
+const every = s => s === 86400 ? T('раз в сутки') : s === 3600 ? T('раз в час') : s % 86400 === 0 ? T`каждые ${s / 86400} дн` : s % 3600 === 0 ? T`каждые ${s / 3600} ч` : T`каждые ${Math.round(s / 60)} мин`;
+const keeps = s => s % 86400 ? T`${num(Math.round(s / 3600))} ч` : counted(s / 86400, T('день'), T('дня'), T('дней'));
+const shortDay = t => day(t).replace(/\.?,? \d{4}.*$/, '');
+const minute = t => shortDay(t) + ', ' + clock(t).slice(0, 5);
 const PERIODS = [[86400, T('24 ч')], [604800, T('7 дн')], [2592000, T('30 дн')]];
 const VIEWS = [['stats', T('Сводка')], ['log', T('Журнал')], ['lists', T('Списки и правила')], ['clients', T('Клиенты')], ['settings', T('Настройки')]];
+const STEP = 500, MOST = 5000;
 
-const [sub, setSub] = createSignal('stats');
+const [sub, showSub] = createSignal('stats', { ownedWrite: true });
 const [period, setPeriod] = createSignal(86400);
 const [status, setStatus] = createSignal(null);
 const [stats, setStats] = createSignal(null);
-const [log, setLog] = createSignal(null);
-const [query, setQuery] = createSignal({ search: '', result: 'all', client: '' });
+const [query, setQuery] = createSignal({ search: '', result: 'all', client: '' }, { ownedWrite: true });
 const [logPaused, setLogPaused] = createSignal(false);
+const [limit, setLimit] = createSignal(STEP, { ownedWrite: true });
+// `log` is what the table shows; `newer` — the last answer, while the rows must stay where they are.
+const [log, setLog] = createSignal(null);
+const [newer, setNewer] = createSignal(null);
+const [asked, setAsked] = createSignal(null);
+const [checked, setChecked] = createSignal(null);
+const using = { pointer: false, focus: false };
+const held = () => using.pointer || using.focus || limit() > STEP;
+const periods = () => { const keep = status()?.retention || 0; return PERIODS.filter(([p], i) => !i || p <= keep); };
+const shownPeriod = () => periods().some(([p]) => p === period()) ? period() : periods().at(-1)[0];
 
-async function load() {
+const turn = {};
+// The reader asked for other rows and has not got them: a poll that overtakes the question brings them.
+let owed = false;
+/** Asks for one part of the page; an answer overtaken by a newer question is dropped. */
+async function get(name, ...request) {
+  const n = turn[name] = (turn[name] || 0) + 1, value = await api(...request);
+  return n === turn[name] ? value : null;
+}
+const PARTS = {
+  status: async () => { const v = await get('status', 'adblock/status'); if (v) setStatus(v); },
+  stats: async () => { const v = await get('stats', 'adblock/stats?period=' + shownPeriod()); if (v) setStats(v); },
+  log: async fresh => {
+    owed ||= fresh;
+    if (logPaused() && log() && !owed) return;
+    const q = query(), v = await get('log', `adblock/log?limit=${owed ? limit() : STEP}&search=${encodeURIComponent(q.search.trim())}&result=${q.result}&client=${encodeURIComponent(q.client)}`);
+    if (!v) return;
+    if (owed || !log() || !held()) { owed = false; setLog(v); setNewer(null); } else setNewer(v);
+  },
+  check: async () => { if (!asked()) return; const v = await get('check', 'adblock/check', asked()); if (v) setChecked(v); },
+};
+const NEEDS = { stats: ['status', 'stats'], log: ['status', 'log'], lists: ['status', 'check'], clients: ['status', 'stats'], settings: ['status'] };
+const HAVE = { status, stats, log, check: () => true };
+let loadedAt = 0;
+/** Loads what the open tab shows and nothing else; `fresh` — the user asked for it. */
+async function load(names = NEEDS[sub()], fresh = false) {
   if (!snap.v?.modules?.includes('adblock')) return;
-  const q = query();
-  const [s, st, l] = await Promise.all([
-    api('adblock/status'),
-    api('adblock/stats?period=' + period()),
-    logPaused() && log() ? log() : api(`adblock/log?limit=500&search=${encodeURIComponent(q.search)}&result=${q.result}&client=${encodeURIComponent(q.client)}`),
-  ]);
-  setStatus(s); setStats(st); setLog(l);
+  loadedAt = performance.now();
+  // Without the section there is only the status; the rest is asked for once it appears.
+  const none = status()?.configured === false;
+  await Promise.all((none ? ['status'] : names).map(n => PARTS[n](fresh)));
+  flush();
+  if (none && status().configured) await load(names, fresh);
 }
+// Without the connection the page says so itself, and takes it back when it returns.
+const sorry = e => { if (!offline()) failure(e); };
+/** Looks at the state again at once when the section is open. */
+const look = () => { if (view.v === 'adblock') load().catch(() => {}); };
+// A choice of the reader: it waits for no action that runs and for no pause.
+const reload = names => { flush(); load(names, true).catch(sorry); };
+function setSub(name) {
+  if (name === sub()) return;
+  showSub(name); flush(); nav.moved(true);
+  return load(NEEDS[name].filter(n => !paused.v || !HAVE[n]())).catch(sorry);
+}
+nav.place('adblock', {
+  read: () => ({ sub: sub() === 'stats' ? '' : sub(), params: sub() === 'log' ? { q: query().search, client: query().client, result: query().result === 'all' ? '' : query().result } : {} }),
+  write: p => {
+    showSub(VIEWS.some(([k]) => k === p.sub) ? p.sub : 'stats');
+    if (p.sub === 'log') { setQuery({ search: p.params.get('q') || '', client: p.params.get('client') || '', result: p.params.get('result') || 'all' }); setLimit(STEP); }
+    flush();
+    if (status()) reload();
+  },
+});
+/** Opens the query log with a search, a client or a result. */
+export function goAdblockLog({ search = '', client = '', result = '' } = {}) { nav.go({ view: 'adblock', sub: 'log', params: { q: search, client, result } }); requestAnimationFrame(() => { if (document.activeElement === document.body) document.getElementById('ab-tab-log')?.focus(); }); }
+nav.searchers.adblock = async () => { await setSub('log'); requestAnimationFrame(() => document.getElementById('ab-search')?.focus()); };
+
+const ofLists = n => plural(n, T('списка'), T('списков'), T('списков'));
+/** How the filter is, by the strongest reason it does not work: `{ kind: ok | warn | bad, text }`. Takes `status.adblock` too. */
+export const filterState = a => !a.enabled ? { kind: 'bad', text: T('выключен в конфиге') } : a.no_dns ? { kind: 'warn', text: T('без раздела dns не работает') } : a.stopped ? { kind: 'warn', text: T('остановлен до перезапуска') }
+  : a.paused_until ? { kind: 'warn', text: T('на паузе до') + ' ' + clock(a.paused_until * 1000).slice(0, 5) }
+  : a.loaded < a.total ? { kind: 'warn', text: T`загружено ${a.loaded} из ${a.total} ${ofLists(a.total)}` } : { kind: 'ok', text: T('фильтрует') };
+
 const post = (path, body) => async () => { await api('adblock/' + path, body); await load(); };
-
-async function applyDraft(op, path, value, done) {
-  const clean = draft.v === snap.v.source;
-  const result = await api('draft', { source: draft.v, op, path, value });
-  setDraft(result.source);
-  if (!clean) { toast(done + T(' — в черновике; черновик уже был изменён, примените его в разделе «Конфиг»')); return; }
+const clean = () => draft.v === snap.v.source;
+/** The section as the draft has it. */
+const section = async () => (clean() ? snap.v.view : (await api('preview', { source: draft.v })).config).sections.adblock || {};
+const rulesOf = a => [a.rules || []].flat().map(String);
+/** Takes item `i` out of `list`, which may be one value written without a list. */
+const without = (list, path, i) => Array.isArray(list) ? { op: 'remove', path: [...path, i] } : { op: 'set', path, value: '[]' };
+/** Changes the draft by `steps` and applies it; a draft that had edits only takes them, and this is said. */
+async function change(steps, done) {
+  const alone = clean();
+  setDraft((await api('draft', { source: draft.v, steps })).source);
+  if (!alone) { toast(done + T(' — в черновике; черновик уже был изменён, примените его в разделе «Конфиг»')); return null; }
   await preview();
-  const applied = await apply();
-  toast(T`${done} · применено (${applied.closed} закрыто) · сохраните в файл в разделе «Конфиг»`);
+  const { closed } = await apply();
+  await load();
+  return closed ? ' · ' + counted(closed, T('соединение закрыто'), T('соединения закрыто'), T('соединений закрыто')) : '';
+}
+async function applied(steps, done) { const tail = await change(steps, done); if (tail !== null) toast(done + tail, { action: saveAction() }); }
+
+const blocks = v => v.result === 'blocked' || v.result === 'blocked_cname';
+/** Lets a name through or blocks it by a rule of one's own that is strong enough, then asks the filter and says what came of it. */
+async function decide(name, client, allow) {
+  const look = () => api('adblock/check', { domain: name, client }), was = await look();
+  const by = v => v.rule ? `: ${v.rule} · ${listName(v.list)}` : '';
+  const state = v => blocks(v) ? T`${name} блокируется` + by(v) : T`${name} не блокируется` + by(v);
+  if (blocks(was) !== allow) { toast(T('Правило уже не нужно') + ' · ' + state(was)); return; }
+  const { rules } = await section(), own = rulesOf({ rules }), strong = /\$(.*,)?important/.test(was.rule || '') || !allow && ['allowed', 'rewritten'].includes(was.result);
+  const rule = `${allow ? '@@' : ''}||${name}^${strong ? '$important' : ''}`, against = [`${allow ? '' : '@@'}||${name}^`, `${allow ? '' : '@@'}||${name}^$important`];
+  // One's own rule that says the opposite goes away: two of the same strength would argue.
+  const steps = own.flatMap((r, i) => against.includes(r) ? [without(rules, ['adblock', 'rules'], i)] : []).reverse();
+  if (!own.includes(rule)) steps.push({ op: 'append', path: ['adblock', 'rules'], value: quote(rule) });
+  if (!steps.length) { toast(T('Такое правило уже есть') + ' · ' + state(was), { bad: true }); return; }
+  const tail = await change(steps, T`Правило ${rule}`);
+  if (tail === null) return;
+  const now = await look(), done = blocks(now) !== allow;
+  toast(state(now) + tail + (now.active ? '' : ' · ' + T('фильтр сейчас не работает')), { bad: !done, action: saveAction() });
 }
 
+/** Bars of all and blocked queries. The pointer, a finger or the arrow keys choose one and read it. */
 function Chart(props) {
-  const max = () => Math.max(1, ...props.series.map(s => s[1]));
-  const w = () => 720 / Math.max(1, props.series.length);
-  const rect = (i, v, cls) => { const h = Math.round(v / max() * 104); return <rect class={cls} x={(i * w()).toFixed(1)} y={110 - h} width={Math.max(1, w() - 4).toFixed(1)} height={h}><title>{num(v)}</title></rect>; };
-  return <svg class="ab-chart" viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label={T('Запросы и блокировки')}><For each={props.series}>{(s, i) => rect(i(), s[1], 'all')}</For><For each={props.series}>{(s, i) => rect(i(), s[2], 'blk')}</For></svg>;
+  const [at, setAt] = createSignal(-1);
+  const n = () => props.series.length, max = () => Math.max(1, ...props.series.map(s => s[1]));
+  const hourly = () => props.bucket === 3600, w = () => 720 / Math.max(1, n());
+  // A day is counted by UTC: its noon has the same date almost everywhere.
+  const name = i => hourly() ? minute(props.series[i][0] * 1000) : shortDay((props.series[i][0] + 43200) * 1000);
+  const text = i => props.series[i] ? T`${name(i)} · ${counted(props.series[i][1], T('запрос'), T('запроса'), T('запросов'))}, ${num(props.series[i][2])} заблокировано` : '';
+  const ticks = () => n() < 1 ? [] : [...new Set([0, 1, 2, 3].map(k => Math.round(k * (n() - 1) / 3)))];
+  const mid = i => (i + .5) / n() * 100;
+  const rect = (i, v, cls) => { const h = Math.round(v / max() * 104); return <rect class={cls} x={(i * w()).toFixed(1)} y={110 - h} width={Math.max(1, w() - 4).toFixed(1)} height={h} />; };
+  const point = e => { const r = e.currentTarget.getBoundingClientRect(); setAt(Math.max(0, Math.min(n() - 1, Math.floor((e.clientX - r.left) / r.width * n())))); };
+  const keys = e => {
+    const last = n() - 1, i = at() < 0 ? last : at();
+    const next = { ArrowLeft: at() < 0 ? last : Math.max(0, i - 1), ArrowRight: Math.min(last, i + 1), Home: 0, End: last, Escape: -1 }[e.key];
+    if (next === undefined) return;
+    e.preventDefault(); setAt(next);
+  };
+  return (
+    <div class="ab-plot">
+      <div id="ab-plot" class="ab-bars" tabindex="0" role="slider" aria-label={T('Запросы и блокировки')} aria-valuemin="0" aria-valuemax={n() - 1} aria-valuenow={at() < 0 ? n() - 1 : Math.min(at(), n() - 1)} aria-valuetext={text(at() < 0 ? n() - 1 : at())}
+        onPointerMove={point} onPointerDown={point} onPointerLeave={e => { if (e.pointerType === 'mouse') setAt(-1); }} onKeyDown={keys} onFocusIn={e => { if (at() < 0 && e.currentTarget.matches(':focus-visible')) setAt(n() - 1); }} onFocusOut={() => setAt(-1)}>
+        <svg class="ab-chart" viewBox="0 0 720 112" preserveAspectRatio="none" aria-hidden="true">
+          <Show when={at() >= 0 && at() < n()}><rect class="at" x={(at() * w() - 2).toFixed(1)} y="0" width={w().toFixed(1)} height="112" /></Show>
+          <For each={props.series} keyed={false}>{(s, i) => rect(i, s()[1], 'all')}</For><For each={props.series} keyed={false}>{(s, i) => rect(i, s()[2], 'blk')}</For>
+        </svg>
+        <Show when={at() >= 0 && at() < n()}><span id="ab-tip" class="ab-tip" style={{ left: mid(at()) + '%', transform: `translateX(-${mid(at())}%)` }}>{text(at())}</span></Show>
+      </div>
+      <div class="ab-axis" aria-hidden="true"><For each={ticks()}>{(i, k) => <span class={{ first: !k(), last: i === n() - 1 }} style={{ left: mid(i) + '%' }}>{hourly() && k() && i < n() - 1 ? clock(props.series[i][0] * 1000).slice(0, 5) : name(i)}</span>}</For></div>
+    </div>
+  );
 }
-const Bar = props => { const p = () => props.whole ? Math.min(1, props.part / props.whole) : 0; return <span class="meter" title={Math.round(p() * 100) + '%'}><b style={{ width: p() * 100 + '%' }} /></span>; };
-const Table = props => <Show when={props.rows.length} fallback={<p class="empty pad">{props.empty}</p>}><table aria-label={props.label}>{props.head}<tbody><For each={props.rows}>{props.children}</For></tbody></table></Show>;
+const Bar = props => { const p = () => props.whole ? Math.min(1, props.part / props.whole) : 0, text = () => Math.round(p() * 100) + '%'; return <span class="meter" role="img" aria-label={text()} title={text()}><b style={{ width: p() * 100 + '%' }} /></span>; };
+/** A table that scrolls inside its card and keeps its rows from poll to poll. `head`: `[title, class]` of every column. */
+const Table = props => (
+  <Show when={props.rows.length} fallback={<p class="empty pad">{props.empty}</p>}>
+    <div class="scroll"><table class={props.class} aria-label={props.label}>
+      <thead><tr><For each={props.head}>{([title, cls]) => title ? <th scope="col" class={cls}>{title}</th> : <td class="th" />}</For></tr></thead>
+      <tbody id={props.id}><For each={props.rows} keyed={props.by || (r => r[0])}>{props.children}</For></tbody>
+    </table></div>
+  </Show>
+);
+const Pick = props => <button type="button" class="link ell" title={visible(props.children) + ' · ' + T('Открыть в журнале')} onClick={() => goAdblockLog(props.to)}>{visible(props.children)}</button>;
+const addressOf = who => who.split(' · ')[0];
 
 function Stats() {
   const s = () => stats(), st = () => status();
-  const pct = () => s().total ? (s().blocked / s().total * 100).toFixed(1) + '%' : '—';
-  const counts = () => new Map(s().lists.map(([name, n]) => [name, n]));
+  const pct = () => s().total ? num(Math.round(s().blocked / s().total * 1000) / 10) + '%' : '—';
+  const counts = createMemo(() => new Map(s().lists));
   return (
     <>
       <div class="stats four">
@@ -75,22 +200,24 @@ function Stats() {
       <div class="card">
         <header><h3>{s().bucket === 3600 ? T('Запросы по часам') : T('Запросы по дням')}</h3><span class="sp" />
           <span class="legend-keys"><span class="key all">■</span> {T('все')} <span class="key blk">■</span> {T('заблокированные')}</span>
-          <div class="seg" role="group" id="ab-period" aria-label={T('Период')}><For each={PERIODS}>{([p, name]) => <button type="button" class={{ on: period() === p }} aria-pressed={String(period() === p)} onClick={() => { setPeriod(p); action(load); }}>{name}</button>}</For></div>
+          <span class="muted small" id="ab-keep">{T('хранится')} {keeps(st().retention)}</span>
+          <div class="seg" role="group" id="ab-period" aria-label={T('Период')}><For each={periods()}>{([p, name]) => <button type="button" class={{ on: shownPeriod() === p }} aria-pressed={String(shownPeriod() === p)} onClick={() => { setPeriod(p); reload(['stats']); }}>{name}</button>}</For></div>
         </header>
-        <div class="pad"><Chart series={s().series} /></div>
+        <div class="pad"><Chart series={s().series} bucket={s().bucket} /></div>
       </div>
+      <p class="muted small ab-note" id="ab-days">{T('В таблицах ниже')}: {shownPeriod() === 86400 ? T('сегодня и вчера целиком, UTC') : T`${shownPeriod() / 86400} дней и сегодня, целыми сутками UTC`}</p>
       <div class="grid3">
-        <div class="card"><header><h3>{T('Чаще блокируются')}</h3></header><Table label={T('Чаще блокируются')} rows={s().top_blocked} empty={T('Блокировок не было.')}>{([d, n]) => <tr><td class="mono ell" title={d}>{d}</td><td class="r">{num(n)}</td></tr>}</Table></div>
-        <div class="card"><header><h3>{T('Чаще запрашиваются')}</h3></header><Table label={T('Чаще запрашиваются')} rows={s().top_queried} empty={T('Запросов не было.')}>{([d, n]) => <tr><td class="mono ell" title={d}>{d}</td><td class="r">{num(n)}</td></tr>}</Table></div>
-        <div class="card"><header><h3>{T('Клиенты · доля блокировок')}</h3></header><Table label={T('Клиенты · доля блокировок')} rows={s().top_clients} empty={T('Клиентов не было.')}>{([c, n, b]) => <tr><td class="ell" title={c}>{c}</td><td class="r">{num(n)}</td><td><Bar part={b} whole={n} /></td></tr>}</Table></div>
+        <div class="card"><header><h3>{T('Чаще блокируются')}</h3></header><Table label={T('Чаще блокируются')} rows={s().top_blocked} empty={T('Блокировок не было.')} head={[[T('Домен')], [T('Блокировок'), 'r']]}>{r => <tr><td class="ell"><Pick to={{ search: r()[0], result: 'blocked' }}>{r()[0]}</Pick></td><td class="r">{num(r()[1])}</td></tr>}</Table></div>
+        <div class="card"><header><h3>{T('Чаще запрашиваются')}</h3></header><Table label={T('Чаще запрашиваются')} rows={s().top_queried} empty={T('Запросов не было.')} head={[[T('Домен')], [T('Запросов'), 'r']]}>{r => <tr><td class="ell"><Pick to={{ search: r()[0] }}>{r()[0]}</Pick></td><td class="r">{num(r()[1])}</td></tr>}</Table></div>
+        <div class="card"><header><h3>{T('Клиенты · доля блокировок')}</h3></header><Table label={T('Клиенты · доля блокировок')} rows={s().top_clients} empty={T('Клиентов не было.')} head={[[T('Клиент')], [T('Запросов'), 'r'], [T('Доля')]]}>{r => <tr><td class="ell"><Pick to={{ client: addressOf(r()[0]) }}>{r()[0]}</Pick></td><td class="r">{num(r()[1])}</td><td><Bar part={r()[2]} whole={r()[1]} /></td></tr>}</Table></div>
       </div>
       <div class="grid2 even">
         <div class="card"><header><h3>{T('Срабатывания по спискам')}</h3></header>
-          <Table label={T('Списки')} rows={st().lists} head={<thead><tr><th scope="col">{T('Список')}</th><th scope="col" class="r">{T('Правил')}</th><th scope="col" class="r">{T('Блокировок')}</th></tr></thead>}>{l => <tr><td>{listName(l.name)}</td><td class="r">{l.loaded ? num(l.rules) : '—'}</td><td class="r">{num(counts().get(l.name) || 0)}</td></tr>}</Table>
+          <Table label={T('Списки')} rows={st().lists} by={l => l.kind + l.name} head={[[T('Список')], [T('Правил'), 'r'], [T('Блокировок'), 'r']]}>{l => <tr><td>{listName(l().name)}</td><td class="r">{l().loaded ? num(l().rules) : '—'}</td><td class="r">{l().kind === 'allow' ? '—' : num(counts().get(l().name) || 0)}</td></tr>}</Table>
         </div>
         <div class="card"><header><h3>{T('Вышестоящие DNS-серверы')}</h3></header>
-          <Table label={T('DNS-сервер')} rows={s().upstreams} empty={T('Запросов к вышестоящим серверам не было.')} head={<thead><tr><th scope="col">{T('DNS-сервер')}</th><th scope="col" class="r">{T('Запросов')}</th><th scope="col" class="r">{T('Среднее')}</th><th scope="col">Adblock</th></tr></thead>}>{([name, n, micros, skipped]) => (
-            <tr><td>{name}</td><td class="r">{num(n)}</td><td class="r">{ms(micros / Math.max(1, n))}</td><td>{skipped >= n ? <span class="muted">{T('пропуск (skip_adblock)')}</span> : skipped ? <span class="warn">{T('частично (')}{num(skipped)} {T('без проверки)')}</span> : <span class="ok">{T('фильтруется')}</span>}</td></tr>
+          <Table label={T('DNS-сервер')} rows={s().upstreams} empty={T('Запросов к вышестоящим серверам не было.')} head={[[T('DNS-сервер')], [T('Запросов'), 'r'], [T('Среднее'), 'r'], ['Adblock']]}>{r => (
+            <tr><td>{r()[0]}</td><td class="r">{num(r()[1])}</td><td class="r">{ms(r()[2] / Math.max(1, r()[1]))}</td><td>{r()[3] >= r()[1] ? <span class="muted">{T('пропуск (skip_adblock)')}</span> : r()[3] ? <span class="warn">{T('частично (')}{num(r()[3])} {T('без проверки)')}</span> : <span class="ok">{T('фильтруется')}</span>}</td></tr>
           )}</Table>
         </div>
       </div>
@@ -98,156 +225,317 @@ function Stats() {
   );
 }
 
+const WHY = { paused: T('фильтр был на паузе'), stopped: T('фильтр был остановлен'), off: T('Adblock был выключен в конфиге'), skip_adblock: T('DNS-сервер с skip_adblock') };
+const whyNot = e => e.reason === 'client' ? T`фильтр выключен для клиента ${e.who}` : WHY[e.reason] || T('причина неизвестна');
+
 function Log() {
-  let typing;
-  const set = patch => { setQuery({ ...query(), ...patch }); setLogPaused(false); action(load); };
-  const blocked = e => e.result === 'blocked' || e.result === 'blocked_cname';
+  let typing, box;
+  const set = patch => { clearTimeout(typing); setQuery({ ...query(), ...patch }); setLimit(STEP); flush(); nav.moved(); reload(['log']); };
+  const entries = () => log().entries, shown = () => entries().length, all = () => log().matched;
+  const fresh = createMemo(() => { const top = log()?.entries[0]?.id || 0; return newer()?.entries.filter(e => e.id > top).length || 0; });
+  const more = n => { setLimit(n); flush(); return load(['log'], true); };
+  const newest = async () => {
+    const pressed = box.querySelector('.ab-fresh').contains(document.activeElement);
+    box.scrollIntoView({ block: 'nearest' }); setLogPaused(false);
+    await more(STEP).catch(sorry);
+    // The button is gone with what it counted: the focus stays in the table.
+    if (pressed && document.activeElement === document.body) (box.querySelector('tbody button') || document.getElementById('ab-search')).focus({ preventScroll: true });
+  };
+  // The rows stand still while someone points at them or has the focus in them; then the news is shown.
+  const use = (what, on) => { using[what] = on; if (!held() && newer() && !logPaused()) { setLog(newer()); setNewer(null); } };
+  onSettled(() => () => { clearTimeout(typing); Object.assign(using, { pointer: false, focus: false }); });
+  const clients = () => [...new Set([...log().clients, ...(query().client ? [query().client] : [])])];
+  const badge = e => blocks(e) ? <span class="tag bad">{e.result === 'blocked' ? T('заблокирован') : T('заблокирован по CNAME')}</span> : e.result === 'allowed' ? <span class="tag ok">{T('белый список')}</span> : e.result === 'rewritten' ? <span class="tag">{T('переписан')}</span> : e.result === 'failed' ? <span class="bad">{T('ошибка')}</span> : <span class="ok">{T('ответ')}</span>;
   const rule = e => e.result === 'blocked_cname' ? <>{e.target?.includes(':') || /^\d/.test(e.target || '') ? T('адрес') : 'CNAME'} → <code>{e.target}</code> · {listName(e.list)}</>
-    : e.rule ? <><code>{e.rule}</code> · {listName(e.list)}</> : e.result === 'not_checked' ? <span class="muted">{T('не проверялся')}{e.upstream ? ' (' + e.upstream + ')' : ''}</span> : '';
-  const badge = e => blocked(e) ? <span class="tag bad">{RESULTS[e.result]}</span> : e.result === 'allowed' ? <span class="tag ok">{T('белый список')}</span> : e.result === 'rewritten' ? <span class="tag">{T('переписан')}</span> : e.result === 'answered' || e.result === 'not_checked' ? <span class="ok">{T('ответ')}</span> : <span class="bad">{RESULTS[e.result] || e.result}</span>;
-  const add = (name, allow) => action(() => applyDraft('append', 'adblock.rules', quote((allow ? '@@||' : '||') + name + '^'), allow ? T('Исключение @@||') + name + T('^ добавлено') : T('Правило ||') + name + T('^ добавлено')));
+    : e.rule ? <><code>{e.rule}</code> <span class="muted">{listName(e.list)}</span></> : e.result === 'not_checked' ? <span class="muted">{T('не проверялся')}: {whyNot(e)}</span> : '';
   return (
     <>
       <div class="bar">
         <label class="search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4 4" /></svg>
-          <input id="ab-search" type="search" aria-label={T('Поиск')} placeholder={T('Домен, клиент, правило')} value={query().search} onInput={e => { const v = e.currentTarget.value; clearTimeout(typing); typing = setTimeout(() => set({ search: v }), 300); }} />
+          <input id="ab-search" data-search type="search" aria-label={T('Поиск')} placeholder={T('Домен, клиент, правило')} value={query().search} onInput={e => { const v = e.currentTarget.value; clearTimeout(typing); typing = setTimeout(() => set({ search: v }), 250); }} onKeyDown={e => { if (e.key === 'Enter') set({ search: e.currentTarget.value }); }} />
         </label>
         <select id="ab-result" aria-label={T('Результат')} value={query().result} onChange={e => set({ result: e.currentTarget.value })}>
           <option value="all">{T('Все результаты')}</option><option value="blocked">{T('Заблокированные')}</option><option value="allowed">{T('Белый список')}</option><option value="rewritten">{T('Переписанные ($dnsrewrite)')}</option><option value="not_checked">{T('Не проверялись')}</option>
         </select>
         <select id="ab-client" aria-label={T('Клиент')} value={query().client} onChange={e => set({ client: e.currentTarget.value })}>
-          <option value="">{T('Все клиенты')}</option><For each={log()?.clients || []}>{c => <option selected={c === query().client}>{c}</option>}</For>
+          <option value="">{T('Все клиенты')}</option><For each={clients()} keyed={c => c}>{c => <option value={c()} selected={c() === query().client}>{c()}</option>}</For>
         </select>
-        <button type="button" id="ab-log-pause" class="ghost" aria-pressed={String(logPaused())} onClick={() => setLogPaused(!logPaused())}>{logPaused() ? '▶ ' + T('Продолжить') : '❚❚ ' + T('Пауза')}</button>
+        <button type="button" id="ab-log-pause" class="ghost" aria-pressed={String(logPaused())} title={T('Не обновлять журнал: фильтр продолжает работать')} onClick={() => { setLogPaused(!logPaused()); flush(); if (!logPaused()) reload(['log']); }}>{logPaused() ? '▶ ' + T('Продолжить') : '❚❚ ' + T('Пауза')}</button>
       </div>
-      <div class="card scroll">
-        <table aria-label={T('Журнал запросов')}>
-          <thead><tr><th scope="col">{T('Время')}</th><th scope="col">{T('Клиент')}</th><th scope="col">{T('Запрос')}</th><th scope="col">{T('Результат')}</th><th scope="col">{T('Правило · список')}</th><th scope="col">{T('DNS-сервер · время')}</th><th /></tr></thead>
+      <div class="card" id="ab-log" ref={el => box = el} onPointerEnter={e => { if (e.pointerType === 'mouse') use('pointer', true); }} onPointerLeave={() => use('pointer', false)} onFocusIn={() => use('focus', true)} onFocusOut={e => { if (!box.contains(e.relatedTarget)) use('focus', false); }}>
+        <div class="ab-fresh"><Fresh count={fresh()} onClick={newest} /></div>
+        <div class="scroll"><table class="ab-log" aria-label={T('Журнал запросов')}>
+          <thead><tr><th scope="col">{T('Время')}</th><th scope="col">{T('Клиент')}</th><th scope="col">{T('Запрос')}</th><th scope="col">{T('Результат')}</th><th scope="col">{T('Правило · список')}</th><th scope="col">{T('DNS-сервер · время')}</th><td class="th" /></tr></thead>
           <tbody id="ab-rows">
-            <For each={log()?.entries || []} fallback={<tr><td colspan="7" class="empty">{T('Запросов по этому фильтру нет.')}</td></tr>}>{e => (
+            <For each={entries()} keyed={e => e.id} fallback={<tr class="none"><td colspan="7" class="empty">{T('Запросов по этому фильтру нет.')}</td></tr>}>{row => { const e = row(); return (
               <tr>
-                <td>{new Date(e.time).toLocaleTimeString(LANG)}</td>
-                <td>{e.client}<Show when={e.who}><span class="sub">{e.who}</span></Show></td>
-                <td>{e.name} <span class="tag">{e.qtype}</span></td>
-                <td>{badge(e)}</td>
-                <td class="wrap">{rule(e)}</td>
-                <td class="muted">{e.upstream || '—'} · {e.cached ? T('кэш') : ms(e.micros)}</td>
-                <td class="r"><Show when={e.result !== 'not_checked'}><button type="button" class="small" onClick={() => add(e.name, blocked(e))}>{blocked(e) ? T('Разблокировать') : T('Заблокировать')}</button></Show></td>
+                <td class="time"><time title={dateTime(e.time)}>{clock(e.time)}</time></td>
+                <td class="who"><button type="button" class="link" title={T('Соединения этого клиента')} onClick={() => goConnections({ client: e.client })}>{e.client}</button><Show when={e.who}><span class="sub">{e.who}</span></Show></td>
+                <td class="name">{visible(e.name)} <span class="tag">{e.qtype}</span></td>
+                <td class="res">{badge(e)}</td>
+                <td class="wrap why">{rule(e)}</td>
+                <td class="muted srv">{e.upstream || '—'} · {e.cached ? T('кэш') : ms(e.micros)}</td>
+                <td class="r do"><Show when={!e.reason}><Act class="small" label={(blocks(e) ? T('Разблокировать') : T('Заблокировать')) + ' ' + e.name} busy={T('Применяется…')} run={() => decide(e.name, e.client, blocks(e))}>{blocks(e) ? T('Разблокировать') : T('Заблокировать')}</Act></Show></td>
               </tr>
-            )}</For>
+            ); }}</For>
           </tbody>
-        </table>
+        </table></div>
       </div>
-      <p class="muted small">{T('Журнал — последние')} {num(status().log_size)} {T('запросов в памяти')}{status().log_file ? T(', копия в ') + status().log_file : ''}. {T('«Разблокировать» и «Заблокировать» добавляют правило в «Свои правила» через черновик конфига.')}</p>
+      <div class="inline ab-more">
+        <span id="ab-count">{shown() < all() ? T`Показаны последние ${num(shown())} из ${num(all())}` : T`Показаны все: ${num(all())}`}</span>
+        <Show when={shown() < all() && limit() < MOST}><button type="button" id="ab-more" onClick={() => more(Math.min(MOST, limit() + STEP)).catch(sorry)}>{T('Показать ещё')}</button></Show>
+        <Show when={limit() > STEP}>
+          <button type="button" id="ab-less" onClick={newest}>{T`К последним ${num(STEP)}`}</button>
+          <span class="muted small">{T`Показано больше ${num(STEP)} записей: сами они не обновляются.`}{shown() < all() && limit() >= MOST ? ' ' + T('Дальше — поиском или в файле журнала.') : ''}</span>
+        </Show>
+      </div>
+      <p class="muted small ab-note">{T('Журнал — последние')} {num(status().log_size)} {T('запросов в памяти')}{status().log_file ? T(', копия в ') + status().log_file : ''}. {T('«Разблокировать» и «Заблокировать» добавляют правило в «Свои правила» и сразу применяют его; прежнее своё правило о том же домене убирается.')}</p>
     </>
   );
 }
 
-// The list's entry with `enabled` set, written whole: a list given as a bare URL has no block to add it to.
-function listEntry(l, enabled) {
-  const s = l.source;
-  const lines = s.url ? ['url: ' + quote(s.url), ...(s.update !== 86400 ? ['update: ' + s.update] : []), ...(s.via ? ['via: ' + quote(s.via)] : [])] : ['path: ' + quote(s.path)];
-  if (!enabled) lines.push('enabled: false');
-  return lines.join('\n');
+const PROBLEMS = { syntax: T('не правило'), modifier: T('модификатор {} не для DNS'), value: T('у {} нет значения'), regex: T('ошибка в регулярном выражении') };
+const problem = w => (PROBLEMS[w.problem] || PROBLEMS.syntax).replace('{}', w.what || '');
+const skipText = w => T`строка ${num(w.line)}: ` + problem(w);
+const fault = e => /unexpected status: (\d+)/.test(e) ? T`сервер ответил ${/status: (\d+)/.exec(e)[1]}` : /timed out/.test(e) ? T('сервер не ответил') : e;
+const sectionOf = l => ['adblock', l.kind === 'allow' ? 'allow_lists' : 'lists'];
+
+function ListState(props) {
+  const l = () => props.list, [open, setOpen] = createSignal(false);
+  return (
+    <div class="ab-state">
+      <Show when={l().enabled} fallback={<span class="muted">{T('выключен')}</span>}>
+        <Show when={l().updating}><span><span class="spin" aria-hidden="true" />{l().loaded ? T('обновляется…') : T('загружается…')}</span></Show>
+        <Show when={l().loaded && l().updated}><span class="muted" title={dateTime(l().updated * 1000)}>{T('обновлён')} {ago(l().updated * 1000, snap.get()?.now_ms)}</span></Show>
+        <Show when={!l().loaded && !l().updating && !l().error}><span class="muted">{T('загружается…')}</span></Show>
+        <Show when={l().error}><span class="bad">{T('ошибка')}: {fault(l().error)} · {l().loaded ? T`работает версия от ${minute(l().updated * 1000)}` : T('правил пока нет')}{l().next_try && !l().updating ? ' · ' + T`следующая попытка в ${clock(l().next_try * 1000)}` : ''}</span></Show>
+        <Show when={l().skipped}>
+          <button type="button" class="link warn" aria-expanded={String(open())} title={l().warnings.map(skipText).join('\n')} onClick={() => setOpen(!open())}>{plural(l().skipped, T('пропущена'), T('пропущены'), T('пропущено'))} {counted(l().skipped, T('строка'), T('строки'), T('строк'))}</button>
+          <Show when={open()}><For each={l().warnings}>{w => <span class="small">{skipText(w)}</span>}</For></Show>
+        </Show>
+      </Show>
+    </div>
+  );
 }
 function ListRows(props) {
-  const toggle = l => action(async () => {
-    const path = (l.kind === 'allow' ? 'adblock.allow_lists.' : 'adblock.lists.') + l.name;
-    try { await applyDraft('set', path, listEntry(l, !l.enabled), T`Список «${l.name}» ${l.enabled ? T('выключен') : T('включён')}`); } finally { await load(); }
+  const toggle = (l, el) => action(async () => {
+    try {
+      const path = [...sectionOf(l), l.name], raw = (await section())[path[1]]?.[l.name], done = T`Список «${l.name}» ${l.enabled ? T('выключен') : T('включён')}`;
+      if ((raw?.enabled !== false) === l.enabled) await applied(l.enabled
+        ? [{ op: 'set', path: [...path, 'enabled'], value: 'false', short: 'url' }]
+        : [{ op: 'remove', path: [...path, 'enabled'] }], done);
+      else toast(done + T(' — уже в черновике'));
+    } finally { await load(); el.checked = status().lists.find(x => x.name === l.name && x.kind === l.kind)?.enabled; }
   });
-  const update = name => action(async () => { await api('adblock/update', { name }); toast(T('Обновление «') + name + T('» запущено')); });
+  const update = l => action(async () => {
+    const r = await api('adblock/update', { name: l.name, kind: l.kind });
+    await load(['status']);
+    toast(r.started ? T`Обновление «${l.name}» запущено` : T`«${l.name}» уже обновляется`);
+  });
+  const remove = async (l, el) => {
+    const a = await section().catch(failure);
+    if (!a) return;
+    const users = Object.entries(a.clients || {}).filter(([, v]) => l.kind === 'block' && [v.lists || []].flat().includes(l.name));
+    const text = [l.enabled && l.rules ? T`Из конфига уйдёт запись списка, ${counted(l.rules, T('правило'), T('правила'), T('правил'))} перестанут действовать.` : T('Из конфига уйдёт запись списка.'), ...(users.length ? [T`Он назван и у клиентов: ${users.map(([k]) => k).join(', ')}. Там он тоже будет убран.`] : [])].join(' ');
+    if (!await ask({ title: T`Удалить список «${l.name}»?`, text, ok: T('Удалить'), danger: true })) return;
+    run(el, () => applied([...users.map(([k, v]) => without(v.lists, ['adblock', 'clients', k, 'lists'], [v.lists].flat().indexOf(l.name))), { op: 'remove', path: [...sectionOf(l), l.name] }], T`Список «${l.name}» удалён`), { focus: '#ab-add-' + l.kind });
+  };
   return (
-    <Table label={props.label} rows={props.lists} empty={props.empty} head={<thead><tr><th /><th scope="col">{T('Имя')}</th><th scope="col">{T('Источник')}</th><th scope="col" class="r">{T('Правил')}</th><th scope="col">{T('Состояние')}</th><th /></tr></thead>}>{l => (
-      <tr class={{ off: !l.enabled }}>
-        <td><Show when={!l.name.includes('.')}><input type="checkbox" class="switch" checked={l.enabled} aria-label={T('Список') + ' ' + l.name + ' ' + T('включён')} onChange={e => { e.currentTarget.blur(); toggle(l); }} /></Show></td>
-        <td>{l.name}</td>
-        <td class="muted wrap">{l.source.url ? `URL · ${every(l.source.update)}${l.source.via ? T(' · через ') + l.source.via : ''}` : l.source.path}</td>
-        <td class="r">{l.loaded ? num(l.rules) : '—'}</td>
-        <td class="wrap">{l.error ? <span class="bad">{l.error}</span> : !l.loaded ? <span class="muted">{T('загружается…')}</span> : l.warnings[0] ? <span class="warn">{T('строка')} {l.warnings[0].line}: {l.warnings[0].text}{l.skipped > 1 ? T` (пропущено ${num(l.skipped)})` : ''}</span> : <span class="muted">{T('обновлён')} {ago(l.updated)}</span>}</td>
-        <td class="r"><button type="button" class="small" data-update={l.name} onClick={() => update(l.name)}>{T('Обновить')}</button></td>
+    <Table class="ab-lists" id={props.id} label={props.label} rows={props.lists} by={l => l.kind + '/' + l.name} empty={props.empty} head={[[''], [T('Имя')], [T('Источник')], [T('Правил'), 'r'], [T('Состояние')], ['']]}>{l => (
+      <tr class={{ off: !l().enabled }}>
+        <td class="on"><input type="checkbox" class="switch" checked={l().enabled} disabled={locked()} aria-label={T('Список') + ' ' + l().name + ' ' + T('включён')} onChange={e => toggle(l(), e.currentTarget)} /></td>
+        <td class="name">{l().name}</td>
+        <td class="muted wrap src"><span>{l().source.url || l().source.path}</span><Show when={l().source.url}><span class="sub">{every(l().source.update)}{l().source.via ? T(' · через ') + l().source.via : ''}</span></Show></td>
+        <td class="r num" data-unit={T('правил')}>{l().loaded ? num(l().rules) : '—'}</td>
+        <td class="wrap st"><ListState list={l()} /></td>
+        <td class="r do">
+          <Act class="small" id={`ab-update-${l().kind}-${l().name}`} attrs={{ 'data-update': l().name }} label={l().updating ? undefined : T('Обновить') + ' ' + l().name} disabled={!l().enabled} busy={T('Обновляется…')} onClick={() => l().updating ? toast(T`«${l().name}» уже обновляется`) : update(l())}>{l().updating ? <><span class="spin" aria-hidden="true" />{T('Обновляется…')}</> : T('Обновить')}</Act>
+          <Act class="small ghost danger" attrs={{ 'data-remove': l().name }} label={T('Удалить список') + ' ' + l().name} busy={T('Удаляется…')} onClick={e => remove(l(), e.currentTarget)}>{T('Удалить')}</Act>
+        </td>
       </tr>
     )}</Table>
   );
 }
-function Lists() {
-  const st = () => status();
-  const own = () => st().lists.find(l => l.kind === 'rules');
-  const [checked, setChecked] = createSignal(null);
-  let domain;
-  const check = e => { e.preventDefault(); action(async () => setChecked(await api('adblock/check', { domain: domain.value }))); };
+function AddList(props) {
+  const [error, setError] = createSignal(null);
+  let name, url;
+  const bad = (field, text) => { setError({ field, text }); flush(); (field === 'name' ? name : url).focus(); };
+  const submit = e => {
+    e.preventDefault();
+    const tag = name.value.trim(), from = url.value.trim(), path = [...sectionOf({ kind: props.kind }), tag];
+    if (!/^[\p{L}\p{N}_-]{1,64}$/u.test(tag)) return bad('name', T('Имя — буквы, цифры, «-» и «_», до 64 знаков.'));
+    if (tag === 'rules' || status().lists.some(l => l.name === tag)) return bad('name', T`Список «${tag}» уже есть.`);
+    if (!/^https?:$/.test(URL.canParse(from) ? new URL(from).protocol : '')) return bad('url', T('Нужен адрес, который начинается с https:// или http://.'));
+    setError(null);
+    run(e.submitter, async () => {
+      try {
+        if ((await section())[path[1]]?.[tag]) return bad('name', T`Список «${tag}» уже есть.`);
+        const done = T`Список «${tag}» добавлен`, tail = await change([{ op: 'set', path, value: 'url: ' + quote(from) }], done);
+        if (tail !== null) { await api('adblock/update', { name: tag, kind: props.kind }); await load(['status']); toast(done + T(' и скачивается') + tail, { action: saveAction() }); }
+        props.onClose();
+      } catch (err) {
+        if (clean() && !err.shown) return bad('url', err.message);
+        // The list is in the draft already: only its check or its applying failed.
+        props.onClose();
+        throw err;
+      }
+    }, { focus: '#ab-add-' + props.kind });
+  };
   return (
-    <>
-      <div class="card">
-        <header><h3>{T('Чёрные списки')}</h3><span class="sp" />
-          <button type="button" id="ab-update" onClick={() => action(async () => { const r = await api('adblock/update', {}); toast(T('Обновление запущено: ') + r.started + T(' спис.')); })}>{T('Обновить все')}</button>
-          <button type="button" class="primary" onClick={() => openConfig(true)}>{T('Изменить в конфиге')}</button>
-        </header>
-        <ListRows label={T('Списки')} lists={st().lists.filter(l => l.kind === 'block')} empty={T('Списков нет.')} />
-      </div>
-      <div class="grid2 even">
-        <div class="card"><header><h3>{T('Белые списки')}</h3></header><ListRows label={T('Белые списки')} lists={st().lists.filter(l => l.kind === 'allow')} empty={T('Белых списков нет.')} /></div>
-        <div class="card">
-          <header><h3>{T('Свои правила')}</h3><span class="sp" /><span class="hint" tabindex="0" title={T('Синтаксис AdGuard DNS: ||домен^, @@ — исключение, $important, $client, $dnstype, $dnsrewrite, $badfilter, /regex/.')}>?</span></header>
-          <div class="pad">
-            <pre class="ab-rules">{own()?.source?.length ? own().source.join('\n') : T('! правил нет')}</pre>
-            <For each={own()?.warnings || []}>{w => <p class="warn">{T`правило ${w.line}: ${w.text}`}</p>}</For>
-            <form id="ab-check" class="inline" onSubmit={check}>
-              <input id="ab-domain" ref={el => domain = el} placeholder="ads.example.com" aria-label={T('Проверить домен')} required />
-              <button type="submit">{T('Проверить')}</button>
-            </form>
-            <Show when={checked()}>{r => <p id="ab-checked" aria-live="polite">{r().domain}: <b>{RESULTS[r().result]}</b>{r().rule ? <> · <code>{r().rule}</code> · {listName(r().list)}</> : ''}</p>}</Show>
-          </div>
-        </div>
-      </div>
-    </>
+    <Modal title={props.kind === 'allow' ? T('Новый белый список') : T('Новый чёрный список')} returnTo={'#ab-add-' + props.kind} onClose={props.onClose}>
+      <form id="ab-add-form" class="stack" noValidate onSubmit={submit}>
+        <label class="ab-field">{T('Имя')}<input id="ab-list-name" autofocus ref={el => name = el} placeholder="extra" autocomplete="off" aria-invalid={String(error()?.field === 'name')} aria-describedby="ab-add-error" /></label>
+        <label class="ab-field">URL<input id="ab-list-url" type="url" ref={el => url = el} placeholder="https://lists.example.org/extra.txt" autocomplete="off" aria-invalid={String(error()?.field === 'url')} aria-describedby="ab-add-error" /></label>
+        <p id="ab-add-error" class="bad" role="alert">{error()?.text}</p>
+        <p class="muted small">{T('Список скачается сразу и будет обновляться раз в сутки. Другой срок и выход для загрузки задаются в YAML.')}</p>
+        <div class="actions"><Act type="submit" class="primary" busy={T('Добавляется…')}>{T('Добавить')}</Act><button type="button" onClick={props.onClose}>{T('Отмена')}</button></div>
+      </form>
+    </Modal>
   );
 }
 
-function Clients() {
-  const name = () => PERIODS.find(([p]) => p === period())[1];
+function OwnRules() {
+  const own = () => status().lists.find(l => l.kind === 'rules');
+  const rows = createMemo(() => { const seen = {}; return own().source.map((text, i) => ({ text, nth: seen[text] = (seen[text] || 0) + 1, wrong: own().warnings.find(w => w.line === i + 1) })); });
+  const [error, setError] = createSignal('');
+  let field;
+  const add = e => {
+    e.preventDefault();
+    const text = field.value.trim();
+    const refuse = why => { setError(why); flush(); field.focus(); };
+    if (!text) return refuse(T('Введите правило.'));
+    run(e.submitter, async () => {
+      const r = await api('adblock/rule', { text });
+      if (r.problem || r.comment) return refuse(T('Правило не принято') + ': ' + problem(r) + '. ' + T('Пример: ||ads.example.org^ блокирует домен, @@||shop.example.com^ разрешает.'));
+      if (rulesOf(await section()).includes(text)) return refuse(T('Такое правило уже есть') + '.');
+      await applied([{ op: 'append', path: ['adblock', 'rules'], value: quote(text) }], T`Правило ${text} добавлено`);
+      field.value = ''; setError('');
+    });
+  };
+  const remove = row => async () => {
+    const { rules } = await section(), at = rulesOf({ rules }).reduce((found, r, i) => r === row.text ? [...found, i] : found, [])[row.nth - 1];
+    if (at === undefined) { toast(T('Этого правила уже нет в черновике')); return; }
+    await applied([without(rules, ['adblock', 'rules'], at)], T`Правило ${row.text} удалено`);
+  };
   return (
-    <div class="grid2 even">
-      <div class="card">
-        <header><h3>{T('Настроенные клиенты')}</h3><span class="sp" /><span class="hint" tabindex="0" title={T('Клиент выбирается по источнику (адрес или сеть), inbound\'у и пользователю; первый подходящий.')}>?</span><button type="button" class="primary" onClick={() => openConfig(true)}>{T('Изменить в конфиге')}</button></header>
-        <Table label={T('Клиенты')} rows={status().clients} empty={T('Клиентов не задано: ко всем применяются все списки.')} head={<thead><tr><th scope="col">{T('Имя')}</th><th scope="col">{T('Кто')}</th><th scope="col">{T('Списки')}</th></tr></thead>}>{c => (
-          <tr><td>{c.name}</td><td>{[...c.source, ...c.inbound.map(i => 'inbound ' + i), ...c.user.map(u => 'user ' + u)].join(', ')}</td><td>{c.enabled ? (c.lists ? c.lists.join(', ') : T('все списки')) : <span class="warn">{T('фильтрация выключена')}</span>}</td></tr>
-        )}</Table>
-      </div>
-      <div class="card">
-        <header><h3>{T('Активные клиенты ·')} {name()}</h3></header>
-        <Table label={T('Клиенты')} rows={stats().top_clients} empty={T('Запросов не было.')}>{([c, n, b]) => <tr><td class="ell" title={c}>{c}</td><td class="r">{num(n)}</td><td class="r bad">{num(b)}</td><td><Bar part={b} whole={n} /></td></tr>}</Table>
+    <div class="card">
+      <header><h3>{T('Свои правила')}</h3><span class="muted small">{num(rows().length)}</span><Hint text={T('Синтаксис AdGuard DNS: ||домен^, @@ — исключение, $important, $client, $dnstype, $dnsrewrite, $badfilter, /regex/.')} /><span class="sp" /><button type="button" onClick={() => openYamlAt('adblock.rules')}>{T('Изменить в конфиге')}</button></header>
+      <div class="pad">
+        <form id="ab-rule-form" class="inline" onSubmit={add} noValidate>
+          <input id="ab-rule" ref={el => field = el} class="mono" placeholder="||ads.example.org^" aria-label={T('Новое правило')} autocomplete="off" autocapitalize="off" spellcheck="false" aria-invalid={String(!!error())} aria-describedby="ab-rule-error" onInput={() => setError('')} />
+          <Act type="submit" id="ab-rule-add" busy={T('Добавляется…')}>{T('Добавить')}</Act>
+        </form>
+        <p id="ab-rule-error" class="bad" role="alert">{error()}</p>
+        <Show when={rows().length} fallback={<p class="muted">{T('Своих правил нет. Их добавляют здесь или кнопками в журнале.')}</p>}>
+          <ul id="ab-own" class="ab-own"><For each={rows()} keyed={r => r.nth + r.text}>{r => (
+            <li data-row><span class="ab-text"><code>{r().text}</code><Show when={r().wrong}><span class="warn small">{problem(r().wrong)}</span></Show></span>
+              <Act class="small ghost danger" label={T('Удалить правило') + ' ' + r().text} busy={T('Удаляется…')} run={remove(r())}>{T('Удалить')}</Act></li>
+          )}</For></ul>
+        </Show>
       </div>
     </div>
   );
 }
 
+function Check() {
+  const [error, setError] = createSignal(''), last = untrack(asked)?.domain || '';
+  let domain, client;
+  const check = e => { e.preventDefault(); domain.value = domain.value.trim(); if (!e.currentTarget.reportValidity()) return; run(e.submitter, async () => { setAsked({ domain: domain.value, client: client.value }); flush(); setChecked(null); setError(''); try { await PARTS.check(); } catch (err) { setAsked(null); if (err.shown) throw err; setError(err.message); domain.focus(); } }); };
+  const verdict = r => r.result === 'not_checked' ? T('не блокируется') + ': ' + whyNot(r) : blocks(r) ? T('заблокирован правилом') : r.result === 'rewritten' ? T('переписан правилом') : r.result === 'allowed' ? T('не блокируется: разрешён правилом') : T('не блокируется');
+  return (
+    <div class="card">
+      <header><h3>{T('Проверить домен')}</h3></header>
+      <div class="pad">
+        <form id="ab-check" class="inline" onSubmit={check}>
+          <input id="ab-domain" ref={el => { domain = el; el.value = last; }} placeholder={T('ads.example.com или URL')} aria-label={T('Домен или адрес страницы')} autocapitalize="off" spellcheck="false" required aria-invalid={String(!!error())} aria-describedby="ab-check-error" onInput={() => setError('')} />
+          <select id="ab-check-client" ref={el => client = el} aria-label={T('Для какого клиента')}><option value="">{T('Любой клиент')}</option><For each={status().clients} keyed={c => c.name}>{c => <option value={c().name} selected={c().name === asked()?.client}>{c().name}</option>}</For></select>
+          <Act type="submit" busy={T('Проверяется…')}>{T('Проверить')}</Act>
+        </form>
+        <p id="ab-check-error" class="bad" role="alert">{error()}</p>
+        <div id="ab-checked" aria-live="polite"><Show when={asked() && checked()}>{r => <>
+          <p><span class="mono">{r().domain}</span>: <b class={blocks(r()) ? 'bad' : 'ok'}>{verdict(r())}</b>{r().rule ? <> <code>{r().rule}</code> · {listName(r().list)}</> : ''}{r().result === 'rewritten' ? <> → <code>{r().target}</code></> : ''}</p>
+          <Show when={!r().active}><p class="warn">{T('Сейчас фильтр')} {filterState(status()).text}: {T('DNS отвечает на все запросы.')}</p></Show>
+        </>}</Show></div>
+      </div>
+    </div>
+  );
+}
+
+function Lists() {
+  const [adding, setAdding] = createSignal('');
+  const of = kind => status().lists.filter(l => l.kind === kind), moving = () => status().lists.some(l => l.updating);
+  const updateAll = async () => { const r = await api('adblock/update', {}); await load(['status']); toast(r.started ? T('Обновление запущено: ') + counted(r.started, T('список'), T('списка'), T('списков')) : T('Списки уже обновляются')); };
+  return (
+    <>
+      <div class="card">
+        <header><h3>{T('Чёрные списки')}</h3><span class="sp" />
+          <Act id="ab-update" busy={T('Обновляется…')} onClick={() => moving() ? toast(T('Списки уже обновляются')) : action(updateAll)}>{moving() ? <><span class="spin" aria-hidden="true" />{T('Обновляется…')}</> : T('Обновить все')}</Act>
+          <button type="button" onClick={() => openYamlAt('adblock.lists')}>{T('Изменить в конфиге')}</button>
+          <button type="button" id="ab-add-block" class="primary" onClick={() => setAdding('block')}>{T('Добавить список')}</button>
+        </header>
+        <ListRows id="ab-block" label={T('Списки')} lists={of('block')} empty={T('Списков нет.')} />
+      </div>
+      <div class="card">
+        <header><h3>{T('Белые списки')}</h3><span class="sp" /><button type="button" id="ab-add-allow" aria-label={T('Добавить белый список')} onClick={() => setAdding('allow')}>{T('Добавить список')}</button></header>
+        <ListRows id="ab-allow" label={T('Белые списки')} lists={of('allow')} empty={T('Белых списков нет.')} />
+      </div>
+      <div class="grid2 even"><OwnRules /><Check /></div>
+      <Show when={adding()} keyed>{kind => <AddList kind={kind} onClose={() => setAdding('')} />}</Show>
+    </>
+  );
+}
+
+function Clients() {
+  const name = () => PERIODS.find(([p]) => p === shownPeriod())[1];
+  return (
+    <div class="grid2 even">
+      <div class="card">
+        <header><h3>{T('Настроенные клиенты')}</h3><Hint text={T('Клиент выбирается по источнику (адрес или сеть), входу и пользователю; первый подходящий.')} /><span class="sp" /><button type="button" class="primary" onClick={() => openYamlAt('adblock.clients')}>{T('Изменить в конфиге')}</button></header>
+        <Table class="ab-clients" label={T('Клиенты')} rows={status().clients} by={c => c.name} empty={T('Клиентов не задано: ко всем применяются все списки.')} head={[[T('Имя')], [T('Кто')], [T('Списки')]]}>{c => (
+          <tr><td><button type="button" class="link" title={T('Соединения этого клиента')} onClick={() => goConnections({ client: c().user[0] || c().source[0]?.replace(/\/\d+$/, '') || c().name })}>{c().name}</button></td><td class="wrap">{[...c().source, ...c().inbound.map(i => T`вход ${i}`), ...c().user.map(u => T`пользователь ${u}`)].join(', ')}</td><td class="wrap">{c().enabled ? c().lists ? c().lists.join(', ') || T('только свои правила') : T('все списки') : <span class="warn">{T('фильтрация выключена')}</span>}</td></tr>
+        )}</Table>
+      </div>
+      <div class="card">
+        <header><h3>{T('Активные клиенты ·')} {name()}</h3></header>
+        <Table label={T('Активные клиенты ·') + ' ' + name()} rows={stats().top_clients} empty={T('Запросов не было.')} head={[[T('Клиент')], [T('Запросов'), 'r'], [T('Блокировок'), 'r'], [T('Доля')]]}>{r => <tr><td class="ell"><Pick to={{ client: addressOf(r()[0]) }}>{r()[0]}</Pick></td><td class="r">{num(r()[1])}</td><td class="r bad">{num(r()[2])}</td><td><Bar part={r()[2]} whole={r()[1]} /></td></tr>}</Table>
+      </div>
+    </div>
+  );
+}
+
+const persist = () => { const on = status().enabled; return applied([{ op: 'set', path: ['adblock', 'enabled'], value: String(!on) }], on ? T('Adblock выключен в конфиге') : T('Adblock включён в конфиге')); };
 function Settings() {
   const st = () => status();
-  const resp = () => typeof st().block_response === 'string' ? { null_ip: T('0.0.0.0 и ::'), nxdomain: 'NXDOMAIN', refused: 'REFUSED' }[st().block_response] : st().block_response.ip.join(', ');
-  const yes = v => v ? T('включено') : T('выключено');
-  const persist = () => action(() => applyDraft('set', 'adblock.enabled', st().enabled ? 'false' : 'true', st().enabled ? T('Adblock выключен в конфиге') : T('Adblock включён в конфиге')));
+  const resp = () => typeof st().block_response === 'string' ? { null_ip: T('0.0.0.0 и ::'), nxdomain: 'NXDOMAIN', refused: 'REFUSED' }[st().block_response] : [st().block_response.ip].flat().join(', ');
+  const yes = v => v ? T('включено') : T('выключено'), days = () => keeps(st().retention);
+  const clear = async e => {
+    const el = e.currentTarget;
+    const text = <><p>{T('Вернуть это нельзя. Будут стёрты:')}</p><ul id="ab-clear-list"><li>{T`статистика за ${days()}: графики и топы`}</li><li>{T('журнал запросов в памяти')}</li><Show when={st().log_file}><li>{T('файлы журнала')} <code>{st().log_file}</code> {T('и')} <code>querylog.jsonl.1</code></li></Show></ul></>;
+    if (!await ask({ title: T('Очистить статистику и журнал?'), text, ok: T('Очистить'), danger: true })) return;
+    run(el, async () => { await api('adblock/clear_stats', {}); setLog(null); setNewer(null); setStats(null); setLimit(STEP); await load(); toast(T('Статистика и журнал очищены')); });
+  };
   return (
     <div class="grid2 even">
       <div class="card">
         <header><h3>{T('Управление')}</h3></header>
         <div class="pad stack">
           <div class="inline">
-            <Show when={st().stopped} fallback={<button type="button" id="ab-stop" onClick={() => action(post('stop', { stopped: true }))}>{T('Остановить до перезапуска')}</button>}><button type="button" id="ab-start" onClick={() => action(post('stop', { stopped: false }))}>{T('Запустить')}</button></Show>
-            <button type="button" id="ab-persist" onClick={persist}>{st().enabled ? T('Выключить в конфиге') : T('Включить в конфиге')}</button>
-            <button type="button" id="ab-clear" class="ghost danger" onClick={() => { if (confirm(T('Очистить статистику и журнал?'))) action(post('clear_stats', {})); }}>{T('Очистить статистику')}</button>
+            <Show when={st().stopped} fallback={<Act id="ab-stop" focus="#ab-start" busy={T('Останавливается…')} run={post('stop', { stopped: true })}>{T('Остановить до перезапуска')}</Act>}><Act id="ab-start" focus="#ab-stop" busy={T('Запускается…')} run={post('stop', { stopped: false })}>{T('Запустить')}</Act></Show>
+            <Act id="ab-persist" busy={T('Применяется…')} run={persist}>{st().enabled ? T('Выключить в конфиге') : T('Включить в конфиге')}</Act>
+            <Act id="ab-clear" class="ghost danger" busy={T('Очищается…')} onClick={clear}>{T('Очистить статистику')}</Act>
           </div>
-          <p class="muted small">{T('Пауза и остановка действуют сразу и не трогают DNS, кэш и соединения; остановка держится до перезапуска процесса. «В конфиге» меняет adblock.enabled в черновике и применяет его.')}</p>
+          <p class="muted small">{T('«Не фильтровать» и остановка действуют сразу и не трогают DNS, кэш и соединения; остановка держится до перезапуска процесса. «В конфиге» меняет adblock.enabled и применяет правку.')}</p>
         </div>
       </div>
       <div class="card">
-        <header><h3>{T('Текущие настройки')}</h3></header>
+        <header><h3>{T('Текущие настройки')}</h3><span class="sp" /><button type="button" onClick={() => openYamlAt('adblock')}>{T('Изменить в конфиге')}</button></header>
         <table class="kv" aria-label={T('Настройки')}><tbody>
-          <tr><th scope="row">{T('Ответ на блокировку')}</th><td>{resp()} · TTL {st().blocked_ttl}{T(' с')}</td></tr>
+          <tr><th scope="row">{T('Ответ на блокировку')}</th><td>{resp()} · TTL {duration(st().blocked_ttl * 1000).replaceAll(' ', '\u00a0')}</td></tr>
           <tr><th scope="row">{T('Проверка ответов (CNAME и IP)')}</th><td>{yes(st().check_answers)}</td></tr>
           <tr><th scope="row">{T('Блокировать соединения по sniff-домену')}</th><td>{yes(st().enforce_on_route)}</td></tr>
-          <tr><th scope="row">{T('Хранение статистики')}</th><td>{Math.round(st().retention / 86400 * 10) / 10}{T(' дн')}</td></tr>
-          <tr><th scope="row">{T('Каталог данных')}</th><td class="wrap">{st().stats_path || T('не задан')}</td></tr>
-          <tr><th scope="row">{T('Журнал запросов')}</th><td class="wrap">{num(st().log_size)}{T(' записей')}{st().log_file ? ' · ' + st().log_file : ''}</td></tr>
+          <tr><th scope="row">{T('Хранение статистики')}</th><td>{days()}</td></tr>
+          <tr><th scope="row">{T('Каталог данных')}</th><td class="wrap" id="ab-path">{st().stats_path || <>{T('не задан')}<span class="warn small ab-block">{T('Списки скачиваются заново при каждом запуске: пока они не загружены, реклама проходит. Каталог задаёт adblock.stats.path.')}</span></>}</td></tr>
+          <tr><th scope="row">{T('Журнал запросов')}</th><td class="wrap">{counted(st().log_size, T('запись'), T('записи'), T('записей'))}{st().log_file ? ' · ' + st().log_file : ''}</td></tr>
           <tr><th scope="row">{T('Анонимизация клиентов')}</th><td>{yes(st().anonymize_client)}</td></tr>
         </tbody></table>
       </div>
@@ -255,18 +543,58 @@ function Settings() {
   );
 }
 
+const pauseButton = () => matchMedia('(max-width:860px)').matches ? '#ab-pause-menu' : '#ab-pause';
+// What stands in the top once the filter is on or started: the next reason has its own button.
+const nextButton = () => pauseButton() + ',#ab-start-top,#ab-resume';
+const TIMES = [[10, T('10 мин')], [60, T('1 ч')]];
+/** On a narrow screen both pauses stand behind one button. */
+function PauseMenu() {
+  const [open, setOpen] = createSignal(false);
+  let wrap;
+  const close = () => { setOpen(false); flush(); wrap.querySelector('button').focus(); };
+  createEffect(open, on => {
+    if (!on) return;
+    wrap.querySelector('.menu-list button')?.focus();
+    const away = e => { if (!wrap.contains(e.target)) setOpen(false); };
+    document.addEventListener('pointerdown', away);
+    return () => document.removeEventListener('pointerdown', away);
+  });
+  const keys = e => {
+    if (e.key === 'Escape' && open()) { e.preventDefault(); e.stopPropagation(); close(); }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' || !open()) return;
+    e.preventDefault();
+    const items = [...wrap.querySelectorAll('.menu-list button')], i = items.indexOf(document.activeElement);
+    items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+  };
+  return (
+    <span class="menu ab-narrow" ref={el => wrap = el} onKeyDown={keys}>
+      <button type="button" id="ab-pause-menu" aria-haspopup="menu" aria-expanded={String(open())} disabled={locked()} onClick={() => setOpen(!open())}>{T('Не фильтровать')} ▾</button>
+      <Show when={open()}><span class="menu-list" role="menu"><For each={TIMES}>{([minutes, name]) => <button type="button" class="ghost" role="menuitem" data-pause-for={minutes} onClick={() => { close(); run(wrap.querySelector('button'), post('pause', { minutes }), { focus: '#ab-resume' }); }}>{name}</button>}</For></span></Show>
+    </span>
+  );
+}
 function Top() {
   const s = () => status();
   return (
-    <Show when={s()?.configured}>
-      <span class={['status', s().active ? 'ok' : s().stopped || s().paused_until ? 'warn' : 'bad']}>
-        {s().active ? T('фильтрует') : s().paused_until ? T('на паузе до') + ' ' + new Date(s().paused_until * 1000).toLocaleTimeString(LANG) : s().stopped ? T('остановлен до перезапуска') : T('выключен в конфиге')}
-      </span>
-      <span class="muted small hide-narrow">{counted(s().lists.filter(l => l.kind !== 'rules').length, T('список'), T('списка'), T('списков'))} · {counted(s().rules, T('правило'), T('правила'), T('правил'))} · {s().bytes < 1048576 ? Math.ceil(s().bytes / 1024) + T(' КиБ') : (s().bytes / 1048576).toFixed(1) + T(' МиБ')}</span>
+    <Show when={s()?.configured} fallback={<span class="sp" />}>
+      <span id="ab-status" class={['status', filterState(s()).kind]}>{filterState(s()).text}</span>
+      <span class="muted small hide-narrow">{counted(s().lists.filter(l => l.kind !== 'rules').length, T('список'), T('списка'), T('списков'))} · {counted(s().rules, T('правило'), T('правила'), T('правил'))} · {bytes(s().bytes)}</span>
       <span class="sp" />
-      <Show when={s().paused_until} fallback={<><button type="button" id="ab-pause" onClick={() => action(post('pause', { minutes: 10 }))}>{T('Пауза 10 мин')}</button><button type="button" id="ab-pause-60" onClick={() => action(post('pause', { minutes: 60 }))}>{T('1 ч')}</button></>}>
-        <button type="button" id="ab-resume" class="primary" onClick={() => action(post('pause', { minutes: 0 }))}>{T('Возобновить')}</button>
-      </Show>
+      {!s().enabled ? <Act id="ab-enable" class="primary" busy={T('Применяется…')} focus={nextButton()} run={persist}>{T('Включить в конфиге')}</Act>
+        : s().stopped ? <Act id="ab-start-top" class="primary" busy={T('Запускается…')} focus={nextButton()} run={post('stop', { stopped: false })}>{T('Запустить')}</Act>
+        : s().paused_until ? <Act id="ab-resume" class="primary" focus={pauseButton()} run={post('pause', { minutes: 0 })}>{T('Возобновить')}</Act>
+        : <><span class="ab-wide inline"><Act id="ab-pause" focus="#ab-resume" run={post('pause', { minutes: 10 })}>{T('Не фильтровать 10 мин')}</Act><Act id="ab-pause-60" focus="#ab-resume" label={T('Не фильтровать 1 ч')} run={post('pause', { minutes: 60 })}>{T('1 ч')}</Act></span><PauseMenu /></>}
+    </Show>
+  );
+}
+function Waiting() {
+  const late = () => status().lists.filter(l => l.enabled && !l.loaded);
+  return (
+    <Show when={status().active && late().length}>
+      <div class="alert warn" id="ab-waiting"><div class="alert-text">
+        <b>{T`Загружено ${status().loaded} из ${status().total} ${ofLists(status().total)}.`}</b> {T('Реклама из незагруженных пока проходит.')}
+        <For each={late()} keyed={l => l.kind + l.name}>{l => <div>{l().name}: {l().updating || !l().error ? T('загружается…') : <>{fault(l().error)}{l().next_try ? ' · ' + T`следующая попытка в ${clock(l().next_try * 1000)}` : ''}</>}</div>}</For>
+      </div><button type="button" onClick={() => setSub('lists')}>{T('К спискам')}</button></div>
     </Show>
   );
 }
@@ -280,21 +608,39 @@ function subKeys(e) {
   document.getElementById('ab-tab-' + keys[next])?.focus();
 }
 
+const Wait = () => <p class="muted">{offline() ? T('Связи нет. Данные появятся сами, когда она вернётся.') : T('Загрузка…')}</p>;
 export function Adblock() {
-  createEffect(() => view.get(), v => { if (v === 'adblock') action(load); });
+  createEffect(() => view.get(), v => { if (v === 'adblock') load(NEEDS[sub()].filter(n => !paused.v || !HAVE[n]())).catch(sorry); });
+  // On a phone the tabs scroll: the chosen one is brought into sight without moving the page.
+  createEffect(() => [sub(), !!status(), view.get()], () => requestAnimationFrame(() => {
+    const tab = document.getElementById('ab-tab-' + sub()), box = tab?.parentElement;
+    if (!box?.checkVisibility()) return;
+    const a = tab.getBoundingClientRect(), b = box.getBoundingClientRect();
+    if (a.left < b.left || a.right > b.right) box.scrollLeft += a.left < b.left ? a.left - b.left : a.right - b.right;
+  }));
+  // Another version runs, or the filter was stopped elsewhere: the page need not wait for its turn.
+  createEffect(() => JSON.stringify([snap.get()?.revision, snap.get()?.adblock]), () => { if (status() && !paused.v && !busy.v) look(); });
   onSettled(() => {
-    const id = setInterval(() => { if (view.v === 'adblock' && !paused.v && !busy.v && document.visibilityState === 'visible') load().catch(() => {}); }, 5000);
+    // A list on its way is looked at more often than the rest.
+    const id = setInterval(() => {
+      if (view.v !== 'adblock' || paused.v || busy.v || document.visibilityState !== 'visible') return;
+      const soon = status()?.lists?.some(l => l.enabled && (l.updating || !l.loaded));
+      if (performance.now() - loadedAt > (soon ? 1400 : 4900)) load().catch(() => {});
+    }, 500);
     return () => clearInterval(id);
   });
+  const ready = () => NEEDS[sub()].every(n => HAVE[n]());
   return (
     <Page name="adblock" top={<Top />}>
-      <Show when={status()} fallback={<p class="muted">{T('Загрузка…')}</p>}>
-        <Show when={status().configured} fallback={<p class="card pad muted">{T('Секция adblock не задана: модуль ничего не делает.')}</p>}>
+      <Show when={status()} fallback={<Wait />}>
+        <Show when={status().configured} fallback={<div class="card"><Empty path="adblock" example={EXAMPLE} needs={{ dns: DNS_EXAMPLE }} label={T('Добавить adblock в YAML')} why={T('Adblock не даёт устройствам открывать рекламные и следящие домены. Сейчас он не настроен.') + (snap.get().config.dns ? '' : ' ' + T('Он проверяет запросы DNS, поэтому в пример войдёт и раздел dns: поправьте в нём адреса.'))} /></div>}>
+          <Show when={unsaved()}><div class="alert warn unsaved"><span>{T('Правка действует, но не записана в файл: перезапуск её отменит.')}</span><Act onClick={saveToFile} busy={T('Сохраняется…')}>{T('Сохранить в файл')}</Act></div></Show>
+          <Waiting />
           <div class="subtabs" role="tablist" aria-label="Adblock" onKeyDown={subKeys}>
             <For each={VIEWS}>{([key, name]) => <button type="button" role="tab" id={'ab-tab-' + key} data-ab={key} aria-controls="ab-panel" aria-selected={String(sub() === key)} tabindex={sub() === key ? 0 : -1} onClick={() => setSub(key)}>{name}</button>}</For>
           </div>
           <div id="ab-panel" class="stack" role="tabpanel" aria-labelledby={'ab-tab-' + sub()}>
-            <Show when={stats() && log()}>
+            <Show when={ready()} fallback={<Wait />}>
               {sub() === 'stats' ? <Stats /> : sub() === 'log' ? <Log /> : sub() === 'lists' ? <Lists /> : sub() === 'clients' ? <Clients /> : <Settings />}
             </Show>
           </div>

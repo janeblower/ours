@@ -33,13 +33,26 @@ def blocking(proxy):
         '  final:', '    - match:\n        domain_suffix: blocked.test\n      to: block\n  final:')
 
 
+def password_hash():
+    """The hash of the password `secret`."""
+    return subprocess.run([test_admin.BINARY, 'generate', 'password-hash'], input='secret\n',
+                          capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1]
+
+
 def with_users(proxy):
     """`admin.users`: an admin and a metrics scraper, both with the password `secret`."""
-    hashed = subprocess.run([test_admin.BINARY, 'generate', 'password-hash'], input='secret\n',
-                            capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1]
+    hashed = password_hash()
     users = ''.join(f'    - username: {name}\n      password_hash: "{hashed}"\n      role: {role}\n'
                     for name, role in (('admin', 'admin'), ('prom', 'metrics')))
     return test_admin.config(proxy) + '\nadmin:\n  users:\n' + users
+
+
+class Units(unittest.TestCase):
+    def test_units(self):
+        for lang in ('ru', 'en'):
+            with self.subTest(lang=lang):
+                result = subprocess.run(['node', HERE / 'units.mjs', lang], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout)
 
 
 class Browser(unittest.TestCase):
@@ -202,6 +215,10 @@ class Browser(unittest.TestCase):
 
     def test_draft_offline(self):
         self.scenario('draft-offline.mjs', pid=True)
+
+    def test_trial(self):
+        self.scenario('trial.mjs', env={'CONFIG_FILE': str(self.temp / 'config.yaml'),
+                                        'PASSWORD_HASH': password_hash()})
 
     def test_first_open(self):
         self.scenario('first-open.mjs')

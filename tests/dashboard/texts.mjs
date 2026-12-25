@@ -29,7 +29,7 @@ await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceSca
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
 await evaluate('paused=true;window.__leaks='+leaks);
 
-const route=async destination=>{await evaluate(`clearNotice();$('destination').value=${JSON.stringify(destination)};$('route-form').requestSubmit()`);await until('!busy&&!refreshing');};
+const route=async destination=>{await evaluate(`clearNotice();$('destination').value=${JSON.stringify(destination)};$('route-connection').requestSubmit()`);await until('!busy&&!refreshing');};
 await route('www.example.org:443');
 await check('route to an outbound is named in Russian','(t=>/выход/i.test(t)&&t.includes("B")&&!__leaks(t)||t)($("route-result").querySelector(".result b")?.textContent||"")');
 await route('zzz.test:443');
@@ -37,7 +37,14 @@ await check('default route is named in Russian','(t=>/по умолчанию/i.
 await route('blocked.test:443');
 await check('rejecting route is named in Russian','(t=>/отклон/i.test(t)&&!__leaks(t)||t)($("route-result").querySelector(".result b")?.textContent||"")');
 await route('nonsense');
-await check('a refused route check explains itself in Russian','(t=>/[а-я]/i.test(t)&&!__leaks(t)||t)($("notice").textContent)');
+await check('a name without a port is read with one','(t=>/nonsense, порт 443 подставлен/.test(t)||t)($("route-result").textContent)');
+for(const [given,read] of [['https://example.org/page?q=1','example.org, порт 443'],['http://example.org','example.org, порт 80'],['example.org:8443','example.org, порт 8443'],['2001:db8::1','[2001:db8::1], порт 443'],['http://user@[2001:db8::1]:81/','[2001:db8::1], порт 81']]){
+  await route(given);await check(`${given} is read as it is pasted`,`(t=>t.includes(${JSON.stringify(read)})||t)($("route-result").textContent)`);
+}
+await route('not an address');
+await check('what is no address is said so by its field','(t=>/Не похоже на адрес/.test(t)&&document.activeElement===$("destination")||t)($("destination-error")?.textContent||"")');
+await evaluate('api("route",{destination:"nonsense",inbound:"local",network:"tcp"}).catch(e=>{window.__refused=e.message})');await until('!!window.__refused');
+await check('a refused route check explains itself in Russian','/[а-я]/i.test(__refused)&&!__leaks(__refused)||__refused');
 await capture('texts-route');
 
 await evaluate('tab("config");configView(true);setSource(state.source.replace("group: choice","outbound: B"));invalidate();await preview()');

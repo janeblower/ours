@@ -1,0 +1,53 @@
+/* config */
+/* What a jump leads to is not left under the header or the bars at the bottom. */
+html:has(#config:not([hidden])){scroll-padding:64px 0 150px}
+.yaml-sections{position:relative;display:flex;gap:4px;overflow-x:auto;scrollbar-width:thin;margin-bottom:6px;padding:2px 2px 4px}
+.yaml-sections button{flex:none;font-family:var(--mono);color:var(--muted)}
+.yaml-sections button[aria-current]{background:var(--flow-bg);border-color:var(--flow);color:var(--flow)}
+#yaml-note{margin:6px 0 0}
+.editor{height:calc(100vh - 284px);background:var(--surface);border-radius:6px;overflow:clip}
+.editor textarea{background:transparent}
+/* Outside the field the ring would be cut by the box that clips the numbers. */
+.editor textarea:focus-visible{outline-offset:-2px}
+.editor .lines b{display:inline-block;margin:0 -8px 0 -4px;padding:0 8px 0 4px;min-width:3.6em;background:var(--bad);color:var(--surface);font-weight:700}
+.source-line{position:absolute;left:3.6em;right:0;height:1.65em;font:12.5px/1.65 var(--mono);top:calc(7px + var(--line)*1.65em - var(--scroll,0px));background:var(--flow-bg);box-shadow:inset 3px 0 var(--flow);pointer-events:none}
+
+.dock{flex-direction:column;align-items:stretch;gap:8px}
+.dock-row{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap}
+.dock-row .small{flex:1 1 200px}
+.dock .chk{display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
+.check-note:empty{display:none}
+.check-note{max-height:34vh;overflow:auto;padding-bottom:8px;border-bottom:1px solid var(--rule);overflow-wrap:anywhere}
+.check-note p{margin:0}.check-note .example{margin-top:6px;color:var(--ink)}
+.check-note .example pre,.overwritten pre{margin:6px 0 0;padding:8px 10px;background:var(--sunk);border-radius:6px;font:12px/1.5 var(--mono);color:var(--ink);white-space:pre;overflow-x:auto}
+.trial.float{position:sticky;top:60px;z-index:7;padding:10px 16px;background:var(--surface);border:1px solid var(--warn);border-radius:var(--r);box-shadow:var(--gshadow)}
+
+#preview-result{display:flex;flex-direction:column;gap:12px}#preview-result>*{margin:0}
+#preview-result.old{filter:grayscale(1)}
+#preview-result .people{list-style:none;margin:0;padding:0}
+.admin-change ul{margin:6px 0 0;padding-left:20px}.overwritten p{margin:4px 0 0}
+.ask .alert+.alert,.ask .people{margin-top:10px}.ask .people{list-style:none;padding:0}
+.diff{max-height:min(56vh,560px);overflow:auto;border:1px solid var(--rule);border-radius:6px;font:12.5px/1.65 var(--mono)}
+.diff>div{min-width:max-content}
+.diff>div>div{display:flex;white-space:pre}
+.diff i{flex:none;width:3.6em;padding-right:8px;text-align:right;font-style:normal;color:var(--muted);user-select:none}
+.diff span{padding:0 12px 0 4px}
+.diff .add{background:var(--ok-bg)}.diff .add span{color:var(--ok)}.diff .add i{color:var(--ok)}
+.diff .del{background:var(--bad-bg)}.diff .del span{color:var(--bad)}.diff .del i{color:var(--bad)}
+.diff .fold{position:sticky;left:0;display:block;border:0;border-radius:0;background:var(--sunk);color:var(--muted);font:inherit;text-align:left;min-height:28px;padding:2px 12px}
+#file-error p{margin:4px 0 0}
+.modal-box.file-box{width:min(820px,100%)}
+.file{margin:0;max-height:calc(100vh - 130px);overflow:auto;font:12.5px/1.65 var(--mono);white-space:pre;overflow-wrap:normal}.file mark{background:var(--bad-bg);color:var(--bad);font-weight:700}
+.command{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}.nobr{white-space:nowrap}
+
+@media(max-width:860px){
+  html:has(#config:not([hidden])){scroll-padding:8px 0 230px}
+  .editor{height:calc(100vh - 350px);min-height:300px}
+  .keys{display:none}
+  .trial.float{top:8px}
+  .drafted{bottom:calc(60px + env(safe-area-inset-bottom));padding:8px 12px}
+  .dock{gap:6px}.dock-row{gap:6px 10px}.dock-row b{flex:1 0 calc(100% - 20px);font-size:13px}.dock-row :is(.sp,.small){display:none}
+  .dock-row button,.dock-row .chk{flex:1 1 auto}
+  .dock .chk{flex-basis:100%;min-height:28px}
+  .check-note{max-height:26vh}
+}

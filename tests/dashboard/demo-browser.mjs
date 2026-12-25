@@ -30,7 +30,7 @@ await check('TPROXY inbound and five rule sets visible','[...document.querySelec
 await evaluate(installGraphChecks);await check('blocks and cards laid out without overlap','__g.noOverlap()&&__g.columnsInOrder()');
 await check('demo changes disabled','off("apply")&&off("preview")&&off("save")&&off("rollback")&&$("source").readOnly');
 await capture('demo-graph-desktop');
-await evaluate('selectObject("rule-set[claude]")');await check('remote rule set opens route configuration','$("object-title").textContent==="rule-set[claude]" && $("object-source").value.includes("rules.example.com")');
+await evaluate('selectObject("rule-set[claude]")');await check('remote rule set opens route configuration','$("object-title").textContent==="rule_sets.claude" && $("object-source").value.includes("rules.example.com")');
 await evaluate('tab("connections")');await until('state.connections.length>0');
 await check('synthetic records only','state.connections.length===10 && state.connections.every(c=>c.synthetic&&c.trace.length)');
 await check('a row for each but DNS, hidden by default, and no close buttons for fake connections','document.querySelectorAll("[data-detail]").length===state.connections.filter(c=>c.protocol!=="dns").length&&!document.querySelector("[data-close]")');
@@ -66,7 +66,7 @@ await capture('demo-connections-desktop');
 await evaluate('$("connection-detail").scrollIntoView({block:"start"})');await capture('demo-trace-desktop');await evaluate('scrollTo(0,0)');
 for(let i=1;i<=10;i++){await evaluate(`selectedId="demo-${String(i).padStart(2,'0')}";renderDetail()`);await check(`trace available for sample ${i}`,'!$("connection-detail").hidden && $("connection-detail").querySelectorAll(".trace li").length>0');}
 await evaluate('$("filter").value="telegram.org:443";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()');await check('fake samples can be filtered','document.querySelectorAll("[data-detail]").length===1');await evaluate('$("filter").value="";$("filter").dispatchEvent(new Event("input",{bubbles:true}));ours.flush()');
-await evaluate('tab("overview");$("destination").value="github.com:443";$("route-form").requestSubmit()');await until('!busy&&!refreshing');await check('interactive simulator uses real explain','$("route-result").textContent.includes("direct") && $("route-result").textContent.includes("совпало")');
+await evaluate('tab("overview");$("destination").value="github.com:443";$("route-connection").requestSubmit()');await until('!busy&&!refreshing');await check('interactive simulator uses real explain','$("route-result").textContent.includes("direct") && $("route-result").textContent.includes("совпало")');
 await check('server rejects config mutations','await api("apply",{source:"{}"}).then(()=>false,e=>e.message.includes("Демо только для просмотра"))');
 await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await evaluate('tab("connections");selectedId="demo-08";renderDetail()');await check('demo remains usable on mobile','document.documentElement.scrollWidth<=innerWidth && !!document.querySelector(".view:not([hidden]) .demo-chip")');await capture('demo-mobile');
 assert.deepEqual(errors,[],'uncaught browser errors');

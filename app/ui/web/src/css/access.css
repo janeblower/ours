@@ -1,0 +1,14 @@
+/* access */
+.login .copy-row{display:flex;align-items:center;gap:8px;margin:4px 0}
+.login .copy-row code{flex:1;min-width:0;padding:6px 8px}
+.login .password{display:flex;gap:6px}
+.login .password input{flex:1;min-width:0}
+.login .password button{flex:none}
+#no-link{font-size:13px}
+#no-link summary{cursor:pointer;color:var(--muted);padding:4px 0}
+#no-link ol{margin:8px 0 0;padding-left:20px;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+#no-link pre{margin:4px 0 6px;padding:8px 10px;font:12px/1.5 var(--mono);background:var(--sunk);border-radius:6px;white-space:pre;overflow-x:auto}
+#no-link>p code,#no-link li>code{white-space:nowrap}
+/* A window that was open stays under the form with what is typed in it. */
+.login.over{position:relative;z-index:60}
+@media(max-width:860px){#no-link summary{padding:10px 0}}
