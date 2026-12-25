@@ -70,7 +70,7 @@ Syntax: [`adblock`](../../usage/config/adblock.md).
   (`Shared::flush`) and on close.
 - `src/querylog.rs` — a ring of entries, a JSON lines file in portions (up to 2000 lines or 10 minutes),
   rotation at 8 MiB, address anonymization. Entries are numbered: only the newest one's number is
-  kept, and numbering starts from the time, so numbers grow over a restart. `clear` also removes the
+  kept, and numbering starts from the time, so numbers grow over a restart. `clear` also empties the
   files.
 - `src/api.rs` — `ours_api::admin::Endpoints`: `status`, `summary` (what the state of the whole
   process shows: no list is walked), `stats`, `log`, `pause`, `stop`, `update`, `check`, `rule`

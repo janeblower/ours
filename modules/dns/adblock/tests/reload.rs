@@ -895,23 +895,28 @@ async fn clearing_leaves_no_query_on_disk() {
     test.ask("ads.example").await;
     test.shared().flush();
     assert!(file.exists());
-    std::fs::write(&old, "{}\n").unwrap();
+    // The previous file lies elsewhere, behind a link.
+    let elsewhere = data.join("elsewhere");
+    std::fs::write(&elsewhere, "{}\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &old).unwrap();
     test.ask("listed.example").await;
 
     let cleared = test.post("clear_stats", "{}").unwrap();
     assert_eq!(row(&cleared, &["cleared"]), "true");
-    assert!(!file.exists() && !old.exists());
+    let size = |file: &std::path::Path| std::fs::metadata(file).unwrap().len();
+    assert_eq!((size(&file), size(&elsewhere)), (0, 0));
     let stats = std::fs::read_to_string(data.join("stats.json")).unwrap();
     assert!(!stats.contains("ads.example"), "{stats}");
     let list = test.list.clone();
     test.instance.close(&test.runtime).await;
-    assert!(!file.exists(), "nothing was left on its way to the file");
+    assert_eq!(size(&file), 0, "nothing was left on its way to the file");
 
     let test = Test::with_list(&section, false, list).await;
     assert_eq!(integer(get(&test.get("stats"), "total")), 0);
+    std::fs::remove_file(&old).unwrap();
     std::fs::create_dir(&old).unwrap();
     let error = test.post("clear_stats", "{}").unwrap_err();
-    assert!(error.starts_with("remove "), "{error}");
+    assert!(error.starts_with("clear "), "{error}");
     test.instance.close(&test.runtime).await;
     let _ = std::fs::remove_dir_all(&data);
 }

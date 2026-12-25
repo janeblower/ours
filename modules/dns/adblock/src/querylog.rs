@@ -169,7 +169,8 @@ impl QueryLog {
         (0..=self.last).rev().zip(self.entries.iter().rev())
     }
 
-    /// Forgets the entries, those on their way to the file and the files.
+    /// Forgets the entries, those on their way to the file and those in the files. The files are
+    /// emptied, not removed: `log.file` may be a link or a device.
     pub fn clear(&mut self) -> Result<(), String> {
         self.entries.clear();
         self.pending.clear();
@@ -179,10 +180,13 @@ impl QueryLog {
             .iter()
             .flat_map(|file| [file.clone(), previous(file)])
         {
-            if let Err(error) = std::fs::remove_file(&path)
+            if let Err(error) = std::fs::File::options()
+                .write(true)
+                .truncate(true)
+                .open(&path)
                 && error.kind() != std::io::ErrorKind::NotFound
             {
-                result = Err(format!("remove {}: {error}", path.display()));
+                result = Err(format!("clear {}: {error}", path.display()));
             }
         }
         result

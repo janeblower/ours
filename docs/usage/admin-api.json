@@ -178,7 +178,7 @@
     },
     "/adblock/clear_stats": {
       "post": {
-        "summary": "Forgets the adblock statistics and the query log, in memory and on disk. 400 when a file could not be removed or written",
+        "summary": "Forgets the adblock statistics and the query log, in memory and on disk. 400 when a file could not be written",
         "requestBody": { "content": { "application/json": { "schema": { "type": "object" } } } },
         "responses": { "200": { "description": "Cleared", "content": { "application/json": { "schema": { "type": "object", "required": ["cleared"], "properties": { "cleared": { "const": true } } } } } }, "400": { "$ref": "#/components/responses/Error" } }
       }
