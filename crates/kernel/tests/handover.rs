@@ -270,6 +270,39 @@ async fn a_successor_failing_on_a_later_shard_is_closed_on_the_earlier_ones() {
     );
 }
 
+/// A failed reload lets go of the addresses it had opened: the next one can listen there.
+#[tokio::test]
+async fn a_failed_reload_keeps_no_address_of_a_new_inbound() {
+    let [port, fresh] = [ours_testkit::free_port(), ours_testkit::free_port()];
+    let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let with = |more: &[(&str, u16)]| {
+        let more: String = more
+            .iter()
+            .map(|(tag, port)| {
+                format!(r#", {{"type": "direct", "tag": "{tag}", "listen_port": {port}}}"#)
+            })
+            .collect();
+        options(&config("one", port).replacen("}]", &format!("}}{more}]"), 1))
+    };
+    let runtime = Runtime::new(&[]).unwrap();
+    let mut instance = Instance::new(&with(&[]), &MODULES).unwrap();
+    instance.start(&runtime).await.unwrap();
+
+    let refused = with(&[("new", fresh), ("bad", taken.local_addr().unwrap().port())]);
+    let error = instance
+        .reload(&refused, &MODULES, &runtime)
+        .await
+        .unwrap_err();
+    assert!(error.contains("[bad]"), "{error}");
+    std::net::TcpListener::bind(("127.0.0.1", fresh)).expect("the address is free again");
+    instance
+        .reload(&with(&[("new", fresh)]), &MODULES, &runtime)
+        .await
+        .unwrap();
+    assert!(served(port).await && served(fresh).await);
+    instance.close(&runtime).await;
+}
+
 /// A reload dropped while a replaced inbound closes, as a signal stopping the process drops it,
 /// leaves its successor to the instance's close.
 #[tokio::test]
