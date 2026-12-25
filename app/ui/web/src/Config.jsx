@@ -320,10 +320,9 @@ function DraftBar() {
     // What says where the panel went stands at the top of the page.
     if (elsewhere.v) document.querySelector('#elsewhere button')?.focus();
   };
-  // The message above the bar follows a scroll: the bar tells it that way about its new height.
   return (
     <Show when={!demo() && (dirty() || unsaved() || nowhere() || onTrial())}>
-      <div class="drafted dock" id="draft-bar" ref={el => new ResizeObserver(() => el.dispatchEvent(new Event('scroll'))).observe(el)}>
+      <div class="drafted dock" id="draft-bar">
         <Show when={dirty()}>
           <CheckNote />
           <div class="dock-row">
@@ -399,6 +398,8 @@ export function Config() {
     const id = setInterval(() => { now.set(now.v + 1); if (paused.v && snap.v?.confirm?.until_ms < serverNow() - 2500) refresh(); }, 1000);
     return () => clearInterval(id);
   });
+  // The message above the bar follows a scroll: it is told that way that the bar grew or what is over it moved it.
+  onSettled(() => { const seen = new ResizeObserver(() => dispatchEvent(new Event('scroll'))); seen.observe(document.querySelector('#config .body')); return () => seen.disconnect(); });
   onSettled(() => { document.addEventListener('keydown', checkKeys, true); return () => document.removeEventListener('keydown', checkKeys, true); });
   const showGraph = () => { sourceMode.set(false); tab('config'); };
   const top = (
