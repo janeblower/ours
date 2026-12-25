@@ -41,8 +41,9 @@ export function Login() {
     if (notice.get()?.lost) return notice.get().message;
     return !basic() && changed() ? T('Вход изменился: теперь нужен токен из вывода процесса.') : auth.get()?.text;
   };
+  const ended = () => auth.get()?.text === T('Вход закончился: войдите снова.');
   // A field is wrong only when what was typed in it was refused; `other` — the text about the other field.
-  const invalid = other => String(!!auth.get()?.text && !notice.get()?.lost && !changed() && auth.get().text !== other);
+  const invalid = other => String(!!auth.get()?.text && !notice.get()?.lost && !changed() && !ended() && auth.get().text !== other);
   const say = (text, field) => { auth.set({ ...auth.v, text }); field.focus(); };
   // Not `run`: it reads the page again after a failure, without the credentials, and that clears the reason.
   const submit = async e => {

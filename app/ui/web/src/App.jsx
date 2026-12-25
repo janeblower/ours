@@ -12,6 +12,7 @@ import { Clients } from './Clients.jsx';
 import { Adblock, filterState } from './Adblock.jsx';
 import { Login } from './Login.jsx';
 import { CopyByHand, ErrorExtras, Modal, Question, dismissNotice, modalOpen } from './ui/kit.jsx';
+import { keepFocus } from './ui/act.js';
 import { HELP } from './ui/help.js';
 
 const ICONS = {
@@ -104,12 +105,16 @@ export function PauseButton() {
 }
 export const DemoChip = () => <Show when={demo()}><span class="status warn demo-chip" title={T('10 синтетических соединений. Трассы рассчитаны explain; изменения не применяются к прокси.')}>{T('Демо')}</span></Show>;
 
+// What closes may hold the focus.
+const closing = close => () => { const back = keepFocus(); close(); back(); };
+const closeNotice = closing(dismissNotice), closeToast = closing(() => toastBox.set(null));
+
 export function Notice() {
   return (
     <Show when={notice.get()}>{n => (
       <div id="notice" role="alert" class={['alert', n().neutral || n().kind === 'warn' ? 'warn' : 'bad']}>
         <div class="alert-text"><ErrorText error={n()} /><ErrorExtras error={n()} /></div>
-        <Show when={!n().lost}><button type="button" class="x" aria-label={T('Закрыть сообщение')} onClick={dismissNotice}>✕</button></Show>
+        <Show when={!n().lost}><button type="button" class="x" aria-label={T('Закрыть сообщение')} onClick={closeNotice}>✕</button></Show>
       </div>
     )}</Show>
   );
@@ -159,13 +164,13 @@ async function leave() {
 }
 const Exit = props => <Show when={snap.get() && !demo() && !auth.get() && signedIn()}><button type="button" id={props.sheet ? 'sheet-logout' : 'logout'} class="ghost" title={T('Забыть вход в этой вкладке')} onClick={leave}>{T('Выйти')}</button></Show>;
 
+const [sheet, setSheet] = createSignal(false);
 function MobileBar() {
-  const [open, setOpen] = createSignal(false);
   const first = createMemo(() => tabs().slice(0, 4));
   const rest = createMemo(() => tabs().slice(4));
   let more;
-  const go = name => { setOpen(false); tab(name); };
-  const close = () => { setOpen(false); more?.focus(); };
+  const go = name => { setSheet(false); tab(name); };
+  const close = () => { setSheet(false); more?.focus(); };
   const keys = e => {
     if (e.key === 'Escape') { e.preventDefault(); close(); return; }
     const items = [...e.currentTarget.querySelectorAll('button')], i = items.indexOf(document.activeElement);
@@ -176,10 +181,10 @@ function MobileBar() {
   };
   return (
     <div class="mobile">
-      <Show when={open()}>
-        <div class="backdrop" onClick={() => setOpen(false)} />
+      <Show when={sheet()}>
+        <div class="backdrop" onClick={() => setSheet(false)} />
         <div class="sheet" role="menu" ref={el => requestAnimationFrame(() => el.querySelector('button')?.focus())} onKeyDown={keys}
-          onFocusOut={e => { if (!e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== more) setOpen(false); }}>
+          onFocusOut={e => { if (!e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== more) setSheet(false); }}>
           <For each={rest()}>{name => <button type="button" role="menuitem" class={{ on: view.get() === name }} onClick={() => go(name)}><Icon name={name} />{TITLES[name]}<span class="n">{count(name)}</span></button>}</For>
           <Prefs sheet />
           <div class="sheet-foot"><span class="rev">{version()} · {revision()}</span><Exit sheet /></div>
@@ -187,7 +192,7 @@ function MobileBar() {
       </Show>
       <nav class="tabbar" aria-label={T('Разделы')}>
         <For each={first()}>{name => <button type="button" class={{ on: view.get() === name }} aria-current={view.get() === name ? 'page' : undefined} onClick={() => go(name)}><Icon name={name} /><span>{TITLES[name]}</span><span class="n">{name === 'config' || name === 'adblock' ? count(name) : ''}</span></button>}</For>
-        <button type="button" ref={el => more = el} class={{ on: rest().includes(view.get()) }} aria-haspopup="menu" aria-expanded={String(open())} onClick={() => setOpen(!open())}><Icon name="more" /><span>{T('Ещё')}</span></button>
+        <button type="button" ref={el => more = el} class={{ on: rest().includes(view.get()) }} aria-haspopup="menu" aria-expanded={String(sheet())} onClick={() => setSheet(!sheet())}><Icon name="more" /><span>{T('Ещё')}</span></button>
       </nav>
     </div>
   );
@@ -205,11 +210,11 @@ function Toast() {
     for (const r of bars) if (r.top < bottom && r.bottom > bottom - own) bottom = r.top - 10;
     setLift(innerHeight - bottom);
   };
-  createEffect(() => [toastBox.get(), view.get(), draft.get(), selectedConn.get()], ([t]) => { if (t) requestAnimationFrame(place); });
+  createEffect(() => [toastBox.get(), view.get(), draft.get(), selectedConn.get(), sheet()], ([t]) => { if (t) requestAnimationFrame(place); });
   onSettled(() => { addEventListener('resize', place); addEventListener('scroll', place, true); return () => { removeEventListener('resize', place); removeEventListener('scroll', place, true); }; });
   return (
     <Show when={toastBox.get()}>{t => (
-      <div id="toast" class={{ bad: t().bad }} style={{ bottom: lift() + 'px', right: aside() + 'px' }} onClick={() => toastBox.set(null)}>
+      <div id="toast" class={{ bad: t().bad }} style={{ bottom: lift() + 'px', right: aside() + 'px' }} onClick={closeToast}>
         <span role="status">{t().text}</span>
         <Show when={t().action}>{a => <button type="button" class="small" onClick={e => { e.stopPropagation(); const { run } = a(); toastBox.set(null); run(); }}>{a().label}</button>}</Show>
         <button type="button" class="x" aria-label={T('Закрыть сообщение')}>✕</button>
@@ -239,7 +244,7 @@ function Elsewhere(props) {
 
 const typing = el => el?.matches?.('input,textarea,select,[contenteditable]');
 addEventListener('keydown', e => {
-  if (e.key === 'Escape' && toastBox.v && !e.defaultPrevented) { toastBox.set(null); return; }
+  if (e.key === 'Escape' && toastBox.v && !e.defaultPrevented) { closeToast(); return; }
   if (!snap.v || modalOpen() || e.altKey) return;
   if (e.key === '/' && !e.ctrlKey && !e.metaKey && !typing(e.target)) {
     const page = document.getElementById(view.v), field = [...page?.querySelectorAll('[data-search]') || []].find(x => x.checkVisibility());
@@ -251,6 +256,8 @@ addEventListener('keydown', e => {
 
 export function App() {
   createEffect(() => view.get(), (v, was) => { if (was) landed(); });
+  // The sign-in and the card of a new address go by themselves when a trial ends.
+  createEffect(() => !auth.get() && !elsewhere.get(), (here, was) => { if (here && was === false) landed(); });
   onSettled(() => { addEventListener('popstate', landed); return () => removeEventListener('popstate', landed); });
   return (
     <>
