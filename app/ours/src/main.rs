@@ -23,7 +23,7 @@ mod subscriptions;
 #[cfg(feature = "tools")]
 mod tools;
 
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -251,9 +251,19 @@ impl Loaded {
     fn placed(&self, error: String) -> String {
         let source = String::from_utf8_lossy(&self.source);
         match ours_native_config::place(&source, &self.origins, &error) {
-            Some(placed) => format!("{}: {}", self.path, placed.rendered(source.as_bytes())),
+            Some(placed) => format!("{}: {}", self.path, told(&placed, source.as_bytes())),
             None => error,
         }
+    }
+}
+
+/// An error with its place, and the line of the file on a terminal only: the line may hold a
+/// password, and what a service, a container or CI prints is kept and read by others.
+fn told(error: &ours_yaml::Error, source: &[u8]) -> String {
+    if std::io::stderr().is_terminal() {
+        error.rendered(source)
+    } else {
+        error.located(source)
     }
 }
 
@@ -287,8 +297,8 @@ fn read_config_at(path: String) -> Result<Loaded, String> {
         ));
     }
     let text = std::str::from_utf8(&source).map_err(|error| format!("{path}: {error}"))?;
-    let loaded = subscriptions::load(text)
-        .map_err(|error| format!("{path}: {}", error.rendered(&source)))?;
+    let loaded =
+        subscriptions::load(text).map_err(|error| format!("{path}: {}", told(&error, &source)))?;
     Ok(Loaded {
         path,
         source,

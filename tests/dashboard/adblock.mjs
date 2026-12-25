@@ -30,8 +30,15 @@ const lists = '#ab-block .switch';
 await click(lists);
 await check('the switch of a list turns it on', runs(['||shop.example^', '@@||ads.example^'], path));
 await check('and shows it', `document.querySelector("${lists}").checked&&!busy`);
+// The next press comes while the page still reads what the last one applied, and that ends amid it.
+await evaluate('window.__fetch=fetch;window.fetch=async(...a)=>{const ms=/config$/.test(a[0])?300:/preview$/.test(a[0])?700:0;await new Promise(r=>setTimeout(r,ms));return __fetch(...a);}');
 await click(lists);
 await check('and off', runs(['||shop.example^', '@@||ads.example^'], OFF));
+await click(lists);
+await check('a press right after another is not lost', runs(['||shop.example^', '@@||ads.example^'], path));
+await evaluate('window.fetch=__fetch');
+await click(lists);
+await check('and off again', runs(['||shop.example^', '@@||ads.example^'], OFF));
 
 const own = async text => { await until('!busy&&$("ab-rule")'); await evaluate(`fill("ab-rule",${JSON.stringify(text)})`); await click('#ab-rule-add'); };
 await own('||bad.example^$nonsense');

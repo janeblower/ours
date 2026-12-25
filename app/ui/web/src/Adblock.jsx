@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, flush, onSettled, untrack } from 'solid-js';
 import { T, counted, plural } from './i18n.js';
-import { snap, draft, view, paused, busy, action, api, failure, toast, setDraft, preview, apply, ask, run, saveAction, saveToFile, unsaved, offline } from './store.js';
+import { running, snap, draft, view, paused, busy, action, api, failure, toast, setDraft, preview, apply, ask, run, saveAction, saveToFile, unsaved, offline } from './store.js';
 import * as nav from './nav.js';
 import { ago, bytes, clock, dateTime, day, duration, ms as millis, num, visible } from './util.js';
 import { Act, Empty, Fresh, Hint, Modal, locked } from './ui/kit.jsx';
@@ -106,8 +106,8 @@ export const filterState = a => !a.enabled ? { kind: 'bad', text: T('выклю�
 
 const post = (path, body) => async () => { await api('adblock/' + path, body); await load(); };
 const clean = () => draft.v === snap.v.source;
-/** The section as the draft has it. */
-const section = async () => (clean() ? snap.v.view : (await api('preview', { source: draft.v })).config).sections.adblock || {};
+/** The section as the draft has it; what the page read last may be from before an apply. */
+const section = async () => (clean() && snap.v.revision === running() ? snap.v.view : (await api('preview', { source: draft.v })).config).sections.adblock || {};
 const rulesOf = a => [a.rules || []].flat().map(String);
 /** Takes item `i` out of `list`, which may be one value written without a list. */
 const without = (list, path, i) => Array.isArray(list) ? { op: 'remove', path: [...path, i] } : { op: 'set', path, value: '[]' };

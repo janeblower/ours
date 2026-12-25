@@ -359,7 +359,8 @@ FATAL config.yaml: 12:7: no outbound `prxy`, did you mean `proxy`?
 FATAL config.yaml: 6:3: outbound `proxy`: a `tls` block is required
 ```
 
-The line of the file follows the message, with the place underlined:
+On a terminal the line of the file follows the message, with the place underlined. Elsewhere (the
+journal, a pipe, a file) it is left out, as it may hold a password:
 
 ```
 FATAL config.yaml: 2:3: log.level: unknown level `loud`, expected one of: …

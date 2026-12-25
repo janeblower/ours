@@ -314,7 +314,7 @@ function showPreview(m) {
 const DRAFT = 'ours-draft';
 let draftRevision = null, applied = null, saving;
 // After an apply the page may not have read the new revision yet.
-const running = () => applied?.revision ?? snap.v?.revision;
+export const running = () => applied?.revision ?? snap.v?.revision;
 function keepDraft() {
   clearTimeout(saving);
   if (!snap.v) return;
@@ -373,7 +373,7 @@ export async function syncDraft() {
 let checks = 0;
 function dropPreview() { checks++; previewView.set(null); showPreview(null); }
 export async function preview() {
-  const source = draft.v, revision = snap.v.revision, turn = ++checks;
+  const source = draft.v, revision = running(), turn = ++checks;
   previewView.set({ pending: true });
   previewed.set(null);
   let result;
@@ -384,12 +384,12 @@ export async function preview() {
   previewed.set({ source, revision });
   previewView.set({ result });
 }
-export const canApply = () => !demo() && previewed.get()?.source === draft.get() && previewed.get()?.revision === snap.get()?.revision;
+export const canApply = () => !demo() && previewed.get()?.source === draft.get() && !!snap.get() && previewed.get()?.revision === running();
 /** Applies the checked draft. What was typed meanwhile stays a draft: the text sent becomes the running one.
  *  `confirm` — for how many seconds it is on trial. */
 export async function apply(options = {}) {
   const p = previewed.v;
-  if (p?.source !== draft.v || p?.revision !== snap.v.revision) throw Error(T('Сначала проверьте текущую версию черновика'));
+  if (p?.source !== draft.v || p?.revision !== running()) throw Error(T('Сначала проверьте текущую версию черновика'));
   const admin = previewView.v?.result?.admin;
   if (options.confirm) { spare = ''; trialEnds = performance.now() + options.confirm * 1000 + TIMEOUT; }
   const result = await api('apply', { source: p.source, ...options }, { check: s => s.source === p.source });

@@ -102,7 +102,7 @@ export async function openPage(name, { width = 1280, height = 900, mobile = fals
   const told = '[$("notice"),$("toast"),$("ask")].map(e=>e?.textContent).filter(Boolean).join(" | ")';
   const page = {
     evaluate,
-    until: async expression => { if (await settle(`!!(${expression})`) !== true) throw Error(`Timeout: ${expression} · ${await evaluate(told)}`); },
+    until: async expression => { if (await settle(`!!(${expression})`) !== true) throw Error([`Timeout: ${expression} · ${await evaluate(told)}`, ...failed.map(f => `failed before: ${f}`)].join('\n')); },
     check: async (what, expression) => { const value = await settle(expression); value === true ? checks.push(what) : failed.push(`${what}: ${JSON.stringify(value)}`); },
     /** Presses what `selector` finds, once it can be pressed. */
     click: async selector => {

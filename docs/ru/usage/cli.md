@@ -345,7 +345,8 @@ FATAL config.yaml: 12:7: no outbound `prxy`, did you mean `proxy`?
 FATAL config.yaml: 6:3: outbound `proxy`: a `tls` block is required
 ```
 
-Следом за сообщением идёт строка файла, место подчёркнуто:
+В терминале следом за сообщением идёт строка файла, место подчёркнуто. В журнал, конвейер или файл
+она не попадает: в ней может быть пароль:
 
 ```
 FATAL config.yaml: 2:3: log.level: unknown level `loud`, expected one of: …
