@@ -19,13 +19,16 @@ ours-net-info.workspace = true
 ours-mod-wireguard.workspace = true
 ours-wire = { workspace = true, features = ["addr"] }
 ours-wireguard.workspace = true
+ours-yaml.workspace = true
 base64.workspace = true
 qrcodegen.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 x25519-dalek.workspace = true
 
 [dev-dependencies]
 ours-kernel.workspace = true
 ours-mod-dial.workspace = true
+ours-mod-direct.workspace = true
 ours-mod-dispatch.workspace = true
 ours-mod-tls.workspace = true
 ours-mod-tproxy.workspace = true

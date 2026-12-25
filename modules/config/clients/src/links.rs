@@ -243,43 +243,32 @@ fn tuic(protocol: &Value, inbound: &Value, user: &Value, host: &str) -> Result<S
     ))
 }
 
-/// The links of the inbound `inbound` (its runtime view: `type`, the protocol block, `tls`,
-/// `transport`) for each user, or the user named `name`, as `(user, link)`.
-pub fn links(
-    inbound: &Value,
-    host: &str,
-    name: Option<&str>,
-) -> Result<Vec<(String, String)>, String> {
-    let kind = text(inbound, "type");
+/// A user of an inbound; one without a name is `user1`, `user2`, … by its place.
+#[derive(Clone)]
+pub struct User {
+    pub name: String,
+    pub enabled: bool,
+    /// As the runtime view has it.
+    pub value: Value,
+}
+
+/// The link of `user` of the inbound `inbound` (its runtime view: `type`, the protocol block,
+/// `tls`, `transport`).
+pub fn link(inbound: &Value, user: &User, host: &str) -> Result<String, String> {
+    let kind = kind(inbound);
     let protocol = get(inbound, kind).ok_or_else(|| format!("{kind}: no options"))?;
-    let Some(Value::Array(users)) = get(protocol, "users") else {
-        return Err(format!("{kind}: no users"));
-    };
-    let mut links = Vec::new();
-    for (index, user) in users.iter().enumerate() {
-        let user_name = Some(text(&user.value, "name").to_string())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| format!("user{}", index + 1));
-        if name.is_some_and(|name| name != user_name) {
-            continue;
+    let link = match kind {
+        "vless" => vless(protocol, inbound, &user.value, host)?,
+        "hysteria2" => hysteria2(protocol, inbound, &user.value, host)?,
+        "tuic" => tuic(protocol, inbound, &user.value, host)?,
+        other => {
+            return Err(format!(
+                "{other}: no share links for this protocol (only {})",
+                PROTOCOLS.join(", ")
+            ));
         }
-        let link = match kind {
-            "vless" => vless(protocol, inbound, &user.value, host)?,
-            "hysteria2" => hysteria2(protocol, inbound, &user.value, host)?,
-            "tuic" => tuic(protocol, inbound, &user.value, host)?,
-            other => {
-                return Err(format!(
-                    "{other}: no share links for this protocol (only {})",
-                    PROTOCOLS.join(", ")
-                ));
-            }
-        };
-        links.push((user_name.clone(), format!("{link}#{}", escape(&user_name))));
-    }
-    if links.is_empty() {
-        return Err(format!("{kind}: no user {}", name.unwrap_or_default()));
-    }
-    Ok(links)
+    };
+    Ok(format!("{link}#{}", escape(&user.name)))
 }
 
 /// A subscription: the links one per line, in base64, as v2rayN serves and reads one.
@@ -287,20 +276,89 @@ pub fn subscription(links: &[String]) -> String {
     base64::engine::general_purpose::STANDARD.encode(links.join("\n"))
 }
 
-/// The users of an inbound by name.
-pub fn users(inbound: &Value) -> Vec<String> {
-    let kind = text(inbound, "type");
-    let Some(Value::Array(users)) = get(inbound, kind).and_then(|protocol| get(protocol, "users"))
+/// The inbound's protocol.
+pub fn kind(inbound: &Value) -> &str {
+    text(inbound, "type")
+}
+
+/// The users of an inbound, in their order.
+pub fn users(inbound: &Value) -> Vec<User> {
+    let Some(Value::Array(users)) =
+        get(inbound, kind(inbound)).and_then(|protocol| get(protocol, "users"))
     else {
         return Vec::new();
     };
     users
         .iter()
         .enumerate()
-        .map(|(index, user)| {
-            Some(text(&user.value, "name").to_string())
+        .map(|(index, user)| User {
+            name: Some(text(&user.value, "name").to_string())
                 .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| format!("user{}", index + 1))
+                .unwrap_or_else(|| format!("user{}", index + 1)),
+            enabled: get(&user.value, "enabled") != Some(&Value::Bool(false)),
+            value: user.value.clone(),
         })
         .collect()
+}
+
+/// What a new user of `inbound` signs in with, by key: Vision where its first user has it, or
+/// where REALITY leaves nothing else to hide TLS in TLS.
+pub fn new_credentials(inbound: &Value) -> Vec<(&'static str, String)> {
+    const VISION: &str = "xtls-rprx-vision";
+    match kind(inbound) {
+        "vless" => {
+            let reality = get(inbound, "tls").is_some_and(|tls| get(tls, "reality").is_some());
+            let vision = users(inbound)
+                .first()
+                .is_some_and(|user| text(&user.value, "flow") == VISION)
+                || reality && get(inbound, "transport").is_none();
+            let mut user = vec![("uuid", uuid())];
+            if vision {
+                user.push(("flow", VISION.to_string()));
+            }
+            user
+        }
+        "tuic" => vec![("uuid", uuid()), ("password", password())],
+        _ => vec![("password", password())],
+    }
+}
+
+/// A random UUID, version 4.
+pub fn uuid() -> String {
+    let random = ours_wireguard::keys::random();
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&random[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = hex(&bytes);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 24 characters of base64url.
+fn password() -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&ours_wireguard::keys::random()[..18])
+}
+
+/// A key pair and a short id for `reality`.
+pub fn reality_keys() -> Result<[(&'static str, String); 3], String> {
+    let private =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ours_wireguard::keys::generate());
+    let public = reality_public(&private)?;
+    let short_id = hex(&ours_wireguard::keys::random()[..8]);
+    Ok([
+        ("private_key", private),
+        ("public_key", public),
+        ("short_id", short_id),
+    ])
 }

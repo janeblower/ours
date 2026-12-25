@@ -8,9 +8,10 @@ use ours_json::Value;
 use ours_mod_clients::{Change, Reply};
 
 pub const USAGE: &str = "       ours client list [-c config.yaml]
-       ours client add <endpoint> [--name <name>] [--format wg|awg|qr|sing-box|xray|json]
-       ours client remove <endpoint> <name|public-key>
-       ours client export <endpoint> <name> [--format ...] | <inbound> [<user>] [--host <host>] [--format links|subscription|qr|json]
+       ours client add <endpoint> [--name <name>] [--host <host>] [--format wg|awg|qr|sing-box|xray|json]
+       ours client add <inbound> --name <name> [--host <host>] [--format links|subscription|qr|json]
+       ours client remove <endpoint> <name|public-key> | <inbound> <user>
+       ours client export <endpoint> <name> [--host <host>] [--format ...] | <inbound> [<user>] [--host <host>] [--format links|subscription|qr|json]
        ours client export --format subscription [--host <host>]   every inbound with links";
 
 fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -42,6 +43,9 @@ fn wireguard_format(value: &Value, format: Option<&str>) -> Result<String, Strin
     });
     if format == "json" {
         return Ok(ours_json::to_string_pretty(value));
+    }
+    if format == "qr" && get(value, "has_key") == Some(&Value::Bool(false)) {
+        return Err("--format qr: the private key was shown only when it was made, and without it a code connects nothing".into());
     }
     match get(formats, format) {
         Some(Value::String(text)) => Ok(text.clone()),
@@ -112,7 +116,11 @@ fn print_list(value: &Value) {
             let name = Some(text(client, "name"))
                 .filter(|name| !name.is_empty())
                 .unwrap_or("-");
-            println!("  {name}\t{}\t{addresses}", text(client, "public_key"));
+            let off = match get(client, "enabled") {
+                Some(Value::Bool(false)) => "\tdisabled",
+                _ => "",
+            };
+            println!("  {name}\t{}\t{addresses}{off}", text(client, "public_key"));
         }
     }
 }
@@ -127,6 +135,7 @@ pub fn run(
     path: Option<&Path>,
 ) -> Result<(), String> {
     let format = flags.get("format").map(String::as_str);
+    let host = flags.get("host").map(String::as_str);
     let warn = |reply: &Reply| {
         reply
             .warnings
@@ -140,16 +149,24 @@ pub fn run(
         }
         ("add", [tag]) => {
             let name = flags.get("name").map_or("", String::as_str);
-            let reply = ours_mod_clients::add(config, source, tag, name, &wans())?;
+            let reply = ours_mod_clients::add(config, source, tag, name, host, &wans())?;
             warn(&reply);
-            let output = wireguard_format(&reply.value, format)?;
+            let peer = get(&reply.value, "formats").is_some();
+            let output = match peer {
+                true => wireguard_format(&reply.value, format)?,
+                false => links_format(&reply.value, format)?,
+            };
             let change = reply
                 .change
                 .as_ref()
                 .expect("an added client changes the peers");
             save(change, path, || print_output(&output))?;
+            let once = match peer {
+                true => "; the private key is shown only now",
+                false => "",
+            };
             eprintln!(
-                "{}; the private key is shown only now. Reload the running ours (SIGHUP) to apply.",
+                "{}{once}. Reload the running ours (SIGHUP) to apply.",
                 saved(change)
             );
             return Ok(());
@@ -172,7 +189,8 @@ pub fn run(
                 config,
                 tag,
                 rest.first().map(String::as_str),
-                flags.get("host").map(String::as_str),
+                host,
+                None,
                 &wans(),
             )?;
             warn(&reply);
@@ -183,13 +201,7 @@ pub fn run(
             }
         }
         ("export", []) => {
-            let reply = ours_mod_clients::export(
-                config,
-                "",
-                None,
-                flags.get("host").map(String::as_str),
-                &wans(),
-            )?;
+            let reply = ours_mod_clients::export(config, "", None, host, None, &wans())?;
             warn(&reply);
             links_format(&reply.value, format.or(Some("subscription")))?
         }
@@ -242,30 +254,41 @@ pub fn api(
     source: &str,
 ) -> Result<ui::Clients, String> {
     let tag = field(body, "tag").unwrap_or("");
+    let host = field(body, "host");
+    let client = || field(body, "client").ok_or("missing string: client");
+    let answer = |value| Reply {
+        value,
+        change: None,
+        warnings: Vec::new(),
+    };
     let reply = match action {
-        "list" => Reply {
-            value: ours_mod_clients::list(config),
-            change: None,
-            warnings: Vec::new(),
+        "list" => answer(ours_mod_clients::list(config)),
+        "writable" => answer(ours_mod_clients::list_writable(config, tag)?),
+        "generate" => match text(body, "for") {
+            "reality" => answer(ours_mod_clients::reality()?),
+            _ => return Err("generate: expected reality".into()),
         },
-        "add" => ours_mod_clients::add(
-            config,
-            source,
-            tag,
-            field(body, "name").unwrap_or(""),
-            &wans(),
-        )?,
-        "remove" => ours_mod_clients::remove(
-            config,
-            source,
-            tag,
-            field(body, "client").ok_or("missing string: client")?,
-        )?,
+        "add" => ours_mod_clients::add(config, source, tag, text(body, "name"), host, &wans())?,
+        "remove" => ours_mod_clients::remove(config, source, tag, client()?)?,
+        "enable" => {
+            let Some(Value::Bool(enabled)) = get(body, "enabled") else {
+                return Err("missing boolean: enabled".into());
+            };
+            ours_mod_clients::enable(config, source, tag, client()?, *enabled)?
+        }
+        "rekey" => ours_mod_clients::rekey(config, source, tag, client()?, host, &wans())?,
+        "dns" => match get(body, "dns") {
+            Some(Value::String(_) | Value::Null) => {
+                ours_mod_clients::set_dns(config, source, tag, text(body, "dns"))?
+            }
+            _ => return Err("missing string: dns".into()),
+        },
         "export" => ours_mod_clients::export(
             config,
             tag,
             field(body, "name"),
-            field(body, "host"),
+            host,
+            field(body, "private_key"),
             &wans(),
         )?,
         other => return Err(format!("unknown clients action `{other}`")),
@@ -274,14 +297,16 @@ pub fn api(
         value: reply.value,
         warnings: reply.warnings,
         source: None,
-        reload: false,
+        file: None,
     };
     match reply.change {
         None => {}
         Some(Change::Source(text)) => clients.source = Some(text),
         Some(change @ Change::File { .. }) => {
             ours_mod_clients::persist(&change, None)?;
-            clients.reload = true;
+            if let Change::File { path, previous, .. } = change {
+                clients.file = Some((path, previous));
+            }
         }
     }
     Ok(clients)
