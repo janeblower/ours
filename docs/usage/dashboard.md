@@ -225,7 +225,8 @@ column names 64 clients or outbounds, the rest are added up under an empty name.
 
 ### Adblock
 
-Appears when the configuration has an [`adblock`](config/adblock.md) section. Tabs:
+Without an [`adblock`](config/adblock.md) section it says so and offers an example for the draft.
+Tabs:
 
 - **Statistics** — queries, blocked, allowlisted, average time and cache share over 24 hours, 7 or
   30 days; a chart by hour (by day for 7 and 30 days), top names and clients, list hits, upstreams

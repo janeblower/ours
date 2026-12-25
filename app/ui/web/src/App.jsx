@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onSettled } from 'solid-js';
+import { For, Show, createEffect, createSignal, onSettled } from 'solid-js';
 import { T, LANG, setLang } from './i18n.js';
 import { snap, view, live, notice, toastBox, auth, stale, busy, selectedConn, paused, togglePause, theme, cycleTheme, logout, signedIn, demo, dirty, draft, previewed, sourceMode, unsaved, elsewhere, run, preview, ask } from './store.js';
 import { searchers } from './nav.js';
@@ -27,8 +27,7 @@ const ICONS = {
 export const Icon = props => <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">{ICONS[props.name]()}</svg>;
 
 export const TITLES = { overview: T('Обзор'), config: T('Конфиг'), connections: T('Соединения'), adblock: 'Adblock', events: T('События'), clients: T('Клиенты') };
-const hasAdblock = () => !!snap.get()?.modules?.includes('adblock');
-const tabs = () => ['overview', 'config', 'connections', ...(hasAdblock() ? ['adblock'] : []), 'events', 'clients'];
+const TABS = ['overview', 'config', 'connections', 'adblock', 'events', 'clients'];
 
 // «Конфиг» opens as it was left, the graph or the YAML; with a draft the graph shows the draft.
 export function tab(name) {
@@ -166,8 +165,7 @@ const Exit = props => <Show when={snap.get() && !demo() && !auth.get() && signed
 
 const [sheet, setSheet] = createSignal(false);
 function MobileBar() {
-  const first = createMemo(() => tabs().slice(0, 4));
-  const rest = createMemo(() => tabs().slice(4));
+  const first = TABS.slice(0, 4), rest = TABS.slice(4);
   let more;
   const go = name => { setSheet(false); tab(name); };
   const close = () => { setSheet(false); more?.focus(); };
@@ -185,14 +183,14 @@ function MobileBar() {
         <div class="backdrop" onClick={() => setSheet(false)} />
         <div class="sheet" role="menu" ref={el => requestAnimationFrame(() => el.querySelector('button')?.focus())} onKeyDown={keys}
           onFocusOut={e => { if (!e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== more) setSheet(false); }}>
-          <For each={rest()}>{name => <button type="button" role="menuitem" class={{ on: view.get() === name }} onClick={() => go(name)}><Icon name={name} />{TITLES[name]}<span class="n">{count(name)}</span></button>}</For>
+          <For each={rest}>{name => <button type="button" role="menuitem" class={{ on: view.get() === name }} onClick={() => go(name)}><Icon name={name} />{TITLES[name]}<span class="n">{count(name)}</span></button>}</For>
           <Prefs sheet />
           <div class="sheet-foot"><span class="rev">{version()} · {revision()}</span><Exit sheet /></div>
         </div>
       </Show>
       <nav class="tabbar" aria-label={T('Разделы')}>
-        <For each={first()}>{name => <button type="button" class={{ on: view.get() === name }} aria-current={view.get() === name ? 'page' : undefined} onClick={() => go(name)}><Icon name={name} /><span>{TITLES[name]}</span><span class="n">{name === 'config' || name === 'adblock' ? count(name) : ''}</span></button>}</For>
-        <button type="button" ref={el => more = el} class={{ on: rest().includes(view.get()) }} aria-haspopup="menu" aria-expanded={String(sheet())} onClick={() => setSheet(!sheet())}><Icon name="more" /><span>{T('Ещё')}</span></button>
+        <For each={first}>{name => <button type="button" class={{ on: view.get() === name }} aria-current={view.get() === name ? 'page' : undefined} onClick={() => go(name)}><Icon name={name} /><span>{TITLES[name]}</span><span class="n">{name === 'config' || name === 'adblock' ? count(name) : ''}</span></button>}</For>
+        <button type="button" ref={el => more = el} class={{ on: rest.includes(view.get()) }} aria-haspopup="menu" aria-expanded={String(sheet())} onClick={() => setSheet(!sheet())}><Icon name="more" /><span>{T('Ещё')}</span></button>
       </nav>
     </div>
   );
@@ -267,7 +265,7 @@ export function App() {
             <Logo />
             <span class="ver" title={snap.get()?.version}>{version()}</span>
           </div>
-          <Show when={snap.get()}><Nav items={tabs()} /></Show>
+          <Show when={snap.get()}><Nav items={TABS} /></Show>
           <div class="foot">
             <Exit />
             <Live />
@@ -282,7 +280,7 @@ export function App() {
             <Overview />
             <Config />
             <Connections />
-            <Show when={hasAdblock()}><Adblock /></Show>
+            <Adblock />
             <Events />
             <Clients />
           </Show>

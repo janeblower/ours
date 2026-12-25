@@ -25,7 +25,8 @@ await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceSca
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
 await evaluate('tab("clients")');await until('$("client-list")');
 await check('without client endpoints the Clients tab says so','$("client-list").textContent.includes("Здесь будут люди")&&!!$("client-list").querySelector("button")||$("client-list").textContent');
-await check('without adblock there is no Adblock tab','!document.querySelector("[data-tab=adblock]")');
+await evaluate('tab("adblock")');await until('$("adblock").querySelector(".card")');
+await check('without adblock its page says so and offers an example','$("adblock").textContent.includes("Сейчас он не настроен")&&!!$("adblock").querySelector(".body button")||$("adblock").textContent');
 const vless=`inbounds:\n  links:\n    vless:\n      listen: 127.0.0.1:${process.env.FREE_PORT}\n      users:\n        - name: u\n          uuid: b831381d-6324-4d53-ad4f-8cda48b30811\n`;
 const adblock=`adblock:\n  rules:\n    - '||ads.example^'\n  lists:\n    off:\n      url: https://127.0.0.1:1/list.txt\n      enabled: false\ndns:\n  upstreams:\n    near:\n      udp: 127.0.0.1:53\n  final:\n    upstream: near\n`;
 await evaluate(`setSource(state.source.replace("inbounds:\\n",${JSON.stringify(vless)})+${JSON.stringify(adblock)});$("preview").click()`);
@@ -75,7 +76,8 @@ await check('the DNS check names the rule that blocks','(t=>t.includes("ads.exam
 await evaluate('api("adblock/pause",{minutes:5}).then(()=>refresh(true))');await until('state.adblock.paused_until');await dns();
 await check('a paused filter blocks nothing in the DNS check','(t=>t.includes("ads.example A: спросит near")&&t.includes("на паузе, не проверяет")||t)($("dns-result").textContent)');
 await evaluate('document.querySelector(".modal .x")?.click();tab("config");$("rollback").click();answer(true)');await until('!busy&&!refreshing&&!state.modules.includes("adblock")');
-await check('rolled back, the Adblock tab is gone','!document.querySelector("[data-tab=adblock]")');
+await evaluate('tab("adblock")');await until('$("adblock").textContent.includes("Сейчас он не настроен")');
+await check('rolled back, the Adblock page is empty again','!$("ab-panel")');await evaluate('tab("config")');
 await check('rolled back, the draft is the active configuration','!state.source.includes("links:")&&$("source").value===state.source||"draft differs"');
 assert.deepEqual(errors,[],'uncaught browser exceptions');
 await fs.writeFile(root+'/tabs-results.json',JSON.stringify({checks,failed},null,2));
