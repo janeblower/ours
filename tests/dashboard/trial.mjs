@@ -70,13 +70,30 @@ await check('«Открыть в YAML» stands on the object','$("source").value
 await press('undo-draft');await until('!busy');await press('undo-draft');await until('!busy');
 await check('each form is one step back','$("source").value===state.source');
 
+// The sign-in changed on trial: with the version before it the former sign-in works again by itself,
+// also for the one who came in by the new name.
+const users=JSON.stringify(`\nadmin:\n  users:\n    - username: admin\n      password_hash: "${process.env.PASSWORD_HASH}"\n`);
+const signIn=async()=>{await until('!!$("auth-name")');await evaluate('fill("auth-name","admin");fill("auth-password","secret");$("login").click()');await until('!$("auth")&&!refreshing&&!busy');};
+await evaluate(`setSource(state.source+${users});await preview();ours.flush()`);await press('on-trial');await press('apply');await evaluate('answer(true)');
+await signIn();await press('take-back');await until('state.admin.mode==="token"&&!$("auth")&&!busy');
+await check('the former token is taken again','!$("notice")&&$("source").value.includes("password_hash")');
+
 // The sign-in changed from the page: it says who can come in, and asks for them once.
-await evaluate(`setSource(state.source+${JSON.stringify(`\nadmin:\n  users:\n    - username: admin\n      password_hash: "${process.env.PASSWORD_HASH}"\n`)});await preview();ours.flush()`);await press('apply');
+await evaluate(`setSource(state.source+${users});await preview();ours.flush()`);await press('apply');
 await check('a change of the sign-in is asked about',said('Смогут войти по имени и паролю: admin','ask'));
 await evaluate('answer(true)');await until('!!$("auth-name")');
 await check('the page stays under the form','!$("config").hidden&&$("source").value.includes("password_hash")');
-await evaluate('fill("auth-name","admin");fill("auth-password","secret");$("login").click()');await until('!$("auth")');
+await signIn();
 await check('signed in at the first try','state.admin.mode==="users"');
+
+// The configuration a draft was started from outlives a reload, not a sign-out.
+const kept='JSON.stringify({...sessionStorage}).includes("written by hand")';
+await evaluate('setSource(state.source+"# mine\\n")');await send('Page.reload');await delay(400);await until('typeof state!=="undefined"&&!!state&&!refreshing');
+await check('a reload keeps the draft',`$("source").value.endsWith("# mine\\n")&&${kept}`);
+await evaluate('$("logout").click();ours.flush();answer(true)');await until('!!$("auth-name")');
+await check('signing out leaves nothing of it in the tab',`!${kept}`);
+await send('Page.reload');await delay(400);await until('!!$("auth-name")');
+await check('nor does leaving the page after it',`!${kept}`);
 
 assert.deepEqual(errors,[],'uncaught browser exceptions');
 await fs.writeFile(root+'/trial-results.json',JSON.stringify({checks,failed},null,2));
