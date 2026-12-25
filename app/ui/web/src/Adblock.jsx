@@ -377,7 +377,7 @@ function AddList(props) {
     setError(null);
     run(e.submitter, async () => {
       try {
-        if ((await section())[path[1]]?.[tag]) return bad('name', T`Список «${tag}» уже есть.`);
+        if (Object.hasOwn((await section())[path[1]] || {}, tag)) return bad('name', T`Список «${tag}» уже есть.`);
         const done = T`Список «${tag}» добавлен`, tail = await change([{ op: 'set', path, value: 'url: ' + quote(from) }], done);
         if (tail !== null) { await api('adblock/update', { name: tag, kind: props.kind }); await load(['status']); toast(done + T(' и скачивается') + tail, { action: saveAction() }); }
         props.onClose();
