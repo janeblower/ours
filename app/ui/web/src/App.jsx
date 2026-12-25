@@ -159,13 +159,13 @@ async function leave() {
 }
 const Exit = props => <Show when={snap.get() && !demo() && !auth.get() && signedIn()}><button type="button" id={props.sheet ? 'sheet-logout' : 'logout'} class="ghost" title={T('Забыть вход в этой вкладке')} onClick={leave}>{T('Выйти')}</button></Show>;
 
+const [sheet, setSheet] = createSignal(false);
 function MobileBar() {
-  const [open, setOpen] = createSignal(false);
   const first = createMemo(() => tabs().slice(0, 4));
   const rest = createMemo(() => tabs().slice(4));
   let more;
-  const go = name => { setOpen(false); tab(name); };
-  const close = () => { setOpen(false); more?.focus(); };
+  const go = name => { setSheet(false); tab(name); };
+  const close = () => { setSheet(false); more?.focus(); };
   const keys = e => {
     if (e.key === 'Escape') { e.preventDefault(); close(); return; }
     const items = [...e.currentTarget.querySelectorAll('button')], i = items.indexOf(document.activeElement);
@@ -176,10 +176,10 @@ function MobileBar() {
   };
   return (
     <div class="mobile">
-      <Show when={open()}>
-        <div class="backdrop" onClick={() => setOpen(false)} />
+      <Show when={sheet()}>
+        <div class="backdrop" onClick={() => setSheet(false)} />
         <div class="sheet" role="menu" ref={el => requestAnimationFrame(() => el.querySelector('button')?.focus())} onKeyDown={keys}
-          onFocusOut={e => { if (!e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== more) setOpen(false); }}>
+          onFocusOut={e => { if (!e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== more) setSheet(false); }}>
           <For each={rest()}>{name => <button type="button" role="menuitem" class={{ on: view.get() === name }} onClick={() => go(name)}><Icon name={name} />{TITLES[name]}<span class="n">{count(name)}</span></button>}</For>
           <Prefs sheet />
           <div class="sheet-foot"><span class="rev">{version()} · {revision()}</span><Exit sheet /></div>
@@ -187,7 +187,7 @@ function MobileBar() {
       </Show>
       <nav class="tabbar" aria-label={T('Разделы')}>
         <For each={first()}>{name => <button type="button" class={{ on: view.get() === name }} aria-current={view.get() === name ? 'page' : undefined} onClick={() => go(name)}><Icon name={name} /><span>{TITLES[name]}</span><span class="n">{name === 'config' || name === 'adblock' ? count(name) : ''}</span></button>}</For>
-        <button type="button" ref={el => more = el} class={{ on: rest().includes(view.get()) }} aria-haspopup="menu" aria-expanded={String(open())} onClick={() => setOpen(!open())}><Icon name="more" /><span>{T('Ещё')}</span></button>
+        <button type="button" ref={el => more = el} class={{ on: rest().includes(view.get()) }} aria-haspopup="menu" aria-expanded={String(sheet())} onClick={() => setSheet(!sheet())}><Icon name="more" /><span>{T('Ещё')}</span></button>
       </nav>
     </div>
   );
@@ -205,7 +205,7 @@ function Toast() {
     for (const r of bars) if (r.top < bottom && r.bottom > bottom - own) bottom = r.top - 10;
     setLift(innerHeight - bottom);
   };
-  createEffect(() => [toastBox.get(), view.get(), draft.get(), selectedConn.get()], ([t]) => { if (t) requestAnimationFrame(place); });
+  createEffect(() => [toastBox.get(), view.get(), draft.get(), selectedConn.get(), sheet()], ([t]) => { if (t) requestAnimationFrame(place); });
   onSettled(() => { addEventListener('resize', place); addEventListener('scroll', place, true); return () => { removeEventListener('resize', place); removeEventListener('scroll', place, true); }; });
   return (
     <Show when={toastBox.get()}>{t => (
