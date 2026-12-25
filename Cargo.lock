@@ -707,7 +707,6 @@ dependencies = [
  "ours-clock",
  "ours-codec",
  "ours-config",
- "ours-dns-types",
  "ours-http",
  "ours-journal",
  "ours-json",

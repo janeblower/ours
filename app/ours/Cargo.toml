@@ -50,7 +50,6 @@ ours-mod-transport-xhttp = { workspace = true, optional = true }
 ours-net-sys.workspace = true
 ours-auto-nft = { workspace = true, optional = true }
 ours-mod-dns = { workspace = true, optional = true }
-ours-dns-types = { workspace = true, optional = true }
 ours-mod-adblock = { workspace = true, optional = true }
 ours-mod-router = { workspace = true, optional = true }
 ours-mod-rule-process = { workspace = true, optional = true }
@@ -152,7 +151,7 @@ router = ["dep:ours-mod-router"]
 group = ["dep:ours-mod-group"]
 # Groups that choose by probing: the prober and its HTTP client.
 group-probe = ["group", "ours-mod-group/probe"]
-dns = ["dep:ours-mod-dns", "dep:ours-dns-types", "router"]
+dns = ["dep:ours-mod-dns", "router"]
 # DNS filtering by AdGuard, hosts and domain lists (`adblock` section).
 adblock = ["dep:ours-mod-adblock", "dns"]
 dns-udp = ["dns", "ours-mod-dns/udp"]

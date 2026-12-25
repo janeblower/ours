@@ -273,10 +273,9 @@ pub(crate) fn dns(
     options: &Config,
     flags: &HashMap<String, String>,
 ) -> Result<ui::Explained, String> {
-    let dns = options
-        .sections
-        .get::<ours_dns_types::options::DNSOptions>("dns")
-        .ok_or("there is no dns section")?;
+    if !options.sections.sets("dns") {
+        return Err("there is no dns section".into());
+    }
     let mut flags = flags.clone();
     let source = match flags.get("source") {
         None => None,
@@ -301,23 +300,9 @@ pub(crate) fn dns(
         (metadata, _) => metadata,
     };
     let (query_type, explained) = walk_dns(instance, metadata.as_ref(), &flags)?;
-    let rule = explained
-        .steps
-        .last()
-        .filter(|step| step.matched && !explained.decision.ends_with("no rule decided)"))
-        .map(|step| step.index);
-    let upstream = explained
-        .decision
-        .strip_prefix("server ")
-        .and_then(|server| server.rsplit_once(" ("))
-        .map(|(tag, _)| tag.to_string());
-    let skip = &dns.skip_filter;
     Ok(ui::Explained {
         query_type: query_type.to_string(),
-        skip_adblock: rule.is_some_and(|rule| skip.rules.contains(&rule))
-            || upstream
-                .as_ref()
-                .is_some_and(|upstream| skip.upstreams.contains(upstream)),
+        skip_adblock: explained.skip_adblock,
         trace: explained
             .steps
             .into_iter()
@@ -329,8 +314,8 @@ pub(crate) fn dns(
                 action: step.action,
             })
             .collect(),
-        rule,
-        upstream,
+        rule: explained.rule,
+        upstream: explained.upstream,
     })
 }
 
