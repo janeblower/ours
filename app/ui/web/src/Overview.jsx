@@ -328,6 +328,12 @@ function ConnectionCheck(props) {
 }
 
 const SKIPPED = { paused: T('на паузе, не проверяет'), stopped: T('остановлен, не проверяет'), off: T('выключен в конфиге'), skip_adblock: T('не проверяет: у правила или DNS-сервера стоит skip_adblock') };
+// The server tells what the filter would say even while it does not work.
+function verdict(a) {
+  if (!a || a.active !== false || a.reason === 'skip_adblock') return a;
+  const s = snap.get().adblock;
+  return { result: 'not_checked', reason: s && !s.enabled ? 'off' : s?.stopped ? 'stopped' : 'paused' };
+}
 function adblockText(a) {
   if (!a) return T('не настроен');
   const by = a.rule ? ` ${a.rule} (${a.list === 'rules' ? T('свои правила') : T`список ${a.list}`})` : '';
@@ -349,7 +355,7 @@ function DnsCheck(props) {
     const bad = { name: to ? '' : T('Не похоже на имя. Пример: example.org'), source: f.source && !isAddress(f.source) ? BAD_SOURCE : '' };
     setWrong(bad);
     if (bad.name || bad.source) { form.elements[bad.name ? 'name' : 'source'].focus(); setResult(null); return; }
-    run(e.submitter, async () => setResult({ ...await api('dns', { ...f, name: to.host }), source: f.source }));
+    run(e.submitter, async () => { const r = await api('dns', { ...f, name: to.host }); setResult({ ...r, adblock: verdict(r.adblock), source: f.source }); });
   };
   const refused = r => r.rule?.action === 'reject';
   const title = r => refused(r) ? T('отклонит правило DNS') : r.adblock?.result === 'blocked' ? T('заблокирован') : r.adblock?.result === 'rewritten' ? T`ответ ${r.adblock.target}` : T`спросит ${r.upstream}`;
