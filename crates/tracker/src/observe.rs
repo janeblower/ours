@@ -53,6 +53,7 @@ struct Records {
 pub struct Monitor {
     records: Mutex<Records>,
     pub omitted: AtomicU64,
+    pub usage: crate::usage::Usage,
 }
 impl Monitor {
     pub fn register(&self, metadata: Arc<Metadata>) {
@@ -102,6 +103,7 @@ impl Monitor {
         if let Some(mut record) = records.active.remove(&id) {
             records.finished.0 += record.up.up.load(Ordering::Relaxed);
             records.finished.1 += record.up.down.load(Ordering::Relaxed);
+            self.usage.finish(&record);
             record.closed = true;
             record.elapsed_ms = record.started.elapsed().as_millis() as u64;
             if matches!(record.state.as_str(), "active" | "dialing" | "routing") {
