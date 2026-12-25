@@ -151,6 +151,8 @@ export async function api(path, body, { timeout = TIMEOUT, signal, check, as } =
     if (check) expecting = { check, after: performance.now() + 1500 };
     throw Object.assign(Error(T`Ответа нет ${s} с, действие могло выполниться`), { neutral: true });
   } finally { clearTimeout(timer); signal?.removeEventListener('abort', stop); }
+  // Another is signed in by now, or nobody: what was read is not for this page.
+  if (!body && sent !== credentials) throw Object.assign(Error(SWITCHED), { switched: true });
   if (response.status === 401) {
     const kind = value.sign_in || 'token';
     if (sent === credentials) {
@@ -168,7 +170,7 @@ export async function api(path, body, { timeout = TIMEOUT, signal, check, as } =
   }
   // 503: the server is taken by another request.
   if (!response.ok) throw Object.assign(apiError(value.error || `HTTP ${response.status}`), { slow: response.status === 503 });
-  if (auth.v && !as) auth.set(null);
+  if (auth.v && sent === credentials) auth.set(null);
   return value;
 }
 
@@ -499,7 +501,7 @@ export function start() {
   setInterval(async () => {
     if (!paused.v || document.hidden || auth.v || refreshing || elsewhere.v) return;
     try { await api('status'); if (live.v.kind === 'off') { live.set({ kind: 'on', at: live.v.at }); stale.set(false); if (notice.v?.lost) notice.set(null); } }
-    catch (e) { lost(e); }
+    catch (e) { if (!e.switched) lost(e); }
   }, 10000);
   setInterval(knock, 5000);
 }

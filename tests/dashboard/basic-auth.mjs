@@ -53,6 +53,7 @@ const session=await evaluate('sessionStorage.getItem("admin-token").replace("use
 await evaluate('$("logout").click()');await until('!!$("auth-name")');
 await until(`fetch("/api/v1/status",{credentials:"omit",headers:{"X-Ours-Page":"1",Authorization:"Bearer "+${JSON.stringify(session)}}}).then(r=>r.status===401)`);
 checks.push('signing out ends the session');
+await delay(2500);await check('and the form stays','!!$("auth-name")&&!state&&$("auth-error").textContent===""');
 await evaluate('sessionStorage.setItem("admin-token","stale")');await send('Page.reload');await delay(400);await until('!!$("auth-name")');
 await check('a token left from another run leads to the form','/Вход изменился/.test($("auth-error").textContent)&&sessionStorage.getItem("admin-token")===null||$("auth-error").textContent');
 assert.equal(challenges,0,'the browser opened a sign-in window of its own');checks.push('no sign-in window of the browser');
