@@ -336,12 +336,14 @@ function restoreDraft() {
 }
 /** The revision the draft was started from, or null when there is no draft. */
 export const draftBase = () => draftRevision;
+/** The revisions a draft, or a step back to one, was started from. */
+export const draftBases = () => [draftRevision, ...undoLog.v.map(step => step.revision)];
 
 // Programmatic edits replace the textarea value, which the browser's own undo does not cover.
 export function setDraft(text) {
   const before = draft.v;
   if (text === before) return;
-  undoLog.set([...undoLog.v, { before, after: text }].slice(-20));
+  undoLog.set([...undoLog.v, { before, after: text, revision: draftRevision ?? running() }].slice(-20));
   draft.set(text);
   previewed.set(null);
 }
@@ -352,6 +354,7 @@ export async function undoDraft() {
   if (draft.v !== last.after && !await ask({ title: T('Отменить правку?'), text: T('После последней правки черновик меняли вручную. Отмена вернёт текст до правки, ручные изменения пропадут.'), ok: T('Отменить правку'), danger: true })) return;
   undoLog.set(undoLog.v.slice(0, -1));
   editDraft(last.before);
+  draftRevision = last.before === snap.v.source ? null : last.revision;
   await run(null, syncDraft);
 }
 export async function resetDraft() {
@@ -391,6 +394,8 @@ export async function apply(options = {}) {
   if (options.confirm) { spare = ''; trialEnds = performance.now() + options.confirm * 1000 + TIMEOUT; }
   const result = await api('apply', { source: p.source, ...options }, { check: s => s.source === p.source });
   applied = result;
+  // A step back over one's own change takes nothing of another's.
+  undoLog.set(undoLog.v.map(step => step.revision === p.revision ? { ...step, revision: result.revision } : step));
   snap.v.source = p.source;
   snap.v.saved = false;
   snap.v.confirm = result.confirm;

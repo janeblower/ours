@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, flush, onSettled } from 'solid-js';
 import { T, counted } from './i18n.js';
-import { snap, draft, view, box, auth, busy, elsewhere, paused, refresh, draftBase, saveAction, sourceMode, previewed, previewView, serverNow, undoLog, demo, dirty, offline, canApply, api, ask, toast, preview, apply, editDraft, setDraft, syncDraft, undoDraft, resetDraft, run, saveToFile, unsaved } from './store.js';
+import { snap, draft, view, box, auth, busy, elsewhere, paused, refresh, draftBase, draftBases, saveAction, sourceMode, previewed, previewView, serverNow, undoLog, demo, dirty, offline, canApply, api, ask, toast, preview, apply, editDraft, setDraft, syncDraft, undoDraft, resetDraft, run, saveToFile, unsaved } from './store.js';
 import { bytes, download, visible } from './util.js';
 import { tab as kept } from './persist.js';
 import { openConfig } from './graph.js';
@@ -79,6 +79,8 @@ function showResult(v) {
   const byHand = asked;
   asked = false;
   if (!v?.result) { shown.set(v && { ...v, text: sent }); return; }
+  // A step back brings the draft to what it was started from then.
+  if (!base?.own && texts.has(draftBase())) base = { revision: draftBase(), text: texts.get(draftBase()) };
   const text = previewed.v?.source ?? draft.v, active = snap.v.source, rows = diff(active, text), since = base?.own ? base.revision : draftBase();
   shown.set({
     result: v.result, text, parts: parts(rows), count: ['+', '-'].map(s => rows.filter(r => r[0] === s).length),
@@ -92,10 +94,15 @@ const showDetails = () => document.getElementById('preview-result')?.scrollIntoV
 const BASE = 'ours-draft-base';
 // `own` — it was moved to a version the user went back to: that is nobody else's change.
 let base = null, fromTab = false, returned = null;
-try { base = JSON.parse(kept.get(BASE)); fromTab = !!base; } catch {}
-addEventListener('pagehide', () => { if (base && snap.v && draft.v !== snap.v.source) kept.set(BASE, JSON.stringify(base)); else kept.del(BASE); });
+// The texts of the revisions that a step back may lead to.
+const texts = new Map();
+try { base = JSON.parse(kept.get(BASE)); fromTab = !!base; if (base) texts.set(base.revision, base.text); } catch {}
+addEventListener('pagehide', () => { if (!snap.v) return; if (base && draft.v !== snap.v.source) kept.set(BASE, JSON.stringify(base)); else kept.del(BASE); });
 const rebase = s => { base = { revision: s.revision, text: s.source, own: true }; };
 function keepBase(s) {
+  texts.set(s.revision, s.source);
+  const needed = new Set([s.revision, ...draftBases()]);
+  for (const revision of texts.keys()) if (!needed.has(revision)) texts.delete(revision);
   // The first snapshot comes before the draft of the last visit is back.
   if (fromTab) { fromTab = false; return; }
   const since = draftBase();
