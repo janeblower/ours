@@ -49,6 +49,21 @@ fn who(client: &Value) -> &str {
     }
 }
 
+/// Bytes up and down and the last handshake of each client of a device: peers of one name are one
+/// client.
+fn by_client(peers: &[Node]) -> HashMap<&str, ((u64, u64), Option<u64>)> {
+    let mut clients: HashMap<&str, ((u64, u64), Option<u64>)> = HashMap::new();
+    for peer in peers {
+        let peer = &peer.value;
+        let ((up, down), handshake) = clients.entry(who(peer)).or_default();
+        // What the device received is what the client sent.
+        *up += number(peer, "rx").unwrap_or(0);
+        *down += number(peer, "tx").unwrap_or(0);
+        *handshake = number(peer, "handshake_ms").max(*handshake);
+    }
+    clients
+}
+
 /// Counts what the peers of the endpoints moved, which a device built anew forgets, and gives the
 /// last handshake each device has by endpoint and public key.
 pub(crate) fn gather(
@@ -65,16 +80,14 @@ pub(crate) fn gather(
         else {
             continue;
         };
-        for peer in items(get(&status, "peers")) {
-            let peer = &peer.value;
-            let moved = |key| number(peer, key).unwrap_or(0);
-            let handshake = number(peer, "handshake_ms");
-            // What the device received is what the client sent.
-            monitor
-                .usage
-                .device(tag, who(peer), (moved("rx"), moved("tx")), handshake);
-            if let Some(at) = handshake {
-                handshakes.insert((tag.clone(), text(peer, "public_key").to_string()), at);
+        let peers = items(get(&status, "peers"));
+        for (who, (moved, handshake)) in by_client(peers) {
+            monitor.usage.device(tag, who, moved, handshake);
+        }
+        for peer in peers {
+            if let Some(at) = number(&peer.value, "handshake_ms") {
+                let key = text(&peer.value, "public_key").to_string();
+                handshakes.insert((tag.clone(), key), at);
             }
         }
     }
@@ -229,6 +242,19 @@ pub(crate) fn find(live: &Value, tag: &str, client: &str) -> Option<(String, u64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peers_of_one_name_are_one_client() {
+        let peers = ours_json::parse(
+            br#"[{"name": "a", "public_key": "k1", "rx": 1, "tx": 10, "handshake_ms": 7}, {"name": "a", "public_key": "k2", "rx": 2, "tx": 20, "handshake_ms": null}, {"name": "", "public_key": "k3", "rx": 4, "tx": 40, "handshake_ms": null}]"#,
+        )
+        .unwrap()
+        .value;
+        let clients = by_client(items(Some(&peers)));
+        assert_eq!(clients["a"], ((3, 30), Some(7)));
+        assert_eq!(clients["k3"], ((4, 40), None));
+        assert_eq!(clients.len(), 2);
+    }
 
     #[test]
     fn a_source_belongs_to_the_peer_with_the_longest_prefix() {
