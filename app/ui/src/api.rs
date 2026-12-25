@@ -274,6 +274,11 @@ impl State {
             self.history.configure(&running.options);
         }
     }
+    /// Counts what the WireGuard peers moved, before and after each switch: a device built anew
+    /// counts from zero, which shows only while it counts less than the one before it.
+    pub fn count_peers(&self, running: &Running, instance: &Instance) {
+        crate::clients::gather(&self.monitor, &running.options, instance);
+    }
     /// `running` was read again from its file, replacing `previous`.
     pub fn reloaded(&mut self, previous: Running, running: &Running) {
         self.previous = Some(previous);
@@ -961,7 +966,6 @@ impl State {
                 .source
                 .clone()
                 .unwrap_or_else(|| running.source.clone());
-            crate::clients::gather(&self.monitor, &running.options, instance);
             let applied = async {
                 environment(&source, &running.source)?;
                 let options = host.load(&source)?;
@@ -983,8 +987,6 @@ impl State {
             if let Some(Value::Number(count)) = get(&applied, "closed") {
                 closed = count.as_str().parse().unwrap_or(0);
             }
-            // A device built anew is read while it still counts less than the one before it.
-            crate::clients::gather(&self.monitor, &running.options, instance);
             if reply.source.is_some() {
                 if !saved {
                     warnings.push("not saved: the running configuration has changes that are not saved; save it from the configuration page".into());
@@ -1022,8 +1024,10 @@ impl State {
         instance: &mut Instance,
         host: &dyn Host,
     ) -> Result<Value, String> {
+        self.count_peers(running, instance);
         let reloaded = host.apply(&next.options, instance).await?;
         self.previous = Some(std::mem::replace(running, next));
+        self.count_peers(running, instance);
         self.trial = None;
         self.switched(Some(running));
         tracing::info!(

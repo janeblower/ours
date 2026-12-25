@@ -609,11 +609,15 @@ fn run_instance(args: &Args, options: &Config, loaded: &Loaded) -> Result<(), St
                             }
                         },
                         Some(()) = subscription_changes.recv() => {
+                            if let Some(state) = &dashboard {
+                                state.count_peers(&running, &instance);
+                            }
                             let reloaded = match stoppable(reload_subscriptions(args, &mut instance, &runtime, &logger, &capture, &running.source), &mut interrupt, &mut terminate).await { Ok(reloaded) => reloaded, Err(None) => break, Err(Some(panicked)) => return Err(panicked) };
                             if let Some(options) = reloaded {
                                 running.options = options;
                                 if let Some(state) = &mut dashboard {
                                     state.refresh();
+                                    state.count_peers(&running, &instance);
                                 }
                             }
                         },
@@ -850,6 +854,9 @@ async fn reload(
     dashboard: &mut Option<ui::State>,
 ) -> bool {
     let started = Instant::now();
+    if let Some(state) = dashboard {
+        state.count_peers(running, instance);
+    }
     let result = async {
         let loaded = read_config(args)?;
         let options = loaded.config.clone();
@@ -873,6 +880,7 @@ async fn reload(
             let previous = std::mem::replace(running, next);
             if let Some(state) = dashboard {
                 state.reloaded(previous, running);
+                state.count_peers(running, instance);
             }
             true
         }
