@@ -108,7 +108,13 @@ fn decode(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decode
     if !options.config_file.is_empty() {
         conf::load(&mut options).map_err(|error| cx.error(node, error))?;
     }
-    Ok(ours_api::config::Decoded::new(options))
+    let mut decoded = ours_api::config::Decoded::new(options);
+    // Only what clients are given: changing it must not cut their tunnels.
+    if let ours_json::Value::Object(mut members) = decoded.canonical.clone() {
+        members.retain(|member| member.key != "dns");
+        decoded.cold = Some(ours_json::Value::Object(members));
+    }
+    Ok(decoded)
 }
 
 fn masked(address: IpAddr, prefix: u8) -> IpAddr {

@@ -1,5 +1,5 @@
 use ours_api::options::UDPNATBehavior;
-use ours_codec::types::{ByteSlice, Duration, Listable, Prefix, Prefixable};
+use ours_codec::types::{ByteSlice, Duration, IpAddr, Listable, Prefix, Prefixable};
 use ours_codec::{Cx, Decode, Encode, Options};
 use ours_json::{Node, Value};
 
@@ -33,6 +33,8 @@ pub struct WireGuardEndpointOptions {
     pub listen: String,
     /// `auto` or `host:port`: what clients are given to reach the endpoint at.
     pub public_endpoint: String,
+    /// The resolvers clients are told to use; the endpoint itself resolves nothing for them.
+    pub dns: Listable<IpAddr>,
     /// What a warning should say about the configuration as it was read.
     #[config(skip)]
     pub warnings: Vec<String>,

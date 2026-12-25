@@ -3624,7 +3624,8 @@
         "awg": {},
         "config_file": {},
         "listen": {},
-        "public_endpoint": {}
+        "public_endpoint": {},
+        "dns": {}
       },
       "additionalProperties": false
     },
