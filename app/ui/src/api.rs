@@ -63,6 +63,7 @@ impl Reply {
 /// Where the API is served; a change that breaks clients takes the next number.
 pub(crate) const PREFIX: &str = "/api/v1/";
 const VERSION: u64 = 1;
+const MAX_STEPS: usize = 100;
 
 /// The status an error is answered with.
 fn status(error: &str) -> u16 {
@@ -75,6 +76,7 @@ fn status(error: &str) -> u16 {
     }
 }
 const UNKNOWN: &str = "unknown endpoint";
+const CONFLICT: &str = "conflict: running configuration changed; refresh before applying";
 
 /// The clock of `instance`, which its `ntp` service sets.
 fn clock(instance: &Instance) -> ours_clock::Clock {
@@ -140,6 +142,14 @@ fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
         _ => Err(format!("missing string: {key}")),
     }
 }
+/// A whole number between `least` and `most`.
+fn within(value: &Value, least: u64, most: u64) -> Option<u64> {
+    let Value::Number(value) = value else {
+        return None;
+    };
+    let value = value.as_str().parse().ok()?;
+    (least..=most).contains(&value).then_some(value)
+}
 fn strings(values: impl IntoIterator<Item = impl ToString>) -> Value {
     array(values.into_iter().map(text))
 }
@@ -170,18 +180,22 @@ impl State {
             disk: disk.map(|path| (path, running.source.as_bytes().to_vec())),
         })
     }
+    /// Each switch to another configuration, or to other options of the same text.
+    fn switched(&mut self) {
+        self.revision += 1;
+    }
     /// `running` was read again from its file, replacing `previous`.
     pub fn reloaded(&mut self, previous: Running, running: &Running) {
         self.previous = Some(previous);
         if let Some((_, bytes)) = &mut self.disk {
             *bytes = running.source.as_bytes().to_vec();
         }
-        self.revision += 1;
+        self.switched();
     }
     /// The same text loads to other options now that its subscriptions changed: there is
     /// nothing to roll back to or save.
     pub fn refresh(&mut self) {
-        self.revision += 1;
+        self.switched();
     }
     /// Whether the file `save` writes holds what runs, so reading it again changes nothing.
     pub fn on_disk(&self, running: &Running) -> bool {
@@ -277,7 +291,7 @@ impl State {
     ) -> Result<Arc<dyn ours_api::Outbound>, String> {
         let body = ours_json::parse(body).map_err(|e| e.to_string())?.value;
         if string(&body, "revision")? != self.revision() {
-            return Err("conflict: running configuration changed; refresh before applying".into());
+            return Err(CONFLICT.into());
         }
         instance
             .dial_table()
@@ -388,8 +402,29 @@ impl State {
         if let Some(action) = route.strip_prefix("clients/") {
             return self.clients(action, &body, running, instance, host).await;
         }
+        match route {
+            "generate" => {
+                if string(&body, "for") != Ok("reality") {
+                    return Err("generate: expected reality".into());
+                }
+                return Ok(host
+                    .clients(route, &body, &running.options, &running.source)?
+                    .value);
+            }
+            "locate" => {
+                let source = string(&body, "source")?;
+                let path = path(get(&body, "path"))?;
+                let (line, column) = ours_native_config::position(source, &path)
+                    .map_err(|e| e.located(source.as_bytes()))?;
+                return Ok(obj([
+                    ("line", number(line as u64)),
+                    ("column", number(column as u64)),
+                ]));
+            }
+            _ => {}
+        }
         if string(&body, "revision")? != self.revision() {
-            return Err("conflict: running configuration changed; refresh before applying".into());
+            return Err(CONFLICT.into());
         }
         match route {
             "preview" => {
@@ -549,17 +584,24 @@ impl State {
                 Ok(obj([("source", text(edited))]))
             }
             "draft" => {
-                // A value set or a list item added at a path of the draft; the rest of its text stays.
+                // The rest of the draft's text stays as written.
                 let source = string(&body, "source")?;
-                let path: Vec<ours_native_config::Segment> = string(&body, "path")?
-                    .split('.')
-                    .map(ours_native_config::Segment::key)
-                    .collect();
-                let value = string(&body, "value")?;
-                let edited = match string(&body, "op")? {
-                    "set" => draft_set(source, &path, value)?,
-                    "append" => draft_append(source, &path, value)?,
-                    other => return Err(format!("unknown draft operation: {other}")),
+                // A draft that is not YAML is told of with the place, before any step.
+                ours_native_config::position(source, &[])
+                    .map_err(|e| e.located(source.as_bytes()))?;
+                let edited = match get(&body, "steps") {
+                    None => step(source, &body)?,
+                    Some(Value::Array(steps)) if steps.len() <= MAX_STEPS => {
+                        let mut edited = source.to_string();
+                        for (index, next) in steps.iter().enumerate() {
+                            edited = step(&edited, &next.value)
+                                .map_err(|error| format!("steps[{index}]: {error}"))?;
+                        }
+                        edited
+                    }
+                    Some(_) => {
+                        return Err(format!("steps: expected a list of at most {MAX_STEPS}"));
+                    }
                 };
                 environment(&edited, &running.source)?;
                 host.load(&edited)?;
@@ -629,7 +671,7 @@ impl State {
     ) -> Result<Value, String> {
         let reloaded = host.apply(&next.options, instance).await?;
         self.previous = Some(std::mem::replace(running, next));
-        self.revision += 1;
+        self.switched();
         tracing::info!(
             "dashboard: applied revision {} ({} closed, {} kept)",
             self.revision,
@@ -803,79 +845,71 @@ fn trace_json(trace: &[ours_api::route::Traced]) -> Value {
             }),
     )
 }
-/// `value` as a member's YAML after its key: on the line, or indented below it.
-fn member_text(key: &str, value: &str) -> String {
-    if value.contains('\n') || value.starts_with("- ") {
-        let indented: Vec<String> = value.lines().map(|line| format!("  {line}")).collect();
-        format!("{key}:\n{}", indented.join("\n"))
-    } else {
-        format!("{key}: {value}")
-    }
-}
-
-/// `source` with the member at `path` written as `value`, the members leading to it added when
-/// missing.
-fn draft_set(
-    source: &str,
-    path: &[ours_native_config::Segment],
-    value: &str,
-) -> Result<String, String> {
+/// A path into the YAML: `route.rules[3]`, or a list of keys and item numbers, which a key with
+/// a dot takes.
+fn path(value: Option<&Value>) -> Result<Vec<ours_native_config::Segment>, String> {
     use ours_native_config::Segment;
-    if let Ok(edited) = ours_native_config::replace(source, path, value) {
-        return Ok(edited);
+    const EXPECTED: &str = "path: expected a string or a list of keys and item numbers";
+    match value {
+        Some(Value::String(path)) => {
+            let mut segments = Vec::new();
+            for key in path.split('.') {
+                let (key, items) = match key.split_once('[') {
+                    Some((key, items)) if items.ends_with(']') => (key, items),
+                    _ => (key, ""),
+                };
+                segments.push(Segment::key(key));
+                for item in items.split_terminator(']') {
+                    let item = item.trim_start_matches('[');
+                    segments.push(Segment::Index(item.parse().map_err(|_| EXPECTED)?));
+                }
+            }
+            Ok(segments)
+        }
+        Some(Value::Array(segments)) => segments
+            .iter()
+            .map(|segment| match &segment.value {
+                Value::String(key) => Ok(Segment::key(key)),
+                Value::Number(index) => {
+                    let index = index.as_str().parse().map_err(|_| EXPECTED)?;
+                    Ok(Segment::Index(index))
+                }
+                _ => Err(EXPECTED.into()),
+            })
+            .collect(),
+        _ => Err(EXPECTED.into()),
     }
-    let Some((Segment::Key(last), parent)) = path.split_last() else {
-        return Err("a draft path names members".into());
-    };
-    if parent.is_empty() {
-        return Ok(format!(
-            "{}\n{}\n",
-            source.trim_end(),
-            member_text(last, value)
-        ));
-    }
-    let member = member_text(last, value);
-    let text = match ours_native_config::fragment(source, parent) {
-        Ok(fragment) if !fragment.trim().is_empty() => format!("{fragment}\n{member}"),
-        _ => member,
-    };
-    draft_set(source, parent, &text)
 }
 
-/// `source` with `item` added to the end of the list at `path`.
-fn draft_append(
-    source: &str,
-    path: &[ours_native_config::Segment],
-    item: &str,
-) -> Result<String, String> {
-    let mut items = Vec::new();
-    let whole = ours_native_config::fragment(source, path)
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    if whole.starts_with('[') {
-        // A flow list is written again as a block one; its items are taken as JSON.
-        let Value::Array(values) = ours_json::parse(whole.as_bytes())
-            .map_err(|_| "the list is written inline: edit it in the source")?
-            .value
-        else {
-            return Err("not a list".into());
-        };
-        for value in values {
-            let Value::String(text) = value.value else {
-                return Err("the list is written inline: edit it in the source".into());
+/// `source` after one edit of a draft: a value set, or an item added or removed, at a path.
+fn step(source: &str, step: &Value) -> Result<String, String> {
+    let path = path(get(step, "path"))?;
+    // A string is YAML text as it is.
+    let value = || match get(step, "value") {
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(value) => Ok(ours_native_config::block(value)),
+        None => Err("missing value".to_string()),
+    };
+    let edited = match string(step, "op")? {
+        "set" => {
+            let expanded = match (string(step, "short"), path.split_last()) {
+                (Ok(key), Some((_, parent))) => ours_native_config::expand(source, parent, key),
+                _ => Ok(source.to_string()),
             };
-            items.push(format!("- '{}'", text.replace('\'', "''")));
+            let value = value()?;
+            expanded.and_then(|source| ours_native_config::set(&source, &path, &value))
         }
-        items.push(format!("- {item}"));
-        return draft_set(source, path, &items.join("\n"));
-    }
-    // A block list is taken as written, comments between its items too; anything else becomes
-    // a list of the one item.
-    if whole.starts_with('-') {
-        return draft_set(source, path, &format!("{whole}\n- {item}"));
-    }
-    draft_set(source, path, &format!("- {item}"))
+        "append" => {
+            let index = get(step, "index")
+                .map(|index| within(index, 0, u32::MAX.into()).ok_or("index: expected a number"))
+                .transpose()?
+                .map(|index| index as usize);
+            ours_native_config::insert(source, &path, index, &value()?)
+        }
+        "remove" => ours_native_config::remove(source, &path),
+        other => return Err(format!("unknown draft operation: {other}")),
+    };
+    edited.map_err(|e| e.message)
 }
 
 /// Refuses a `source` that takes a variable of the environment the running configuration does
@@ -992,55 +1026,64 @@ mod tests {
         assert_eq!(visible("пример.рф"), "пример.рф");
     }
 
+    fn json(text: &str) -> Value {
+        ours_json::parse(text.as_bytes()).unwrap().value
+    }
+
     #[test]
-    fn a_draft_gets_members_and_items_with_the_rest_kept() {
-        let path = |text: &str| {
-            text.split('.')
-                .map(ours_native_config::Segment::key)
-                .collect::<Vec<_>>()
-        };
-        let source = "# mine\nroute:\n  final:\n    outbound: direct\nadblock:\n  rules:\n    - '||a.example^'\n";
-        let added = draft_append(source, &path("adblock.rules"), "'@@||b.example^'").unwrap();
-        assert_eq!(
-            added,
-            "# mine\nroute:\n  final:\n    outbound: direct\nadblock:\n  rules:\n    - '||a.example^'\n    - '@@||b.example^'\n"
-        );
-        let off = draft_set(&added, &path("adblock.enabled"), "false").unwrap();
-        assert!(off.ends_with("adblock:\n  rules:\n    - '||a.example^'\n    - '@@||b.example^'\n  enabled: false\n"), "{off}");
-        let flow = draft_append(
-            "adblock:\n  rules: [\"||a.example^\"]\n",
-            &path("adblock.rules"),
-            "'||c^'",
-        )
-        .unwrap();
-        assert_eq!(
-            flow,
-            "adblock:\n  rules:\n    - '||a.example^'\n    - '||c^'\n"
-        );
-        let commented = draft_append(
-            "adblock:\n  rules:\n    # ads\n    - '||a^'\n    # mine\n    - '||b^'\n",
-            &path("adblock.rules"),
-            "'||c^'",
-        )
-        .unwrap();
-        assert_eq!(
-            commented,
-            "adblock:\n  rules:\n    # ads\n    - '||a^'\n    # mine\n    - '||b^'\n    - '||c^'\n"
-        );
-        let fresh = draft_append("route: {}\n", &path("adblock.rules"), "'||c^'").unwrap();
-        assert_eq!(fresh, "route: {}\nadblock:\n  rules:\n    - '||c^'\n");
-        // A list toggled in the dashboard is written whole, a bare URL becoming a block.
-        let lists = "adblock:\n  lists:\n    oisd: https://big.oisd.nl\n    own:\n      path: /etc/block.txt\n";
-        let off = draft_set(
-            lists,
-            &path("adblock.lists.oisd"),
-            "url: 'https://big.oisd.nl'\nenabled: false",
-        )
-        .unwrap();
-        assert_eq!(
-            off,
-            "adblock:\n  lists:\n    oisd:\n      url: 'https://big.oisd.nl'\n      enabled: false\n    own:\n      path: /etc/block.txt\n"
-        );
+    fn a_step_takes_yaml_text_or_a_value() {
+        let source = "adblock:\n  lists:\n    oisd: ${LIST}\n  rules: ['||a^']\n";
+        for (asked, expected) in [
+            (
+                r#"{"op": "append", "path": "adblock.rules", "value": "'||c^'"}"#,
+                "adblock:\n  lists:\n    oisd: ${LIST}\n  rules:\n    - '||a^'\n    - '||c^'\n",
+            ),
+            (
+                r#"{"op": "append", "path": ["route", "rules"], "index": 0, "value": {"match": {"domain_suffix": "example.org"}, "to": "block"}}"#,
+                "adblock:\n  lists:\n    oisd: ${LIST}\n  rules: ['||a^']\nroute:\n  rules:\n    - match:\n        domain_suffix: example.org\n      to: block\n",
+            ),
+            (
+                r#"{"op": "set", "path": ["adblock", "lists", "a.b"], "value": {"url": "https://lists.example.org/extra.txt"}}"#,
+                "adblock:\n  lists:\n    oisd: ${LIST}\n    a.b:\n      url: https://lists.example.org/extra.txt\n  rules: ['||a^']\n",
+            ),
+            (
+                r#"{"op": "set", "path": "adblock.lists.oisd.enabled", "short": "url", "value": false}"#,
+                "adblock:\n  lists:\n    oisd:\n      url: ${LIST}\n      enabled: false\n  rules: ['||a^']\n",
+            ),
+            (
+                r#"{"op": "remove", "path": "adblock.rules[0]"}"#,
+                "adblock:\n  lists:\n    oisd: ${LIST}\n  rules: []\n",
+            ),
+        ] {
+            assert_eq!(
+                step(source, &json(asked)).as_deref(),
+                Ok(expected),
+                "{asked}"
+            );
+        }
+        for (asked, expected) in [
+            (
+                r#"{"op": "set", "path": "adblock.lists.oisd.enabled", "value": false}"#,
+                "is one value",
+            ),
+            (
+                r#"{"op": "remove", "path": ["adblock", "rules", 4]}"#,
+                "no item 4",
+            ),
+            (
+                r#"{"op": "append", "path": "adblock.rules", "index": -1, "value": "x"}"#,
+                "index:",
+            ),
+            (r#"{"op": "set", "path": "a"}"#, "missing value"),
+            (r#"{"op": "set", "path": [true], "value": 1}"#, "path:"),
+            (
+                r#"{"op": "drop", "path": "a"}"#,
+                "unknown draft operation: drop",
+            ),
+        ] {
+            let error = step(source, &json(asked)).unwrap_err();
+            assert!(error.contains(expected), "{asked}: {error}");
+        }
     }
 
     #[test]

@@ -81,7 +81,7 @@ pub trait Host {
     fn subscriptions(&self) -> ours_json::Value;
     /// Downloads one subscription, or all, now; names those started.
     fn update_subscriptions(&self, name: Option<&str>) -> Result<Vec<String>, String>;
-    /// The clients module: `action` (`list`, `add`, `remove`, `export`) with the request's
+    /// The clients module: `action` (`list`, `add`, `remove`, `export`, `generate`) with the request's
     /// `body`, against the running configuration and its YAML `source`. A changed
     /// `config_file` is written here; a changed YAML comes back to be applied and saved.
     fn clients(
