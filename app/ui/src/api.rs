@@ -1175,7 +1175,7 @@ impl State {
             obj([
                 ("id", text(m.id)),
                 ("inbound", text(&m.inbound)),
-                ("user", text(visible(m.user().unwrap_or("")))),
+                ("user", text(self.history.user(m))),
                 ("network", text(m.network.name())),
                 ("source", text(m.source)),
                 ("destination", text(visible(&m.destination.to_string()))),

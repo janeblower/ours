@@ -4,7 +4,7 @@
 use crate::api::{array, host_now, number, obj, text, unix_ms};
 use crate::people::People;
 use ours_api::config::Config;
-use ours_api::lock;
+use ours_api::{Metadata, lock};
 use ours_config::options::CacheFileOptions;
 use ours_journal::{Decoder, Encoder, saved};
 use ours_json::{Member, Value};
@@ -352,6 +352,15 @@ impl History {
         let mut book = lock(&self.book);
         book.gather(&self.monitor, now_ms());
         book.save(now_ms());
+    }
+
+    /// Whose connection it is: its user or the WireGuard peer it came through, empty for neither.
+    pub(crate) fn user(&self, metadata: &Metadata) -> String {
+        let source = metadata.source.ip();
+        lock(&self.book)
+            .people
+            .user(&metadata.inbound, metadata.user(), source)
+            .unwrap_or_default()
     }
 
     /// Answers `GET traffic`: `query` is `range=24h|7d|30d&by=client|outbound`.

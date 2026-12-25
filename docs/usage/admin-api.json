@@ -524,7 +524,7 @@
         "properties": {
           "id": { "type": "string" },
           "inbound": { "type": "string" },
-          "user": { "type": "string", "description": "Who signed in to the inbound; empty for no one" },
+          "user": { "type": "string", "description": "Who signed in to the inbound, or the name of the WireGuard peer; empty for no one" },
           "network": { "enum": ["tcp", "udp"] },
           "source": { "type": "string", "description": "Address and port" },
           "destination": { "type": "string", "description": "Where it was routed to, domain or address and port; control characters and bidi overrides are escaped, as in `original`, `domain` and `queries`" },
