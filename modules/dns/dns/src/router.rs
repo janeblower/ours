@@ -7,14 +7,14 @@
 //! when the answer fails them.
 
 use ours_api::{lock, read, write};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use ours_api::Metadata;
-use ours_api::dns::{RealAnswer, RealAnswers};
+use ours_api::dns::{Failure, RealAnswer, RealAnswers};
 use ours_api::options::DomainStrategy;
 use tracing::{debug, error, info, warn};
 
@@ -50,6 +50,12 @@ pub struct Explained {
     pub legacy: bool,
     pub steps: Vec<Step>,
     pub decision: String,
+    /// The rule that decided; `None` for `dns.final`.
+    pub rule: Option<usize>,
+    /// The server that would be asked; `None` for a refused query.
+    pub upstream: Option<String>,
+    /// The rule or the upstream leaves the filter out.
+    pub skip_adblock: bool,
 }
 
 /// How a walk through the rules ended.
@@ -60,6 +66,8 @@ pub enum Outcome {
     Rejected {
         drop: bool,
         response: Option<Message>,
+        /// The DNS rule that said so; `None` when the route rules did.
+        rule: Option<usize>,
     },
     Failed(String),
 }
@@ -69,6 +77,33 @@ fn decided_by(rule: Option<usize>, error: impl std::fmt::Display) -> String {
     match rule {
         Some(index) => format!("dns rule[{index}]: {error}"),
         None => format!("dns.final: {error}"),
+    }
+}
+
+/// The failures told at `WARN` lately. A dead upstream fails every query, and the names are the
+/// clients' to choose: the rest is told at `DEBUG`.
+#[derive(Default)]
+struct Told(VecDeque<(Instant, String, String)>);
+
+impl Told {
+    const EVERY: Duration = Duration::from_secs(60);
+    const PER_UPSTREAM: usize = 10;
+    const CAPACITY: usize = 256;
+
+    /// Whether to tell that `upstream` failed `name`; it then counts as told.
+    fn first(&mut self, name: &str, upstream: &str, now: Instant) -> bool {
+        self.0
+            .retain(|(at, ..)| now.duration_since(*at) < Self::EVERY);
+        let of_upstream = || self.0.iter().filter(|(_, _, by)| by == upstream);
+        if of_upstream().any(|(_, known, _)| known == name)
+            || of_upstream().count() >= Self::PER_UPSTREAM
+            || self.0.len() >= Self::CAPACITY
+        {
+            return false;
+        }
+        self.0
+            .push_back((now, name.to_string(), upstream.to_string()));
+        true
     }
 }
 
@@ -120,6 +155,7 @@ pub struct Router {
     /// What client queries pass on their way to an upstream, and what skips it.
     filter: RwLock<Option<Arc<dyn Filter>>>,
     skip: SkipFilter,
+    told: Mutex<Told>,
 }
 
 /// A client's query on its way past the filter: asked once, when an upstream is about to be,
@@ -147,9 +183,7 @@ impl Gate<'_> {
             return None;
         }
         let upstream = server.map_or(String::new(), |server| server.tag().to_string());
-        let skipped = server.is_none()
-            || router.skip.upstreams.contains(&upstream)
-            || rule.is_some_and(|rule| router.skip.rules.contains(&rule));
+        let skipped = server.is_none() || router.skips_filter(rule, &upstream);
         let asked = Asked {
             message: self.message,
             metadata: self.metadata,
@@ -225,6 +259,21 @@ fn refused(message: &Message) -> Message {
     response
 }
 
+/// How a client's query begins its line at the levels a person reads: `[7] dns: A example.com`.
+fn client_query(id: usize, question: &Question) -> String {
+    format!(
+        "{}dns: {} {}",
+        prefix(id),
+        ours_api::options::DNSQueryType(question.qtype),
+        question.name.domain()
+    )
+}
+
+fn log_refused(id: usize, question: &Question, rule: usize, drop: bool) {
+    let how = if drop { "dropped" } else { "refused" };
+    info!("{}: {how} by dns.rules[{rule}]", client_query(id, question));
+}
+
 fn prefix(id: usize) -> String {
     if id == 0 {
         String::new()
@@ -265,6 +314,7 @@ impl Router {
             real: RwLock::new(None),
             filter: RwLock::new(None),
             skip,
+            told: Mutex::default(),
         }
     }
 
@@ -334,6 +384,12 @@ impl Router {
 
     pub fn reverse_lookup(&self, ip: IpAddr) -> Option<String> {
         lock(self.reverse.as_ref()?).get(ip)
+    }
+
+    /// Whether queries `rule` sends to `upstream` go past the filter.
+    fn skips_filter(&self, rule: Option<usize>, upstream: &str) -> bool {
+        self.skip.upstreams.iter().any(|tag| tag == upstream)
+            || rule.is_some_and(|rule| self.skip.rules.contains(&rule))
     }
 
     fn finalize(&self, mut options: QueryOptions) -> QueryOptions {
@@ -431,6 +487,7 @@ impl Router {
                     return Outcome::Rejected {
                         drop: *drop,
                         response: (!drop).then(|| refused(message)),
+                        rule: Some(index),
                     };
                 }
             }
@@ -490,10 +547,12 @@ impl Router {
             RealAnswer::Refuse => Some(Some(Outcome::Rejected {
                 drop: false,
                 response: Some(refused(message)),
+                rule: None,
             })),
             RealAnswer::Drop => Some(Some(Outcome::Rejected {
                 drop: true,
                 response: None,
+                rule: None,
             })),
             RealAnswer::Fake => None,
             RealAnswer::Real => {
@@ -668,11 +727,22 @@ impl Router {
                 .await
             {
                 Outcome::Response(response, server) => Ok(Some((response, server))),
-                Outcome::Rejected { drop: true, .. } => Ok(None),
-                Outcome::Rejected { response, .. } => Ok(Some((response.expect("refused"), None))),
+                Outcome::Rejected {
+                    drop,
+                    response,
+                    rule,
+                } => {
+                    if let Some(rule) = rule {
+                        log_refused(id, question, rule, drop);
+                    }
+                    Ok(response.map(|response| (response, None)))
+                }
                 Outcome::Failed(error) => Err(error),
             }
         };
+        if let Err(error) = &answered {
+            self.log_failure(id, question, error);
+        }
         let Some(gate) = gate else {
             let answered = answered?;
             if let Some((response, server)) = &answered {
@@ -704,6 +774,31 @@ impl Router {
                 gate.finish(None, Some(&error));
                 Err(error)
             }
+        }
+    }
+
+    /// Tells of a client's query no upstream answered.
+    fn log_failure(&self, id: usize, question: &Question, error: &str) {
+        let name = question.name.to_ascii_lowercase().domain();
+        let (upstream, error) = match Failure::of(error) {
+            Some(failure) => {
+                let chosen = match failure.rule {
+                    Some(rule) => format!("dns.rules[{rule}]"),
+                    None => "dns.final".to_string(),
+                };
+                let (upstream, error) = (failure.upstream, failure.error);
+                (
+                    upstream,
+                    format!("{chosen}, upstream `{upstream}`: {error}"),
+                )
+            }
+            None => ("", error.to_string()),
+        };
+        let line = format!("{}: {error}", client_query(id, question));
+        if lock(&self.told).first(&name, upstream, Instant::now()) {
+            warn!("{line}");
+        } else {
+            debug!("{line}");
         }
     }
 
@@ -813,12 +908,11 @@ impl Router {
                 &mut options,
             );
             after = rule;
-            if let Some(index) = rule {
-                match &self.rules.rule(index).action {
-                    Action::Reject { drop: true } => return Ok(None),
-                    Action::Reject { drop: false } => return Ok(Some((refused(message), None))),
-                    _ => {}
-                }
+            if let Some(index) = rule
+                && let Action::Reject { drop } = self.rules.rule(index).action
+            {
+                log_refused(id, &message.questions[0], index, drop);
+                return Ok((!drop).then(|| (refused(message), None)));
             }
             let server = server.expect("a rule without an answer of its own has a server");
             // Blocked before the upstream hears the name, as outside the legacy mode.
@@ -845,10 +939,7 @@ impl Router {
                     }
                     return Err(Error::Rejected { cached }.to_string());
                 }
-                Err(error) => {
-                    error!("{}exchange failed for {question}: {error}", prefix(id));
-                    return Err(error.to_string());
-                }
+                Err(error) => return Err(decided_by(rule, error)),
             }
         }
     }
@@ -1041,10 +1132,13 @@ impl Router {
     pub fn explain(&self, query: &Query<'_>) -> Explained {
         let legacy = self.legacy();
         let mut steps = Vec::new();
-        let decided = |steps: Vec<Step>, decision: String| Explained {
+        let decided = |steps: Vec<Step>, decision, rule, upstream: Option<&str>| Explained {
             legacy,
             steps,
             decision,
+            rule,
+            upstream: upstream.map(str::to_string),
+            skip_adblock: self.skips_filter(rule, upstream.unwrap_or_default()),
         };
         for index in 0..self.rules.len() {
             let rule = self.rules.rule(index);
@@ -1064,29 +1158,34 @@ impl Router {
             if !matched {
                 continue;
             }
+            let mut upstream = None;
             let decision = match &rule.action {
                 Action::RouteOptions(_) | Action::FakeIp { .. } => continue,
                 Action::Route { server, .. } => match self.servers.get(server) {
                     None => continue,
                     Some(found) if legacy && self.rules.with_address_limit(index) => {
+                        upstream = Some(server.as_str());
                         format!(
                             "server {server} ({}), if its answer passes the rule's address conditions",
                             found.transport.kind()
                         )
                     }
-                    Some(found) => format!("server {server} ({})", found.transport.kind()),
+                    Some(found) => {
+                        upstream = Some(server.as_str());
+                        format!("server {server} ({})", found.transport.kind())
+                    }
                 },
                 Action::Reject { drop: false } => "reject: refused".to_string(),
                 Action::Reject { drop: true } => "reject: dropped".to_string(),
             };
-            return decided(steps, decision);
+            return decided(steps, decision, Some(index), upstream);
         }
         let default = format!(
             "server {} ({}, dns.final: no rule decided)",
             self.default.tag(),
             self.default.transport.kind()
         );
-        decided(steps, default)
+        decided(steps, default, None, Some(self.default.tag()))
     }
 }
 
@@ -1096,5 +1195,27 @@ fn connection_ip_version(metadata: &Metadata) -> u8 {
         ours_api::Destination::Socket(addr) if addr.is_ipv4() => 4,
         ours_api::Destination::Socket(_) => 6,
         ours_api::Destination::Domain(..) => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dead_upstream_is_told_of_now_and_then() {
+        let mut told = Told::default();
+        let start = Instant::now();
+        assert!(told.first("a.example", "isp", start));
+        assert!(!told.first("a.example", "isp", start + Duration::from_secs(59)));
+        assert!(told.first("a.example", "other", start));
+        let names = (0..20).map(|n| format!("{n}.example"));
+        let first = names.filter(|name| told.first(name, "isp", start)).count();
+        assert_eq!(first, Told::PER_UPSTREAM - 1);
+        assert!(told.first("a.example", "isp", start + Told::EVERY));
+        for n in 0..1000 {
+            told.first("b.example", &n.to_string(), start + Told::EVERY);
+        }
+        assert_eq!(told.0.len(), Told::CAPACITY);
     }
 }

@@ -22,7 +22,7 @@ English | [Русский](../ru/usage/troubleshooting.md)
 | Log fragment | What to check |
 |---|---|
 | `rejected by rule[3]` | Read the rule at index 3 in `route.rules` and check its conditions with `ours explain`. |
-| `lookup …: dns rule[2]: dns/udp[upstream]: no answer` | The rule (numbered as `ours explain --dns` prints it), `dns.final` or an outbound's resolver chose the named upstream. Check its address, transport and reachability; `Connection refused` means nothing listens on its port. |
+| `lookup …: dns rule[2]: dns/udp[upstream]: timeout after 10s` | The rule (numbered as `ours explain --dns` prints it), `dns.final` or an outbound's resolver chose the named upstream. Check its address, transport and reachability; `Connection refused` means nothing listens on its port. |
 | `connection to … via server … closed before any reply` | Compare credentials, transport and TLS settings on both sides, then check whether the server can reach the destination. |
 | `unknown VLESS user UUID` | Check that the client uses the UUID of a configured VLESS user. |
 
