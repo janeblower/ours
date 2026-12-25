@@ -234,7 +234,13 @@ function Log() {
   const set = patch => { clearTimeout(typing); setQuery({ ...query(), ...patch }); setLimit(STEP); flush(); nav.moved(); reload(['log']); };
   const entries = () => log().entries, shown = () => entries().length, all = () => log().matched;
   const fresh = createMemo(() => { const top = log()?.entries[0]?.id || 0; return newer()?.entries.filter(e => e.id > top).length || 0; });
-  const more = n => { setLimit(n); flush(); return load(['log'], true); };
+  const more = async n => {
+    const below = document.activeElement.closest('.ab-more');
+    setLimit(n); flush();
+    try { await load(['log'], true); }
+    // The button pressed may be gone with its rows: the one beside it takes the focus.
+    finally { if (document.activeElement === document.body) below?.querySelector('button')?.focus({ preventScroll: true }); }
+  };
   const newest = async () => {
     const pressed = box.querySelector('.ab-fresh').contains(document.activeElement);
     box.scrollIntoView({ block: 'nearest' }); setLogPaused(false);
