@@ -146,6 +146,9 @@ pub struct Shared {
     engine: ArcSwapOption<Engine>,
     state: Mutex<State>,
     pub stats: Mutex<Stats>,
+    /// Held from reading the statistics to having them on disk: a write under way must not bring
+    /// back what was cleared.
+    saving: Mutex<()>,
     pub log: Mutex<QueryLog>,
     /// Seconds since the epoch until which filtering is paused.
     pub paused_until: AtomicU64,
@@ -172,6 +175,7 @@ impl Shared {
             engine: ArcSwapOption::empty(),
             state: Mutex::default(),
             stats: Mutex::new(Stats::new(24 * 3600)),
+            saving: Mutex::default(),
             // Numbers keep growing over a restart: a page left open tells entries by them.
             log: Mutex::new(QueryLog::new(now() * 1000, 0, None)),
             paused_until: AtomicU64::new(0),
@@ -410,6 +414,7 @@ impl Shared {
         let Some(path) = lock(&self.state).stats_path.clone() else {
             return Ok(());
         };
+        let _saving = lock(&self.saving);
         let json = lock(&self.stats).to_json();
         path.parent()
             .map_or(Ok(()), std::fs::create_dir_all)
