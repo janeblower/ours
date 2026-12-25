@@ -149,6 +149,21 @@ async fn failed_reload_never_starts_a_new_prober_or_changes_the_active_choice() 
         Some("B")
     );
     drop(restarted);
+    // A restart without the chosen member waits for it too, and does not write another over it.
+    let without = options(&format!(
+        r#"{{{cache}, "outbounds": {{"A": {{"direct": null}}}}, "groups": {{"choice": {{"members": ["A"], "rank": {{"manual": {{"default": "A"}}}}}}}}, "route": {{"final": {{"group": "choice"}}}}}}"#
+    ));
+    for (config, selected, gone) in [
+        (&without, "A", Some("B")),
+        (&without, "A", Some("B")),
+        (&original, "B", None),
+    ] {
+        let restarted = Instance::new(config, &REGISTRY).unwrap();
+        let choice = restarted.dial_table().get("choice").unwrap();
+        let group = choice.as_group().unwrap();
+        assert_eq!(group.selected().as_deref(), Some(selected));
+        assert_eq!(group.gone().as_deref(), gone);
+    }
     let _ = std::fs::remove_dir_all(root);
 }
 #[tokio::test]
