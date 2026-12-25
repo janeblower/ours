@@ -888,6 +888,11 @@ impl WireGuard {
 }
 
 impl Inbound for WireGuard {
+    /// The addresses the peers' connections were rewritten to are known to this one alone.
+    fn carries_connections(&self) -> bool {
+        true
+    }
+
     fn socket_identity(&self) -> Option<SocketIdentity> {
         self.identity.clone()
     }

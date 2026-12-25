@@ -258,7 +258,28 @@
           "objects": { "type": "object" },
           "changes": { "type": "array", "items": { "type": "object", "required": ["id", "change", "causes"], "properties": { "id": { "type": "string" }, "change": { "enum": ["added", "removed", "updated", "dependency"], "description": "`dependency`: the same options, but components in `causes` it depends on changed" }, "causes": { "type": "array", "items": { "type": "string" } } } } },
           "kept": { "type": "integer" },
-          "impact": { "type": "object" }
+          "impact": {
+            "type": "object",
+            "description": "What applying would do to the connections live now; an estimate",
+            "required": ["closed", "kept", "moved", "by", "examples"],
+            "properties": {
+              "closed": { "type": "integer" },
+              "kept": { "type": "integer" },
+              "moved": { "type": "integer", "description": "UDP flows sent through another outbound" },
+              "by": {
+                "type": "object",
+                "description": "How many of `closed` for each reason; a connection counts for the first that fits, in this order: `inbound` closes and carries it, its `user` was removed or changed, a `rule` refuses it now, its `outbound` is another or rebuilt, the reload `policy` is `close`",
+                "required": ["inbound", "user", "rule", "outbound", "policy"],
+                "properties": { "inbound": { "type": "integer" }, "user": { "type": "integer" }, "rule": { "type": "integer" }, "outbound": { "type": "integer" }, "policy": { "type": "integer" } }
+              },
+              "examples": {
+                "type": "array",
+                "maxItems": 128,
+                "description": "Those that would be closed come first",
+                "items": { "type": "object", "required": ["id", "action", "why", "destination"], "properties": { "id": { "type": "string" }, "action": { "enum": ["close", "close TCP", "reroute UDP", "keep"] }, "why": { "enum": ["inbound", "user", "rule", "outbound", "policy", ""], "description": "Empty for one that is kept" }, "destination": { "type": "string" } } }
+              }
+            }
+          }
         }
       }
     }

@@ -102,11 +102,20 @@ pub trait DispatchControl: Dispatch {
     /// say to; returns how many were closed and how many kept.
     fn settle(&self, cut: &CutUsers) -> (usize, usize);
 
+    /// Closes the live connections of the inbound `tag`; returns how many.
+    fn close_inbound(&self, tag: &str) -> usize;
+
     /// Closes the live connections whose user's access is revoked; returns how many.
     fn close_revoked(&self) -> usize;
 
-    /// What `switch` and `settle` would do to the live connections, without doing it.
-    fn preview(&self, routing: &Routing, cut: &CutUsers) -> ConnectionImpact;
+    /// What a reload to `routing` would do to the live connections, without doing it: `cut` loses
+    /// its users, and `closing` are the inbounds whose connections end with them.
+    fn preview(
+        &self,
+        routing: &Routing,
+        cut: &CutUsers,
+        closing: &HashSet<String>,
+    ) -> ConnectionImpact;
 
     /// The rule-set `tag` has changed its rules: closes the live connections whose rules looked
     /// at it and that the reload policies say to; returns how many were closed and how many of
@@ -159,13 +168,60 @@ impl CutUsers {
     }
 }
 
+/// Why a reload closes or moves a connection; of several reasons, the first in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// Its inbound closes and carries it.
+    Inbound,
+    /// Its user was removed or changed.
+    User,
+    /// The rules refuse it now.
+    Rule,
+    /// It would go through another outbound, or its outbound was rebuilt.
+    Outbound,
+    /// The policy is `close`.
+    Policy,
+}
+
+impl Why {
+    pub const ALL: [Why; 5] = [
+        Why::Inbound,
+        Why::User,
+        Why::Rule,
+        Why::Outbound,
+        Why::Policy,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Why::Inbound => "inbound",
+            Why::User => "user",
+            Why::Rule => "rule",
+            Why::Outbound => "outbound",
+            Why::Policy => "policy",
+        }
+    }
+}
+
 /// A point-in-time estimate; connections/probes/rule sets can change before commit.
 #[derive(Default)]
 pub struct ConnectionImpact {
     pub closed: usize,
     pub kept: usize,
     pub moved: usize,
-    pub examples: Vec<(usize, &'static str)>,
+    /// How many are closed for each reason, in the order of [`Why::ALL`].
+    pub by: [usize; Why::ALL.len()],
+    /// Some of the connections, those closed first.
+    pub examples: Vec<ConnectionExample>,
+}
+
+/// What a reload would do to one connection.
+pub struct ConnectionExample {
+    pub id: usize,
+    pub action: &'static str,
+    /// None for one that is kept.
+    pub why: Option<Why>,
+    pub destination: String,
 }
 
 /// The reload policies the configuration sets: its default and those of single components.

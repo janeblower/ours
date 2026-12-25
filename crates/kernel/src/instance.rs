@@ -116,7 +116,8 @@ impl Own {
 #[derive(Debug)]
 pub struct Reloaded {
     pub plan: Plan,
-    /// Live connections that were closed: by the reload policy or with the access of their user.
+    /// Live connections that were closed: by the reload policy, with their inbound or with the
+    /// access of their user.
     pub closed: usize,
     /// Live connections it kept.
     pub kept: usize,
@@ -275,8 +276,20 @@ impl Instance {
     ) -> Result<(Plan, ConnectionImpact), String> {
         // Checking mode: a preview opens no files a configuration names, as `check` opens none.
         let built = build(config, modules, Some(self), &self.units, &self.own, true)?;
+        let closing = self
+            .inbounds
+            .iter()
+            .filter(|started| {
+                started.inbound.carries_connections()
+                    && !built
+                        .inbounds
+                        .iter()
+                        .any(|(kept, _)| Arc::ptr_eq(&kept.inbound, &started.inbound))
+            })
+            .map(|started| started.id.tag.clone())
+            .collect();
         let (cut, _) = self.cut_users(config);
-        let impact = self.dispatcher.preview(&built.routing, &cut);
+        let impact = self.dispatcher.preview(&built.routing, &cut, &closing);
         Ok((built.plan, impact))
     }
 
@@ -349,7 +362,9 @@ impl Instance {
         // successor replaces keeps accepting until the successor has the socket, then stops.
         // The list follows each step: a reload dropped half way, as a stopping process drops it,
         // leaves `close` the inbounds that are open, once each.
+        let mut ended = 0;
         for started in closed.iter().rev() {
+            ended += self.close_carried(started);
             started.inbound.close().await;
             runtime.handover().release(&started.id);
             self.inbounds
@@ -374,6 +389,7 @@ impl Instance {
         }
         self.inbounds.extend(fresh.iter().cloned());
         for started in replaced.iter().rev() {
+            ended += self.close_carried(started);
             started.inbound.close().await;
             self.inbounds
                 .retain(|listed| !Arc::ptr_eq(&listed.inbound, &started.inbound));
@@ -464,9 +480,18 @@ impl Instance {
         self.services = built.services;
         Ok(Reloaded {
             plan: built.plan,
-            closed: closed + late,
+            closed: ended + closed + late,
             kept,
         })
+    }
+
+    /// Closes the live connections of an inbound about to close, if they end with it; returns how
+    /// many.
+    fn close_carried(&self, started: &Started) -> usize {
+        match started.inbound.carries_connections() {
+            true => self.dispatcher.close_inbound(&started.id.tag),
+            false => 0,
+        }
     }
 
     /// Closes the inbounds in reverse order, then stops updating the rule-sets and writes out

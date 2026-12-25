@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ours_api::dispatch::Why;
 use ours_api::{
     Access, BoxFuture, Destination, Metadata, Network, Outbound, PacketConn, Stream, unavailable,
 };
@@ -187,7 +188,11 @@ async fn sniffed_data_reaches_the_outbound_and_reloads_reroute_by_the_rules() {
 
     let blocked = block("reroute_changed");
     let (_, impact) = instance.preview_reload(&blocked, &REGISTRY).unwrap();
-    assert_eq!(impact.closed, 1, "the rules refuse it now");
+    assert_eq!(
+        (impact.closed, impact.by[Why::Rule as usize]),
+        (1, 1),
+        "the rules refuse it now"
+    );
     let reloaded = instance
         .reload(&blocked, &REGISTRY, &runtime)
         .await

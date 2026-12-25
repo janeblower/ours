@@ -406,10 +406,18 @@ mod tests {
         fn settle(&self, _cut: &CutUsers) -> (usize, usize) {
             (0, 0)
         }
+        fn close_inbound(&self, _tag: &str) -> usize {
+            0
+        }
         fn close_revoked(&self) -> usize {
             0
         }
-        fn preview(&self, _routing: &Routing, _cut: &CutUsers) -> ConnectionImpact {
+        fn preview(
+            &self,
+            _routing: &Routing,
+            _cut: &CutUsers,
+            _closing: &std::collections::HashSet<String>,
+        ) -> ConnectionImpact {
             ConnectionImpact::default()
         }
         fn rule_set_updated(&self, _tag: &str) -> (usize, usize) {

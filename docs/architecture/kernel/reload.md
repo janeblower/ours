@@ -38,7 +38,8 @@ through `ArcSwap`. Sections that declare no components are applied by their unit
      `socket_identity` and the same `udp_listener_fragmentation` (`replaced_by`; an inbound
      without an address reports no identity, and there is nothing to hand over);
    - **closed** — the rest.
-4. **closed** are closed right away and release their `Handover` — their addresses are free before the
+4. **closed** are closed right away (before that `DispatchControl::close_inbound`, if
+   `Inbound::carries_connections`; the same for **replaced** in step 6) and release their `Handover` — their addresses are free before the
    successors start.
 5. The new inbounds start on every shard; the replacing ones — with `owned = false`, and they take the sockets of
    **replaced** ([Runtime](runtime.md)). On an error: what was opened is closed, **closed**
@@ -105,7 +106,7 @@ connections whose rules before the deciding one look at this rule-set are recons
 ## Without applying
 
 - `Instance::preview_reload` — `build` and `DispatchControl::preview`: how many connections will be
-  closed, kept, moved, with examples. New rule-sets, DNS and probes are not started —
+  closed, kept, moved, how many are closed for each reason (`Why`), with examples. New rule-sets, DNS and probes are not started —
   the estimate is preliminary. Used by the Admin API.
 - `ours check -c running.yaml --diff next.yaml` (`app/ours/src/diff.rs`) — builds
   both graphs, prints the plan (`Added`/`Removed`/`Updated`/`DependencyChanged` with reasons, or "no

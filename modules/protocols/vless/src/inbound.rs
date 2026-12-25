@@ -281,6 +281,10 @@ impl Inbound for VlessInbound {
         ));
     }
 
+    fn carries_connections(&self) -> bool {
+        self.quic.is_some()
+    }
+
     fn close(&self) -> BoxFuture<'static, ()> {
         if let Some(tls) = &self.tls {
             tls.stop();

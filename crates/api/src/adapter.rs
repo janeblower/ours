@@ -85,8 +85,14 @@ pub trait Inbound: Send + Sync {
 
     /// Stops accepting on every shard; the future resolves once the listening sockets are
     /// closed, so their addresses can be bound again. Connections already handed over keep
-    /// running.
+    /// running, unless the inbound [carries](Inbound::carries_connections) them.
     fn close(&self) -> BoxFuture<'static, ()>;
+
+    /// Whether the connections live on what the inbound opened, such as a QUIC endpoint, and end
+    /// with it.
+    fn carries_connections(&self) -> bool {
+        false
+    }
 
     /// Applies a change a reload made without rebuilding this inbound (see `Graph`): what its
     /// decoder leaves out of the block's cold form, such as users. It affects the connections

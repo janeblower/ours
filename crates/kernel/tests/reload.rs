@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ours_api::dispatch::Why;
 use ours_api::{
     BoxFuture, Dispatch, Inbound, Metadata, Network, Outbound, PacketConn, ShardInfo,
     SocketIdentity, Stream, unavailable,
@@ -78,7 +79,8 @@ fn host_of(tag: &str) -> Option<String> {
 /// Events of every test; each test's inbound tags start with its own prefix.
 static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Fails to start when its tag contains `broken`.
+/// Fails to start when its tag contains `broken`, carries its connections when it contains
+/// `carrier`.
 struct Recorded(String, Option<bool>, Option<SocketIdentity>);
 
 impl Inbound for Recorded {
@@ -101,6 +103,10 @@ impl Inbound for Recorded {
         }
         EVENTS.lock().unwrap().push(format!("start {}", self.0));
         Ok(())
+    }
+
+    fn carries_connections(&self) -> bool {
+        self.0.contains("carrier")
     }
 
     fn close(&self) -> BoxFuture<'static, ()> {
@@ -418,7 +424,7 @@ async fn the_policy_of_the_new_outbound_comes_before_the_inbound_and_the_default
 }
 
 /// The impact of `config` as `preview` sees it and as the reload then finds it.
-async fn impact(test: &mut Test, config: &str) -> (usize, usize) {
+async fn impact(test: &mut Test, config: &str) -> (usize, usize, [usize; Why::ALL.len()]) {
     let (_, impact) = test
         .instance
         .preview_reload(&options(config), &REGISTRY)
@@ -429,7 +435,15 @@ async fn impact(test: &mut Test, config: &str) -> (usize, usize) {
         (reloaded.closed, reloaded.kept),
         "the preview and the reload agree"
     );
-    (impact.closed, impact.kept)
+    assert_eq!(impact.by.iter().sum::<usize>(), impact.closed);
+    let closing = impact.examples.iter().take(impact.closed);
+    assert!(
+        closing
+            .map(|example| example.action)
+            .all(|action| action.starts_with("close")),
+        "those closed come first"
+    );
+    (impact.closed, impact.kept, impact.by)
 }
 
 #[tokio::test]
@@ -456,31 +470,49 @@ async fn a_removed_or_changed_user_loses_the_connections_whatever_the_policy() {
     let mut of_nameless = test.connect("users-in").await;
     let mut namesake = test.connect_as("users-other", Some("alice")).await;
 
+    let user = |count| [0, count, 0, 0, 0];
     let rekeyed = with(&format!(
         r#"{bob}, {{"name": "alice", "password": "new"}}, {nameless}"#
     ));
-    assert_eq!(impact(&mut test, &rekeyed).await, (1, 3));
+    assert_eq!(impact(&mut test, &rekeyed).await, (1, 3, user(1)));
     assert!(of_alice.closed().await, "alice's key is another");
     let mut of_alice = test.connect_as("users-in", Some("alice")).await;
 
     assert_eq!(
         impact(&mut test, &with(&format!("{bob}, {nameless}"))).await,
-        (1, 3)
+        (1, 3, user(1))
     );
     assert!(of_alice.closed().await, "alice is gone");
     assert!(!of_nameless.closed().await);
 
-    assert_eq!(impact(&mut test, &with(bob)).await, (1, 2));
+    assert_eq!(impact(&mut test, &with(bob)).await, (1, 2, user(1)));
     assert!(of_nameless.closed().await, "a user without a name is gone");
     assert!(!of_bob.closed().await);
 
     let without = config(r#"{"type": "direct", "tag": "users-new"}"#);
-    assert_eq!(impact(&mut test, &without).await, (1, 1));
+    assert_eq!(impact(&mut test, &without).await, (1, 1, user(1)));
     assert!(of_bob.closed().await, "bob went with the inbound");
     assert!(
         !namesake.closed().await,
         "an inbound without users revokes nothing by going away"
     );
+}
+
+#[tokio::test]
+async fn an_inbound_that_carries_its_connections_takes_them_with_it() {
+    let config = |port: u16| {
+        format!(
+            r#"{{"inbounds": [{{"type": "direct", "tag": "quic-carrier", "listen_port": {port}}}, {{"type": "direct", "tag": "quic-plain", "listen_port": 1{port}}}],
+                "outbounds": [{{"type": "direct", "tag": "a"}}], "reload": {{"connections": "keep"}}}}"#
+        )
+    };
+    let mut test = Test::start(&config(1)).await;
+    let mut carried = test.connect("quic-carrier").await;
+    let mut plain = test.connect("quic-plain").await;
+    assert_eq!(impact(&mut test, &config(1)).await, (0, 2, [0; 5]));
+    assert_eq!(impact(&mut test, &config(2)).await, (1, 1, [1, 0, 0, 0, 0]));
+    assert!(carried.closed().await);
+    assert!(!plain.closed().await);
 }
 
 #[tokio::test]

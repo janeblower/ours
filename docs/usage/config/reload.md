@@ -28,6 +28,9 @@ route depended on that set are affected.
 
 - The connections and sessions of a user who was removed from the inbound's `users` or whose entry
   there changed: this revokes access, see [Inbounds](inbounds.md#reload).
+- The connections of an inbound that carries them itself, when it is rebuilt or removed:
+  `hysteria`, `hysteria2`, `tuic`, `vless` over HTTP/3 and the `wireguard` endpoint. Clients connect
+  again by themselves.
 
 ## A policy for some of the connections
 
@@ -84,4 +87,5 @@ Connections of the `local` inbound through `direct` stay in place by the inbound
 
 After a reload the log says how many components changed and how many connections were closed and
 kept. `ours check --diff new.yaml -c current.yaml` shows in advance which components will be
-rebuilt; before applying, the dashboard also shows an estimate for the connections.
+rebuilt; before applying, the dashboard also shows an estimate for the connections: how many would
+be closed and why — the inbound, the user, the rules, the outbound or the policy.

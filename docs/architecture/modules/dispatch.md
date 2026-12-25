@@ -61,7 +61,7 @@ The whole module is `src/lib.rs`:
   reload policy decides: keep, close, redirect (only for a packet stream); a refusal closes, and
   the connections of the users in `cut` are closed whatever the policy. The same outbound object,
   if reload did not rebuild it, counts as the same.
-- `preview(&routing, cut)` — the same estimate without changes (for `diff`/the dashboard).
+- `preview(&routing, cut, closing)` — the same estimate without changes (for `diff`/the dashboard).
 - `rule_set_updated(tag)` — a small reload: it concerns only connections whose rules looked at
   this rule-set; `rule_sets_changed()` wakes those who watch the rules outside the dispatcher.
 

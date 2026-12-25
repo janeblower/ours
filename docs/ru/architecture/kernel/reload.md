@@ -38,7 +38,8 @@ reverse-mapping и режим правил остаются тем же объе
      `udp_listener_fragmentation` (`replaced_by`; inbound без адреса идентичности не сообщает,
      передавать нечего);
    - **closed** — остальные.
-4. **closed** закрываются сразу и освобождают `Handover` — их адреса свободны до старта
+4. **closed** закрываются сразу (перед этим — `DispatchControl::close_inbound`, если
+   `Inbound::carries_connections`; то же для **replaced** на шаге 6) и освобождают `Handover` — их адреса свободны до старта
    преемников.
 5. Новые inbound'ы стартуют на каждом шарде; заменяющие — с `owned = false` и берут сокеты
    **replaced** ([Runtime](runtime.md)). При ошибке: открытое закрывается, **closed**
@@ -106,7 +107,7 @@ outbound — тот же объект):
 ## Без применения
 
 - `Instance::preview_reload` — `build` и `DispatchControl::preview`: сколько соединений будет
-  закрыто, оставлено, перенесено, с примерами. Новые rule-set'ы, DNS и пробы не стартуют —
+  закрыто, оставлено, перенесено, сколько закрыто по каждой причине (`Why`), с примерами. Новые rule-set'ы, DNS и пробы не стартуют —
   оценка предварительная. Использует Admin API.
 - `ours check -c running.yaml --diff next.yaml` (`app/ours/src/diff.rs`) — строит
   оба графа, печатает план (`Added`/`Removed`/`Updated`/`DependencyChanged` с причинами или «no

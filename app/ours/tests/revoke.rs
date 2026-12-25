@@ -627,6 +627,34 @@ fn a_changed_key_ends_what_the_old_one_opened() {
     revoked("rekeyed", &[&ALICE_REKEYED, &BOB]);
 }
 
+/// A rebuilt QUIC inbound takes its connections with it, and the reload says so.
+#[test]
+fn the_connections_of_a_rebuilt_quic_inbound_count_as_closed() {
+    let bench = Bench::start("rebuilt");
+    let (alice, bob) = (bench.open(0), bench.open(1));
+    let quic = |case: &Case| matches!(case.name, "hysteria" | "hysteria2" | "tuic");
+    let config = server_config(&bench.servers, &[&ALICE, &BOB])
+        .replace(
+            "hysteria: {listen",
+            "hysteria: {disable_mtu_discovery: true, listen",
+        )
+        .replace("hysteria2: {listen", "hysteria2: {up_mbps: 200, listen")
+        .replace("tuic: {listen", "tuic: {auth_timeout: 5s, listen");
+    bench.reload(&config, 2 * count(quic));
+    for mut open in alice.into_iter().chain(bob) {
+        if quic(open.case) {
+            assert!(
+                !echoes(&mut open.tcp, false, REFUSED),
+                "{}: the connection outlived its inbound\n{}",
+                open.case.name,
+                bench.logs()
+            );
+        } else {
+            bench.undisturbed(open);
+        }
+    }
+}
+
 fn tempdir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ours-revoke-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

@@ -177,6 +177,10 @@ impl Inbound for TUICInbound {
         }
     }
 
+    fn carries_connections(&self) -> bool {
+        true
+    }
+
     fn close(&self) -> BoxFuture<'static, ()> {
         self.server.close()
     }

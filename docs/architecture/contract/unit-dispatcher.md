@@ -53,8 +53,8 @@ to notify of the end.
 | --- | --- |
 | `switch(routing)` | new connections — by `routing` |
 | `settle(cut)` | live connections — by the policies, those of the users in `cut` closed; return `(closed, kept)` |
-| `close_revoked()` | close the connections whose access is revoked; return how many |
-| `preview(&routing, cut)` | `ConnectionImpact { closed, kept, moved, examples }` without changes |
+| `close_inbound(tag)`, `close_revoked()` | close the connections of an inbound, or those whose access is revoked; return how many |
+| `preview(&routing, cut, closing)` | `ConnectionImpact { closed, kept, moved, by, examples }` without changes |
 | `rule_set_updated(tag)` | reconsider the connections whose rules looked at the rule-set |
 | `rule_sets_changed()` | a `Notify` woken after a rule-set update |
 

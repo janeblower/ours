@@ -23,7 +23,8 @@ use tracing::{debug, error, info, warn};
 use ours_api::access::Access;
 use ours_api::adapter::{BoxFuture, Outbound};
 pub use ours_api::dispatch::{
-    Connected, ConnectionImpact, CutUsers, Dispatch, DispatchControl, Policies, Refused, Routing,
+    Connected, ConnectionExample, ConnectionImpact, CutUsers, Dispatch, DispatchControl, Policies,
+    Refused, Routing, Why,
 };
 use ours_api::dns::{Dns, FakeHold, FakeIp, Lookup, Resolver};
 use ours_api::route::{Evaluation, RejectMethod, Rules, Sniff};
@@ -86,7 +87,7 @@ impl RoutingExt for Routing {
         rule_set: Option<&str>,
     ) -> Option<Reloaded> {
         if cut.owns(metadata) {
-            return Some(Reloaded::Closed);
+            return Some(Reloaded::Closed(Why::User));
         }
         let (decision, evaluation, _) = walk(self.rules.as_ref(), metadata, None);
         if let Some(tag) = rule_set {
@@ -98,30 +99,32 @@ impl RoutingExt for Routing {
             }
         }
         let next = self.outbound(&decision, metadata);
-        // A flow its inbound sends to DNS never saw the rules.
-        let refused = matches!(decision, Decision::Reject(_)) && !metadata.hijack_dns;
         let rerouted = next.as_ref().is_some_and(|next| !same(outbound, next));
-        Some(
-            match self
-                .policies
-                .resolve(metadata, &evaluation, next.as_deref())
-            {
-                ReloadPolicy::Keep => Reloaded::Kept,
-                ReloadPolicy::Close => Reloaded::Closed,
-                ReloadPolicy::RerouteChanged if refused => Reloaded::Closed,
-                ReloadPolicy::RerouteChanged if rerouted => {
-                    Reloaded::Moved(next.expect("rerouted to an outbound"))
-                }
-                ReloadPolicy::RerouteChanged => Reloaded::Kept,
-            },
-        )
+        let policy = self
+            .policies
+            .resolve(metadata, &evaluation, next.as_deref());
+        // A flow its inbound sends to DNS never saw the rules.
+        let why = if matches!(decision, Decision::Reject(_)) && !metadata.hijack_dns {
+            Why::Rule
+        } else if rerouted {
+            Why::Outbound
+        } else {
+            Why::Policy
+        };
+        Some(match (policy, why) {
+            (ReloadPolicy::Keep, _) | (ReloadPolicy::RerouteChanged, Why::Policy) => Reloaded::Kept,
+            (ReloadPolicy::RerouteChanged, Why::Outbound) => {
+                Reloaded::Moved(next.expect("rerouted to an outbound"))
+            }
+            (_, why) => Reloaded::Closed(why),
+        })
     }
 }
 
 /// What a reload does to a live connection.
 enum Reloaded {
     Kept,
-    Closed,
+    Closed(Why),
     /// Sent where the new routing goes instead, if it can be: a packet flow, not a stream.
     Moved(Arc<dyn Outbound>),
 }
@@ -257,12 +260,23 @@ impl Dispatcher {
         self.reconsider(&routing, cut, None)
     }
 
+    /// Closes the live connections of the inbound `tag`; returns how many.
+    pub fn close_inbound(&self, tag: &str) -> usize {
+        self.close_all(|metadata| *metadata.inbound == *tag)
+    }
+
     /// Closes the live connections whose user's access is revoked; returns how many.
     pub fn close_revoked(&self) -> usize {
+        self.close_all(|metadata| {
+            let access = metadata.learned().access.as_ref();
+            access.is_some_and(Access::is_revoked)
+        })
+    }
+
+    fn close_all(&self, which: impl Fn(&Metadata) -> bool) -> usize {
         let mut closed = 0;
         self.tracker.for_each(|connection| {
-            let access = connection.metadata.learned().access.as_ref();
-            if !connection.is_closing() && access.is_some_and(Access::is_revoked) {
+            if !connection.is_closing() && which(&connection.metadata) {
                 self.close(connection);
                 closed += 1;
             }
@@ -282,34 +296,56 @@ impl Dispatcher {
     }
 
     /// Non-mutating snapshot of the same decision a reload makes.
-    pub fn preview(&self, routing: &Routing, cut: &CutUsers) -> ConnectionImpact {
+    pub fn preview(
+        &self,
+        routing: &Routing,
+        cut: &CutUsers,
+        closing: &HashSet<String>,
+    ) -> ConnectionImpact {
+        const EXAMPLES: usize = 128;
         let mut impact = ConnectionImpact::default();
+        let mut others = Vec::new();
         self.tracker.for_each(|c| {
             if c.is_closing() {
                 return;
             }
-            let action = match routing.changes(&c.metadata, &c.outbound, cut, None) {
-                Some(Reloaded::Closed) => {
-                    impact.closed += 1;
-                    "close"
-                }
+            let reloaded = match closing.contains(&*c.metadata.inbound) {
+                true => Some(Reloaded::Closed(Why::Inbound)),
+                false => routing.changes(&c.metadata, &c.outbound, cut, None),
+            };
+            let (action, why) = match reloaded {
+                Some(Reloaded::Closed(why)) => ("close", Some(why)),
                 Some(Reloaded::Moved(_)) if c.redirect.is_some() => {
                     impact.moved += 1;
-                    "reroute UDP"
+                    ("reroute UDP", Some(Why::Outbound))
                 }
-                Some(Reloaded::Moved(_)) => {
-                    impact.closed += 1;
-                    "close TCP"
-                }
+                Some(Reloaded::Moved(_)) => ("close TCP", Some(Why::Outbound)),
                 _ => {
                     impact.kept += 1;
-                    "keep"
+                    ("keep", None)
                 }
             };
-            if impact.examples.len() < 128 {
-                impact.examples.push((c.metadata.id, action));
+            let closes = action.starts_with("close");
+            if closes && let Some(why) = why {
+                impact.closed += 1;
+                impact.by[why as usize] += 1;
+            }
+            let examples = if closes {
+                &mut impact.examples
+            } else {
+                &mut others
+            };
+            if examples.len() < EXAMPLES {
+                examples.push(ConnectionExample {
+                    id: c.metadata.id,
+                    action,
+                    why,
+                    destination: c.metadata.destination.to_string(),
+                });
             }
         });
+        impact.examples.append(&mut others);
+        impact.examples.truncate(EXAMPLES);
         impact
     }
 
@@ -335,7 +371,7 @@ impl Dispatcher {
                 return;
             }
             match routing.changes(&connection.metadata, &connection.outbound, cut, rule_set) {
-                Some(Reloaded::Closed) => {
+                Some(Reloaded::Closed(_)) => {
                     self.close(connection);
                     closed += 1;
                 }
@@ -774,12 +810,21 @@ impl DispatchControl for Dispatcher {
         Dispatcher::settle(self, cut)
     }
 
+    fn close_inbound(&self, tag: &str) -> usize {
+        Dispatcher::close_inbound(self, tag)
+    }
+
     fn close_revoked(&self) -> usize {
         Dispatcher::close_revoked(self)
     }
 
-    fn preview(&self, routing: &Routing, cut: &CutUsers) -> ConnectionImpact {
-        Dispatcher::preview(self, routing, cut)
+    fn preview(
+        &self,
+        routing: &Routing,
+        cut: &CutUsers,
+        closing: &HashSet<String>,
+    ) -> ConnectionImpact {
+        Dispatcher::preview(self, routing, cut, closing)
     }
 
     fn rule_set_updated(&self, tag: &str) -> (usize, usize) {
