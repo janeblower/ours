@@ -68,6 +68,6 @@ export default {
 'соединение': 'connection',
 'соединения': 'connections',
 'соединений': 'connections',
-'Туннели остальных клиентов этого входа прервутся на несколько секунд.': 'The tunnels of the other clients of this inbound will drop for a few seconds.',
+'Туннели остальных клиентов этого входа прервутся секунд на 15.': 'The tunnels of the other clients of this inbound will drop for about 15 seconds.',
 'всего закрыто соединений: {}': 'connections closed in all: {}',
 };
