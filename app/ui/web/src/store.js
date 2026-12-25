@@ -199,6 +199,10 @@ const API_ERRORS = [
   [/^conflict: running configuration changed.*/, RETRY],
   [/^conflict: file changed on disk.*/, T('Файл config.yaml изменён на диске, поэтому не перезаписан. Скачайте активную версию или перечитайте файл: ваша правка останется в черновике.'), () => [{ label: T('Скачать'), run: () => download(snap.v.source, 'config.yaml') }, { label: T('Перечитать файл'), run: rereadFile }]],
   [/^write (\S+): permission denied.*/, T('Нет прав на запись в $1. Дайте процессу права на файл или скачайте конфиг и положите его сами.'), () => [{ label: T('Скачать'), run: () => download(snap.v.source, 'config.yaml') }]],
+  [/^(?:read|write) (\S+): No such file or directory.*/, T('Файла $1 нет на диске. Скачайте активную версию и положите её туда.'), () => [{ label: T('Скачать'), run: () => download(snap.v.source, 'config.yaml') }]],
+  [/^the configuration is empty$/, T('Конфиг пуст.')],
+  [/^start \S+\[(.*)\]: \S+ (\S+): .*CAP_NET_BIND_SERVICE.*/, T('«$1» не открыл $2: для порта ниже 1024 процессу нужны права. Возьмите порт выше или запустите ours с CAP_NET_BIND_SERVICE.')],
+  [/^start \S+\[(.*)\]: listen (\S+) .*address already in use.*/, T('«$1» не открыл $2: адрес занят другим процессом или входом. Возьмите другой порт.')],
   [/^config_file (\S+): not writable.*/, T('Файл $1 нельзя записать: клиентов этого входа нельзя менять из панели.')],
   [/^nowhere to save.*/, T('Сохранить некуда: конфиг собран из нескольких файлов или из stdin. Скачайте его.')],
   [/^destination without a port: (.*)/, T('В назначении нет порта: $1. Пример: example.org:443.')],
@@ -217,7 +221,12 @@ const API_ERRORS = [
   [/^dns: `(.*)` is not an IP address$/, T('$1 — не IP-адрес.')],
   [/^inbound `(.*)` listens on port (\d+) .* as inbound `(.*)` does$/, T('Порт $2 уже занят входом «$3»: возьмите для «$1» другой.')],
   [/^host took (\S+), a private or CGNAT address.*/, T('Адрес $1 частный: снаружи клиенты по нему не подключатся. Укажите адрес сервера.')],
-  [/^not saved: the running configuration has changes.*/, T('Не записано в файл: в работающей версии есть и другие правки, которых нет в файле.')],
+  [/^.*the host has no WAN address.*/, T('Сервер не знает своего внешнего адреса: впишите домен или IP.')],
+  [/^(?:inbound|endpoint) `(.*)`: its (?:users|peers) are written inline.*/, T('Клиенты «$1» записаны в YAML одной строкой: перепишите их списком, по одному на строку.')],
+  [/^not saved: the running configuration has changes.*/, T('Не записано в файл: он уже отличался от работающей версии.')],
+  [/^not saved: conflict: file changed on disk.*/, T('Не записано в файл: config.yaml изменён на диске. Правка действует до перезапуска.')],
+  [/^not saved: write (\S+): permission denied.*/, T('Не записано: нет прав на запись в $1. Правка действует до перезапуска.')],
+  [/^not saved: write (\S+): No such file or directory.*/, T('Не записано: файла $1 нет на диске. Правка действует до перезапуска.')],
   [/^not saved: (.*); the change lasts until the process restarts$/, T('Не записано в файл, правка действует до перезапуска: $1.')],
   [/^not a domain: (.*)/, T('Это не домен: $1.')],
   [/^too many admin connections.*/, T('Слишком много одновременных запросов к Admin API; повторите.')],
@@ -228,8 +237,12 @@ const API_ERRORS = [
   [/^invalid Host$/, T('Адрес страницы не принят: откройте панель по 127.0.0.1 или localhost.')],
 ];
 const DOWNLOADS = [
+  [/^.*the (?:\S+ )?subscription lists no server$/, T('В подписке нет ни одного сервера. Работает прежняя версия, загрузка повторится сама.')],
+  [/^.*lookup ([^\s:]+): .*NXDOMAIN.*/, T('Имени $1 не существует. Работает прежняя версия, загрузка повторится сама.')],
+  [/^.*Connection refused.*/, T('Сервер не принимает соединения. Работает прежняя версия, загрузка повторится сама.')],
   [/^.*unexpected status: (\d+).*/, T('Сервер списка ответил ошибкой $1. Работает прежняя версия, загрузка повторится сама.')],
   [/^.*timed out.*/, T('Сервер не ответил. Работает прежняя версия, загрузка повторится сама.')],
+  [/^.*TLS handshake: .*/, T('Не удалось установить защищённое соединение (TLS). Работает прежняя версия, загрузка повторится сама.')],
 ];
 const DETAILS = [
   [/^listen: `(.*)` is not `host:port`$/, T('$1 — не «адрес:порт»; порт — число от 1 до 65535.')],
