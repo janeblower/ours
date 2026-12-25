@@ -874,7 +874,7 @@ function moveDraftRule(id, before, focusId = '') {
   action(async () => {
     let result;
     try { result = await api('move', { source: draft.v, id, before }); }
-    catch (e) { renderGraph(true); throw e.neutral || e.conflict || e.signin ? e : Object.assign(Error(T('Порядок правил остался прежним: сервер отказал в перестановке.')), { raw: e.raw || e.message, line: e.line, column: e.column, detail: e.detail }); }
+    catch (e) { renderGraph(true); throw e.neutral || e.conflict || e.signin ? e : Object.assign(e, { message: T`Порядок правил остался прежним. ${e.message}` }); }
     setDraft(result.source);
     toast(T('Порядок правил изменён в черновике'), graphMax.v ? { action: { label: T('К черновику'), run: () => { maximizeGraph(false); $('draft-bar')?.scrollIntoView({ block: 'nearest' }); $('apply')?.focus(); } } } : {});
     await syncDraft();

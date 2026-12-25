@@ -64,6 +64,9 @@ await evaluate('setSource(state.source);invalidate();await syncDraft();selectObj
 await check('an edit of the form is checked','$("source").value!==state.source&&!!$("preview-result")');
 await evaluate('fill("object-source",asIs);$("object-form").requestSubmit()');await until('!busy&&!refreshing');
 await check('an edit taken back leaves neither a draft nor its check','$("source").value===state.source&&!$("preview-result")');
+await evaluate('setSource(state.source.replace("  rules:\\n","  rules:\\n    - do: sniff\\n"));invalidate();await preview();const ask=fetch;fetch=async(u,o)=>u.endsWith("/move")?new Response(JSON.stringify({error:"admin queue busy"}),{status:503}):ask(u,o);graphView.el.get("route.rules[1]").click();$("gpop").querySelector(\'[data-move="-1"]\').click()');await until('!busy&&!refreshing');
+await check('a refused move keeps the order and says why','$("notice").textContent.includes("Порядок правил остался прежним. Admin API занят")&&draftConfig.route.rules[0].action==="sniff"&&!document.querySelector(".gblock .draft:not([hidden])")||$("notice")?.textContent');
+await evaluate('fetch=ask');
 await evaluate('setSource(state.source);invalidate();await syncDraft();fill("graph-search","OUTBOUND: b")');await delay(300);
 await check('the search finds an object by its text','$("graph-found").textContent==="1 из 1"&&graphView.el.get("route.rules[0]").classList.contains("current")||$("graph-found").textContent');
 await evaluate('fill("graph-search","");$("graph-max").click()');await delay(200);
