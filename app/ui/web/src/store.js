@@ -444,7 +444,7 @@ async function read() {
     const next = await fetchSnapshot(loading.signal);
     const s = snap.v, wasDirty = s && draft.v !== s.source, moved = s && s.revision !== next.revision, reread = held && next.revision !== held;
     if (notice.v?.lost) notice.set(null);
-    let keep = wasDirty;
+    let keep = wasDirty && draft.v !== next.source;
     if (moved) {
       previewed.set(null);
       const restarted = processOf(s.revision) !== processOf(next.revision);
