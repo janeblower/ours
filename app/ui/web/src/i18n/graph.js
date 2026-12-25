@@ -96,7 +96,7 @@ export default {
 'Отбросить': 'Discard',
 'Вернуться к форме': 'Back to the form',
 'Текст в форме «{}» изменён и не перенесён в черновик. Он пропадёт.': 'The text in the form “{}” was changed and is not in the draft. It will be lost.',
-'Порядок правил остался прежним: сервер отказал в перестановке.': 'The order of the rules is as before: the server refused to move the rule.',
+'Порядок правил остался прежним. {}': 'The order of the rules is as before. {}',
 'К черновику': 'To the draft',
 'из dns.listen · № {} в трассе': 'from dns.listen · no. {} in traces',
 '№ {} в YAML и в трассе': 'no. {} in the YAML and in traces',

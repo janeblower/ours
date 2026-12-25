@@ -4,7 +4,7 @@ import { esc, list, ms, visible } from './util.js';
 import { RANKS, placeText } from './words.js';
 import * as nav from './nav.js';
 import { openYamlAt } from './Config.jsx';
-import { snap, draft, model, view, sourceMode, action, api, ask, toast, setDraft, preview, busy, box } from './store.js';
+import { snap, draft, model, view, sourceMode, action, api, ask, toast, setDraft, syncDraft, busy, box } from './store.js';
 import { copyText } from './ui/kit.jsx';
 import { goConnections } from './Connections.jsx';
 import { duplicate } from './Add.jsx';
@@ -777,8 +777,9 @@ export function editObject(id, focus = true) {
     requestAnimationFrame(() => requestAnimationFrame(() => { reveal(graphView.el.get(id)); if (scrollY === top) showForm(); }));
   });
 }
-function showForm() {
-  const card = $('object-editor'); if (!card) return;
+/** Scrolls the page so that the form with its button is over what is pinned to the bottom. */
+export function showForm() {
+  const card = $('object-editor'); if (!card?.checkVisibility()) return;
   const r = card.getBoundingClientRect(), pinned = [...document.querySelectorAll('#draft-bar,.tabbar')].filter(e => e.checkVisibility()).map(e => e.getBoundingClientRect().top).filter(t => t > 200);
   const down = r.bottom - Math.min(innerHeight, ...pinned) + 10, up = r.top - Math.max(48, document.querySelector('#config .top').getBoundingClientRect().bottom) - 8;
   if (down > 0) scrollBy(0, Math.min(down, Math.max(up, 0))); else if (up < 0) scrollBy(0, up);
@@ -874,10 +875,10 @@ function moveDraftRule(id, before, focusId = '') {
   action(async () => {
     let result;
     try { result = await api('move', { source: draft.v, id, before }); }
-    catch (e) { renderGraph(true); throw e.neutral || e.conflict || e.signin ? e : Object.assign(Error(T('Порядок правил остался прежним: сервер отказал в перестановке.')), { raw: e.raw || e.message, line: e.line, column: e.column, detail: e.detail }); }
+    catch (e) { renderGraph(true); throw e.neutral || e.conflict || e.signin ? e : Object.assign(e, { message: T`Порядок правил остался прежним. ${e.message}` }); }
     setDraft(result.source);
     toast(T('Порядок правил изменён в черновике'), graphMax.v ? { action: { label: T('К черновику'), run: () => { maximizeGraph(false); $('draft-bar')?.scrollIntoView({ block: 'nearest' }); $('apply')?.focus(); } } } : {});
-    await preview();
+    await syncDraft();
     if (focusId && view.v === 'config' && !sourceMode.v) { graphView.el.get(focusId)?.focus({ preventScroll: true }); reveal(graphView.el.get(focusId)); }
   });
 }

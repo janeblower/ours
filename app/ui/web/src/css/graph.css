@@ -23,7 +23,7 @@
 .graph .gline{flex-wrap:nowrap}.graph .xarea .gline{flex-wrap:wrap}
 .graph .gcard b,.graph .gcard .t{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .graph .gline b{flex:0 1 auto}.graph .gline .t{flex:0 1 auto}
-.graph .gcard.group>.t{white-space:normal}
+.graph .gcard.group>.t,.graph .gcard.more b{white-space:normal}
 .graph .chip{display:inline-flex;gap:4px;padding-inline:4px;max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chip .nm{overflow:hidden;text-overflow:ellipsis;min-width:0}
 /* A delay keeps its width, so a new number moves nothing. */
@@ -44,7 +44,7 @@
 #gpop{display:flex;flex-direction:column;width:min(440px,calc(100% - 16px));max-width:none;max-height:calc(100% - 60px);cursor:auto}
 #gpop pre{flex:0 1 auto;min-height:44px;max-height:240px}
 #gpop header,#gpop .gnum,#gpop .gstate,#gpop .gacts{flex:none}
-#gpop header{align-items:baseline}#gpop header b{overflow-wrap:anywhere;min-width:0}#gpop header .gnote{overflow-wrap:anywhere;min-width:0}
+#gpop header{align-items:baseline}#gpop header b{overflow-wrap:anywhere;min-width:0}#gpop header .gnote{overflow-wrap:anywhere;min-width:8em}#gpop header .gnote:empty{min-width:0}
 #gpop .gacts button{min-height:30px}
 .gpop .gnum,.gpop .gstate{margin:0 0 6px;font-size:12.5px;color:var(--muted)}.gpop .gstate{color:var(--ink)}.gpop .gstate.bad{color:var(--bad)}
 .gpop .gx{min-width:28px;min-height:28px}
