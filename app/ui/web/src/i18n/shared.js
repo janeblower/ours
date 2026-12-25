@@ -125,6 +125,7 @@ export default {
 'Вход закончился: войдите снова.': 'The session is over: sign in again.',
 'Файл $1 нельзя записать: клиентов этого входа нельзя менять из панели.': 'The file $1 cannot be written: the clients of this inbound cannot be changed here.',
 'В имени есть управляющие знаки.': 'The name has control characters.',
+'$1 в конфиге читается как переменная. Дайте другое имя.': 'The configuration reads $1 as a variable. Give another name.',
 'Клиентов с именем «$1» несколько: поправьте YAML.': 'Several clients are named “$1”: edit the YAML.',
 'Нужен домен или IP-адрес сервера.': 'A domain or an IP address of the server is needed.',
 '$1 — не IP-адрес.': '$1 is not an IP address.',

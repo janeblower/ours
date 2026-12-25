@@ -211,6 +211,7 @@ const API_ERRORS = [
   [/^name: expected a name$/, T('Введите имя.')],
   [/^name: at most 64 characters$/, T('Имя длиннее 64 знаков.')],
   [/^name: control characters are not allowed$/, T('В имени есть управляющие знаки.')],
+  [/^name: `(.*)` is read as a variable$/, T('$1 в конфиге читается как переменная. Дайте другое имя.')],
   [/^several clients are named `(.*)`: edit the YAML$/, T('Клиентов с именем «$1» несколько: поправьте YAML.')],
   [/^host: expected a domain or an IP address$/, T('Нужен домен или IP-адрес сервера.')],
   [/^dns: `(.*)` is not an IP address$/, T('$1 — не IP-адрес.')],

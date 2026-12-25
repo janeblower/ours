@@ -33,6 +33,7 @@ export default {
 '«Разблокировать» и «Заблокировать» добавляют правило в «Свои правила» и сразу применяют его; прежнее своё правило о том же домене убирается.': '“Unblock” and “Block” add a rule to “Custom rules” and apply it at once; an earlier rule of your own about the same domain is removed.',
 'не правило': 'not a rule',
 'модификатор {} не для DNS': 'the modifier {} is not for DNS',
+'модификатор не для DNS': 'a modifier is not for DNS',
 'у {} нет значения': '{} has no value',
 'ошибка в регулярном выражении': 'an error in the regular expression',
 'строка {}: ': 'line {}: ',
