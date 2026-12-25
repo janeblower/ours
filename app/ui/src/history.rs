@@ -77,10 +77,13 @@ impl Columns {
         }
     }
 
-    /// The last hour or day shown at `now_ms`: a clock set back does not go behind what is there.
-    fn end(&self, now_ms: u64) -> u64 {
-        let last = self.columns.back().map_or(0, |column| column.at);
-        last.max(now_ms / self.width)
+    /// Leaves the newest `kept` columns up to `now_ms` and as many after it, not those of the last
+    /// day or month: a clock that is wrong for a while would push out what a right one wrote.
+    fn evict(&mut self, now_ms: u64) {
+        let now = now_ms / self.width;
+        let ahead = self.columns.partition_point(|column| column.at <= now);
+        self.columns.truncate(ahead + self.kept);
+        self.columns.drain(..ahead.saturating_sub(self.kept));
     }
 
     fn add(&mut self, at: u64, clients: &Names, outbounds: &Names) {
@@ -101,10 +104,6 @@ impl Columns {
                 add(to.entry(name.clone()).or_default(), *moved);
             }
             trim(to, NAMES);
-        }
-        let first = (self.end(0) + 1).saturating_sub(self.kept as u64);
-        while self.columns.front().is_some_and(|column| column.at < first) {
-            self.columns.pop_front();
         }
     }
 }
@@ -165,8 +164,8 @@ impl Book {
             return;
         }
         for columns in [&mut self.hours, &mut self.days] {
-            let at = columns.end(now_ms);
-            columns.add(at, &clients, &outbounds);
+            columns.add(now_ms / columns.width, &clients, &outbounds);
+            columns.evict(now_ms);
         }
         self.changed = true;
     }
@@ -194,6 +193,7 @@ impl Book {
                 for column in stored {
                     columns.add(column.at, &column.clients, &column.outbounds);
                 }
+                columns.evict(now_ms);
             }
         }
     }
@@ -244,10 +244,10 @@ impl Book {
             _ => return Err("range: expected 24h, 7d or 30d".into()),
         };
         let mut month = Names::new();
-        let today = self.days.end(now_ms);
+        let today = now_ms / DAY;
         let mut total = (0, 0);
         for column in &self.days.columns {
-            if column.at + DAYS as u64 <= today {
+            if column.at > today || column.at + DAYS as u64 <= today {
                 continue;
             }
             for (name, moved) in by.of(column) {
@@ -269,7 +269,7 @@ impl Book {
         for moved in column(&self.days, today).values() {
             add(&mut day, *moved);
         }
-        let end = columns.end(now_ms);
+        let end = now_ms / columns.width;
         let series = (0..shown as u64).rev().map(|back| {
             let at = end.saturating_sub(back);
             let names = column(columns, at)
@@ -504,16 +504,41 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_set_back_adds_to_the_last_column() {
-        let monitor = Monitor::default();
-        let mut book = Book::new(NOW);
-        for (id, now) in [(1, NOW), (2, NOW - 5 * DAY)] {
-            connection(&monitor, id, "10.0.0.1", "de");
-            monitor.counters(id).unwrap().set(1, 1);
-            book.gather(&monitor, now);
+    fn a_clock_wrong_for_a_while_leaves_the_history() {
+        let directory = directory("clock");
+        let config = cached(&directory);
+        for wrong in [NOW + 400 * DAY, NOW - 400 * DAY, 0] {
+            let _ = std::fs::remove_dir_all(&directory);
+            let monitor = Monitor::default();
+            let mut id = 0;
+            // A run of its own for each, as the clock of a router is set after its start.
+            let mut run = |now, bytes| {
+                let mut book = Book::new(now);
+                book.configure(&config, now);
+                id += 1;
+                connection(&monitor, id, "10.0.0.1", "de");
+                monitor.counters(id).unwrap().set(bytes, 0);
+                book.gather(&monitor, now);
+                book.save(now);
+                book
+            };
+            for back in (0..20).rev() {
+                run(NOW - back * DAY, 1);
+            }
+            run(wrong, 1000);
+            let book = run(NOW, 10);
+            let (_, days) = columns(&book, "30d", By::Client, NOW);
+            assert_eq!(days.len(), 20, "{wrong}");
+            let month = view(&book, "30d", By::Client, NOW);
+            assert!(
+                month.contains(r#""today":[11,0],"month":[30,0]"#),
+                "{wrong}: {month}"
+            );
+            // The next day starts anew.
+            let next = view(&book, "30d", By::Client, NOW + DAY);
+            assert!(next.contains(r#""today":[0,0]"#), "{wrong}: {next}");
         }
-        assert_eq!((book.hours.columns.len(), book.days.columns.len()), (1, 1));
-        assert_eq!(book.days.columns[0].clients["10.0.0.1"], (2, 2));
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
