@@ -988,13 +988,17 @@ impl State {
                 closed = count.as_str().parse().unwrap_or(0);
             }
             if reply.source.is_some() {
-                if !saved {
-                    warnings.push("not saved: the running configuration has changes that are not saved; save it from the configuration page".into());
-                } else if let Err(error) = self.save(running) {
+                let written = match saved {
+                    true => self.save(running).map(drop),
+                    false => self.untouched(),
+                };
+                if let Err(error) = written {
                     saved = false;
                     warnings.push(format!(
                         "not saved: {error}; the change lasts until the process restarts"
                     ));
+                } else if !saved {
+                    warnings.push("not saved: the running configuration has changes that are not saved; save it from the configuration page".into());
                 }
             }
         }
@@ -1111,18 +1115,24 @@ impl State {
         let source = String::from_utf8(bytes).map_err(|e| format!("read {shown}: {e}"))?;
         Ok((path.clone(), source))
     }
-    /// Writes what runs to the file, a copy of what the file held next to it first; the name of
-    /// the copy, or `None` when the file holds this already.
-    fn save(&mut self, running: &Running) -> Result<Option<String>, String> {
+    /// Whether the file is still what it was read or written as, so it may be written over.
+    fn untouched(&self) -> Result<(), String> {
         use std::fs;
-        let (path, expected) = self.disk.as_mut().ok_or(NOWHERE)?;
-        let meta = fs::symlink_metadata(&*path).map_err(|e| e.to_string())?;
+        let (path, expected) = self.disk.as_ref().ok_or(NOWHERE)?;
+        let meta = fs::symlink_metadata(path).map_err(|e| unwritten(path, &e))?;
         if !meta.is_file() {
             return Err("save requires a regular configuration file, not a symlink".into());
         }
-        if fs::read(&*path).map_err(|e| e.to_string())? != *expected {
+        if fs::read(path).map_err(|e| unwritten(path, &e))? != *expected {
             return Err("conflict: file changed on disk; refusing to overwrite".into());
         }
+        Ok(())
+    }
+    /// Writes what runs to the file, a copy of what the file held next to it first; the name of
+    /// the copy, or `None` when the file holds this already.
+    fn save(&mut self, running: &Running) -> Result<Option<String>, String> {
+        self.untouched()?;
+        let (path, expected) = self.disk.as_mut().ok_or(NOWHERE)?;
         let mut copied = None;
         if *expected != running.source.as_bytes() {
             let mut copy = path.clone().into_os_string();

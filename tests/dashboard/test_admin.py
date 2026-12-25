@@ -335,6 +335,10 @@ class Dashboard(Fixture):
             time.sleep(.05)
         else: self.fail('signal reload was not reflected in dashboard')
         self.path.chmod(0o640)
+        self.path.rename(self.path.with_name('away'))
+        try: status, r = self.post('save')
+        finally: self.path.with_name('away').rename(self.path)
+        self.assertEqual(status, 400, r); self.assertTrue(r['error'].startswith(f'write {self.path}: No such file'), r)
         self.assertEqual(self.post('save')[0], 200)
         self.assertEqual(self.path.read_text(), self.state()['source'])
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
@@ -481,6 +485,22 @@ class Dashboard(Fixture):
             status, r = self.call('clients/add', {'tag': 'links'}); self.assertEqual(status, 400, r)
         finally:
             self.assertEqual(self.post('rollback')[0], 200)
+
+    def test_12b_a_client_change_tells_why_it_is_not_saved(self):
+        first, written = self.state()['source'], self.path.read_text()
+        vless = f"inbounds:\n  links:\n    vless:\n      listen: 127.0.0.1:{port()}\n      users:\n        - name: u\n          uuid: b831381d-6324-4d53-ad4f-8cda48b30811\n"
+        status, r = self.post('apply', source=first.replace('inbounds:\n', vless, 1)); self.assertEqual(status, 200, r)
+        add = lambda name: self.call('clients/add', {'tag': 'links', 'name': name, 'host': '192.0.2.1'})
+        try:
+            status, r = add('one'); self.assertEqual((status, r['saved']), (200, False), r)
+            self.assertTrue(r['warnings'][0].startswith('not saved: the running configuration has changes'), r)
+            self.path.write_text(written + '# mine\n')
+            for name in ('two', 'three'):
+                status, r = add(name); self.assertEqual((status, r['saved']), (200, False), r)
+                self.assertTrue(r['warnings'][0].startswith('not saved: conflict: file changed on disk'), r)
+        finally:
+            self.path.write_text(written)
+            self.assertEqual(self.post('apply', source=first)[0], 200)
 
     def test_13_adblock_is_added_through_the_draft_and_served_by_its_module(self):
         self.assertNotIn('adblock', self.state()['modules'])
