@@ -2,17 +2,21 @@
 //! controls that change no configuration — pause, stop, update lists, check a name.
 
 use ours_api::lock;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
 
 use ours_json::{Member, Node, Value};
 
-use crate::engine::Verdict;
+use crate::engine::{Engine, Verdict};
+use crate::querylog::{Entry, Reason};
+use crate::rules::{self, Rewrite};
 use crate::runtime::{Shared, now};
 use crate::stats::Outcome;
 use crate::syntax::{BlockResponse, Source};
+use ours_api::{Metadata, Network};
+use ours_dns_types::options::DNSRCode;
 
 pub struct Endpoints(pub Arc<Shared>);
 
@@ -94,10 +98,42 @@ fn query(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The address of a list without what may be a secret: the name and password, and the query.
+fn shown(url: &str) -> String {
+    let url = url.split('#').next().unwrap_or_default();
+    let (url, query) = match url.split_once('?') {
+        Some((url, _)) => (url, "?…"),
+        None => (url, ""),
+    };
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    format!("{scheme}://{host}{path}{query}")
+}
+
+/// What `$dnsrewrite` rules answer: a code alone, or their records.
+fn rewritten(rewrites: &[Rewrite]) -> String {
+    let answer = |rewrite: &Rewrite| match rewrite {
+        Rewrite::Rcode(code) => {
+            let name = DNSRCode((*code).into()).name();
+            name.map_or_else(|| code.to_string(), str::to_string)
+        }
+        Rewrite::Address(address) => address.to_string(),
+        Rewrite::Cname(name) => name.to_string(),
+    };
+    let code = rewrites
+        .iter()
+        .find(|rewrite| matches!(rewrite, Rewrite::Rcode(_)));
+    match code {
+        Some(code) => answer(code),
+        None => rewrites.iter().map(answer).collect::<Vec<_>>().join(", "),
+    }
+}
+
 fn source(source: &Source) -> Value {
     match source {
         Source::Url { url, update, via } => object(vec![
-            ("url", text(url)),
+            ("url", text(shown(url))),
             ("update", number(update.as_secs())),
             ("via", via.as_ref().map_or(Value::Null, text)),
         ]),
@@ -106,25 +142,71 @@ fn source(source: &Source) -> Value {
 }
 
 impl Endpoints {
+    /// Whether a query asked now is filtered.
+    fn active(&self, engine: &Engine) -> bool {
+        self.0.active(engine) && !self.0.no_dns.load(Ordering::Relaxed)
+    }
+
+    /// Whether the filter works, and with how many of the lists that are on.
+    fn summary(&self, engine: &Engine) -> Vec<(&'static str, Value)> {
+        let shared = &self.0;
+        let paused = shared.paused_until.load(Ordering::Relaxed);
+        let (mut loaded, mut total) = (0, 0);
+        for (list, allow) in engine.options.every_list() {
+            if list.enabled {
+                total += 1;
+                loaded += u64::from(
+                    shared
+                        .loaded_for(&list.source, allow)
+                        .is_some_and(|loaded| loaded.compiled.load().is_some()),
+                );
+            }
+        }
+        vec![
+            ("enabled", Value::Bool(engine.options.enabled)),
+            ("active", Value::Bool(self.active(engine))),
+            ("no_dns", Value::Bool(shared.no_dns.load(Ordering::Relaxed))),
+            (
+                "stopped",
+                Value::Bool(shared.stopped.load(Ordering::Relaxed)),
+            ),
+            (
+                "paused_until",
+                if paused > now() {
+                    number(paused)
+                } else {
+                    Value::Null
+                },
+            ),
+            ("loaded", number(loaded)),
+            ("total", number(total)),
+        ]
+    }
+
     fn status(&self) -> Value {
         let shared = &self.0;
         let Some(engine) = shared.engine() else {
             return object(vec![("configured", Value::Bool(false))]);
         };
         let options = &engine.options;
-        let paused = shared.paused_until.load(Ordering::Relaxed);
         let list = |name: &str,
                     kind: &str,
                     enabled: bool,
                     source_value: Value,
+                    quoted: bool,
                     compiled: Option<&crate::list::Compiled>,
                     status: Option<crate::runtime::Status>| {
             let warnings = compiled
                 .map(|compiled| {
                     array(compiled.warnings.iter().map(|warning| {
+                        let (problem, what) = warning.problem();
+                        // The name of an unknown modifier is a piece of the line too.
+                        let what = what.filter(|_| quoted || problem != "modifier");
                         object(vec![
                             ("line", number(u64::from(warning.line))),
-                            ("text", text(&warning.text)),
+                            ("problem", text(problem)),
+                            ("what", what.map_or(Value::Null, text)),
+                            ("text", text(if quoted { &warning.text } else { "" })),
                         ])
                     }))
                 })
@@ -156,25 +238,27 @@ impl Endpoints {
                         .map_or(Value::Null, |since| number(since.as_secs())),
                 ),
                 ("error", status.error.map_or(Value::Null, text)),
+                ("updating", Value::Bool(status.updating)),
+                ("next_try", status.next_try.map_or(Value::Null, number)),
                 ("warnings", warnings),
             ])
         };
         let mut lists = Vec::new();
-        for (entries, allow) in [(&options.lists, false), (&options.allow_lists, true)] {
-            for entry in entries {
-                let loaded = shared.loaded_for(&entry.source, allow);
-                let compiled = loaded
-                    .as_ref()
-                    .and_then(|loaded| loaded.compiled.load_full());
-                lists.push(list(
-                    &entry.name,
-                    if allow { "allow" } else { "block" },
-                    entry.enabled,
-                    source(&entry.source),
-                    compiled.as_deref(),
-                    loaded.map(|loaded| loaded.status()),
-                ));
-            }
+        for (entry, allow) in options.every_list() {
+            let loaded = shared.loaded_for(&entry.source, allow);
+            let compiled = loaded
+                .as_ref()
+                .and_then(|loaded| loaded.compiled.load_full());
+            lists.push(list(
+                &entry.name,
+                kind(allow),
+                entry.enabled,
+                source(&entry.source),
+                // A file may be any on the host, not a list at all.
+                matches!(entry.source, Source::Url { .. }),
+                compiled.as_deref(),
+                loaded.map(|loaded| loaded.status()),
+            ));
         }
         if let Some(rules) = engine.lists.iter().find(|list| &*list.name == crate::RULES) {
             lists.push(list(
@@ -182,6 +266,7 @@ impl Endpoints {
                 "rules",
                 true,
                 array(options.rules.iter().map(text)),
+                true,
                 Some(&rules.compiled),
                 None,
             ));
@@ -218,22 +303,9 @@ impl Endpoints {
                 object(vec![("ip", array(addresses.iter().map(text)))])
             }
         };
-        object(vec![
-            ("configured", Value::Bool(true)),
-            ("enabled", Value::Bool(options.enabled)),
-            ("active", Value::Bool(shared.active(&engine))),
-            (
-                "stopped",
-                Value::Bool(shared.stopped.load(Ordering::Relaxed)),
-            ),
-            (
-                "paused_until",
-                if paused > now() {
-                    number(paused)
-                } else {
-                    Value::Null
-                },
-            ),
+        let mut members = vec![("configured", Value::Bool(true))];
+        members.extend(self.summary(&engine));
+        members.extend([
             ("rules", number(engine.rules() as u64)),
             ("bytes", number(engine.heap_bytes() as u64)),
             ("block_response", block_response),
@@ -259,7 +331,8 @@ impl Endpoints {
             ("anonymize_client", Value::Bool(options.anonymize_client)),
             ("lists", array(lists)),
             ("clients", array(clients)),
-        ])
+        ]);
+        object(members)
     }
 
     fn stats(&self, period: u64) -> Value {
@@ -322,7 +395,7 @@ impl Endpoints {
                 .unwrap_or("")
         };
         let limit: usize = get("limit").parse().unwrap_or(200).min(5000);
-        let search = get("search").to_lowercase();
+        let search = get("search").trim().to_lowercase();
         let result = get("result");
         let client = get("client");
         let log = lock(&self.0.log);
@@ -331,30 +404,25 @@ impl Endpoints {
             "blocked" => outcome.blocked(),
             other => outcome.name() == other,
         };
-        let entries = log
-            .entries()
-            .filter(|entry| wanted(entry.outcome))
-            .filter(|entry| {
-                client.is_empty()
+        let contains = |text: &str| text.to_lowercase().contains(&search);
+        let matches = |entry: &Entry| {
+            wanted(entry.outcome)
+                && (client.is_empty()
                     || &*entry.client == client
-                    || entry.who.as_deref() == Some(client)
-            })
-            .filter(|entry| {
-                search.is_empty()
+                    || entry.who.as_deref() == Some(client))
+                && (search.is_empty()
                     || entry.name.contains(&search)
                     || entry.client.contains(&search)
-                    || entry
-                        .who
-                        .as_deref()
-                        .is_some_and(|who| who.to_lowercase().contains(&search))
-                    || entry
-                        .rule
-                        .as_deref()
-                        .is_some_and(|rule| rule.contains(&search))
-            })
-            .take(limit)
-            .map(|entry| {
-                object(vec![
+                    || entry.who.as_deref().is_some_and(contains)
+                    || entry.rule.as_deref().is_some_and(contains)
+                    || entry.list.as_deref().is_some_and(contains))
+        };
+        let (mut entries, mut matched) = (Vec::new(), 0);
+        for (id, entry) in log.entries().filter(|(_, entry)| matches(entry)) {
+            matched += 1;
+            if entries.len() < limit {
+                entries.push(object(vec![
+                    ("id", number(id)),
                     ("time", number(entry.time)),
                     ("client", text(&entry.client)),
                     ("who", entry.who.as_deref().map_or(Value::Null, text)),
@@ -367,37 +435,60 @@ impl Endpoints {
                     ("upstream", text(&entry.upstream)),
                     ("micros", number(entry.micros)),
                     ("cached", Value::Bool(entry.cached)),
-                ])
-            });
-        let entries = array(entries);
+                    ("reason", reason(entry.reason)),
+                ]));
+            }
+        }
         let clients: std::collections::BTreeSet<&str> =
-            log.entries().map(|entry| &*entry.client).collect();
+            log.entries().map(|(_, entry)| &*entry.client).collect();
         object(vec![
-            ("entries", entries),
+            ("entries", array(entries)),
+            ("matched", number(matched)),
             ("clients", array(clients.into_iter().map(text))),
         ])
     }
 
-    /// What the filter says of a name, as a client at `client` would be told.
+    /// What the filter says of a name when it works, as `client`, an address or the name of a
+    /// configured client, would be told.
     fn check(&self, body: &Value) -> Result<Value, String> {
         let engine = self.0.engine().ok_or("adblock is not configured")?;
-        let domain = field_text(body, "domain")
-            .ok_or("missing string: domain")?
-            .trim()
-            .trim_end_matches('.')
-            .to_ascii_lowercase();
+        let asked = field_text(body, "domain").ok_or("missing string: domain")?;
+        let domain = rules::host(asked).ok_or_else(|| format!("not a domain: {asked}"))?;
         let qtype = field_text(body, "qtype")
             .and_then(crate::rules::type_code)
             .unwrap_or(ours_dns_types::message::TYPE_A);
-        let address: Option<IpAddr> =
-            field_text(body, "client").and_then(|client| client.parse().ok());
-        let profile_name = field_text(body, "profile");
-        let profile = profile_name.and_then(|name| engine.profile_named(name));
-        let (result, hit) = match engine.verdict(&domain, qtype, address, profile) {
-            Verdict::Pass => ("answered", None),
-            Verdict::Allow(hit) => ("allowed", Some(hit)),
-            Verdict::Block(hit) => ("blocked", Some(hit)),
-            Verdict::Rewrite(hit, _) => ("rewritten", Some(hit)),
+        let client = field_text(body, "client");
+        let address: Option<IpAddr> = client
+            .and_then(|client| client.parse().ok())
+            .map(|address: IpAddr| address.to_canonical());
+        let profile = match (field_text(body, "profile"), address) {
+            (Some(name), _) => engine.profile_named(name),
+            (None, Some(address)) => {
+                let source = SocketAddr::new(address, 0);
+                let destination = ours_api::Destination::Socket(source);
+                engine.profile(Some(&Metadata::new(
+                    "".into(),
+                    "adblock",
+                    Network::Udp,
+                    source,
+                    destination,
+                )))
+            }
+            (None, None) => client.and_then(|name| engine.profile_named(name)),
+        };
+        let mut target = None;
+        let (result, hit) = if profile.is_some_and(|profile| !profile.enabled) {
+            ("not_checked", None)
+        } else {
+            match engine.verdict(&domain, qtype, address, profile) {
+                Verdict::Pass => ("answered", None),
+                Verdict::Allow(hit) => ("allowed", Some(hit)),
+                Verdict::Block(hit) => ("blocked", Some(hit)),
+                Verdict::Rewrite(hit, rewrites) => {
+                    target = Some(rewritten(&rewrites));
+                    ("rewritten", Some(hit))
+                }
+            }
         };
         let list = hit
             .as_ref()
@@ -408,8 +499,46 @@ impl Endpoints {
             ("result", text(result)),
             ("rule", hit.map_or(Value::Null, |hit| text(hit.text))),
             ("list", list.unwrap_or(Value::Null)),
+            ("target", target.map_or(Value::Null, text)),
+            (
+                "reason",
+                reason((result == "not_checked").then_some(Reason::Client)),
+            ),
+            (
+                "who",
+                profile.map_or(Value::Null, |profile| text(&profile.name)),
+            ),
+            ("active", Value::Bool(self.active(&engine))),
         ]))
     }
+
+    fn update(&self, body: &Value) -> Result<Value, String> {
+        let name = field_text(body, "name").filter(|name| !name.is_empty());
+        let wanted = field_text(body, "kind").filter(|kind| !kind.is_empty());
+        if wanted.is_some_and(|wanted| wanted != kind(false) && wanted != kind(true)) {
+            return Err("kind: expected block or allow".into());
+        }
+        let started = self.0.update(|list, allow| {
+            name.is_none_or(|name| name == list.name)
+                && wanted.is_none_or(|wanted| wanted == kind(allow))
+        })?;
+        match (name, started) {
+            (Some(name), None) => Err(format!("no list `{name}`")),
+            _ => Ok(object(vec![(
+                "started",
+                number(started.unwrap_or(0) as u64),
+            )])),
+        }
+    }
+}
+
+/// How the API names a list that blocks and one that allows.
+fn kind(allow: bool) -> &'static str {
+    if allow { "allow" } else { "block" }
+}
+
+fn reason(reason: Option<Reason>) -> Value {
+    reason.map_or(Value::Null, |reason| text(reason.name()))
 }
 
 impl ours_api::admin::Endpoints for Endpoints {
@@ -418,6 +547,10 @@ impl ours_api::admin::Endpoints for Endpoints {
         let filters = query(query_text);
         match path {
             "status" => Ok(self.status()),
+            "summary" => Ok(match self.0.engine() {
+                Some(engine) => object(self.summary(&engine)),
+                None => Value::Null,
+            }),
             "stats" => {
                 let period = filters
                     .iter()
@@ -468,14 +601,19 @@ impl ours_api::admin::Endpoints for Endpoints {
                 );
                 Ok(self.status())
             }
-            "update" => {
-                let started =
-                    shared.update(field_text(body, "name").filter(|name| !name.is_empty()))?;
-                Ok(object(vec![("started", number(started as u64))]))
+            "update" => self.update(body),
+            "rule" => {
+                let line = field_text(body, "text").ok_or("missing string: text")?;
+                let (warning, comment) = rules::examine(line);
+                let (problem, what) = warning.as_ref().map(rules::Warning::problem).unzip();
+                Ok(object(vec![
+                    ("problem", problem.map_or(Value::Null, text)),
+                    ("what", what.flatten().map_or(Value::Null, text)),
+                    ("comment", Value::Bool(comment)),
+                ]))
             }
             "clear_stats" => {
-                lock(&shared.stats).clear();
-                lock(&shared.log).clear();
+                shared.clear()?;
                 Ok(object(vec![("cleared", Value::Bool(true))]))
             }
             "check" => self.check(body),
@@ -487,6 +625,23 @@ impl ours_api::admin::Endpoints for Endpoints {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shown_address_keeps_no_secret() {
+        for (url, want) in [
+            (
+                "https://lists.example/a/base.txt",
+                "https://lists.example/a/base.txt",
+            ),
+            (
+                "https://user:secret@lists.example:8443/base.txt?token=secret#x",
+                "https://lists.example:8443/base.txt?…",
+            ),
+            ("http://lists.example?token=a/b@c", "http://lists.example?…"),
+        ] {
+            assert_eq!(shown(url), want);
+        }
+    }
 
     #[test]
     fn a_query_string_decodes() {
