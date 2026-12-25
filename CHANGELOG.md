@@ -32,6 +32,23 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   of in the log and in `groups`, and chosen again once it is back.
 - Metrics `ours_exit_connections_total`, `ours_exit_errors_total` and `ours_exit_bytes_total` count
   by the outbound that carried a connection, a group's member rather than the group.
+- Dashboard: the page is written anew. It has the traffic history, tunnels, what needs attention, a
+  DNS check, forms that add and remove objects of the configuration, and every new request below.
+- Dashboard: with `admin.users` the page has a sign-in form and **Sign out** instead of the browser's
+  window; it keeps the token of a session (`POST session`), never the password.
+- `POST apply` with `confirm` applies a configuration on trial: unless `POST confirm` comes in time,
+  the previous one is back by itself, with its address and users of the dashboard.
+- Admin API: `draft` takes several edits at once (`steps`) and removes; `locate` gives the place of a
+  key; `dns` tells where a DNS query would go; `generate` makes keys for REALITY; `disk` and `reload`
+  read the configuration file again; `preview` lists the `people` a change cuts off and how signing in
+  to the dashboard changes; `close` takes `ids` and `probe` `wait_ms`.
+- Clients of `vless`, `hysteria2` and `tuic` inbounds are added, removed and given new keys from the
+  dashboard and `ours client`, as WireGuard peers are. A client may be turned off with
+  `enabled: false`, in a `config_file` with `# Enabled = false`. The dashboard shows who is online and
+  how much each client moved.
+- `endpoints.<name>.wireguard.dns`: the resolvers written into the configurations of its clients.
+- Adblock: the dashboard tells whether the filter works and why a query was not checked, checks a
+  URL, an internationalized domain or a client by name, and judges a rule before it is added.
 - `install.sh` ends with how to turn the dashboard on when the configuration has no `admin`.
 - Admin API: `subscriptions` tells whether an update runs (`updating`) and how many servers the last
   one added and removed (`last`).
@@ -44,6 +61,14 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   upstream, once a minute for each; one a DNS rule refuses is an `INFO`. Both were `DEBUG`.
 - Admin API: failed connections and `WARN` and `ERROR` events outlive the 256 ordinary ones, a
   group without members is listed, and `errors` of `summary` counts the last hour.
+- With `admin.users` the files of the page (`/`, `/app.js`, …) are served without signing in, as they
+  were with a token; everything under `/api/` still asks for it.
+- Saving from the dashboard first copies the file to `<file>.bak`.
+- Admin API: long answers are compressed for a client that accepts gzip.
+- Admin API: `active` of `adblock/status` is `false` without a `dns` section, as nothing is filtered
+  then, and `clear_stats` empties the query log on disk too.
+- `users: []` of `vless` and `anytls` is accepted and lets nobody in.
+- An Adblock list with no version yet is tried again after 10, 30 and 60 seconds, was 5 minutes.
 - The names of a subscription's servers lose the marks that reorder text, such as U+202E. References
   and saved choices that still have them find their servers.
 
