@@ -111,13 +111,19 @@ function keepBase(s) {
 }
 
 // A version applied on trial comes back to the draft when the one before it, `settled`, returns.
-const SETTLED = 'ours-settled';
-let trial = null, settled = kept.get(SETTLED);
-addEventListener('pagehide', () => { if (trial && snap.v && settled !== null) kept.set(SETTLED, settled); else kept.del(SETTLED); });
+// Kept from its start: the page may be gone, or read again before its first answer, when it ends.
+const ON_TRIAL = 'ours-trial';
+let trial = null, settled = null;
+try { ({ trial, settled } = JSON.parse(kept.get(ON_TRIAL))); } catch {}
 function followTrial(s) {
-  if (s.confirm) { trial = { text: s.source, revision: s.revision }; return; }
+  if (s.confirm) {
+    if (trial?.revision === s.revision && trial.text === s.source) return;
+    trial = { text: s.source, revision: s.revision };
+    kept.set(ON_TRIAL, JSON.stringify({ trial, settled }));
+    return;
+  }
   const was = trial, before = settled;
-  trial = null; settled = s.source;
+  trial = null; settled = s.source; kept.del(ON_TRIAL);
   if (!was || s.revision === was.revision || s.source !== before || s.source === was.text) return;
   rebase(s);
   if (draft.v === s.source) setDraft(was.text);
