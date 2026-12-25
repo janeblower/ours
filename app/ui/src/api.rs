@@ -1054,8 +1054,10 @@ impl State {
         host: &dyn Host,
     ) -> Result<Value, String> {
         let mut previous = self.previous.clone().ok_or("no previous configuration")?;
-        // Its subscriptions may hold other servers by now.
-        if let Ok(options) = host.load(&previous.source) {
+        // Its subscriptions may hold other servers by now. An endpoint stays as it ran: its
+        // `config_file` may be what the last change was made in.
+        if let Ok(mut options) = host.load(&previous.source) {
+            options.endpoints = previous.options.endpoints;
             previous.options = options;
         }
         self.apply(previous, running, instance, host).await

@@ -570,6 +570,21 @@ mod clients {
         assert_eq!(phone("up"), up, "the name keeps it, whatever its key");
         assert_eq!(phone("online"), "false");
 
+        let laptop = || api(&server, "GET", "clients", "").1.contains("\"laptop\"");
+        post(
+            &server,
+            "clients/remove",
+            "{\"tag\": \"wg\", \"client\": \"laptop\"}",
+        );
+        assert!(!laptop());
+        let status = api(&server, "GET", "status", "").1;
+        let body = format!("{{\"revision\": \"{}\"}}", field(&status, "", "revision"));
+        post(&server, "rollback", &body);
+        assert!(
+            laptop(),
+            "a rollback undoes a change made in the config_file"
+        );
+
         // Written by hand since: the endpoint's own key as a peer's, which reads and does not build.
         let written = std::fs::read_to_string(&file).unwrap()
             + &format!(
