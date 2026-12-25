@@ -18,6 +18,10 @@ const MAX_HEAD: usize = 16 * 1024;
 const READING: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
 const WRITING: Duration = Duration::from_secs(15);
 
+/// An answer of the API longer than this is compressed for a client that asks for it.
+const GZIP_FROM: usize = 1024;
+/// And from here on outside the main thread, which everything else of the API waits for.
+const GZIP_APART: usize = 32 * 1024;
 const LABEL: &str = if cfg!(feature = "dashboard") {
     "Dashboard"
 } else {
@@ -153,18 +157,31 @@ fn serve(listener: TcpListener, auth: Arc<Auth>) -> Result<Requests, String> {
                     Err((401, reason)) => Reply::sign_in(&reason, auth.basic()),
                     Err((status, reason)) => Reply::error(status, &reason),
                 };
-                let extra = match reply.status == 401 && auth.basic() {
+                let mut extra = match reply.status == 401 && auth.basic() {
                     // A challenge a browser knows opens its own window over the page's form.
                     true if client.page => "WWW-Authenticate: Bearer realm=\"ours\"\r\n",
                     true => CHALLENGE,
                     false => "",
+                }
+                .to_string();
+                let long = reply.body.len() > GZIP_FROM;
+                if long {
+                    extra.push_str("Vary: Accept-Encoding\r\n");
+                }
+                let body = reply.body.into_bytes();
+                let body = match long && client.gzip {
+                    true => {
+                        extra.push_str("Content-Encoding: gzip\r\n");
+                        gzipped(body).await
+                    }
+                    false => body,
                 };
                 let written = write(
                     &mut socket,
                     reply.status,
                     reply.kind,
-                    reply.body.as_bytes(),
-                    extra,
+                    &body,
+                    &extra,
                     client.head,
                 );
                 let _ = tokio::time::timeout(WRITING, written).await;
@@ -178,6 +195,23 @@ fn serve(listener: TcpListener, auth: Arc<Auth>) -> Result<Requests, String> {
         accepting: accepting.abort_handle(),
     })
 }
+async fn gzipped(body: Vec<u8>) -> Vec<u8> {
+    use std::io::Write;
+    let apart = body.len() >= GZIP_APART;
+    let pack = move || {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder
+            .write_all(&body)
+            .and_then(|()| encoder.finish())
+            .expect("writing to a vector does not fail")
+    };
+    if !apart {
+        return pack();
+    }
+    tokio::task::spawn_blocking(pack)
+        .await
+        .expect("compressing does not panic")
+}
 /// Returns once the client closed its side: it no longer waits for an answer.
 async fn hung_up(socket: &mut TcpStream) {
     let mut buffer = [0u8; 512];
@@ -188,6 +222,7 @@ async fn hung_up(socket: &mut TcpStream) {
 struct Client {
     /// `HEAD`: without the body.
     head: bool,
+    gzip: bool,
     /// The dashboard's own request, which shows a form of its own when it is refused.
     page: bool,
 }
@@ -249,6 +284,8 @@ async fn read<S: AsyncReadExt + Unpin>(
         || authorization
             .and_then(|value| value.get(..7))
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer "));
+    let encoding = headers.get("accept-encoding").copied();
+    client.gzip = encoding.is_some() && accepts_gzip(encoding);
     let host = headers.get("host").copied().unwrap_or("");
     if !local(host, authority) {
         if method == "GET" && path == "/" {
@@ -279,7 +316,7 @@ async fn read<S: AsyncReadExt + Unpin>(
     // The dashboard's files hold nothing of the configuration: the page signs in by itself.
     #[cfg(feature = "dashboard")]
     if method == "GET"
-        && let Some(asset) = Asset::find(&path, headers.get("accept-encoding").copied())
+        && let Some(asset) = Asset::find(&path, encoding)
     {
         return Ok(Incoming::Asset(asset));
     }
@@ -513,7 +550,6 @@ impl Asset {
 
 /// RFC 9110 12.5.3: no `Accept-Encoding` accepts any coding; otherwise gzip must be listed
 /// without `q=0`.
-#[cfg(feature = "dashboard")]
 fn accepts_gzip(accept: Option<&str>) -> bool {
     let Some(accept) = accept else {
         return true;
