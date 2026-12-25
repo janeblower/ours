@@ -50,6 +50,8 @@ const routePoint=await evaluate('(()=>{const r=graphView.el.get("outbound[direct
 await send('Input.dispatchMouseEvent',{type:'mousePressed',x:routePoint.x,y:routePoint.y,button:'left',clickCount:1});await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:routePoint.x,y:routePoint.y,button:'left',clickCount:1});await delay(50);
 await check('normal physical click opens the code popover','!$("gpop").hidden&&$("gpop").querySelector("b").textContent==="outbounds.direct"&&$("gpop").querySelector("pre").textContent.startsWith("direct:")');
 await evaluate('$("gpop").querySelector("[data-act=edit]").click()');await check('popover edit opens the node editor','!!$("object-editor")&&$("object-title").textContent==="outbounds.direct"&&$("gpop").hidden');
+// The object is brought into the field two frames after its form opens.
+await evaluate('await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))))');
 await evaluate('selectObject("route");$("object-source").focus()');
 await send('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
 await check('config editor text can still be selected','$("object-source").selectionEnd-$("object-source").selectionStart===$("object-source").value.length && getComputedStyle($("object-source")).userSelect!=="none"');
