@@ -18,6 +18,8 @@ mod auth;
 #[cfg(feature = "api")]
 mod http;
 #[cfg(feature = "api")]
+mod positions;
+#[cfg(feature = "api")]
 pub use api::{Request, State};
 #[cfg(all(feature = "api", feature = "fuzzing"))]
 pub use http::fuzz;
@@ -62,6 +64,16 @@ pub struct Clients {
     pub reload: bool,
 }
 
+/// A line of the log.
+#[derive(Clone, Debug)]
+pub struct Event {
+    /// Grows with each line of this process.
+    pub id: u64,
+    pub time: std::time::SystemTime,
+    pub level: String,
+    pub message: String,
+}
+
 /// What the binary lends the API: the parts that depend on the protocols it was built with.
 pub trait Host {
     fn modules(&self) -> &Modules;
@@ -73,8 +85,8 @@ pub trait Host {
         options: &Config,
         flags: &HashMap<String, String>,
     ) -> Result<Metadata, String>;
-    /// Recent log events, newest first, as (time, level, message).
-    fn events(&self) -> Vec<(std::time::SystemTime, String, String)>;
+    /// Recent log events, newest first: warnings and errors stay longer than the rest.
+    fn events(&self) -> Vec<Event>;
     /// Loads a YAML configuration with the servers its subscriptions hold now.
     fn load(&self, source: &str) -> Result<Config, String>;
     /// The subscriptions: source, time, error, servers, what was left out, traffic.

@@ -2186,6 +2186,7 @@ dependencies = [
  "ours-runtime",
  "ours-testkit",
  "ours-tracker",
+ "ours-yaml",
  "rustix",
  "sha2",
  "subtle",

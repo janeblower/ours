@@ -1007,7 +1007,7 @@ impl ui::Host for Admin<'_> {
     ) -> Result<ours_api::Metadata, String> {
         explain::connection(options, flags)
     }
-    fn events(&self) -> Vec<(std::time::SystemTime, String, String)> {
+    fn events(&self) -> Vec<ui::Event> {
         log::events()
     }
     fn load(&self, source: &str) -> Result<Config, String> {

@@ -3,6 +3,7 @@
 //! The level and the destination are swapped in place, so a reload can change them.
 
 use ours_api::{lock, read, write};
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{IsTerminal, Write as _};
@@ -746,15 +747,52 @@ fn apply_layers(prepared: Prepared, options: &mut LogOptions) {
 }
 
 // Bounded in-memory event stream, enabled only by --dashboard.
-static EVENTS: std::sync::OnceLock<
-    Mutex<std::collections::VecDeque<(std::time::SystemTime, String, String)>>,
-> = std::sync::OnceLock::new();
+#[derive(Default)]
+struct Events {
+    recent: VecDeque<ui::Event>,
+    /// The warnings and errors `recent` no longer holds.
+    alarms: VecDeque<ui::Event>,
+    /// How many events there were.
+    seen: u64,
+}
+
+impl Events {
+    const KEPT: usize = 256;
+
+    fn push(&mut self, time: std::time::SystemTime, level: Level, message: String) {
+        if self.recent.len() == Self::KEPT
+            && let Some(old) = self.recent.pop_front()
+            && matches!(old.level.as_str(), "WARN" | "ERROR")
+        {
+            if self.alarms.len() == Self::KEPT {
+                self.alarms.pop_front();
+            }
+            self.alarms.push_back(old);
+        }
+        self.seen += 1;
+        self.recent.push_back(ui::Event {
+            id: self.seen,
+            time,
+            level: level.to_string(),
+            message,
+        });
+    }
+
+    fn newest_first(&self) -> Vec<ui::Event> {
+        let events = self.alarms.iter().chain(&self.recent);
+        events.rev().cloned().collect()
+    }
+}
+
+static EVENTS: OnceLock<Mutex<Events>> = OnceLock::new();
 pub fn enable_events() {
     EVENTS.get_or_init(Mutex::default);
 }
-pub fn events() -> Vec<(std::time::SystemTime, String, String)> {
-    let events = EVENTS.get().map(|e| lock(e).clone()).unwrap_or_default();
-    events.into_iter().rev().collect()
+pub fn events() -> Vec<ui::Event> {
+    EVENTS
+        .get()
+        .map(|events| lock(events).newest_first())
+        .unwrap_or_default()
 }
 #[expect(
     clippy::disallowed_methods,
@@ -780,15 +818,8 @@ fn record_event(event: &Event<'_>) {
         fields.0.push_str("… (cut)");
     }
     let time = std::time::SystemTime::now();
-    let mut events = lock(events);
-    if events.len() == 256 {
-        events.pop_front();
-    }
-    events.push_back((
-        time,
-        event.metadata().level().to_string(),
-        fields.0.trim_end().to_string(),
-    ));
+    let message = fields.0.trim_end().to_string();
+    lock(events).push(time, *event.metadata().level(), message);
 }
 
 #[cfg(test)]
@@ -797,6 +828,33 @@ mod tests {
 
     /// The tests that set the logger, which is one for the process.
     static LOGGER: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn warnings_and_errors_outlive_the_rest_of_the_events() {
+        let mut events = Events::default();
+        let mut log = |level, message: String| {
+            events.push(std::time::UNIX_EPOCH, level, message);
+        };
+        log(Level::ERROR, "first".into());
+        log(Level::WARN, "second".into());
+        for n in 0..300 {
+            log(Level::INFO, format!("line {n}"));
+        }
+        log(Level::ERROR, "last".into());
+        let shown = events.newest_first();
+        assert_eq!(shown.len(), Events::KEPT + 2);
+        assert_eq!(shown[0].message, "last");
+        let oldest: Vec<_> = shown[Events::KEPT..]
+            .iter()
+            .map(|event| (event.id, event.message.as_str()))
+            .collect();
+        assert_eq!(oldest, [(2, "second"), (1, "first")]);
+        assert!(shown.windows(2).all(|pair| pair[0].id > pair[1].id));
+        for _ in 0..1000 {
+            events.push(std::time::UNIX_EPOCH, Level::WARN, String::new());
+        }
+        assert_eq!(events.newest_first().len(), 2 * Events::KEPT);
+    }
 
     #[test]
     fn control_characters_stay_inside_their_line() {
