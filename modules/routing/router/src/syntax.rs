@@ -153,7 +153,14 @@ pub fn route_rules(node: &Node, scope: &dyn Scope) -> Result<ours_api::config::D
             .get(index + 1)
             .and_then(|next| config::fuse_options(&items[index], next));
         let (rule, taken) = match fused {
-            Some((options, rule)) => (route_rule(scope, &rule, Some(options))?, 2),
+            Some((options, rule)) => {
+                // The rules the loader adds before the written ones are none of the section.
+                let written = |item: &&Node| {
+                    node.span.start <= item.span.start && item.span.end <= node.span.end
+                };
+                let place = items[..=index].iter().filter(written).count();
+                (route_rule(scope, &rule, Some((options, place)))?, 2)
+            }
             None => (route_rule(scope, &items[index], None)?, 1),
         };
         written.push(items[index].span);
@@ -227,7 +234,9 @@ fn reject(method: Option<&Node>) -> Result<RejectActionOptions> {
     })
 }
 
-fn route_rule(scope: &dyn Scope, node: &Node, options: Option<Node>) -> Result<Rule> {
+/// `options` are those of the `do: options` right before the rule, with the rule's place in the
+/// list as written.
+fn route_rule(scope: &dyn Scope, node: &Node, options: Option<(Node, usize)>) -> Result<Rule> {
     let span = node.span;
     let mut rule = config::members(node, "rule")?;
     let matched = match config::take(&mut rule, "match") {
@@ -257,7 +266,15 @@ fn route_rule(scope: &dyn Scope, node: &Node, options: Option<Node>) -> Result<R
         (None, Some(to)) => {
             let target = target(scope, &to.value)?;
             let mut route = RawRouteOptionsActionOptions::default();
-            if let Some(options) = &options {
+            if let Some((options, place)) = &options {
+                if let Target::Block(_) = target {
+                    return Err(error(
+                        to.value.span,
+                        format!(
+                            "rule {place}: `do: options` right before `to: block` changes nothing: connection options do not apply to a refusal; put `do: sniff` between the two rules"
+                        ),
+                    ));
+                }
                 if !matches!(target, Target::Outbound(_) | Target::Bypass) {
                     return Err(error(
                         to.value.span,

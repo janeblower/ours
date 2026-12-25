@@ -77,6 +77,25 @@ fn check_warns_of_an_interface_the_host_lacks() {
     }
 }
 
+/// Options do nothing for a refusal, and the rule is told by its place in the file: `dns.listen`
+/// puts rules of its own before it.
+#[test]
+fn check_explains_options_right_before_a_refusal() {
+    let rules = "dns:\n  listen: 127.0.0.1:5353\n  upstreams:\n    u:\n      udp: 192.0.2.1\n  final:\n    upstream: u\noutbounds:\n  direct:\n    direct:\nroute:\n  rules:\n    - do: sniff\n    - match:\n        domain: a.example\n      do:\n        options:\n          udp:\n            timeout: 5m\n    - match:\n        domain: a.example\n      to: block\n  final:\n    outbound: direct\n";
+    let (ok, error) = check(&["-c", "{}"], rules);
+    assert!(
+        !ok && error.contains("config.yaml: 22:11: rule 2: `do: options` right before `to: block` changes nothing: connection options do not apply to a refusal; put `do: sniff` between the two rules"),
+        "{error}"
+    );
+    let apart = rules.replacen(
+        "    - match:\n        domain: a.example\n      to",
+        "    - do: sniff\n    - match:\n        domain: a.example\n      to",
+        1,
+    );
+    let (ok, error) = check(&["-c", "{}"], &apart);
+    assert!(ok, "{error}");
+}
+
 /// What `run` would refuse, `check` refuses: the log level, and a second configuration.
 #[test]
 fn check_refuses_what_run_would() {
