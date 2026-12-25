@@ -281,6 +281,76 @@ pub fn is_domain(text: &str) -> bool {
         })
 }
 
+/// `text` in lower case, its labels beyond ASCII in punycode, as DNS asks for them.
+fn ascii(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let mut out = String::with_capacity(text.len());
+    for piece in text.to_lowercase().split_inclusive(['.', '*', '^', '|']) {
+        let (label, end) = piece.split_at(piece.trim_end_matches(['.', '*', '^', '|']).len());
+        // A label is 63 bytes at most; encoding takes the square of its length.
+        if label.is_ascii() || label.chars().count() > 63 {
+            out.push_str(label);
+        } else {
+            out.push_str("xn--");
+            punycode(label, &mut out);
+        }
+        out.push_str(end);
+    }
+    out
+}
+
+/// Appends `label` encoded as RFC 3492, section 6.3 has it.
+fn punycode(label: &str, out: &mut String) {
+    const BASE: u32 = 36;
+    const TMIN: u32 = 1;
+    const TMAX: u32 = 26;
+    let digit = |value: u32| char::from(b"abcdefghijklmnopqrstuvwxyz0123456789"[value as usize]);
+    let codes = || label.chars().map(u32::from);
+    out.extend(label.chars().filter(char::is_ascii));
+    let basic = codes().filter(|code| *code < 128).count() as u32;
+    if basic > 0 {
+        out.push('-');
+    }
+    let (mut handled, mut n, mut delta, mut bias) = (basic, 128, 0, 72);
+    while let Some(next) = codes().filter(|code| *code >= n).min() {
+        delta += (next - n) * (handled + 1);
+        n = next;
+        for code in codes() {
+            if code < n {
+                delta += 1;
+            }
+            if code != n {
+                continue;
+            }
+            let (mut q, mut k) = (delta, BASE);
+            loop {
+                let t = k.saturating_sub(bias).clamp(TMIN, TMAX);
+                if q < t {
+                    break;
+                }
+                out.push(digit(t + (q - t) % (BASE - t)));
+                q = (q - t) / (BASE - t);
+                k += BASE;
+            }
+            out.push(digit(q));
+            delta /= if handled == basic { 700 } else { 2 };
+            delta += delta / (handled + 1);
+            k = 0;
+            while delta > (BASE - TMIN) * TMAX / 2 {
+                delta /= BASE - TMIN;
+                k += BASE;
+            }
+            bias = k + (BASE - TMIN + 1) * delta / (delta + 38);
+            delta = 0;
+            handled += 1;
+        }
+        delta += 1;
+        n += 1;
+    }
+}
+
 /// Reads a list, whichever format it is in. The keys of a text list take the place of its text.
 pub fn parse(mut content: Vec<u8>, allow_list: bool) -> Parsed {
     let mut parsed = Parsed::default();
@@ -400,7 +470,7 @@ impl Parsed {
         let address: IpAddr = words.next()?.parse().ok()?;
         let block = address.is_unspecified() || address.is_loopback();
         for name in words {
-            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            let name = ascii(name.trim_end_matches('.'));
             if HOSTS_IGNORED.contains(&name.as_str()) {
                 continue;
             }
@@ -474,7 +544,7 @@ impl Parsed {
         let pattern = if pattern.starts_with('/') {
             pattern.to_string()
         } else {
-            pattern.to_ascii_lowercase()
+            ascii(pattern)
         };
         let simple = simple(&pattern);
         let plain = clients.is_empty() && types.is_none() && !has_rewrite;
@@ -782,6 +852,20 @@ mod tests {
         assert_eq!(
             split_list("client='a, b'|c,important"),
             ["client='a, b'|c", "important"]
+        );
+    }
+
+    #[test]
+    fn rules_beyond_ascii_match_the_name_dns_asks_for() {
+        let parsed = parse("||пример.рф^\n0.0.0.0 Реклама.рф\n".into(), false);
+        let mut keys: Vec<Vec<u8>> = parsed
+            .split_keys()
+            .map(|key| key[..key.len() - 1].iter().rev().copied().collect())
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [&b"xn--80aanufhx.xn--p1ai"[..], b"xn--e1afmkfd.xn--p1ai"]
         );
     }
 
