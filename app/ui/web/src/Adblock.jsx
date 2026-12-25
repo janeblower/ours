@@ -61,14 +61,15 @@ const PARTS = {
 };
 const NEEDS = { stats: ['status', 'stats'], log: ['status', 'log'], lists: ['status', 'check'], clients: ['status', 'stats'], settings: ['status'] };
 const HAVE = { status, stats, log, check: () => true };
-let loadedAt = 0;
+let loadedAt = 0, loading = 0;
 /** Loads what the open tab shows and nothing else; `fresh` — the user asked for it. */
 async function load(names = NEEDS[sub()], fresh = false) {
   if (!snap.v?.modules?.includes('adblock')) return;
   loadedAt = performance.now();
   // Without the section there is only the status; the rest is asked for once it appears.
   const none = status()?.configured === false;
-  await Promise.all((none ? ['status'] : names).map(n => PARTS[n](fresh)));
+  loading++;
+  try { await Promise.all((none ? ['status'] : names).map(n => PARTS[n](fresh))); } finally { loading--; }
   flush();
   if (none && status().configured) await load(names, fresh);
 }
@@ -344,7 +345,7 @@ function ListRows(props) {
   return (
     <Table class="ab-lists" id={props.id} label={props.label} rows={props.lists} by={l => l.kind + '/' + l.name} empty={props.empty} head={[[''], [T('Имя')], [T('Источник')], [T('Правил'), 'r'], [T('Состояние')], ['']]}>{l => (
       <tr class={{ off: !l().enabled }}>
-        <td class="on"><input type="checkbox" class="switch" checked={l().enabled} disabled={locked()} aria-label={T('Список') + ' ' + l().name + ' ' + T('включён')} onChange={e => toggle(l(), e.currentTarget)} /></td>
+        <td class="on"><input type="checkbox" class="switch" checked={l().enabled} disabled={locked() || offline()} aria-label={T('Список') + ' ' + l().name + ' ' + T('включён')} onChange={e => toggle(l(), e.currentTarget)} /></td>
         <td class="name">{l().name}</td>
         <td class="muted wrap src"><span>{l().source.url || l().source.path}</span><Show when={l().source.url}><span class="sub">{every(l().source.update)}{l().source.via ? T(' · через ') + l().source.via : ''}</span></Show></td>
         <td class="r num" data-unit={T('правил')}>{l().loaded ? num(l().rules) : '—'}</td>
@@ -569,7 +570,7 @@ function PauseMenu() {
   };
   return (
     <span class="menu ab-narrow" ref={el => wrap = el} onKeyDown={keys}>
-      <button type="button" id="ab-pause-menu" aria-haspopup="menu" aria-expanded={String(open())} disabled={locked()} onClick={() => setOpen(!open())}>{T('Не фильтровать')} ▾</button>
+      <button type="button" id="ab-pause-menu" aria-haspopup="menu" aria-expanded={String(open())} disabled={locked() || offline()} onClick={() => setOpen(!open())}>{T('Не фильтровать')} ▾</button>
       <Show when={open()}><span class="menu-list" role="menu"><For each={TIMES}>{([minutes, name]) => <button type="button" class="ghost" role="menuitem" data-pause-for={minutes} onClick={() => { close(); run(wrap.querySelector('button'), post('pause', { minutes }), { focus: '#ab-resume' }); }}>{name}</button>}</For></span></Show>
     </span>
   );
@@ -620,11 +621,12 @@ export function Adblock() {
     if (a.left < b.left || a.right > b.right) box.scrollLeft += a.left < b.left ? a.left - b.left : a.right - b.right;
   }));
   // Another version runs, or the filter was stopped elsewhere: the page need not wait for its turn.
-  createEffect(() => JSON.stringify([snap.get()?.revision, snap.get()?.adblock]), () => { if (status() && !paused.v && !busy.v) look(); });
+  createEffect(() => JSON.stringify([snap.get()?.revision, snap.get()?.adblock]), (now, was) => { if (now !== was && status() && !paused.v && !busy.v) look(); });
   onSettled(() => {
     // A list on its way is looked at more often than the rest.
     const id = setInterval(() => {
-      if (view.v !== 'adblock' || paused.v || busy.v || document.visibilityState !== 'visible') return;
+      // A new question would drop the answer a slow link still brings.
+      if (view.v !== 'adblock' || loading || paused.v || busy.v || document.visibilityState !== 'visible') return;
       const soon = status()?.lists?.some(l => l.enabled && (l.updating || !l.loaded));
       if (performance.now() - loadedAt > (soon ? 1400 : 4900)) load().catch(() => {});
     }, 500);
