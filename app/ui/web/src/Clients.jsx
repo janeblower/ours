@@ -27,7 +27,7 @@ function Row(props) {
   const state = () => !c().enabled ? T('отключён') : c().online ? T('в сети') : c().seen_ms ? ago(c().seen_ms, snap.get().now_ms) : T('с запуска не подключался');
   const elsewhere = () => { const rest = props.places.filter(p => p.on && p.tag !== tag()).map(p => p.tag); return rest.length ? ' ' + T`Доступ через ${rest.join(', ')} останется.` : ''; };
   // Any change of its clients makes a WireGuard endpoint anew.
-  const others = () => wg() && props.e.clients.length > 1 ? ' ' + T('Туннели остальных клиентов этого входа прервутся секунд на 15.') : '';
+  const others = () => wg() && props.e.clients.length > 1 ? ' ' + T('Открытые соединения остальных клиентов этого входа закроются, туннели останутся.') : '';
   // Without a name a client goes by its key, which a new one replaces.
   const show = (r, more) => openAccess({ title: `${wg() ? T('Конфиг') : T('Ссылка')} · ${titleOf(c())}`, result: r, returnTo: mine('data-open'), again: host => api('clients/export', { tag: tag(), name: c().name || r.public_key, host, private_key: r.private_key }), ...more });
   const open = async () => show(await atHost(host => api('clients/export', { tag: tag(), name: idOf(c()), host })), { rekey: off() ? undefined : rekey });
