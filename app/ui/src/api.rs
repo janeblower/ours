@@ -67,6 +67,7 @@ const VERSION: u64 = 1;
 const SHOWN_FILE: u64 = 2 << 20;
 /// Past this a file is not a configuration.
 const LARGEST_FILE: u64 = 64 << 20;
+const MAX_IDS: usize = 4096;
 const MAX_STEPS: usize = 100;
 
 /// The status an error is answered with.
@@ -333,23 +334,27 @@ impl State {
         let builtin = route.split_once('?').map_or(route, |(route, _)| route);
         if request.method == "POST" && builtin == "probe" {
             match self.prober(&request.body, instance) {
-                Ok(outbound) => {
+                Ok((outbound, wait)) => {
                     ours_api::task::spawn(async move {
-                        let reply =
-                            match tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                        let probed =
+                            tokio::time::timeout(wait.unwrap_or(Duration::from_secs(8)), async {
                                 let group =
                                     outbound.as_group().ok_or("outbound has no active probes")?;
                                 group.probe_once().await
                             })
-                            .await
-                            {
-                                Ok(Ok(_)) => Reply::json(obj([("checked", Value::Bool(true))])),
-                                Ok(Err(error)) => Reply::error(400, &error),
-                                Err(_) => Reply::error(
-                                    400,
-                                    "probe timed out; results will appear after completion",
-                                ),
-                            };
+                            .await;
+                        let checked =
+                            |checked| Reply::json(obj([("checked", Value::Bool(checked))]));
+                        let reply = match probed {
+                            Ok(Ok(_)) => checked(true),
+                            Ok(Err(error)) => Reply::error(400, &error),
+                            // The probe goes on without the one who asked.
+                            Err(_) if wait.is_some() => checked(false),
+                            Err(_) => Reply::error(
+                                400,
+                                "probe timed out; results will appear after completion",
+                            ),
+                        };
                         let _ = request.respond.send(reply);
                     });
                 }
@@ -380,20 +385,30 @@ impl State {
         let _ = request.respond.send(reply);
         self.revision != revision
     }
-    /// The group a probe request names, once the request is known to be current.
+    /// The group a probe request names and how long its client waits, if it says so; a request
+    /// that does not is to be current.
     fn prober(
         &self,
         body: &[u8],
         instance: &Instance,
-    ) -> Result<Arc<dyn ours_api::Outbound>, String> {
+    ) -> Result<(Arc<dyn ours_api::Outbound>, Option<Duration>), String> {
         let body = ours_json::parse(body).map_err(|e| e.to_string())?.value;
-        if string(&body, "revision")? != self.revision() {
+        let wait = match get(&body, "wait_ms") {
+            None => None,
+            Some(wait) => Some(
+                within(wait, 100, 8000)
+                    .map(Duration::from_millis)
+                    .ok_or("wait_ms: expected 100 to 8000")?,
+            ),
+        };
+        if wait.is_none() && string(&body, "revision")? != self.revision() {
             return Err(CONFLICT.into());
         }
-        instance
+        let group = instance
             .dial_table()
             .get(string(&body, "group")?)
-            .ok_or_else(|| "unknown group".to_string())
+            .ok_or("unknown group")?;
+        Ok((group, wait))
     }
     async fn execute(
         &mut self,
@@ -557,6 +572,24 @@ impl State {
                     ("line", number(line as u64)),
                     ("column", number(column as u64)),
                 ]));
+            }
+            "close" if get(&body, "ids").is_some() => {
+                let Some(Value::Array(ids)) = get(&body, "ids") else {
+                    return Err("ids: expected a list of connection ids".into());
+                };
+                if ids.len() > MAX_IDS {
+                    return Err(format!("ids: at most {MAX_IDS}"));
+                }
+                let ids = ids
+                    .iter()
+                    .map(|id| match &id.value {
+                        Value::String(id) => id.parse().ok(),
+                        _ => None,
+                    })
+                    .collect::<Option<std::collections::HashSet<usize>>>()
+                    .ok_or("invalid connection id")?;
+                let closed = self.close(instance, &ids);
+                return Ok(obj([("closed", number(closed))]));
             }
             _ => {}
         }
@@ -771,18 +804,7 @@ impl State {
                 let id: usize = string(&body, "id")?
                     .parse()
                     .map_err(|_| "invalid connection id")?;
-                let mut found = false;
-                tracker(instance).for_each(|c| {
-                    if c.metadata.id == id {
-                        c.close();
-                        self.monitor.update(id, |s| {
-                            s.state = "closed".into();
-                            s.reason = "dashboard".into();
-                        });
-                        found = true;
-                    }
-                });
-                if !found {
+                if self.close(instance, &[id].into()) == 0 {
                     return Err("connection already closed".into());
                 }
                 Ok(obj([("closed", Value::Bool(true))]))
@@ -996,6 +1018,22 @@ impl State {
         self.trial = None;
         self.file_error = None;
         Ok(copied)
+    }
+    /// Closes the live connections of `ids`; how many there were.
+    fn close(&self, instance: &Instance, ids: &std::collections::HashSet<usize>) -> u64 {
+        let mut closed = 0;
+        tracker(instance).for_each(|c| {
+            let id = c.metadata.id;
+            if ids.contains(&id) {
+                c.close();
+                self.monitor.update(id, |s| {
+                    s.state = "closed".into();
+                    s.reason = "dashboard".into();
+                });
+                closed += 1;
+            }
+        });
+        closed
     }
     fn connections(&self, clock: &ours_clock::Clock) -> Value {
         array(self.monitor.snapshot().iter().map(|s| {
