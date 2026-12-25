@@ -278,17 +278,17 @@ of one field (the dashboard polls the live resources every 2 seconds, and `confi
 
 | Request | What it returns |
 |---|---|
-| `GET /api/v1/status` | `api` (the API version, `1`), `version` (the build, as `ours version`), `revision`, `modules` — modules with their own requests, `can_rollback`, `can_save`, `saved`; `started_ms`; `admin` — `mode` (`users` or `token`) and the address `listen` in use; `confirm` — until when an apply [on trial](#applying-on-trial) waits (`until_ms`), or `null`; `file_error` — why the file was not taken when it was last read again (`path`, `line`, `column`, `message`), or `null`; `adblock` — the `adblock` module's own summary, or `null`; `summary` — what every page shows: `total_live`, `shown` (connections in `connections`), `omitted`, `up` and `down` (bytes of every tracked connection so far, the closed ones included), `errors` (`ERROR` records in `events`); `groups` and `outbounds` as their own requests give them |
+| `GET /api/v1/status` | `api` (the API version, `1`), `version` (the build, as `ours version`), `revision`, `modules` — modules with their own requests, `can_rollback`, `can_save`, `saved`; `started_ms`; `admin` — `mode` (`users` or `token`) and the address `listen` in use; `confirm` — until when an apply [on trial](#applying-on-trial) waits (`until_ms`), or `null`; `file_error` — why the file was not taken when it was last read again (`path`, `line`, `column`, `message`), or `null`; `adblock` — the `adblock` module's own summary, or `null`; `summary` — what every page shows: `total_live`, `shown` (connections in `connections`), `omitted`, `up` and `down` (bytes of every tracked connection so far, the closed ones included), `errors` (`ERROR` records of the last hour); `groups` and `outbounds` as their own requests give them |
 | `GET /api/v1/config` | `revision`, `source` (YAML), `config` (what the modules decoded), `objects` (where each object is written), `graph` (components and dependencies) |
-| `GET /api/v1/connections` | `connections` — live ones and the last 256 closed, `total_live`, `omitted`; a connection's `user` is who signed in to the inbound, `state` is a code (`routing`, `dialing`, `active`, `closed`, `rejected`, `failed`, `error`), `reason` the cause (the refusal method, what rejected it, the error text), `started_ms` the start (Unix, ms) |
-| `GET /api/v1/groups` | Groups: members, the choice for TCP/UDP (`tcp`/`udp` the best, `chosen` all taken with `pick` above 1), probe delays |
-| `GET /api/v1/outbounds` | Outbounds and endpoints with a state of their own, `tag`, `kind`, `status`; a WireGuard endpoint gives `mode`, `interface`, `mtu` and `peers`: `public_key`, `endpoint`, `handshake_ms` (the last completed handshake, Unix ms, `null` before one), `tx` and `rx` (bytes of transport datagrams) |
+| `GET /api/v1/connections` | `connections` — live ones, the last 256 finished and besides them the last 256 that failed, `total_live`, `omitted`; a connection's `user` is who signed in to the inbound or the name of the WireGuard peer, `blame` who refused or failed it, `state` is a code (`routing`, `dialing`, `active`, `closed`, `rejected`, `failed`, `error`), `reason` the cause (the refusal method, what rejected it, the error text), `started_ms` the start (Unix, ms) |
+| `GET /api/v1/groups` | Groups: members, the choice for TCP/UDP (`tcp`/`udp` the best, `chosen` all taken with `pick` above 1), probe delays; `pending` — members being probed now, `probed_ms` — when the last probe ended, `gone` — the member chosen by hand that is no longer there |
+| `GET /api/v1/outbounds` | Outbounds and endpoints with a state of their own, `tag`, `kind`, `status`; a WireGuard endpoint gives `mode`, `interface`, `mtu` and `peers`: `public_key`, `endpoint`, `handshake_ms` (the last completed handshake, Unix ms, `null` before one), `tx` and `rx` (bytes of transport datagrams), `name` and `client` (`true` for a peer that comes to us) |
 | `GET /api/v1/traffic` | The [traffic history](#traffic-history): `range`, `by`, `bucket` (ms), `stored`, `names`, `series`, `today`, `month`; bytes are `[up, down]` |
 | `GET /api/v1/events` | The last 256 log records and up to 256 `WARN` and `ERROR` before them: `id` (grows), `time_ms` (Unix, ms), `level`, `message`; for `rejected by rule[N]` also `yaml`, the rule's place in `route.rules` |
 | `GET /api/v1/metrics` | Counters in the Prometheus text format (see below) |
 | `GET /api/v1/disk` | `file` — the text of the configuration file as it is now, `path`; one file up to 2 MiB |
-| `GET /api/v1/subscriptions` | The state of the subscriptions |
-| `GET /api/v1/clients` | Peers of WireGuard endpoints and users of inbounds with links |
+| `GET /api/v1/subscriptions` | The state of the subscriptions; `updating` — a download is running, `last` — how many servers the last one `added` and `removed` |
+| `GET /api/v1/clients` | Peers of WireGuard endpoints and users of inbounds with links: `enabled`, `online`, `seen_ms`, `up` and `down` since the process started, `connections` |
 
 Actions:
 
@@ -311,23 +311,33 @@ Actions:
 | `POST /api/v1/generate` | `{"for": "reality"}` — new keys, a `short_id` and a `uuid` for a REALITY inbound; nothing is changed or logged |
 | `POST /api/v1/edit`, `POST /api/v1/move` | Edit and move an object in the text of the draft |
 | `POST /api/v1/draft` | `{"revision", "source", "op", "path", "value"}` — one edit of the draft's text, or `{"revision", "source", "steps": [{"op", "path", …}]}` — up to 100, see [Edits of a draft](#edits-of-a-draft) |
-| `POST /api/v1/clients/add` | `{"tag", "name"}` — a new peer; the answer is `formats` (`wg`, `awg`, `qr`, `sing-box`, `xray`) with the private key, `unavailable`, `warnings`, `revision` |
-| `POST /api/v1/clients/remove` | `{"tag", "client"}` — remove a peer (by name or public key) |
-| `POST /api/v1/clients/export` | `{"tag", "name"}` — the peer's configurations without the private key; for an inbound `{"tag", "name"?, "host"?}` — `links` (link, QR) and `subscription`; an empty `tag` means all inbounds |
+| `POST /api/v1/clients/add` | `{"tag", "name", "host"?}` — a new peer or user. A peer is answered with `formats` (`wg`, `awg`, `qr`, `sing-box`, `xray`) and `private_key`, a user with `links` |
+| `POST /api/v1/clients/remove` | `{"tag", "client"}` — remove a client by name, a peer also by its public key |
+| `POST /api/v1/clients/enable` | `{"tag", "client", "enabled"}` — turn a client off, keeping its record, or on again |
+| `POST /api/v1/clients/rekey` | `{"tag", "client", "host"?}` — new keys; the answer is that of `add` |
+| `POST /api/v1/clients/dns` | `{"tag", "dns"}` — the resolvers written into the configurations of an endpoint's clients; empty or `null` for none |
+| `POST /api/v1/clients/export` | `{"tag", "name", "host"?, "private_key"?}` — a peer's configurations, without the private key unless it is given; for an inbound `{"tag", "name"?, "host"?}` — `links` (link, QR) and `subscription`; without `tag` all links of the client `name` |
 | `GET /api/v1/<module>/…`, `POST /api/v1/<module>/…` | Requests of a module; the list of modules with an API is `modules` in `/api/v1/status` |
+
+Answers of `clients/*` that change something also have `warnings`, `revision` and `saved` (the files
+hold what runs); `remove`, `enable` and `rekey` tell the `sessions` the client had there and how many
+connections were `closed` in all: a change of a peer rebuilds its endpoint and closes those of the
+others too.
 
 Requests of the `adblock` module (without `revision`):
 
 | Request | What it does |
 |---|---|
 | `GET /api/v1/adblock/status` | State: whether it is on, pause, lists (rules, memory, update, error, warnings), clients, settings |
+| `GET /api/v1/adblock/summary` | Whether the filter works: `enabled`, `active`, `no_dns`, `stopped`, `paused_until`, `loaded` of `total` lists |
 | `GET /api/v1/adblock/stats?period=86400` | Statistics for a period in seconds |
-| `GET /api/v1/adblock/log?limit=&search=&result=&client=` | The log, newest first; `result` is `blocked`, `allowed`, `rewritten`, `not_checked`, … |
+| `GET /api/v1/adblock/log?limit=&search=&result=&client=` | The log, newest first, up to 5000; `result` is `blocked`, `allowed`, `rewritten`, `not_checked`, …; `matched` — how many pass the filters, an entry's `reason` — why it was not checked |
 | `POST /api/v1/adblock/pause` | `{"minutes": 10}`; `0` lifts the pause |
 | `POST /api/v1/adblock/stop` | `{"stopped": true}` — do not filter until the process restarts; `false` — filter again |
-| `POST /api/v1/adblock/update` | Download or reread the lists now; `{"name": "oisd"}` for one |
-| `POST /api/v1/adblock/check` | `{"domain", "qtype"?, "client"?, "profile"?}` — what the rules would decide |
-| `POST /api/v1/adblock/clear_stats` | Clear the statistics and the log |
+| `POST /api/v1/adblock/update` | Download or reread the lists now; `{"name": "oisd"}` for one, `{"kind": "block"}` or `"allow"` for a kind; `started` — how many were set going |
+| `POST /api/v1/adblock/check` | `{"domain", "qtype"?, "client"?, "profile"?}` — what the rules would decide; `domain` may be a URL, `client` an address or a name |
+| `POST /api/v1/adblock/rule` | `{"text"}` — what is wrong with a line as a rule: `problem`, `what`, `comment`; nothing is changed |
+| `POST /api/v1/adblock/clear_stats` | Clear the statistics and the log, in memory and on disk |
 
 - Every `POST` except updating subscriptions, `clients/*`, `session`, `confirm`, `locate`,
   `generate`, `probe` with `wait_ms`, `close` with `ids` and module requests carries the string

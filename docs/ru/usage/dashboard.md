@@ -270,17 +270,17 @@ loopback; `Origin`, если есть, — `http://` с тем же `Host`. Ст
 
 | Запрос | Что отдаёт |
 |---|---|
-| `GET /api/v1/status` | `api` (версия API, `1`), `version` (сборка, как `ours version`), `revision`, `modules` — модули со своими запросами, `can_rollback`, `can_save`, `saved`; `started_ms`; `admin` — `mode` (`users` или `token`) и действующий адрес `listen`; `confirm` — до какого времени ждёт применение [на пробу](#применение-на-пробу) (`until_ms`), или `null`; `file_error` — почему файл не принят при последнем перечитывании (`path`, `line`, `column`, `message`), или `null`; `adblock` — сводка самого модуля `adblock`, или `null`; `summary` — то, что видно на всех страницах: `total_live`, `shown` (соединений в `connections`), `omitted`, `up` и `down` (байты всех учтённых соединений с запуска, закрытых тоже), `errors` (записей `ERROR` в `events`); `groups` и `outbounds` — как в их собственных запросах |
+| `GET /api/v1/status` | `api` (версия API, `1`), `version` (сборка, как `ours version`), `revision`, `modules` — модули со своими запросами, `can_rollback`, `can_save`, `saved`; `started_ms`; `admin` — `mode` (`users` или `token`) и действующий адрес `listen`; `confirm` — до какого времени ждёт применение [на пробу](#применение-на-пробу) (`until_ms`), или `null`; `file_error` — почему файл не принят при последнем перечитывании (`path`, `line`, `column`, `message`), или `null`; `adblock` — сводка самого модуля `adblock`, или `null`; `summary` — то, что видно на всех страницах: `total_live`, `shown` (соединений в `connections`), `omitted`, `up` и `down` (байты всех учтённых соединений с запуска, закрытых тоже), `errors` (записей `ERROR` за последний час); `groups` и `outbounds` — как в их собственных запросах |
 | `GET /api/v1/config` | `revision`, `source` (YAML), `config` (что декодировали модули), `objects` (где записан каждый объект), `graph` (компоненты и зависимости) |
-| `GET /api/v1/connections` | `connections` — живые и последние 256 закрытых, `total_live`, `omitted`; у соединения `user` — кто вошёл на входе, `state` — код (`routing`, `dialing`, `active`, `closed`, `rejected`, `failed`, `error`), `reason` — причина (метод отказа, что отклонило, текст ошибки), `started_ms` — начало (Unix, мс) |
-| `GET /api/v1/groups` | Группы: члены, выбор для TCP/UDP (`tcp`/`udp` — лучший, `chosen` — все взятые при `pick` больше 1), задержки проб |
-| `GET /api/v1/outbounds` | Выходы и эндпоинты со своим состоянием: `tag`, `kind`, `status`; эндпоинт WireGuard отдаёт `mode`, `interface`, `mtu` и `peers`: `public_key`, `endpoint`, `handshake_ms` (последнее завершённое рукопожатие, Unix, мс; `null`, пока его не было), `tx` и `rx` (байты транспортных датаграмм) |
+| `GET /api/v1/connections` | `connections` — живые, последние 256 завершённых и отдельно последние 256 неудачных, `total_live`, `omitted`; у соединения `user` — кто вошёл на входе или имя пира WireGuard, `blame` — кто отказал, `state` — код (`routing`, `dialing`, `active`, `closed`, `rejected`, `failed`, `error`), `reason` — причина (метод отказа, что отклонило, текст ошибки), `started_ms` — начало (Unix, мс) |
+| `GET /api/v1/groups` | Группы: члены, выбор для TCP/UDP (`tcp`/`udp` — лучший, `chosen` — все взятые при `pick` больше 1), задержки проб; `pending` — кто проверяется сейчас, `probed_ms` — конец последней проверки, `gone` — выбранный вручную член, которого больше нет |
+| `GET /api/v1/outbounds` | Выходы и эндпоинты со своим состоянием: `tag`, `kind`, `status`; эндпоинт WireGuard отдаёт `mode`, `interface`, `mtu` и `peers`: `public_key`, `endpoint`, `handshake_ms` (последнее завершённое рукопожатие, Unix, мс; `null`, пока его не было), `tx` и `rx` (байты транспортных датаграмм), `name` и `client` (`true` — пир приходит к нам) |
 | `GET /api/v1/traffic` | [История трафика](#история-трафика): `range`, `by`, `bucket` (мс), `stored`, `names`, `series`, `today`, `month`; байты — `[up, down]` |
 | `GET /api/v1/events` | Последние 256 записей журнала и до 256 `WARN` и `ERROR` перед ними: `id` (растёт), `time_ms` (Unix, мс), `level`, `message`; у `rejected by rule[N]` ещё `yaml` — место правила в `route.rules` |
 | `GET /api/v1/metrics` | Счётчики в текстовом формате Prometheus (см. ниже) |
 | `GET /api/v1/disk` | `file` — текст файла конфигурации, каков он сейчас, `path`; один файл до 2 МиБ |
-| `GET /api/v1/subscriptions` | Состояние подписок |
-| `GET /api/v1/clients` | Пиры endpoint'ов WireGuard и пользователи inbound'ов со ссылками |
+| `GET /api/v1/subscriptions` | Состояние подписок; `updating` — идёт загрузка, `last` — сколько серверов последняя добавила (`added`) и убрала (`removed`) |
+| `GET /api/v1/clients` | Пиры endpoint'ов WireGuard и пользователи inbound'ов со ссылками: `enabled`, `online`, `seen_ms`, `up` и `down` с запуска процесса, `connections` |
 
 Действия:
 
@@ -303,23 +303,33 @@ loopback; `Origin`, если есть, — `http://` с тем же `Host`. Ст
 | `POST /api/v1/generate` | `{"for": "reality"}` — новые ключи, `short_id` и `uuid` для входа REALITY; ничего не меняет и не пишет в журнал |
 | `POST /api/v1/edit`, `POST /api/v1/move` | Правка и перенос объекта в тексте черновика |
 | `POST /api/v1/draft` | `{"revision", "source", "op", "path", "value"}` — одна правка текста черновика, или `{"revision", "source", "steps": [{"op", "path", …}]}` — до 100, см. [Правки черновика](#правки-черновика) |
-| `POST /api/v1/clients/add` | `{"tag", "name"}` — новый пир; ответ — `formats` (`wg`, `awg`, `qr`, `sing-box`, `xray`) с приватным ключом, `unavailable`, `warnings`, `revision` |
-| `POST /api/v1/clients/remove` | `{"tag", "client"}` — убрать пира (имя или публичный ключ) |
-| `POST /api/v1/clients/export` | `{"tag", "name"}` — конфигурации пира без приватного ключа; для inbound'а `{"tag", "name"?, "host"?}` — `links` (ссылка, QR) и `subscription`; пустой `tag` — все inbound'ы |
+| `POST /api/v1/clients/add` | `{"tag", "name", "host"?}` — новый пир или пользователь. В ответе для пира — `formats` (`wg`, `awg`, `qr`, `sing-box`, `xray`) и `private_key`, для пользователя — `links` |
+| `POST /api/v1/clients/remove` | `{"tag", "client"}` — убрать клиента по имени, пира — и по публичному ключу |
+| `POST /api/v1/clients/enable` | `{"tag", "client", "enabled"}` — отключить клиента, оставив запись, или включить снова |
+| `POST /api/v1/clients/rekey` | `{"tag", "client", "host"?}` — новые ключи; ответ как у `add` |
+| `POST /api/v1/clients/dns` | `{"tag", "dns"}` — DNS-серверы, которые пишутся в конфигурации клиентов endpoint'а; пусто или `null` — никаких |
+| `POST /api/v1/clients/export` | `{"tag", "name", "host"?, "private_key"?}` — конфигурации пира, без приватного ключа, если он не передан; для inbound'а `{"tag", "name"?, "host"?}` — `links` (ссылка, QR) и `subscription`; без `tag` — все ссылки клиента `name` |
 | `GET /api/v1/<модуль>/…`, `POST /api/v1/<модуль>/…` | Запросы модуля; список модулей с API — `modules` в `/api/v1/status` |
+
+Ответы `clients/*`, которые что-то меняют, несут ещё `warnings`, `revision` и `saved` (в файлах то
+же, что работает); `remove`, `enable` и `rekey` говорят, сколько соединений у клиента там было
+(`sessions`) и сколько закрыто всего (`closed`): правка пира пересобирает endpoint и закрывает
+соединения и остальных.
 
 Запросы модуля `adblock` (без `revision`):
 
 | Запрос | Что делает |
 |---|---|
 | `GET /api/v1/adblock/status` | Состояние: включён ли, пауза, списки (правил, память, обновление, ошибка, предупреждения), клиенты, настройки |
+| `GET /api/v1/adblock/summary` | Работает ли фильтр: `enabled`, `active`, `no_dns`, `stopped`, `paused_until`, загружено `loaded` списков из `total` |
 | `GET /api/v1/adblock/stats?period=86400` | Статистика за период в секундах |
-| `GET /api/v1/adblock/log?limit=&search=&result=&client=` | Журнал, новые сначала; `result` — `blocked`, `allowed`, `rewritten`, `not_checked`, … |
+| `GET /api/v1/adblock/log?limit=&search=&result=&client=` | Журнал, новые сначала, до 5000; `result` — `blocked`, `allowed`, `rewritten`, `not_checked`, …; `matched` — сколько всего подходит под фильтр, `reason` записи — почему запрос не проверяли |
 | `POST /api/v1/adblock/pause` | `{"minutes": 10}`; `0` — снять паузу |
 | `POST /api/v1/adblock/stop` | `{"stopped": true}` — не фильтровать до перезапуска процесса; `false` — снова |
-| `POST /api/v1/adblock/update` | Скачать или перечитать списки сейчас; `{"name": "oisd"}` — один |
-| `POST /api/v1/adblock/check` | `{"domain", "qtype"?, "client"?, "profile"?}` — что решат правила |
-| `POST /api/v1/adblock/clear_stats` | Очистить статистику и журнал |
+| `POST /api/v1/adblock/update` | Скачать или перечитать списки сейчас; `{"name": "oisd"}` — один, `{"kind": "block"}` или `"allow"` — одного вида; `started` — сколько запущено |
+| `POST /api/v1/adblock/check` | `{"domain", "qtype"?, "client"?, "profile"?}` — что решат правила; `domain` может быть URL, `client` — адрес или имя |
+| `POST /api/v1/adblock/rule` | `{"text"}` — что не так со строкой как с правилом: `problem`, `what`, `comment`; ничего не меняет |
+| `POST /api/v1/adblock/clear_stats` | Очистить статистику и журнал в памяти и на диске |
 
 - Все `POST`, кроме обновления подписок, `clients/*`, `session`, `confirm`, `locate`, `generate`,
   `probe` с `wait_ms`, `close` с `ids` и запросов модулей, несут строковую `revision` из `/api/v1/status` или `/api/v1/config`. Если конфигурация с тех пор сменилась,

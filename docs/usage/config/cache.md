@@ -33,7 +33,8 @@ What is always stored when the cache is enabled:
 `path` is a directory, not a sing-box database file: the sing-box cache (bbolt) is not read, and a
 file in place of the directory is a startup error. The directory is locked: two processes with the
 same `path` will not run at the same time. The cache is created at startup if it is missing;
-`check` does not open the directory.
+`check` does not open the directory; `explain`,
+`check --fetch` and `tools` read it next to a running process, without the lock, and write nothing.
 
 On a reload with an unchanged `cache` section the cache stays open.
 
