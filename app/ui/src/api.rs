@@ -491,22 +491,79 @@ impl State {
                 self.save(running)?;
                 Ok(obj([("saved", Value::Bool(true))]))
             }
-            "route" => {
-                let mut flags = HashMap::new();
-                for key in [
-                    "inbound",
-                    "destination",
-                    "network",
-                    "source",
-                    "protocol",
-                    "domain",
-                    "client",
-                ] {
-                    if let Ok(value) = string(&body, key)
-                        && !value.is_empty()
-                    {
-                        flags.insert(key.to_string(), value.to_string());
+            "dns" => {
+                let name = string(&body, "name")?.trim().trim_end_matches('.');
+                if name.is_empty() {
+                    return Err("name: expected a domain".into());
+                }
+                let mut flags = flags(&body, &["inbound", "source", "type"]);
+                flags.insert("dns".to_string(), name.to_lowercase());
+                if !flags.contains_key("inbound")
+                    && let Some(listener) = dns_listener(&running.source, host)
+                {
+                    flags.insert("inbound".to_string(), listener);
+                }
+                let explained = host.explain_dns(instance, &running.options, &flags)?;
+                let filter = match adblock(instance) {
+                    None => Value::Null,
+                    Some(_) if explained.skip_adblock => obj([
+                        ("result", text("not_checked")),
+                        ("rule", Value::Null),
+                        ("list", Value::Null),
+                        ("target", Value::Null),
+                        ("reason", text("skip_adblock")),
+                        ("who", Value::Null),
+                    ]),
+                    Some(adblock) => {
+                        let mut question = vec![
+                            Member::new("domain", text(&flags["dns"])),
+                            Member::new("qtype", text(&explained.query_type)),
+                        ];
+                        if let Some(source) = flags.get("source") {
+                            question.push(Member::new("client", text(source)));
+                        }
+                        adblock.post("check", &Value::Object(question))?
                     }
+                };
+                let rule = explained
+                    .rule
+                    .and_then(|index| explained.trace.iter().find(|step| step.index == index));
+                Ok(obj([
+                    ("name", text(&flags["dns"])),
+                    ("type", text(&explained.query_type)),
+                    (
+                        "rule",
+                        rule.map_or(Value::Null, |step| {
+                            obj([
+                                ("index", number(step.index as u64)),
+                                ("text", text(&step.rule)),
+                                ("action", text(&step.action)),
+                            ])
+                        }),
+                    ),
+                    ("trace", trace_json(&explained.trace)),
+                    ("upstream", explained.upstream.map_or(Value::Null, text)),
+                    ("adblock", filter),
+                ]))
+            }
+            "route" => {
+                let mut flags = flags(
+                    &body,
+                    &[
+                        "inbound",
+                        "destination",
+                        "network",
+                        "source",
+                        "protocol",
+                        "domain",
+                        "client",
+                        "user",
+                    ],
+                );
+                if let Some(source) = flags.get_mut("source")
+                    && let Ok(ip) = source.parse::<std::net::IpAddr>()
+                {
+                    *source = std::net::SocketAddr::new(ip, 0).to_string();
                 }
                 let metadata = host.explain(&running.options, &flags)?;
                 let mut trace = vec![];
@@ -845,6 +902,14 @@ fn trace_json(trace: &[ours_api::route::Traced]) -> Value {
             }),
     )
 }
+/// The members of `body` named in `keys` that say something.
+fn flags(body: &Value, keys: &[&str]) -> HashMap<String, String> {
+    keys.iter()
+        .filter_map(|key| Some((key.to_string(), string(body, key).ok()?.to_string())))
+        .filter(|(_, value)| !value.is_empty())
+        .collect()
+}
+
 /// A path into the YAML: `route.rules[3]`, or a list of keys and item numbers, which a key with
 /// a dot takes.
 fn path(value: Option<&Value>) -> Result<Vec<ours_native_config::Segment>, String> {
@@ -910,6 +975,23 @@ fn step(source: &str, step: &Value) -> Result<String, String> {
         other => return Err(format!("unknown draft operation: {other}")),
     };
     edited.map_err(|e| e.message)
+}
+
+/// The inbound that stands for `dns.listen`.
+fn dns_listener(source: &str, host: &dyn Host) -> Option<String> {
+    let (_, origins) = ours_native_config::load_located(source, &host.modules().decoders()).ok()?;
+    origins.iter().find_map(|origin| {
+        let name = origin.id.strip_prefix("inbound[")?.strip_suffix(']')?;
+        (origin.path.first() == Some(&ours_native_config::Segment::key("dns")))
+            .then(|| name.to_string())
+    })
+}
+
+fn adblock(instance: &Instance) -> Option<Arc<dyn ours_api::admin::Endpoints>> {
+    instance
+        .service::<ours_api::admin::Admin>()?
+        .get("adblock")
+        .cloned()
 }
 
 /// Refuses a `source` that takes a variable of the environment the running configuration does

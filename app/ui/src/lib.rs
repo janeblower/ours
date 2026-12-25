@@ -62,6 +62,19 @@ pub struct Clients {
     pub reload: bool,
 }
 
+/// Where a DNS query would go: the rules it met, what decided, and the upstream, `None` for a
+/// query that is refused.
+pub struct Explained {
+    /// The type as its name.
+    pub query_type: String,
+    pub trace: Vec<ours_api::route::Traced>,
+    /// The index of the rule that decided; `None` for `dns.final`.
+    pub rule: Option<usize>,
+    pub upstream: Option<String>,
+    /// The rule or the upstream leaves the filter out.
+    pub skip_adblock: bool,
+}
+
 /// What the binary lends the API: the parts that depend on the protocols it was built with.
 pub trait Host {
     fn modules(&self) -> &Modules;
@@ -73,6 +86,13 @@ pub trait Host {
         options: &Config,
         flags: &HashMap<String, String>,
     ) -> Result<Metadata, String>;
+    /// Where the DNS query of `flags` would go by the rules of `instance`; nothing is asked.
+    fn explain_dns(
+        &self,
+        instance: &ours_kernel::Instance,
+        options: &Config,
+        flags: &HashMap<String, String>,
+    ) -> Result<Explained, String>;
     /// Recent log events, newest first, as (time, level, message).
     fn events(&self) -> Vec<(std::time::SystemTime, String, String)>;
     /// Loads a YAML configuration with the servers its subscriptions hold now.

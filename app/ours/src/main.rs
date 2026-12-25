@@ -1011,6 +1011,14 @@ impl ui::Host for Admin<'_> {
     ) -> Result<ours_api::Metadata, String> {
         explain::connection(options, flags)
     }
+    fn explain_dns(
+        &self,
+        instance: &Instance,
+        options: &Config,
+        flags: &std::collections::HashMap<String, String>,
+    ) -> Result<ui::Explained, String> {
+        explain::dns(instance, options, flags)
+    }
     fn events(&self) -> Vec<(std::time::SystemTime, String, String)> {
         log::events()
     }
