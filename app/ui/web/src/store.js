@@ -31,7 +31,7 @@ export const toastBox = box(null);
 export const auth = box(null);
 export const stale = box(false);
 export const selectedConn = box(null);
-// Where the panel went after `admin.listen` was changed from this page: `{ listen, token, trial }`.
+// Where the panel went after `admin.listen` was changed from this page: `{ listen, token, trial, since }`.
 export const elsewhere = box(null);
 
 // While paused, a page gets its list when it is first opened and keeps it after.
@@ -180,6 +180,8 @@ let spare = '', trialEnds = 0;
 async function knock() {
   if (spare && performance.now() > trialEnds + 15000) spare = '';
   if (!elsewhere.v && !(auth.v && spare)) return;
+  // The former address still answers for a moment after the change.
+  if (elsewhere.v && performance.now() - elsewhere.v.since < 3000) return;
   const c = spare || credentials;
   let r;
   try { r = await fetch('/api/v1/status', { headers: headers(c), credentials: 'omit', signal: AbortSignal.timeout(4000) }); } catch { return; }
@@ -374,7 +376,7 @@ export async function apply(options = {}) {
   previewed.set(null);
   if (admin?.to.listen && admin.from.listen !== admin.to.listen) {
     // The token of the run is the same at the new address; a session is not carried there.
-    elsewhere.set({ listen: admin.to.listen, token: admin.to.users.length || isUser(credentials) ? '' : credentials, trial: !!options.confirm });
+    elsewhere.set({ listen: admin.to.listen, token: admin.to.users.length || isUser(credentials) ? '' : credentials, trial: !!options.confirm, since: performance.now() });
     live.set({ kind: 'off', text: T('Панель на новом адресе') });
   }
   return result;
