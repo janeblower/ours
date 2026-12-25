@@ -142,13 +142,11 @@ pub(crate) fn live(
     let mut sources: HashMap<(Arc<str>, IpAddr), u64> = HashMap::new();
     crate::api::tracker(instance).for_each(|connection| {
         let metadata = &connection.metadata;
-        if connection.is_closing() {
-            return;
-        }
+        let open = u64::from(!connection.is_closing());
         let inbound = Arc::clone(&metadata.inbound);
         let Some(user) = metadata.user() else {
             let source = metadata.source.ip().to_canonical();
-            *sources.entry((inbound, source)).or_default() += 1;
+            *sources.entry((inbound, source)).or_default() += open;
             return;
         };
         let [up, down, count] = users.entry((inbound, user.into())).or_default();
@@ -156,7 +154,7 @@ pub(crate) fn live(
             *up += counters.up.load(Ordering::Relaxed);
             *down += counters.down.load(Ordering::Relaxed);
         }
-        *count += 1;
+        *count += open;
     });
     let mut roster = roster.clone();
     let Value::Array(entries) = &mut roster else {
