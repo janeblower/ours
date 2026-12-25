@@ -228,7 +228,7 @@ function Tunnels() {
             <For each={rows()} keyed={x => x.key}>{x => (
               <tr data-tunnel={x().o.tag} data-tunnel-row={x().o.tag} tabindex="-1" class={{ 'row-bad': state(x())[0] === 'bad' }}>
                 <td><b><Conns name={x().o.tag} class="ell" /></b><span class="sub">{`${x().o.status.mode} · ${x().o.status.interface} · MTU\u00a0${x().o.status.mtu}`}</span></td>
-                <td><Show when={x().p.name} fallback={<span class="mono">{x().p.endpoint || x().p.public_key.slice(0, 8) + '…'}</span>}><Conns kind="client" name={x().p.name} class="ell" /></Show><span class="sub mono" title={x().p.public_key}>{x().p.name && x().p.endpoint || x().p.public_key.slice(0, 8) + '…'}</span></td>
+                <td><Show when={x().p.name} fallback={<span class="mono" title={x().p.public_key}>{x().p.endpoint || x().p.public_key.slice(0, 8) + '…'}</span>}><Conns kind="client" name={x().p.name} class="ell" /></Show><Show when={x().p.name || x().p.endpoint}><span class="sub mono" title={x().p.public_key}>{x().p.name && x().p.endpoint || x().p.public_key.slice(0, 8) + '…'}</span></Show></td>
                 <td><span class={'tag ' + state(x())[0]}>{state(x())[1]}</span></td>
                 <td>{x().p.handshake_ms == null ? '—' : T`${duration(age(x().p))} назад`}</td>
                 <td class="r" data-dir="↓">{speed(down(x())[1])}<span class="sub">{bytes(down(x())[0])}</span></td>
@@ -328,6 +328,12 @@ function ConnectionCheck(props) {
 }
 
 const SKIPPED = { paused: T('на паузе, не проверяет'), stopped: T('остановлен, не проверяет'), off: T('выключен в конфиге'), skip_adblock: T('не проверяет: у правила или DNS-сервера стоит skip_adblock') };
+// The server tells what the filter would say even while it does not work.
+function verdict(a) {
+  if (!a || a.active !== false || a.reason === 'skip_adblock') return a;
+  const s = snap.get().adblock;
+  return { result: 'not_checked', reason: s && !s.enabled ? 'off' : s?.stopped ? 'stopped' : 'paused' };
+}
 function adblockText(a) {
   if (!a) return T('не настроен');
   const by = a.rule ? ` ${a.rule} (${a.list === 'rules' ? T('свои правила') : T`список ${a.list}`})` : '';
@@ -349,7 +355,7 @@ function DnsCheck(props) {
     const bad = { name: to ? '' : T('Не похоже на имя. Пример: example.org'), source: f.source && !isAddress(f.source) ? BAD_SOURCE : '' };
     setWrong(bad);
     if (bad.name || bad.source) { form.elements[bad.name ? 'name' : 'source'].focus(); setResult(null); return; }
-    run(e.submitter, async () => setResult({ ...await api('dns', { ...f, name: to.host }), source: f.source }));
+    run(e.submitter, async () => { const r = await api('dns', { ...f, name: to.host }); setResult({ ...r, adblock: verdict(r.adblock), source: f.source }); });
   };
   const refused = r => r.rule?.action === 'reject';
   const title = r => refused(r) ? T('отклонит правило DNS') : r.adblock?.result === 'blocked' ? T('заблокирован') : r.adblock?.result === 'rewritten' ? T`ответ ${r.adblock.target}` : T`спросит ${r.upstream}`;
