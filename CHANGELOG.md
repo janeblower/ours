@@ -90,6 +90,14 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - `--dashboard` with a wrong address is refused before anything starts, with an example.
 - Dashboard: long addresses and domains no longer push the tables of the Adblock pages out of
   their cards, and the blocks of the Adblock pages have space between them again.
+- WireGuard: a reload that changes one peer keeps the tunnels of the others up. In userspace mode
+  they were silent for up to 15 seconds, until each client made a new handshake.
+- A reload that failed kept the ports of the new inbounds it had opened: the corrected configuration
+  was refused with `address already in use` until a restart.
+- `connections` name a group without a usable member once in the `chain`, not twice.
+- Admin API: `preview` refuses a wrong `log`, `runtime` or `auto_nft` with its place, as `ours check`
+  does, not only `apply`. A request refused before its body is read gets the answer, not a reset
+  connection.
 
 ## [0.2.1] - 2026-12-23
 
