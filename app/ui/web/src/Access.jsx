@@ -115,8 +115,8 @@ function Result(props) {
           </>
         }>
           <Address />
-          <div><For each={r().links} keyed={l => l.tag + '/' + l.name}>{l => (
-            <details open={r().links.length === 1}><summary><b>{label(l())}</b><Show when={x.person}><span class="tag">{l().type}</span></Show><Show when={!l().enabled}><span class="tag warn">{T('отключён')}</span></Show> <Take of={l().tag} first={l().link === result.v.links[0].link} label={T('Копировать ссылку') + ' ' + label(l())} text={r => r.links.find(o => o.tag === l().tag && o.name === l().name).link} /></summary>
+          <div><For each={r().links} keyed={l => l.tag + '/' + l.name}>{(l, i) => (
+            <details open={r().links.length === 1}><summary><b>{label(l())}</b><Show when={x.person}><span class="tag">{l().type}</span></Show><Show when={!l().enabled}><span class="tag warn">{T('отключён')}</span></Show> <Take of={l().tag} first={l().link === result.v.links[0].link} label={T('Копировать ссылку') + ' ' + label(l())} text={r => r.links[i()].link} /></summary>
               <div class="qr" role="img" aria-label={T('QR-код со ссылкой') + ' ' + label(l())} innerHTML={l().qr} /><pre class="mono">{l().link}</pre></details>
           )}</For></div>
           <Show when={x.person && r().links.length > 1}>
