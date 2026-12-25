@@ -295,12 +295,17 @@ impl State {
             }
         }
     }
-    /// Whether the file `save` writes holds what runs, so reading it again changes nothing.
-    pub fn on_disk(&self, running: &Running) -> bool {
-        self.disk.as_ref().is_some_and(|(path, expected)| {
+    /// Whether the file `save` writes holds what runs, so reading it again changes nothing; an
+    /// error it had is mended then.
+    pub fn on_disk(&mut self, running: &Running) -> bool {
+        let same = self.disk.as_ref().is_some_and(|(path, expected)| {
             *expected == running.source.as_bytes()
                 && std::fs::read(path).is_ok_and(|bytes| bytes == *expected)
-        })
+        });
+        if same {
+            self.file_error = None;
+        }
+        same
     }
     fn revision(&self) -> String {
         format!("{}-{:08x}", self.revision, self.launch)
@@ -943,7 +948,10 @@ impl State {
         instance: &mut Instance,
         host: &dyn Host,
     ) -> Result<Value, String> {
-        let (path, source) = self.file(LARGEST_FILE)?;
+        let shown = self.disk.as_ref().ok_or(NOWHERE)?.0.display().to_string();
+        let (path, source) = self
+            .file(LARGEST_FILE)
+            .inspect_err(|error| self.reload_failed(&shown, error))?;
         // The file is the owner's own: unlike a draft it may take any variable.
         let applied = async {
             if let Some(hint) = ours_native_config::foreign_format(source.as_bytes()) {
@@ -964,7 +972,7 @@ impl State {
                 self.disk = Some((path, source.into_bytes()));
                 self.file_error = None;
             }
-            Err(error) => self.reload_failed(&path.display().to_string(), error),
+            Err(error) => self.reload_failed(&shown, error),
         }
         applied
     }

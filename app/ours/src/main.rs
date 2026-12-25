@@ -589,7 +589,7 @@ fn run_instance(args: &Args, options: &Config, loaded: &Loaded) -> Result<(), St
                         // Never resolves without `--watch`. A file the dashboard saved already runs:
                         // reading it again would only move the revision.
                         Some(()) = received(&mut changed) => {
-                            if dashboard.as_ref().is_some_and(|state| state.on_disk(&running)) {
+                            if dashboard.as_mut().is_some_and(|state| state.on_disk(&running)) {
                                 continue;
                             }
                             match stoppable(reload(args, &mut instance, &runtime, &logger, &capture, &mut running, &mut dashboard), &mut interrupt, &mut terminate).await {

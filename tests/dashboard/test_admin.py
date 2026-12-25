@@ -65,6 +65,8 @@ class Fixture(unittest.TestCase):
     flag = True
     # Whether the configuration is given as a directory, which nothing is written back to.
     directory = False
+    # Whether the file is read again as soon as it changes.
+    watch = False
 
     @classmethod
     def setUpClass(cls):
@@ -94,7 +96,7 @@ class Fixture(unittest.TestCase):
         cls.log = open(Path(cls.temp.name) / 'process.log', 'w+')
         # Under systemd (a CI runner is a service) ours keeps the token out of the journal.
         env = {key: value for key, value in os.environ.items() if key != 'JOURNAL_STREAM'}
-        cls.process = subprocess.Popen([BINARY, 'run', *(['-C', cls.temp.name] if cls.directory else ['-c', str(cls.path)]), *(['--dashboard', f'127.0.0.1:{cls.admin}'] if cls.flag else [])], stdout=cls.log, stderr=cls.log, env=env)
+        cls.process = subprocess.Popen([BINARY, 'run', *(['-C', cls.temp.name] if cls.directory else ['-c', str(cls.path)]), *(['--dashboard', f'127.0.0.1:{cls.admin}'] if cls.flag else []), *(['--watch'] if cls.watch else [])], stdout=cls.log, stderr=cls.log, env=env)
         for _ in range(100):
             cls.log.seek(0)
             printed = cls.log.read()
@@ -642,6 +644,31 @@ class FromDirectory(Fixture):
         self.assertEqual((error['path'], error['line']), (str(self.path), 1), error)
 
 
+class Watched(Fixture):
+    """A file read again by itself."""
+    watch = True
+
+    def test_an_error_goes_when_the_file_is_mended(self):
+        def wait(broken):
+            for _ in range(100):
+                state = self.call()[1]
+                if bool(state['file_error']) == broken: return state
+                time.sleep(.05)
+            self.fail(f'file_error is {state["file_error"]}')
+        def write(text):
+            # At once: a file read while it is empty is another configuration.
+            new = self.path.with_name('new'); new.write_text(text); new.rename(self.path)
+        written, revision = self.path.read_text(), self.call()[1]['revision']
+        write('log: ['); self.assertEqual(wait(True)['file_error']['line'], 1)
+        write(written); self.assertEqual(wait(False)['revision'], revision, 'what runs is read again')
+        # A file that is not there is an error of the file as well.
+        self.path.rename(self.path.with_name('away'))
+        try: status, r = self.post('reload')
+        finally: self.path.with_name('away').rename(self.path)
+        self.assertEqual(status, 400, r); self.assertTrue(r['error'].startswith(f'read {self.path}: '), r)
+        self.assertEqual(self.post('reload')[0], 200); self.assertIsNone(self.call()[1]['file_error'])
+
+
 class Trial(Fixture):
     """An apply that waits to be confirmed, on an address the configuration sets."""
     flag = False
@@ -701,6 +728,29 @@ class Trial(Fixture):
         status, r = self.at(self.admin, session, 'apply', {'revision': state['revision'], 'source': first}); self.assertEqual(status, 200, r)
         for _ in range(40):
             if self.call()[0] == 200: break
+            time.sleep(.05)
+        self.assertEqual(self.call()[0], 200)
+
+    def test_an_address_taken_meanwhile_keeps_the_dashboard_where_it_is(self):
+        moved, first = port(), self.state()['source']
+        at = lambda listen: first.replace(f'listen: 127.0.0.1:{self.admin}', f'listen: 127.0.0.1:{listen}')
+        self.assertEqual(self.post('apply', source=at(moved), confirm=10)[0], 200)
+        with socket.socket() as other:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            for _ in range(100):
+                try: other.bind(('127.0.0.1', self.admin)); break
+                except OSError: time.sleep(.05)
+            other.listen()
+            for _ in range(300):
+                state = self.at(moved, self.token)[1]
+                if state['confirm'] is None: break
+                time.sleep(.05)
+            self.assertEqual((state['confirm'], state['admin']), (None, {'mode': 'token', 'listen': f'127.0.0.1:{moved}'}))
+            self.assertEqual(self.at(moved, self.token, 'config')[1]['source'], first)
+            self.assertTrue([e for e in self.at(moved, self.token, 'events')[1] if e['level'] == 'ERROR' and f'stays on 127.0.0.1:{moved}' in e['message']])
+        status, r = self.at(moved, self.token, 'apply', {'revision': self.at(moved, self.token)[1]['revision'], 'source': first}); self.assertEqual(status, 200, r)
+        for _ in range(40):
+            if self.at(self.admin, self.token)[0] == 200: break
             time.sleep(.05)
         self.assertEqual(self.call()[0], 200)
 

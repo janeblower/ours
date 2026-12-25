@@ -43,7 +43,7 @@ impl State {
     pub fn refresh(&mut self) {
         match *self {}
     }
-    pub fn on_disk(&self, _: &Running) -> bool {
+    pub fn on_disk(&mut self, _: &Running) -> bool {
         match *self {}
     }
     pub async fn serve(
