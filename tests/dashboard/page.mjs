@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import assert from 'node:assert/strict';
+
 // The names the checks use for the page's state and actions, over the modules the page exposes
 // as `window.ours`. Installed before the page loads (Page.addScriptToEvaluateOnNewDocument);
 // every write and render call flushes, so the DOM is current when the next check reads it.
@@ -62,3 +65,69 @@ export const pageNames = `(() => {
     renderDetail: () => { s().snap.set(s().snap.v); flush(); },
   });
 })()`;
+
+const KEYS = { Enter: 13, Escape: 27, Tab: 9, ' ': 32 };
+
+/** Opens the page of DASHBOARD_URL_FILE in the running Chromium (CDP_URL) and gives what a
+ *  scenario drives it with. Nothing here sleeps for a fixed time: every step waits for what it
+ *  is to see. Never prints the URL/token. */
+export async function openPage(name, { width = 1280, height = 900, mobile = false, lang = 'ru' } = {}) {
+  const root = process.env.ARTIFACT_DIR || '/tmp/dashboard-browser-evidence';
+  await fs.mkdir(root, { recursive: true });
+  const url = (await fs.readFile(process.env.DASHBOARD_URL_FILE || '/tmp/dashboard-live-url', 'utf8')).trim();
+  const pages = await (await fetch(process.env.CDP_URL || 'http://127.0.0.1:18773/json')).json();
+  const ws = new WebSocket(pages.find(p => p.type === 'page').webSocketDebuggerUrl);
+  await new Promise(r => { ws.onopen = r; });
+  const pending = new Map(), errors = [], checks = [], failed = [];
+  let seq = 0;
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data), p = pending.get(m.id);
+    pending.delete(m.id);
+    if (p) m.error ? p.reject(Error(JSON.stringify(m.error))) : p.resolve(m.result);
+    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+  };
+  const send = (method, params = {}) => new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params })); });
+  const evaluate = async expression => {
+    const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, replMode: true });
+    if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+    return r.result.value;
+  };
+  // Waits for `true`; anything else is returned as it last was. After a failure nothing is waited for
+  // long, so that a broken page is told of before the time of the scenario is up.
+  const settle = async expression => {
+    let value;
+    for (const end = Date.now() + (failed.length ? 1e3 : 10e3); (value = await evaluate(expression)) !== true && Date.now() < end;) await new Promise(r => setTimeout(r, 50));
+    return value;
+  };
+  const told = '[$("notice"),$("toast"),$("ask")].map(e=>e?.textContent).filter(Boolean).join(" | ")';
+  const page = {
+    evaluate,
+    until: async expression => { if (await settle(`!!(${expression})`) !== true) throw Error(`Timeout: ${expression} · ${await evaluate(told)}`); },
+    check: async (what, expression) => { const value = await settle(expression); value === true ? checks.push(what) : failed.push(`${what}: ${JSON.stringify(value)}`); },
+    /** Presses what `selector` finds, once it can be pressed. */
+    click: async selector => {
+      const e = `document.querySelector(${JSON.stringify(selector)})`;
+      await page.until(`(e=>e&&!e.disabled&&e.getAttribute("aria-disabled")!=="true"&&e.checkVisibility())(${e})`);
+      await evaluate(`${e}.click();ours.flush()`);
+    },
+    press: async (key, modifiers = 0) => {
+      const text = key === 'Enter' ? '\r' : key === ' ' ? ' ' : undefined, of = { key, windowsVirtualKeyCode: KEYS[key], modifiers };
+      await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...of, ...(text ? { text } : {}) });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', ...of });
+    },
+    /** Whether the text of `selector` has all of `parts`. */
+    says: (selector, ...parts) => `(t=>${JSON.stringify(parts)}.every(p=>t.includes(p))||t)(document.querySelector(${JSON.stringify(selector)})?.textContent??"no ${selector.replace(/"/g, "'")}")`,
+    finish: () => {
+      ws.close();
+      assert.deepEqual(errors, [], 'uncaught browser exceptions');
+      assert.deepEqual(failed, [], 'failed checks');
+      console.log(`PASS ${name}: ${checks.length} browser checks`);
+    },
+  };
+  await send('Page.enable'); await send('Runtime.enable');
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `localStorage.setItem('dashboard-lang', '${lang}');` + pageNames });
+  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+  await send('Page.navigate', { url });
+  await page.until('typeof state!=="undefined"&&state&&!refreshing');
+  return page;
+}
