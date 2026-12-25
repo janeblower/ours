@@ -19,6 +19,11 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
+### Changed
+
+- A reload that makes the rules refuse a live connection (`to: block`) closes it under
+  `reroute_changed`; it used to stay. With `reload: keep` it still does.
+
 ### Fixed
 
 - `auth_user` matches the UDP flows of the users of a `shadowsocks` inbound.

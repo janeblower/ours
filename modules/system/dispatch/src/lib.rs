@@ -91,6 +91,8 @@ impl RoutingExt for Routing {
             }
         }
         let next = self.outbound(&decision, metadata);
+        // A flow its inbound sends to DNS never saw the rules.
+        let refused = matches!(decision, Decision::Reject(_)) && !metadata.hijack_dns;
         let rerouted = next.as_ref().is_some_and(|next| !same(outbound, next));
         Some(
             match self
@@ -99,6 +101,7 @@ impl RoutingExt for Routing {
             {
                 ReloadPolicy::Keep => Reloaded::Kept,
                 ReloadPolicy::Close => Reloaded::Closed,
+                ReloadPolicy::RerouteChanged if refused => Reloaded::Closed,
                 ReloadPolicy::RerouteChanged if rerouted => {
                     Reloaded::Moved(next.expect("rerouted to an outbound"))
                 }

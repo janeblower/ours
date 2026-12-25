@@ -72,6 +72,7 @@ outbound — тот же объект):
 
 - `keep` — остаётся, даже если outbound'а больше нет в конфигурации;
 - `close` — закрывается;
+- `reroute_changed` и правила теперь отказывают — закрывается;
 - `reroute_changed` и outbound другой — пакетный поток с живым `Redirect` переводится на новый
   outbound (`Moved` в `ours-relay`), поток TCP закрывается.
 

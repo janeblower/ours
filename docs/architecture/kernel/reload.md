@@ -72,6 +72,7 @@ outbound is the same object):
 
 - `keep` — stays, even if the outbound is no longer in the configuration;
 - `close` — is closed;
+- `reroute_changed` and the rules now refuse it — is closed;
 - `reroute_changed` and a different outbound — a packet stream with a live `Redirect` is moved to the new
   outbound (`Moved` in `ours-relay`), a TCP stream is closed.
 
