@@ -64,7 +64,8 @@ const HAVE = { status, stats, log, check: () => true };
 let loadedAt = 0, loading = 0;
 /** Loads what the open tab shows and nothing else; `fresh` — the user asked for it. */
 async function load(names = NEEDS[sub()], fresh = false) {
-  if (!snap.v?.modules?.includes('adblock')) return;
+  // The server lists the module only while the section is there.
+  if (!snap.v?.modules?.includes('adblock')) { if (snap.v) setStatus({ configured: false }); return; }
   loadedAt = performance.now();
   // Without the section there is only the status; the rest is asked for once it appears.
   const none = status()?.configured === false;
