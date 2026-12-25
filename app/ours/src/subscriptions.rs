@@ -223,8 +223,8 @@ pub fn check_fetch(
     subscriptions: &[Subscription],
     config: &ours_api::config::Config,
 ) -> Result<(), String> {
-    let instance = ours_kernel::Instance::new(config, crate::modules::get())?;
-    use ours_mod_subscriptions::config::Source;
+    let instance = crate::explain::built(config)?;
+    use ours_mod_subscriptions::config::{Source, printable};
     use ours_mod_subscriptions::runtime::{Reach, get, read};
     use std::sync::Arc;
     let reach = Reach {
@@ -262,17 +262,15 @@ pub fn check_fetch(
             Ok((servers, groups, format, skipped)) => {
                 println!("{name}: {} servers ({format})", servers.len());
                 for server in &servers {
-                    println!(
-                        "  {}",
-                        if server.name.is_empty() {
-                            "(unnamed)"
-                        } else {
-                            &server.name
-                        }
-                    );
+                    let name = printable(&server.name);
+                    println!("  {}", if name.is_empty() { "(unnamed)" } else { &name });
                 }
                 for group in &groups {
-                    println!("  group {}: {} members", group.name, group.members.len());
+                    println!(
+                        "  group {}: {} members",
+                        printable(&group.name),
+                        group.members.len()
+                    );
                 }
                 for (label, reason) in &skipped {
                     println!("  skipped {label}: {reason}");

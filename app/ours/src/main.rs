@@ -175,6 +175,15 @@ fn parse_args() -> Result<Args, String> {
                 .insert(long.trim_start_matches('-').to_string(), value.to_string());
         }
     }
+    if let Some(dashboard) = &parsed.dashboard
+        && !dashboard
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|address| address.ip().is_loopback())
+    {
+        return Err(format!(
+            "--dashboard: `{dashboard}` is not a loopback address and port; for example --dashboard 127.0.0.1:9090"
+        ));
+    }
     // The configuration, written the way most commands take a file.
     if ["run", "check", "explain", "format", "clean"].contains(&command.as_str()) {
         match parsed.positional.as_slice() {

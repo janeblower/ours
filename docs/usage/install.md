@@ -45,7 +45,9 @@ A symbolic link in place of the script or unit becomes a regular file, and what 
 as it is. A service that does not start is an error: on OpenWrt, when no
 process of it lasts 4 seconds within 12. A later failure is not noticed: see `logread -e ours`.
 If there is no configuration, the installer writes the one from [First run](#first-run), readable
-by root only, and checks it with `ours check`. Without `systemctl` (Alpine, Void) it asks for `--no-service`.
+by root only, and checks it with `ours check`. If the configuration has no
+[`admin`](config/admin.md) section, the last lines say how to turn the [dashboard](dashboard.md)
+on; that takes a restart, not a reload. Without `systemctl` (Alpine, Void) it asks for `--no-service`.
 
 | Flag | Meaning |
 |---|---|

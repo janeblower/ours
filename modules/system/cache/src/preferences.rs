@@ -25,7 +25,10 @@ impl Preferences {
                 && let (Some(tag), Some(value)) = (d.str(), d.str())
                 && d.is_empty()
             {
-                state.selected.insert(tag.into(), value.into());
+                state.selected.insert(
+                    ours_config::server_name(tag),
+                    ours_config::server_name(value),
+                );
             }
         }
         Arc::new(Self {

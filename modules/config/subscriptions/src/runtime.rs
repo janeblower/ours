@@ -18,9 +18,11 @@ use ours_tls_options::{OutboundTLSOptions, Tls};
 use tokio::sync::{Notify, mpsc};
 use tracing::{info, warn};
 
-use crate::config::{Hwid, Imported, Reads, Report, Servers, Source, Subscription, Subscriptions};
+use crate::config::{
+    Hwid, Imported, Reads, Report, Servers, Source, Subscription, Subscriptions, printable,
+};
 use crate::saved::{SavedSubscription, load_subscription, save_subscription};
-use crate::store::{Held, Status, Store, find};
+use crate::store::{Held, Store, find};
 
 /// Reads into `store` what the subscriptions of `sections` hold before anything is downloaded:
 /// a file, or what the cache file saved of a URL. Says whether anything was read, which a
@@ -118,17 +120,18 @@ fn initial(subscription: &Subscription, cache: Option<&CacheFileOptions>) -> Hel
             saved.content
         }
     };
-    if matches!(subscription.source, Source::File(_)) {
-        held.status.updated = Some(SystemTime::now());
-    }
     match parse(&content) {
         Ok((servers, groups, format, skipped)) => {
+            held.status.updated.get_or_insert_with(SystemTime::now);
             held.servers = servers;
             held.groups = groups;
             held.status.format = format;
             held.status.skipped = skipped;
         }
-        Err(error) => held.status.error = Some(error),
+        Err(error) => {
+            held.status.updated = None;
+            held.status.error = Some(error);
+        }
     }
     held
 }
@@ -149,7 +152,7 @@ pub fn parse(content: &[u8]) -> Result<Parsed, String> {
 
 /// The same, leaving out the servers of protocols `supported` does not have.
 pub fn read(content: &[u8], supported: &dyn Fn(&str) -> bool) -> Result<Parsed, String> {
-    let parsed = crate::parse(content, supported).map_err(|error| error.to_string())?;
+    let parsed = crate::parse(content, supported).map_err(|error| printable(&error.to_string()))?;
     let servers = parsed
         .servers
         .into_iter()
@@ -162,7 +165,7 @@ pub fn read(content: &[u8], supported: &dyn Fn(&str) -> bool) -> Result<Parsed, 
     let skipped = parsed
         .skipped
         .into_iter()
-        .map(|skipped| (skipped.label, skipped.reason))
+        .map(|skipped| (printable(&skipped.label), printable(&skipped.reason)))
         .collect();
     Ok((servers, parsed.groups, parsed.format.to_string(), skipped))
 }
@@ -177,7 +180,16 @@ pub struct Pending {
     groups: Vec<crate::Group>,
     format: String,
     skipped: Vec<(String, String)>,
+    updated: SystemTime,
+    tags: Tags,
     saved: Option<(CacheFileOptions, SavedSubscription)>,
+}
+
+/// What a conditional request names the content by; empty for a file.
+#[derive(Clone, Debug, Default)]
+struct Tags {
+    etag: String,
+    last_modified: String,
 }
 
 fn save(name: &str, saved: Option<(CacheFileOptions, SavedSubscription)>) {
@@ -188,16 +200,16 @@ fn save(name: &str, saved: Option<(CacheFileOptions, SavedSubscription)>) {
     }
 }
 
-/// Takes in content read or downloaded now, and with it what `update` sets. Says whether the
-/// servers changed: then they wait, with `saved`, for a reload to take them; content that fails
-/// to read leaves the servers as they were.
+/// Takes in content read or downloaded now. Says whether the servers changed: then they wait,
+/// with their date, `tags` and `saved`, for a reload to take them; content that fails to read
+/// leaves the servers as they were.
 fn take_in(
     store: &Store,
     subscription: &Subscription,
     content: &[u8],
     now: SystemTime,
+    tags: Tags,
     saved: Option<(CacheFileOptions, SavedSubscription)>,
-    update: impl FnOnce(&mut Status),
 ) -> Result<bool, String> {
     static GENERATION: ours_atomic64::AtomicU64 = ours_atomic64::AtomicU64::new(0);
     let parsed = parse(content);
@@ -207,11 +219,12 @@ fn take_in(
     };
     match parsed {
         Ok((servers, groups, format, skipped)) => {
-            update(&mut held.status);
-            held.status.updated = Some(now);
             held.status.error = None;
             if held.servers == servers && held.groups == groups {
                 held.pending = None;
+                held.status.unchanged(now);
+                held.status.etag = tags.etag;
+                held.status.last_modified = tags.last_modified;
                 held.status.format = format;
                 held.status.skipped = skipped;
                 drop(store);
@@ -224,6 +237,8 @@ fn take_in(
                 groups,
                 format,
                 skipped,
+                updated: now,
+                tags,
                 saved,
             });
             Ok(true)
@@ -261,6 +276,18 @@ impl Trial {
         let mut saves = Vec::new();
         {
             let mut store = self.store.lock();
+            if result.is_ok() {
+                let reports = std::mem::take(&mut *lock(&self.reports));
+                for (subscription, report) in reports {
+                    if let Some(held) = find(&mut store, &subscription) {
+                        if self.tried(held).is_some() {
+                            held.status.last = Some(changes(&held.status.servers, &report.servers));
+                        }
+                        held.status.servers = report.servers;
+                        held.status.dropped = report.dropped;
+                    }
+                }
+            }
             for (name, held) in store.iter_mut() {
                 for held in held {
                     if self.tried(held).is_none() {
@@ -275,18 +302,12 @@ impl Trial {
                             held.groups = pending.groups;
                             held.status.format = pending.format;
                             held.status.skipped = pending.skipped;
+                            held.status.updated = Some(pending.updated);
+                            held.status.etag = pending.tags.etag;
+                            held.status.last_modified = pending.tags.last_modified;
                             saves.push((name.clone(), pending.saved));
                         }
                         Err(error) => held.status.error = Some(error.to_string()),
-                    }
-                }
-            }
-            if result.is_ok() {
-                let reports = std::mem::take(&mut *lock(&self.reports));
-                for (subscription, report) in reports {
-                    if let Some(held) = find(&mut store, &subscription) {
-                        held.status.servers = report.servers;
-                        held.status.dropped = report.dropped;
                     }
                 }
             }
@@ -315,13 +336,29 @@ impl Servers for Trial {
     }
 
     fn report(&self, subscription: &Subscription, report: Report) {
-        lock(&self.reports).push((subscription.clone(), report));
+        // A load has several passes, and only the last says what the configuration has.
+        let mut reports = lock(&self.reports);
+        reports.retain(|(reported, _)| reported != subscription);
+        reports.push((subscription.clone(), report));
     }
 }
 
-fn record_error(store: &Store, subscription: &Subscription, error: &str) {
+/// How many of `after` are not in `before`, and the other way round.
+fn changes(before: &[String], after: &[String]) -> (usize, usize) {
+    let missing = |from: &[String], names: &[String]| {
+        let from: std::collections::HashSet<&String> = from.iter().collect();
+        names.iter().filter(|name| !from.contains(name)).count()
+    };
+    (missing(before, after), missing(after, before))
+}
+
+/// Marks an update of `subscription` as running, or as over with how it failed.
+fn updating(store: &Store, subscription: &Subscription, over: Option<Result<(), &str>>) {
     if let Some(held) = find(&mut store.lock(), subscription) {
-        held.status.error = Some(error.to_string());
+        held.status.updating = over.is_none();
+        if let Some(Err(error)) = over {
+            held.status.error = Some(error.to_string());
+        }
     }
 }
 
@@ -360,6 +397,13 @@ fn status(store: &Store) -> Value {
                 Some(Source::File(path)) => ("file", path.clone()),
                 None => ("", String::new()),
             };
+            let last = match status.last {
+                Some((added, removed)) => Value::Object(vec![
+                    Member::new("added", Value::Number((added as u64).into())),
+                    Member::new("removed", Value::Number((removed as u64).into())),
+                ]),
+                None => Value::Null,
+            };
             let mut members = vec![
                 Member::new("name", text(name)),
                 Member::new("source", text(kind)),
@@ -373,6 +417,12 @@ fn status(store: &Store) -> Value {
                 ),
                 Member::new("skipped", pairs(&status.skipped)),
                 Member::new("dropped", pairs(&status.dropped)),
+                // Until the configuration has the servers, what is listed is the ones before.
+                Member::new(
+                    "updating",
+                    Value::Bool(status.updating || held.pending.is_some()),
+                ),
+                Member::new("last", last),
             ];
             if let Some(updated) = status
                 .updated
@@ -619,9 +669,15 @@ impl Manager {
     /// Downloads one subscription, or all of them, now; files are read again.
     pub fn update(&self, name: Option<&str>) -> Result<Vec<String>, String> {
         let mut started = Vec::new();
-        for (subscription, wake, _) in self.tasks().values() {
+        for (subscription, wake, task) in self.tasks().values() {
             if name.is_none_or(|name| name == subscription.name) {
-                wake.notify_one();
+                let mut store = self.store.lock();
+                if !task.is_finished()
+                    && let Some(held) = find(&mut store, subscription)
+                    && !std::mem::replace(&mut held.status.updating, true)
+                {
+                    wake.notify_one();
+                }
                 started.push(subscription.name.clone());
             }
         }
@@ -709,7 +765,8 @@ async fn follow(
                         None => wake.notified().await,
                     }
                 }
-                match tokio::task::spawn_blocking({
+                updating(&store, &subscription, None);
+                let taken = tokio::task::spawn_blocking({
                     let path = path.clone();
                     move || read_limited(&path)
                 })
@@ -722,10 +779,13 @@ async fn follow(
                         &subscription,
                         &content,
                         reach.clock.now(),
+                        Tags::default(),
                         None,
-                        |_| {},
                     )
-                }) {
+                });
+                let over = taken.as_ref().map(drop).map_err(String::as_str);
+                updating(&store, &subscription, Some(over));
+                match taken {
                     Ok(true) => {
                         info!("subscription `{name}`: servers changed");
                         let _ = changed.try_send(());
@@ -736,7 +796,11 @@ async fn follow(
             }
         }
         Source::Remote(_) => loop {
-            let next = match download(&store, &subscription, &reach).await {
+            updating(&store, &subscription, None);
+            let taken = download(&store, &subscription, &reach).await;
+            let over = taken.as_ref().map(drop).map_err(String::as_str);
+            updating(&store, &subscription, Some(over));
+            let next = match taken {
                 Ok(true) => {
                     info!("subscription `{name}`: servers changed");
                     let _ = changed.try_send(());
@@ -745,7 +809,6 @@ async fn follow(
                 Ok(false) => subscription.update,
                 Err(error) => {
                     warn!("subscription `{name}`: {error}; the servers stay as they were");
-                    record_error(&store, &subscription, &error);
                     subscription.update.min(RETRY)
                 }
             };
@@ -861,7 +924,8 @@ async fn download(
     };
     let Some(content) = downloaded.content else {
         if let Some(held) = find(&mut store.lock(), subscription) {
-            held.status.updated = Some(now);
+            held.pending = None;
+            held.status.unchanged(now);
             held.status.error = None;
         }
         if let Some(cache) = &reach.cache
@@ -885,11 +949,14 @@ async fn download(
         };
         (cache, saved)
     });
-    let changed = take_in(store, subscription, &content, now, saved, |status| {
-        status.etag = downloaded.etag;
-        status.last_modified = downloaded.last_modified;
-        status.userinfo = downloaded.userinfo;
-    })?;
+    let tags = Tags {
+        etag: downloaded.etag,
+        last_modified: downloaded.last_modified,
+    };
+    let changed = take_in(store, subscription, &content, now, tags, saved)?;
+    if let Some(held) = find(&mut store.lock(), subscription) {
+        held.status.userinfo = downloaded.userinfo;
+    }
     Ok(changed)
 }
 
@@ -1017,17 +1084,33 @@ mod tests {
                 url: "https://panel.example/sub".to_string(),
             };
             let now = SystemTime::UNIX_EPOCH;
+            let tags = Tags {
+                etag: "next".to_string(),
+                ..Tags::default()
+            };
             take_in(
                 &manager.store,
                 &subscription,
                 next,
                 now,
+                tags,
                 Some((cache.clone(), saved)),
-                |_| {},
             )
         };
 
+        let status = || {
+            let mut store = manager.store.lock();
+            find(&mut store, &subscription).unwrap().status.clone()
+        };
+        find(&mut manager.store.lock(), &subscription)
+            .unwrap()
+            .active = true;
+        let listed = || ours_json::to_string_pretty(&manager.status());
+        let read = status().updated;
+        assert!(read.is_some_and(|read| read > SystemTime::UNIX_EPOCH));
+
         assert_eq!(take(), Ok(true));
+        assert!(listed().contains("\"updating\": true"), "{}", listed());
         assert_eq!(names(manager.reads()), ["one"], "taken in before a reload");
         let trial = manager.trial();
         assert_eq!(names(trial.reads()), ["one", "two"]);
@@ -1042,16 +1125,37 @@ mod tests {
             load_subscription(&cache, "sub").is_none(),
             "saved before a reload succeeded"
         );
-        let error = find(&mut manager.store.lock(), &subscription)
-            .and_then(|held| held.status.error.clone());
-        assert_eq!(error.as_deref(), Some("outbound `sub/two`: invalid"));
+        let refused = status();
+        assert_eq!(
+            refused.error.as_deref(),
+            Some("outbound `sub/two`: invalid")
+        );
+        assert_eq!(
+            (refused.updated, refused.etag.as_str(), refused.last),
+            (read, "", None),
+            "of the servers in use"
+        );
+        assert!(listed().contains("\"updating\": false"), "{}", listed());
 
         assert_eq!(take(), Ok(true));
         let trial = manager.trial();
+        for servers in [vec!["sub/one", "sub/bad"], vec!["sub/one", "sub/two"]] {
+            let report = Report {
+                servers: servers.into_iter().map(str::to_string).collect(),
+                ..Report::default()
+            };
+            trial.reads().0.report(&subscription, report);
+        }
         trial.settle(Ok(()));
         assert_eq!(names(manager.reads()), ["one", "two"]);
+        let taken = status();
+        assert_eq!(
+            (taken.updated, taken.etag.as_str(), taken.last),
+            (Some(SystemTime::UNIX_EPOCH), "next", Some((2, 0)))
+        );
         assert_eq!(load_subscription(&cache, "sub").unwrap().content, next);
         assert_eq!(take(), Ok(false), "the same servers again");
+        assert_eq!(status().last, Some((0, 0)));
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

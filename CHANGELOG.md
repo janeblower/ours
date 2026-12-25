@@ -32,6 +32,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   of in the log and in `groups`, and chosen again once it is back.
 - Metrics `ours_exit_connections_total`, `ours_exit_errors_total` and `ours_exit_bytes_total` count
   by the outbound that carried a connection, a group's member rather than the group.
+- `install.sh` ends with how to turn the dashboard on when the configuration has no `admin`.
+- Admin API: `subscriptions` tells whether an update runs (`updating`) and how many servers the last
+  one added and removed (`last`).
 
 ### Changed
 
@@ -41,6 +44,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
   upstream, once a minute for each; one a DNS rule refuses is an `INFO`. Both were `DEBUG`.
 - Admin API: failed connections and `WARN` and `ERROR` events outlive the 256 ordinary ones, a
   group without members is listed, and `errors` of `summary` counts the last hour.
+- The names of a subscription's servers lose the marks that reorder text, such as U+202E. References
+  and saved choices that still have them find their servers.
 
 ### Fixed
 
@@ -52,6 +57,12 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - `auth_user` matches the UDP flows of the users of a `shadowsocks` inbound.
 - `do: options` right before `to: block` with the same `match` is an error that says what to do.
 - Admin API: a UDP flow its client ended is `closed`, was `error`.
+- `ours explain`, `ours check --fetch` and `ours tools` run next to an `ours` that uses the same
+  `cache`: they read it without its lock and write nothing there.
+- A subscription whose new servers the configuration refuses keeps the date of the servers in use,
+  and its error stays until a download is taken in.
+- A subscription asked to update while it downloads is not downloaded twice.
+- `--dashboard` with a wrong address is refused before anything starts, with an example.
 - Dashboard: long addresses and domains no longer push the tables of the Adblock pages out of
   their cards, and the blocks of the Adblock pages have space between them again.
 

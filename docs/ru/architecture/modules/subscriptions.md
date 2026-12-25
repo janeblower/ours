@@ -50,7 +50,9 @@
 - `src/clash.rs`, `src/yaml.rs` — `proxies` Clash/mihomo; YAML с якорями и merge-ключами.
 - `src/common.rs`, `src/json.rs`, `src/collector.rs` — общее форматам, сборка outbound'ов,
   `Collector` (цепочка без базы не импортируется сломанной).
-- `src/config.rs` — секция и раскрытие серверов.
+- `src/config.rs` — секция и раскрытие серверов. Из имён убираются знаки, которые переставляют
+  текст (`ours_config::plain_name`); загрузчик убирает их и из ссылок на серверы, а `cache` — из
+  сохранённого выбора.
 - `src/store.rs` — одно хранилище на процесс: старт, reload, дашборд и `check` видят одни и те же
   серверы.
 - `src/runtime.rs` — `prime` (до загрузки — файл или кеш, без сети), `update`, `status` (Admin

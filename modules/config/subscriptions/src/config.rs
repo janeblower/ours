@@ -588,10 +588,15 @@ pub struct Candidate {
     pub outbound: Node,
 }
 
-/// `name` as part of a tag: no pattern characters, and no control characters a provider could
-/// forge log lines or drive a terminal with.
+/// A provider's text fit to print: nothing that reorders it, and no control characters to forge
+/// log lines or drive a terminal with.
+pub fn printable(text: &str) -> String {
+    config::plain_name(text).replace(char::is_control, "_")
+}
+
+/// `name` as part of a tag: printable, and no pattern characters.
 fn tag_part(name: &str) -> String {
-    name.replace(|c: char| PATTERN_CHARS.contains(&c) || c.is_control(), "_")
+    printable(name).replace(PATTERN_CHARS, "_")
 }
 
 /// The servers `imported` turn into under `settings`, and those dropped on the way.
@@ -606,7 +611,7 @@ pub fn candidates(
             name = pattern.replace_all(&name, to.as_str()).into_owned();
         }
         let name = name.trim().to_string();
-        let name = if name.is_empty() {
+        let name = if config::plain_name(&name).is_empty() {
             address(&server.outbound)
         } else {
             name
@@ -1078,6 +1083,7 @@ mod tests {
     #[test]
     fn a_name_cannot_carry_control_characters_into_a_tag() {
         assert_eq!(tag_part("evil\nFATAL \u{1b}[31m*"), "evil_FATAL __31m_");
+        assert_eq!(tag_part("\u{202e}gro.live\u{200f}"), "gro.live");
     }
 
     #[test]

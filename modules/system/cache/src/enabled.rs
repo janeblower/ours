@@ -74,7 +74,8 @@ pub struct CacheFile {
     options: CacheFileOptions,
     root: PathBuf,
     scope: PathBuf,
-    lock: Arc<Lock>,
+    /// None when the directory is only read.
+    lock: Option<Arc<Lock>>,
     rdrc_timeout: Option<Duration>,
     immediate: bool,
     journals: Arc<Mutex<Vec<Weak<Written>>>>,
@@ -88,8 +89,8 @@ pub struct CacheFile {
     discarded: AtomicBool,
 }
 
-/// Locks `root`, and says whether it had to be created.
-fn lock(root: &Path) -> Result<(Lock, bool), String> {
+/// Locks `root`, and says whether it had to be created; `read_only` does neither.
+fn lock(root: &Path, read_only: bool) -> Result<(Option<Arc<Lock>>, bool), String> {
     let mut created = false;
     match fs::metadata(root) {
         Ok(metadata) if !metadata.is_dir() => {
@@ -98,8 +99,12 @@ fn lock(root: &Path) -> Result<(Lock, bool), String> {
                 root.display()
             ));
         }
+        Ok(_) if read_only => return Ok((None, false)),
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if read_only {
+                return Ok((None, false));
+            }
             fs::create_dir_all(root)
                 .map_err(|error| format!("create cache directory {}: {error}", root.display()))?;
             created = true;
@@ -110,10 +115,10 @@ fn lock(root: &Path) -> Result<(Lock, bool), String> {
     let file = File::create(&path).map_err(|error| format!("open {}: {error}", path.display()))?;
     match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => Ok((
-            Lock {
+            Some(Arc::new(Lock {
                 root: root.to_path_buf(),
                 _file: file,
-            },
+            })),
             created,
         )),
         Err(rustix::io::Errno::WOULDBLOCK) => Err(format!(
@@ -132,12 +137,12 @@ impl CacheFile {
         previous: Option<&CacheFile>,
     ) -> Result<Arc<CacheFile>, String> {
         let (root, scope) = saved::directory(&options.path, &options.cache_id)?;
-        let (lock, created) = match previous.filter(|previous| previous.lock.root == root) {
-            Some(previous) => (Arc::clone(&previous.lock), false),
-            None => {
-                let (lock, created) = lock(&root)?;
-                (Arc::new(lock), created)
-            }
+        let held = previous
+            .and_then(|previous| previous.lock.as_ref())
+            .filter(|lock| lock.root == root);
+        let (lock, created) = match held {
+            Some(held) => (Some(Arc::clone(held)), false),
+            None => lock(&root, options.read_only)?,
         };
         if options.store_rdrc {
             warn!("{STORE_RDRC}");
@@ -236,6 +241,9 @@ impl CacheFile {
         records: &[Vec<u8>],
         owner: Weak<dyn Snapshot>,
     ) -> Option<Arc<Written>> {
+        if self.options.read_only {
+            return None;
+        }
         let created = path
             .parent()
             .map_or(Ok(()), fs::create_dir_all)
@@ -320,6 +328,9 @@ impl Cache for CacheFile {
     }
 
     fn save_rule_set(&self, tag: &str, saved: &SavedRuleSet) -> Result<(), String> {
+        if self.options.read_only {
+            return Ok(());
+        }
         let fields = Encoder::new()
             .time(saved.updated)
             .str(&saved.etag)
@@ -387,6 +398,52 @@ pub(crate) mod tests {
         assert!(
             CacheFile::open(&options(&root), None).is_err(),
             "still held by the reloaded one"
+        );
+    }
+
+    #[test]
+    fn a_reader_beside_the_owner_leaves_the_directory_as_it_is() {
+        let root = directory("reader");
+        let path = root.join("cache");
+        let read_only = CacheFileOptions {
+            read_only: true,
+            ..options(&path)
+        };
+        let saved = SavedRuleSet {
+            content: b"rules".to_vec(),
+            updated: UNIX_EPOCH,
+            etag: String::new(),
+            url: String::new(),
+        };
+        let reader = CacheFile::open(&read_only, None).unwrap();
+        assert_eq!(reader.load_rule_set("a"), None);
+        reader.save_rule_set("a", &saved).unwrap();
+        drop(reader);
+        assert!(!path.exists(), "the directory was created");
+
+        let owner = CacheFile::open(&options(&path), None).unwrap();
+        owner.save_rule_set("a", &saved).unwrap();
+        owner.store_selected("group", "one");
+        owner.flush();
+        let preferences = fs::read(path.join("default/preferences")).unwrap();
+        let reader = CacheFile::open(&read_only, None).unwrap();
+        assert_eq!(reader.load_rule_set("a"), Some(saved.clone()));
+        assert_eq!(reader.load_selected("group").as_deref(), Some("one"));
+        reader.save_rule_set("b", &saved).unwrap();
+        reader.store_selected("group", "two");
+        let nobody: Arc<dyn Snapshot> = Arc::new(Nothing);
+        assert!(
+            reader
+                .journal(Store::Dns, &[], Arc::downgrade(&nobody))
+                .is_none()
+        );
+        reader.discard();
+        drop(reader);
+        assert_eq!(owner.load_rule_set("b"), None);
+        assert!(owner.load(Store::Dns).is_empty());
+        assert_eq!(
+            fs::read(path.join("default/preferences")).unwrap(),
+            preferences
         );
     }
 

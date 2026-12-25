@@ -53,12 +53,54 @@ pub struct Loaded {
 pub fn load_with(source: &str, decoders: &Decoders) -> Result<Loaded> {
     let mut document = yaml::parse(source)?;
     environment(&mut document)?;
+    server_references(&mut document);
     // An empty file is more likely a wrong path or a template that wrote nothing than a
     // configuration missing its `route`.
     if matches!(document.value, ours_json::Value::Null) {
         return Err(Error::new("the configuration is empty"));
     }
     entity::lower(document, decoders).map_err(|error| native_names(error, source, decoders))
+}
+
+/// Names the servers of the document's subscriptions as they are named now: one may have been
+/// written with marks that names no longer keep.
+fn server_references(document: &mut ours_json::Node) {
+    fn rename(node: &mut ours_json::Node, subscriptions: &[String]) {
+        match &mut node.value {
+            ours_json::Value::String(text) => {
+                if let Some((subscription, _)) = text.split_once(tree::SUBSCRIPTION_SEPARATOR)
+                    && subscriptions.iter().any(|known| known == subscription)
+                {
+                    *text = ours_config::server_name(text);
+                }
+            }
+            ours_json::Value::Object(members) => members
+                .iter_mut()
+                .for_each(|member| rename(&mut member.value, subscriptions)),
+            ours_json::Value::Array(items) => {
+                items
+                    .iter_mut()
+                    .for_each(|item| rename(item, subscriptions));
+            }
+            _ => {}
+        }
+    }
+    let ours_json::Value::Object(sections) = &document.value else {
+        return;
+    };
+    let subscriptions: Vec<String> = sections
+        .iter()
+        .filter(|section| section.key == "subscriptions")
+        .filter_map(|section| match &section.value.value {
+            ours_json::Value::Object(members) => Some(members),
+            _ => None,
+        })
+        .flatten()
+        .map(|subscription| subscription.key.clone())
+        .collect();
+    if !subscriptions.is_empty() {
+        rename(document, &subscriptions);
+    }
 }
 
 /// Puts the variable in place of a value written as `${NAME}`, so that secrets can stay out of the

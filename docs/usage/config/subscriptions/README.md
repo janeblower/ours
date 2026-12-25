@@ -102,7 +102,9 @@ subscriptions:
 - Regular expressions have no backreferences and no lookaround. An error in an expression is a load
   error.
 - An empty name is replaced with the server's `host:port`, a repeat with `name-1`, `name-2`; the
-  characters `* ? [ ] { }` with `_`.
+  characters `* ? [ ] { }` and control characters with `_`. Marks that reorder text (U+061C,
+  U+200E, U+200F, U+202A–U+202E, U+2066–U+2069) are removed after the filters; a reference that
+  still has them finds the server.
 
 ### Changing servers: `patch`
 
@@ -172,6 +174,7 @@ fields that replace the way of choosing set by the provider.
   [`reload`](../reload.md) policy. A failed download keeps the previous servers; the retry is after
   `min(update, 5m)`. If the configuration still fails to build with the new servers, the
   previous ones stay in use and in the cache, and the reason is in the subscription's status.
+  The date there is that of the servers in use.
 - Repeated downloads are conditional (ETag, Last-Modified). The cache keeps the content, the URL and
   `subscription-userinfo`; when the URL changes the cache is not used.
 - A server that fails the check as an outbound (after `patch`) or that the configuration does not

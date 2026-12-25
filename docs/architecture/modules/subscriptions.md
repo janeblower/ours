@@ -50,7 +50,9 @@ subscriptions), `base64`, `sha2`.
 - `src/clash.rs`, `src/yaml.rs` — Clash/mihomo `proxies`; YAML with anchors and merge keys.
 - `src/common.rs`, `src/json.rs`, `src/collector.rs` — what the formats share, building outbounds,
   the `Collector` (a chain without its base is not imported broken).
-- `src/config.rs` — the section and expanding the servers.
+- `src/config.rs` — the section and expanding the servers. Names lose the marks that reorder text
+  (`ours_config::plain_name`); the loader takes them out of references to servers too, and `cache`
+  out of saved choices.
 - `src/store.rs` — one store per process: the start, reload, the dashboard and `check` see the same
   servers.
 - `src/runtime.rs` — `prime` (before loading — a file or the cache, without the network), `update`, `status` (the Admin
