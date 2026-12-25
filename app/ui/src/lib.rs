@@ -116,7 +116,7 @@ pub trait Host {
     ) -> Result<Explained, String>;
     /// The address the API is served on.
     fn listening(&self) -> String;
-    /// The address it would be served on with `options`.
+    /// The address it would be served on with `options`; empty when a restart would turn it off.
     fn listen(&self, options: &Config) -> String;
     /// Recent log events, newest first: warnings and errors stay longer than the rest.
     fn events(&self) -> Vec<Event>;

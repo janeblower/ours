@@ -740,6 +740,12 @@ class Trial(Fixture):
             time.sleep(.05)
         self.assertEqual(self.call()[0], 200)
 
+    def test_a_dashboard_a_restart_would_turn_off_is_told(self):
+        here = f'127.0.0.1:{self.admin}'
+        for source in (config(self.proxy), config(self.proxy) + '\nadmin: {}\n'):
+            status, r = self.post('preview', source=source); self.assertEqual(status, 200, r)
+            self.assertEqual(r['admin'], {'from': {'listen': here, 'users': []}, 'to': {'listen': '', 'users': []}})
+
     def test_an_address_taken_meanwhile_keeps_the_dashboard_where_it_is(self):
         moved, first = port(), self.state()['source']
         at = lambda listen: first.replace(f'listen: 127.0.0.1:{self.admin}', f'listen: 127.0.0.1:{listen}')

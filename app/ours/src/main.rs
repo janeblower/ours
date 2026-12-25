@@ -1073,8 +1073,7 @@ impl ui::Host for Admin<'_> {
         self.listening.unwrap_or_default().to_string()
     }
     fn listen(&self, options: &Config) -> String {
-        // Turned off in the configuration, the API stays where it is until a restart.
-        admin_listen(self.args, options).unwrap_or_else(|| self.listening())
+        admin_listen(self.args, options).unwrap_or_default()
     }
     fn events(&self) -> Vec<ui::Event> {
         log::events()
