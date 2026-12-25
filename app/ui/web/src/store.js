@@ -101,13 +101,13 @@ async function tryLink(token) {
 const signInText = () => auth.v?.kind === 'users' ? T('Нужен вход') : T('Нужен токен');
 addEventListener('hashchange', () => { const token = linkToken(location.hash); if (token) tryLink(token); });
 
-/** Forgets who signed in and the draft: the page asks again. */
+/** Forgets who signed in, the draft and all that the tab kept: the page asks again. */
 export function logout() {
   if (isUser(credentials)) api('session/close', {}).catch(() => {});
   remember('');
   auth.set({ kind: snap.v?.admin?.mode || 'token', text: '' });
   live.set({ kind: 'off', text: signInText() });
-  forgetDraft();
+  forgetDraft(); tab.clear();
   snap.set(null); previewed.set(null); previewView.set(null); previewModel.set(null); notice.set(null); draft.set(''); undoLog.set([]);
   flush();
 }

@@ -93,7 +93,7 @@ const BASE = 'ours-draft-base';
 // `own` — it was moved to a version the user went back to: that is nobody else's change.
 let base = null, fromTab = false, returned = null;
 try { base = JSON.parse(kept.get(BASE)); fromTab = !!base; } catch {}
-addEventListener('pagehide', () => { if (base && draft.v !== snap.v?.source) kept.set(BASE, JSON.stringify(base)); else kept.del(BASE); });
+addEventListener('pagehide', () => { if (base && snap.v && draft.v !== snap.v.source) kept.set(BASE, JSON.stringify(base)); else kept.del(BASE); });
 const rebase = s => { base = { revision: s.revision, text: s.source, own: true }; };
 function keepBase(s) {
   // The first snapshot comes before the draft of the last visit is back.
@@ -106,7 +106,7 @@ function keepBase(s) {
 // A version applied on trial comes back to the draft when the one before it, `settled`, returns.
 const SETTLED = 'ours-settled';
 let trial = null, settled = kept.get(SETTLED);
-addEventListener('pagehide', () => { if (trial && settled !== null) kept.set(SETTLED, settled); else kept.del(SETTLED); });
+addEventListener('pagehide', () => { if (trial && snap.v && settled !== null) kept.set(SETTLED, settled); else kept.del(SETTLED); });
 function followTrial(s) {
   if (s.confirm) { trial = { text: s.source, revision: s.revision }; return; }
   const was = trial, before = settled;
