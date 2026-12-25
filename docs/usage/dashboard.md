@@ -124,8 +124,8 @@ flag is a startup error.
 
 ## Dashboard sections
 
-The dashboard polls for the process snapshot every two seconds while the tab is visible. Pause stops polling until you choose Resume. The
-theme button cycles through the system, light and dark themes.
+The dashboard polls for the process snapshot every two seconds while the tab is visible. Pause stops
+polling until you choose Resume. The theme button cycles through the system, light and dark themes.
 
 If the process becomes unreachable, the dashboard marks the last snapshot as stale and disables
 configuration actions until it reconnects. In token mode, after a restart open the newly printed
