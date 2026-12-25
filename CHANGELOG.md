@@ -19,8 +19,25 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
+### Added
+
+- `install.sh` ends with how to turn the dashboard on when the configuration has no `admin`.
+- Admin API: `subscriptions` tells whether an update runs (`updating`) and how many servers the last
+  one added and removed (`last`).
+
+### Changed
+
+- The names of a subscription's servers lose the marks that reorder text, such as U+202E. References
+  and saved choices that still have them find their servers.
+
 ### Fixed
 
+- `ours explain`, `ours check --fetch` and `ours tools` run next to an `ours` that uses the same
+  `cache`: they read it without its lock and write nothing there.
+- A subscription whose new servers the configuration refuses keeps the date of the servers in use,
+  and its error stays until a download is taken in.
+- A subscription asked to update while it downloads is not downloaded twice.
+- `--dashboard` with a wrong address is refused before anything starts, with an example.
 - Dashboard: long addresses and domains no longer push the tables of the Adblock pages out of
   their cards, and the blocks of the Adblock pages have space between them again.
 
