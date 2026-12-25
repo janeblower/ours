@@ -61,14 +61,16 @@ const PARTS = {
 };
 const NEEDS = { stats: ['status', 'stats'], log: ['status', 'log'], lists: ['status', 'check'], clients: ['status', 'stats'], settings: ['status'] };
 const HAVE = { status, stats, log, check: () => true };
-let loadedAt = 0;
+let loadedAt = 0, loading = 0;
 /** Loads what the open tab shows and nothing else; `fresh` — the user asked for it. */
 async function load(names = NEEDS[sub()], fresh = false) {
-  if (!snap.v?.modules?.includes('adblock')) return;
+  // The server lists the module only while the section is there.
+  if (!snap.v?.modules?.includes('adblock')) { if (snap.v) setStatus({ configured: false }); return; }
   loadedAt = performance.now();
   // Without the section there is only the status; the rest is asked for once it appears.
   const none = status()?.configured === false;
-  await Promise.all((none ? ['status'] : names).map(n => PARTS[n](fresh)));
+  loading++;
+  try { await Promise.all((none ? ['status'] : names).map(n => PARTS[n](fresh))); } finally { loading--; }
   flush();
   if (none && status().configured) await load(names, fresh);
 }
@@ -233,7 +235,13 @@ function Log() {
   const set = patch => { clearTimeout(typing); setQuery({ ...query(), ...patch }); setLimit(STEP); flush(); nav.moved(); reload(['log']); };
   const entries = () => log().entries, shown = () => entries().length, all = () => log().matched;
   const fresh = createMemo(() => { const top = log()?.entries[0]?.id || 0; return newer()?.entries.filter(e => e.id > top).length || 0; });
-  const more = n => { setLimit(n); flush(); return load(['log'], true); };
+  const more = async n => {
+    const below = document.activeElement.closest('.ab-more');
+    setLimit(n); flush();
+    try { await load(['log'], true); }
+    // The button pressed may be gone with its rows: the one beside it takes the focus.
+    finally { if (document.activeElement === document.body) below?.querySelector('button')?.focus({ preventScroll: true }); }
+  };
   const newest = async () => {
     const pressed = box.querySelector('.ab-fresh').contains(document.activeElement);
     box.scrollIntoView({ block: 'nearest' }); setLogPaused(false);
@@ -298,7 +306,7 @@ const PROBLEMS = { syntax: T('не правило'), modifier: T('модифик
 // A list from a file is not quoted, so an unknown modifier of it has no name.
 const problem = w => w.problem === 'modifier' && !w.what ? T('модификатор не для DNS') : (PROBLEMS[w.problem] || PROBLEMS.syntax).replace('{}', w.what || '');
 const skipText = w => T`строка ${num(w.line)}: ` + problem(w);
-const fault = e => /unexpected status: (\d+)/.test(e) ? T`сервер ответил ${/status: (\d+)/.exec(e)[1]}` : /timed out/.test(e) ? T('сервер не ответил') : e;
+const fault = e => /unexpected status: (\d+)/.test(e) ? T`сервер ответил ${/status: (\d+)/.exec(e)[1]}` : /timed out/.test(e) ? T('сервер не ответил') : /refused/.test(e) ? T('в соединении отказано') : e;
 const sectionOf = l => ['adblock', l.kind === 'allow' ? 'allow_lists' : 'lists'];
 
 function ListState(props) {
@@ -337,17 +345,17 @@ function ListRows(props) {
     const a = await section().catch(failure);
     if (!a) return;
     const users = Object.entries(a.clients || {}).filter(([, v]) => l.kind === 'block' && [v.lists || []].flat().includes(l.name));
-    const text = [l.enabled && l.rules ? T`Из конфига уйдёт запись списка, ${counted(l.rules, T('правило'), T('правила'), T('правил'))} перестанут действовать.` : T('Из конфига уйдёт запись списка.'), ...(users.length ? [T`Он назван и у клиентов: ${users.map(([k]) => k).join(', ')}. Там он тоже будет убран.`] : [])].join(' ');
+    const text = [l.enabled && l.rules ? T`Из конфига уйдёт запись списка, ${counted(l.rules, T('правило'), T('правила'), T('правил'))} ${plural(l.rules, T('перестанет'), T('перестанут'), T('перестанут'))} действовать.` : T('Из конфига уйдёт запись списка.'), ...(users.length ? [T`Он назван и у клиентов: ${users.map(([k]) => k).join(', ')}. Там он тоже будет убран.`] : [])].join(' ');
     if (!await ask({ title: T`Удалить список «${l.name}»?`, text, ok: T('Удалить'), danger: true })) return;
     run(el, () => applied([...users.map(([k, v]) => without(v.lists, ['adblock', 'clients', k, 'lists'], [v.lists].flat().indexOf(l.name))), { op: 'remove', path: [...sectionOf(l), l.name] }], T`Список «${l.name}» удалён`), { focus: '#ab-add-' + l.kind });
   };
   return (
     <Table class="ab-lists" id={props.id} label={props.label} rows={props.lists} by={l => l.kind + '/' + l.name} empty={props.empty} head={[[''], [T('Имя')], [T('Источник')], [T('Правил'), 'r'], [T('Состояние')], ['']]}>{l => (
       <tr class={{ off: !l().enabled }}>
-        <td class="on"><input type="checkbox" class="switch" checked={l().enabled} disabled={locked()} aria-label={T('Список') + ' ' + l().name + ' ' + T('включён')} onChange={e => toggle(l(), e.currentTarget)} /></td>
+        <td class="on"><input type="checkbox" class="switch" checked={l().enabled} disabled={locked() || offline()} aria-label={T('Список') + ' ' + l().name + ' ' + T('включён')} onChange={e => toggle(l(), e.currentTarget)} /></td>
         <td class="name">{l().name}</td>
         <td class="muted wrap src"><span>{l().source.url || l().source.path}</span><Show when={l().source.url}><span class="sub">{every(l().source.update)}{l().source.via ? T(' · через ') + l().source.via : ''}</span></Show></td>
-        <td class="r num" data-unit={T('правил')}>{l().loaded ? num(l().rules) : '—'}</td>
+        <td class="r num" data-unit={plural(l().rules, T('правило'), T('правила'), T('правил'))}>{l().loaded ? num(l().rules) : '—'}</td>
         <td class="wrap st"><ListState list={l()} /></td>
         <td class="r do">
           <Act class="small" id={`ab-update-${l().kind}-${l().name}`} attrs={{ 'data-update': l().name }} label={l().updating ? undefined : T('Обновить') + ' ' + l().name} disabled={!l().enabled} busy={T('Обновляется…')} onClick={() => l().updating ? toast(T`«${l().name}» уже обновляется`) : update(l())}>{l().updating ? <><span class="spin" aria-hidden="true" />{T('Обновляется…')}</> : T('Обновить')}</Act>
@@ -370,7 +378,7 @@ function AddList(props) {
     setError(null);
     run(e.submitter, async () => {
       try {
-        if ((await section())[path[1]]?.[tag]) return bad('name', T`Список «${tag}» уже есть.`);
+        if (Object.hasOwn((await section())[path[1]] || {}, tag)) return bad('name', T`Список «${tag}» уже есть.`);
         const done = T`Список «${tag}» добавлен`, tail = await change([{ op: 'set', path, value: 'url: ' + quote(from) }], done);
         if (tail !== null) { await api('adblock/update', { name: tag, kind: props.kind }); await load(['status']); toast(done + T(' и скачивается') + tail, { action: saveAction() }); }
         props.onClose();
@@ -569,7 +577,7 @@ function PauseMenu() {
   };
   return (
     <span class="menu ab-narrow" ref={el => wrap = el} onKeyDown={keys}>
-      <button type="button" id="ab-pause-menu" aria-haspopup="menu" aria-expanded={String(open())} disabled={locked()} onClick={() => setOpen(!open())}>{T('Не фильтровать')} ▾</button>
+      <button type="button" id="ab-pause-menu" aria-haspopup="menu" aria-expanded={String(open())} disabled={locked() || offline()} onClick={() => setOpen(!open())}>{T('Не фильтровать')} ▾</button>
       <Show when={open()}><span class="menu-list" role="menu"><For each={TIMES}>{([minutes, name]) => <button type="button" class="ghost" role="menuitem" data-pause-for={minutes} onClick={() => { close(); run(wrap.querySelector('button'), post('pause', { minutes }), { focus: '#ab-resume' }); }}>{name}</button>}</For></span></Show>
     </span>
   );
@@ -620,11 +628,12 @@ export function Adblock() {
     if (a.left < b.left || a.right > b.right) box.scrollLeft += a.left < b.left ? a.left - b.left : a.right - b.right;
   }));
   // Another version runs, or the filter was stopped elsewhere: the page need not wait for its turn.
-  createEffect(() => JSON.stringify([snap.get()?.revision, snap.get()?.adblock]), () => { if (status() && !paused.v && !busy.v) look(); });
+  createEffect(() => JSON.stringify([snap.get()?.revision, snap.get()?.adblock]), (now, was) => { if (now !== was && status() && !paused.v && !busy.v) look(); });
   onSettled(() => {
     // A list on its way is looked at more often than the rest.
     const id = setInterval(() => {
-      if (view.v !== 'adblock' || paused.v || busy.v || document.visibilityState !== 'visible') return;
+      // A new question would drop the answer a slow link still brings.
+      if (view.v !== 'adblock' || loading || paused.v || busy.v || document.visibilityState !== 'visible') return;
       const soon = status()?.lists?.some(l => l.enabled && (l.updating || !l.loaded));
       if (performance.now() - loadedAt > (soon ? 1400 : 4900)) load().catch(() => {});
     }, 500);
