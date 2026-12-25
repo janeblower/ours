@@ -3,7 +3,7 @@ import { T, counted } from './i18n.js';
 import { view, live, snap, api, toast, ask, run, demo, explain, offline, saveAction } from './store.js';
 import { ago, bytes, visible } from './util.js';
 import { Act, Empty, Hint, locked } from './ui/kit.jsx';
-import { Access, isIpv6, openAccess, serverHost } from './Access.jsx';
+import { Access, atHost, isIpv6, openAccess } from './Access.jsx';
 import { goConnections } from './Connections.jsx';
 import { openAdd } from './Add.jsx';
 import { Page } from './App.jsx';
@@ -28,15 +28,15 @@ function Row(props) {
   const others = () => wg() && props.e.clients.length > 1 ? ' ' + T('Туннели остальных клиентов этого входа прервутся на несколько секунд.') : '';
   // Without a name a client goes by its key, which a new one replaces.
   const show = (r, more) => openAccess({ title: `${wg() ? T('Конфиг') : T('Ссылка')} · ${titleOf(c())}`, result: r, returnTo: mine('data-open'), again: host => api('clients/export', { tag: tag(), name: c().name || r.public_key, host, private_key: r.private_key }), ...more });
-  const open = async () => show(await api('clients/export', { tag: tag(), name: idOf(c()), host: serverHost() }), { rekey: off() ? undefined : rekey });
+  const open = async () => show(await atHost(host => api('clients/export', { tag: tag(), name: idOf(c()), host })), { rekey: off() ? undefined : rekey });
   const openAll = async () => {
     const links = host => api('clients/export', { name: c().name, host });
-    openAccess({ title: T`Все ссылки ${titleOf(c())}`, result: await links(serverHost()), again: links, person: true, returnTo: mine('data-all') });
+    openAccess({ title: T`Все ссылки ${titleOf(c())}`, result: await atHost(links), again: links, person: true, returnTo: mine('data-all') });
   };
   const rekey = async el => {
     if (!await ask({ title: T`Выдать ${titleOf(c())} новый ключ?`, text: T('Прежний ключ сразу перестанет работать, открытые сеансы закроются. Новый нужно будет перенести на устройство.') + elsewhere() + others(), ok: T('Выдать новый ключ'), danger: true })) return;
     run(el, async () => {
-      const r = await api('clients/rekey', { tag: tag(), client: idOf(c()), host: serverHost() });
+      const r = await atHost(host => api('clients/rekey', { tag: tag(), client: idOf(c()), host }));
       await props.reload();
       show(r, { once: wg(), returnTo: mine('data-rekey') });
       say(T`Новый ключ для ${titleOf(c())} · ${cutText(r)}`, r);
@@ -125,7 +125,7 @@ function Endpoint(props) {
     setBad('');
     run(ev.submitter, async () => {
       let r;
-      try { r = await api('clients/add', { tag: e().tag, name, host: serverHost() }); }
+      try { r = await atHost(host => api('clients/add', { tag: e().tag, name, host })); }
       catch (error) { if (!/^(a client named|name:)/.test(error.raw || '')) throw error; return refuse(error.message); }
       field.value = '';
       await props.reload();
@@ -134,7 +134,7 @@ function Endpoint(props) {
   };
   const openLinks = async () => {
     const links = host => api('clients/export', { tag: e().tag, host });
-    openAccess({ title: `${T('Ссылки')} · ${e().tag}`, result: await links(serverHost()), again: links, returnTo: `[data-links-all="${CSS.escape(e().tag)}"]` });
+    openAccess({ title: `${T('Ссылки')} · ${e().tag}`, result: await atHost(links), again: links, returnTo: `[data-links-all="${CSS.escape(e().tag)}"]` });
   };
   return (
     <div class="card" data-endpoint={e().tag}>
