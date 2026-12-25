@@ -348,6 +348,9 @@ adblock:
         self.scenario('trial.mjs', env={'CONFIG_FILE': str(self.temp / 'config.yaml'),
                                         'PASSWORD_HASH': password_hash()})
 
+    def test_overtaken(self):
+        self.scenario('overtaken.mjs')
+
     def test_first_open(self):
         self.scenario('first-open.mjs')
 
