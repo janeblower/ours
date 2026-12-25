@@ -76,6 +76,12 @@ await press('Escape');await check('and then the details, back to the row',`!$("c
 await evaluate('$("connection-filters").focus()');await press('Enter');await press('Tab');
 await evaluate('window.__in=document.activeElement');await evaluate('await refresh();await refresh()');
 await check('the filter menu keeps the focus while the list is read again',`!!$("filter-menu")&&document.activeElement===__in&&__in.isConnected&&!!__in.closest("#filter-menu")||${at}`);
+await evaluate('window.__box=()=>document.activeElement.matches("#filter-menu [data-value]")&&document.activeElement');
+for(let i=0;i<4&&!await evaluate('!!__box()');i++)await press('Tab');
+await evaluate('window.__in=__box();window.__was=__in.checked');await press(' ');await evaluate('await refresh();await refresh()');
+await check('Space flips a filter and the focus stays on it while the list is read again',`document.activeElement===__in&&__in.isConnected&&__in.checked!==__was||${at}`);
+await press('Tab');await check('Tab goes on from there',`!!document.activeElement.closest("#filter-menu")&&document.activeElement!==__in&&!!(__in.compareDocumentPosition(document.activeElement)&Node.DOCUMENT_POSITION_FOLLOWING)||${at}`);
+await press('Tab',8);await press(' ');
 await press('Escape');await check('Esc closes the menu, the focus is on its button',`!$("filter-menu")&&document.activeElement===$("connection-filters")||${at}`);
 
 await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true});await delay(200);
