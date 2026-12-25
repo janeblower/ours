@@ -418,7 +418,8 @@ function OwnRules() {
       if (r.problem || r.comment) return refuse(T('Правило не принято') + ': ' + problem(r) + '. ' + T('Пример: ||ads.example.org^ блокирует домен, @@||shop.example.com^ разрешает.'));
       if (rulesOf(await section()).includes(text)) return refuse(T('Такое правило уже есть') + '.');
       await applied([{ op: 'append', path: ['adblock', 'rules'], value: quote(text) }], T`Правило ${text} добавлено`);
-      field.value = ''; setError('');
+      if (field.value.trim() === text) field.value = '';
+      setError('');
     });
   };
   const remove = row => async () => {

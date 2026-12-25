@@ -36,7 +36,13 @@ await check('and off', runs(['||shop.example^', '@@||ads.example^'], OFF));
 const own = async text => { await until('!busy&&$("ab-rule")'); await evaluate(`fill("ab-rule",${JSON.stringify(text)})`); await click('#ab-rule-add'); };
 await own('||bad.example^$nonsense');
 await check('a line that is no rule is refused beside the field', says('#ab-rule-error', 'nonsense'));
+// What is typed while it is added is the next one.
+await evaluate('window.__fetch=fetch;window.fetch=async(...a)=>{await new Promise(r=>setTimeout(r,200));return __fetch(...a);}');
 await own('||third.example^');
+await evaluate('fill("ab-rule","||next.example^")');
+await until('state.source.includes("third.example")&&!busy');
+await check('the field keeps what was typed meanwhile', '$("ab-rule").value==="||next.example^"||$("ab-rule").value');
+await evaluate('window.fetch=__fetch;fill("ab-rule","")');
 await check('one\'s own rule is added', runs(['||shop.example^', '@@||ads.example^', '||third.example^'], OFF));
 await click('#ab-own li:first-child button');
 await check('and removed', runs(['@@||ads.example^', '||third.example^'], OFF));
