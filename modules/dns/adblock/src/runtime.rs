@@ -123,6 +123,8 @@ pub struct Shared {
     pub paused_until: AtomicU64,
     /// Turned off at run time, whatever the configuration says.
     pub stopped: AtomicBool,
+    /// The configuration has no `dns`, so there are no queries to filter.
+    pub no_dns: AtomicBool,
 }
 
 fn loaded_key(source: &Source, allow: bool) -> String {
@@ -145,6 +147,7 @@ impl Shared {
             log: Mutex::new(QueryLog::new(0, None)),
             paused_until: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
+            no_dns: AtomicBool::new(false),
         })
     }
 
@@ -222,16 +225,8 @@ impl Shared {
         }
 
         let wanted: Vec<(String, Source, bool)> = options
-            .lists
-            .iter()
-            .map(|list| (list.source.clone(), false))
-            .chain(
-                options
-                    .allow_lists
-                    .iter()
-                    .map(|list| (list.source.clone(), true)),
-            )
-            .map(|(source, allow)| (loaded_key(&source, allow), source, allow))
+            .every_list()
+            .map(|(list, allow)| (loaded_key(&list.source, allow), list.source.clone(), allow))
             .collect();
         if reach.is_some() {
             state.reach = reach;
@@ -291,12 +286,7 @@ impl Shared {
             return;
         };
         let mut lists = Vec::new();
-        for (list, allow) in options
-            .lists
-            .iter()
-            .map(|list| (list, false))
-            .chain(options.allow_lists.iter().map(|list| (list, true)))
-        {
+        for (list, allow) in options.every_list() {
             if !list.enabled {
                 continue;
             }
@@ -797,6 +787,7 @@ struct Next {
     shared: Arc<Shared>,
     options: Option<Options>,
     reach: Option<Reach>,
+    no_dns: bool,
 }
 
 impl ours_api::Unit for Unit {
@@ -828,6 +819,9 @@ impl ours_api::Unit for Unit {
             shared: Arc::clone(&self.shared),
             options,
             reach,
+            no_dns: build
+                .section::<ours_dns_types::options::DNSOptions>("dns")
+                .is_none(),
         }))
     }
 
@@ -838,6 +832,7 @@ impl ours_api::Unit for Unit {
 
 impl ours_api::Stage for Next {
     fn commit(self: Box<Self>) {
+        self.shared.no_dns.store(self.no_dns, Ordering::Relaxed);
         self.shared.configure(self.options, self.reach);
     }
 }

@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 
 use ours_json::{Member, Node, Value};
 
-use crate::engine::Verdict;
+use crate::engine::{Engine, Verdict};
 use crate::rules;
 use crate::runtime::{Shared, now};
 use crate::stats::Outcome;
@@ -107,13 +107,53 @@ fn source(source: &Source) -> Value {
 }
 
 impl Endpoints {
+    /// Whether a query asked now is filtered.
+    fn active(&self, engine: &Engine) -> bool {
+        self.0.active(engine) && !self.0.no_dns.load(Ordering::Relaxed)
+    }
+
+    /// Whether the filter works, and with how many of the lists that are on.
+    fn summary(&self, engine: &Engine) -> Vec<(&'static str, Value)> {
+        let shared = &self.0;
+        let paused = shared.paused_until.load(Ordering::Relaxed);
+        let (mut loaded, mut total) = (0, 0);
+        for (list, allow) in engine.options.every_list() {
+            if list.enabled {
+                total += 1;
+                loaded += u64::from(
+                    shared
+                        .loaded_for(&list.source, allow)
+                        .is_some_and(|loaded| loaded.compiled.load().is_some()),
+                );
+            }
+        }
+        vec![
+            ("enabled", Value::Bool(engine.options.enabled)),
+            ("active", Value::Bool(self.active(engine))),
+            ("no_dns", Value::Bool(shared.no_dns.load(Ordering::Relaxed))),
+            (
+                "stopped",
+                Value::Bool(shared.stopped.load(Ordering::Relaxed)),
+            ),
+            (
+                "paused_until",
+                if paused > now() {
+                    number(paused)
+                } else {
+                    Value::Null
+                },
+            ),
+            ("loaded", number(loaded)),
+            ("total", number(total)),
+        ]
+    }
+
     fn status(&self) -> Value {
         let shared = &self.0;
         let Some(engine) = shared.engine() else {
             return object(vec![("configured", Value::Bool(false))]);
         };
         let options = &engine.options;
-        let paused = shared.paused_until.load(Ordering::Relaxed);
         let list = |name: &str,
                     kind: &str,
                     enabled: bool,
@@ -222,22 +262,9 @@ impl Endpoints {
                 object(vec![("ip", array(addresses.iter().map(text)))])
             }
         };
-        object(vec![
-            ("configured", Value::Bool(true)),
-            ("enabled", Value::Bool(options.enabled)),
-            ("active", Value::Bool(shared.active(&engine))),
-            (
-                "stopped",
-                Value::Bool(shared.stopped.load(Ordering::Relaxed)),
-            ),
-            (
-                "paused_until",
-                if paused > now() {
-                    number(paused)
-                } else {
-                    Value::Null
-                },
-            ),
+        let mut members = vec![("configured", Value::Bool(true))];
+        members.extend(self.summary(&engine));
+        members.extend([
             ("rules", number(engine.rules() as u64)),
             ("bytes", number(engine.heap_bytes() as u64)),
             ("block_response", block_response),
@@ -263,7 +290,8 @@ impl Endpoints {
             ("anonymize_client", Value::Bool(options.anonymize_client)),
             ("lists", array(lists)),
             ("clients", array(clients)),
-        ])
+        ]);
+        object(members)
     }
 
     fn stats(&self, period: u64) -> Value {
@@ -422,6 +450,10 @@ impl ours_api::admin::Endpoints for Endpoints {
         let filters = query(query_text);
         match path {
             "status" => Ok(self.status()),
+            "summary" => Ok(match self.0.engine() {
+                Some(engine) => object(self.summary(&engine)),
+                None => Value::Null,
+            }),
             "stats" => {
                 let period = filters
                     .iter()

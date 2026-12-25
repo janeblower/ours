@@ -84,6 +84,16 @@ pub struct Options {
     written: Value,
 }
 
+impl Options {
+    /// The block lists, then the allow lists, each with whether it allows.
+    pub fn every_list(&self) -> impl Iterator<Item = (&List, bool)> {
+        self.lists
+            .iter()
+            .map(|list| (list, false))
+            .chain(self.allow_lists.iter().map(|list| (list, true)))
+    }
+}
+
 impl Default for Options {
     fn default() -> Options {
         Options {

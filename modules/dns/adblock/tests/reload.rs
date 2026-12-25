@@ -88,19 +88,21 @@ impl Test {
         Test::with_list(adblock, skip_final, list).await
     }
 
-    async fn with_list(adblock: &str, skip_final: bool, list: std::path::PathBuf) -> Test {
+    async fn run(config: String, list: std::path::PathBuf) -> Test {
         let runtime = Runtime::new(&[]).unwrap();
-        let config = ours_testkit::config(
-            config(adblock, skip_final, list.to_str().unwrap()),
-            &MODULES.decoders(),
-        );
+        let config = ours_testkit::config(config, &MODULES.decoders());
         let instance = Instance::new(&config, &MODULES).unwrap();
         instance.start(&runtime).await.unwrap();
-        let test = Test {
+        Test {
             runtime,
             instance,
             list,
-        };
+        }
+    }
+
+    async fn with_list(adblock: &str, skip_final: bool, list: std::path::PathBuf) -> Test {
+        let config = config(adblock, skip_final, list.to_str().unwrap());
+        let test = Test::run(config, list).await;
         for _ in 0..500 {
             if test
                 .shared()
@@ -166,6 +168,10 @@ impl Test {
         )
     }
 
+    fn get(&self, path: &str) -> Value {
+        self.api().get(path).unwrap()
+    }
+
     fn compiled(&self) -> Arc<ours_mod_adblock::list::Compiled> {
         let loaded = self
             .shared()
@@ -185,6 +191,18 @@ fn get<'a>(value: &'a Value, key: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no {key} in {value:?}"))
         .value
         .value
+}
+
+/// The fields `keys` of an object, `-` for null.
+fn row(value: &Value, keys: &[&str]) -> String {
+    let field = |key: &&str| match get(value, key) {
+        Value::Null => "-".to_string(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(number) => number.as_str().to_string(),
+        Value::String(text) => text.clone(),
+        other => format!("{other:?}"),
+    };
+    keys.iter().map(field).collect::<Vec<_>>().join(" ")
 }
 
 const NULL: IpAddr = IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
@@ -453,5 +471,19 @@ async fn enforce_on_route_refuses_connections_to_blocked_names() {
         Some("adblock ||ads.example^")
     );
     assert_eq!(test.shared().refuse(&destination("ok.example")), None);
+    test.instance.close(&test.runtime).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_dns_there_is_nothing_to_filter() {
+    let config = "outbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\nadblock:\n  rules: ['||ads.example^']\n";
+    let test = Test::run(config.into(), std::path::PathBuf::new()).await;
+    for path in ["summary", "status"] {
+        assert_eq!(
+            row(&test.get(path), &["enabled", "active", "no_dns"]),
+            "true false true",
+            "{path}"
+        );
+    }
     test.instance.close(&test.runtime).await;
 }
