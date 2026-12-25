@@ -29,11 +29,11 @@ await check('field holds a grid of blocks','getComputedStyle($("graph")).display
 await check('group sits left of or above its members','__g.containersFirst() && __g.rect("outbound[choice]").right<=__g.rect("outbound[A]").left');
 await check('blocks and cards do not overlap','__g.noOverlap()');
 await check('rounded routing and actual selector choice','[...document.querySelectorAll(".edge-line")].every(p=>/[LQ]/.test(p.getAttribute("d"))&&p.getAttribute("marker-end")) && __g.edgeRendered("outbound[choice]","outbound[A]","sel") && graphView.el.get("outbound[choice]").querySelector(`.chip.on[data-ref="outbound[A]"]`)');
-const start=await evaluate('(()=>{const r=__g.rect("outbound[choice]");return {x:r.x+r.width/2,y:r.y+10,left:r.left,top:r.top,source:$("source").value}})()');
+const start=await evaluate('(()=>{const r=__g.rect("outbound[choice]");return {x:r.x+r.width/2,y:r.y+10,left:r.left-graphView.x,top:r.top-graphView.y,panX:graphView.x,panY:graphView.y,source:$("source").value}})()');
 await send('Input.dispatchMouseEvent',{type:'mousePressed',x:start.x,y:start.y,button:'left',clickCount:1});
 await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:start.x+24,y:start.y+96,button:'left',buttons:1});
 await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:start.x+24,y:start.y+96,button:'left',clickCount:1});await delay(100);
-await check('pressing a card leaves layout and configuration unchanged',`Math.abs(__g.rect("outbound[choice]").left-${start.left})<1 && Math.abs(__g.rect("outbound[choice]").top-${start.top})<1 && $("source").value===${JSON.stringify(start.source)}`);
+await check('dragging a card moves the field, the layout and the configuration stay',`Math.abs(graphView.x-${start.panX+24})<1 && Math.abs(graphView.y-${start.panY+96})<1 && Math.abs(__g.rect("outbound[choice]").left-graphView.x-${start.left})<1 && Math.abs(__g.rect("outbound[choice]").top-graphView.y-${start.top})<1 && $("gpop").hidden && $("source").value===${JSON.stringify(start.source)}`);
 const pan=await evaluate('({x:graphView.x,y:graphView.y,r:{left:$("graph").getBoundingClientRect().left,top:$("graph").getBoundingClientRect().top}})');
 await send('Input.dispatchMouseEvent',{type:'mousePressed',x:pan.r.left+8,y:pan.r.top+8,button:'left',clickCount:1});await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:pan.r.left+56,y:pan.r.top+32,button:'left',buttons:1});await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:pan.r.left+56,y:pan.r.top+32,button:'left',clickCount:1});await delay(50);
 await check('actual background pan',`Math.abs(graphView.x-${pan.x+48})<1&&Math.abs(graphView.y-${pan.y+24})<1`);
@@ -48,9 +48,9 @@ await capture('nested-groups-desktop');
 // Split TCP/UDP and no-health states are explicit client presentation fixtures, not fake probe results.
 await evaluate('const savedGroups=state.groups;state.groups=state.groups.map(g=>g.tag==="root"?{...g,tcp:"choice",udp:"B",chosen:{tcp:["choice"],udp:["B"]}}:g);updateGraphGroups()');
 await check('different TCP/UDP selections highlight both concrete paths','[...document.querySelectorAll(".edge-line")].filter(p=>p.dataset.from==="outbound[root]"&&p.dataset.kind==="sel").length===2 && graphView.el.get("outbound[root]").textContent.includes("UDP")');
-await evaluate('state.groups=savedGroups;const rootConfig=draftConfig.outbounds.find(o=>o.tag==="root");const savedRank=rootConfig.rank;rootConfig.rank={delay:{}};setSource($("source").value+" ");updateGraphGroups()');
+await evaluate('state.groups=savedGroups;const rootConfig=draftConfig.outbounds.find(o=>o.tag==="root");const {rank:savedRank,members:savedMembers}=rootConfig;rootConfig.rank={delay:{}};rootConfig.members=[...savedMembers].reverse();setSource($("source").value+" ");updateGraphGroups()');
 await check('unprobed draft group does not pretend its first member is selected','graphView.el.get("outbound[root]").textContent.includes("выбор не определён") && !__g.edgeRendered("outbound[root]","outbound[choice]","sel")');
-await evaluate('rootConfig.rank=savedRank;setSource(state.source);updateGraphGroups()');
+await evaluate('rootConfig.rank=savedRank;rootConfig.members=savedMembers;setSource(state.source);updateGraphGroups()');
 await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});await check('system theme follows dark OS preference','getComputedStyle(document.documentElement).getPropertyValue("--bg").trim()==="#13171c"');
 await evaluate('$("theme-toggle").click()');await check('explicit light overrides dark OS','document.documentElement.dataset.theme==="light" && getComputedStyle(document.documentElement).getPropertyValue("--bg").trim()==="#f3f5f7"');await capture('graph-theme-light');
 await evaluate('$("theme-toggle").click()');await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});await check('explicit dark overrides light OS','document.documentElement.dataset.theme==="dark" && getComputedStyle(document.documentElement).getPropertyValue("--bg").trim()==="#13171c"');await capture('graph-theme-dark');

@@ -24,7 +24,7 @@ await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{so
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 await send('Page.navigate',{url:'about:blank'});await delay(100);await send('Page.navigate',{url});await delay(400);await until('typeof state!=="undefined"&&state&&!refreshing');
 await evaluate('tab("clients")');await until('$("client-list")');
-await check('without client endpoints the Clients tab says so','$("client-list").textContent.includes("Нет endpoint")||$("client-list").textContent');
+await check('without client endpoints the Clients tab says so','$("client-list").textContent.includes("Здесь будут люди")&&!!$("client-list").querySelector("button")||$("client-list").textContent');
 await check('without adblock there is no Adblock tab','!document.querySelector("[data-tab=adblock]")');
 const vless=`inbounds:\n  links:\n    vless:\n      listen: 127.0.0.1:${process.env.FREE_PORT}\n      users:\n        - name: u\n          uuid: b831381d-6324-4d53-ad4f-8cda48b30811\n`;
 const adblock=`adblock:\n  rules:\n    - '||ads.example^'\n`;
@@ -32,8 +32,8 @@ await evaluate(`setSource(state.source.replace("inbounds:\\n",${JSON.stringify(v
 await until('!busy&&!refreshing');await evaluate('$("apply").click()');await until('!busy&&!refreshing&&state.modules.includes("adblock")');
 await evaluate('tab("clients")');await until('$("client-list")?.textContent.includes("links")');
 await check('the inbound and its client are listed','$("client-list").textContent.includes("links")&&!!document.querySelector("[data-links=links][data-name=u]")||$("client-list").textContent');
-await evaluate('document.querySelector("[data-links=links]:not([data-name])").click()');await until('$("client-result")');
-await check('all links of the inbound are shown','$("client-result").textContent.includes("vless://b831381d-6324-4d53-ad4f-8cda48b30811@")&&!!$("client-result").querySelector("svg")||$("client-result").textContent');
+await evaluate('document.querySelector("[data-links=links]").click()');await until('$("client-result")');
+await check('the link of the client is shown with its QR code','$("client-result").textContent.includes("vless://b831381d-6324-4d53-ad4f-8cda48b30811@")&&!!$("client-result").querySelector("svg")||$("client-result").textContent');
 await capture('clients');
 await evaluate('document.querySelector("[data-tab=adblock]").click()');await until('$("adblock")&&!$("adblock").hidden&&$("adblock").textContent.includes("DNS-запросов")');
 await check('the Adblock tab opens on its summary','$("adblock").textContent.includes("Заблокировано")');
@@ -42,16 +42,16 @@ await evaluate(`{const real=window.fetch;window.fetch=async(url,...rest)=>{const
 const d='a-long-name.'.repeat(6)+'example';return Response.json({...await r.json(),top_blocked:[[d,2]],top_queried:[[d,38]],top_clients:[['fd00:1111:2222:3333:4444:5555:6666:7777',1232,190]]});};}
 document.querySelector('#ab-period button').click()`);
 await until('$("ab-panel").textContent.includes("fd00:1111")');
-await check('long names stay inside the cards of the summary','(t=>t.length>=4&&t.every(e=>e.getBoundingClientRect().right<=e.parentElement.getBoundingClientRect().right)||t.map(e=>[e.offsetWidth,e.parentElement.offsetWidth]))([...document.querySelectorAll("#ab-panel .card>table")])');
-await check('the blocks of the summary are 16px apart','(g=>g.length===3&&g.every(v=>Math.round(v)===16)||g)([...$("ab-panel").children].slice(1).map(e=>e.getBoundingClientRect().top-e.previousElementSibling.getBoundingClientRect().bottom))');
+await check('long names stay inside the cards of the summary','(t=>t.length>=4&&t.every(e=>e.getBoundingClientRect().right<=e.closest(".card").getBoundingClientRect().right)||t.map(e=>[e.offsetWidth,e.closest(".card").offsetWidth]))([...document.querySelectorAll("#ab-panel .card table")])');
+await check('the blocks of the summary are 16px apart','(g=>g.length===4&&g.every(v=>Math.round(v)===16)||g)([...$("ab-panel").children].slice(1).map(e=>e.getBoundingClientRect().top-e.previousElementSibling.getBoundingClientRect().bottom))');
 await capture('adblock-summary');
 await evaluate('$("ab-tab-clients").click()');await until('$("ab-panel").textContent.includes("Активные клиенты")');
-await check('long names stay inside the cards of the clients','(t=>t.length>=1&&t.every(e=>e.getBoundingClientRect().right<=e.parentElement.getBoundingClientRect().right)||t.map(e=>[e.offsetWidth,e.parentElement.offsetWidth]))([...document.querySelectorAll("#ab-panel .card>table")])');
+await check('long names stay inside the cards of the clients','(t=>t.length>=1&&t.every(e=>e.getBoundingClientRect().right<=e.closest(".card").getBoundingClientRect().right)||t.map(e=>[e.offsetWidth,e.closest(".card").offsetWidth]))([...document.querySelectorAll("#ab-panel .card table")])');
 await capture('adblock-clients');
 await evaluate('[...$("adblock").querySelectorAll("button")].find(b=>b.textContent==="Списки и правила").click()');await until('$("adblock").textContent.includes("ads.example")');
 await check('its own rules are listed','$("adblock").textContent.includes("||ads.example^")||$("adblock").textContent.slice(0,300)');
 await capture('adblock');
-await evaluate('tab("config");window.confirm=()=>true;$("rollback").click()');await until('!busy&&!refreshing&&!state.modules.includes("adblock")');
+await evaluate('document.querySelector(".modal .x")?.click();tab("config");$("rollback").click();answer(true)');await until('!busy&&!refreshing&&!state.modules.includes("adblock")');
 await check('rolled back, the Adblock tab is gone','!document.querySelector("[data-tab=adblock]")');
 await check('rolled back, the draft is the active configuration','!state.source.includes("links:")&&$("source").value===state.source||"draft differs"');
 assert.deepEqual(errors,[],'uncaught browser exceptions');

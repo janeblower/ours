@@ -21,7 +21,6 @@ export const pageNames = `(() => {
     busy: [() => s().busy.v],
     object: [() => g().selection.v?.found],
     themeMode: [() => s().theme.v, v => { s().theme.set(v); document.documentElement.dataset.theme = v; flush(); }],
-    token: [() => s().getToken(), v => s().setToken(v)],
   };
   for (const [name, [get, set]] of Object.entries(names)) Object.defineProperty(window, name, { get: () => window.ours ? get() : undefined, set, configurable: true });
   const run = fn => (...a) => { const r = fn()(...a); flush(); return r; };
@@ -29,6 +28,11 @@ export const pageNames = `(() => {
     $: id => document.getElementById(id),
     tab: run(() => o().tab),
     refresh: (...a) => s().refresh(...a),
+    login: (...a) => s().login(...a),
+    // Types a text into a field, as the page hears it.
+    fill: (id, value) => { const e = document.getElementById(id); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set.call(e, value); e.dispatchEvent(new Event('input', { bubbles: true })); flush(); },
+    // Answers the question of the page: presses its button and returns its text.
+    answer: yes => { flush(); const q = document.getElementById('ask'), text = q?.textContent; document.getElementById(yes ? 'ask-yes' : 'ask-no')?.click(); flush(); return text; },
     api: (...a) => s().api(...a),
     preview: (...a) => { const p = s().preview(...a); flush(); return p; },
     action: (...a) => s().action(...a),
@@ -46,10 +50,10 @@ export const pageNames = `(() => {
     focusGraph: run(() => g().focusGraph),
     clearGraphFocus: run(() => g().clearGraphFocus),
     graphNode: id => g().graphNode(id),
-    traceDecision: c => g().traceDecision(c),
+    traceDecision: c => o().trace.traceDecision(c),
     off: id => { const e = document.getElementById(id); return !e || e.disabled; },
     applyTheme: () => flush(),
-    clearSelection: () => { g().selection.set(null); flush(); },
+    clearSelection: () => { g().pickObject(null); flush(); },
     pauseButton: () => document.querySelector('.view:not([hidden]) [data-pause]'),
     updateGraphGroups: () => { s().snap.set(s().snap.v); flush(); g().updateGraphGroups(); },
     renderOverview: () => { s().snap.set(s().snap.v); flush(); },

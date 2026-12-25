@@ -55,7 +55,7 @@ await capture('keyboard-phone');
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});await delay(200);
 
 await evaluate('$("logout").click()');await until('!!$("auth")');
-await check('signing out forgets the token of the tab','sessionStorage.getItem("admin-token")===null&&token===""&&document.activeElement===$("token")||{stored:sessionStorage.getItem("admin-token"),focus:document.activeElement?.id}');
+await check('signing out forgets the token of the tab','sessionStorage.getItem("admin-token")===null&&document.activeElement===$("token")||{stored:sessionStorage.getItem("admin-token"),focus:document.activeElement?.id}');
 const asked=`performance.getEntriesByType('resource').filter(e=>e.name.includes('/api/v1/')).length`;
 const before=await evaluate(asked);await delay(4500);const after=await evaluate(asked);
 if(after===before)checks.push('the sign-in form does not poll');else failed.push(`the sign-in form does not poll: ${after-before} requests in 4.5 s`);
