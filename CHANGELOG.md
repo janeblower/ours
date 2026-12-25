@@ -41,7 +41,7 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 ### Fixed
 
 - `do: options` right before `to: block` with the same `match` is an error that says what to do.
-
+- Admin API: a UDP flow its client ended is `closed`, was `error`.
 - Dashboard: long addresses and domains no longer push the tables of the Adblock pages out of
   their cards, and the blocks of the Adblock pages have space between them again.
 

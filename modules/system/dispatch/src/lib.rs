@@ -699,10 +699,12 @@ impl Dispatcher {
             match &ended.error {
                 None => debug!("[{id}] packet connection closed"),
                 Some(error) => {
-                    tracked.observe(|s| {
-                        s.state = "error".into();
-                        s.reason = error.to_string();
-                    });
+                    if !ended.inbound_ended {
+                        tracked.observe(|s| {
+                            s.state = "error".into();
+                            s.reason = error.to_string();
+                        });
+                    }
                     debug!("[{id}] packet connection closed: {error}");
                 }
             }
@@ -1198,7 +1200,10 @@ async fn hijack_packet(
                         }
                         None
                     }
-                    Err(error) => break Some(error),
+                    Err(error) => {
+                        asked.failed(&error);
+                        break Some(error);
+                    }
                 },
                 () = tokio::time::sleep_until(deadline) => {
                     // The upstream has as long to answer as the client to ask: ending first would
@@ -1237,10 +1242,7 @@ async fn hijack_packet(
     asking.iter().for_each(tokio::task::JoinHandle::abort);
     match failure {
         None => debug!("[{id}] packet connection closed"),
-        Some(error) => {
-            asked.failed(&error);
-            debug!("[{id}] packet connection closed: {error}");
-        }
+        Some(error) => debug!("[{id}] packet connection closed: {error}"),
     }
 }
 
@@ -2506,6 +2508,89 @@ mod fake_hold_tests {
             1,
             "the inbound flow is let go once the outbound did not open in time"
         );
+    }
+
+    /// A flow whose client is done with it at once, as the end of a SOCKS association tells.
+    struct Left;
+    impl PacketConn for Left {
+        fn poll_recv(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<(Buf, Destination)>> {
+            std::task::Poll::Ready(Err(std::io::ErrorKind::UnexpectedEof.into()))
+        }
+        fn poll_send_ready(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn send(&mut self, _: Buf, _: &Destination) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Open;
+    impl Outbound for Open {
+        fn kind(&self) -> &'static str {
+            "open"
+        }
+        fn tag(&self) -> &str {
+            "open"
+        }
+        fn connect_stream<'a>(&'a self, _: &'a Metadata) -> BoxFuture<'a, std::io::Result<Stream>> {
+            unreachable!()
+        }
+        fn connect_packet<'a>(
+            &'a self,
+            _: &'a Metadata,
+        ) -> BoxFuture<'a, std::io::Result<Box<dyn PacketConn>>> {
+            Box::pin(async {
+                Ok(Box::new(Watched(Arc::new(AtomicUsize::new(0)))) as Box<dyn PacketConn>)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_packet_flow_its_client_ends_is_no_failure() {
+        for hijack_dns in [false, true] {
+            let dispatcher = Dispatcher::new(Routing {
+                rules: Arc::new(NoRules),
+                outbounds: Default::default(),
+                default: Arc::new(Open),
+                policies: Default::default(),
+                dns: Arc::new(Pool(Arc::new(AtomicUsize::new(0)))),
+                host: None,
+                inbounds: Default::default(),
+                veto: None,
+                half_close_timeout: ours_api::dispatch::HALF_CLOSE_TIMEOUT,
+            });
+            let monitor = dispatcher.tracker().enable_monitor();
+            let mut metadata = Metadata::new(
+                "in".into(),
+                "socks",
+                Network::Udp,
+                "192.0.2.1:1000".parse().unwrap(),
+                Destination::Socket("203.0.113.7:53".parse().unwrap()),
+            );
+            metadata.hijack_dns = hijack_dns;
+            dispatcher.route_packet(Box::new(Left), metadata, Duration::from_secs(60));
+            let ended = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Some(sample) = monitor.snapshot().into_iter().find(|s| s.closed) {
+                        return (sample.state, sample.reason);
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the flow ends");
+            assert_eq!(
+                ended,
+                ("closed".to_string(), String::new()),
+                "hijack_dns: {hijack_dns}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
