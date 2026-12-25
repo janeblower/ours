@@ -130,11 +130,28 @@ fn content_end(source: &str, node: &Node) -> usize {
         _ => None,
     };
     match last {
-        Some(last) if source[node.span.start..].starts_with(['[', '{']) => flow_end(source, last),
+        _ if is_flow(source, node) => flow_end(source, last.unwrap_or(node.span.start + 1)),
         Some(last) => last,
         // A block scalar's span takes the line breaks after it.
-        None => node.span.start + source[node.span.start..node.span.end].trim_end().len(),
+        None => {
+            let text = &source[node.span.start..node.span.end];
+            node.span.start + quoted(text).unwrap_or(text.trim_end().len())
+        }
     }
+}
+
+/// The length of the quoted scalar `text` starts with: its span takes a comment after it.
+fn quoted(text: &str) -> Option<usize> {
+    let quote = text.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let mut chars = text.char_indices().skip(1).peekable();
+    while let Some((at, c)) = chars.next() {
+        if c == '\\' && quote == '"' {
+            chars.next();
+        } else if c == quote && (quote == '"' || chars.next_if(|(_, c)| *c == quote).is_none()) {
+            return Some(at + 1);
+        }
+    }
+    None
 }
 
 /// Past the bracket that closes the flow collection whose last member ends at `from`.
@@ -246,8 +263,13 @@ fn block_start(text: &str) -> bool {
     let first = text.lines().next().unwrap_or_default();
     first.starts_with("- ")
         || first == "-"
-        || ((first.contains(": ") || first.ends_with(':'))
-            && !first.starts_with(['{', '[', '"', '\'']))
+        || match first.starts_with(['"', '\'']) {
+            // A key in quotes, or a string.
+            true => yaml::parse(first).is_ok_and(|node| matches!(node.value, Value::Object(_))),
+            false => {
+                (first.contains(": ") || first.ends_with(':')) && !first.starts_with(['{', '['])
+            }
+        }
 }
 
 /// The document with the node at `path` written as `text`.
@@ -266,7 +288,8 @@ pub fn replace(source: &str, path: &[Segment], text: &str) -> Result<String> {
                 .find(':')
                 .ok_or_else(|| Error::new("no `:` after the key"))?;
         let end = if matches!(node.value, Value::Null) {
-            line_end(source, colon)
+            let line = &source[colon..line_end(source, colon)];
+            colon + line.find(" #").unwrap_or(line.len())
         } else {
             content_end(source, node)
         };
@@ -320,7 +343,16 @@ fn block_items<'a>(source: &str, located: &Located<'a>) -> Result<(&'a [Node], V
     if inline(source, located) || source[located.node.span.start..].starts_with('[') {
         return Err(Error::new("a list written inline is edited in the source"));
     }
-    Ok((items, dashes(source, located.node, items)))
+    let dashes = dashes(source, located.node, items);
+    if !source[line_start(source, dashes[0])..dashes[0]]
+        .trim()
+        .is_empty()
+    {
+        return Err(Error::new(
+            "a list that starts on the line of its `-` is edited in the source",
+        ));
+    }
+    Ok((items, dashes))
 }
 
 /// `count` items of the block list at `path` from `from` on, as a list.
@@ -491,11 +523,17 @@ pub fn set(source: &str, path: &[Segment], text: &str) -> Result<String> {
         return Err(Error::new("the path names no value"));
     };
     let document = yaml::parse(source)?;
-    if locate(&document, path).is_ok() {
+    if let Ok(located) = locate(&document, path) {
         let in_flow = (0..path.len()).any(|depth| {
             locate(&document, &path[..depth]).is_ok_and(|above| is_flow(source, above.node))
         });
-        if in_flow && (text.contains([',', '[', ']', '{', '}', '#', '\n']) || block_start(text)) {
+        // In brackets only a value after a key, with an end of its own, is replaced alone.
+        if in_flow
+            && (located.key.is_none()
+                || matches!(located.node.value, Value::Null)
+                || text.contains([',', '[', ']', '{', '}', '#', '\n'])
+                || block_start(text))
+        {
             return replace(&unflowed(source, parent)?, path, text);
         }
         return replace(source, path, text);
@@ -531,8 +569,9 @@ pub fn set(source: &str, path: &[Segment], text: &str) -> Result<String> {
                 false => line_end(source, content_end(source, node)),
             };
             let added = indented(&format!("\n{member}"), first - line_start(source, first));
+            let newline = line_breaks(source, "\n");
             let rest = match &source[at..] {
-                "" => "\n",
+                "" => &newline,
                 rest => rest,
             };
             Ok(format!(
@@ -1201,6 +1240,48 @@ route:
             );
         }
         assert!(set("a:\n  - b\n", &path(&["a", "4"]), "c").is_err());
+    }
+
+    #[test]
+    fn an_edit_keeps_what_stands_next_to_the_value() {
+        for (source, segments, text, expected) in [
+            ("a: [1,\n  2]\n", &["a", "0"][..], "5", "a:\n  - 5\n  - 2\n"),
+            (
+                "a: {b: null, c: 3}\n",
+                &["a", "b"],
+                "1",
+                "a:\n  b: 1\n  c: 3\n",
+            ),
+            ("a: 'x' # why\n", &["a"], "y", "a: y # why\n"),
+            ("a: \"x\\\"#\" # why\n", &["a"], "y", "a: y # why\n"),
+            ("a: # why\n", &["a"], "y", "a: y # why\n"),
+            ("a: # why\n", &["a", "b"], "1", "a: # why\n  b: 1\n"),
+            ("a: {} # why\n", &["a", "b"], "1", "a: # why\n  b: 1\n"),
+            ("a: {}\n", &["a", "b: c"], "1", "a:\n  'b: c': 1\n"),
+            ("a: 'b: c'\n", &["a"], "'d: e'", "a: 'd: e'\n"),
+            ("a: 1\r\nb: 2", &["c"], "3", "a: 1\r\nb: 2\r\nc: 3\r\n"),
+        ] {
+            assert_eq!(
+                set(source, &path(segments), text).unwrap(),
+                expected,
+                "{source:?}"
+            );
+        }
+        assert_eq!(
+            insert("a: [] # why\n", &path(&["a"]), None, "b").unwrap(),
+            "a: # why\n  - b\n"
+        );
+        assert_eq!(
+            expand("a: 'x' # why\n", &path(&["a"]), "url").unwrap(),
+            "a: # why\n  url: 'x'\n"
+        );
+        for edited in [
+            insert("a:\n  - - b\n    - c\n", &path(&["a", "0"]), Some(0), "d"),
+            remove("a:\n  - - b\n    - c\n", &path(&["a", "0", "0"])),
+        ] {
+            let error = edited.unwrap_err();
+            assert!(error.message.contains("the line of its `-`"), "{error}");
+        }
     }
 
     #[test]
