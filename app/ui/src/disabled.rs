@@ -24,6 +24,13 @@ impl Requests {
     pub fn configure(&self, _: &[crate::options::AdminUser]) {
         match *self {}
     }
+    pub async fn moved(
+        &self,
+        _: &str,
+        _: &[crate::options::AdminUser],
+    ) -> Result<Requests, String> {
+        match *self {}
+    }
 }
 
 impl State {

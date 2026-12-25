@@ -47,8 +47,8 @@ static SERVERS: LazyLock<Servers> = LazyLock::new(|| {
             .enable_time()
             .build()
             .unwrap(),
-        token: Server::new(TOKEN, "127.0.0.1:9", &[]),
-        basic: Server::new(TOKEN, "127.0.0.1:9", &users),
+        token: Server::new(TOKEN, &[]),
+        basic: Server::new(TOKEN, &users),
     }
 });
 

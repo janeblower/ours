@@ -948,14 +948,18 @@ async fn admin_reloaded(
     let users = admin_of(options).users;
     let wanted = admin_listen(args, options);
     match (listening.as_deref(), wanted.as_deref()) {
-        (Some(now), Some(next)) if now != next => match ui::listen(next, &users).await {
-            Ok(next_requests) => {
-                info!("admin: listening on {next} instead of {now}");
-                *requests = Some(next_requests);
-                *listening = wanted;
+        (Some(now), Some(next)) if now != next => {
+            if let Some(current) = requests {
+                match current.moved(next, &users).await {
+                    Ok(moved) => {
+                        info!("admin: listening on {next} instead of {now}");
+                        *current = moved;
+                        *listening = wanted;
+                    }
+                    Err(error) => tracing::error!("admin: {error}; the Admin API stays on {now}"),
+                }
             }
-            Err(error) => tracing::error!("admin: {error}; the Admin API stays on {now}"),
-        },
+        }
         (None, Some(next)) => {
             tracing::warn!("admin: the Admin API starts on {next} after a restart")
         }

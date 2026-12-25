@@ -50,8 +50,8 @@ static SERVERS: LazyLock<Servers> = LazyLock::new(|| {
             .enable_time()
             .build()
             .unwrap(),
-        token: Server::new(TOKEN, AUTHORITY, &[]),
-        basic: Server::new(TOKEN, AUTHORITY, &users),
+        token: Server::new(TOKEN, &[]),
+        basic: Server::new(TOKEN, &users),
     }
 });
 
@@ -172,12 +172,9 @@ fuzz_target!(|request: Request| {
         (_, None) => None,
     };
     match read {
-        Read::Static(_) => {}
-        Read::Asset => {
-            if request.basic {
-                assert_eq!(role.is_some() && role != Some(AdminRole::Metrics), true);
-            }
-        }
+        // A session is opened or closed by an administrator only.
+        Read::Static(status) => assert!(status != 200 || role == Some(AdminRole::Admin)),
+        Read::Asset => {}
         Read::Api(method, path, body) => {
             assert!(method == "GET" || method == "POST");
             assert!(path.starts_with("/api/"));

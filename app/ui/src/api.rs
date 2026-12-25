@@ -1,6 +1,7 @@
 //! Admin API, version 1 under `/api/v1/`. Requests execute in the signal loop, so a change of
 //! the configuration and a reload from a signal never interleave; what waits on the network
 //! (a group's probe) answers from a task of its own.
+use crate::options::AdminRole;
 use crate::{Host, Running};
 use ours_api::Network;
 use ours_api::config::Config;
@@ -39,6 +40,24 @@ impl Reply {
             status,
             ..Self::json(obj([("error", text(error))]))
         }
+    }
+    /// A refusal that says which form signs in: with the name of a user, or with the token.
+    pub(crate) fn sign_in(error: &str, users: bool) -> Self {
+        let mode = if users { "users" } else { "token" };
+        Self {
+            status: 401,
+            ..Self::json(obj([("error", text(error)), ("sign_in", text(mode))]))
+        }
+    }
+    pub(crate) fn session(token: &str, name: &str, role: AdminRole) -> Self {
+        Self::json(obj([
+            ("token", text(token)),
+            ("name", text(name)),
+            ("role", text(role.as_str())),
+        ]))
+    }
+    pub(crate) fn closed(closed: bool) -> Self {
+        Self::json(obj([("closed", Value::Bool(closed))]))
     }
 }
 /// Where the API is served; a change that breaks clients takes the next number.
