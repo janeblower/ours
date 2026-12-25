@@ -777,8 +777,9 @@ export function editObject(id, focus = true) {
     requestAnimationFrame(() => requestAnimationFrame(() => { reveal(graphView.el.get(id)); if (scrollY === top) showForm(); }));
   });
 }
-function showForm() {
-  const card = $('object-editor'); if (!card) return;
+/** Scrolls the page so that the form with its button is over what is pinned to the bottom. */
+export function showForm() {
+  const card = $('object-editor'); if (!card?.checkVisibility()) return;
   const r = card.getBoundingClientRect(), pinned = [...document.querySelectorAll('#draft-bar,.tabbar')].filter(e => e.checkVisibility()).map(e => e.getBoundingClientRect().top).filter(t => t > 200);
   const down = r.bottom - Math.min(innerHeight, ...pinned) + 10, up = r.top - Math.max(48, document.querySelector('#config .top').getBoundingClientRect().bottom) - 8;
   if (down > 0) scrollBy(0, Math.min(down, Math.max(up, 0))); else if (up < 0) scrollBy(0, up);
