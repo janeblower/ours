@@ -198,6 +198,51 @@ fn saved_follows_what_the_file_holds() {
 }
 
 #[test]
+#[cfg(feature = "trojan-outbound")]
+fn a_refused_reload_keeps_the_line_out_of_the_log() {
+    let directory = directory("secret");
+    let config = directory.join("config.yaml");
+    std::fs::write(&config, CONFIG).unwrap();
+    let running = Running::start(&config, false);
+    // One is refused when it is built, the other when it is read.
+    for (times, wrong) in ["certificate_path: /nonexistent.pem", "nonsense: 1"]
+        .iter()
+        .enumerate()
+    {
+        let outbound = format!(
+            "  o: {{trojan: {{server: 192.0.2.1:443, password: not-to-be-told, tls: {{sni: a.example, {wrong}}}}}}}\n"
+        );
+        std::fs::write(
+            &config,
+            CONFIG.replace("outbounds:\n", &format!("outbounds:\n{outbound}")),
+        )
+        .unwrap();
+        let sent = Command::new("kill")
+            .args(["-HUP", &running.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        let told = || {
+            let log = running.log.lock().unwrap();
+            log.iter().filter(|line| line.contains("reload: ")).count()
+        };
+        while told() <= times {
+            assert!(std::time::Instant::now() < deadline, "{wrong}: not refused");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(field(&running.status(), "line"), "2", "{wrong}");
+        let events = running.request("GET", "events", "").1;
+        let log = running.log.lock().unwrap().join("\n");
+        assert!(
+            !log.contains("not-to-be-told") && !events.contains("not-to-be-told"),
+            "{log}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
 fn a_save_under_watch_does_not_reload() {
     let directory = directory("watch");
     let config = directory.join("config.yaml");

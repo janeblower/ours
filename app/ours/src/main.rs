@@ -883,6 +883,8 @@ async fn reload(
             true
         }
         Err(error) => {
+            // The line of the file that follows may hold a password, and the journal has more readers.
+            let error = error.lines().next().unwrap_or_default();
             tracing::error!("reload: {error}");
             if let Some(state) = dashboard {
                 state.reload_failed(
@@ -891,7 +893,7 @@ async fn reload(
                         .chain(&args.directories)
                         .next()
                         .map_or("", String::as_str),
-                    &error,
+                    error,
                 );
             }
             false
