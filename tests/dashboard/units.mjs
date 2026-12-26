@@ -14,6 +14,7 @@ const { EN, counted } = await part('i18n.js');
 const { prefs } = await part('persist.js');
 const { diff, parts, undone } = await part('diff.js');
 const { indentAt, pathKeys, sections, shift } = await part('yaml-edit.js');
+const { ink, inked } = await part('yaml-ink.js');
 const { readVless } = await part('vless-link.js');
 
 test('a token is found in whatever was pasted', () => {
@@ -115,4 +116,31 @@ test('every text of the page is translated, and every translation used', () => {
   assert.deepEqual([...texts].filter(t => /[а-яё]/i.test(t) && !Object.hasOwn(EN, t)), [], 'no English');
   assert.deepEqual(left, [], 'Russian outside T');
   assert.deepEqual(Object.keys(EN).filter(t => !texts.has(t)), [], 'translations of nothing');
+});
+
+test('the parts of YAML are told apart', () => {
+  // `k‹key› s‹string› l‹literal› m‹mark› n‹comment›`, the rest as it is.
+  const seen = text => inked(text).replace(/<span class="y-(.)\w*">(.*?)<\/span>/g, '$1‹$2›').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&amp;/g, '&');
+  for (const [text, want] of [
+    ['listen: 127.0.0.1:9090 # here', 'k‹listen›: 127.0.0.1:9090 n‹# here›'],
+    ['port: 443', 'k‹port›: l‹443›'], ['on: true', 'k‹on›: l‹true›'], ['timeout: 5m', 'k‹timeout›: 5m'], ['url: http://a.example/#b', 'k‹url›: http://a.example/#b'],
+    ['- match: {user: [alice, "b: c"], port: 53}', '- k‹match›: {k‹user›: [alice, s‹"b: c"›], k‹port›: l‹53›}'],
+    ['- [a,', '- [a,'], ['"a b": \'it\'\'s\'', 'k‹"a b"›: s‹\'it\'\'s\'›'], ['x: "a\\"b" # c', 'k‹x›: s‹"a\\"b"› n‹# c›'],
+    ['a: &one !!str b', 'k‹a›: m‹&one› m‹!!str› b'], ['<<: *one', 'k‹<<›: m‹*one›'], ["- '||ads.example^'", "- s‹'||ads.example^'›"],
+    ['- key: |-\n    a: 1\n\n    # b\n  next: 1', '- k‹key›: m‹|-›\ns‹    a: 1›\n\ns‹    # b›\n  k‹next›: l‹1›'],
+    ['a: "one\n  two: 2"\nb: 2', 'k‹a›: s‹"one›\ns‹  two: 2"›\nk‹b›: l‹2›'],
+  ]) assert.equal(seen(text), want, text);
+});
+
+test('the colours keep every character of a text, also of a broken one', () => {
+  const plain = html => html.replace(/<\/?span[^>]*>/g, '').replace(/&(amp|lt|gt|quot|#39);/g, (_, n) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[n]);
+  const bits = ['a', ' ', '  ', ':', ': ', '#', ' #', '"', "'", '\\', '[', ']', '{', '}', ',', '|', '>', '-', '- ', '&', '*', '!', '1', '<b>', '\n', '\t', 'я'];
+  let seed = 7;
+  const pick = n => (seed = seed * 48271 % 2147483647) % n;
+  for (let i = 0; i < 20000; i++) {
+    const text = Array.from({ length: pick(24) }, () => bits[pick(bits.length)]).join(''), rows = ink(text);
+    assert.equal(plain(rows.join('\n')), text);
+    assert.equal(rows.length, text.split('\n').length);
+    assert.ok(!/<(?!\/?span)/.test(rows.join('')), text);
+  }
 });

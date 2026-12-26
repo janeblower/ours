@@ -195,9 +195,9 @@ do nothing until it is applied. The draft outlives a reload of the page, not sig
 - Add puts into the draft an inbound for clients (VLESS with REALITY, the keys are made by the
   server), an inbound for the home network, a server from a `vless://` link, a group that chooses by
   delay, a rule "site → outbound" or a list that blocks ads.
-- The YAML editor has line numbers and a line of the sections; `Tab` indents, `Esc` and then
-  `Tab` leaves the field. The position in a check error ("line 29, column 7") is a link that puts the
-  cursor at that place.
+- The YAML editor has coloured syntax, line numbers and a line of the sections; `Tab` indents, `Esc`
+  and then `Tab` leaves the field. The position in a check error ("line 29, column 7") is a link that
+  puts the cursor at that place.
 - The draft is checked by itself 1.5 seconds after typing; a text over 64 KiB only with Show changes
   (`Ctrl+Enter` or `Ctrl+S`). A check is a full build without applying. It says which lines differ,
   which components would be rebuilt, whose access is given or taken away and how many connections

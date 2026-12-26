@@ -2,6 +2,7 @@ import { Show, createSignal } from 'solid-js';
 import { T } from './i18n.js';
 import { auth, live, login, notice, snap } from './store.js';
 import { tokenOf } from './util.js';
+import { inked } from './yaml-ink.js';
 import { keepFocus, locked } from './ui/act.js';
 import { Copy } from './ui/kit.jsx';
 import { Logo, Notice, Prefs } from './App.jsx';
@@ -23,7 +24,7 @@ function NoLink() {
       <p>{T('На OpenWrt она в журнале:')} <code>logread -e Dashboard</code>. {T('Под systemd токен в журнал не пишется. Настройте вход по имени:')}</p>
       <ol>
         <li>{T('Получите на сервере хеш пароля:')}<div class="copy-row"><code>{HASH}</code><Copy text={HASH} label={T('Копировать команду')} /></div></li>
-        <li>{T('Впишите его в раздел')} <code>admin</code> {T('файла')} <code>/etc/ours/config.yaml</code>:<pre>{USERS}</pre><Copy text={USERS} label={T('Копировать пример')} /></li>
+        <li>{T('Впишите его в раздел')} <code>admin</code> {T('файла')} <code>/etc/ours/config.yaml</code>:<pre innerHTML={inked(USERS)} /><Copy text={USERS} label={T('Копировать пример')} /></li>
         <li>{T('Перезапустите ours:')} <code>systemctl restart ours</code></li>
       </ol>
     </details>

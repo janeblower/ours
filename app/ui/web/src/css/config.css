@@ -31,9 +31,10 @@ html:has(#config:not([hidden])){scroll-padding:64px 0 150px}
 .diff>div{min-width:max-content}
 .diff>div>div{display:flex;white-space:pre}
 .diff i{flex:none;width:3.6em;padding-right:8px;text-align:right;font-style:normal;color:var(--muted);user-select:none}
-.diff span{padding:0 12px 0 4px}
-.diff .add{background:var(--ok-bg)}.diff .add span{color:var(--ok)}.diff .add i{color:var(--ok)}
-.diff .del{background:var(--bad-bg)}.diff .del span{color:var(--bad)}.diff .del i{color:var(--bad)}
+.diff div>span{padding:0 12px 0 4px}
+.diff b{font-weight:400}
+.diff .add{background:var(--ok-bg)}.diff .add :is(i,b){color:var(--ok)}
+.diff .del{background:var(--bad-bg)}.diff .del :is(i,b){color:var(--bad)}
 .diff .fold{position:sticky;left:0;display:block;border:0;border-radius:0;background:var(--sunk);color:var(--muted);font:inherit;text-align:left;min-height:28px;padding:2px 12px}
 #file-error p{margin:4px 0 0}
 .modal-box.file-box{width:min(820px,100%)}
