@@ -205,6 +205,14 @@ th[aria-sort=ascending] .sort::after{content:" ▲"}th[aria-sort=descending] .so
 .editor textarea{position:absolute;inset:0 0 0 3.6em;width:auto;height:100%;margin:0;white-space:pre;overflow:auto;resize:none;border-radius:0 6px 6px 0}
 .editor .lines{position:absolute;left:0;top:0;bottom:0;width:3.6em;margin:0;padding:6px 8px 40px 4px;text-align:right;font:12.5px/1.65 var(--mono);color:var(--muted);background:var(--sunk);border:1px solid var(--rule);border-right:0;border-radius:6px 0 0 6px;overflow:hidden;user-select:none;white-space:pre}
 
+/* YAML */
+.y-key{color:var(--flow)}.y-str{color:var(--ok)}.y-lit{color:var(--warn)}.y-mark{color:var(--dns)}.y-note{color:var(--faint)}
+.ink{position:absolute;overflow:hidden;pointer-events:none}
+.ink pre{position:absolute;margin:0;font:12.5px/1.65 var(--mono);tab-size:2;white-space:pre;overflow-wrap:normal}
+textarea:has(+.ink){color:transparent;caret-color:var(--ink)}
+textarea:has(+.ink)::selection{color:transparent;background:color-mix(in srgb,var(--flow) 30%,transparent)}
+#object-form{position:relative}
+
 /* Clients */
 .inline input{min-width:160px}
 .qr{width:220px;max-width:100%;background:#fff;padding:6px;border-radius:6px}.qr svg{display:block;width:100%;height:auto}
@@ -330,6 +338,7 @@ h2:focus-visible{outline-offset:4px}
   .tabs button[aria-selected=true],.tabbar button.on,.seg button.on,.subtabs button[aria-selected=true]{outline:2px solid Highlight;outline-offset:-3px}
   .tag,.status,.lvl,.pill,.chip,.lat span{border:1px solid currentColor}.lat span.cur{outline:1px solid Highlight}
   .dot{forced-color-adjust:none;border:1px solid ButtonText}
+  .ink{display:none}
 }
 
 /* Config graph: three grid columns of blocks, rule rows, layered outputs and orthogonal links with line jumps. */

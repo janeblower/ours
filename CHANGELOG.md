@@ -19,6 +19,11 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
+### Added
+
+- Dashboard: YAML is coloured wherever it is shown: the editor, an object of the graph, the changes of a
+  draft, the file on disk and the examples.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added

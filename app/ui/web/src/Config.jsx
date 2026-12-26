@@ -1,12 +1,14 @@
 import { For, Show, createEffect, createMemo, createSignal, flush, onSettled } from 'solid-js';
 import { T, counted } from './i18n.js';
 import { snap, draft, view, box, auth, busy, elsewhere, paused, refresh, draftBase, draftBases, saveAction, sourceMode, previewed, previewView, serverNow, undoLog, demo, dirty, offline, canApply, api, ask, toast, preview, apply, editDraft, setDraft, syncDraft, undoDraft, resetDraft, run, saveToFile, unsaved } from './store.js';
-import { bytes, download, visible } from './util.js';
+import { bytes, download, esc, visible } from './util.js';
 import { tab as kept } from './persist.js';
 import { openConfig } from './graph.js';
 import { Act, Copy, ErrorExtras, Hint, Modal, locked, setYamlOpener } from './ui/kit.jsx';
 import { editorKeys, lineOf, pathKeys, sections } from './yaml-edit.js';
 import { diff, parts, undone } from './diff.js';
+import { ink, inked } from './yaml-ink.js';
+import { YamlInk } from './ui/yaml.jsx';
 import { GraphView } from './Graph.jsx';
 import { AddMenu } from './Add.jsx';
 import { Page, tab } from './App.jsx';
@@ -81,9 +83,9 @@ function showResult(v) {
   if (!v?.result) { shown.set(v && { ...v, text: sent }); return; }
   // A step back brings the draft to what it was started from then.
   if (!base?.own && texts.has(draftBase())) base = { revision: draftBase(), text: texts.get(draftBase()) };
-  const text = previewed.v?.source ?? draft.v, active = snap.v.source, rows = diff(active, text), since = base?.own ? base.revision : draftBase();
+  const text = previewed.v?.source ?? draft.v, active = snap.v.source, rows = diff(active, text), was = ink(active), will = ink(text), since = base?.own ? base.revision : draftBase();
   shown.set({
-    result: v.result, text, parts: parts(rows), count: ['+', '-'].map(s => rows.filter(r => r[0] === s).length),
+    result: v.result, text, parts: parts(rows.map(([s, , o, n]) => [s, s === '-' ? was[o - 1] : will[n - 1], o, n])), count: ['+', '-'].map(s => rows.filter(r => r[0] === s).length),
     undone: since === null || since === snap.v.revision ? { lost: [], back: [] } : undone(base?.revision === since ? base.text : null, active, text),
   });
   if (byHand) requestAnimationFrame(showDetails);
@@ -170,6 +172,7 @@ function SourceView() {
         <textarea id="source" ref={el => text = el} aria-label={T('Конфигурация YAML')} aria-describedby="yaml-note" aria-invalid={wrong() ? 'true' : undefined} spellcheck={false} autocapitalize="off" wrap="off" readonly={demo()}
           value={draft.get()} onInput={e => { editDraft(e.currentTarget.value); follow(); }} onKeyDown={e => { touched(e); keys(e); }} onKeyUp={follow} onPointerDown={touched} onClick={follow}
           onScroll={e => { const t = e.currentTarget; lines.scrollTop = t.scrollTop; editor.style.setProperty('--scroll', t.scrollTop + 'px'); if (t.clientHeight) top = t.scrollTop; }} />
+        <YamlInk text={draft.get()} />
       </div>
       <p id="yaml-note" class="muted small">{tooBig() ? bigText() : T('Проверяется через 1,5 с после ввода')}<span class="keys"> · {T('Tab — отступ; Esc, затем Tab — выйти из поля')}</span></p>
     </div>
@@ -203,12 +206,12 @@ function AdminChange(props) {
 const takesBack = v => !!(v?.undone?.lost.length || v?.undone?.back.length);
 /** What the running version got after the draft was started and the draft would take away. */
 function Overwritten(props) {
-  const rows = () => [...props.undone.lost.map(([n, t]) => ['−', n, t.trim()]), ...props.undone.back.map(t => ['+', '', t.trim()])];
+  const rows = () => [...props.undone.lost.map(([n, t]) => ['−', n, inked(t.trim())]), ...props.undone.back.map(t => ['+', '', inked(t.trim())])];
   return (
     <div class="alert warn overwritten"><div class="alert-text">
       <b>{T('Активная версия изменилась после начала черновика')}</b>
       <p>{T('Черновик вернёт эти строки к прежнему виду. Чтобы сохранить чужую правку, перенесите её в черновик.')}</p>
-      <pre>{rows().slice(0, 8).map(r => r.filter(Boolean).join('  ')).join('\n')}{rows().length > 8 ? '\n' + T`…и ещё ${rows().length - 8}` : ''}</pre>
+      <pre innerHTML={rows().slice(0, 8).map(r => r.filter(Boolean).join('  ')).join('\n') + (rows().length > 8 ? '\n' + T`…и ещё ${rows().length - 8}` : '')} />
     </div></div>
   );
 }
@@ -231,7 +234,7 @@ function Lines(props) {
   const open = box(new Set());
   let field;
   createEffect(() => props.parts, () => open.set(new Set()));
-  const row = r => <div class={{ add: r[0] === '+', del: r[0] === '-' }}><i>{r[2]}</i><i>{r[3]}</i><span>{r[0] === '-' ? '−' : r[0]} {r[1]}</span></div>;
+  const row = r => <div class={{ add: r[0] === '+', del: r[0] === '-' }}><i>{r[2]}</i><i>{r[3]}</i><span innerHTML={`<b>${r[0] === '-' ? '−' : r[0]}</b> ${r[1]}`} /></div>;
   return (
     <div class="diff" id="diff" tabindex="0" role="region" aria-label={T('Строки активной версии и черновика')} ref={el => field = el}><div>
       <For each={props.parts}>{(p, i) => (
@@ -279,7 +282,7 @@ function CheckNote() {
       <Show when={v()?.pending}><p class="muted"><span class="spin" aria-hidden="true" />{T('Проверяется…')}</p></Show>
       <Show when={v()?.error}>{e => <div class="bad">
         <ErrorText error={e()} />
-        <Show when={/right before `to: block`/.test(e().raw)}><details open={innerWidth > 860} class="example"><summary>{T('Пример: правила разделены')}</summary><pre>{SPLIT}</pre></details></Show>
+        <Show when={/right before `to: block`/.test(e().raw)}><details open={innerWidth > 860} class="example"><summary>{T('Пример: правила разделены')}</summary><pre innerHTML={inked(SPLIT)} /></details></Show>
         <ErrorExtras error={e()} />
         <Show when={outdated()}><p class="muted">{T('Черновик изменён после проверки') + ': ' + T('нажмите «Показать изменения»')}</p></Show>
       </div>}</Show>
@@ -368,7 +371,7 @@ function BrokenFile() {
   const [file, setFile] = createSignal(null);
   const wrong = () => snap.get()?.file_error;
   const look = async () => { const r = await api('disk'); setFile(r.file); };
-  const cut = () => { const all = file().split('\n').map((l, i) => `${String(i + 1).padStart(4)}  ${l}`), n = wrong()?.line || 0; return n ? [all.slice(0, n - 1), all[n - 1], all.slice(n)] : [all, '', []]; };
+  const lines = () => { const raw = file().split('\n'), n = wrong()?.line; return ink(file()).map((l, i) => { const at = String(i + 1).padStart(4) + '  '; return i + 1 === n ? `<mark>${at}${esc(raw[i])}</mark>` : at + l; }).join('\n'); };
   return <>
     <Show when={wrong()}>
       <div id="file-error" class="alert bad" role="alert"><div class="alert-text">
@@ -379,7 +382,7 @@ function BrokenFile() {
     </Show>
     <Show when={file() !== null}>
       <Modal title={T('Файл на диске')} class="file-box" onClose={() => setFile(null)} returnTo="#show-file">
-        <pre class="file" tabindex="0" aria-label={T('Файл на диске')} ref={el => requestAnimationFrame(() => el.querySelector('mark')?.scrollIntoView({ block: 'center' }))}>{cut()[0].join('\n')}{cut()[1] ? <mark>{(cut()[0].length ? '\n' : '') + cut()[1]}</mark> : ''}{cut()[2].length ? '\n' + cut()[2].join('\n') : ''}</pre>
+        <pre class="file" tabindex="0" aria-label={T('Файл на диске')} ref={el => requestAnimationFrame(() => el.querySelector('mark')?.scrollIntoView({ block: 'center' }))} innerHTML={lines()} />
       </Modal>
     </Show>
   </>;

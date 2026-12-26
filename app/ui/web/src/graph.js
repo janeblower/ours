@@ -4,6 +4,7 @@ import { esc, list, ms, visible } from './util.js';
 import { RANKS, placeText } from './words.js';
 import * as nav from './nav.js';
 import { openYamlAt } from './Config.jsx';
+import { inked } from './yaml-ink.js';
 import { snap, draft, model, view, sourceMode, action, api, ask, toast, setDraft, syncDraft, busy, box } from './store.js';
 import { copyText } from './ui/kit.jsx';
 import { goConnections } from './Connections.jsx';
@@ -675,7 +676,8 @@ export function openPopover(container, anchor, id, title, note, value, scale = 1
   const rule = /^(route|dns)\.rules\[(\d+)\]$/.exec(id), exit = inGraph && /^outbound\[(.*)\]$/.exec(id);
   pop.innerHTML = `<header><b></b><span class="gnote"></span><button class="gx" aria-label="${T('Закрыть')}">×</button></header>${rule ? `<p class="gnum">${esc(ruleNumbers(rule[1], +rule[2], objects))}</p>` : ''}${exit && snap.v && exits(snap.v.config).some(o => o.tag === exit[1]) ? '<p class="gstate"></p>' : ''}<pre></pre><div class="gacts"><button type="button" data-act="edit">${demo ? T('Открыть в редакторе') : T('Редактировать')}</button><button type="button" data-act="source">${T('Открыть в YAML')}</button>${inGraph && !demo && COPIES.test(path || '') ? `<button type="button" data-act="copy">${T('Дублировать')}</button>` : ''}${inGraph ? `<button type="button" data-act="link">${T('Скопировать ссылку')}</button>` : ''}</div>`;
   pop.querySelector('b').textContent = visible(title); pop.querySelector('header .gnote').textContent = visible(note);
-  pop.querySelector('pre').textContent = value === undefined ? inGraph && graphNode(id)?.subscription ? T('Сервер из подписки: в YAML его нет.') : T('Объекта с этим тегом нет в конфиге.') : value;
+  if (value === undefined) pop.querySelector('pre').textContent = inGraph && graphNode(id)?.subscription ? T('Сервер из подписки: в YAML его нет.') : T('Объекта с этим тегом нет в конфиге.');
+  else pop.querySelector('pre').innerHTML = inked(value);
   pop.querySelector('[data-act=edit]').hidden = value === undefined;
   if (inGraph && anchor.matches('.grow:not(.final):not(.service)') && !demo) {
     for (const [label, direction, neighbor] of [

@@ -8,6 +8,7 @@ import { ErrorText, gotoSource } from './Config.jsx';
 import { Act, ErrorExtras, Empty, locked } from './ui/kit.jsx';
 import { openAdd } from './Add.jsx';
 import { pathKeys } from './yaml-edit.js';
+import { YamlInk } from './ui/yaml.jsx';
 
 // The object in the form has an address: `#/config/groups.main`; the YAML is `#/config/yaml`.
 nav.place('config', {
@@ -165,6 +166,7 @@ function ObjectEditor() {
             <form id="object-form" class="pad" onSubmit={submit}>
               <textarea id="object-source" rows="9" spellcheck={false} wrap="off" readonly={demo()} aria-label={T('Объект YAML')} value={form.get().text} onInput={e => form.set({ ...form.v, text: e.currentTarget.value })}
                 onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); e.currentTarget.form.requestSubmit(e.currentTarget.form.querySelector('[type=submit]')); } }} />
+              <YamlInk text={form.get().text} />
               <Show when={error()}>{e => <div id="object-error" class="bad" role="alert" ref={el => el.addEventListener('click', x => { if (x.target.closest('[data-line]')) { x.preventDefault(); x.stopPropagation(); toForm(e()); } }, true)}><ErrorText error={e()} /><ErrorExtras error={e()} /></div>}</Show>
               <div class="actions"><Act type="submit" class="primary" busy={T('Проверяется…')} disabled={demo() || locked()}>{T('Обновить черновик')}</Act></div>
             </form>

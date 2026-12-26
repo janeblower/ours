@@ -59,7 +59,7 @@ await evaluate('setSource(state.source);await syncDraft()');
 const good=await fs.readFile(file,'utf8');
 await fs.writeFile(file,good.replace('log:','lgo:'));await evaluate('api("reload",{}).catch(()=>{});await refresh()');await until('!!$("file-error")');
 await press('show-file');await until('!!document.querySelector(".file mark")');
-await check('the line the file breaks at is shown','document.querySelector(".file mark").textContent.includes("lgo:")||document.querySelector(".file mark").textContent');
+await check('the line the file breaks at is shown','document.querySelector(".file mark").textContent.includes("lgo:")&&!document.querySelector(".file mark span")&&!!document.querySelector(".file .y-key")||document.querySelector(".file mark").textContent');
 await evaluate('document.querySelector(".modal .x").click()');
 await fs.writeFile(file,good);await evaluate('await api("reload",{});await refresh();ours.flush()');await until('!$("file-error")');
 
