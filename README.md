@@ -8,6 +8,7 @@
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18668/badge)](https://www.bestpractices.dev/projects/18668)
 [![OpenSSF Baseline](https://www.bestpractices.dev/projects/18668/baseline)](https://www.bestpractices.dev/projects/18668)
 [![Line coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjaneblower%2Fours%2Fbadges%2Fcoverage.json)](https://github.com/janeblower/ours/actions/workflows/coverage.yml)
+[![Functions with unsafe code](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjaneblower%2Fours%2Fbadges%2Funsafe.json)](docs/architecture/testing.md)
 
 [Русская версия](README.ru.md)
 

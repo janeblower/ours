@@ -113,6 +113,11 @@ on a push to `master` that changes the code, and by hand. The percentage goes to
 `badges` branch, from which the README badge is drawn. Fuzzing, the netns and the end-to-end scenarios are not
 counted, and no threshold is enforced.
 
+The same workflow counts the functions with unsafe code (`tests/unsafe_functions.py`) into `unsafe.json` of
+that branch. A function counts when it is declared `unsafe` or holds an `unsafe` block. Only the workspace's
+own code of the binary is taken: no tests, fuzz targets, examples or build scripts, not `app/allocs` and
+`crates/testkit`, and not the dependencies, which have unsafe code of their own.
+
 `binary size` (`tests/size.py`) runs on pull requests and by hand. It builds the full and the router profile
 and fails when one is larger than `tests/size.toml` by more than 3 % (full) or 2 % (router), 16 KiB at least;
 a shrink is only reported. The check is not required and does not block a merge: explain the growth in the

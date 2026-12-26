@@ -1,6 +1,6 @@
-# Line coverage of the Rust unit and integration tests, for the badge of the README. Not a job of
-# ci.yml: it checks nothing, and a red one would hold back a release. Fuzzing, the netns and the
-# end-to-end scenarios are not counted.
+# Line coverage of the Rust unit and integration tests and the share of functions with unsafe code,
+# for the badges of the README. Not a job of ci.yml: it checks nothing, and a red one would hold back
+# a release. Fuzzing, the netns and the end-to-end scenarios are not counted.
 
 name: Coverage
 
@@ -17,6 +17,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
+      - tests/unsafe_functions.py
       - .github/workflows/coverage.yml
   pull_request:
     paths: [.github/workflows/coverage.yml]
@@ -41,6 +42,7 @@ jobs:
     timeout-minutes: 90
     outputs:
       percent: ${{ steps.report.outputs.percent }}
+      unsafe: ${{ steps.unsafe.outputs.unsafe }}
     steps:
       # Instrumented test binaries are larger still than those of ci.yml, which needs this too.
       - name: Free disk space
@@ -48,6 +50,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Count the functions with unsafe code
+        id: unsafe
+        run: python3 tests/unsafe_functions.py >> "$GITHUB_OUTPUT"
       - run: rustup toolchain install && rustup component add llvm-tools
       - uses: ./.github/actions/bun
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -82,11 +87,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      # The branch holds this one file and no history; shields.io draws the badge from it.
+      # The branch holds these two files and no history; shields.io draws the badges from them.
       - name: Publish to the badges branch
         env:
           GH_TOKEN: ${{ github.token }}
           PERCENT: ${{ needs.measure.outputs.percent }}
+          UNSAFE: ${{ needs.measure.outputs.unsafe }}
         run: |
           git init -q -b badges badges
           cd badges
@@ -96,9 +102,15 @@ jobs:
             message: "\($percent)%",
             color: (if $percent >= 80 then "brightgreen" elif $percent >= 60 then "yellow" else "orange" end)
           }' | tee coverage.json
+          jq -n --arg unsafe "$UNSAFE" '{
+            schemaVersion: 1,
+            label: "unsafe functions",
+            message: $unsafe,
+            color: "blue"
+          }' | tee unsafe.json
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add coverage.json
-          git commit -qm "badges: coverage of ${GITHUB_SHA::12}"
+          git add coverage.json unsafe.json
+          git commit -qm "badges: update to ${GITHUB_SHA::12}"
           gh auth setup-git
           git push --force "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" badges

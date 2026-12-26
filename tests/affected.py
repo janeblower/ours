@@ -33,7 +33,7 @@ NOT_E2E_FILES = {
     "tests/features.py", "tests/layers.py", "tests/tracked.py", "tests/size.py",
     "tests/size.toml", "tests/size-router.toml", "tests/fuzz_affected.py", "tests/fuzz_run.sh",
     "tests/release_smoke.sh", "tests/git_advisories.py", "tests/fuzz_corpus.sh",
-    ".github/workflows/fuzz.yml", ".github/workflows/deny.yml",
+    "tests/unsafe_functions.py", ".github/workflows/fuzz.yml", ".github/workflows/deny.yml",
 }
 
 
