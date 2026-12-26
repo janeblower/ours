@@ -70,6 +70,8 @@ To read the script before running it, download `install.sh` and run `sh install.
 - A C compiler (`gcc` or `clang`) and `make`: part of the cryptography is written in C and
   assembly, and on x86_64 and aarch64 the jemalloc allocator is built into the binary (feature
   `jemalloc`; without it, and on other architectures, the system malloc is used).
+- [Bun](https://bun.sh) 1.5.0 or newer: cargo calls it to build the dashboard. The first build
+  downloads the packages of the dashboard. A build without the `dashboard` feature does not need it.
 - For a static build, `musl-gcc` (the `musl-tools` package on Debian and Ubuntu).
 
 ## Platforms

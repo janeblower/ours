@@ -6,5 +6,6 @@ __pycache__/
 /CLAUDE.md
 /CLAUDE.local.md
 node_modules/
+/app/ui/web/dist/
 # tests/fuzz_run.sh writes them from the workspace's lock.
 **/fuzz/Cargo.lock

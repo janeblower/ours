@@ -33,8 +33,8 @@ python3 tests/run.py -- python3 tests/dashboard/test_demo.py
 Read-only: no proxy listeners, TPROXY or packet injection. Connections and counters are
 synthetic, rule traces come from the real `explain` against pinned rule-set snapshots
 (`tests/dashboard/rule-sets/`: `*.json` sources, compiled `*.srs` and their hashes in
-`snapshots.json`). It serves static files from
-`app/ui/assets` and the read resources of `/api/v1/` (`status`, `config`, `connections`, `groups`,
+`snapshots.json`). It serves the page, built
+from `app/ui/web` with Bun at the start, and the read resources of `/api/v1/` (`status`, `config`, `connections`, `groups`,
 `events`, `subscriptions`); modifying requests, except `/api/v1/route`, get `403`.
 
 ```sh

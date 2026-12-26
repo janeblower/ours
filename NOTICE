@@ -163,8 +163,7 @@ jemalloc
   BSD-2-Clause
   The global allocator on x86_64 and aarch64 (feature `jemalloc`).
 
-Served by the dashboard (app/ui/assets/app.js, a build of app/ui/web kept in the tree and
-embedded in the binary):
+Served by the dashboard (app.js, the build of app/ui/web embedded in the binary):
 
 Solid
   https://github.com/solidjs/solid

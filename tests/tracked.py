@@ -12,8 +12,8 @@ FORBIDDEN_DIRS = {"__pycache__", ".claude", "target", "node_modules", "superpowe
 FORBIDDEN_SUFFIXES = {".pyc", ".pyo", ".log", ".orig", ".rej", ".swp"}
 # Working notes of reviews and audits, kept next to a checkout by hand.
 FORBIDDEN_PREFIXES = ("REVIEW", "AUDIT", "ROUND")
-# The docs site's build and cache.
-FORBIDDEN_PATHS = ("docs/.vitepress/dist/", "docs/.vitepress/cache/")
+# The builds of the docs site and the dashboard.
+FORBIDDEN_PATHS = ("docs/.vitepress/dist/", "docs/.vitepress/cache/", "app/ui/web/dist/")
 
 
 def main():

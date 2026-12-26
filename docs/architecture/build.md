@@ -210,7 +210,8 @@ cargo --config .cargo/vendor.toml build --offline --locked --release -p ours
 Include `Cargo.lock`, `.cargo/vendor.toml`, `vendor/`, and the repository's license files in
 the source archive. Keep the license files Cargo copies into `vendor/`. Cargo's generated
 config maps the exact Quinn Git revision and the registry dependencies to this directory.
-The offline build expects the pinned Rust toolchain and the target's native build tools
+Run `bun install --frozen-lockfile` in `app/ui/web` and include its `node_modules/` too.
+The offline build expects the pinned Rust toolchain, Bun and the target's native build tools
 to be installed.
 
 ## Checking dependency changes

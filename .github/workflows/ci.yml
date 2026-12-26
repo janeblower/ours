@@ -115,6 +115,8 @@ jobs:
         with:
           # An entry is immutable: one saved by a run that built only a part would stay that small.
           save-if: ${{ github.ref == 'refs/heads/master' && env.CODE == 'true' }}
+      - if: env.CODE == 'true' || env.DOCS == 'true' || env.DASHBOARD == 'true'
+        uses: ./.github/actions/bun
       # kTLS tests skip themselves without the `tls` module; with it they run.
       - if: env.CODE == 'true'
         run: sudo modprobe tls
@@ -161,14 +163,11 @@ jobs:
         run: 'python3 tests/run.py -- cargo test -p ours --test integration docs::'
       - if: env.CODE != 'true' && env.DASHBOARD == 'true'
         run: python3 tests/run.py -- cargo test -p ours-ui
-      # app/ui/assets is the build of app/ui/web, kept in the tree so cargo needs no Node.
+      # The browser scenarios are Node scripts.
       - if: env.DASHBOARD == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - if: env.DASHBOARD == 'true'
-        run: npm ci && npm run build && git diff --exit-code -- ../assets
-        working-directory: app/ui/web
       - if: env.DASHBOARD == 'true'
         run: python3 tests/run.py -- cargo build -p ours
       - if: env.DASHBOARD == 'true'
@@ -202,6 +201,7 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: rustup toolchain install
+      - uses: ./.github/actions/bun
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
@@ -231,6 +231,7 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: rustup toolchain install
+      - uses: ./.github/actions/bun
       # The cache of the musl job: this one never runs on master and has none of its own.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -271,6 +272,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
+      - uses: ./.github/actions/bun
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-hack
@@ -294,6 +296,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y nftables socat wireguard-tools
       - run: sudo modprobe -a nft_tproxy nf_tproxy_ipv4 nf_tproxy_ipv6 nft_fib_inet wireguard
       - run: rustup toolchain install
+      - uses: ./.github/actions/bun
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
@@ -332,6 +335,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - if: env.MSRV != ''
+        uses: ./.github/actions/bun
+      - if: env.MSRV != ''
         run: cargo +"$MSRV" check --workspace --all-targets
 
   # aarch64 is what most routers and small servers run; the binary is cross-built and started
@@ -352,6 +357,7 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
       - run: rustup toolchain install && rustup target add aarch64-unknown-linux-gnu
+      - uses: ./.github/actions/bun
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
@@ -380,6 +386,7 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y gcc-powerpc-linux-gnu libc6-dev-powerpc-cross qemu-user
       - run: rustup toolchain install && rustup target add powerpc-unknown-linux-gnu
+      - uses: ./.github/actions/bun
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
@@ -473,6 +480,8 @@ jobs:
           path: ~/.cargo/bin/cargo-fuzz
           key: cargo-fuzz-0.13.2
       - if: steps.pick.outputs.any == 'true'
+        uses: ./.github/actions/bun
+      - if: steps.pick.outputs.any == 'true'
         run: command -v cargo-fuzz || cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --version 0.13.2 --locked
       # The sanitized third-party dependencies of every fuzz crate, built once per lock: an entry is
       # immutable, a save under a key that exists is skipped, and a new lock restores the newest.
@@ -546,6 +555,7 @@ jobs:
           persist-credentials: false
       - run: python3 tests/fuzz_affected.py | awk -v n="${{ strategy.job-total }}" -v i="${{ matrix.shard }}" 'NR % n == i' > "$RUNNER_TEMP/fuzz-crates"
       - run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+      - uses: ./.github/actions/bun
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-fuzz
@@ -585,6 +595,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
+      - uses: ./.github/actions/bun
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false

@@ -42,6 +42,7 @@ jobs:
       # QUIC endpoint, whose ring needs a musl C compiler.
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: rustup toolchain install
+      - uses: ./.github/actions/bun
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}

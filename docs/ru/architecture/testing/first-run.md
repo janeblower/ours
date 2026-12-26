@@ -11,6 +11,7 @@
 - Linux на x86_64: ours собирается только под Linux.
 - [rustup](https://rustup.rs), компилятор C (`gcc` или `clang`) и `make`. Версия Rust и цель
   `x86_64-unknown-linux-musl` закреплены в `rust-toolchain.toml`, rustup ставит их сам.
+- [Bun](https://bun.sh) 1.5.0 или новее: cargo собирает им дашборд.
 - Python 3.11 или новее: `tests/run.py` и остальные скрипты используют только стандартную
   библиотеку.
 - Для E2E — Docker с плагином `docker compose`, `sudo` для `modprobe` и `musl-gcc` (пакет

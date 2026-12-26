@@ -5,7 +5,6 @@ import solid from '@solidjs/vite-plugin';
 export default defineConfig({
   plugins: [solid()],
   build: {
-    outDir: '../assets',
     emptyOutDir: true,
     assetsDir: '',
     modulePreload: false,

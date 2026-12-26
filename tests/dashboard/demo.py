@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
-ASSETS = ROOT / 'app/ui/assets'
+WEB = ROOT / 'app/ui/web'
 BINARY = os.environ.get('OURS_BINARY', str(Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')) / 'debug/ours'))
 SAMPLES = [
     ('chatgpt.com:443', 'local', 'tcp', 'tls'),
@@ -247,6 +247,8 @@ def main():
     parser.add_argument('--port',type=int,default=9091)
     args=parser.parse_args()
     demo=Demo(args.binary,args.config)
+    page=Path(demo.temp.name)/'page'
+    subprocess.run(['bun','run','build','--outDir',page],cwd=WEB,check=True,stdout=subprocess.DEVNULL)
     token=secrets.token_hex(24)
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
@@ -269,7 +271,7 @@ def main():
                     '.css': 'text/css; charset=utf-8',
                     '.svg': 'image/svg+xml',
                 }[Path(name).suffix]
-                self.reply(200, (ASSETS / name).read_text(), kind)
+                self.reply(200, (page / name).read_text(), kind)
             else: self.reply(404,{'error':'not found'})
         def do_POST(self):
             if not self.authorized(): self.reply(401,{'error':'Use the printed demo URL'}); return
