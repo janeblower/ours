@@ -13,7 +13,7 @@ use ours_api::{Module, Provide};
 use ours_kernel::{Instance, Modules, Runtime};
 use ours_testkit::transport::echo_server;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 fn registry_inbound(
     tag: &str,
@@ -411,6 +411,9 @@ async fn origin_server(answer: Vec<u8>) -> (SocketAddr, Arc<std::sync::Mutex<Vec
     (address, seen)
 }
 
+/// Left to grow by themselves, the kernel's buffers can take megabytes nobody reads.
+const SMALL_BUFFER: u32 = 64 << 10;
+
 /// Routes everything to an origin at `address`.
 struct ToOrigin(std::net::SocketAddr);
 
@@ -427,7 +430,11 @@ impl Outbound for ToOrigin {
         &'a self,
         _metadata: &'a Metadata,
     ) -> BoxFuture<'a, std::io::Result<Stream>> {
-        Box::pin(async move { Ok(Stream::Tcp(TcpStream::connect(self.0).await?)) })
+        Box::pin(async move {
+            let socket = TcpSocket::new_v4()?;
+            socket.set_send_buffer_size(SMALL_BUFFER)?;
+            Ok(Stream::Tcp(socket.connect(self.0).await?))
+        })
     }
 
     fn connect_packet<'a>(
@@ -710,7 +717,11 @@ async fn a_502_does_not_wait_for_the_request_body() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_before_the_body_ends_is_not_lost() {
     const SIZE: usize = 3 << 20;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // A body the buffers took whole would be a finished one, after which the connection is kept.
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(SMALL_BUFFER).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(16).unwrap();
     let origin = listener.local_addr().unwrap();
     ours_api::task::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {

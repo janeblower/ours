@@ -180,11 +180,8 @@ impl EliasFano {
 
     fn low(&self, index: usize) -> u64 {
         let bit = index * self.low_bits as usize;
-        let (word, shift) = (bit / 64, bit % 64);
-        let mut value = self.low[word] >> shift;
-        if shift + self.low_bits as usize > 64 {
-            value |= self.low[word + 1] << (64 - shift);
-        }
+        let (word, shift) = (bit / 64, (bit % 64) as u32);
+        let value = self.low[word + 1].funnel_shr(self.low[word], shift);
         value & ((1 << self.low_bits) - 1)
     }
 

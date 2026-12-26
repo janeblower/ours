@@ -84,7 +84,7 @@ To read the script before running it, download `install.sh` and run `sh install.
 | Linux aarch64, musl (static): the release binary | a request through it on an aarch64 runner; the tests are not run there |
 | Other Linux architectures (MIPS, ARMv7) | not checked: they may build, nothing is promised |
 
-Rust: 1.100.1 or newer (`rust-version` in `Cargo.toml`, checked with that toolchain); the version
+Rust: 1.101.0 or newer (`rust-version` in `Cargo.toml`, checked with that toolchain); the version
 the repository is developed with is pinned in `rust-toolchain.toml`.
 
 QUIC comes from a fork of quinn 0.11 pinned in `[patch.crates-io]`, so ours builds from git only:

@@ -288,42 +288,6 @@ string_enum! {
 impl ours_codec::References for DNSQueryType {}
 impl ours_codec::References for DomainStrategy {}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ours_codec::decode_new;
-
-    fn query_type(text: &str) -> Result<DNSQueryType> {
-        decode_new(&ours_json::parse(text.as_bytes()).unwrap(), &mut Cx::new())
-    }
-
-    #[test]
-    fn dns_query_types() {
-        assert_eq!(query_type(r#""AAAA""#).unwrap(), DNSQueryType(28));
-        assert_eq!(query_type(r#""NSAP-PTR""#).unwrap(), DNSQueryType(23));
-        assert_eq!(
-            query_type("65").unwrap().encode(),
-            Value::String("HTTPS".into())
-        );
-        assert_eq!(
-            query_type("1000").unwrap().encode(),
-            Value::Number(1000u64.into())
-        );
-        assert_eq!(query_type("null").unwrap(), DNSQueryType(0));
-        assert_eq!(DNSQueryType(0).encode(), Value::String("None".into()));
-        assert_eq!(DNSQueryType(65535).to_string(), "Reserved");
-        assert_eq!(DNSQueryType(1000).to_string(), "1000");
-        assert_eq!(DNS_TYPE_NAMES.len(), 88);
-        for bad in [r#""aaaa""#, "65536", "1.0", "-1", "true", "[1]"] {
-            assert!(query_type(bad).is_err(), "{bad}");
-        }
-        assert_eq!(
-            query_type(r#""X""#).unwrap_err().message,
-            "unknown DNS query type: \"X\""
-        );
-    }
-}
-
 /// What happens to a live connection when the configuration is reloaded.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ReloadPolicy {
@@ -419,3 +383,39 @@ impl Encode for UDPNATBehavior {
 }
 
 impl ours_codec::References for UDPNATBehavior {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ours_codec::decode_new;
+
+    fn query_type(text: &str) -> Result<DNSQueryType> {
+        decode_new(&ours_json::parse(text.as_bytes()).unwrap(), &mut Cx::new())
+    }
+
+    #[test]
+    fn dns_query_types() {
+        assert_eq!(query_type(r#""AAAA""#).unwrap(), DNSQueryType(28));
+        assert_eq!(query_type(r#""NSAP-PTR""#).unwrap(), DNSQueryType(23));
+        assert_eq!(
+            query_type("65").unwrap().encode(),
+            Value::String("HTTPS".into())
+        );
+        assert_eq!(
+            query_type("1000").unwrap().encode(),
+            Value::Number(1000u64.into())
+        );
+        assert_eq!(query_type("null").unwrap(), DNSQueryType(0));
+        assert_eq!(DNSQueryType(0).encode(), Value::String("None".into()));
+        assert_eq!(DNSQueryType(65535).to_string(), "Reserved");
+        assert_eq!(DNSQueryType(1000).to_string(), "1000");
+        assert_eq!(DNS_TYPE_NAMES.len(), 88);
+        for bad in [r#""aaaa""#, "65536", "1.0", "-1", "true", "[1]"] {
+            assert!(query_type(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            query_type(r#""X""#).unwrap_err().message,
+            "unknown DNS query type: \"X\""
+        );
+    }
+}

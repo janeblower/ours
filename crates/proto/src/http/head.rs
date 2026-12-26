@@ -192,18 +192,17 @@ pub fn parse(buffer: &[u8], from: usize) -> Read<Request> {
                 String::from_utf8_lossy(line).into_owned(),
             ));
         }
-        let Some(colon) = line.iter().position(|&byte| byte == b':') else {
+        let Some((name, value)) = line.split_once(|&byte| byte == b':') else {
             return Read::fail(HeadError::BadHeader(
                 String::from_utf8_lossy(line).into_owned(),
             ));
         };
-        let name = &line[..colon];
         if name.is_empty() || name.iter().any(|&byte| !is_token_byte(byte)) {
             return Read::fail(HeadError::BadHeader(
                 String::from_utf8_lossy(line).into_owned(),
             ));
         }
-        let value = trim(&line[colon + 1..]);
+        let value = trim(value);
         if value
             .iter()
             .any(|&byte| byte.is_ascii_control() && byte != b'\t')
