@@ -611,7 +611,10 @@ mod tests {
     fn an_identity_client_gets_the_file_as_written() {
         let asset = Asset::find("/", Some("identity")).unwrap();
         assert!(!asset.gzip);
-        assert_eq!(&*asset.body, include_bytes!("../assets/index.html"));
+        assert_eq!(
+            &*asset.body,
+            include_bytes!(concat!(env!("OUT_DIR"), "/web/index.html"))
+        );
         let packed = Asset::find("/", Some("gzip")).unwrap();
         assert!(packed.gzip && packed.body.len() < asset.body.len());
         assert!(Asset::find("/missing", None).is_none());

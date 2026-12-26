@@ -89,7 +89,7 @@ a push counts from the last `master` run that passed):
 |---|---|
 | Texts, the docs site | formatting and the Python tests of `tests/` |
 | `docs/usage`, the READMEs, `examples/` | the same and the tests of the examples (`app/ours/tests/docs.rs`) |
-| `app/ui/web`, `app/ui/assets`, `tests/dashboard` | the same quick checks, the dashboard's build, its tests and those of `ours-ui` |
+| `app/ui/web`, `tests/dashboard` | the same quick checks, the dashboard's build, its tests and those of `ours-ui` |
 | Anything else | everything; E2E only if the change can reach the binary or the scenarios |
 
 The `e2e` label on a pull request adds E2E; a tag and a manual run take everything. A new path runs everything

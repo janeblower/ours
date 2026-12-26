@@ -11,6 +11,7 @@ level are in [Checks](../testing.md).
 - Linux on x86_64: ours builds only for Linux.
 - [rustup](https://rustup.rs), a C compiler (`gcc` or `clang`) and `make`. The Rust version and the
   `x86_64-unknown-linux-musl` target are pinned in `rust-toolchain.toml`, rustup installs them itself.
+- [Bun](https://bun.sh) 1.5.0 or newer: cargo builds the dashboard with it.
 - Python 3.11 or newer: `tests/run.py` and the other scripts use only the standard
   library.
 - For E2E — Docker with the `docker compose` plugin, `sudo` for `modprobe` and `musl-gcc` (the

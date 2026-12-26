@@ -35,10 +35,11 @@ python3 tests/layers.py
 python3 tests/tracked.py
 ```
 
-A change to the dashboard in `app/ui/web` comes with its build: `npm ci && npm run build` there
-writes `app/ui/assets`, which CI compares. CI also checks dependencies (`cargo deny`), the musl,
-aarch64 and PowerPC builds, replays the fuzz targets and runs the netns scenarios; the full list is
-in [Checks](docs/architecture/testing.md#ci).
+The dashboard in `app/ui/web` is built by cargo itself, with [Bun](https://bun.sh).
+
+CI also checks dependencies (`cargo deny`), the musl, aarch64 and PowerPC builds, replays the fuzz
+targets and runs the netns scenarios; the full list is in
+[Checks](docs/architecture/testing.md#ci).
 
 The end-to-end scenarios a change touches, against ours and against sing-box:
 

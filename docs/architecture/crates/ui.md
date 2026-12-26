@@ -65,9 +65,9 @@ served.
   `http://<Host>`; `GET /` with a foreign `Host` — an HTML page with the `ssh -L` command;
   repeated headers, `Transfer-Encoding` — refused; head ≤ 16 KiB, body ≤ 2 MiB; methods
   `GET`/`POST`; no more than 32 connections (an extra one gets `503` and is closed), a 15 s timeout.
-- Static files (`/`, `/app.js`, `/style.css`, `/favicon.svg`) are embedded gzipped by `build.rs` from
-  `app/ui/assets/`. They are the build of `app/ui/web/` (SolidJS 2, Vite): `npm ci && npm run build`
-  there rewrites them, and CI checks the committed files match. `npm run dev` serves the page with
+- Static files (`/`, `/app.js`, `/style.css`, `/favicon.svg`) are embedded gzipped by `build.rs`,
+  which builds them from `app/ui/web/` (SolidJS 2, Vite) with Bun whenever cargo sees a change
+  there; the result stays in cargo's build directory. `bun run dev` serves the page with
   `/api` sent to `OURS_ADMIN` (by default `http://127.0.0.1:9090`).
 - An answer longer than 1 KiB is compressed (gzip, level 1) for a client that sent
   `Accept-Encoding` with gzip; from 32 KiB on in `spawn_blocking`, off the signal loop's thread.

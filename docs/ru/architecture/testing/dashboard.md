@@ -33,8 +33,8 @@ python3 tests/run.py -- python3 tests/dashboard/test_demo.py
 Только для чтения: без прокси-listener'ов, TPROXY и инъекции пакетов. Соединения и счётчики
 синтетические, трассы правил — от настоящего `explain` против закреплённых снимков rule-set
 (`tests/dashboard/rule-sets/`: исходники `*.json`, скомпилированные `*.srs` и их хеши в
-`snapshots.json`). Отдаёт статику из
-`app/ui/assets` и читающие ресурсы `/api/v1/` (`status`, `config`, `connections`, `groups`,
+`snapshots.json`). Отдаёт страницу,
+которую при запуске собирает из `app/ui/web` с помощью Bun, и читающие ресурсы `/api/v1/` (`status`, `config`, `connections`, `groups`,
 `events`, `subscriptions`); изменяющие запросы, кроме `/api/v1/route`, — `403`.
 
 ```sh

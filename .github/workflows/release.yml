@@ -11,6 +11,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/actions/bun/**
       - dist/build.py
       - dist/third-party-licenses.py
       - build.toml
@@ -51,6 +52,7 @@ jobs:
       - run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - run: sudo apt-get update && sudo apt-get install -y musl-tools upx-ucl
       - run: rustup toolchain install && rustup target add "$TARGET"
+      - uses: ./.github/actions/bun
       - run: python3 dist/build.py --profile dist --target "$TARGET"
       - run: |
           name="ours-${{ matrix.arch }}-linux"

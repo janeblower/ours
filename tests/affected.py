@@ -23,7 +23,7 @@ TEXTS = (
 # What app/ours/tests/docs.rs reads.
 DOCS = ("README.md", "README.ru.md", "docs/usage/", "docs/ru/usage/", "examples/")
 # test_admin.py checks the API against its schema in the docs.
-DASHBOARD = ("app/ui/web/", "app/ui/assets/", "tests/dashboard/", "docs/usage/admin-api.json")
+DASHBOARD = ("app/ui/web/", "tests/dashboard/", "docs/usage/admin-api.json")
 
 # Code and checks that neither go into the binary nor are read by a scenario. Not the crates'
 # tests/ and examples/: dns-quic copies certificates from a tests/data and builds an example.

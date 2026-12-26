@@ -8,7 +8,7 @@ updates:
       cargo:
         patterns: ["*"]
   - package-ecosystem: github-actions
-    directory: /
+    directories: [/, /.github/actions/*]
     schedule:
       interval: monthly
     groups:
@@ -28,8 +28,8 @@ updates:
     groups:
       docker:
         patterns: ["*"]
-  # The dashboard's build: its output in app/ui/assets goes into the binary.
-  - package-ecosystem: npm
+  # The dashboard's build, which goes into the binary.
+  - package-ecosystem: bun
     directory: /app/ui/web
     schedule:
       interval: monthly

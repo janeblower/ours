@@ -18,8 +18,8 @@ class Affected(unittest.TestCase):
             self.assertEqual(affected(["CHANGELOG.md", path]), {"docs"}, path)
 
     def test_the_dashboard_runs_its_own_tests(self):
-        for path in ["app/ui/web/src/style.css", "app/ui/web/package-lock.json",
-                     "app/ui/assets/app.js", "tests/dashboard/tabs.mjs"]:
+        for path in ["app/ui/web/src/style.css", "app/ui/web/bun.lock",
+                     "tests/dashboard/tabs.mjs"]:
             self.assertEqual(affected(["CHANGELOG.md", path]), {"dashboard"}, path)
         self.assertEqual(affected(["docs/usage/admin-api.json"]), {"docs", "dashboard"})
 
@@ -28,7 +28,7 @@ class Affected(unittest.TestCase):
                      "Cargo.lock", "tests/run.py", "tests/e2e/Dockerfile", "tests/affected.py",
                      ".github/workflows/ci.yml", "modules/system/tls/tests/data/ca.pem",
                      "build.toml", "dist/install.sh", "docs.rs"]:
-            self.assertEqual(affected(["docs/a.md", "app/ui/assets/app.js", path]), EVERYTHING, path)
+            self.assertEqual(affected(["docs/a.md", "app/ui/web/src/store.js", path]), EVERYTHING, path)
 
     def test_code_that_cannot_reach_the_scenarios_skips_them(self):
         for path in ["deny.toml", "libs/wire/fuzz/seeds/addr/1", "tests/test_size.py",
