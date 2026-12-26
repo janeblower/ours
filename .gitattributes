@@ -1,3 +1,4 @@
 *.srs binary
 *.dat binary
 /modules/dns/dns/tests/data/*.bin binary
+/app/ui/assets/* linguist-generated -diff
