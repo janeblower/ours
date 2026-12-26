@@ -152,7 +152,8 @@ cargo build -p ours --release --no-default-features --features direct-outbound,s
   table (`strip = "symbols"`): 16.8 MB instead of 21.0 for the musl binary. The optimization settings
   are the same, so tests and benchmarks, which build `release` and whose backtraces name functions,
   check the code users get; without the symbol table the linker keeps ~200 functions fewer (0.3 %
-  of `.text`).
+  of `.text`). The paths of the build machine are trimmed too (`trim-paths`): a panic in a
+  dependency is logged at `/cargo/registry/...` or `/cargo/git/...`.
 - Allocator: the `ours-alloc` crate (`libs/alloc`). The `jemalloc` feature (in `default`) installs
   `tikv-jemallocator` as the global allocator on x86_64 and aarch64; on other targets (MIPS) and without the
   feature the system malloc is used. The reason is

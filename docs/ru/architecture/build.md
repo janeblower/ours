@@ -153,7 +153,8 @@ cargo build -p ours --release --no-default-features --features direct-outbound,s
   символов (`strip = "symbols"`), 16,8 МБ вместо 21,0 для musl-бинаря. Настройки оптимизации те же,
   поэтому тесты и замеры, которые собирают `release` и в backtrace которых есть имена функций,
   проверяют код пользователей; без таблицы символов компоновщик оставляет примерно на 200 функций
-  меньше (0,3 % `.text`).
+  меньше (0,3 % `.text`). Пути сборочной машины тоже вырезаны (`trim-paths`): паника в зависимости
+  пишется в лог с путём `/cargo/registry/...` или `/cargo/git/...`.
 - Аллокатор: крейт `ours-alloc` (`libs/alloc`). Feature `jemalloc` (в `default`) ставит
   `tikv-jemallocator` глобальным аллокатором на x86_64 и aarch64; на прочих целях (MIPS) и без
   feature работает системный malloc. Причина —
