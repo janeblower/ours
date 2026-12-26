@@ -487,16 +487,10 @@ fn matches_from(pattern: &[char], name: &[char]) -> bool {
         Some('*') => (0..=name.len()).any(|skip| matches_from(&pattern[1..], &name[skip..])),
         Some('?') => !name.is_empty() && matches_from(&pattern[1..], &name[1..]),
         Some('[') => {
-            let Some(close) = pattern
-                .iter()
-                .skip(1)
-                .position(|&c| c == ']')
-                .map(|index| index + 1)
-            else {
+            let Some((mut class, rest)) = pattern[1..].split_once(|&c| c == ']') else {
                 return name.first() == Some(&'[') && matches_from(&pattern[1..], &name[1..]);
             };
             let Some(&c) = name.first() else { return false };
-            let mut class = &pattern[1..close];
             let negate = matches!(class.first(), Some('!' | '^'));
             if negate {
                 class = &class[1..];
@@ -512,7 +506,7 @@ fn matches_from(pattern: &[char], name: &[char]) -> bool {
                     index += 1;
                 }
             }
-            found != negate && matches_from(&pattern[close + 1..], &name[1..])
+            found != negate && matches_from(rest, &name[1..])
         }
         Some(&c) => name.first() == Some(&c) && matches_from(&pattern[1..], &name[1..]),
     }

@@ -348,18 +348,17 @@ pub async fn read_head<R: AsyncBufRead + Unpin>(
             text.escape_ascii()
         ))
     };
-    let space = text
-        .iter()
-        .position(|&byte| byte == b' ')
+    let (version, status) = text
+        .split_once(|&byte| byte == b' ')
         .ok_or_else(malformed)?;
-    let (version, status) = text.split_at(space);
     let (major, minor) = std::str::from_utf8(version)
         .ok()
         .and_then(parse_version)
         .ok_or_else(malformed)?;
     let status = status.trim_ascii_start();
-    let end = status.iter().position(|&byte| byte == b' ');
-    let (code, reason) = status.split_at(end.unwrap_or(status.len()));
+    let (code, reason) = status
+        .split_once(|&byte| byte == b' ')
+        .unwrap_or((status, b""));
     if code.len() != 3 || !code.iter().all(u8::is_ascii_digit) {
         return Err(malformed());
     }
