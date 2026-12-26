@@ -28,6 +28,7 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 - Building from source needs [Bun](https://bun.sh): cargo builds the dashboard with it, and the built
   files are no longer kept in git. Release binaries are as before.
+- The oldest supported Rust (`rust-version`) is 1.101.0.
 
 ## [0.3.0] - 2026-12-25
 

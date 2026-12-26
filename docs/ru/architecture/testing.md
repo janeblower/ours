@@ -20,7 +20,7 @@
 
 ## Окружение
 
-- Toolchain закреплён в `rust-toolchain.toml` (1.100.1, Clippy, rustfmt, target
+- Toolchain закреплён в `rust-toolchain.toml` (1.101.0, Clippy, rustfmt, target
   `x86_64-unknown-linux-musl` для E2E). [Проверка MIPS](testing/workspace.md#сборка-под-mips) запускается вручную и требует nightly.
 - `CARGO_TARGET_DIR` необязателен: без него сборка идёт в `target/` в корне репозитория. Если
   несколько рабочих деревьев делят один каталог сборки, экспортировать его до любой сборки: от

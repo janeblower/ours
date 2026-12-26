@@ -134,7 +134,7 @@ cargo build -p ours --release --no-default-features --features direct-outbound,s
 - `rust-toolchain.toml` pins the toolchain and adds the `x86_64-unknown-linux-musl` target;
   the E2E bench (`tests/e2e/run.sh`) builds the binary for it, as for OpenWrt.
 - `rust-version` in `Cargo.toml` is the oldest Rust version the tree builds with (currently
-  1.100.1, the same as the pinned toolchain). It is checked by the `msrv` CI job (`cargo +1.100.1
+  1.101.0, the same as the pinned toolchain). It is checked by the `msrv` CI job (`cargo +1.101.0
   check --workspace --all-targets`). It is raised no higher than the release pinned in
   `rust-toolchain.toml`, with an entry in `CHANGELOG.md`.
 - aarch64 is checked by a cross build for `aarch64-unknown-linux-gnu` and by running `ours version` under

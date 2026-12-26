@@ -5,7 +5,7 @@ members = ["app/*", "crates/*", "modules/*/*", "libs/*"]
 [workspace.package]
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/janeblower/ours"
 readme = "README.md"
