@@ -19,15 +19,11 @@ fn lines(data: &[u8]) -> impl Iterator<Item = (&[u8], bool)> {
         if rest.is_empty() {
             return None;
         }
-        let (line, complete) = match rest.iter().position(|&b| b == b'\n') {
-            Some(end) => {
-                let line = &rest[..end];
-                rest = &rest[end + 1..];
-                (line.strip_suffix(b"\r").unwrap_or(line), true)
-            }
-            None => (std::mem::take(&mut rest), false),
+        let Some((line, after)) = rest.split_once(|&b| b == b'\n') else {
+            return Some((std::mem::take(&mut rest), false));
         };
-        Some((line, complete))
+        rest = after;
+        Some((line.strip_suffix(b"\r").unwrap_or(line), true))
     })
 }
 
@@ -74,16 +70,14 @@ fn request_host(data: &[u8]) -> Result<String, Error> {
             continue;
         }
         first = false;
-        let colon = line
-            .iter()
-            .position(|&b| b == b':')
+        let (key, value) = line
+            .split_once(|&b| b == b':')
             .ok_or_else(|| malformed("MIME header line"))?;
-        let key = &line[..colon];
         if key.is_empty() || !key.iter().all(|&b| is_token(b)) {
             return Err(malformed("MIME header line"));
         }
         if key.eq_ignore_ascii_case(b"host") {
-            let value = String::from_utf8_lossy(&line[colon + 1..]);
+            let value = String::from_utf8_lossy(value);
             hosts.push(value.trim_matches([' ', '\t']).to_string());
         }
         if !complete {

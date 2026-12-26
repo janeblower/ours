@@ -5,7 +5,7 @@ members = ["app/*", "crates/*", "modules/*/*", "libs/*"]
 [workspace.package]
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/janeblower/ours"
 readme = "README.md"
@@ -244,6 +244,7 @@ x25519-dalek = { opt-level = 3 }
 [profile.dist]
 inherits = "release"
 strip = "symbols"
+trim-paths = "object"
 
 # quinn 0.11.12 / quinn-proto 0.11.19 / quinn-udp 0.5.16 with upstream's later 0.11.x fixes and our
 # changes on top; all three come from it so quinn's path dependencies resolve to one copy.

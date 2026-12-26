@@ -20,8 +20,8 @@ pub(crate) fn ssh(data: &[u8], sniffed: &mut Sniffed) -> Result<(), Error> {
     }
     // Go's bufio.Reader.ReadLine: at most its 4096-byte buffer, without the line ending.
     let window = &data[..data.len().min(4096)];
-    let line = match window.iter().position(|&b| b == b'\n') {
-        Some(end) => window[..end].strip_suffix(b"\r").unwrap_or(&window[..end]),
+    let line = match window.split_once(|&b| b == b'\n') {
+        Some((line, _)) => line.strip_suffix(b"\r").unwrap_or(line),
         None => window,
     };
     sniffed.protocol = Some("ssh");

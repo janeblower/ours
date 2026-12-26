@@ -24,8 +24,7 @@ pub fn push(fields: &mut Vec<(String, Vec<u8>)>, line: &[u8]) -> Result<(), Stri
         value.extend_from_slice(trim(line));
         return Ok(());
     }
-    let colon = line.iter().position(|&b| b == b':').ok_or_else(malformed)?;
-    let (name, value) = (&line[..colon], &line[colon + 1..]);
+    let (name, value) = line.split_once(|&b| b == b':').ok_or_else(malformed)?;
     let named = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~ ".contains(b);
     if name.is_empty() || !name.iter().all(named) {
         return Err(malformed());
