@@ -267,7 +267,7 @@ fn server_config(ports: &[u16], users: &[&User]) -> String {
     // Any TLS 1.3 server does for the handshake ShadowTLS relays.
     let site = CASES.iter().position(|case| case.name == "anytls").unwrap();
     let mut config = String::from(
-        "inbounds:\n  inner: {shadowsocks: {listen: '127.0.0.1:0', method: aes-128-gcm, password: inner}}\n",
+        "inbounds:\n  inner: {shadowsocks: {listen: '127.0.0.1:0', network: tcp, method: aes-128-gcm, password: inner}}\n",
     );
     for (case, port) in CASES.iter().zip(ports) {
         let users: Vec<String> = users.iter().map(|user| (case.user)(user)).collect();
@@ -361,7 +361,7 @@ impl Drop for Running {
 }
 
 fn echo() -> SocketAddr {
-    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tcp = TcpListener::bind(("127.0.0.1", ours_testkit::free_port())).unwrap();
     let address = tcp.local_addr().unwrap();
     let udp = UdpSocket::bind(address).unwrap();
     std::thread::spawn(move || {
