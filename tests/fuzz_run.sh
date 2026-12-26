@@ -19,6 +19,8 @@ empty=$(mktemp -d)
 limits=(-timeout=10 -rss_limit_mb=2048)
 failed=()
 started=$(mktemp)
+# File times are as coarse as a clock tick: an input kept within the same one is not newer.
+touch -d '1 second ago' "$started"
 
 # Notes the failure of $target of $fuzz with the inputs libFuzzer kept for it.
 note() {
