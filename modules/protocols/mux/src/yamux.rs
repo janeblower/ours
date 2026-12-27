@@ -896,13 +896,14 @@ impl Stream {
         take: impl FnOnce(&mut ReadState) -> T,
         end: impl FnOnce() -> T,
     ) -> Poll<io::Result<T>> {
+        // Locked first: a reset that comes later wakes the waker left here.
+        let mut read = lock(&self.state.read);
         if self.state.reset.load(Ordering::SeqCst) {
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::ConnectionReset,
                 "yamux: stream reset",
             )));
         }
-        let mut read = lock(&self.state.read);
         if read.queued > 0 {
             let taken = take(&mut read);
             let update = read.window_update(&self.state.pool);
@@ -913,7 +914,7 @@ impl Stream {
             }
             return Poll::Ready(Ok(taken));
         }
-        if self.state.remote_fin.load(Ordering::SeqCst) || self.state.reset.load(Ordering::SeqCst) {
+        if self.state.remote_fin.load(Ordering::SeqCst) {
             return Poll::Ready(Ok(end()));
         }
         if self.shared.closed.load(Ordering::SeqCst) {

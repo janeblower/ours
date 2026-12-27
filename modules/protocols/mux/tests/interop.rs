@@ -254,6 +254,26 @@ async fn a_closed_session_ends_its_streams() {
     client.close();
 }
 
+/// A download cut off with its connection must not look complete.
+#[tokio::test]
+async fn a_connection_lost_within_a_frame_cuts_its_smux_streams_off() {
+    // SYN of stream 1, then data of 10 bytes: the header alone, a part of it, a part of the data.
+    let syn = [1, 0, 0, 0, 1, 0, 0, 0];
+    let data = *b"\x01\x02\x0a\x00\x01\x00\x00\x00half";
+    for cut in [3, 8, 12] {
+        let (mut peer, conn) = duplex(1024);
+        let server = smux::Session::server(conn, smux::Config::default()).unwrap();
+        peer.write_all(&syn).await.unwrap();
+        peer.write_all(&data[..cut]).await.unwrap();
+        let mut stream = server.accept().await.unwrap();
+        drop(peer);
+        let mut buffer = [0; 16];
+        let read = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buffer));
+        let error = read.await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof, "{cut}");
+    }
+}
+
 #[tokio::test]
 async fn padded_connection_round_trips_a_session() {
     let (client_conn, server_conn) = duplex(1 << 20);

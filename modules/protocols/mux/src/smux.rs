@@ -309,7 +309,7 @@ impl Shared {
         tracing::debug!("{message}");
         let streams: Vec<Arc<StreamState>> = lock(&self.streams).values().cloned().collect();
         for stream in streams {
-            stream.fin();
+            stream.wake();
         }
         self.outbox.close();
         self.bucket_notify.notify_waiters();
@@ -387,7 +387,18 @@ async fn read_loop<R: AsyncRead + Unpin>(
             ready.await;
         }
         let mut header = [0u8; HEADER];
-        if let Err(error) = reader.read_exact(&mut header).await {
+        let read = match reader.read(&mut header).await {
+            // Only an end between two frames ends the streams too; any other cuts them off.
+            Ok(0) => {
+                lock(&shared.streams)
+                    .values()
+                    .for_each(|stream| stream.fin());
+                Err(io::ErrorKind::UnexpectedEof.into())
+            }
+            Ok(read) => reader.read_exact(&mut header[read..]).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = read {
             shared.close_with(error.kind(), &format!("smux: read: {error}"));
             return;
         }
@@ -580,9 +591,11 @@ impl ReadPieces for Stream {
             self.shared.return_tokens(piece.len());
             return Some(Poll::Ready(Ok(piece)));
         }
-        if self.state.remote_fin.load(Ordering::SeqCst) || self.shared.closed.load(Ordering::SeqCst)
-        {
+        if self.state.remote_fin.load(Ordering::SeqCst) {
             return Some(Poll::Ready(Ok(Bytes::new())));
+        }
+        if self.shared.closed.load(Ordering::SeqCst) {
+            return Some(Poll::Ready(Err(self.shared.closed_error())));
         }
         data.waker = Some(cx.waker().clone());
         Some(Poll::Pending)
@@ -636,9 +649,11 @@ impl AsyncRead for Stream {
             this.shared.return_tokens(taken);
             return Poll::Ready(Ok(()));
         }
-        if this.state.remote_fin.load(Ordering::SeqCst) || this.shared.closed.load(Ordering::SeqCst)
-        {
+        if this.state.remote_fin.load(Ordering::SeqCst) {
             return Poll::Ready(Ok(()));
+        }
+        if this.shared.closed.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(this.shared.closed_error()));
         }
         data.waker = Some(waker);
         Poll::Pending
