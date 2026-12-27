@@ -282,6 +282,21 @@ mod tests {
         assert_eq!(walked(&names, "org"), []);
     }
 
+    /// The lists compiled before hold these: with another function they would match nothing.
+    #[test]
+    fn hashes_stay_as_they_are_on_disk() {
+        for (name, want) in [
+            ("", 0x8d5d_8afd_2e4f_7ba4),
+            ("a", 0xda55_cbbf_c444_f781),
+            ("example", 0xd487_5401_b012_c6aa),
+            ("gro.elpm", 0x2137_eaf4_2444_1ecc),
+            ("gro.elpmaxe", 0x5ea1_6388_18e5_4227),
+            ("gro.elpmaxe.sdaxx", 0x25a4_37c6_03d8_1b3f),
+        ] {
+            assert_eq!(hash(name.as_bytes()), want, "{name:?}");
+        }
+    }
+
     #[test]
     fn many_names_are_all_found_and_others_are_not() {
         let listed: Vec<String> = (0..20_000).map(|i| format!("host{i}.example")).collect();
