@@ -1,0 +1,45 @@
+# The proofs of formal/lean: the translation of the Rust is the current one, and Lean accepts them.
+# Not a job of ci.yml: it needs gigabytes of tools and matters to a few files only.
+
+name: Lean
+
+on:
+  push:
+    branches: [master]
+    paths: &paths
+      - formal/lean/**
+      - libs/wireguard/src/replay.rs
+      - modules/protocols/shadowsocks/src/window.rs
+      - .github/workflows/lean.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proofs:
+    name: proofs (Lean)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      # Lean, mathlib and its cache take 12 GB.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: formal/lean/install.sh "$RUNNER_TEMP/lean" >> "$GITHUB_PATH"
+      - run: formal/lean/translate.sh
+      # On a failure the diff printed here is the patch to apply.
+      - name: The committed translation is current
+        run: git --no-pager diff --exit-code -- formal/lean/Generated
+      - run: lake exe cache get
+        working-directory: formal/lean
+      - run: lake build --wfail
+        working-directory: formal/lean

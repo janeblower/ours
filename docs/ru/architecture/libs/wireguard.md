@@ -12,7 +12,7 @@
 | `crypto.rs` | BLAKE2s (`HASH`, keyed `MAC`), HMAC-BLAKE2s и `KDF1..3`, ChaCha20-Poly1305 (`ring`), XChaCha20-Poly1305 для cookie, TAI64N с обнулёнными младшими 24 битами наносекунд, как у wireguard-go и ядра |
 | `noise.rs` | Noise IKpsk2: `initiate`, `receive_initiation`, `respond`, `receive_response`; `StaticKeys`, `PeerKeys` (DH статических ключей считается один раз), `Session` |
 | `cookie.rs` | MAC1/MAC2, `Checker` ответчика (секрет меняется раз в 2 минуты, cookie reply), `Jar` инициатора |
-| `replay.rs` | окно счётчиков RFC 6479 на 8128 бит, как в wireguard-go |
+| `replay.rs` | окно счётчиков RFC 6479 на 8128 бит, как в wireguard-go; [доказано в Lean](../testing/lean.md), поэтому только `std` |
 | `session.rs` | `Keypair`: запечатать/открыть транспортное сообщение на месте, счётчик отправки (`reserve` — подряд для пачки), окно приёма |
 | `allowed_ips.rs` | cryptokey routing: двоичное дерево префиксов по семействам, самый длинный префикс |
 | `device.rs` | `Device`: пиры, таблица индексов, рукопожатия, ротация previous/current/next, роуминг, таймеры раздела 6 (`tick` → `Action`; `Timings` — их значения, у AmneziaWG 3 диапазоны), окно пира для дополнения AmneziaWG |

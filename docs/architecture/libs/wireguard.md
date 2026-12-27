@@ -12,7 +12,7 @@ English | [Русский](../../ru/architecture/libs/wireguard.md)
 | `crypto.rs` | BLAKE2s (`HASH`, keyed `MAC`), HMAC-BLAKE2s and `KDF1..3`, ChaCha20-Poly1305 (`ring`), XChaCha20-Poly1305 for the cookie, TAI64N with the low 24 bits of nanoseconds zeroed, as in wireguard-go and the kernel |
 | `noise.rs` | Noise IKpsk2: `initiate`, `receive_initiation`, `respond`, `receive_response`; `StaticKeys`, `PeerKeys` (the DH of the static keys is computed once), `Session` |
 | `cookie.rs` | MAC1/MAC2, the responder's `Checker` (the secret changes every 2 minutes, cookie reply), the initiator's `Jar` |
-| `replay.rs` | the RFC 6479 counter window of 8128 bits, as in wireguard-go |
+| `replay.rs` | the RFC 6479 counter window of 8128 bits, as in wireguard-go; [proved in Lean](../testing/lean.md), so `std` only |
 | `session.rs` | `Keypair`: seal/open a transport message in place, the send counter (`reserve` — consecutive for a batch), the receive window |
 | `allowed_ips.rs` | cryptokey routing: a binary prefix tree per family, the longest prefix |
 | `device.rs` | `Device`: peers, the index table, handshakes, previous/current/next rotation, roaming, the section 6 timers (`tick` → `Action`; `Timings` — their values, ranges in AmneziaWG 3), the peer's window for AmneziaWG padding |
