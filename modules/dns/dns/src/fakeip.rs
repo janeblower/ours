@@ -83,7 +83,7 @@ impl Range {
     fn next(&mut self) -> u128 {
         let mut next = self.current.wrapping_add(1);
         if next == self.last() || !self.contains(next) {
-            next = self.start.wrapping_add(2);
+            next = (self.start & self.mask()).wrapping_add(2);
         }
         self.current = next;
         next
@@ -613,6 +613,57 @@ mod tests {
             transport.answer(&query).unwrap().addresses()
         };
         assert_eq!(ask("a.example"), ask("A.Example"));
+    }
+
+    #[test]
+    fn a_range_with_host_bits_set_is_not_left() {
+        for (cidr, addresses) in [
+            ("198.19.255.254/15", ["198.18.0.2", "198.18.0.3"]),
+            ("198.18.0.5/29", ["198.18.0.2", "198.18.0.3"]),
+            ("fd00::fffe/112", ["fd00::2", "fd00::3"]),
+        ] {
+            let prefix = Prefix(ours_codec::types::IpPrefix::parse(cidr).unwrap());
+            let mut range = Range::new(&prefix).unwrap();
+            let given = [range.next_address(), range.next_address()];
+            assert_eq!(given.map(|ip| ip.to_string()), addresses, "{cidr}");
+        }
+    }
+
+    /// A family with no range gets an empty answer, so a client goes on with the other one; no
+    /// other type is answered at all.
+    #[test]
+    fn only_the_families_with_a_range_are_answered() {
+        let prefix = |cidr: &str| Some(Prefix(ours_codec::types::IpPrefix::parse(cidr).unwrap()));
+        let (v4, v6) = (prefix("198.18.0.0/15"), prefix("fd00::/64"));
+        for (inet4_range, inet6_range, a, aaaa) in [
+            (v4.clone(), None, 1, 0),
+            (None, v6.clone(), 0, 1),
+            (v4, v6, 1, 1),
+        ] {
+            let options = FakeIPDNSServerOptions {
+                inet4_range,
+                inet6_range,
+            };
+            let transport = Transport::new("fake", &options).unwrap();
+            let ask = |qtype| {
+                transport.answer(&Message::query(crate::Question::new(
+                    crate::Name::parse("a.example").unwrap(),
+                    qtype,
+                )))
+            };
+            for (qtype, answers) in [(TYPE_A, a), (TYPE_AAAA, aaaa)] {
+                let response = ask(qtype).unwrap();
+                assert_eq!(
+                    (response.rcode(), response.answers.len()),
+                    (RCODE_SUCCESS, answers),
+                    "type {qtype} of {options:?}"
+                );
+            }
+            assert_eq!(
+                ask(TYPE_PTR).unwrap_err(),
+                "only IP queries are supported by fakeip"
+            );
+        }
     }
 
     #[test]
