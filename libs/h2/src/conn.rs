@@ -1128,7 +1128,7 @@ impl State {
 
     /// Assigns free connection window to waiting streams in turn: an equal share each, or a
     /// frame's worth if that is more, but no more than a stream waits to send and its own window
-    /// takes. Modelled in formal/tla/H2Windows.tla.
+    /// takes.
     fn distribute(&mut self) {
         let mut free = self.send_window - self.assigned;
         while free > 0 {

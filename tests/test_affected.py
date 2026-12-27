@@ -10,8 +10,6 @@ class Affected(unittest.TestCase):
     def test_texts_run_nothing(self):
         self.assertEqual(affected(["CHANGELOG.md", "docs/architecture/layers.md",
                                    "docs/.vitepress/config.mts", ".github/workflows/pages.yml",
-                                   "formal/lean/Spec.lean", ".github/workflows/lean.yml",
-                                   "formal/tla/run.py", ".github/workflows/tla.yml",
                                    "modules/system/tls/roots/README.md"]), set())
 
     def test_texts_with_examples_run_the_docs_tests(self):

@@ -44,7 +44,7 @@ Syntax: [`shadowsocks`](../../usage/protocols/shadowsocks.md).
   an echo of the client's salt; implements `Splice`.
 - `src/udp.rs` — datagrams: legacy — a fresh salt per packet; 2022 — a session key, a header,
   a timestamp, padding; the AES forms hide the first 16 bytes with a block cipher.
-- `src/window.rs` — the window of packet ids of a 2022 session, reaching 8128 back; [proved in Lean](../testing/lean.md), so `std` only.
+- `src/window.rs` — the window of packet ids of a 2022 session, reaching 8128 back.
 - `src/replay.rs` — protection against 2022 salt replay (a 60 s window, as in sing-box).
 - `src/request.rs` — the request forms; the address is `ours_api::Destination` in the
   `SHADOWSOCKS` variant of `ours-wire`, its errors worded in `src/stream.rs` (`address_error`).

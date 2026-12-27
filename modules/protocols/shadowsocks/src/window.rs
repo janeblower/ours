@@ -1,5 +1,4 @@
-//! The sliding window of received packet ids of a 2022 session. The file stands alone: `formal/lean`
-//! translates it to prove it.
+//! The sliding window of received packet ids of a 2022 session.
 
 /// The sliding window's shape, as `shadowaead_2022` defines it.
 const WINDOW_BITS: u32 = 6;

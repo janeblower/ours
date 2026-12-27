@@ -411,7 +411,6 @@ impl Instance {
         self.own
             .dns_cell
             .set(Arc::clone(&built.dns), built.default_resolver.clone());
-        // The order of the steps from here on is modelled in formal/tla/Reload.tla.
         self.dispatcher.switch(built.routing);
         // Applied once the routing is in place, so a connection opened meanwhile already sees
         // the new rules; nothing taking over a socket can fail after this point.

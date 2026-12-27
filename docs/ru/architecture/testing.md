@@ -16,8 +16,6 @@
 | Замеры и матрица совместимости ядер | `janeblower/benchlab` | [benchmarks](testing/benchmarks.md) |
 | Зависимости: уязвимости (RustSec), лицензии, дубликаты, источники | `deny.toml`, `cargo deny check` | [ниже](#зависимости) |
 | Фаззинг | крейт `fuzz/` рядом с проверяемым кодом | [Библиотеки](libs/README.md), [dns](modules/dns.md), [mux](modules/mux.md) |
-| Доказательства окон от повторов (Lean 4) | `formal/lean/` | [lean](testing/lean.md) |
-| Модели порядка событий (TLA+) | `formal/tla/` | [tla](testing/tla.md) |
 | CI | `.github/workflows/ci.yml` | [ниже](#ci) |
 
 ## Окружение
