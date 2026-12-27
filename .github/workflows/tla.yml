@@ -1,0 +1,42 @@
+# The TLA+ models of formal/tla. Not a job of ci.yml, and not run for a change of the Rust they
+# describe: they do not read it, so a green run would say nothing about the change.
+
+name: TLA+
+
+on:
+  push:
+    branches: [master]
+    paths: &paths
+      - formal/tla/**
+      - .github/workflows/tla.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tla-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TLA_CHECKER: 0.24.12
+  TLA_CHECKER_SHA256: 7b7eedbfa5f1712c5000b0d4125c3f4c1aeb6f68d688afba8a294d23681633ec
+
+jobs:
+  models:
+    name: models (TLA+)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tla-checker
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/tla" \
+            "https://github.com/fabracht/tla-rs/releases/download/v$TLA_CHECKER/tla-linux-amd64"
+          echo "$TLA_CHECKER_SHA256  $RUNNER_TEMP/tla" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/tla"
+      - run: TLA="$RUNNER_TEMP/tla" formal/tla/run.py
