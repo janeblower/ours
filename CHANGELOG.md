@@ -19,7 +19,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
-## [0.3.1] - 2026-12-27
+## [0.3.2] - 2026-12-27
+
+0.3.1 was tagged but not released; its changes are here.
 
 ### Added
 
