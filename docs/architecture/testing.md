@@ -16,8 +16,6 @@ What verifies the correctness of ours, where it lives and how to run it. Details
 | Measurements and the kernel compatibility matrix | `janeblower/benchlab` | [benchmarks](testing/benchmarks.md) |
 | Dependencies: vulnerabilities (RustSec), licenses, duplicates, sources | `deny.toml`, `cargo deny check` | [below](#dependencies) |
 | Fuzzing | a `fuzz/` crate next to the code it tests | [Libraries](libs/README.md), [dns](modules/dns.md), [mux](modules/mux.md) |
-| Proofs of the replay windows (Lean 4) | `formal/lean/` | [lean](testing/lean.md) |
-| Models of interleavings (TLA+) | `formal/tla/` | [tla](testing/tla.md) |
 | CI | `.github/workflows/ci.yml` | [below](#ci) |
 
 ## Environment

@@ -402,7 +402,7 @@ impl Dispatcher {
     /// Walks the rules, sniffing as they say, until an outbound is picked, then shows the
     /// connection in the tracker with it. If the routing is replaced meanwhile, walks the new one,
     /// keeping what was sniffed. `Err` says the connection is to be closed: rejected, or its
-    /// outbound missing. Modelled, with [`Self::reconsider`], in formal/tla/Reload.tla.
+    /// outbound missing.
     async fn route(
         &self,
         mut metadata: Metadata,

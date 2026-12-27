@@ -14,12 +14,11 @@ Only paths known to reach nothing else are skipped; anything unknown runs everyt
 import subprocess
 import sys
 
-# In neither the binary nor a check, save for DOCS and DASHBOARD. The site, the release, the proofs and
-# the models have workflows of their own. dist/install.sh is not here: a netns scenario runs it.
+# In neither the binary nor a check, save for DOCS and DASHBOARD. The site and the release have
+# workflows of their own. dist/install.sh is not here: a netns scenario runs it.
 TEXTS = (
     "docs/", "examples/", ".github/ISSUE_TEMPLATE/",
     ".github/workflows/pages.yml", ".github/workflows/release.yml",
-    "formal/lean/", ".github/workflows/lean.yml", "formal/tla/", ".github/workflows/tla.yml",
 )
 # What app/ours/tests/docs.rs reads.
 DOCS = ("README.md", "README.ru.md", "docs/usage/", "docs/ru/usage/", "examples/")

@@ -695,7 +695,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "ours"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "argon2",
  "base64",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "ours-alloc"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "tikv-jemalloc-sys",
  "tikv-jemallocator",
@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "ours-allocs"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-codec",
@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "ours-api"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arc-swap",
  "ours-bufpool",
@@ -804,29 +804,29 @@ dependencies = [
 
 [[package]]
 name = "ours-atomic64"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "ours-auto-nft"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-net-info",
 ]
 
 [[package]]
 name = "ours-bufpool"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "ours-clock"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-atomic64",
 ]
 
 [[package]]
 name = "ours-codec"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-codec-derive",
  "ours-json",
@@ -834,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "ours-codec-derive"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "ours-config"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-clock",
@@ -854,7 +854,7 @@ dependencies = [
 
 [[package]]
 name = "ours-dns-types"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-clock",
@@ -868,15 +868,15 @@ dependencies = [
 
 [[package]]
 name = "ours-dns-wire"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "ours-geodat"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "ours-h2"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "h2",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "ours-http"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "h2",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "ours-http-client"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "http",
@@ -920,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "ours-http-config"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-codec",
  "ours-config",
@@ -930,7 +930,7 @@ dependencies = [
 
 [[package]]
 name = "ours-journal"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "crc32fast",
  "tracing",
@@ -938,11 +938,11 @@ dependencies = [
 
 [[package]]
 name = "ours-json"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "ours-kernel"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-bufpool",
@@ -971,7 +971,7 @@ dependencies = [
 
 [[package]]
 name = "ours-ktls-sys"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "libc",
  "ours-sys",
@@ -982,14 +982,14 @@ dependencies = [
 
 [[package]]
 name = "ours-metrics"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-atomic64",
 ]
 
 [[package]]
 name = "ours-mod-adblock"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arc-swap",
  "ours-api",
@@ -1020,7 +1020,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-anytls"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-block"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-config",
@@ -1063,7 +1063,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-cache"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-codec",
@@ -1076,7 +1076,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-clients"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64",
  "ours-api",
@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-dial"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-bufpool",
@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-direct"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-bufpool",
@@ -1143,7 +1143,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-dispatch"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arc-swap",
  "ours-api",
@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-dns"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64",
  "bytes",
@@ -1195,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-group"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "http",
  "ours-api",
@@ -1219,7 +1219,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-http"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-codec",
@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-hysteria"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "ours-api",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-hysteria2"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "getrandom 0.4.4",
@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-mixed"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-codec",
@@ -1313,7 +1313,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-mtproto"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aes",
  "ctr",
@@ -1336,7 +1336,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-mux"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "getrandom 0.4.4",
@@ -1356,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-ntp"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-bufpool",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-redirect"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-codec",
@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-router"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -1432,7 +1432,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-rule-process"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-codec",
@@ -1447,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-shadowsocks"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aes",
  "arc-swap",
@@ -1492,7 +1492,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-shadowtls"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "getrandom 0.4.4",
  "hmac",
@@ -1516,7 +1516,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-socks"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-bufpool",
@@ -1538,7 +1538,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-subscriptions"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64",
  "getrandom 0.4.4",
@@ -1562,7 +1562,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-tls"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arc-swap",
  "base64",
@@ -1592,7 +1592,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-tproxy"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-codec",
@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-transport"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-config",
@@ -1623,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-transport-grpc"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "ours-api",
@@ -1641,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-transport-http"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-codec",
@@ -1655,7 +1655,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-transport-httpupgrade"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64",
  "http",
@@ -1671,7 +1671,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-transport-ws"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64",
  "getrandom 0.4.4",
@@ -1689,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-transport-xhttp"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64",
  "bytes",
@@ -1718,7 +1718,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-trojan"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-bufpool",
@@ -1757,7 +1757,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-tuic"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "ours-api",
@@ -1789,7 +1789,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-tun"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-atomic64",
@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-vless"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "getrandom 0.4.4",
@@ -1852,7 +1852,7 @@ dependencies = [
 
 [[package]]
 name = "ours-mod-wireguard"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-atomic64",
@@ -1875,7 +1875,7 @@ dependencies = [
 
 [[package]]
 name = "ours-native-config"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-codec",
@@ -1920,7 +1920,7 @@ dependencies = [
 
 [[package]]
 name = "ours-net-info"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "rustix",
  "tokio",
@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "ours-net-sys"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "libc",
@@ -1942,14 +1942,14 @@ dependencies = [
 
 [[package]]
 name = "ours-ntp-wire"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-clock",
 ]
 
 [[package]]
 name = "ours-proto"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arc-swap",
  "base64",
@@ -1981,7 +1981,7 @@ dependencies = [
 
 [[package]]
 name = "ours-quic"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "getrandom 0.4.4",
@@ -2006,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "ours-quinn-ext"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "blake2",
  "bytes",
@@ -2026,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "ours-relay"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "ours-api",
@@ -2045,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "ours-route-api"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-codec",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "ours-runtime"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-atomic64",
@@ -2070,28 +2070,28 @@ dependencies = [
 
 [[package]]
 name = "ours-sniff"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ring",
 ]
 
 [[package]]
 name = "ours-srs"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "flate2",
 ]
 
 [[package]]
 name = "ours-sys"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "ours-testkit"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bytes",
  "ours-api",
@@ -2103,7 +2103,7 @@ dependencies = [
 
 [[package]]
 name = "ours-tls-options"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-codec",
@@ -2113,7 +2113,7 @@ dependencies = [
 
 [[package]]
 name = "ours-tls13"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64",
  "brotli-decompressor 6.4.2",
@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "ours-tracker"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-atomic64",
@@ -2149,7 +2149,7 @@ dependencies = [
 
 [[package]]
 name = "ours-transport-api"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-clock",
@@ -2163,14 +2163,14 @@ dependencies = [
 
 [[package]]
 name = "ours-tun-sys"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "ours-ui"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "argon2",
  "base64",
@@ -2200,7 +2200,7 @@ dependencies = [
 
 [[package]]
 name = "ours-uot"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-api",
  "ours-bufpool",
@@ -2210,7 +2210,7 @@ dependencies = [
 
 [[package]]
 name = "ours-vlessenc"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aes",
  "arc-swap",
@@ -2230,11 +2230,11 @@ dependencies = [
 
 [[package]]
 name = "ours-wire"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "ours-wireguard"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arc-swap",
  "base64",
@@ -2251,7 +2251,7 @@ dependencies = [
 
 [[package]]
 name = "ours-yaml"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ours-json",
  "saphyr-parser",

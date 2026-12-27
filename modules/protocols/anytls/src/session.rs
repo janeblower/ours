@@ -806,8 +806,7 @@ impl AsyncWrite for Stream {
         if self.half.shut.swap(true, Ordering::AcqRel) {
             return Poll::Ready(Ok(()));
         }
-        // From here on whoever releases the stream takes the peer for told. Modelled in
-        // formal/tla/HalfClose.tla.
+        // From here on whoever releases the stream takes the peer for told.
         if !released && !self.session.is_closed() {
             self.session.enqueue(frame(FIN, self.half.id, &[]));
         }
